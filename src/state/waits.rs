@@ -81,7 +81,7 @@ fn ticket(value: &Value, token: &str) -> Value {
 }
 
 fn durable_producer(reference: &Reference) -> Option<(&str, &str, &str, &str)> {
-    uuid(&reference.session).then_some((
+    (uuid(&reference.session) && !reference.run.is_empty()).then_some((
         reference.machine.as_str(),
         reference.session.as_str(),
         reference.run.as_str(),

@@ -123,6 +123,16 @@ class IndependentWaits(unittest.TestCase):
         self.call('wait', 'begin', '--json',
                   body=dict(legacy_body, producer_reference=renamed), success=False)
 
+        partial = original.replace('&run=run-two', '')
+        partial_body = dict(body, request_id=str(uuid.uuid4()), producer_reference=partial)
+        partial_wait = self.call('wait', 'begin', '--json', body=partial_body)
+        self.assertEqual(self.call('wait', 'begin', '--json', body=partial_body)['reply_ticket'],
+                         partial_wait['reply_ticket'])
+        error = self.call('wait', 'begin', '--json',
+                          body=dict(partial_body, producer_reference=partial.replace('worker', 'renamed')),
+                          success=False)
+        self.assertIn('Wait request identity changed', error)
+
     def test_wrong_computer_and_token_cannot_settle_or_retarget(self):
         wait = self.begin()
         for field in ('waiter_machine', 'expected_run_id', 'expected_conversation_id', 'reply_token'):
