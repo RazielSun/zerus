@@ -18,6 +18,25 @@ vi.mock("../../store/ui", () => ({ setDetailTab: vi.fn() }));
 let dispose: (() => void) | undefined;
 afterEach(() => { dispose?.(); document.body.replaceChildren(); vi.restoreAllMocks(); vi.clearAllMocks(); });
 
+function skipFixture() {
+  const head: OutboxItem = { handle: 7, request_id: "original", run_id: "run", conversation_id: "conversation",
+    state: "unknown", preview: "Original text", can_check_delivery: true };
+  const follower: OutboxItem = { ...head, request_id: "follower", state: "waiting", can_check_delivery: false };
+  const rows = () => [head, follower];
+  vi.spyOn(composer, "waitingMessages").mockImplementation(rows);
+  const binding: SkipWaiting = { handle: head.handle, key: "key", target: { computer: "studio", name: "claude/sample-project/review", run_id: "run", conversation_id: "conversation" },
+    selection_epoch: 1, route_revision: 1, queue_revision: 1, queue: [[head.request_id, "unknown"], [follower.request_id, "waiting"]] };
+  vi.mocked(composer.skipWaitingBinding).mockImplementation((_, id) => id === head.request_id ? binding : undefined);
+  const host = document.createElement("div"); document.body.append(host);
+  dispose = render(() => createComponent(OutboxScope.Provider, {
+    value: { rows, done: vi.fn() },
+    get children() { return [head, follower].map((item) => createComponent(OutboxActions, { item })); },
+  }), host);
+  return { head, binding, host,
+    skip: () => host.querySelector<HTMLButtonElement>('[aria-label="Skip and continue…"]')!,
+    restore: () => [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Skip and restore draft") };
+}
+
 it("checks only the original Unknown Activity head and discards an observation after a scope change", async () => {
   const head: OutboxItem = { handle: 7, request_id: "00000000-0000-4000-8000-000000000001",
     run_id: "run", conversation_id: "conversation", state: "unknown", preview: "same", can_check_delivery: true };
@@ -59,6 +78,32 @@ it("checks only the original Unknown Activity head and discards an observation a
   await Promise.resolve();
   expect(button()).toBeUndefined();
   expect(status()).toBeUndefined();
+});
+
+
+it.each(["unresolved", "no_input"] as const)("offers the skipped original as an editable draft after %s without sending", async (observation) => {
+  const f = skipFixture();
+  vi.mocked(composerCheckDelivery).mockResolvedValue(observation);
+  [...f.host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Check delivery")!.click();
+  await vi.waitFor(() => expect(f.host.querySelector('[role="status"]')?.textContent).toBe(observation === "unresolved"
+    ? "Delivery remains unconfirmed." : "Confirmed: no input was offered for this message."));
+  f.skip().click();
+  expect(f.host.querySelector('.act-outbox-confirm')?.textContent).toContain("may already have reached the agent");
+  expect(f.host.querySelector('.act-outbox-confirm')?.textContent).toContain("Existing draft content is kept and nothing is sent automatically");
+  f.restore()!.click();
+  expect(composer.removeWaiting).toHaveBeenCalledExactlyOnceWith(f.head.handle, f.head.request_id,
+    { kind: "skip_unknown", binding: f.binding, restore: true });
+  expect(composerCheckDelivery).toHaveBeenCalledOnce();
+});
+
+it("offers no draft restoration after Check delivery observes Accepted", async () => {
+  const f = skipFixture();
+  vi.mocked(composerCheckDelivery).mockResolvedValue("accepted");
+  [...f.host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Check delivery")!.click();
+  await vi.waitFor(() => expect(f.host.querySelector('[role="status"]')?.textContent).toContain("Native acceptance observed"));
+  f.skip().click();
+  expect(f.restore()).toBeUndefined();
+  expect(f.host.querySelector('.act-outbox-confirm')?.textContent).not.toContain("Existing draft content is kept");
 });
 
 

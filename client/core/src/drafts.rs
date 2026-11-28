@@ -1081,6 +1081,30 @@ impl DraftStore {
         );
     }
 
+    /// Restores an explicitly skipped original as an editable draft, then
+    /// removes its queue entry. A failed queue write cannot lose the original.
+    pub fn restore_outbox(
+        &self,
+        key: &str,
+        draft: StoredDraft,
+        done: impl FnOnce(Result<(), String>) + Send + 'static,
+    ) {
+        let (root, owned, fence) = (self.root.clone(), key.to_owned(), self.fence.clone());
+        self.writer.enqueue(
+            key,
+            false,
+            Box::new(move || {
+                if !lock(&fence).gate.writes {
+                    return done(Err(NOT_RECORDED.into()));
+                }
+                if let Err(error) = save_editable(&root, &owned, &draft, None) {
+                    return done(Err(error));
+                }
+                done(outbox::save(&root, &owned, &draft.outbox, None));
+            }),
+        );
+    }
+
     /// Visits one bounded portion of this store's saved queues on its writer.
     pub fn scan_outboxes(
         &self,

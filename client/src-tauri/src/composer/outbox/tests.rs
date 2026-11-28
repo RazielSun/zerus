@@ -266,7 +266,7 @@ fn skipping_unknown_head_preserves_followers_without_reoffering_original() {
     let revision_before = c.lock().composers[&held.key].outbox_revision;
     let (tx, rx) = oneshot::channel();
     c.remove_waiting_intent(held.handle, &original,
-        Some(WaitingRemovalIntent::SkipUnknown { binding }), tx);
+        Some(WaitingRemovalIntent::SkipUnknown { binding, restore: false }), tx);
     assert!(rx.blocking_recv().unwrap().is_err());
     store.flush();
     assert_eq!(c.lock().composers[&held.key].outbox, waiting);
@@ -292,7 +292,7 @@ fn skipping_unknown_head_preserves_followers_without_reoffering_original() {
     let binding = c.skip_waiting_binding(&c.lock()).unwrap();
     let (tx, rx) = oneshot::channel();
     c.remove_waiting_intent(held.handle, &original,
-        Some(WaitingRemovalIntent::SkipUnknown { binding }), tx);
+        Some(WaitingRemovalIntent::SkipUnknown { binding, restore: false }), tx);
     let removed = rx.blocking_recv().unwrap().unwrap();
     assert_eq!(removed.waiting_in_zerus.len(), 1);
     assert_eq!(removed.waiting_in_zerus[0].request_id, follower);
@@ -312,6 +312,75 @@ fn skipping_unknown_head_preserves_followers_without_reoffering_original() {
     let calls = lock(&fake.calls);
     assert_eq!(calls.iter().map(|call| call.2.as_str()).collect::<Vec<_>>(), vec![original.as_str(), follower.as_str()]);
     assert_eq!(c.current().unwrap().text, "Editable next draft");
+}
+
+#[test]
+fn skip_and_restore_appends_the_original_without_reusing_its_request_or_sending() {
+    let root = dir("skip-restore-draft");
+    let store = drafts(&root);
+    let (c, fake) = send_hub_with(&store, std::sync::Arc::new(|job| job()));
+    let target = target_session("claude");
+    present(&c, &fake, &target, "claude");
+    let mut inspected = details(&target, "claude", true, Some(false));
+    inspected["terminal_native_accept_supported"] = json!(true);
+    c.observe(&state(inspected));
+    *lock(&fake.outcome) = Box::new(|_, _| Outcome::Uncertain {
+        detail: "The original acknowledgement was lost".into(),
+    });
+    let original_path = root.join("original.txt");
+    std::fs::write(&original_path, b"original file").unwrap();
+    let initial = c.current().unwrap();
+    c.attach_paths(initial.handle, vec![original_path], Default::default());
+    let attached = until(&c, |view| view.attachments.len() == 1);
+    let original_text = format!("Original request {}", attached.attachments[0].reference);
+    let before = until(&c, |view| view.offers_native_queue && view.can_send);
+    c.send_message(before.handle, before.rev + 1, before.text_epoch, original_text, 0, 0);
+    let held = until(&c, |view| view.waiting_in_zerus.first().is_some_and(|row| row.state == State::Unknown));
+    let original = held.waiting_in_zerus[0].request_id.clone();
+    let later = enqueue(&c, "Later queued message");
+    let follower = later.waiting_in_zerus[1].request_id.clone();
+    let existing_path = root.join("existing.txt");
+    std::fs::write(&existing_path, b"existing file").unwrap();
+    c.attach_paths(later.handle, vec![existing_path], Default::default());
+    let existing = until(&c, |view| view.attachments.len() == 1);
+    let existing_text = format!("Keep current {}", existing.attachments[0].reference);
+    c.edit(
+        existing.handle,
+        existing.rev + 1,
+        existing.text_epoch,
+        existing_text.clone(),
+        0,
+        0,
+    );
+    store.flush();
+    let binding = c.skip_waiting_binding(&c.lock()).unwrap();
+    let (tx, rx) = oneshot::channel();
+    c.remove_waiting_intent(held.handle, &original,
+        Some(WaitingRemovalIntent::SkipUnknown { binding, restore: true }), tx);
+    let restored = rx.blocking_recv().unwrap().unwrap();
+    assert_eq!(
+        restored.text,
+        "Keep current [File #1]\n\nOriginal request [File #2]"
+    );
+    assert_eq!(restored.attachments.len(), 2);
+    assert_eq!(restored.attachments[0].bytes, 13);
+    assert_eq!(restored.attachments[1].bytes, 13);
+    assert_eq!(restored.waiting_in_zerus.len(), 1);
+    assert_eq!(restored.waiting_in_zerus[0].request_id, follower);
+    assert_eq!(lock(&fake.calls).len(), 1);
+    store.flush();
+    let saved = zerus_client_core::drafts::read_draft(store.root(), &restored.key);
+    assert_eq!(saved.draft.draft.text, restored.text);
+    assert_eq!(saved.draft.draft.attachments.len(), 2);
+    assert_eq!(saved.draft.outbox.len(), 1);
+    assert_eq!(saved.draft.outbox[0].request_id, follower);
+
+    let sent = enqueue(&c, &restored.text);
+    let replacement = sent.waiting_in_zerus[1].request_id.clone();
+    assert_ne!(replacement, original);
+    assert_ne!(replacement, follower);
+    assert_eq!(sent.waiting_in_zerus[1].attachments.len(), 2);
+    assert_eq!(lock(&fake.calls).len(), 1);
 }
 
 #[test]

@@ -100,7 +100,11 @@ pub struct SkipWaiting {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WaitingRemovalIntent {
-    SkipUnknown { binding: SkipWaiting },
+    SkipUnknown {
+        binding: SkipWaiting,
+        #[serde(default)]
+        restore: bool,
+    },
 }
 
 /// Presentation evidence from a transport acknowledgement with no native
@@ -1208,17 +1212,21 @@ impl Composers {
         done: oneshot::Sender<Result<super::ComposerView, String>>,
     ) {
         let mut hub = self.lock();
-        if let Some(WaitingRemovalIntent::SkipUnknown { binding }) = intent {
-            // Check while holding the same lock that enters the durable removal.
-            // A stale Skip is refused, never retried as a generic removal.
-            if binding.handle != handle
-                || binding.queue.first().is_none_or(|(id, _)| id != request_id)
-                || self.skip_waiting_binding(&hub).as_ref() != Some(&binding)
-            {
-                let _ = done.send(Err(BUSY.into()));
-                return;
+        let restore = match intent {
+            Some(WaitingRemovalIntent::SkipUnknown { binding, restore }) => {
+                // Check while holding the same lock that enters the durable removal.
+                // A stale Skip is refused, never retried as a generic removal.
+                if binding.handle != handle
+                    || binding.queue.first().is_none_or(|(id, _)| id != request_id)
+                    || self.skip_waiting_binding(&hub).as_ref() != Some(&binding)
+                {
+                    let _ = done.send(Err(BUSY.into()));
+                    return;
+                }
+                restore
             }
-        }
+            None => false,
+        };
         let key = hub.open_key.clone();
         let Some(c) = Self::editable(&mut hub, handle)
             .filter(|c| key.as_ref() == Some(&c.key) && !reserved(c) && !c.queue_writing)
@@ -1231,33 +1239,71 @@ impl Composers {
             let _ = done.send(Err(BUSY.into()));
             return;
         };
+        let original = restore.then(|| entries[index].clone());
         entries.remove(index);
+        let mut restored = None;
+        if let Some(original) = original {
+            let mut stored = c.stored();
+            let original = Draft {
+                text: original.text,
+                attachments: original.attachments,
+                next_attachment_number: 1,
+            };
+            if let Err(error) = stored.draft.append(&original) {
+                let _ = done.send(Err(error));
+                return;
+            }
+            let cursor = stored
+                .draft
+                .text
+                .chars()
+                .map(char::len_utf16)
+                .sum::<usize>() as i64;
+            stored.position = cursor;
+            stored.anchor = cursor;
+            stored.outbox = entries.clone();
+            restored = Some(stored);
+        }
         c.queue_editing = true;
         let key = c.key.clone();
         let me = self.clone();
-        self.0.store.save_outbox(&key, entries.clone(), {
-            let key = key.clone();
-            move |result| {
-                let mut hub = me.lock();
-                let c = hub
-                    .composers
-                    .get_mut(&key)
-                    .expect("queue write keeps the draft");
-                c.queue_editing = false;
-                let reply = match result {
-                    Ok(()) => {
-                        c.outbox = entries;
-                        c.outbox_revision = c.outbox_revision.wrapping_add(1);
-                        c.queue_check_at = me.now() + CHECK_INTERVAL;
-                        me.view_of(&hub, &key).ok_or_else(|| BUSY.into())
+        let writing = restored.clone();
+        let remaining = entries.clone();
+        let callback_key = key.clone();
+        let callback = move |result| {
+            let mut hub = me.lock();
+            let c = hub
+                .composers
+                .get_mut(&callback_key)
+                .expect("queue write keeps the draft");
+            c.queue_editing = false;
+            let reply = match result {
+                Ok(()) => {
+                    c.outbox = entries;
+                    c.outbox_revision = c.outbox_revision.wrapping_add(1);
+                    c.queue_check_at = me.now() + CHECK_INTERVAL;
+                    if let Some(stored) = restored {
+                        c.draft = stored.draft;
+                        c.position = stored.position;
+                        c.anchor = stored.anchor;
+                        c.text_epoch += 1;
+                        c.removed = None;
+                        c.offer = None;
+                        c.attachments_changed();
                     }
-                    Err(error) => Err(error),
-                };
-                drop(hub);
-                me.outbox_changed();
-                let _ = done.send(reply);
-            }
-        });
+                    me.view_of(&hub, &callback_key).ok_or_else(|| BUSY.into())
+                }
+                Err(error) => Err(error),
+            };
+            drop(hub);
+            me.outbox_changed();
+            let _ = done.send(reply);
+        };
+        if let Some(stored) = writing {
+            self.0.store.restore_outbox(&key, stored, callback);
+        } else {
+            self.0.store.save_outbox(&key, remaining, callback);
+        }
     }
 }
 

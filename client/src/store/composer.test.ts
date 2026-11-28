@@ -1500,3 +1500,26 @@ it("forwards the exact native Skip intent once and preserves the queue after ref
     } finally { dispose(); }
   });
 });
+
+it("applies a restored original as an ordinary editable draft without sending", async () => {
+  const f = fakes();
+  const original = { request_id: "original", run_id: "run-1", conversation_id: "conv-1", state: "unknown" as const, preview: "original" };
+  const follower = { ...original, request_id: "follower", state: "waiting" as const };
+  const binding = { handle: 1, key: KEY, target: { computer: "studio", name: SESSION.name, run_id: "run-1", conversation_id: "conv-1" },
+    selection_epoch: 3, route_revision: 2, queue_revision: 1, queue: [["original", "unknown"], ["follower", "waiting"]] } as import("../types").SkipWaiting;
+  const attachment = (reference: string) => ({ name: `${reference}.txt`, mime: "text/plain", reference, bytes: 1, path: `cache/${reference}`, excerpt: null });
+  const restored = view({ text: "Existing\n\nOriginal", text_epoch: 2, attachments: [attachment("[File #1]"), attachment("[File #2]")], waiting_in_zerus: [follower] });
+  const remove = vi.fn(async () => restored);
+  await createRoot(async (dispose) => {
+    try {
+      const c = createComposer({ ...f.port, removeWaiting: remove }, f.timers);
+      c.apply(view({ text: "Existing", attachments: [attachment("[File #1]")], waiting_in_zerus: [original, follower], skip_waiting: binding }));
+      await c.removeWaiting(1, "original", { kind: "skip_unknown", binding, restore: true });
+      expect(remove).toHaveBeenCalledOnce();
+      expect(c.text()).toBe("Existing\n\nOriginal");
+      expect(c.view()?.attachments.map((file) => file.reference)).toEqual(["[File #1]", "[File #2]"]);
+      expect(c.waitingMessages()).toEqual([follower]);
+      expect(f.calls.filter((call) => call.startsWith("send ") || call.startsWith("send-now "))).toEqual([]);
+    } finally { dispose(); }
+  });
+});
