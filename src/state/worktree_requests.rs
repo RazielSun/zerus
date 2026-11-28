@@ -261,7 +261,7 @@ pub(super) fn fresh_control(action: &str, args: &[String]) -> Result<Value> {
                 return Err("An agent cannot open a separate worktree receipt store".into());
             }
             if let Some(refusal) = crate::state::dsh::host_refusal() {
-                return Err(refusal.into());
+                return Err(refusal);
             }
             crate::tasks::person::check().map_err(|error| error.to_string())?;
             if std::env::var_os("SSH_CONNECTION").is_some() {

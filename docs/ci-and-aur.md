@@ -622,7 +622,7 @@ Python step uses one exact CPython 3.13 from the SHA-pinned `actions/setup-pytho
 It runs `cargo test` with stable Rust and `cargo +1.100.1 clippy --all-targets -- -D
 warnings`: clippy is pinned like the relay lints, so a new stable release cannot
 fail an unchanged commit, and Windows-only code, compiled nowhere else, is checked
-against Rust 1.99. It builds the release `hgs.exe` and the `fake_ssh` and
+against Rust 1.100.1. It builds the release `hgs.exe` and the `fake_ssh` and
 `fake_agent` examples and runs `tests/test_windows_client.py` and the session host
 suites (`tests/test_windows_host.py`, `tests/test_windows_host_conpty.py`,
 `tests/test_windows_host_survival.py`, `tests/test_windows_lifecycle.py`,

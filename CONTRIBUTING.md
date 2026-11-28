@@ -68,8 +68,10 @@ binary's absolute path; `scripts/ci/client-native.sh` does both in its own
 target directory. The Qt build/test tree
 is retired; historical migration fixtures remain read-only compatibility data.
 Zerus tracks the newest
-stable Rust: `rust-version` and the toolchain pinned in CI follow the latest
-stable release, and raising them is routine maintenance. Run
+stable Rust: `rust-version` follows its minor release (currently 1.100), while
+CI and maintained builds pin the current patch release (1.100.1). This keeps
+Arch package builds compatible with the official 1.100.0 compiler. Raising
+these versions is routine maintenance. Run
 `cargo +1.100.1 test --locked` for that pinned toolchain.
 The replica crate has its own lockfile: run
 `cargo +1.100.1 test --locked --manifest-path crates/replica/Cargo.toml`; its

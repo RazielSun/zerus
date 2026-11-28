@@ -3,7 +3,7 @@ name = "zerus-client"
 version = "0.1.0"
 description = "Zerus Next: the Tauri desktop client"
 edition = "2021"
-rust-version = "1.100.1"
+rust-version = "1.100"
 license = "MIT"
 publish = false
 
