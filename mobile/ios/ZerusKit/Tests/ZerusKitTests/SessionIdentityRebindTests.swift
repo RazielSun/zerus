@@ -127,4 +127,62 @@ final class SessionIdentityRebindTests: XCTestCase {
         XCTAssertFalse(initial.resolves(to: replacement))
         XCTAssertFalse(old.with(conversation: "").resolves(to: renamed))
     }
+
+    func testLegacyAdoptionKeepsPendingActionAndPickerWithTheRenamedDraft() throws {
+        let draft = Draft(target: old, text: "Typed before Rename")
+        let action = SessionAction(requestId: request, target: old, operation: "settings", arguments: ["effort": "low"], status: "uncertain")
+        let state = MessageState(drafts: [draft], pickerDraft: draft, pickerId: "selection", sessionActions: [action])
+        let adopted = SessionIdentityRebind(catalog: [row(renamed)]).messages(state)
+        let restarted = try JSONDecoder().decode(MessageState.self, from: JSONEncoder().encode(adopted)).recovered()
+        let current = try XCTUnwrap(restarted.composerDraft(renamed))
+        XCTAssertEqual(restarted.sessionActions, [action])
+        XCTAssertEqual(restarted.pickerDraft, draft)
+        XCTAssertEqual(restarted.pickerId, state.pickerId)
+        XCTAssertEqual(current.generation, draft.generation)
+        XCTAssertTrue(restarted.pendingSessionAction(renamed))
+        XCTAssertTrue(restarted.pendingAttachmentSelection(renamed))
+        XCTAssertFalse(restarted.pendingSessionAction(replacement))
+        XCTAssertFalse(restarted.pendingAttachmentSelection(replacement))
+
+        let nextRequest = "66666666-6666-4666-8666-666666666666"
+        XCTAssertThrowsError(try restarted.enqueue(current, requestId: nextRequest, at: 2))
+        var settles = action
+        settles.status = "completed"
+        let pickerOnly = restarted.action(settles)
+        XCTAssertThrowsError(try pickerOnly.enqueue(current, requestId: nextRequest, at: 2)) { error in
+            XCTAssertEqual((error as? ZerusError)?.message, "Wait for the selected files to finish importing.")
+        }
+
+        let written = try pickerOnly.selectionResult(draft, [attachment])
+        XCTAssertEqual(written.drafts.count, 1)
+        XCTAssertEqual(written.composerDraft(renamed)?.attachments, [attachment])
+        XCTAssertNil(written.pickerDraft)
+        var edited = current
+        edited.text = "Edited while picker was open"
+        let acknowledged = MessageChanges.selectionAcknowledged(MessageChanges.draft(pickerOnly, edited), origin: draft, written: written,
+                                                                 addedIds: [attachment.id], selectionId: "selection")
+        let withFiles = try XCTUnwrap(acknowledged.composerDraft(renamed))
+        XCTAssertEqual(withFiles.text, edited.text)
+        XCTAssertEqual(withFiles.attachments, [attachment])
+        XCTAssertTrue(acknowledged.drafts.allSatisfy { $0.detachedId.isEmpty })
+        XCTAssertFalse(acknowledged.pendingAttachmentSelection(renamed))
+        XCTAssertEqual(try acknowledged.enqueue(withFiles, requestId: nextRequest, at: 2).outgoing.first?.attachments, [attachment])
+    }
+
+    func testAdoptedPickerCannotFollowAReplacedSelectionOrComposer() throws {
+        let draft = Draft(target: old, text: "Original")
+        let state = MessageState(drafts: [draft], pickerDraft: draft, pickerId: "selection")
+        let adopted = SessionIdentityRebind(catalog: [row(renamed)]).messages(state)
+        var newSelection = adopted
+        newSelection.pickerId = "new-selection"
+        XCTAssertFalse(newSelection.pendingAttachmentSelection(renamed))
+        let written = try adopted.selectionResult(draft, [attachment])
+        let otherDraft = Draft(target: replacement, text: "Replacement")
+        var replaced = adopted
+        replaced.drafts = [otherDraft]
+        let result = MessageChanges.selectionAcknowledged(replaced, origin: draft, written: written, addedIds: [attachment.id],
+                                                           selectionId: "selection")
+        XCTAssertEqual(result.composerDraft(replacement), otherDraft)
+        XCTAssertTrue(result.drafts.contains { !$0.detachedId.isEmpty && $0.attachments == [attachment] })
+    }
 }

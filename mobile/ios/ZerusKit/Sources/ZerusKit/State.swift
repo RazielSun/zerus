@@ -450,6 +450,8 @@ public struct MessageState: Codable, Hashable, Sendable {
     public var sessionActions: [SessionAction] = []
     public var conversationIndex: [IndexedConversation] = []
     public var legacyIdentityConflicts: LegacySessionIdentityConflicts?
+    var legacyActionAdoptions: [String: LegacyTargetAdoption]?
+    var legacyPickerAdoption: LegacyPickerAdoption?
     public var terminalBuffers: [TerminalBuffer] = []
     public var machineAliases: [MachineAlias] = []
     public var machineColors: [MachineColorOverride] = []
@@ -490,6 +492,10 @@ public struct MessageState: Codable, Hashable, Sendable {
         let retained: (SessionAction) -> Bool = { $0.blocksSending || $0.status == "scheduled" || $0.needsProjectReview }
         var copy = self
         copy.sessionActions = SessionNotificationPreferences.boundedProofs(next.filter(retained) + next.filter { !retained($0) }.suffix(100))
+        if !action.blocksSending || copy.legacyActionAdoptions?[action.requestId]?.target(for: action.target) == nil {
+            copy.legacyActionAdoptions?[action.requestId] = nil
+            if copy.legacyActionAdoptions?.isEmpty == true { copy.legacyActionAdoptions = nil }
+        }
         return copy
     }
 
@@ -500,20 +506,31 @@ public struct MessageState: Codable, Hashable, Sendable {
         return copy
     }
 
+    public func withAttachmentPicker(_ origin: Draft?, id: String) -> MessageState {
+        var copy = self
+        copy.pickerDraft = origin
+        copy.pickerId = id
+        copy.legacyPickerAdoption = nil
+        return copy
+    }
+
+    func selectionEditor(_ origin: Draft, adopted: Target?) -> Draft? {
+        drafts.first { draft in
+            draft.generation == origin.generation && draft.detachedId.isEmpty && draft.status == "editing" &&
+                (draft.target.sameDurableIdentity(as: origin.target) || origin.target.resolves(to: draft.target) ||
+                 adopted?.sameDurableIdentity(as: draft.target) == true ||
+                 ContextPolicies.clearMoved(self, origin.target, draft.target) || ActionDraftPolicies.moved(self, origin.target, draft.target))
+        }
+    }
+
     /// Adds picked files to the draft that owned the picker, or keeps them as a detached recovery draft.
     public func selectionResult(_ origin: Draft, _ added: [Attachment]) throws -> MessageState {
         guard pickerDraft?.generation == origin.generation, pickerDraft?.target == origin.target else {
             throw ZerusError.invalid("File selection was canceled. The original draft is preserved.")
         }
-        var copy = self
-        copy.pickerDraft = nil
-        copy.pickerId = ""
+        var copy = withAttachmentPicker(nil, id: "")
         if added.isEmpty { return copy }
-        let current = drafts.first { draft in
-            draft.generation == origin.generation && draft.detachedId.isEmpty && draft.status == "editing" &&
-                (draft.target.sameDurableIdentity(as: origin.target) || origin.target.resolves(to: draft.target) ||
-                 ContextPolicies.clearMoved(self, origin.target, draft.target) || ActionDraftPolicies.moved(self, origin.target, draft.target))
-        }
+        let current = selectionEditor(origin, adopted: legacyPickerAdoption?.target(for: origin, selectionId: pickerId))
         var restored = current ?? origin
         restored.attachments += added
         restored.revision = UUID().uuidString.lowercased()
@@ -523,12 +540,20 @@ public struct MessageState: Codable, Hashable, Sendable {
         return copy
     }
 
+    public func sessionActionTarget(_ action: SessionAction) -> Target {
+        legacyActionAdoptions?[action.requestId]?.target(for: action.target) ?? action.target
+    }
+
     public func pendingSessionAction(_ target: Target) -> Bool {
-        sessionActions.contains { $0.blocksSending && $0.target.sameDurableIdentity(as: target) }
+        sessionActions.contains {
+            $0.blocksSending && ($0.target.sameDurableIdentity(as: target) || sessionActionTarget($0).sameDurableIdentity(as: target))
+        }
     }
 
     public func pendingAttachmentSelection(_ target: Target) -> Bool {
-        pickerDraft?.target.sameDurableIdentity(as: target) == true
+        guard let pickerDraft else { return false }
+        let owner = legacyPickerAdoption?.target(for: pickerDraft, selectionId: pickerId) ?? pickerDraft.target
+        return pickerDraft.target.sameDurableIdentity(as: target) || owner.sameDurableIdentity(as: target)
     }
 
     public func composerDraft(_ target: Target, questionId: String = "", hash: String = "") -> Draft? {

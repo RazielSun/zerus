@@ -1,5 +1,30 @@
 import Foundation
 
+/// Local ownership for a legacy attempt. Its stored route remains the one
+/// used for receipts and settlement.
+struct LegacyTargetAdoption: Codable, Hashable, Sendable {
+    let original: Target
+    let destination: Target
+
+    func target(for source: Target) -> Target? {
+        guard original == source, source.sessionId == nil, let id = destination.durableSessionID else { return nil }
+        var bound = source
+        bound.sessionId = id
+        return bound.sameDurableIdentity(as: destination) ? destination : nil
+    }
+}
+
+struct LegacyPickerAdoption: Codable, Hashable, Sendable {
+    let selectionId: String
+    let generation: String
+    let adoption: LegacyTargetAdoption
+
+    func target(for draft: Draft, selectionId: String) -> Target? {
+        guard !selectionId.isEmpty, self.selectionId == selectionId, generation == draft.generation else { return nil }
+        return adoption.target(for: draft.target)
+    }
+}
+
 /// Bounded, sealed alongside the navigation index. Replacing that index must
 /// not erase evidence that two UUIDs claimed the same legacy scope.
 public struct LegacySessionIdentityConflicts: Codable, Hashable, Sendable {
@@ -81,6 +106,24 @@ public struct SessionIdentityRebind: Equatable, Sendable {
         result.drafts = zip(state.drafts, candidates).map { original, candidate in
             guard let candidate, !occupied.contains(candidate.key), destinations[candidate.key]?.count == 1 else { return original }
             return candidate
+        }
+        var actions: [String: LegacyTargetAdoption] = [:]
+        for action in state.sessionActions where action.blocksSending && !action.requestId.isEmpty && action.target.sessionId == nil {
+            if let saved = state.legacyActionAdoptions?[action.requestId], saved.target(for: action.target) != nil {
+                actions[action.requestId] = saved
+            } else if let destination = target(action.target) {
+                actions[action.requestId] = LegacyTargetAdoption(original: action.target, destination: destination)
+            }
+        }
+        result.legacyActionAdoptions = actions.isEmpty ? nil : actions
+        result.legacyPickerAdoption = nil
+        if let picker = state.pickerDraft, !state.pickerId.isEmpty, picker.target.sessionId == nil {
+            if let saved = state.legacyPickerAdoption, saved.target(for: picker, selectionId: state.pickerId) != nil {
+                result.legacyPickerAdoption = saved
+            } else if let destination = target(picker.target) {
+                result.legacyPickerAdoption = LegacyPickerAdoption(selectionId: state.pickerId, generation: picker.generation,
+                    adoption: LegacyTargetAdoption(original: picker.target, destination: destination))
+            }
         }
         return result
     }

@@ -51,12 +51,7 @@ extension ConversationModel {
             preparingTargets.remove(target.key)
         }
         do {
-            try await app.durableMessages { state in
-                var copy = state
-                copy.pickerDraft = origin
-                copy.pickerId = id
-                return copy
-            }
+            try await app.durableMessages { $0.withAttachmentPicker(origin, id: id) }
             return id
         } catch {
             app.error = "Could not save the file selection. Your draft is preserved."

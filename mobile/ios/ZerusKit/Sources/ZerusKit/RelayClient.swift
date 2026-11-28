@@ -200,7 +200,8 @@ public struct RelayClient: Sendable {
 
     public func sendReceipt(_ connection: Connection, message: OutgoingMessage, intent: SendIntent) async throws -> SendReceiptProof? {
         try Task.checkCancellation()
-        guard connection.id == message.target.connectionId, SendReceiptRecovery.matches(message, intent) else { return nil }
+        guard connection.id == message.target.connectionId, message.originalSendIntent() == intent,
+              SendReceiptRecovery.matches(message, intent) else { return nil }
         let id = UUID().uuidString.lowercased()
         let payload = try SendReceiptRecovery.request(id, intent)
         let initial = try await submit(connection, target: message.target, operation: SendReceiptRecovery.operation, payload: payload, id: id)
@@ -240,7 +241,7 @@ public struct RelayClient: Sendable {
                 if let saved = message.originalSendIntent(), let proof = SendReceiptRecovery.acknowledgement(saved, result) { return .native(saved, proof, deadline: deadline) }
             }
             try Task.checkCancellation()
-            guard let intent, (!message.hasOriginalSendIdentity || message.originalSendIntent() == intent), SendReceiptRecovery.matches(message, intent), SendReceiptRecovery.now < deadline else { return .unconfirmed }
+            guard let intent, message.originalSendIntent() == intent, SendReceiptRecovery.now < deadline else { return .unconfirmed }
             let proof: SendReceiptProof?
             do { proof = try await self.sendReceipt(connection, message: message, intent: intent) }
             catch is CancellationError { throw CancellationError() }

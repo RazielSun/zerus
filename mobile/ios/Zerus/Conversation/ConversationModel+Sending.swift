@@ -439,7 +439,7 @@ extension ConversationModel {
         do {
             let supported = SendReceiptRecovery.supported(relay: app.relayOperations[message.target.connectionId],
                 native: app.machineOperations[MachineKey(connectionId: message.target.connectionId, computerId: message.target.computerId)])
-            let intent = supported && message.nativeSendIntent == nil ? (message.hasOriginalSendIdentity ? message.originalSendIntent() : captureSendIntent(message.target, id: message.requestId, text: message.text)) : nil
+            let intent = supported && message.nativeSendIntent == nil ? message.originalSendIntent() : nil
             switch try await app.client.checkDelivery(connection, message: message, intent: intent, nativeOutcomeSupported: nativeOutcomeSupported(message.target),
                                                        currentTarget: currentTarget) {
             case .original(let receipt, let deadline): await settleOutgoing(message, receipt, deadline: deadline)
