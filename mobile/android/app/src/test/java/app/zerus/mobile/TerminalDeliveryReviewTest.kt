@@ -3,13 +3,19 @@ package app.zerus.mobile
 import org.junit.Assert.*
 import org.junit.Test
 import org.json.JSONObject
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 
 /**
  * Contract for the live parent Terminal's two recovery actions (zerus-4ayxb):
  * Check delivery reuses [ZerusViewModel.checkOutgoing]; Dismiss reuses
  * [ZerusViewModel.dismissOutgoing] through [MessageChanges.dismissOutgoing].
- * Neither action may send, replay, press Enter, clear native input or change
- * the native composer.
+ * Both entries share [TerminalBlocker.allowed] as their first gate. Neither action
+ * may send, replay, press Enter, clear native input or change the native composer,
+ * and a stale Terminal callback (navigation, round-trip or replaced blocker) is a no-op.
  */
 class TerminalDeliveryReviewTest {
     private val target = Target("computer", "session", "run", "conversation", "workspace")
@@ -57,21 +63,49 @@ class TerminalDeliveryReviewTest {
         stale.forEach { assertSame(state, MessageChanges.dismissOutgoing(state, it)) }
     }
 
-    @Test fun terminalScopeGuardRejectsAStaleCallbackAfterNavigation() {
+    @Test fun terminalGenerationRejectsAStaleCallbackAcrossANavigationRoundTrip() {
         val targetA = target
         val targetB = target.copy(session = "session-b", run = "run-b", conversation = "conversation-b")
-        // Open Terminal for A: the captured callback references A's exact blocker.
-        assertTrue(TerminalBlocker.matches(original, targetA, terminalVisible = true, outgoing = listOf(original)))
-        // Navigate to B: the same captured callback must be a no-op (no check/dismiss for A).
-        assertFalse(TerminalBlocker.matches(original, targetB, terminalVisible = true, outgoing = listOf(original)))
-        // Closing the Terminal also invalidates the captured callback.
-        assertFalse(TerminalBlocker.matches(original, targetA, terminalVisible = false, outgoing = listOf(original)))
-        // A different outgoing that is now the blocker invalidates the captured request id.
+        // The buttons render on A at generation 0; A -> B -> A advances it twice.
+        val captured = 0L
+        val afterRoundTrip = 2L
+        // Regression 1: the stale callback captured before the round trip is a no-op.
+        assertFalse(TerminalBlocker.allowed(original, captured, afterRoundTrip, targetA, terminalVisible = true, outgoing = listOf(original)))
+        // Regression 2: a fresh callback rendered on A after returning still works.
+        assertTrue(TerminalBlocker.allowed(original, afterRoundTrip, afterRoundTrip, targetA, terminalVisible = true, outgoing = listOf(original)))
+        // Regression 3: a blocker replaced on A is a no-op even at the current generation.
         val next = original.copy(requestId = "22222222-2222-4222-8222-222222222222")
-        assertFalse(TerminalBlocker.matches(original, targetA, terminalVisible = true, outgoing = listOf(next)))
+        assertFalse(TerminalBlocker.allowed(original, afterRoundTrip, afterRoundTrip, targetA, terminalVisible = true, outgoing = listOf(next)))
+        // Navigation to B and a closed Terminal both reject, independent of generation.
+        assertFalse(TerminalBlocker.allowed(original, captured, captured, targetB, terminalVisible = true, outgoing = listOf(original)))
+        assertFalse(TerminalBlocker.allowed(original, captured, captured, targetA, terminalVisible = false, outgoing = listOf(original)))
         // A changed connection/machine/session/run/conversation never matches.
         val moved = original.copy(target = target.copy(computerId = "other-computer"))
-        assertFalse(TerminalBlocker.matches(moved, targetA, terminalVisible = true, outgoing = listOf(moved)))
+        assertFalse(TerminalBlocker.allowed(moved, captured, captured, targetA, terminalVisible = true, outgoing = listOf(moved)))
+    }
+
+    @Test fun staleTerminalDismissNeverReachesTheDurableWriteWhileAFreshOneDoes() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val state = MessageState(drafts = listOf(editor), outgoing = listOf(original))
+            val actor = OrderedStatePersistence(state, scope, { }, Dispatchers.Unconfined)
+            // Mirrors ZerusViewModel.dismissOutgoing's terminal-scoped entry: the generation+blocker
+            // gate runs before the durable write that actually mutates state.
+            suspend fun dismissEntry(capturedGeneration: Long, currentGeneration: Long): MessageState =
+                if (!TerminalBlocker.allowed(original, capturedGeneration, currentGeneration, target, terminalVisible = true, actor.state.value.outgoing)) {
+                    actor.state.value
+                } else {
+                    actor.durable({ MessageChanges.dismissOutgoing(it, original) })
+                }
+            // Stale A -> B -> A callback: the entry returns before any durable write; nothing changes.
+            assertFalse(dismissEntry(capturedGeneration = 0L, currentGeneration = 2L).outgoing.single().deliveryDismissed)
+            assertEquals(state, actor.durableState)
+            // Fresh callback after returning: proceeds through the real durable write.
+            val dismissed = dismissEntry(capturedGeneration = 2L, currentGeneration = 2L)
+            assertTrue(dismissed.outgoing.single().deliveryDismissed)
+            assertFalse(dismissed.outgoing.single().blocksSending)
+            assertEquals(editor, dismissed.drafts.single())
+        } finally { scope.cancel() }
     }
 
     @Test fun checkDeliverySettlesTheExactOriginalAndNeverEnqueuesANewSend() {
