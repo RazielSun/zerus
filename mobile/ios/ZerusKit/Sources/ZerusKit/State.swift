@@ -241,7 +241,19 @@ public struct OutgoingMessage: Codable, Hashable, Sendable {
         return copy
     }
 
-    public func belongs(to current: Target) -> Bool { target == current || target.resolves(to: current) }
+    public func belongs(to current: Target) -> Bool {
+        guard target.sessionId == nil, let id = current.durableSessionID else {
+            return target.sameDurableIdentity(as: current) || target.resolves(to: current)
+        }
+        var candidate = target
+        candidate.sessionId = id
+        guard candidate.sameDurableIdentity(as: current) || candidate.resolves(to: current) else { return false }
+        if let nativeSendIntent {
+            return !hasOriginalSendIdentity && nativeSendIntent.matches(self) && nativeSendIntent.value()?.string("session_id") == id
+        }
+        guard let intent = originalSendIntent(), SendReceiptRecovery.matches(self, intent) else { return false }
+        return intent.value()?.string("session_id") == id
+    }
     public var blocksSending: Bool { status == "sending" || status == "uncertain" && !deliveryDismissed }
     /// Its delivery needs review: the message offers Review, and Check delivery while uncertain.
     public var recoverable: Bool { status == "failed" || status == "uncertain" }
@@ -270,9 +282,8 @@ public struct OutgoingReceiptProbe: Sendable {
 extension Target {
     /// Only the initial blank conversation can acquire an identity under the same verified run.
     public func resolves(to current: Target) -> Bool {
-        agentId.isEmpty && current.agentId.isEmpty && archiveId.isEmpty && current.archiveId.isEmpty && conversation.isEmpty &&
-            !current.conversation.isEmpty && connectionId == current.connectionId && computerId == current.computerId &&
-            session == current.session && run == current.run
+        agentId.isEmpty && current.agentId.isEmpty && archiveId.isEmpty && current.archiveId.isEmpty &&
+            !run.isEmpty && conversation.isEmpty && !current.conversation.isEmpty && run == current.run && sameSessionSlot(as: current)
     }
 
     public var machineKey: MachineKey { MachineKey(connectionId: connectionId, computerId: computerId) }
@@ -282,7 +293,7 @@ extension Target {
         Target(computerId: computerId ?? self.computerId, session: session ?? self.session, run: run ?? self.run,
                conversation: conversation ?? self.conversation, connectionId: connectionId ?? self.connectionId,
                archiveId: archiveId ?? self.archiveId, agentId: agentId ?? self.agentId,
-               parentConversation: parentConversation ?? self.parentConversation)
+               parentConversation: parentConversation ?? self.parentConversation, sessionId: sessionId)
     }
 }
 
@@ -438,6 +449,7 @@ public struct MessageState: Codable, Hashable, Sendable {
     public var contextOperations: [ContextOperation] = []
     public var sessionActions: [SessionAction] = []
     public var conversationIndex: [IndexedConversation] = []
+    public var legacyIdentityConflicts: LegacySessionIdentityConflicts?
     public var terminalBuffers: [TerminalBuffer] = []
     public var machineAliases: [MachineAlias] = []
     public var machineColors: [MachineColorOverride] = []
@@ -499,7 +511,7 @@ public struct MessageState: Codable, Hashable, Sendable {
         if added.isEmpty { return copy }
         let current = drafts.first { draft in
             draft.generation == origin.generation && draft.detachedId.isEmpty && draft.status == "editing" &&
-                (draft.target == origin.target || origin.target.resolves(to: draft.target) ||
+                (draft.target.sameDurableIdentity(as: origin.target) || origin.target.resolves(to: draft.target) ||
                  ContextPolicies.clearMoved(self, origin.target, draft.target) || ActionDraftPolicies.moved(self, origin.target, draft.target))
         }
         var restored = current ?? origin
@@ -511,8 +523,26 @@ public struct MessageState: Codable, Hashable, Sendable {
         return copy
     }
 
-    public func enqueue(_ draft: Draft, requestId: String, at: Double, sendIntent: SendIntent? = nil, nativeSendIntent: NativeSendIntent? = nil) throws -> MessageState {
-        guard draft.target.archiveId.isEmpty else { throw ZerusError.invalid("Archived conversations are read-only.") }
+    public func pendingSessionAction(_ target: Target) -> Bool {
+        sessionActions.contains { $0.blocksSending && $0.target.sameDurableIdentity(as: target) }
+    }
+
+    public func pendingAttachmentSelection(_ target: Target) -> Bool {
+        pickerDraft?.target.sameDurableIdentity(as: target) == true
+    }
+
+    public func composerDraft(_ target: Target, questionId: String = "", hash: String = "") -> Draft? {
+        drafts.first {
+            $0.target.sameDurableIdentity(as: target) &&
+                $0.questionId == questionId && $0.questionHash == hash && $0.detachedId.isEmpty
+        }
+    }
+
+    public func enqueue(_ draft: Draft, requestId: String, at: Double, sendIntent: SendIntent? = nil,
+                        nativeSendIntent: NativeSendIntent? = nil, currentTarget: Target? = nil) throws -> MessageState {
+        let target = currentTarget ?? draft.target
+        guard draft.target.sameDurableIdentity(as: target) else { throw ZerusError.mismatch("The selected conversation changed.") }
+        guard target.archiveId.isEmpty else { throw ZerusError.invalid("Archived conversations are read-only.") }
         guard draft.detachedId.isEmpty, draft.questionId.isEmpty, draft.status == "editing" else {
             throw ZerusError.invalid("Review this draft before sending.")
         }
@@ -520,25 +550,26 @@ public struct MessageState: Codable, Hashable, Sendable {
             throw ZerusError.invalid("Write a message or attach a file.")
         }
         guard draft.text.utf8.count <= AttachmentPolicy.maxTextBytes else { throw ZerusError.invalid("Messages can contain at most 64 KiB of text.") }
-        guard !sessionActions.contains(where: { $0.target == draft.target && $0.blocksSending }) else {
+        guard !pendingSessionAction(target) else {
             throw ZerusError.invalid("Resolve the pending session action first.")
         }
-        guard !contextOperations.contains(where: { ContextPolicies.sameSessionRun($0.target, draft.target) && $0.blocksSending }) else {
+        guard !contextOperations.contains(where: { ContextPolicies.sameSessionRun($0.target, target) && $0.blocksSending }) else {
             throw ZerusError.invalid("Check the pending context command before sending.")
         }
-        guard !outgoing.contains(where: { $0.belongs(to: draft.target) && $0.blocksSending }) else {
+        guard !outgoing.contains(where: { $0.belongs(to: target) && $0.blocksSending }) else {
             throw ZerusError.invalid("Check the previous delivery before sending again.")
         }
-        guard pickerDraft?.target != draft.target else { throw ZerusError.invalid("Wait for the selected files to finish importing.") }
+        guard !pendingAttachmentSelection(target) else { throw ZerusError.invalid("Wait for the selected files to finish importing.") }
         guard !outgoing.contains(where: { $0.requestId == requestId }) else { throw ZerusError.invalid("This request already exists.") }
         if let current = drafts.first(where: { $0.key == draft.key }), current.revision != draft.revision {
             throw ZerusError.invalid("The draft changed. Review it before sending.")
         }
         try AttachmentPolicy.selection(draft.attachments)
-        let message = OutgoingMessage(requestId: requestId, target: draft.target, text: draft.text, attachments: draft.attachments, createdAt: at, sendIntent: sendIntent, nativeSendIntent: nativeSendIntent)
+        let message = OutgoingMessage(requestId: requestId, target: target, text: draft.text, attachments: draft.attachments, createdAt: at, sendIntent: sendIntent, nativeSendIntent: nativeSendIntent)
         guard sendIntent == nil || SendReceiptRecovery.matches(message, sendIntent!) else { throw ZerusError.invalid("The saved message details changed before sending.") }
         guard nativeSendIntent == nil || sendIntent == nil && nativeSendIntent!.matches(message) else { throw ZerusError.invalid("The saved message details changed before sending.") }
         var cleared = draft
+        cleared.target = target
         cleared.text = ""
         cleared.attachments = []
         cleared.revision = UUID().uuidString.lowercased()
@@ -552,8 +583,8 @@ public struct MessageState: Codable, Hashable, Sendable {
 
     public func resolveConversation(from: Target, to: Target) -> MessageState {
         guard from.resolves(to: to),
-              let editor = drafts.first(where: { $0.target == from && $0.questionId.isEmpty && $0.detachedId.isEmpty && $0.status == "editing" }),
-              !drafts.contains(where: { $0.target == to && $0.questionId.isEmpty && $0.detachedId.isEmpty }) else { return self }
+              let editor = drafts.first(where: { $0.target.sameDurableIdentity(as: from) && $0.questionId.isEmpty && $0.detachedId.isEmpty && $0.status == "editing" }),
+              !drafts.contains(where: { $0.target.sameDurableIdentity(as: to) && $0.questionId.isEmpty && $0.detachedId.isEmpty }) else { return self }
         var copy = self
         copy.drafts = drafts.map { draft in
             guard draft.key == editor.key else { return draft }
@@ -574,7 +605,7 @@ public struct MessageState: Codable, Hashable, Sendable {
 public enum ContextPolicies {
     public static func sameSession(_ a: Target, _ b: Target) -> Bool {
         a.agentId.isEmpty && b.agentId.isEmpty && a.archiveId.isEmpty && b.archiveId.isEmpty &&
-            a.connectionId == b.connectionId && a.computerId == b.computerId && a.session == b.session
+            a.sameSessionSlot(as: b)
     }
 
     public static func sameSessionRun(_ a: Target, _ b: Target) -> Bool { sameSession(a, b) && a.run == b.run }
@@ -599,6 +630,7 @@ public enum ActionDraftPolicies {
         action.status == "completed" && ["rename", "resume"].contains(action.operation) && action.target == from && action.resultTarget == to &&
             from.agentId.isEmpty && to.agentId.isEmpty && from.archiveId.isEmpty && to.archiveId.isEmpty &&
             from.connectionId == to.connectionId && from.computerId == to.computerId && !from.conversation.isEmpty &&
+            (from.sessionId == nil || (from.durableSessionID != nil && from.durableSessionID == to.durableSessionID)) &&
             from.conversation == to.conversation
     }
 

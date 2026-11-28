@@ -481,7 +481,7 @@ public enum MessageChanges {
         guard let committed = written.drafts.first(where: { $0.attachments.contains { addedIds.contains($0.id) } }) else { return state }
         let current = state.drafts.first { draft in
             draft.generation == origin.generation && draft.detachedId.isEmpty && draft.status == "editing" &&
-                (draft.target == origin.target || origin.target.resolves(to: draft.target) ||
+                (draft.target.sameDurableIdentity(as: origin.target) || origin.target.resolves(to: draft.target) ||
                  ContextPolicies.clearMoved(state, origin.target, draft.target) || ActionDraftPolicies.moved(state, origin.target, draft.target))
         }
         var recovered: Draft

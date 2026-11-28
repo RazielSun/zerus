@@ -210,7 +210,9 @@ public struct RelayClient: Sendable {
     }
 
     /// One campaign, including the original journal read, fallback and durable settlement.
-    public func checkDelivery(_ connection: Connection, message: OutgoingMessage, intent: SendIntent?, limit: Duration = .seconds(45), nativeOutcomeSupported: Bool = false) async throws -> SendReceiptCheck {
+    public func checkDelivery(_ connection: Connection, message: OutgoingMessage, intent: SendIntent?, limit: Duration = .seconds(45),
+                              nativeOutcomeSupported: Bool = false, currentTarget: Target? = nil) async throws -> SendReceiptCheck {
+        if let currentTarget, !message.belongs(to: currentTarget) { return .unconfirmed }
         guard limit > .zero, limit <= .seconds(45) else { throw ZerusError.invalid("Invalid receipt deadline.") }
         let parts = limit.components
         let deadline = SendReceiptRecovery.now + Double(parts.seconds) + Double(parts.attoseconds) / 1e18
@@ -292,6 +294,9 @@ public struct RelayClient: Sendable {
             }
         } else if !activity.string("agent_id").isEmpty {
             throw ZerusError.mismatch("Computer returned a child conversation for the parent.")
+        } else if target.archiveId.isEmpty, target.sessionId != nil,
+                  target.durableSessionID != activity.string("session_id") {
+            throw ZerusError.mismatch("Computer returned a different session identity.")
         }
         if !target.archiveId.isEmpty {
             guard activity.string("archive_id") == target.archiveId, activity.string("name") == target.session else {

@@ -168,7 +168,7 @@ extension ConversationModel {
     }
 
     func removeAttachment(_ target: Target, id: String) async {
-        guard target.archiveId.isEmpty, messageState.pickerDraft?.target != target else { return }
+        guard target.archiveId.isEmpty, !messageState.pendingAttachmentSelection(target) else { return }
         if continuation?.draft.target == target { cancelCompactContinuation() }
         let current = draft(target)
         guard current.status == "editing" else { return }
