@@ -539,7 +539,7 @@ mod tests {
             "CronCreate",
             json!({"cron":CRON}),
             json!({
-                "id":"10000001","recurring":true,"durable":false,"nextFireAt":NOW+3600_000
+                "id":"10000001","recurring":true,"durable":false,"nextFireAt":NOW+3_600_000
             }),
         ));
         schedule(&mut state);
@@ -548,7 +548,7 @@ mod tests {
             {"id":"10000002","schedule":"30 8 * * *","recurring":false,"prompt":"ordinary test"}
         ])));
         assert_eq!(state.jobs["10000001"].mode, Mode::Fixed);
-        assert_eq!(state.jobs["10000001"].next_ms, Some(NOW + 3600_000));
+        assert_eq!(state.jobs["10000001"].next_ms, Some(NOW + 3_600_000));
         assert_eq!(state.jobs["10000002"].mode, Mode::DynamicWakeup);
         assert_eq!(state.jobs["10000002"].next_ms, Some(NOW + 600_000));
         state.observe(&tool(
@@ -609,7 +609,7 @@ mod tests {
             "CronCreate",
             json!({"cron":CRON}),
             json!({
-                "id":"10000001","recurring":true,"durable":true,"nextFireAt":NOW+3600_000
+                "id":"10000001","recurring":true,"durable":true,"nextFireAt":NOW+3_600_000
             }),
         ));
         let project = "/example/project";
@@ -633,7 +633,7 @@ mod tests {
             NOW,
         );
         assert_eq!(jobs.keys().collect::<Vec<_>>(), ["10000001"]);
-        assert_eq!(jobs["10000001"].next_ms, Some(NOW + 3600_000));
+        assert_eq!(jobs["10000001"].next_ms, Some(NOW + 3_600_000));
         let mut changed = expected;
         changed["cron"] = json!("33 4 * * *");
         let mut jobs = BTreeMap::new();
