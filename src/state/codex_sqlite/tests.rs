@@ -472,6 +472,17 @@ fn changing_writer() {
         3,
         "every bounded attempt sees a real native commit"
     );
+    let actions: Vec<Value> = fs::read_to_string(writer.home.join("actions.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(actions.len(), 3, "only the three controlled commits ran");
+    assert_eq!(
+        stamps(&writer.home),
+        actions.last().unwrap()["stamps"],
+        "refusal preserves main, WAL and SHM after the original writer's last commit"
+    );
     assert_removed(&directories);
     writer.finish();
 }
