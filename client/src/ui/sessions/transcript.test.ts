@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildTranscript, mergeAttachmentMessages, mergeMessages, createActivityProjections, localFileAvailable, mergeLocal, createTranscriptProjection, toolPreview, TOOL_PREVIEW_SCAN } from "./transcript";
+import { buildTranscript, mergeAttachmentMessages, createActivityProjections, localFileAvailable, mergeLocal, createTranscriptProjection, toolPreview, TOOL_PREVIEW_SCAN } from "./transcript";
 import type { ActivityEvent, EventAttachment, LocalMessage } from "../../types";
 import type { ActivityItem, MediaMessage } from "./types";
 import { cardTarget, rowScope } from "./attachment-card";
@@ -11,32 +11,6 @@ const local = (status: "sending" | "error" | "sent", uncertain = false, extra: P
   id: `l-${status}-${uncertain}`, text: "hello", status, attachments: [], run_id: "r", conversation_id: "c",
   submitted_at: 1_793_000_000, error: status === "error" ? "hgs: refused" : "", uncertain, message_id: null, submitted_text: null, source: null, voice: null,
   ...extra,
-});
-
-it("promotes the same streamed Codex prompt when its append proof arrives", () => {
-  const request = "78456006-9c7c-4ee9-bab7-893489a3a29a";
-  const first: ActivityEvent = { type: "UserPromptSubmit", seq: 7, at: 2, run_id: "run", detail: "equal", message_text: "equal" };
-  const manual: ActivityEvent = { ...first, seq: 8, at: 3 };
-  const proof: ActivityEvent = { ...first, conversation_id: "conversation", codex_terminal_request_id: request };
-  const streamed = [first, manual];
-  expect(mergeMessages(streamed, { message_events: [proof] })).toEqual([proof, manual]);
-  expect(mergeMessages(streamed, { message_events: [{ ...proof, run_id: "replaced" }] })).toBe(streamed);
-  expect(mergeMessages(streamed, { message_events: [{ ...proof, at: 1 }] })).toBe(streamed);
-
-  const scope = { run_id: "run", conversation_id: "conversation" };
-  const terminalOnly = [{ ...scope, request_id: request, preview: "equal", queued_at: 1, attachments: [] }];
-  const projection = createTranscriptProjection();
-  const rows = (message_events: ActivityEvent[]) =>
-    projection.build(streamed, { ...scope, message_events }, [], [], [], { terminalOnly, terminalScope: scope });
-  expect(rows([])).toMatchObject([
-    { id: `local-${request}`, receipt: "Submitted to terminal" },
-    { id: "s7", receipt: "Sent" },
-    { id: "s8", receipt: "Sent" },
-  ]);
-  expect(rows([proof])).toMatchObject([
-    { id: `local-${request}`, receipt: "Submitted to terminal" },
-    { id: "s8", receipt: "Sent" },
-  ]);
 });
 
 it("keeps Claude's queued file receipt across reload without matching equal native text", () => {
@@ -1038,6 +1012,37 @@ it("keeps a Codex attachment receipt separate when the equal native prompt lacks
     { body: receipt.detail, attachments: [{ request_id: receipt.message_id }] },
     { id: "s1", body: native.detail, attachments: undefined },
   ]);
+});
+
+it("groups a busy Codex match for display without changing the original's delivery or losing a native prompt", () => {
+  const scope = { run_id: "run", conversation_id: "conversation" };
+  const request = "78456006-9c7c-4ee9-bab7-893489a3a29a";
+  // The first native prompt may be the equal manual input after a swallowed
+  // desktop Enter. The match does not assign the original's request to it.
+  const first: ActivityEvent = { ...scope, type: "UserPromptSubmit", seq: 7, at: 101, detail: "equal" };
+  const later = { ...first, seq: 8, at: 103 };
+  const native = [first, later];
+  const match = { request_id: request, native_seq: 7, submitted_at: 100, has_files: false };
+  const summary = { ...scope, codex_busy_activity_matches: [match] };
+  const original = local("error", true, { ...scope, id: request, text: "equal", submitted_at: 100,
+    source: "zerus_terminal_status" });
+  const projection = createTranscriptProjection();
+  const rows = (frame: Record<string, unknown>) => projection.build(native, frame, [original]);
+  expect(rows(scope)).toHaveLength(3);
+  expect(rows(summary)).toMatchObject([
+    { id: `local-${request}`, local: { uncertain: true, actions: ["inspect", "delete"] },
+      codexBusyMatch: { body: "equal" } },
+    { id: "s8", receipt: "Sent" },
+  ]);
+  expect(rows({ ...summary, run_id: "replacement" })).toHaveLength(3);
+  expect(createTranscriptProjection().build(native, summary)).toMatchObject([
+    { id: `local-${request}`, receipt: "Submitted to terminal", codexBusyMatch: { body: "equal" } },
+    { id: "s8", receipt: "Sent" },
+  ]);
+  expect(createTranscriptProjection().build(native, { ...scope,
+    codex_busy_activity_matches: [{ ...match, request_id: "3ece5afe-1a66-4d09-b52e-2883de996d11" }, match],
+  }, [original])).toHaveLength(3);
+  expect(first.codex_terminal_request_id).toBeUndefined();
 });
 
 it("keeps the full bounded page of hydrated transport acknowledgements eligible for exact binding", () => {

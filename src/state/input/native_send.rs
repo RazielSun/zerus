@@ -706,21 +706,20 @@ mod tests {
         let enter_at = now();
 "#,
             "    let mut codex_append = None;\n",
-            r#"            if let Some(witness) = codex_activity {
-                if let Some(turn) = witness.active_turn() {
-                    receipt["codex_terminal_append_candidate_turn"] = turn.clone();
-                    codex_append = Some((witness, enter_at, enter_clock));
-                } else if let Some(turn) = witness.turn_after(enter_at, enter_clock) {
+            r#"            if let Some(mut witness) = codex_activity {
+                if let Some(turn) = witness.turn_after(enter_at, enter_clock) {
                     receipt["codex_terminal_turn_id"] = turn;
+                } else if let Some(turn) = witness.active_turn().cloned() {
+                    codex_append = Some((witness, turn, enter_at, enter_clock));
                 }
             }
 "#,
-            r#"    if let Some((witness, enter_at, enter_clock)) = codex_append {
+            r#"    if let Some((witness, turn, enter_at, enter_clock)) = codex_append {
         // Codex's prompt hook takes Root before the in-turn user row appears.
-        // The submitted receipt is durable; this proof only changes Activity.
+        // The submitted receipt is durable. The match only groups Activity.
         drop(guard.take());
         if let Some(append_at) = witness.append_after(&text, enter_at, enter_clock) {
-            let _ = journal::bind_codex_terminal_append(&record, &request_id, enter_at, append_at);
+            let _ = journal::codex_busy::record_match(&record, &receipt, &turn, enter_at, append_at);
         }
     }
 "#,

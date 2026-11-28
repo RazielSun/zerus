@@ -1,5 +1,5 @@
-//! Capture the original Codex turn from the rollout while Send owns Root.
-//! A later hook can only consume this witness, never supply a missing one.
+//! Observe the Codex rollout from the original Send boundary. A new turn has
+//! its own identity. An append to an existing turn only supports presentation.
 use super::{codex_header, codex_turn, stamp, text, timestamp};
 use crate::state::string;
 use serde_json::Value;
@@ -47,10 +47,8 @@ impl BeforeEnter {
         }
         let active_turn = (record["activity"] == "busy")
             .then(|| active_turn(&mut file, offset))
-            .flatten();
-        if stamp(&file)? != before {
-            return None;
-        }
+            .flatten()
+            .filter(|_| stamp(&file) == Some(before));
         Some(Self {
             file,
             path: path.into(),
@@ -97,7 +95,7 @@ impl BeforeEnter {
     }
 
     pub(in crate::state::input) fn turn_after(
-        mut self,
+        &mut self,
         enter_at: f64,
         started: Instant,
     ) -> Option<Value> {

@@ -570,32 +570,18 @@ const MESSAGE_TYPES = new Set(["SessionCleared", "UserPromptSubmit", "UserPrompt
 export function mergeMessages(given: readonly ActivityEvent[], summary?: Record<string, unknown>): readonly ActivityEvent[] {
   if (!Array.isArray(summary?.message_events) || !summary.message_events.length) return given;
   const events = [...given];
-  const known = new Map(given.map((event, index) => [eventKey(event), index]));
-  let promoted = false;
+  const known = new Set(given.map(eventKey));
   for (const value of summary.message_events.slice(-100)) {
     if (!value || typeof value !== "object") continue;
     const message = value as ActivityEvent;
     if (!MESSAGE_TYPES.has(message.type ?? "") || childEvent(message)
       || typeof message.seq !== "number" || !Number.isSafeInteger(message.seq) || message.seq <= 0) continue;
     const key = eventKey(message);
-    const index = known.get(key);
-    if (index !== undefined) {
-      const existing = events[index];
-      const request = codexTerminalReceiptId(message);
-      // The bounded summary can carry proof added after the journal event arrived.
-      if (request && !existing.codex_terminal_request_id && existing.type === message.type
-        && existing.at === message.at && existing.run_id === message.run_id
-        && (!existing.conversation_id || existing.conversation_id === message.conversation_id)
-        && !childEvent(existing) && ordinaryTurn(existing)) {
-        events[index] = { ...existing, codex_terminal_request_id: request, conversation_id: message.conversation_id };
-        promoted = true;
-      }
-      continue;
-    }
-    known.set(key, events.length);
+    if (known.has(key)) continue;
+    known.add(key);
     events.push(message);
   }
-  if (events.length === given.length && !promoted) return given;
+  if (events.length === given.length) return given;
   if (events.every(event => typeof event.seq === "number" && event.seq > 0)) events.sort((a, b) => a.seq! - b.seq!);
   else if (events.every(event => typeof event.at === "number" && Number.isFinite(event.at) && event.at > 0)) events.sort((a, b) => a.at! - b.at!);
   return events;
@@ -1047,6 +1033,49 @@ const outgoing = (item: TranscriptItem): item is ActivityItem =>
 
 const TERMINAL_RECEIPT = Symbol("transport-only Activity receipt");
 type TerminalReceiptItem = ActivityItem & { [TERMINAL_RECEIPT]?: true };
+
+/** Group presentation only. Every selected native prompt still has one row,
+ * and the original's delivery label and actions come from its own record. */
+function groupCodexBusyActivity(items: TranscriptItem[], events: readonly ActivityEvent[],
+  summary: Record<string, unknown> | undefined, scope: OutboxIdentity | undefined,
+  discarded: ReadonlySet<string>): TranscriptItem[] {
+  const matches = summary?.codex_busy_activity_matches;
+  const run = summary?.run_id, conversation = summary?.conversation_id;
+  if (!Array.isArray(matches) || !run || !conversation
+    || (scope && (scope.run_id !== run || scope.conversation_id !== conversation))) return items;
+  const prompts = new Set(events.flatMap(event => event.type === "UserPromptSubmit"
+    && (!event.source || event.source === "journal") && event.run_id === run
+    && (!event.conversation_id || event.conversation_id === conversation)
+    && !event.inherited_from && !childEvent(event) && ordinaryTurn(event)
+    && !codexTerminalReceiptId(event) && !event.activity_display_key ? [eventKey(event)] : []));
+  const byId = new Map(items.map(item => [item.id, item]));
+  const groups = new Map<string, TranscriptItem>(), consumed = new Set<string>(), requests = new Set<string>();
+  for (const match of matches.slice(0, 64)) {
+    const request = match?.request_id;
+    const submittedAt = match?.submitted_at;
+    if (typeof request !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(request)
+      || discarded.has(request) || requests.has(request)
+      || !Number.isSafeInteger(match.native_seq) || match.native_seq <= 0
+      || typeof submittedAt !== "number" || !Number.isFinite(submittedAt) || submittedAt <= 0
+      || typeof match.has_files !== "boolean") continue;
+    const nativeId = `s${match.native_seq}`;
+    const native = byId.get(nativeId);
+    if (!prompts.has(nativeId) || native?.kind !== "user" || consumed.has(nativeId)) continue;
+    const localId = `local-${request}`;
+    const original = byId.get(localId) ?? byId.get(`r${request}`);
+    if ((original && original.kind !== "user") || (match.has_files && !original?.attachments?.length)) continue;
+    const row: ActivityItem = original ?? {
+      id: localId, kind: "user", at: timeText(submittedAt), body: native.body,
+      bodyTruncated: native.bodyTruncated, receipt: tr("Submitted to terminal"),
+    };
+    groups.set(original?.id ?? nativeId, { ...row,
+      codexBusyMatch: { body: native.body, bodyTruncated: native.bodyTruncated, at: native.at },
+    });
+    consumed.add(nativeId);
+    requests.add(request);
+  }
+  return groups.size ? items.flatMap(item => groups.get(item.id) ?? (consumed.has(item.id) ? [] : [item])) : items;
+}
 const terminalReceipt = (item: ActivityItem) => (item as TerminalReceiptItem)[TERMINAL_RECEIPT] === true;
 const evidenceOrder = (item: ActivityItem) => item.outbox ? 0 : item.local || terminalReceipt(item) ? 1 : 2;
 
@@ -1274,9 +1303,10 @@ export function createTranscriptProjection() {
         ...queued.map(row => [`local-${row.request_id}`, row.queued_at ?? 0] as const),
         ...local.filter(row => row.source !== "hgs_voice").map(row => [`local-${row.id}`, row.submitted_at] as const),
       ]);
-      if (!active.size && !positions.size) return items;
+      const grouped = groupCodexBusyActivity(items, verified, summary, scope, discarded);
+      if (!active.size && !positions.size) return grouped;
       const times = new Map(verified.map(event => [event.activity_display_key as string || eventKey(event), eventAt(event)]));
-      return placeOriginals(positions, items, active, discarded, conflicts, times);
+      return placeOriginals(positions, grouped, active, discarded, conflicts, times);
     },
   };
 }

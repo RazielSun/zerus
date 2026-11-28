@@ -1494,6 +1494,39 @@ it("shows terminal-only Send recovery in Activity and uses guarded local actions
 });
 
 
+it("shows a busy Codex text match and its native record without confirming delivery", async () => {
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(400);
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
+  onTestFinished(() => { height.mockRestore(); width.mockRestore(); });
+  const row: ViewRow = { ...fixtureRow("Busy Codex"), name: "codex/example/busy", agent: "codex" };
+  const request = uuid(99902), detail = "An independently typed equal input.";
+  const scope = { run_id: row.run_id!, conversation_id: row.conversation_id! };
+  const original: LocalMessage = { ...scope, id: request, text: detail, status: "error", attachments: [],
+    submitted_at: 100, error: "Delivery not confirmed", uncertain: true, message_id: null,
+    submitted_text: null, source: "zerus_terminal_status", voice: null };
+  const view = { ...sessionComposer(row), available: true, local: [original] };
+  vi.mocked(bridge.composerOpen).mockResolvedValue(view);
+  const key = (await open(row)).slice(1);
+  const native = { ...scope, seq: 7, type: "UserPromptSubmit", at: 101, detail };
+  receive({ ...emptyBatch(), activity: [
+    { computer: "", key, kind: "replace", payload: { events: [native], cursor: 7 } },
+    { computer: "", key, kind: "state", payload: { rev: 2, value: { ...scope,
+      codex_busy_activity_matches: [{ request_id: request, native_seq: 7, submitted_at: 100, has_files: false }],
+    } } },
+  ] });
+  const originalRow = () => host.querySelector(`#item-local-${request}`);
+  await vi.waitFor(() => expect(host.querySelectorAll(".act-msg.k-user")).toHaveLength(1));
+  expect(originalRow()?.querySelector(".act-stamp")?.textContent).toBe("Delivery not confirmed");
+  expect(originalRow()?.querySelector(".act-receipt")).toBeNull();
+  const disclosure = [...originalRow()!.querySelectorAll("button")]
+    .find(button => button.textContent?.trim() === "Matched by text in the same Codex turn")!;
+  expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+  disclosure.click();
+  expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+  expect(originalRow()?.textContent).toContain("The match does not confirm delivery of the Zerus send.");
+  expect(originalRow()?.textContent).toContain("Codex input at");
+});
+
 it("Plan queue production Activity reveals the unmounted exact original and cancels a stale jump", async () => {
   // Happy DOM supplies geometry only. Activity, its real TanStack virtualizer,
   // index, bridge, measured-offset path and reading anchor are not mocked.

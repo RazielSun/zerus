@@ -65,9 +65,10 @@ class NativeCodexInput(unittest.TestCase):
         if self._testMethodName in (
             'test_terminal_activity_binds_each_receipt_to_its_own_native_prompt',
             'test_terminal_activity_does_not_bind_manual_prompt_after_missed_hook',
-            'test_busy_terminal_activity_binds_exact_original_append',
+            'test_busy_terminal_activity_groups_first_matching_append',
             'test_busy_terminal_activity_keeps_concurrent_different_manual_input',
             'test_busy_terminal_activity_keeps_two_rows_after_a_window_miss',
+            'test_busy_terminal_activity_equal_manual_input_never_confirms_send',
         ):
             command = shlex.join(['env', f'HGS_SESSION={self.name}', f'HGS_RUN_ID={self.run_id}',
                                   f'HGS_STATE_DIR={self.state}', f'HGS_CONFIG_DIR={self.root / "config"}',
@@ -273,16 +274,19 @@ class NativeCodexInput(unittest.TestCase):
     def test_ordered_manual_send_appends_behind_older_native_input_after_desktop_ack(self):
         self.held_tool_manual_send(ordered=True, earlier=True)
 
-    def test_busy_terminal_activity_binds_exact_original_append(self):
-        self.held_tool_manual_send(ordered=False, earlier=False, activity_proof='exact')
+    def test_busy_terminal_activity_groups_first_matching_append(self):
+        self.held_tool_manual_send(ordered=False, earlier=False, activity_match='exact')
 
     def test_busy_terminal_activity_keeps_concurrent_different_manual_input(self):
-        self.held_tool_manual_send(ordered=False, earlier=False, activity_proof='manual')
+        self.held_tool_manual_send(ordered=False, earlier=False, activity_match='manual')
 
     def test_busy_terminal_activity_keeps_two_rows_after_a_window_miss(self):
-        self.held_tool_manual_send(ordered=False, earlier=False, activity_proof='miss')
+        self.held_tool_manual_send(ordered=False, earlier=False, activity_match='miss')
 
-    def held_tool_manual_send(self, ordered, earlier, activity_proof=None):
+    def test_busy_terminal_activity_equal_manual_input_never_confirms_send(self):
+        self.held_tool_manual_send(ordered=False, earlier=False, activity_match='equal-manual')
+
+    def held_tool_manual_send(self, ordered, earlier, activity_match=None):
         import hashlib
         import base64
         # Hold the first actual tool call until the regular guarded Send finishes.
@@ -335,6 +339,8 @@ class NativeCodexInput(unittest.TestCase):
         content = b'private same-turn attachment'
         request = self.payload(text='Read the same-turn file', attachments=[dict(name='turn.txt', mime='text/plain',
                                     data_base64=base64.b64encode(content).decode())])
+        if activity_match == 'equal-manual':
+            request.update(text='An independently typed equal input.', attachments=[])
         def guarded(flag, body):
             body = dict(body, only_when_idle=True)
             until = time.monotonic() + 6
@@ -353,33 +359,57 @@ class NativeCodexInput(unittest.TestCase):
             self.assertFalse(json.loads(details.stdout).get('input_queue'))
         send = (lambda body: guarded('--codex-ordered-turn',body)) if ordered else self.send
         manual = 'A different concurrent private Terminal input.'
-        if activity_proof:
+        if activity_match:
             from concurrent.futures import ThreadPoolExecutor
 
-            if activity_proof == 'miss':
+            if activity_match == 'miss':
                 (self.root / 'delay-prompt-hook').touch()
+            if activity_match == 'equal-manual':
+                # Acknowledge one Enter without forwarding it to the private
+                # real Codex pane. Every other call uses the fixture's tmux.
+                tmux = self.bin / 'tmux'
+                original_tmux = tmux.rename(self.bin / 'fixture-tmux')
+                swallowed = self.root / 'swallowed-enter'
+                enter_args = shlex.quote(f' send-keys -t {self.pane} Enter ')
+                self.script('tmux', f'#!/bin/sh\ncase " $* " in *{enter_args})\n'
+                            f'  if test ! -e {shlex.quote(str(swallowed))}; then\n'
+                            f'    touch {shlex.quote(str(swallowed))} && exit 0\n'
+                            f'  fi\n;; esac\nexec {shlex.quote(str(original_tmux))} "$@"\n')
             receipt_file = self.state / 'input_receipts' / f'{request["request_id"]}.json'
             def submitted():
                 try:
-                    return json.loads(receipt_file.read_bytes())['status'] == 'submitted'
+                    data = json.loads(receipt_file.read_bytes())
+                    return data if data['status'] == 'submitted' else None
                 except FileNotFoundError:
-                    return False
+                    return None
             with ThreadPoolExecutor(max_workers=1) as worker:
                 pending = worker.submit(send, request)
                 self.wait_for(submitted)
-                if activity_proof == 'manual':
+                if activity_match == 'manual':
                     self.tmux('send-keys', '-l', '-t', self.pane, manual)
                     self.wait_for(lambda: manual in self.screen())
                     time.sleep(.2)
                     self.tmux('send-keys', '-t', self.pane, 'Enter')
+                if activity_match == 'equal-manual':
+                    self.assertTrue(swallowed.exists())
+                    self.assertNotIn(request['text'], Path(self.record['transcript']).read_text())
+                    self.tmux('send-keys', '-t', self.pane, 'C-a', 'C-k')
+                    self.wait_for(lambda: request['text'] not in self.screen())
+                    self.tmux('send-keys', '-l', '-t', self.pane, request['text'])
+                    self.wait_for(lambda: request['text'] in self.screen())
+                    self.tmux('send-keys', '-t', self.pane, 'Enter')
                 release_tool.touch()
                 receipt = pending.result(timeout=15)
+            self.assertEqual(receipt, submitted())
         else:
             receipt = send(request)
         self.assertEqual((receipt['status'], receipt['transport'], receipt['request_id']),
                          ('submitted','codex_queue' if earlier else 'terminal',request['request_id']))
         self.assertEqual(receipt['conversation_id'], self.conversation_id)
-        self.assertEqual(Path(receipt['attachments'][0]['path']).read_bytes(), content)
+        if activity_match == 'equal-manual':
+            self.assertEqual(receipt['attachments'], [])
+        else:
+            self.assertEqual(Path(receipt['attachments'][0]['path']).read_bytes(), content)
         if earlier:
             # Lose the first successful acknowledgement. The exact outbox
             # status reader and same-UUID duplicate cannot offer it again.
@@ -418,17 +448,25 @@ class NativeCodexInput(unittest.TestCase):
         self.assertEqual(turns[receipt['submitted_text']], turns[hold])
         self.assertNotIn(blocked['text'], turns)
         self.assertNotIn(typed, turns)
-        if activity_proof:
-            def prompts():
+        if activity_match:
+            def inspect():
                 output = subprocess.check_output([str(test_input.HGS), 'inspect', self.name], env=self.env, timeout=15)
-                return [event for event in json.loads(output)['message_events'] if event['type'] == 'UserPromptSubmit']
+                return json.loads(output)
+
+            def prompts():
+                return [event for event in inspect()['message_events'] if event['type'] == 'UserPromptSubmit']
 
             self.wait_for(lambda: any(event.get('message_text') == receipt['submitted_text'] for event in prompts()))
             sent = [event for event in prompts() if event.get('message_text') == receipt['submitted_text']]
             self.assertEqual(len(sent), 1)
-            self.assertEqual(sent[0].get('codex_terminal_request_id'),
-                             None if activity_proof == 'miss' else request['request_id'])
-            if activity_proof == 'manual':
+            self.assertNotIn('codex_terminal_request_id', sent[0])
+            self.assertNotIn('codex_terminal_turn_id', receipt)
+            matches = inspect().get('codex_busy_activity_matches', [])
+            expected = [] if activity_match == 'miss' else [dict(native_seq=sent[0]['seq'],
+                request_id=request['request_id'], submitted_at=receipt['submitted_at'],
+                has_files=bool(receipt['attachments']))]
+            self.assertEqual(matches, expected)
+            if activity_match == 'manual':
                 self.wait_for(lambda: any(event.get('message_text') == manual for event in prompts()))
                 other, = [event for event in prompts() if event.get('message_text') == manual]
                 self.assertIsNone(other.get('codex_terminal_request_id'))
