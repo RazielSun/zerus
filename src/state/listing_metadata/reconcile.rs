@@ -61,7 +61,10 @@ impl Reconcile {
             // Only likely completed bindings are scheduled; canonical guards
             // recheck every fact under the original state writer protocol.
             let hint = &seed["record"];
-            if hint["phase"] != "ended" && hint["completion_reason"] != "clean_exit" {
+            if hint["phase"] != "ended"
+                && hint["completion_reason"] != "clean_exit"
+                && !archive::known_exit(hint)
+            {
                 continue;
             }
             let Some(_guard) = checked(storage::writer_until(until))? else {
