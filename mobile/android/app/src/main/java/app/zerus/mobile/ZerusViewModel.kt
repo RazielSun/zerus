@@ -1433,9 +1433,9 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         val raw=frame?.raw ?: return "No fresh settings inspection."
         val age=android.os.SystemClock.elapsedRealtimeNanos()-frame.settingsInspectionStartNanos
         if(frame.settingsInspectionStartNanos<=0 || age !in 0..10_000_000_000L) return "No fresh settings inspection."
-        if(retry!=null && (retry.original!=authorized || retry.target!=target || args.opt("model")!=retry.model || args.opt("effort")!=retry.effort || args.opt("expected_pending_id")!=retry.pendingId)) return "The authorized settings identity changed."
+        if(retry!=null && (retry.original!=authorized || !retry.target.sameDurableIdentity(target) || args.opt("model")!=retry.model || args.opt("effort")!=retry.effort || args.opt("expected_pending_id")!=retry.pendingId)) return "The authorized settings identity changed."
         if(frame.target != target || target.agentId.isNotBlank() || target.archiveId.isNotBlank() || authorized.operation != "settings" || authorized.status != "scheduled" || (authorized.applyAttemptId.isNotBlank() && retry==null) ||
-            authorized.target.connectionId != target.connectionId || authorized.target.computerId != target.computerId || authorized.target.session != target.session || authorized.target.conversation != target.conversation ||
+            authorized.target.connectionId != target.connectionId || authorized.target.computerId != target.computerId || authorized.target.sessionId != target.sessionId || authorized.target.conversation != target.conversation ||
             raw.string("name") != target.session || raw.string("run_id") != target.run || raw.string("conversation_id") != target.conversation ||
             raw.string("pending_settings_id") != authorized.pendingId || args.string("expected_pending_id") != authorized.pendingId || raw.string("settings_apply_when") != "now" || raw.string("phase") != "idle" || raw.string("activity") != "idle") return "The authorized settings identity changed."
         if("settings" !in relayOperations[target.connectionId].orEmpty() || "settings" !in machineOperations[MachineKey(target.connectionId,target.computerId)].orEmpty() || contextBlocked(target) || target.key in preparingTargets || outgoing.any { it.belongsTo(target) && it.blocksSending }) return "Resolve pending delivery first."
@@ -1475,7 +1475,8 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         val authorized=messageState.sessionActions.lastOrNull { action -> action.operation == "settings" && action.status == "scheduled" && action.pendingId == pending &&
             (action.applyAttemptId.isBlank() || scheduledSettingsRetry.tracks(action)) &&
             runCatching { JSONObject(action.arguments).string("expected_pending_id").isBlank() }.getOrDefault(false) &&
-            action.target.sameDurableIdentity(frame.target) } ?: return
+            action.target.connectionId == frame.target.connectionId && action.target.computerId == frame.target.computerId &&
+            action.target.sessionId == frame.target.sessionId && action.target.conversation == frame.target.conversation } ?: return
         val retry=if(authorized.applyAttemptId.isBlank()) null else {
             val child=messageState.sessionActions.find { it.requestId==authorized.applyAttemptId } ?: return
             scheduledSettingsRetry.inspect(authorized,child,frame.target,raw,frame.settingsInspectionStartNanos,android.os.SystemClock.elapsedRealtimeNanos(),true,online) ?: return

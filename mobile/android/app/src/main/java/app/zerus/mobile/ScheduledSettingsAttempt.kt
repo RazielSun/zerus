@@ -16,12 +16,12 @@ object ScheduledSettingsAttempt {
         if(retry==null) check(source.applyAttemptId.isBlank()) { "This authorized settings intent already has an attempt." }
         else {
             check(source==retry.original && source==authorized && state.sessionActions.any { it==retry.child } && source.applyAttemptId==retry.child.requestId) { "The scheduled settings proof changed." }
-            require(attempt.target==retry.target && expectedPendingId(attempt)==retry.pendingId)
+            require(attempt.target.sameDurableIdentity(retry.target) && expectedPendingId(attempt)==retry.pendingId)
             val pinned=org.json.JSONObject(attempt.arguments)
             require(pinned.opt("model")==retry.model && pinned.opt("effort")==retry.effort)
         }
         require(source.operation == "settings" && attempt.operation == "settings")
-        require(source.target.connectionId == attempt.target.connectionId && source.target.computerId == attempt.target.computerId && source.target.session == attempt.target.session &&
+        require(source.target.connectionId == attempt.target.connectionId && source.target.computerId == attempt.target.computerId && source.target.sessionId == attempt.target.sessionId &&
             source.target.conversation.isNotBlank() && source.target.conversation == attempt.target.conversation && attempt.target.agentId.isBlank() && attempt.target.archiveId.isBlank())
         val requested=org.json.JSONObject(source.arguments)
         require(listOf("model","effort").all { !requested.has(it) || requested.get(it) == org.json.JSONObject(attempt.arguments).opt(it) })
