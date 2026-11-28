@@ -9,7 +9,7 @@ import { catalogStatus, catalogRoots } from "./worktree-dialogs";
 import { openWorktreeReview, worktreeReviewDialog } from "../../store/worktreeCleanup";
 import { computerOffline, orderedRows } from "../../store/catalog";
 import { groupOf, grouping, INBOX } from "../../store/organization";
-import { sessionIdentity, snapshotOf } from "./actions-ui";
+import { detailsFromInspection, sessionIdentity, snapshotOf, terminal as hasTerminal } from "./actions-ui";
 import { tasks } from "../../store/tasks";
 import { taskProject } from "../../store/taskContext";
 import "../styles/tasks.css";
@@ -32,6 +32,10 @@ import { eventTimeOf } from "../lib/dates";
 import { OpenCodeContextActions } from "./OpenCodeContextActions";
 import "../styles/inspector.css";
 import { InspectorQueue } from "./InspectorQueue";
+import { claudeLoopRows, type ClaudeLoop } from "./claude-loops";
+import { useNow } from "../../store/latest";
+import { terminal } from "../../store/terminal";
+import { zonedTimeOf } from "../lib/dates";
 
 // Keep the always-visible badge eager; load the board only when its tab opens.
 const TasksPanel = lazy(() => import("../screens/Tasks").then((module) => ({ default: module.TasksPanel })));
@@ -102,11 +106,50 @@ function Subagents(props: { session: Session | undefined; online: boolean }) {
     </div>
   </Show>;
 }
+function ClaudeLoops() {
+  const clock = useNow(1000);
+  const row = () => selected();
+  const readLoops = (at: number) => {
+    const s = row();
+    return claudeLoopRows(s, raw(), !!s && !computerOffline(s.computer) && !subagentOpen(), at);
+  };
+  const loops = createMemo(() => readLoops(clock()), undefined, {
+    equals: (a, b) => a.length === b.length && a.every((job, i) =>
+      job.id === b[i].id && job.scope === b[i].scope && job.nextAt === b[i].nextAt && job.mode === b[i].mode),
+  });
+  const available = () => {
+    const s = row();
+    return !!s && hasTerminal(s, detailsFromInspection(raw()));
+  };
+  const handoff = (shown: ClaudeLoop) => {
+    if (!available() || !readLoops(Date.now() / 1000).some((current) =>
+      current.scope === shown.scope && current.id === shown.id && current.mode === shown.mode && current.nextAt === shown.nextAt)) return;
+    notify("info", tr("Ask Claude in Terminal to run CronDelete for job %1.", shown.id), true);
+    terminal.opened();
+    setDetailTab("terminal");
+  };
+  return <Show when={loops().length}>
+    <Card id="plan-claude-loops" title={tr("Claude loops")}>
+      <For each={loops()}>{(job) => <>
+        <Row icon="clock" label={job.mode === "fixed" ? tr("Fixed interval") : tr("Dynamic wakeup")}>
+          <code>{job.id}</code>
+        </Row>
+        <div class="irow">
+          <span class="irow-val">{job.nextAt === null ? tr("Next run unavailable") : tr("Next run %1", zonedTimeOf(new Date(job.nextAt * 1000)))}</span>
+          <button type="button" class="btn small" disabled={!available()}
+            title={!available() ? tr("Terminal is unavailable for this session.") : undefined}
+            aria-label={tr("Stop loop %1 in Terminal", job.id)} onClick={() => handoff(job)}>{tr("Stop in Terminal")}</button>
+        </div>
+      </>}</For>
+    </Card>
+  </Show>;
+}
 function PlanAgents() {
   const s = selected, plan = createMemo(() => sessionPlan(raw())), goal = createMemo(() => sessionGoal(raw()));
   const online = () => !!s() && !computerOffline(s()!.computer);
   return <div class="insp-body">
     <InspectorQueue />
+    <ClaudeLoops />
     <Card id="plan-main" title={tr("Main agent")} aside={<span class="accent">{s() ? captionText(s()!.caption) : tr("Not reported")}</span>}><Row icon="activity" label={tr("status")}>{s() ? captionText(s()!.caption) : tr("Not reported")}</Row><Row icon="terminal" label={tr("action")} mono title={s()?.summary}>{s()?.summary || tr("Not reported")}</Row></Card>
     <Show when={goal().objective}><Card id="plan-goal" title={tr("Goal")} aside={<span class="muted">{goal().status === "active" ? tr("Pursuing goal") : goal().status}</span>}><p class="icard-text">{goal().objective}</p><Show when={goal().completion}><div class="hint">{tr("Reported by the agent. Completion: %1", goal().completion!)}</div></Show></Card></Show>
     <Show when={plan().length}><Card id="plan-tasks" title={tr("Tasks")} aside={<span class="dim">{tr("%1 of %2 completed (last recorded)", plan().filter((p) => p.status === "completed").length, plan().length)}</span>}><For each={plan()}>{(p) => <Row icon={p.status === "completed" ? "check" : "circle-dot"} label={p.status === "completed" ? tr("Done") : p.status === "in_progress" ? tr("In progress") : tr("To do")}>{p.title}</Row>}</For></Card></Show>

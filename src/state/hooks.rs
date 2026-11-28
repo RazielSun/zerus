@@ -1850,7 +1850,7 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
     } else {
         own.map(|record| hook_caller::admit(&record).map(|caller| (record, caller))).transpose()?
     };
-    let Some((mut record, _caller)) = admitted else {
+    let Some((mut record, caller)) = admitted else {
         return Ok(0);
     };
     if !matches(&record, panes_of(&panes, &record)) {
@@ -2006,6 +2006,9 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
     }
     super::hook_health::observe(&mut record, &event);
     telemetry::observe(&mut record, &event);
+    if caller.foreground_claude() {
+        claude_loops::observe(&mut record, &event);
+    }
     tasks::observe(&mut record, &event);
     processes::observe(&mut record, &event);
     keep_warm::observe(&mut record, &mut event, now());

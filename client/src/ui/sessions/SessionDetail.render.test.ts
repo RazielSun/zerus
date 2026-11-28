@@ -138,6 +138,39 @@ async function open(row: ViewRow, tab: "activity" | "processes" | "terminal" = "
   return key;
 }
 
+it("hands the exact live Claude loop to Terminal without entering input", async () => {
+  const row: ViewRow = { ...fixtureRow(), name: "claude/example/loops", agent: "claude", status: "scheduled",
+    caption: "Scheduled", terminal_supported: true };
+  const key = await open(row);
+  const publish = (rev: number, after: Record<string, unknown> = {}) => activity.applyActivity([{
+    computer: "", key: key.slice(1), kind: "state", payload: { rev, value: {
+      run_id: row.run_id, conversation_id: row.conversation_id, session_id: row.session_id,
+      runtime_state: "live", process_state: "running", terminal_supported: true,
+      claude_loops: [{ id: "cafecafe", mode: "fixed", next_at: null },
+        { id: "abcef012", mode: "dynamic_wakeup", next_at: Date.now() / 1000 + 600 }],
+      ...after,
+    } },
+  }]);
+  const buttons = () => [...host.querySelectorAll<HTMLButtonElement>("#icard-plan-claude-loops button")];
+  publish(2); await flush();
+  expect(buttons().map((button) => button.getAttribute("aria-label")))
+    .toEqual(["Stop loop abcef012 in Terminal", "Stop loop cafecafe in Terminal"]);
+  const stale = buttons()[0];
+  publish(3, { conversation_id: "other-conversation" }); await flush();
+  expect(buttons()).toHaveLength(0);
+  stale.click();
+  expect(detailTab()).toBe("activity");
+
+  publish(4); await flush();
+  const write = vi.spyOn(bridge, "terminalWrite");
+  onTestFinished(() => write.mockRestore());
+  buttons()[0].click();
+  await flush();
+  expect(detailTab()).toBe("terminal");
+  expect(host.textContent).toContain("Ask Claude in Terminal to run CronDelete for job abcef012.");
+  expect(write).not.toHaveBeenCalled();
+});
+
 it("ignores an outdated OpenCode terminal status for the same selected row", async () => {
   const row = { ...fixtureRow(), name: "opencode/example/terminal-status", agent: "opencode" };
   const key = put(row);
