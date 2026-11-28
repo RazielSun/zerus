@@ -149,6 +149,8 @@ mod updates;
 mod voice;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod watchdog;
+#[cfg(target_os = "linux")]
+mod webview_recovery;
 #[cfg(feature = "live")]
 mod window_geometry;
 #[cfg(feature = "live")]
@@ -2173,6 +2175,10 @@ pub(crate) fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
 /// macOS before the webview is built, Linux through its public settings API.
 pub fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     use tauri::Manager;
+    #[cfg(target_os = "linux")]
+    if app.try_state::<webview_recovery::Recovery>().is_none() {
+        app.manage(webview_recovery::Recovery::default());
+    }
     let generation = window_theme::register(app);
     // ZERUS_CLIENT_QUERY opens a given state (`select=<session name>`) for
     // headless screenshots and scripted measurements, as the mockup's URL
@@ -2217,6 +2223,8 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         }
     }
     let window = builder.build()?;
+    #[cfg(target_os = "linux")]
+    webview_recovery::attach(&window)?;
     #[cfg(feature = "live")]
     if let Some(store) = app.try_state::<settings::Store>() {
         window_geometry::attach(&window, store.0.clone());

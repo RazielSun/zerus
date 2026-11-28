@@ -26,6 +26,7 @@ APP_SMOKES = {
     "termination-cleanup-smoke.py": True,
     "video-poster-smoke.py": True,
     "worktree-review-smoke.py": True,
+    "webkit-recovery-smoke.py": True,
 }
 # Scripts that start a display without the Zerus entry point.
 NOT_APP_STARTS = {

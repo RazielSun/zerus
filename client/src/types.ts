@@ -415,6 +415,8 @@ export interface ActivityEvent {
   claude_outbox_request_id?: string;
   claude_outbox?: boolean;
   claude_queued_outbox?: boolean;
+  codex_terminal?: boolean;
+  codex_terminal_request_id?: string;
   dsh_outbox?: boolean;
   dsh_request_id?: string;
   dsh_message_id?: string;
