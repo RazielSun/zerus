@@ -41,8 +41,9 @@ Decisions
 - route: set a waiting task's role and pipeline, never a stage's.
 - admit: let in a task an agent sent.
 - cancel: end work and remove the task, or read the inbox reason.
-- Stages end by the holder's verdict. Return to the holder or reassign.
-  Never accept or cancel a stage.
+- Stages end by the holder's verdict or the person's decision. As lead,
+  return to the holder or reassign. Ending a stage on the person's behalf
+  needs their direct request in your conversation and a live proof.
 
 Rules
 - Read the report and commit first.
@@ -50,8 +51,9 @@ Rules
 - Queue work with hgs task add --team TEAM. Submit planned work as phase drafts.
 - Give reviewers self-contained, read-only tasks.
 - Pause/resume teams or members. Only the person resumes their own pauses/stops.
-- Only the person stops/archives teams, stops/removes members, changes
-  settings or decides cards.
+- Stopping or archiving teams, stopping or removing members, changing
+  settings and deciding cards are person actions. As a session, use those
+  only on the person's proved direct request.
 - Project limits in status can delay work.
 
 Member page: hgs guide team.

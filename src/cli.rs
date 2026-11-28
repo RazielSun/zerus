@@ -1428,6 +1428,9 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
         "account" => crate::accounts::dispatch(&config, args, dry),
         "project" => project(&config, args, dry),
         "task" => crate::tasks::dispatch(&config, args, dry),
+        "team" if (guarded || client != "local") && crate::teams::local_writer(args) => {
+            Err(local_team_writer())
+        }
         "team" => crate::teams::dispatch(&config, args, dry),
         _ => launch(&config, command, args, &client, dry),
     }
@@ -2239,6 +2242,13 @@ pub(crate) fn agent_caller() -> bool {
         || state::session_graph::caller_record().is_some()
 }
 
+fn local_team_writer() -> Error {
+    Error::new(
+        1,
+        "Run this Teams command locally on the computer that owns the team.",
+    )
+}
+
 /// The refusal of a person-only command an agent would run on another
 /// computer, before anything is forwarded (zerus-ppd26.9).
 fn person_only_forwarding(command: &str, args: &[String]) -> Result<()> {
@@ -2364,6 +2374,9 @@ fn remote_via(
     }
     // Every route to another computer passes here, before any ssh is built.
     person_only_forwarding(command, args)?;
+    if command == "team" && crate::teams::local_writer(args) {
+        return Err(local_team_writer());
+    }
     let login = account_sign_in(command, args);
     let answer_input = forwarded_answer_input(command, args)?;
     if target.starts_with('-') || target.chars().any(char::is_whitespace) {

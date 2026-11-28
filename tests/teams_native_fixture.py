@@ -705,8 +705,9 @@ class TeamFixture:
             raise AssertionError('Teams fixture preflight failed: ' + ', '.join(failures))
 
     # ---- commands --------------------------------------------------------------
-    def hgs(self, *argv, stdin=None, timeout=60, ok=True):
-        run = subprocess.run([HGS, *argv], input=stdin, env=self.env, capture_output=True, text=True, timeout=timeout)
+    def hgs(self, *argv, stdin=None, timeout=60, ok=True, markers=None):
+        env = self.env if markers is None else dict(self.env, **markers)
+        run = subprocess.run([HGS, *argv], input=stdin, env=env, capture_output=True, text=True, timeout=timeout)
         self.evidence.append('hgs-calls.jsonl', dict(at=time.time(), argv=list(argv), exit=run.returncode,
                                                      stdout=run.stdout[:8000], stderr=run.stderr[:2000]))
         if ok and run.returncode != 0:
@@ -903,13 +904,14 @@ class TeamFixture:
         template = 'zt-' + self.agent
         fields = dict(project='teams-fixture', name='Teams fixture', goal='Real-agent contract.', home=self.machine,
                       integration_branch='zerus/team/fixture-' + self.agent, base_commit=self.commit)
-        # The negative control: the shipped hgs still refuses the person's create without
-        # the window's native confirmation.
-        refused = self.json('team', 'create', '--template', template, '--json', ok=False, stdin=json.dumps(dict(
-            request_id=str(uuid.uuid4()), team=self.team, expected_revision=0, delegations=self.delegations, **fields)))
+        # Session markers cannot stand in for a proved live person request.
+        refused = self.json('team', 'create', '--template', template, '--json', ok=False,
+                            markers=dict(HGS_SESSION=f'{self.agent}/teams-fixture/unproved', HGS_RUN_ID=str(uuid.uuid4())),
+                            stdin=json.dumps(dict(request_id=str(uuid.uuid4()), team=self.team, expected_revision=0,
+                                                  delegations=self.delegations, **fields)))
         self.evidence.write('create-refused.json', refused)
-        if refused.get('ok') is not False or (refused.get('error') or {}).get('code') != 'person_gesture_required':
-            raise AssertionError('the shipped hgs did not refuse the person create: ' + json.dumps(refused)[:800])
+        if refused.get('ok') is not False or (refused.get('error') or {}).get('code') != 'not_allowed':
+            raise AssertionError('the shipped hgs did not refuse unproved create: ' + json.dumps(refused)[:800])
         # The window's create: the template as the catalog read shows it, with its digest.
         catalog = self.json('team', 'catalog', 'show', '--json')
         shown = next((t for t in (catalog.get('catalog') or {}).get('templates') or [] if t.get('id') == template), None)
