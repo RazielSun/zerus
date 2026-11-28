@@ -476,8 +476,15 @@ public enum MessageChanges {
 
     public static func selectionAcknowledged(_ state: MessageState, origin: Draft, written: MessageState, addedIds: Set<String>, selectionId: String) -> MessageState {
         guard let committed = written.drafts.first(where: { $0.attachments.contains { addedIds.contains($0.id) } }) else { return state }
-        let adopted = committed.detachedId.isEmpty && committed.generation == origin.generation
-            ? LegacyTargetAdoption(original: origin.target, destination: committed.target).target(for: origin.target) : nil
+        var adopted: Target?
+        if committed.detachedId.isEmpty && committed.generation == origin.generation {
+            if committed.target == origin.target, state.pickerId == selectionId,
+               state.pickerDraft?.generation == origin.generation, state.pickerDraft?.target == origin.target {
+                adopted = state.legacyPickerAdoption?.target(for: origin, selectionId: selectionId)
+            } else {
+                adopted = LegacyTargetAdoption(original: origin.target, destination: committed.target).target(for: origin.target)
+            }
+        }
         let current = state.selectionEditor(origin, adopted: adopted)
         var recovered: Draft
         if let current {

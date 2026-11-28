@@ -185,4 +185,38 @@ final class SessionIdentityRebindTests: XCTestCase {
         XCTAssertEqual(result.composerDraft(replacement), otherDraft)
         XCTAssertTrue(result.drafts.contains { !$0.detachedId.isEmpty && $0.attachments == [attachment] })
     }
+
+    func testPickerWriteBeforeAdoptionAcknowledgesToTheSameRenamedEditor() throws {
+        let draft = Draft(target: old, text: "Original")
+        let state = MessageState(drafts: [draft], pickerDraft: draft, pickerId: "selection")
+        let written = try state.selectionResult(draft, [attachment])
+        XCTAssertEqual(written.composerDraft(old)?.attachments, [attachment])
+        XCTAssertNil(written.composerDraft(renamed))
+
+        let adopted = SessionIdentityRebind(catalog: [row(renamed)]).messages(state)
+        var editor = try XCTUnwrap(adopted.composerDraft(renamed))
+        editor.text = "Typed after Rename"
+        let edited = MessageChanges.draft(adopted, editor)
+        let acknowledged = MessageChanges.selectionAcknowledged(edited, origin: draft, written: written,
+                                                                 addedIds: [attachment.id], selectionId: "selection")
+        let current = try XCTUnwrap(acknowledged.composerDraft(renamed))
+        XCTAssertEqual(acknowledged.drafts, [current])
+        XCTAssertEqual(current.generation, draft.generation)
+        XCTAssertEqual(current.text, editor.text)
+        XCTAssertEqual(current.attachments, [attachment])
+        XCTAssertFalse(acknowledged.pendingAttachmentSelection(renamed))
+
+        let replacementEditor = Draft(target: renamed, text: "New composition")
+        let newPicker = edited.withAttachmentPicker(editor, id: "new-selection")
+        let replaced = MessageChanges.draft(edited, replacementEditor)
+        for changed in [newPicker, replaced] {
+            let result = MessageChanges.selectionAcknowledged(changed, origin: draft, written: written,
+                                                               addedIds: [attachment.id], selectionId: "selection")
+            XCTAssertEqual(result.composerDraft(renamed), changed.composerDraft(renamed))
+            XCTAssertEqual(result.pickerId, changed.pickerId == "selection" ? "" : changed.pickerId)
+            let detached = try XCTUnwrap(result.drafts.first { !$0.detachedId.isEmpty })
+            XCTAssertEqual(detached.target, old)
+            XCTAssertEqual(detached.attachments, [attachment])
+        }
+    }
 }
