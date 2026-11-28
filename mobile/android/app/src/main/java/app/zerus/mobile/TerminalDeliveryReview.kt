@@ -1,9 +1,9 @@
 package app.zerus.mobile
 
 /**
- * Narrow plain-Kotlin production entry for the live parent Terminal's Check delivery / Dismiss
- * actions (zerus-4ayxb). The ViewModel delegates its terminal-scoped `checkOutgoing`/`dismissOutgoing`
- * here, so the admission gate and the effects are testable with fake repositories.
+ * Narrow plain-Kotlin production entry for the live parent Terminal's Check delivery action
+ * (zerus-4ayxb). The ViewModel delegates its terminal-scoped `checkOutgoing` here, so the
+ * admission gate and the read are testable with a fake repository.
  */
 class TerminalDeliveryReview(
     private val currentGeneration: () -> Long,
@@ -11,7 +11,6 @@ class TerminalDeliveryReview(
     private val terminalVisible: () -> Boolean,
     private val outgoing: () -> List<OutgoingMessage>,
     private val checkDelivery: suspend (OutgoingMessage) -> Unit,
-    private val persist: suspend ((MessageState) -> MessageState) -> MessageState,
 ) {
     /** Admission: the captured navigation generation and the whole blocking row must both still be current. */
     fun allowed(message: OutgoingMessage, capturedGeneration: Long): Boolean =
@@ -21,11 +20,5 @@ class TerminalDeliveryReview(
     suspend fun check(message: OutgoingMessage, capturedGeneration: Long) {
         if (!allowed(message, capturedGeneration)) return
         checkDelivery(message)
-    }
-
-    /** Local dismissal of the exact blocking row; a stale callback is a no-op (no durable write). */
-    suspend fun dismiss(message: OutgoingMessage, capturedGeneration: Long) {
-        if (!allowed(message, capturedGeneration)) return
-        persist({ state -> MessageChanges.dismissTerminalBlocker(state, message) })
     }
 }

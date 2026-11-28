@@ -93,12 +93,6 @@ object MessageChanges {
             if (it.requestId == current.requestId) current.copy(deliveryDismissed = true) else it
         })
     }
-    /** Terminal dismissal: recompute the exact current blocker for the frozen target and dismiss only if it is still [captured]. */
-    fun dismissTerminalBlocker(state: MessageState, captured: OutgoingMessage): MessageState {
-        val blocker = state.outgoing.lastOrNull { it.belongsTo(captured.target) && it.blocksSending } ?: return state
-        if (blocker != captured) return state
-        return dismissOutgoing(state, captured, recoverInterruptedSending = true)
-    }
     fun result(state: MessageState, requestId: String, update: (OutgoingMessage) -> OutgoingMessage): MessageState = state.copy(outgoing = state.outgoing.map {
         if (it.requestId == requestId && it.status !in listOf("recorded", "reviewed")) update(it) else it
     })

@@ -88,7 +88,6 @@ private val TerminalForeground = Color(0xFFD4D4D4)
         var fontSize by remember(target) { mutableFloatStateOf(13f) }
         var dangerousKey by remember(target) { mutableStateOf<Pair<String,String>?>(null) }
         var reviewInput by remember(target) { mutableStateOf<SessionAction?>(null) }
-        var dismissOutgoingWarning by remember(target) { mutableStateOf<Pair<OutgoingMessage, Long>?>(null) }
         var link by remember(target) { mutableStateOf<TerminalLinkChoice?>(null) }
         var now by remember(target) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
         val current = model.terminalState?.takeIf { it.string("name") == target.session && it.string("run_id") == target.run && it.string("conversation_id") == target.conversation }
@@ -163,9 +162,7 @@ private val TerminalForeground = Color(0xFFD4D4D4)
                     val terminalGeneration = model.terminalNavigation
                     TerminalOutgoingRecovery(message,
                         checking = "outgoing:${message.requestId}" in model.receiptFlights,
-                        dismissing = "dismiss:${message.requestId}" in model.receiptFlights,
-                        onCheck = { model.checkOutgoing(message, terminalScope = true, terminalGeneration = terminalGeneration) },
-                        onDismiss = { dismissOutgoingWarning = message to terminalGeneration })
+                        onCheck = { model.checkOutgoing(message, terminalScope = true, terminalGeneration = terminalGeneration) })
                 }
                 TerminalInputEditor(model,target,selecting,fresh) { key ->
                     if(key in listOf("C-c","C-d")) current?.string("terminal_binding_id")?.let { dangerousKey = key to it }
@@ -193,21 +190,11 @@ private val TerminalForeground = Color(0xFFD4D4D4)
                 dangerousKey = null
             },enabled = model.terminalState?.string("terminal_binding_id") == binding && model.terminalReason(target).isBlank()) { Text("Send $key") } },
             dismissButton = { TextButton(onClick = { dangerousKey = null }) { Text("Cancel") } }) }
-        dismissOutgoingWarning?.let { (message, generation) -> ZerusAlertDialog(onDismissRequest = { dismissOutgoingWarning = null },
-            title = { Text("Dismiss delivery warning?") },
-            text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("This only removes the warning from this phone. Delivery may still be confirmed later.")
-                val preview = message.text.ifBlank { message.attachments.joinToString { it.name } }
-                if (preview.isNotBlank()) SelectionContainer { Text(preview, maxLines = 6, overflow = TextOverflow.Ellipsis) }
-            } },
-            confirmButton = { TextButton(onClick = { model.dismissOutgoing(message, terminalScope = true, terminalGeneration = generation); dismissOutgoingWarning = null },
-                enabled = "dismiss:${message.requestId}" !in model.receiptFlights) { Text("Dismiss warning") } },
-            dismissButton = { TextButton(onClick = { dismissOutgoingWarning = null }) { Text("Cancel") } }) }
     }
 }
 
-/** Recovery actions for the exact saved outgoing original that blocks the live parent Terminal. */
-@Composable private fun TerminalOutgoingRecovery(message: OutgoingMessage, checking: Boolean, dismissing: Boolean, onCheck: () -> Unit, onDismiss: () -> Unit) {
+/** Recovery action for the exact saved outgoing original that blocks the live parent Terminal. */
+@Composable private fun TerminalOutgoingRecovery(message: OutgoingMessage, checking: Boolean, onCheck: () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.medium) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Previous message not confirmed", color = MaterialTheme.colorScheme.tertiary,
@@ -215,8 +202,7 @@ private val TerminalForeground = Color(0xFFD4D4D4)
             Text(message.text.ifBlank { message.attachments.joinToString { it.name } }, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = onCheck, enabled = !checking && !dismissing) { Text("Check delivery") }
-                TextButton(onClick = onDismiss, enabled = !dismissing && !checking) { Text("Dismiss") }
+                TextButton(onClick = onCheck, enabled = !checking) { Text("Check delivery") }
             }
         }
     }

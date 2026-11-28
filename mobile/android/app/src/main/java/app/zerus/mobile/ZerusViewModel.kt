@@ -3600,8 +3600,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             selectedTarget = { selected?.target },
             terminalVisible = { terminalVisible },
             outgoing = { outgoing },
-            checkDelivery = { message -> performCheck(message, automatic = false) },
-            persist = { reduce -> durable(reduce) })
+            checkDelivery = { message -> performCheck(message, automatic = false) })
     }
     fun checkOutgoing(message: OutgoingMessage, automatic: Boolean = false, terminalScope: Boolean = false, terminalGeneration: Long = 0L) = viewModelScope.launch {
         if (terminalScope) { terminalReview.check(message, terminalGeneration); return@launch }
@@ -3633,17 +3632,9 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         catch (_: Exception) { if (!automatic) error = "Receipt unavailable. The outgoing message remains saved." }
         finally { receiptFlights -= flight; retainOutbox() }
     }
-    fun dismissOutgoing(message: OutgoingMessage, terminalScope: Boolean = false, terminalGeneration: Long = 0L) = viewModelScope.launch {
-        if (terminalScope) {
-            try { terminalReview.dismiss(message, terminalGeneration) }
-            catch (_: Exception) { error = "Could not save the dismissal. Your message and current composition are preserved." }
-            return@launch
-        }
-        performDismiss(message)
-    }
-    private suspend fun performDismiss(message: OutgoingMessage) {
+    fun dismissOutgoing(message: OutgoingMessage) = viewModelScope.launch {
         val flight = "dismiss:${message.requestId}"
-        if (!storageReady || flight in receiptFlights || message.requestId in deliveryFlights) return
+        if (!storageReady || flight in receiptFlights || message.requestId in deliveryFlights) return@launch
         receiptFlights += flight
         try { durable({ state -> MessageChanges.dismissOutgoing(state, message, recoverInterruptedSending = true) }) }
         catch (_: Exception) { error = "Could not save the dismissal. Your message and current composition are preserved." }
