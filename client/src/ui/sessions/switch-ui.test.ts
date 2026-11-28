@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AccountsView } from "../../types";
 import type { ActionRow } from "./actions-ui";
-import { initialAccount, switchAccounts, switchAvailable } from "./switch-ui";
+import { defaultTag, initialAccount, switchAccounts, switchAvailable } from "./switch-ui";
 
 const row = (fields: Partial<ActionRow>) => ({ cmd: "claude", tracked: true, state: "running", conversationId: "c1", ...fields }) as ActionRow;
 
@@ -41,5 +41,12 @@ describe("switch accounts", () => {
     expect(initialAccount(list, "claude", "claude", "")).toBe("claude-routim");
     expect(initialAccount(list, "claude", "kimi", "native-kimi")).toBe("native-claude");
     expect(initialAccount([], "codex", "claude", "")).toBe("");
+  });
+});
+
+describe("the new session's name", () => {
+  it("keeps the tag, and names an untagged session as the CLI does", () => {
+    expect(defaultTag("claude/zerus/review")).toBe("review");
+    expect(defaultTag("claude/zerus")).toBe("session");
   });
 });

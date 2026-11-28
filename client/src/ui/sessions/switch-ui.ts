@@ -36,3 +36,9 @@ export function initialAccount(list: readonly SwitchAccount[], agent: string, cu
   const current = currentAccount || `native-${currentAgent}`;
   return list.find((a) => a.id !== current)?.id ?? list[0]?.id ?? "";
 }
+
+/** The new session's default tag: the current one, or `session` for an
+ * untagged name, as `hgs switch` chooses. */
+export function defaultTag(name: string): string {
+  return name.split("/").slice(2).join("/") || "session";
+}

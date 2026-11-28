@@ -1440,6 +1440,7 @@ pub fn classify(target: &Target, action: &Action, invocation: &Invocation, exit:
         }
         Action::MarkRead { .. } => classify_read(target, exit),
         Action::Archive | Action::Terminate => classify_write(exit, true),
+        Action::Switch { .. } => classify_switch(exit),
         Action::TerminateShell { .. } => crate::end_action::Captured {
             target: target.clone(),
             action: action.clone(),
@@ -2481,6 +2482,17 @@ fn classify_read(target: &Target, exit: Exit) -> Outcome {
 }
 
 /// `runWrite`: exit 0 is done; Archive and Terminate may report their worktree.
+/// A switch that was stopped or ended abnormally may already have archived
+/// the session or started its successor: never a definite failure.
+fn classify_switch(exit: Exit) -> Outcome {
+    match exit {
+        Exit::TimedOut | Exit::Abnormal { .. } => Outcome::Uncertain {
+            detail: "The switch did not report back. Check its sessions before trying again.".into(),
+        },
+        exit => classify_write(exit, false),
+    }
+}
+
 fn classify_write(exit: Exit, may_clean_up: bool) -> Outcome {
     match exit {
         Exit::Code {
@@ -3980,7 +3992,11 @@ mod tests {
         let bad = Action::Switch { agent: "kimi".into(), account_id: None, tag: "a/b".into(), archive: true };
         assert!(invocation(&target(""), &bad, "u").is_err());
         let refused = Exit::Code { code: 1, stdout: Vec::new(), stderr: "hgs: claude/sample-project/review: agent is busy\n".into() };
-        assert!(matches!(classify(&target(""), &switch(None, true), &inv, refused), Outcome::Failed { .. }));
+        assert_eq!(classify(&target(""), &switch(None, true), &inv, refused), failed("hgs: claude/sample-project/review: agent is busy"));
+        // A stopped call may still have archived the session or started its successor.
+        for exit in [Exit::TimedOut, Exit::Abnormal { stderr: String::new() }] {
+            assert!(matches!(classify(&target(""), &switch(None, true), &inv, exit), Outcome::Uncertain { .. }));
+        }
     }
 
     #[test]

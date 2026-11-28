@@ -104,10 +104,9 @@ fn launch_folder(config: &crate::config::Config, project: &str, folder: &str) ->
         std::fs::canonicalize(config.expand_home(dir)).ok() == std::fs::canonicalize(folder).ok()
     };
     if config.projects().is_ok_and(|projects| projects.iter().any(|p| p.name == project && same(&p.dir))) {
-        return (project.to_owned(), project.to_owned());
+        return (project.to_owned(), crate::cli::launch_project(folder, Some(project)));
     }
-    let base = Path::new(folder).file_name().and_then(|name| name.to_str()).unwrap_or(project);
-    (folder.to_owned(), base.to_owned())
+    (folder.to_owned(), crate::cli::launch_project(folder, None))
 }
 
 pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
@@ -131,7 +130,15 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
         return Err(format!("{name}: its folder is missing: {folder}"));
     }
     let config = crate::config::Config::load().map_err(|e| e.to_string())?;
-    if let Some(account) = &request.account {
+    // What the launch would refuse is refused here, before anything changes.
+    if !crate::platform::available(&request.agent) {
+        return Err(format!("{} is not installed on this computer", request.agent));
+    }
+    let account = match &request.account {
+        Some(account) => Some(account.clone()),
+        None => crate::accounts::default_account(&config, &request.agent).map_err(|e| e.message)?,
+    };
+    if let Some(account) = &account {
         crate::accounts::check(&config, account, &request.agent).map_err(|e| e.message)?;
     }
     let parts: Vec<&str> = name.splitn(3, '/').collect();
@@ -161,29 +168,33 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
         }
         Some(archive::manual_id(name)?)
     };
-    let account_id = match string(&record, "account_id") {
-        "" => format!("native-{}", string(&record, "agent")),
-        id => id.to_owned(),
-    };
-    let account = crate::accounts::label(&config, &account_id).unwrap_or(account_id);
-    let text = prompt(&record, &account, archive.as_deref());
-    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut launch = Command::new(executable);
-    launch.args([request.agent.as_str(), directory.as_str(), "-n", tag.as_str()]);
-    if let Some(account) = &request.account {
-        launch.args(["--account", account.as_str()]);
-    }
-    launch.args(["-d", "--", text.as_str()]);
-    let output = launch.output().map_err(|e| e.to_string())?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    print!("{stdout}");
+    // Every failure from here on names the archive to restore.
     let restore = archive
         .as_ref()
         .map(|id| format!("; {name} is archived as {id}: restore it with hgs resume '{name}' --archive {id}"))
         .unwrap_or_default();
-    if !output.status.success() || !stdout.contains(&format!("hgs: started {target}")) {
+    let fail = |error: String| format!("{target} did not start: {error}{restore}");
+    let previous_account = match string(&record, "account_id") {
+        "" => format!("native-{}", string(&record, "agent")),
+        id => id.to_owned(),
+    };
+    let label = crate::accounts::label(&config, &previous_account).unwrap_or(previous_account);
+    let text = prompt(&record, &label, archive.as_deref());
+    let executable = std::env::current_exe().map_err(|e| fail(e.to_string()))?;
+    let mut launch = Command::new(executable);
+    // --new: a name held meanwhile refuses; it never attaches or resumes.
+    launch.args([request.agent.as_str(), directory.as_str(), "--new", "-n", tag.as_str()]);
+    if let Some(account) = &request.account {
+        launch.args(["--account", account.as_str()]);
+    }
+    launch.args(["-d", "--", text.as_str()]);
+    let output = launch.output().map_err(|e| fail(e.to_string()))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    print!("{stdout}");
+    let started = format!("hgs: started {target}");
+    if !output.status.success() || !stdout.lines().any(|line| line == started) {
         let detail = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("{target} did not start: {}{restore}", detail.trim()));
+        return Err(fail(detail.trim().to_owned()));
     }
     println!("hgs: switched {name} to {target}");
     Ok(0)

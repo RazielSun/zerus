@@ -2,11 +2,11 @@ import { For, Show, createEffect, createMemo, createSignal, on, onMount } from "
 import { Icon } from "../lib/icons";
 import { TextInput } from "../lib/TextField";
 import type { ActionRow } from "./actions-ui";
-import { renameParts, tagProblem } from "./actions-ui";
+import { tagProblem } from "./actions-ui";
 import { notify, perform } from "../../store/actions";
 import { accountsPage, loadAccounts } from "../../store/accounts";
 import { catalog } from "../../store/catalog";
-import { SWITCH_AGENTS, agentLabel, initialAccount, switchAccounts } from "./switch-ui";
+import { SWITCH_AGENTS, agentLabel, defaultTag, initialAccount, switchAccounts } from "./switch-ui";
 import { tr } from "../../i18n";
 
 /**
@@ -17,7 +17,7 @@ import { tr } from "../../i18n";
 export default function SwitchDialog(props: { row: ActionRow; close(): void }) {
   const current = props.row.cmd ?? "";
   const currentAccount = catalog.rows[props.row.key]?.accountId ?? "";
-  const [tag, setTag] = createSignal(renameParts(props.row.name).tag);
+  const [tag, setTag] = createSignal(defaultTag(props.row.name));
   const [agent, setAgent] = createSignal<string>(SWITCH_AGENTS.find((a) => a === current) ?? SWITCH_AGENTS[0]);
   const accounts = createMemo(() => switchAccounts(accountsPage(), props.row.computer, agent()));
   const [account, setAccount] = createSignal("");

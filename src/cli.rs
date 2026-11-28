@@ -468,6 +468,12 @@ fn require<'a>(args: &'a [String], index: usize, message: &str) -> Result<&'a st
 fn sanitize(name: &str) -> String {
     name.replace([':', '.'], "_")
 }
+/// The project part of the name a launch gives a session started in
+/// `directory` (a path), or under the configured project `alias`.
+pub(crate) fn launch_project(directory: &str, alias: Option<&str>) -> String {
+    let project = alias.map(str::to_owned).unwrap_or_else(|| folder_name(directory));
+    if project == "/" { "root".into() } else { sanitize(&project) }
+}
 /// A Windows folder's name after either separator (spec D15).
 #[cfg(windows)]
 fn basename(path: &str) -> String {

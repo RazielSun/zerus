@@ -434,18 +434,20 @@ pub(super) fn manual(name: &str, dry: bool) -> Result<i32> { manual_scoped(name,
 
 /// The ordinary archive of a stopped session, returning its archive ID
 /// (`hgs switch` names it in the new session's first message).
+/// Its folder stays in use by the switch's new session, so archive cleanup
+/// does not run for it; that session's own archive or end applies the rules.
 pub(super) fn manual_id(name: &str) -> Result<String> {
-    archive_stopped(name, false, None)?.ok_or_else(|| format!("{name}: the archive was not written"))
+    archive_stopped(name, false, None, false)?.ok_or_else(|| format!("{name}: the archive was not written"))
 }
 
 pub(super) fn manual_scoped(name: &str, dry: bool, scope: Option<&session_action::Scope>) -> Result<i32> {
-    if let Some(id) = archive_stopped(name, dry, scope)? {
+    if let Some(id) = archive_stopped(name, dry, scope, true)? {
         if scope.is_none() {println!("hgs: archived {name} ({id})");}
     }
     Ok(0)
 }
 
-fn archive_stopped(name: &str, dry: bool, scope: Option<&session_action::Scope>) -> Result<Option<String>> {
+fn archive_stopped(name: &str, dry: bool, scope: Option<&session_action::Scope>, cleanup: bool) -> Result<Option<String>> {
     let _guard = lock(None)?;
     let mut record = read(name)?;
     // The session's own terminal (P3b), not another under its label.
@@ -470,7 +472,9 @@ fn archive_stopped(name: &str, dry: bool, scope: Option<&session_action::Scope>)
     if let Some(scope)=scope {scope.changing();}
     let id = save(&record)?;
     drop(_guard);
-    super::worktree_lifecycle::after_archive(&record, &id);
+    if cleanup {
+        super::worktree_lifecycle::after_archive(&record, &id);
+    }
     if let Some(scope)=scope {scope.result(name,string(&record,"run_id"),string(&record,"conversation_id"),Some(&id));}
     Ok(Some(id))
 }

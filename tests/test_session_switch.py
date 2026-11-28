@@ -2,6 +2,7 @@
 """`hgs switch`: a new session on another agent or account studies the old one's work."""
 import json
 import subprocess
+import time
 import unittest
 
 import test_fork
@@ -101,6 +102,56 @@ class Switch(test_fork.Base):
         self.assertTrue(self.binding(name))
         self.assertEqual(self.archives(), {})
 
+
+    def test_a_dotted_folder_name(self):
+        folder = self.root / 'site.io'
+        folder.mkdir()
+        self.hgs('claude', str(folder), '-n', 'dots', '-d')
+        self.wait(lambda: self.binding('claude/site_io/dots').get('conversation_id'))
+        self.wait(lambda: not json.loads(self.hgs('inspect', 'claude/site_io/dots')).get('process_work', {}).get('count'))
+        self.assertIn('hgs: switched claude/site_io/dots to kimi/site_io/dots', self.switch('claude/site_io/dots', '--agent', 'kimi').stdout)
+        self.wait(lambda: self.binding('kimi/site_io/dots').get('conversation_id'))
+
+    def test_a_missing_agent_is_refused_before_archiving(self):
+        # Only the fixture's agents, never an agent installed on this computer.
+        self.env['PATH'] = f"{self.bin}:/usr/bin:/bin"
+        name = self.start('claude', 'absent')
+        (self.root / '.local/bin/kimi').unlink()
+        self.assertIn('kimi is not installed', self.switch(name, '--agent', 'kimi', rc=1).stderr)
+        self.assertTrue(self.binding(name))
+        self.assertEqual(self.archives(), {})
+
+    def test_a_failed_launch_names_the_archive(self):
+        name = self.start('claude', 'lost')
+        # The terminal refuses new sessions; pause and archive still work.
+        tmux = self.bin / 'tmux'
+        tmux.write_text(tmux.read_text().replace('exec ', 'for a in "$@"; do [ "$a" = new-session ] && exit 1; done\nexec ', 1))
+        refused = self.switch(name, '--agent', 'kimi', rc=1).stderr
+        [archive] = self.archives()
+        self.assertIn(f"restore it with hgs resume '{name}' --archive {archive}", refused)
+
+
+import test_worktree_lifecycle
+
+
+class SwitchWorktree(test_worktree_lifecycle.WorktreeLifecycle):
+    """A session in a worktree Zerus created for it keeps that folder for its successor."""
+
+    def test_switch_keeps_the_worktree_the_new_session_starts_in(self):
+        name = self.start('claude')
+        self.wait(lambda: not json.loads(self.hgs('inspect', name)).get('process_work', {}).get('count'))
+        result = subprocess.run([str(test_pause.HGS), 'switch', name, '--agent', 'kimi'], env=self.env,
+                                text=True, capture_output=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn('ZERUS_WORKTREE_CLEANUP', result.stderr)
+        self.wait(lambda: self.binding('kimi/p/one').get('conversation_id'))
+        time.sleep(3)  # archive cleanup, when it runs, finishes in the background
+        self.assertTrue(self.project.is_dir())
+
+
+# Only the case above runs here; the inherited worktree cases run in their own module.
+for _case in [n for n in dir(test_worktree_lifecycle.WorktreeLifecycle) if n.startswith('test_')]:
+    setattr(SwitchWorktree, _case, None)
 
 if __name__ == '__main__':
     unittest.main()
