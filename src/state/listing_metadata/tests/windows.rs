@@ -127,6 +127,8 @@ fn invalid_opt_in_or_the_kill_switch_preserves_an_existing_cache_unchanged() {
             "publish original cache",
             directory.write_new("index.sqlite3", b"unavailable original cache")
         );
+        // Release the setup pin on the fixture root before the canonical writer reopens it.
+        drop(directory);
         let index = cache.join("index.sqlite3");
         let before = identity(&index);
         let marker = cache.join("enabled");
