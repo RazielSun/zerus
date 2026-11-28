@@ -80,50 +80,150 @@ fn a_fresh_store_refusal_cannot_certify_or_rewrite_canonical_state() {
 
 #[test]
 fn invalid_opt_in_or_the_kill_switch_preserves_an_existing_cache_unchanged() {
+    fn observed(root: &Path, mode: &str, phase: &str, returned: &str) -> Value {
+        use sha2::Digest;
+        use std::io::{Read, Write};
+        let cache = root.join("listing-metadata");
+        let index = cache.join("index.sqlite3");
+        let meta = fs::symlink_metadata(&index);
+        let mut bytes = Vec::new();
+        let read = File::open(&index).and_then(|file| file.take(4097).read_to_end(&mut bytes));
+        let state = json!({
+            "mode": mode, "phase": phase, "returned": returned,
+            "file_exists": meta.is_ok(), "file_size": meta.as_ref().ok().map(|m|m.len()),
+            "file_is_regular": meta.as_ref().ok().map(|m|m.is_file()),
+            "file_error": meta.as_ref().err().map(|e|e.to_string()),
+            "read_error": read.as_ref().err().map(|e|e.to_string()),
+            "sha256_first_4096": read.is_ok().then(|| format!("{:x}",sha2::Sha256::digest(&bytes[..bytes.len().min(4096)]))),
+            "hash_complete": read.is_ok() && bytes.len()<=4096 && meta.as_ref().is_ok_and(|m|m.len()==bytes.len() as u64),
+            "enabled_marker_exists": cache.join("enabled").exists(),
+            "enabled_marker_is_directory": cache.join("enabled").is_dir(),
+            "disabled_marker_exists": cache.join("disabled").exists(),
+            "status": control::status_at(root),
+        });
+        // Write directly: libtest otherwise withholds a failed test's captured
+        // assertions until the entire root suite ends, which can hit its limit.
+        let _ = writeln!(std::io::stderr().lock(), "WINDOWS_LISTING_REFUSAL {state}");
+        state
+    }
     for mode in ["absent", "invalid", "disabled", "directory"] {
         let root = fixture();
+        macro_rules! observed_step {
+            ($phase:literal, $operation:expr $(,)?) => {{
+                let result = $operation;
+                let returned = match &result {
+                    Ok(_) => "ok".to_owned(),
+                    Err(error) => format!("error: {error}"),
+                };
+                let state = observed(root.path(), mode, $phase, &returned);
+                result
+                    .unwrap_or_else(|error| panic!("{mode}/{}: {error}; observed={state}", $phase))
+            }};
+        }
         let cache = root.path().join("listing-metadata");
-        let directory = Directory::open(&crate::platform::canonical(&cache).unwrap()).unwrap();
-        directory
-            .write_new("index.sqlite3", b"unavailable original cache")
-            .unwrap();
+        let canonical = observed_step!("canonical cache", crate::platform::canonical(&cache));
+        let directory = observed_step!("pin cache", Directory::open(&canonical));
+        observed_step!(
+            "publish original cache",
+            directory.write_new("index.sqlite3", b"unavailable original cache")
+        );
         let index = cache.join("index.sqlite3");
         let before = identity(&index);
         let marker = cache.join("enabled");
         match mode {
-            "absent" => fs::remove_file(&marker).unwrap(),
-            "invalid" => fs::write(&marker, b"0\n").unwrap(),
-            "disabled" => fs::write(cache.join("disabled"), b"").unwrap(),
+            "absent" => observed_step!("remove enabled marker", fs::remove_file(&marker)),
+            "invalid" => observed_step!("invalidate enabled marker", fs::write(&marker, b"0\n")),
+            "disabled" => {
+                observed_step!("write kill switch", fs::write(cache.join("disabled"), b""))
+            }
             _ => {
-                fs::remove_file(&marker).unwrap();
-                fs::create_dir(&marker).unwrap();
+                observed_step!("remove directory marker target", fs::remove_file(&marker));
+                observed_step!("create invalid directory marker", fs::create_dir(&marker));
             }
         }
-        assert!(!enabled(root.path()), "{mode}");
+        let state = observed(root.path(), mode, "policy admission", "expect disabled");
+        assert!(
+            !enabled(root.path()),
+            "{mode}: invalid policy was enabled; observed={state}"
+        );
         let path = path(root.path());
         let value = record();
         let mut calls = 0;
-        write_at(root.path(), &path, &value, |publication| {
+        let written = write_at(root.path(), &path, &value, |publication| {
             calls += 1;
-            assert!(publication.is_none());
+            assert!(
+                publication.is_none(),
+                "{mode}: disabled publication; observed={}",
+                observed(
+                    root.path(),
+                    mode,
+                    "canonical callback",
+                    "unexpected advisory publication"
+                )
+            );
             storage::atomic_observed(&path, &value.to_string(), publication)
-        })
-        .unwrap();
-        assert_eq!(fs::read(&path).unwrap(), value.to_string().as_bytes());
-        remove_at(root.path(), &path, || {
+        });
+        observed_step!("canonical write", written);
+        let bytes = observed_step!("read canonical write", fs::read(&path));
+        assert_eq!(
+            bytes,
+            value.to_string().as_bytes(),
+            "{mode}: canonical write bytes changed"
+        );
+        let removed = remove_at(root.path(), &path, || {
             calls += 1;
             fs::remove_file(&path).map_err(|e| e.to_string())
-        })
-        .unwrap();
-        assert_eq!(calls, 2, "{mode}: each original runs exactly once");
-        assert!(!path.exists());
-        let step = background_at(root.path(), &mut None).unwrap();
-        assert_eq!((step.entries, step.rows, step.bytes), (0, 0, 0));
-        assert!(!step.complete);
-        assert_eq!(identity(&index), before);
-        assert_eq!(fs::read(&index).unwrap(), b"unavailable original cache");
-        assert!(!cache.join("coverage-lost.json").exists());
-        assert!(!cache.join("writer.lock").exists());
+        });
+        observed_step!("canonical removal", removed);
+        let state = observed(
+            root.path(),
+            mode,
+            "canonical outcomes",
+            &format!("calls={calls}; file_exists={}", path.exists()),
+        );
+        assert_eq!(
+            calls, 2,
+            "{mode}: each original runs exactly once; observed={state}"
+        );
+        assert!(
+            !path.exists(),
+            "{mode}: canonical removal left its file; observed={state}"
+        );
+        let step = observed_step!("background result", background_at(root.path(), &mut None));
+        let state = observed(root.path(), mode, "background bounds", &format!("{step:?}"));
+        assert_eq!(
+            (step.entries, step.rows, step.bytes),
+            (0, 0, 0),
+            "{mode}: disabled background work; observed={state}"
+        );
+        assert!(
+            !step.complete,
+            "{mode}: disabled coverage was certified; observed={state}"
+        );
+        let after = identity(&index);
+        let state = observed(
+            root.path(),
+            mode,
+            "final cache",
+            &format!("before={before:?}; after={after:?}"),
+        );
+        assert_eq!(
+            after, before,
+            "{mode}: original cache identity changed; observed={state}"
+        );
+        assert_eq!(
+            fs::read(&index).unwrap(),
+            b"unavailable original cache",
+            "{mode}: original cache bytes changed; observed={state}"
+        );
+        assert!(
+            !cache.join("coverage-lost.json").exists(),
+            "{mode}: wrote lost coverage; observed={state}"
+        );
+        assert!(
+            !cache.join("writer.lock").exists(),
+            "{mode}: acquired an advisory writer; observed={state}"
+        );
     }
 }
 
