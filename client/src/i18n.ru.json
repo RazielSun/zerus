@@ -4425,6 +4425,7 @@
   "The lead's session runs on another computer. Talk to it there.": "Сессия лида работает на другом компьютере. Пишите ему там.",
   "The legacy project list could not be verified. The source is kept.": "Не удалось проверить прежний список проектов. Источник сохранён.",
   "The list shows the sessions in %1": "В списке показаны сессии в %1",
+  "The latest draft edit could not be saved. Restore was refused and the original is still queued.": "Не удалось сохранить последнее изменение черновика. Восстановление отменено, исходное сообщение осталось в очереди.",
   "The local message queue is full. The draft is still in the editor.": "Очередь сообщений в Zerus заполнена. Черновик остался в редакторе.",
   "The local read-mark writer did not start. Restart Zerus to retry; the original file is unchanged.": "Не удалось запустить запись локальных отметок прочтения. Перезапустите Zerus для повторной попытки; исходный файл не изменён.",
   "The login Keychain on %1 is locked. Unlock it in Keychain Access, then refresh.": "Связка ключей для входа на %1 заблокирована. Разблокируйте её в Keychain Access, затем обновите.",

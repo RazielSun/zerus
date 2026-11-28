@@ -53,8 +53,23 @@ fn present(c: &Composers, fake: &Fake, target: &SessionRef, agent: &str) -> Comp
     row.phase = Some("tool".into());
     drop(row);
     c.open(Some(target.clone()));
-    c.observe(&state(details(target, agent, true, Some(true))));
+    let mut observed = state(details(target, agent, true, Some(true)));
+    if target.computer.is_empty() {
+        observed.activity[0].computer = zerus_client_core::ComputerId::local();
+    }
+    c.observe(&observed);
     until(c, |view| view.loaded && view.offers_outbox)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn observe_unresolved(c: &Composers, fake: &Fake, held: &ComposerView) {
+    lock(&fake.row).catalog_source = Some(("original".into(), 1, 1));
+    let request = held.waiting_in_zerus[0].request_id.clone();
+    assert_eq!(
+        c.check_delivery(held.handle, &request, |_, _, _, _| None),
+        DeliveryObservation::Unresolved
+    );
+    assert!(c.lock().composers[&held.key].delivery_check.is_some());
 }
 
 fn enqueue(c: &Composers, text: &str) -> ComposerView {
@@ -314,16 +329,19 @@ fn skipping_unknown_head_preserves_followers_without_reoffering_original() {
     assert_eq!(c.current().unwrap().text, "Editable next draft");
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn skip_and_restore_appends_the_original_without_reusing_its_request_or_sending() {
     let root = dir("skip-restore-draft");
     let store = drafts(&root);
     let (c, fake) = send_hub_with(&store, std::sync::Arc::new(|job| job()));
-    let target = target_session("claude");
+    let target = SessionRef { computer: String::new(), ..target_session("claude") };
     present(&c, &fake, &target, "claude");
     let mut inspected = details(&target, "claude", true, Some(false));
     inspected["terminal_native_accept_supported"] = json!(true);
-    c.observe(&state(inspected));
+    let mut observation = state(inspected);
+    observation.activity[0].computer = zerus_client_core::ComputerId::local();
+    c.observe(&observation);
     *lock(&fake.outcome) = Box::new(|_, _| Outcome::Uncertain {
         detail: "The original acknowledgement was lost".into(),
     });
@@ -353,6 +371,7 @@ fn skip_and_restore_appends_the_original_without_reusing_its_request_or_sending(
         0,
     );
     store.flush();
+    observe_unresolved(&c, &fake, &held);
     let binding = c.skip_waiting_binding(&c.lock()).unwrap();
     let (tx, rx) = oneshot::channel();
     c.remove_waiting_intent(held.handle, &original,
@@ -383,16 +402,19 @@ fn skip_and_restore_appends_the_original_without_reusing_its_request_or_sending(
     assert_eq!(lock(&fake.calls).len(), 1);
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn skip_and_restore_rejects_an_oversized_combined_manifest_without_changes() {
     let root = dir("skip-restore-oversized-draft");
     let store = drafts(&root);
     let (c, fake) = send_hub_with(&store, std::sync::Arc::new(|job| job()));
-    let target = target_session("claude");
+    let target = SessionRef { computer: String::new(), ..target_session("claude") };
     present(&c, &fake, &target, "claude");
     let mut inspected = details(&target, "claude", true, Some(false));
     inspected["terminal_native_accept_supported"] = json!(true);
-    c.observe(&state(inspected));
+    let mut observation = state(inspected);
+    observation.activity[0].computer = zerus_client_core::ComputerId::local();
+    c.observe(&observation);
     *lock(&fake.outcome) = Box::new(|_, _| Outcome::Uncertain {
         detail: "The original acknowledgement was lost".into(),
     });
@@ -440,6 +462,20 @@ fn skip_and_restore_rejects_an_oversized_combined_manifest_without_changes() {
             .collect::<Vec<_>>()
     };
     let files_before = snapshot();
+    let binding = c.skip_waiting_binding(&c.lock()).unwrap();
+    let (tx, rx) = oneshot::channel();
+    c.remove_waiting_intent(
+        held.handle,
+        &original,
+        Some(WaitingRemovalIntent::SkipUnknown { binding, restore: true }),
+        tx,
+    );
+    let error = rx.blocking_recv().unwrap().unwrap_err();
+    assert_eq!(error, BUSY, "Restore did not require a native Check");
+    store.flush();
+    assert_eq!(snapshot(), files_before, "Restore without Check changed stored data");
+
+    observe_unresolved(&c, &fake, &held);
     let binding = c.skip_waiting_binding(&c.lock()).unwrap();
     let (tx, rx) = oneshot::channel();
     c.remove_waiting_intent(
@@ -1941,6 +1977,10 @@ fn check_delivery_observes_only_the_exact_unknown_claude_head() {
         assert_eq!(*lock(&reads), index + 1);
         assert!(lock(&fake.calls).is_empty());
         assert_eq!(schedule(), schedule_before);
+        assert_eq!(
+            c.lock().composers[&held.key].delivery_check.as_ref().map(|check| check.observation),
+            Some(expected)
+        );
         let after = zerus_client_core::drafts::read_draft(store.root(), &held.key).draft;
         assert_eq!(after.outbox, before.outbox);
         assert_eq!(after.draft, before.draft);
@@ -1951,6 +1991,7 @@ fn check_delivery_observes_only_the_exact_unknown_claude_head() {
     assert_eq!(*lock(&reads), 5);
     assert!(lock(&fake.calls).is_empty());
     assert_eq!(schedule(), schedule_before);
+    assert!(c.lock().composers[&held.key].delivery_check.is_none());
 }
 
 #[test]

@@ -45,6 +45,7 @@ export const TOO_LONG = trNoop("Message exceeds 64 KiB.");
 export const DRAFTS_NOT_RECORDED = trNoop("Drafts are not being saved: their earlier versions could not be recorded. Check access to the Zerus data folder, then use Retry in Saved drafts.");
 const QUEUE_SAVE_REFUSED = trNoop("The draft could not be queued. Its text is still in the editor.");
 const QUEUE_FULL = trNoop("The local message queue is full. The draft is still in the editor.");
+const RESTORE_EDIT_FAILED = trNoop("The latest draft edit could not be saved. Restore was refused and the original is still queued.");
 const COMPOSER_STATUS_SOURCES: readonly string[] = [
   DRAFTS_NOT_RECORDED,
   trNoop("The compaction result is still unknown. Check Terminal."),
@@ -340,11 +341,11 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
     apply(next);
   }
 
-  async function flush() {
+  async function flush(): Promise<boolean> {
     timer?.();
     timer = undefined;
     const h = handle();
-    if (!dirty || h === undefined) return;
+    if (!dirty || h === undefined) return true;
     dirty = false;
     const s = selection();
     let write: Promise<void> | undefined;
@@ -352,7 +353,8 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
       write = port.edit(h, rev, epoch, text(), s.end, s.start);
       edits.add(write);
       await write;
-    } catch { /* outside the app: nothing to keep */ }
+      return true;
+    } catch { return false; }
     finally { if (write) edits.delete(write); }
   }
 
@@ -459,8 +461,10 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
     calling.add(h);
     try {
       if (intent?.restore) {
-        await flush();
-        await Promise.allSettled([...edits]);
+        const refuse = () => notices("error", tr(RESTORE_EDIT_FAILED), true);
+        if (!await flush()) { refuse(); return; }
+        const pending = await Promise.allSettled([...edits]);
+        if (pending.some((edit) => edit.status === "rejected")) { refuse(); return; }
         if (h !== handle() || opening() > 0 || key !== view()?.key) return;
       }
       const next = intent ? await port.removeWaiting(h, requestId, intent) : await port.removeWaiting(h, requestId);

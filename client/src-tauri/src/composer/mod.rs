@@ -500,6 +500,9 @@ pub(crate) struct Composer {
     queue_check_at: f64,
     /// In-memory generation for explicit Skip confirmations; not a dispatch permit.
     outbox_revision: u64,
+    /// The native Check result that may admit Restore for this exact head.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    delivery_check: Option<outbox::DeliveryCheck>,
     /// The desktop service still reported this draft's send in progress:
     /// it is checked again, read-only (zerus-5wmh.66.4.4).
     pub(crate) handed: Option<handed::Handed>,
@@ -552,6 +555,8 @@ impl Composer {
             queue_writing: false,
             queue_check_at: 0.0,
             outbox_revision: 0,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            delivery_check: None,
             handed: None,
             probed: false,
             offer: None,

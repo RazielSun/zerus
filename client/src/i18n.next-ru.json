@@ -2452,6 +2452,7 @@
   "The lead's session runs on another computer. Talk to it there.": "Сессия лида работает на другом компьютере. Пишите ему там.",
   "The legacy project list could not be verified. The source is kept.": "Не удалось проверить прежний список проектов. Источник сохранён.",
   "The list shows the sessions in %1": "В списке показаны сессии в %1",
+  "The latest draft edit could not be saved. Restore was refused and the original is still queued.": "Не удалось сохранить последнее изменение черновика. Восстановление отменено, исходное сообщение осталось в очереди.",
   "The local message queue is full. The draft is still in the editor.": "Очередь сообщений в Zerus заполнена. Черновик остался в редакторе.",
   "The local read-mark writer did not start. Restart Zerus to retry; the original file is unchanged.": "Не удалось запустить запись локальных отметок прочтения. Перезапустите Zerus для повторной попытки; исходный файл не изменён.",
   "The login entry points to another copy of Zerus or has a different command, so it isn't confirmed for this copy. Turn this on to replace it.": "Запись автозапуска указывает на другую копию Zerus или содержит другую команду, поэтому для этой копии она не подтверждена. Включите настройку, чтобы заменить её.",

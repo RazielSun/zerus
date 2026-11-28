@@ -67,6 +67,16 @@ pub enum DeliveryObservation {
     Unresolved,
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DeliveryCheck {
+    request_id: String,
+    selection_epoch: u64,
+    route_revision: u64,
+    queue_revision: u64,
+    observation: DeliveryObservation,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct EntryView {
     pub request_id: String,
@@ -761,19 +771,22 @@ impl Composers {
         read_receipt: impl FnOnce(&Target, &Action, &str, &(String, u64, u64)) -> Option<Value>,
     ) -> DeliveryObservation {
         let (original, source, revision) = {
-            let hub = self.lock();
+            let mut hub = self.lock();
             let Some((head, row)) = self.delivery_head(&hub, handle, request_id) else {
                 return DeliveryObservation::Unresolved;
             };
             let Some(source) = row.catalog_source else { return DeliveryObservation::Unresolved };
-            (head.clone(), source, hub.outbox_route_revision)
+            let original = head.clone();
+            // A previous result never admits Restore while a new Check runs.
+            if let Some(c) = hub.composers.get_mut(&original.draft_key) {
+                c.delivery_check = None;
+            }
+            (original, source, hub.outbox_route_revision)
         };
         // This is the validated point-read transport only, never the scheduler's
         // probe callback. It hashes the same guarded stdin, including files.
-        let Some(receipt) = read_receipt(&original.target, &receipt_action(&original), &original.request_id, &source) else {
-            return DeliveryObservation::Unresolved;
-        };
-        let hub = self.lock();
+        let receipt = read_receipt(&original.target, &receipt_action(&original), &original.request_id, &source);
+        let mut hub = self.lock();
         if hub.outbox_route_revision != revision
             || !self.delivery_head(&hub, handle, request_id).is_some_and(|(head, row)| {
                 head == &original && row.catalog_source.as_ref() == Some(&source)
@@ -781,13 +794,28 @@ impl Composers {
         {
             return DeliveryObservation::Unresolved;
         }
-        if zerus_client_core::actions::terminal_outbox_refusal(&original.target, &receipt) {
+        let observation = if receipt.as_ref().is_some_and(|receipt| {
+            zerus_client_core::actions::terminal_outbox_refusal(&original.target, receipt)
+        }) {
             DeliveryObservation::NoInput
-        } else if receipt["proof"] == "native_claude_receipt" && receipt["status"] == "submitted" {
+        } else if receipt.as_ref().is_some_and(|receipt| {
+            receipt["proof"] == "native_claude_receipt" && receipt["status"] == "submitted"
+        }) {
             DeliveryObservation::Accepted
         } else {
             DeliveryObservation::Unresolved
-        }
+        };
+        let key = original.draft_key.clone();
+        let (selection_epoch, route_revision) = (hub.selection_epoch, hub.outbox_route_revision);
+        let c = hub.composers.get_mut(&key).expect("the checked head keeps its composer");
+        c.delivery_check = Some(DeliveryCheck {
+            request_id: original.request_id.clone(),
+            selection_epoch,
+            route_revision,
+            queue_revision: c.outbox_revision,
+            observation,
+        });
+        observation
     }
 
     fn ready(&self, entry: &Entry, details: &serde_json::Value) -> bool {
@@ -1222,6 +1250,22 @@ impl Composers {
                 {
                     let _ = done.send(Err(BUSY.into()));
                     return;
+                }
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if restore {
+                    let admitted = hub.composers.get(&binding.key).is_some_and(|c| {
+                        c.delivery_check.as_ref().is_some_and(|check| {
+                            check.request_id == request_id
+                                && check.selection_epoch == binding.selection_epoch
+                                && check.route_revision == binding.route_revision
+                                && check.queue_revision == binding.queue_revision
+                                && matches!(check.observation, DeliveryObservation::Unresolved | DeliveryObservation::NoInput)
+                        })
+                    });
+                    if !admitted {
+                        let _ = done.send(Err(BUSY.into()));
+                        return;
+                    }
                 }
                 restore
             }

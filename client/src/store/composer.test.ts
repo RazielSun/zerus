@@ -1527,6 +1527,37 @@ it("flushes and awaits the pending editor edit before taking a native Restore sn
   });
 });
 
+it.each(["debounced", "already submitted"])("refuses Restore when the %s editor write fails", async (pending) => {
+  const f = fakes();
+  const original = { request_id: "original", run_id: "run-1", conversation_id: "conv-1", state: "unknown" as const, preview: "original" };
+  const follower = { ...original, request_id: "follower", state: "waiting" as const };
+  const binding = { handle: 1, key: KEY, target: { computer: "studio", name: SESSION.name, run_id: "run-1", conversation_id: "conv-1" },
+    selection_epoch: 3, route_revision: 2, queue_revision: 1, queue: [["original", "unknown"], ["follower", "waiting"]] } as import("../types").SkipWaiting;
+  let fail!: (error: Error) => void;
+  const remove = vi.fn();
+  await createRoot(async (dispose) => {
+    try {
+      const c = createComposer({ ...f.port,
+        edit: () => new Promise<void>((_, reject) => { fail = reject; }), removeWaiting: remove,
+      }, f.timers, undefined, f.notify);
+      c.apply(view({ waiting_in_zerus: [original, follower], skip_waiting: binding }));
+      c.input("Latest unsaved edit", 19, 19);
+      const flushing = pending === "already submitted" ? c.flush() : Promise.resolve(true);
+      await tick();
+      const restoring = c.removeWaiting(1, "original", { kind: "skip_unknown", binding, restore: true });
+      await tick();
+      fail(new Error("editor write refused"));
+      await restoring;
+      await flushing;
+      await tick();
+      expect(remove).not.toHaveBeenCalled();
+      expect(f.notices).toEqual(["error sticky The latest draft edit could not be saved. Restore was refused and the original is still queued."]);
+      expect(c.text()).toBe("Latest unsaved edit");
+      expect(c.waitingMessages()).toEqual([original, follower]);
+    } finally { dispose(); }
+  });
+});
+
 it("applies a restored original as an ordinary editable draft without sending", async () => {
   const f = fakes();
   const original = { request_id: "original", run_id: "run-1", conversation_id: "conv-1", state: "unknown" as const, preview: "original" };
