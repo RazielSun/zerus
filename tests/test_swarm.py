@@ -701,14 +701,14 @@ class Swarm(unittest.TestCase):
         task = self.task('a', 'add', '--project', 'a', text='Add rate limiting')['task']
         self.converge()
         hello = self.call('b', 'hello')['replica']
-        self.assertEqual(hello['task_schema'], 7)
+        self.assertEqual(hello['task_schema'], 8)
         self.assertRegex(hello['store'], r'^[0-9a-f-]{36}$')
         self.assertEqual(self.call('b', 'hello')['replica']['store'], hello['store'])
         status = self.task('b', 'cutover', '--project', 'a')
         members = {m['alias']: m for m in status['members']}
         self.assertEqual(set(members), {'a', 'c'})
         for alias in 'ac':
-            self.assertEqual(members[alias]['task_schema'], 7, alias)
+            self.assertEqual(members[alias]['task_schema'], 8, alias)
             self.assertRegex(members[alias]['store'], r'^[0-9a-f-]{36}$')
             self.assertEqual(members[alias]['inventory']['complete'], True, alias)
         self.assertNotEqual(members['a']['store'], members['c']['store'])
