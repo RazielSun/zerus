@@ -264,6 +264,7 @@ export function sessionMenu(s: Session, inspected?: import("../../types").Detail
     moveEntry(s),
     { separator: true },
     ...(act.archive ? [act.archive] : []),
+    ...(act.stopSaved ? [act.stopSaved] : []),
     act.end,
   ];
 }

@@ -273,4 +273,33 @@ impl Termination {
         }
         Ok(())
     }
+
+    /// Ask the pinned original tree to exit together. Restore only the
+    /// temporary suspensions we issued and leave the terminal intact while
+    /// any of these processes may still be running.
+    pub(in crate::state) fn request_normal_stop(&mut self) -> Result<()> {
+        for frozen in self.processes.values() {
+            frozen.process.terminate()?;
+        }
+        for frozen in self.processes.values_mut() {
+            if frozen.resume_on_drop {
+                frozen.process.resume()?;
+                frozen.resume_on_drop = false;
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::state) fn wait_normal_exit(&self) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && crate::platform::shutdown_signal() == 0 {
+            if self.processes.values().all(|frozen| {
+                frozen.process.state() == Ok(ProcessState::Exited)
+            }) {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Err("Stop was not confirmed. The original binding and terminal were kept.".into())
+    }
 }
