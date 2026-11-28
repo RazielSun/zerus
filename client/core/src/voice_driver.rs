@@ -452,17 +452,29 @@ impl Loop {
                     legacy,
                     session,
                 } => {
-                    if !legacy.is_empty() {
-                        self.drafts.adopt(&legacy, &key, &session, |_| {});
-                    }
                     let feed = self.feed.clone();
-                    self.drafts.load(&key, move |loaded| {
-                        let _ = feed.send(Message::Loaded(token, loaded.draft));
-                    });
+                    let drafts = Arc::clone(&self.drafts);
+                    let load_key = key.clone();
+                    let load = move |drafts: Arc<DraftStore>| {
+                        drafts.load(&load_key, move |loaded| {
+                            let _ = feed.send(Message::Loaded(token, loaded.draft));
+                        });
+                    };
+                    if legacy.is_empty() {
+                        load(drafts);
+                    } else {
+                        let read_legacy = legacy.clone();
+                        self.drafts.load(&read_legacy, move |loaded| {
+                            if let Some(ownership) = loaded.draft.session_ownership {
+                                drafts.adopt(&legacy, &key, &session, &ownership, |_| {});
+                            }
+                            load(drafts);
+                        });
+                    }
                 }
                 Effect::Save { token, key, draft } => {
                     let feed = self.feed.clone();
-                    self.drafts.save_durable(&key, draft, move |result| {
+                    self.drafts.save_durable(&key, *draft, move |result| {
                         if token != 0 {
                             let _ = feed.send(Message::Saved(token, result.is_ok()));
                         }

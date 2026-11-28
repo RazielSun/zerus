@@ -589,6 +589,7 @@ pub struct AnswerDraft {
     pub label: String,
     /// [`StoredDraft::session_label`] of an answer keyed by session ID.
     pub session_label: String,
+    pub session_ownership: Option<crate::drafts::SessionOwnership>,
     pub page: usize,
     pub sending: bool,
     pub submitted: bool,
@@ -632,6 +633,7 @@ impl AnswerDraft {
             checkpoint: loaded.draft.checkpoint.as_deref().cloned(),
             label: label.to_owned(),
             session_label: loaded.draft.session_label.clone(),
+            session_ownership: loaded.draft.session_ownership.clone(),
             page: state.get("page").and_then(Value::as_u64).unwrap_or(0) as usize,
             answered: state
                 .get("answered")
@@ -696,6 +698,7 @@ impl AnswerDraft {
         let mut stored = StoredDraft {
             label: self.label.clone(),
             session_label: self.session_label.clone(),
+            session_ownership: self.session_ownership.clone(),
             sending: self.sending,
             uncertain: self.uncertain,
             checkpoint: self.checkpoint.clone().map(Box::new),

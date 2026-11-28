@@ -110,6 +110,61 @@ impl EarlierInputHold {
     }
 }
 
+/// Persisted proof that a legacy label-keyed draft belonged to a session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionOwnership {
+    pub machine: String,
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub run_id: String,
+    #[serde(default)]
+    pub conversation_id: String,
+}
+
+impl SessionOwnership {
+    pub fn new(
+        machine: &str,
+        session_id: Option<&str>,
+        run_id: &str,
+        conversation_id: &str,
+    ) -> Option<Self> {
+        let session_id = session_id.unwrap_or_default();
+        if !session_id.is_empty() && !crate::creation::canonical_uuid(session_id)
+            || [machine, session_id, run_id, conversation_id].iter().any(|value| {
+                value.len() > 512 || value.chars().any(char::is_control)
+            })
+            || session_id.is_empty() && (run_id.is_empty() || conversation_id.is_empty())
+        {
+            return None;
+        }
+        Some(Self {
+            machine: machine.into(),
+            session_id: session_id.into(),
+            run_id: run_id.into(),
+            conversation_id: conversation_id.into(),
+        })
+    }
+
+    pub fn matches(&self, current: &Self) -> bool {
+        if self.machine != current.machine
+            || !self.session_id.is_empty()
+                && !current.session_id.is_empty()
+                && self.session_id != current.session_id
+        {
+            return false;
+        }
+        if !self.session_id.is_empty() && self.session_id == current.session_id {
+            return true;
+        }
+        !self.run_id.is_empty()
+            && !self.conversation_id.is_empty()
+            && (self.run_id.as_str(), self.conversation_id.as_str())
+                == (current.run_id.as_str(), current.conversation_id.as_str())
+    }
+}
+
 pub mod outbox;
 
 /// One stored draft: the composer's text and attachments and what Qt keeps
@@ -128,6 +183,8 @@ pub struct StoredDraft {
     /// Saved drafts names the draft by it while its session is not listed.
     /// Empty for every other key, whose manifest then keeps its exact bytes.
     pub session_label: String,
+    /// Identity retained for a guarded legacy-key adoption; old drafts have none.
+    pub session_ownership: Option<SessionOwnership>,
     /// Saved while the message was being sent.
     pub sending: bool,
     pub uncertain: bool,
@@ -440,6 +497,9 @@ fn save_editable(
     if !draft.session_label.is_empty() {
         manifest["session_label"] = json!(draft.session_label);
     }
+    if let Some(ownership) = &draft.session_ownership {
+        manifest["session_ownership"] = json!(ownership);
+    }
     // Write delivery metadata only for drafts that carry it.
     if let Some(checkpoint) = &draft.checkpoint {
         if !checkpoint.valid() {
@@ -551,6 +611,7 @@ fn load_editable(root: &Path, key: &str) -> (StoredDraft, bool, Option<String>) 
             .cloned()
             .unwrap_or_default(),
         session_label: text("session_label"),
+        session_ownership: None,
         sending: flag("sending"),
         uncertain: flag("uncertain"),
         checkpoint: None,
@@ -559,6 +620,21 @@ fn load_editable(root: &Path, key: &str) -> (StoredDraft, bool, Option<String>) 
         outbox_damaged: false,
     };
     let mut valid = true;
+    if let Some(value) = object.get("session_ownership") {
+        match serde_json::from_value::<SessionOwnership>(value.clone()) {
+            Ok(ownership)
+                if SessionOwnership::new(
+                    &ownership.machine,
+                    Some(&ownership.session_id),
+                    &ownership.run_id,
+                    &ownership.conversation_id,
+                ) == Some(ownership.clone()) =>
+            {
+                draft.session_ownership = Some(ownership);
+            }
+            _ => valid = false,
+        }
+    }
     if let Some(value) = object.get("earlier_input_hold") {
         match serde_json::from_value::<EarlierInputHold>(value.clone()) {
             Ok(hold) if EarlierInputHold::new(&hold.run_id, &hold.conversation_id).is_some() => {
@@ -1227,8 +1303,9 @@ impl DraftStore {
 
     /// The one-time move of a session's draft from its name key to its
     /// session ID key (zerus-ucck P2c-2), on the writer like a rename: only
-    /// when `key` holds nothing and `legacy` holds a valid draft. The draft
-    /// moves as stored, with its delivery state and reserved input, and is
+    /// when `key` holds nothing and `legacy` holds a valid draft whose retained
+    /// ownership matches `ownership`; an old draft without that proof stays put.
+    /// The draft moves as stored, with its delivery state and reserved input, and is
     /// labelled `session_label` when it has no label of its own. The old key
     /// is emptied only after the new one is durable, so a failure leaves both
     /// recoverable and nothing is overwritten: a draft with content, a
@@ -1241,10 +1318,12 @@ impl DraftStore {
         legacy: &str,
         key: &str,
         session_label: &str,
+        ownership: &SessionOwnership,
         done: impl FnOnce(bool) + Send + 'static,
     ) {
         let (root, fence) = (self.root.clone(), self.fence.clone());
         let (legacy, owned, label) = (legacy.to_owned(), key.to_owned(), session_label.to_owned());
+        let ownership = ownership.clone();
         self.writer.enqueue(
             key,
             false,
@@ -1258,6 +1337,13 @@ impl DraftStore {
                 }
                 let (mut draft, valid) = load_once(&root, &legacy);
                 if !valid || !draft.held() {
+                    return done(false);
+                }
+                if draft
+                    .session_ownership
+                    .as_ref()
+                    .is_none_or(|proof| !proof.matches(&ownership))
+                {
                     return done(false);
                 }
                 if here.held() {
@@ -1736,6 +1822,22 @@ pub fn import_once(root: &Path, sources: &[ImportSource]) -> ImportReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_ownership_requires_matching_persistent_identity() {
+        let legacy = SessionOwnership::new("studio", None, "run-1", "conv-1").unwrap();
+        let upgraded = SessionOwnership::new("studio", Some("3f2a9c1d-6b7e-4c2a-9d1f-0a1b2c3d4e5f"), "run-1", "conv-1").unwrap();
+        assert!(legacy.matches(&upgraded));
+        assert!(upgraded.matches(&legacy));
+        assert!(upgraded.matches(&upgraded));
+        let replacement = SessionOwnership::new("studio", Some("11111111-2222-4333-8444-555555555555"), "run-2", "conv-2").unwrap();
+        assert!(!legacy.matches(&replacement));
+        assert!(!upgraded.matches(&replacement));
+        let other_machine = SessionOwnership::new("other", None, "run-1", "conv-1").unwrap();
+        assert!(!legacy.matches(&other_machine));
+        assert!(SessionOwnership::new("studio", None, "", "conv-1").is_none());
+        assert!(SessionOwnership::new("studio", Some("not-a-uuid"), "run-1", "conv-1").is_none());
+    }
 
     #[test]
     fn owners_follow_qt_key_kinds() {

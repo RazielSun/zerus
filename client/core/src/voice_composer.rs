@@ -238,7 +238,7 @@ pub enum Effect {
     Save {
         token: u64,
         key: String,
-        draft: StoredDraft,
+        draft: Box<StoredDraft>,
     },
     /// Run the call ([`run_call`]) and answer [`VoiceComposer::answered`].
     Call {
@@ -998,7 +998,7 @@ impl VoiceComposer {
         self.effects.push(Effect::Save {
             token,
             key: self.storage_key(),
-            draft,
+            draft: Box::new(draft),
         });
     }
 
@@ -1014,7 +1014,7 @@ impl VoiceComposer {
         self.effects.push(Effect::Save {
             token,
             key: self.storage_key(),
-            draft: StoredDraft::default(),
+            draft: Box::new(StoredDraft::default()),
         });
     }
 
@@ -1609,7 +1609,7 @@ impl VoiceComposer {
                         self.effects.push(Effect::Save {
                             token: 0,
                             key,
-                            draft: StoredDraft::default(),
+                            draft: Box::new(StoredDraft::default()),
                         });
                     }
                 }

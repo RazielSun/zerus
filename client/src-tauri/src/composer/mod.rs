@@ -221,6 +221,10 @@ pub struct SessionRef {
     /// label.
     #[serde(default)]
     pub session_id: Option<String>,
+    #[serde(default)]
+    pub run_id: String,
+    #[serde(default)]
+    pub conversation_id: String,
 }
 
 impl SessionRef {
@@ -265,7 +269,7 @@ pub fn session_draft_key(session: &SessionRef) -> String {
 }
 
 /// The name key [`session_draft_key`] used before the session ID was known:
-/// the draft found there moves once to the ID key.
+/// a draft with retained matching ownership proof moves once to the ID key.
 pub(crate) fn legacy_draft_key(session: &SessionRef) -> Option<String> {
     let legacy = keyed(session, &session.name);
     (legacy != session_draft_key(session)).then_some(legacy)
@@ -462,6 +466,7 @@ pub(crate) struct Composer {
     /// [`StoredDraft::session_label`]: the label of the session an ID-keyed
     /// draft belongs to, as last opened.
     pub(crate) session_label: String,
+    session_ownership: Option<zerus_client_core::drafts::SessionOwnership>,
     pub(crate) form_state: Map<String, Value>,
     pub(crate) rev: u64,
     pub(crate) text_epoch: u64,
@@ -538,6 +543,7 @@ impl Composer {
             anchor: 0,
             label: String::new(),
             session_label: String::new(),
+            session_ownership: None,
             form_state: Map::new(),
             rev: 0,
             text_epoch: 0,
@@ -607,6 +613,7 @@ impl Composer {
             label: self.label.clone(),
             form_state: self.form_state.clone(),
             session_label: self.session_label.clone(),
+            session_ownership: self.session_ownership.clone(),
             sending: self.sending,
             uncertain: self.uncertain,
             checkpoint: self.checkpoint.clone().map(Box::new),
@@ -949,8 +956,8 @@ impl Composers {
     /// Opens the selected session's composer (None closes it). The same
     /// catalog row under a new draft key, such as a new name, is a rename:
     /// its draft moves (`renameDraft`). A session keyed by its durable ID
-    /// keeps its key across a rename; its draft under the name key moves
-    /// once to the ID key (zerus-ucck P2c-2).
+    /// keeps its key across a rename; its draft under the name key moves once
+    /// to the ID key only with retained matching ownership proof (zerus-ucck P2c-2).
     pub fn open(&self, session: Option<SessionRef>) -> Option<ComposerView> {
         let mut hub = self.lock();
         let next = session.as_ref().map(session_draft_key);
@@ -971,6 +978,12 @@ impl Composers {
         };
         let key = session_draft_key(&session);
         let legacy = legacy_draft_key(&session);
+        let ownership = zerus_client_core::drafts::SessionOwnership::new(
+            &session.computer,
+            durable_session_id(&session),
+            &session.run_id,
+            &session.conversation_id,
+        );
         let label_conflict = durable_session_id(&session).is_some_and(|id| {
             hub.labels
                 .get(&(session.computer.clone(), session.name.clone()))
@@ -988,7 +1001,12 @@ impl Composers {
                 legacy.clone().filter(|old| {
                     !label_conflict && hub.composers
                         .get(old)
-                        .is_some_and(|c| c.loaded && (c.has_content() || c.checkpoint.is_some()))
+                        .is_some_and(|c| {
+                            c.loaded && (c.has_content() || c.checkpoint.is_some())
+                                && ownership.as_ref().is_some_and(|current| {
+                                    c.session_ownership.as_ref().is_some_and(|proof| proof.matches(current))
+                                })
+                        })
                 })
             });
         let child_changed =
@@ -1025,13 +1043,19 @@ impl Composers {
         }
         if let Some(old) = legacy
             .as_ref()
-            .filter(|old| !label_conflict && !hub.composers.contains_key(&key) && !hub.composers.contains_key(*old))
+            .filter(|old| {
+                !label_conflict && ownership.is_some()
+                    && !hub.composers.contains_key(&key) && !hub.composers.contains_key(*old)
+            })
         {
-            self.adopt(old, &key, &name);
+            self.adopt(old, &key, &name, ownership.as_ref().expect("checked above"));
         }
         self.ensure(&mut hub, &key);
-        if let Some(composer) = hub.composers.get_mut(&key).filter(|_| legacy.is_some()) {
-            composer.session_label = name;
+        if let Some(composer) = hub.composers.get_mut(&key) {
+            if legacy.is_some() {
+                composer.session_label = name;
+            }
+            composer.session_ownership = ownership;
         }
         hub.order.retain(|k| k != &key);
         hub.order.push_back(key.clone());
@@ -1048,10 +1072,16 @@ impl Composers {
 
     /// The store's one-time move of a draft from its name key to its session
     /// ID key, queued before the ID key's load so that load sees it.
-    fn adopt(&self, legacy: &str, key: &str, label: &str) {
+    fn adopt(
+        &self,
+        legacy: &str,
+        key: &str,
+        label: &str,
+        ownership: &zerus_client_core::drafts::SessionOwnership,
+    ) {
         let me = self.clone();
         let (from, to) = (legacy.to_owned(), key.to_owned());
-        self.0.store.adopt(legacy, key, label, move |moved| {
+        self.0.store.adopt(legacy, key, label, ownership, move |moved| {
             if !moved {
                 return;
             }
@@ -2438,6 +2468,8 @@ pub(crate) mod tests {
             archive_id: None,
             subagent: None,
             session_id: None,
+            run_id: "run-1".into(),
+            conversation_id: "conv-1".into(),
         }
     }
 
@@ -2712,6 +2744,18 @@ pub(crate) mod tests {
         draft
     }
 
+    fn legacy_stored(text: &str) -> StoredDraft {
+        let session = session();
+        let mut draft = stored(text);
+        draft.session_ownership = zerus_client_core::drafts::SessionOwnership::new(
+            &session.computer,
+            None,
+            &session.run_id,
+            &session.conversation_id,
+        );
+        draft
+    }
+
     /// zerus-ucck P2c-2: a live or saved session with a durable ID keys its
     /// drafts by it; archived sessions and rows without one keep their keys.
     #[test]
@@ -2757,7 +2801,7 @@ pub(crate) mod tests {
     fn a_draft_under_the_name_key_moves_once_and_follows_a_rename() {
         let root = dir("adopt");
         let store = drafts(&root);
-        store.save_durable(KEY, stored("typed before the upgrade"), |_| {});
+        store.save_durable(KEY, legacy_stored("typed before the upgrade"), |_| {});
         let (c, _) = hub_on(&store);
         c.open(Some(with_id()));
         let view = until(&c, |v| v.loaded);
@@ -2834,6 +2878,73 @@ pub(crate) mod tests {
         assert_eq!(original.text, "original draft");
     }
 
+    #[test]
+    fn a_fresh_hub_cannot_adopt_a_legacy_draft_for_a_reused_label() {
+        let root = dir("label-reuse-restart");
+        let store = drafts(&root);
+        let (c, _) = hub_on(&store);
+        c.open(Some(with_id()));
+        let view = until(&c, |v| v.loaded);
+        c.edit(view.handle, 1, view.text_epoch, "original draft".into(), 0, 0);
+        c.flush();
+        let mut legacy = stored("legacy old-label draft");
+        legacy.session_ownership = zerus_client_core::drafts::SessionOwnership::new(
+            "studio",
+            Some(SESSION_ID),
+            "run-1",
+            "conv-1",
+        );
+        store.save_durable(KEY, legacy, |_| {});
+        store.flush();
+        drop(c);
+
+        let (restarted, _) = hub_on(&store);
+        let replacement = SessionRef {
+            session_id: Some("11111111-2222-4333-8444-555555555555".into()),
+            ..session()
+        };
+        restarted.open(Some(replacement));
+        let view = until(&restarted, |v| v.loaded);
+        assert_eq!(view.text, "", "a fresh hub has no ownership proof");
+        store.flush();
+        assert_eq!(
+            read_draft(&root.join("drafts"), KEY).draft.draft.text,
+            "legacy old-label draft"
+        );
+    }
+
+    #[test]
+    fn eviction_cannot_adopt_a_legacy_draft_for_a_reused_label() {
+        let root = dir("label-reuse-eviction");
+        let store = drafts(&root);
+        let (c, _) = hub_on(&store);
+        c.open(Some(with_id()));
+        until(&c, |v| v.loaded);
+        store.save_durable(KEY, stored("legacy old-label draft"), |_| {});
+        store.flush();
+        for n in 0..=OPENED {
+            c.open(Some(SessionRef {
+                key: format!("run:other-{n}"),
+                name: format!("codex/sample-project/other-{n}"),
+                session_id: Some(uuid::Uuid::new_v4().to_string()),
+                ..session()
+            }));
+            until(&c, |v| v.loaded);
+        }
+        let replacement = SessionRef {
+            session_id: Some("11111111-2222-4333-8444-555555555555".into()),
+            ..session()
+        };
+        c.open(Some(replacement));
+        let view = until(&c, |v| v.loaded);
+        assert_eq!(view.text, "", "an evicted label has no ownership proof");
+        store.flush();
+        assert_eq!(
+            read_draft(&root.join("drafts"), KEY).draft.draft.text,
+            "legacy old-label draft"
+        );
+    }
+
     /// A downgrade to a GUI that reads only name keys (simulated by a run
     /// whose rows list no session ID): its composer opens empty, nothing it
     /// does touches the ID-keyed draft, and the next run of this build finds
@@ -2843,7 +2954,7 @@ pub(crate) mod tests {
     fn a_downgrade_leaves_the_id_keyed_draft_for_the_next_upgrade() {
         let root = dir("downgrade");
         let store = drafts(&root);
-        store.save_durable(KEY, stored("typed before the upgrade"), |_| {});
+        store.save_durable(KEY, legacy_stored("typed before the upgrade"), |_| {});
         let (upgraded, _) = hub_on(&store);
         upgraded.open(Some(with_id()));
         until(&upgraded, |v| {

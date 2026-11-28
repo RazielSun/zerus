@@ -73,7 +73,7 @@ impl Driver {
     fn take(&mut self, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
-                Effect::Save { token, key, draft } => self.saves.push_back((token, key, draft)),
+                Effect::Save { token, key, draft } => self.saves.push_back((token, key, *draft)),
                 Effect::Call { token, call } => self.calls.push_back((token, call)),
                 Effect::Load { token, key, .. } => self.loads.push_back((token, key)),
                 Effect::Insert {
