@@ -1263,6 +1263,9 @@ impl Composers {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if restore {
                     let admitted = hub.composers.get(&binding.key).is_some_and(|c| {
+                        if c.saving || c.save_failed {
+                            return false;
+                        }
                         c.delivery_check.as_ref().is_some_and(|check| {
                             check.request_id == request_id
                                 && check.generation == c.delivery_generation

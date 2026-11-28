@@ -72,6 +72,60 @@ fn observe_unresolved(c: &Composers, fake: &Fake, held: &ComposerView) {
     assert!(c.lock().composers[&held.key].delivery_check.is_some());
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn restore_refused_unless_save_is_successful(
+    c: &Composers,
+    held: &ComposerView,
+    original: &str,
+    expected_text: &str,
+) {
+    use sha2::{Digest, Sha256};
+    let folder = format!("{:x}", Sha256::digest(held.key.as_bytes()));
+    let paths = [
+        c.0.store.root().join(&folder).join("draft.json"),
+        c.0.store.root().join("outbox").join(&folder).join("queue.json"),
+    ];
+    let snapshot = || {
+        paths
+            .iter()
+            .map(|path| {
+                (
+                    std::fs::read(path).unwrap(),
+                    std::fs::metadata(path).unwrap().modified().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = snapshot();
+    for (saving, failed) in [(true, false), (false, true)] {
+        {
+            let mut hub = c.lock();
+            let composer = hub.composers.get_mut(&held.key).unwrap();
+            composer.saving = saving;
+            composer.save_failed = failed;
+        }
+        let binding = c.skip_waiting_binding(&c.lock()).unwrap();
+        let (tx, rx) = oneshot::channel();
+        c.remove_waiting_intent(
+            held.handle,
+            original,
+            Some(WaitingRemovalIntent::SkipUnknown { binding, restore: true }),
+            tx,
+        );
+        assert_eq!(rx.blocking_recv().unwrap().unwrap_err(), BUSY);
+        c.0.store.flush();
+        assert_eq!(snapshot(), before);
+        let unchanged = c.current().unwrap();
+        assert_eq!(unchanged.text, expected_text);
+        assert_eq!(unchanged.waiting_in_zerus[0].request_id, original);
+        assert_eq!(unchanged.waiting_in_zerus.len(), 2);
+    }
+    let mut hub = c.lock();
+    let composer = hub.composers.get_mut(&held.key).unwrap();
+    composer.saving = false;
+    composer.save_failed = false;
+}
+
 fn enqueue(c: &Composers, text: &str) -> ComposerView {
     let view = c.current().unwrap();
     let reply = c.send_message(
@@ -372,6 +426,7 @@ fn skip_and_restore_appends_the_original_without_reusing_its_request_or_sending(
     );
     store.flush();
     observe_unresolved(&c, &fake, &held);
+    restore_refused_unless_save_is_successful(&c, &held, &original, &existing_text);
     let binding = c.skip_waiting_binding(&c.lock()).unwrap();
     let (tx, rx) = oneshot::channel();
     c.remove_waiting_intent(held.handle, &original,

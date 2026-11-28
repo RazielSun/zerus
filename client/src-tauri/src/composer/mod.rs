@@ -2505,6 +2505,7 @@ pub(crate) mod tests {
             "saved before answer"
         );
 
+        let view = c.current().unwrap();
         let superseded = c.edit_saved(
             view.handle,
             view.rev + 1,
