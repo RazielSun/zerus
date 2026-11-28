@@ -181,6 +181,7 @@ pub(super) fn summary(
             !changing && fork::summary(record, live_pane)["fork_supported"] == true,
         ),
         ("terminate", !archived),
+        (terminate::saved::ACTION, !archived && live_pane && !changing && terminate::saved::supported(record)),
         ("restore", restorable && conversation),
         ("forget", !changing && !restore_pending && !native_pending),
     ];
@@ -200,6 +201,7 @@ pub(super) fn summary(
                     "restore" if !conversation => NO_CONVERSATION,
                     "restore" => "Restore requires an archive recipe and an unused session name",
                     "terminate" => "An archive has no running session to terminate",
+                    terminate::saved::ACTION => "Stop into Saved requires a verified, resumable running session on this computer",
                     "fork" => "This session cannot fork its confirmed native context yet",
                     "forget" =>
                         "Wait for the active pause or restore before forgetting this session",
@@ -268,6 +270,7 @@ fn validate(request: &Request, name: &str) -> Result<()> {
             | "rename"
             | "fork"
             | "terminate"
+            | terminate::saved::ACTION
             | "restore"
             | "forget"
             | "remove_queued"
@@ -380,6 +383,9 @@ fn perform(request: &Request, name: &str, scope: &Scope) -> Result<()> {
         }
         "terminate" => {
             terminate::dispatch_scoped(&[name.into()], false, Some(scope), false)?;
+        }
+        terminate::saved::ACTION => {
+            terminate::saved::dispatch(&[name.into()], Some(scope))?;
         }
         "forget" => {
             if let Some(id) = &request.archive_id {

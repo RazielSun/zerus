@@ -256,6 +256,7 @@ pub(super) fn contains_selected(record: &Value) -> Result<bool> {
 fn reconcile_candidate(record: &Value, snapshot: &Snapshot) -> bool {
     // An environment that cannot be read counts as live: never archived.
     !terminating::pending(record)
+        && !terminate::saved::completed(record)
         && !supervisor::owned_pending(record)
         && !terminal_live(snapshot, record).unwrap_or(true)
         && !process_alive(record)
@@ -311,6 +312,7 @@ pub(super) fn reconcile_locked(snapshot: &Snapshot) -> Result<(Vec<Value>, Vec<V
         // Held original owners keep their binding; only their cohort finalizer
         // may retire it. An unrelated listing must remain available.
         if terminating::pending(record)
+            || terminate::saved::completed(record)
             || supervisor::owned_pending(record)
             || terminal_live(snapshot, record).unwrap_or(true)
             || process_alive(record)
@@ -366,7 +368,7 @@ fn reconcile_active_records_locked(
     let mut archive_unavailable = false;
     for record in bindings {
         // Retain opaque owned reservations before consulting archive membership.
-        if terminating::pending(&record) || supervisor::owned_pending(&record) {
+        if terminating::pending(&record) || terminate::saved::completed(&record) || supervisor::owned_pending(&record) {
             result.push(record);
             continue;
         }
@@ -432,7 +434,22 @@ fn reconcile_active_records_locked(
 
 pub(super) fn manual(name: &str, dry: bool) -> Result<i32> { manual_scoped(name,dry,None) }
 
+/// The ordinary archive of a stopped session, returning its archive ID
+/// (`hgs switch` names it in the new session's first message).
+/// Its folder stays in use by the switch's new session, so archive cleanup
+/// does not run for it; that session's own archive or end applies the rules.
+pub(super) fn manual_id(name: &str) -> Result<String> {
+    archive_stopped(name, false, None, false)?.ok_or_else(|| format!("{name}: the archive was not written"))
+}
+
 pub(super) fn manual_scoped(name: &str, dry: bool, scope: Option<&session_action::Scope>) -> Result<i32> {
+    if let Some(id) = archive_stopped(name, dry, scope, true)? {
+        if scope.is_none() {println!("hgs: archived {name} ({id})");}
+    }
+    Ok(0)
+}
+
+fn archive_stopped(name: &str, dry: bool, scope: Option<&session_action::Scope>, cleanup: bool) -> Result<Option<String>> {
     let _guard = lock(None)?;
     let mut record = read(name)?;
     // The session's own terminal (P3b), not another under its label.
@@ -450,17 +467,18 @@ pub(super) fn manual_scoped(name: &str, dry: bool, scope: Option<&session_action
     }
     if dry {
         println!("hgs: would archive {name}");
-        return Ok(0);
+        return Ok(None);
     }
     record["completion_source"] = json!("manual_archive");
     record["completion_reason"] = json!("user_archived");
     if let Some(scope)=scope {scope.changing();}
     let id = save(&record)?;
     drop(_guard);
-    super::worktree_lifecycle::after_archive(&record, &id);
+    if cleanup {
+        super::worktree_lifecycle::after_archive(&record, &id);
+    }
     if let Some(scope)=scope {scope.result(name,string(&record,"run_id"),string(&record,"conversation_id"),Some(&id));}
-    else {println!("hgs: archived {name} ({id})");}
-    Ok(0)
+    Ok(Some(id))
 }
 
 pub(super) fn forget(name: &str, id: &str, dry: bool) -> Result<()> { forget_scoped(name,id,dry,None) }

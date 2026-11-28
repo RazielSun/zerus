@@ -29,6 +29,19 @@ describe("menuState change", () => {
     expect(menuState(row(), true, false).change).toMatchObject({ label: "Pause session", enabled: true });
   });
   it("does not pause a working one", () => expect(menuState(row({ activity: "busy" }), true, false).change.enabled).toBe(false));
+  it("offers the separate Saved Stop for busy and idle sessions only with the owning host capability", () => {
+    const live = row({ tracked: true, activity: "busy", allowed_actions: ["terminate", "stop_saved"] });
+    const menu = menuState(live, true, false);
+    expect(menu.change.enabled).toBe(false);
+    expect(menu.stopSaved).toMatchObject({ visible: true, enabled: true });
+    expect(menu.end.label).toBe("Stop and archive…");
+    expect(menuState({ ...live, activity: "idle" }, true, false).stopSaved.enabled).toBe(true);
+    expect(menuState(live, false, false).stopSaved.enabled).toBe(false);
+    expect(menuState(live, true, false, details({ allowed_actions: ["terminate"] })).stopSaved.enabled).toBe(false);
+    const downlevel = { ...live, allowed: "terminate" };
+    expect(menuState(downlevel, true, false, details({ run_id: "previous", allowed_actions: ["stop_saved"] })).stopSaved.enabled).toBe(false);
+    expect(menuState({ ...live, state: "stopped" }, true, false).stopSaved.visible).toBe(false);
+  });
   it("does not pause an exited process", () => expect(menuState(row({ process_state: "exited" }), true, false).change.enabled).toBe(false));
   it("withholds Pause, Stop and Terminate for an unverified process even with old action details", () => {
     const unverified = row({ process_state: "unverified", allowed_actions: ["pause", "terminate"] });
@@ -315,7 +328,11 @@ describe("details", () => {
 describe("dialog helpers", () => {
   it("opens one dialog at a time", () => {
     const a = snapshotOf(row());
-    let state = dialogReducer(undefined, { type: "open", kind: "rename", row: a });
+    let state = dialogReducer(undefined, { type: "open", kind: "switch", row: a });
+    expect(state).toEqual({ kind: "switch", row: a });
+    state = dialogReducer(state, { type: "open", kind: "stop_saved", row: a });
+    expect(state).toEqual({ kind: "stop_saved", row: a });
+    state = dialogReducer(state, { type: "open", kind: "rename", row: a });
     expect(state?.kind).toBe("rename");
     state = dialogReducer(state, { type: "open", kind: "terminate", row: a });
     expect(state).toEqual({ kind: "terminate", row: a });

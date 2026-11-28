@@ -5,6 +5,8 @@ use sha2::Digest;
 use std::fs::OpenOptions;
 use std::sync::OnceLock;
 
+pub(super) mod codex_busy;
+
 /// Final replies are the conversation itself, not an excerpt: Activity reads
 /// them from the journal once the provider transcript window has moved on.
 pub(super) const REPLY_LIMIT: usize = 32_000;
@@ -328,6 +330,10 @@ fn child_policy_notice_tombstone_and_event_commit_together() {
 }
 
 fn event_db_at(root: &Path) -> Result<Connection> {
+    event_db_with_timeout(root, std::time::Duration::from_secs(3))
+}
+
+fn event_db_with_timeout(root: &Path, timeout: std::time::Duration) -> Result<Connection> {
     private_dir(root)?;
     let path = root.join("events.sqlite3");
     // Never close a raw descriptor of the live journal on Unix: it would drop
@@ -348,8 +354,7 @@ fn event_db_at(root: &Path) -> Result<Connection> {
     let db = Connection::open(&path).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     crate::sqlite_file::bind(&db, identity).map_err(|e| e.to_string())?;
-    db.busy_timeout(std::time::Duration::from_secs(3))
-        .map_err(|e| e.to_string())?;
+    db.busy_timeout(timeout).map_err(|e| e.to_string())?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, name TEXT, conversation TEXT, payload TEXT);
         CREATE INDEX IF NOT EXISTS events_session ON events(name, conversation, seq);
         CREATE INDEX IF NOT EXISTS events_subagent_activity ON events(name, conversation,
@@ -428,6 +433,7 @@ pub(super) fn log_event_with_send(
         }
     }
     retain_message_text(&mut data, event);
+    codex_busy::note_turn(record, event, &mut data);
     if let Some(request) = codex_terminal_request {
         data["codex_terminal_request_id"] = json!(request);
         data["conversation_id"] = record["conversation_id"].clone();
@@ -1456,6 +1462,7 @@ pub(super) fn inspection_with(
     output["message_events_truncated"] = json!(truncated);
     output["message_events_limit"] = json!(MESSAGE_EVENTS_LIMIT);
     output["message_events_max_bytes"] = json!(MESSAGE_EVENTS_BYTES);
+    codex_busy::decorate(&db, &record, &mut output);
     attachments::decorate(&record, "", &mut output);
     output["voice_messages"] = conversation_history::inspected_voice_messages(&record, &output, None);
     // The lock was released after `snapshot`, so a rename may have landed since.

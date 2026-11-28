@@ -1494,6 +1494,75 @@ it("shows terminal-only Send recovery in Activity and uses guarded local actions
 });
 
 
+it("shows a busy Codex text match and its native record without confirming delivery", async () => {
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.matches(".act-scroll") ? 24_000 : 400;
+  });
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
+  onTestFinished(() => { height.mockRestore(); width.mockRestore(); });
+  const row: ViewRow = { ...fixtureRow("Busy Codex"), name: "codex/example/busy", agent: "codex" };
+  const request = uuid(99902), detail = "An independently typed equal input.";
+  const scope = { run_id: row.run_id!, conversation_id: row.conversation_id! };
+  const unknown: LocalMessage = { ...scope, id: request, text: detail, status: "error", attachments: [],
+    submitted_at: 100, error: "Delivery not confirmed", uncertain: true, message_id: null,
+    submitted_text: null, source: "zerus_terminal_status", voice: null };
+  const sent: LocalMessage = { ...unknown, status: "sent", uncertain: false, error: "",
+    message_id: request, submitted_text: detail };
+  const receipt = { ...scope, request_id: request, preview: detail, queued_at: 100, attachments: [] };
+  const view = { ...sessionComposer(row), available: true, local: [] };
+  vi.mocked(bridge.composerOpen).mockResolvedValue(view);
+  const key = (await open(row)).slice(1);
+  const native = { ...scope, seq: 7, type: "UserPromptSubmit", at: 101, detail };
+  const match = { request_id: request, native_seq: 7, submitted_at: 100, has_files: false };
+  const originalRow = () => host.querySelector(`#item-local-${request}`);
+  const nativeRow = () => host.querySelector("#item-s7");
+  const disclosures = () => [...host.querySelectorAll("button")].filter(
+    button => button.textContent?.trim() === "Matched by text in the same Codex turn");
+  let rev = 1;
+  const frame = async (label: string, fields: Partial<ComposerView>, hasNative: boolean, matched: boolean, grouped: boolean) => {
+    rev++;
+    receive({ ...emptyBatch(), composer: { ...view, ...fields, rev }, activity: [
+      { computer: "", key, kind: "replace", payload: { events: hasNative ? [native] : [], cursor: hasNative ? 7 : 0 } },
+      { computer: "", key, kind: "state", payload: { rev, value: { ...scope,
+        codex_busy_activity_matches: matched ? [match] : [],
+      } } },
+    ] });
+    await vi.waitFor(() => {
+      expect(Number(!!nativeRow()) + disclosures().length, label).toBe(Number(hasNative));
+      expect(disclosures(), label).toHaveLength(Number(grouped));
+    });
+    if (hasNative && !grouped) expect(nativeRow()?.querySelector(".act-receipt")?.textContent, label).toBe("Sent");
+  };
+
+  await frame("native arrives first", {}, true, true, false);
+  await frame("submitted receipt appears", { terminal_only_outbox: [receipt] }, true, true, true);
+  await frame("submitted receipt disappears from the composer", {}, true, true, true);
+  await frame("the retained submitted receipt has no current match", {}, true, false, false);
+  await frame("a successful local send precedes its native row", { local: [sent] }, false, true, false);
+  await frame("native row arrives after successful send", { local: [sent] }, true, true, true);
+  await frame("successful send retires and the match leaves the inspection page", {}, true, false, false);
+  const filler = Array.from({ length: 51 }, (_, index) => ({
+    ...sent, id: uuid(91000 + index), message_id: uuid(91000 + index),
+    text: `Older displayed message ${index}`, submitted_at: index + 1,
+  }));
+  await frame("the placed send stays during a full page of newer rows", { local: filler }, true, true, true);
+  await frame("successful local send ages out of placement", { local: filler }, true, true, false);
+  expect(originalRow()).toBeNull();
+
+  await frame("Unknown original appears", { local: [unknown] }, true, true, true);
+  expect(originalRow()?.querySelector(".act-stamp")?.textContent).toBe("Delivery not confirmed");
+  expect(originalRow()?.querySelector(".act-receipt")).toBeNull();
+  const [disclosure] = disclosures();
+  expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+  disclosure.click();
+  expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+  expect(originalRow()?.textContent).toContain("The match does not confirm delivery of the Zerus send.");
+  expect(originalRow()?.textContent).toContain("Codex input at");
+
+  await frame("Unknown original disappears", {}, true, true, false);
+  expect(originalRow()).toBeNull();
+});
+
 it("Plan queue production Activity reveals the unmounted exact original and cancels a stale jump", async () => {
   // Happy DOM supplies geometry only. Activity, its real TanStack virtualizer,
   // index, bridge, measured-offset path and reading anchor are not mocked.

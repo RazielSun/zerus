@@ -1,3 +1,4 @@
+import { switchReport } from "../ui/sessions/switch-ui";
 import { pendingEnd, isEndAction, captureEnd, sameEnd, type EndReference } from "./endActionBusy";
 import { createSignal, untrack } from "solid-js";
 import { createStore } from "solid-js/store";
@@ -44,7 +45,7 @@ export const errorText = (error: unknown) => (typeof error === "string" ? error 
  * it they have no target. The other actions name the session only.
  */
 export function targetOf(s: Pick<ActionRow, "computer" | "name" | "runId" | "conversationId">, kind: Action["kind"]): Target | undefined {
-  const identity = kind === "interrupt" || kind === "mark_read" || kind === "terminate" || kind === "forget_binding" || kind === "compact_context";
+  const identity = kind === "interrupt" || kind === "mark_read" || kind === "terminate" || kind === "stop_saved" || kind === "forget_binding" || kind === "compact_context";
   if (identity && (!s.runId || (kind !== "terminate" && !s.conversationId))) return undefined;
   return { computer: s.computer, name: s.name, run_id: s.runId ?? "", conversation_id: s.conversationId ?? "" };
 }
@@ -90,15 +91,25 @@ export function createActions(
       return;
     }
     if (key && out.outcome === "failed" && out.detail === STATE_CHANGED && isEndAction(action)) {
+      if (action.kind === "stop_saved") {
+        notify("info", tr("Stop cancelled: the session changed."));
+        return;
+      }
       const verb = action.kind === "archive" ? "Archive" : ["terminate", "kill", "terminate_shell"].includes(action.kind) ? "Terminate" : "Forget";
       notify("info", `${verb} cancelled: the session changed.`); return;
     }
     if (out.outcome === "failed") { notify("error", out.detail, true); return; }
-    if (out.outcome === "uncertain" && (action.kind === "archive" || action.kind === "restore")) {
+    if (out.outcome === "uncertain" && (action.kind === "archive" || action.kind === "restore" || action.kind === "stop_saved")) {
       notify("warn", tr(out.detail), true);
       return;
     }
     if (action.kind === "forget_binding") { notify("info", tr("Zerus forgot %1. The conversation stays in OpenCode.", row.name)); return; }
+    if (action.kind === "switch") {
+      // A switch that did not report back is never repeated.
+      if (out.outcome === "uncertain") { notify("warn", tr("The switch of %1 did not report back. Check its sessions before trying again.", row.name), true); return; }
+      notify("info", switchReport(row.name, action.agent, action.archive, out.receipt));
+      return;
+    }
     if (!cleanupHandled && out.outcome === "done" && out.cleanup && ["kept", "unconfirmed"].includes(out.cleanup.status)) {
       reportCleanup(out, row); return;
     }
@@ -128,6 +139,9 @@ export function createActions(
       return { out: await (cleanupId ? (delay ? bridge.terminationCleanupConfirm(cleanupId, delay) : bridge.terminationCleanupConfirm(cleanupId)) : (delay ? bridge.runAction(target, action, delay) : bridge.runAction(target, action))), busy: false };
     } catch (error) {
       const detail = typeof error === "string" ? error : error instanceof Error ? error.message : String(error);
+      if (action.kind === "stop_saved" && detail !== "busy") {
+        return { out: { outcome: "uncertain", detail }, busy: false };
+      }
       return { out: failed(detail), busy: detail === "busy" };
     } finally {
       if (interrupt) setInterrupts(id, false); else setWrites(id, undefined);
@@ -145,7 +159,9 @@ export function createActions(
     const live = catalog.rows[row.key];
     const target = targetOf(row, action.kind);
     if (!live || !target || (row.runId && live.runId !== row.runId)
-      || (action.kind === "compact_context" && (!online(row.computer) || live.conversationId !== row.conversationId))) {
+      || ((action.kind === "compact_context" || action.kind === "stop_saved")
+        && (!online(row.computer) || live.conversationId !== row.conversationId))
+      || (action.kind === "stop_saved" && !sameEnd(row, live))) {
       if (!options.quiet) notify("info", tr(CHANGED));
       return failed(tr(CHANGED));
     }
