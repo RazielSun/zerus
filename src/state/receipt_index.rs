@@ -1167,10 +1167,7 @@ impl Catalog {
                 |row| row.get(0),
             )
             .unwrap_or(false);
-        if !consistent {
-            return false;
-        }
-        true
+        consistent
     }
     /// The row-set witness in bounded work, whatever the history size: every
     /// source's trigger counter equals the exact count a worker last verified

@@ -178,9 +178,9 @@ cd client
 npm ci
 npm run check                  # TypeScript
 npm test                       # Vitest: stores, transcript, screens
-cargo +1.99.1 test --manifest-path src-tauri/Cargo.toml
+cargo +1.100.1 test --manifest-path src-tauri/Cargo.toml
 scripts/check-licenses.sh      # a license notice for every shipped crate (Linux, macOS, Windows)
-RUSTUP_TOOLCHAIN=1.99.1 npx tauri dev
+RUSTUP_TOOLCHAIN=1.100.1 npx tauri dev
 ```
 
 The main window remains hidden until the saved theme and local skin library have
@@ -202,7 +202,7 @@ the maintained local engine. The harness stops on screen lock and closes its
 owned windows. It uses a private HOME/bus and the canonical bundle ID, with no
 tray, live data source or service connection.
 
-`scripts/check-licenses.sh` needs the crates in Cargo's cache (`cargo +1.99.1 fetch
+`scripts/check-licenses.sh` needs the crates in Cargo's cache (`cargo +1.100.1 fetch
 --locked --manifest-path src-tauri/Cargo.toml`). When it stops at a crate without a
 notice, add the upstream text under `packaging/rust-licenses` as its README there
 describes.
@@ -305,7 +305,7 @@ window in Xvfb unless its DMA-BUF renderer is off:
 ```sh
 env -u DISPLAY WAYLAND_DISPLAY=zerus-none GDK_BACKEND=x11 ZERUS_CLIENT_HEADLESS=1 \
   WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a -s "-screen 0 1440x900x24" \
-  sh -c 'RUSTUP_TOOLCHAIN=1.99.1 ZERUS_CLIENT_REPLAY=$PWD/fixtures/replay.ndjson npx tauri dev'
+  sh -c 'RUSTUP_TOOLCHAIN=1.100.1 ZERUS_CLIENT_REPLAY=$PWD/fixtures/replay.ndjson npx tauri dev'
 ```
 
 ### Smokes and the single-instance guard
@@ -1289,9 +1289,9 @@ npm ci
 npm run check
 npm test
 python3 -m unittest scripts/test_phase4_smoke.py
-cargo +1.99.1 test --locked --manifest-path src-tauri/Cargo.toml
-cargo +1.99.1 clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-npm run build && RUSTUP_TOOLCHAIN=1.99.1 npx tauri build --no-bundle
+cargo +1.100.1 test --locked --manifest-path src-tauri/Cargo.toml
+cargo +1.100.1 clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+npm run build && RUSTUP_TOOLCHAIN=1.100.1 npx tauri build --no-bundle
 ```
 
 Run the smoke with a new scratch directory (choose another name on a rerun):
@@ -1412,7 +1412,7 @@ the real controls before each capture and isolates the single-instance runtime
 of every case:
 
 ```sh
-npm run build && RUSTUP_TOOLCHAIN=1.99.1 npx tauri build --no-bundle
+npm run build && RUSTUP_TOOLCHAIN=1.100.1 npx tauri build --no-bundle
 S=$(mktemp -d)
 python3 scripts/updates-smoke.py --scratch "$S/artifacts"
 ```
@@ -1604,7 +1604,7 @@ ZERUS_CLIENT_MEASURE=1 NODE_OPTIONS=--expose-gc npx vitest run src/store/organiz
 ```
 
 The Rust grouping's own pass over 20,000 rows has an ignored timing test:
-`cargo +1.99.1 test --manifest-path core/Cargo.toml --lib twenty_thousand_sessions_group_within_five_seconds -- --ignored --nocapture`.
+`cargo +1.100.1 test --manifest-path core/Cargo.toml --lib twenty_thousand_sessions_group_within_five_seconds -- --ignored --nocapture`.
 
 ## Measurement run
 

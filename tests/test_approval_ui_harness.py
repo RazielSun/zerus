@@ -79,7 +79,7 @@ def without_native_tool_preparation(source):
     """Reverse only the exact three additive CI setup regions; retain the original UI driver pin."""
     pattern = re.compile(r'^([ ]*)# BEGIN NATIVE_TOOL_PREPARATION ([a-z-]+)\n[\s\S]*?'
                          r'^\1# END NATIVE_TOOL_PREPARATION \2\n', re.M)
-    expected = {'environment': '49fab68cc8d71b606afe8b6b7208d32c41c46b385c58fa766251c413054b9356', 'clean-env': 'c58d49ffa7706370446a921cceabdaf83ca674bc3a379fd8fa14ed21e2134c95', 'versions': 'a50cf2b520b2759368ec46bfb151f52dd64e4aaebc17589ab71d56fd68d114c4'}
+    expected = {'environment': '49fab68cc8d71b606afe8b6b7208d32c41c46b385c58fa766251c413054b9356', 'clean-env': 'c58d49ffa7706370446a921cceabdaf83ca674bc3a379fd8fa14ed21e2134c95', 'versions': '3964a85db12071419cb371f60c3ee50da80ffaaf2b31569b4af494f167a42e38'}
     matches = list(pattern.finditer(source))
     assert [match[2] for match in matches] == list(expected)
     assert all(hashlib.sha256(match[0].encode()).hexdigest() == expected[match[2]] for match in matches)
@@ -1218,13 +1218,13 @@ class ApprovalHarnessTests(unittest.TestCase):
         self.assertLess(steps.index(install), steps.index(build))
         self.assertLess(steps.index(build), steps.index(campaign))
         targets = "aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin"
-        self.assertIn("rustup toolchain install 1.99.1 --profile minimal --target " + targets, install)
+        self.assertIn("rustup toolchain install 1.100.1 --profile minimal --target " + targets, install)
         replica = (ROOT / "mobile/ios/scripts/build-replica.sh").read_text()
         self.assertEqual(re.search(r"^targets=\(([^\n]+)\)$", replica, re.M)[1].split(), targets.split(","))
         self.assertIn('CARGO_BUILD_JOBS: "2"', build)
         self.assertIn('CARGO_PROFILE_RELEASE_LTO: "false"', build)
         self.assertIn('CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"', build)
-        self.assertIn("run: RUSTUP_TOOLCHAIN=1.99.1 bash mobile/ios/scripts/build-replica.sh\n", build)
+        self.assertIn("run: RUSTUP_TOOLCHAIN=1.100.1 bash mobile/ios/scripts/build-replica.sh\n", build)
         # Preparation does not renew or enlarge the owned simulator campaign's limits.
         self.assertIn("    timeout-minutes: 25\n", workflow)
         self.assertIn("        timeout-minutes: 3\n", install)

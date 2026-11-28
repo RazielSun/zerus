@@ -211,8 +211,8 @@ jobs:
           export PATH="$JAVA_HOME/bin:$CARGO_HOME/bin:/usr/bin:/bin"
           export CARGO_BUILD_JOBS=2
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
-          rustup toolchain install 1.99.1 --profile minimal --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
-          cargo +1.99.1 install cargo-ndk --version 4.1.2 --locked
+          rustup toolchain install 1.100.1 --profile minimal --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          cargo +1.100.1 install cargo-ndk --version 4.1.2 --locked
           sha256sum "$hosted_rustup" "$CARGO_HOME/bin/rustup" "$CARGO_HOME/bin/cargo-ndk" > "$RUNNER_TEMP/android-project-ui-admission/native-tools.sha256"
           # Prepare JNI and host/bindgen outputs before the unchanged finite UI fixture.
           mobile/android/gradlew -p mobile/android --no-daemon --max-workers=2 \
