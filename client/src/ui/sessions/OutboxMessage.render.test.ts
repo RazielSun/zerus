@@ -96,6 +96,23 @@ it.each(["unresolved", "no_input"] as const)("offers the skipped original as an 
   expect(composerCheckDelivery).toHaveBeenCalledOnce();
 });
 
+it("offers no draft restoration before a Check result or while Check is in flight", async () => {
+  const f = skipFixture();
+  let reply!: (result: DeliveryObservation) => void;
+  vi.mocked(composerCheckDelivery).mockImplementation(() => new Promise((resolve) => { reply = resolve; }));
+  f.skip().click();
+  expect(f.restore()).toBeUndefined();
+  [...f.host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Check delivery")!.click();
+  expect(f.restore()).toBeUndefined();
+  reply("no_input");
+  await vi.waitFor(() => expect(f.restore()).toBeDefined());
+  const restore = f.restore()!;
+  [...f.host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Check delivery")!.click();
+  expect(f.restore()).toBeUndefined();
+  restore.click();
+  expect(composer.removeWaiting).not.toHaveBeenCalled();
+});
+
 it("offers no draft restoration after Check delivery observes Accepted", async () => {
   const f = skipFixture();
   vi.mocked(composerCheckDelivery).mockResolvedValue("accepted");

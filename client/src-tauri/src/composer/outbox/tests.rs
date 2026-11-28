@@ -384,6 +384,88 @@ fn skip_and_restore_appends_the_original_without_reusing_its_request_or_sending(
 }
 
 #[test]
+fn skip_and_restore_rejects_an_oversized_combined_manifest_without_changes() {
+    let root = dir("skip-restore-oversized-draft");
+    let store = drafts(&root);
+    let (c, fake) = send_hub_with(&store, std::sync::Arc::new(|job| job()));
+    let target = target_session("claude");
+    present(&c, &fake, &target, "claude");
+    let mut inspected = details(&target, "claude", true, Some(false));
+    inspected["terminal_native_accept_supported"] = json!(true);
+    c.observe(&state(inspected));
+    *lock(&fake.outcome) = Box::new(|_, _| Outcome::Uncertain {
+        detail: "The original acknowledgement was lost".into(),
+    });
+    let before = until(&c, |view| view.offers_native_queue);
+    c.send_message(
+        before.handle,
+        before.rev + 1,
+        before.text_epoch,
+        "o".repeat(40 * 1024),
+        0,
+        0,
+    );
+    let held = until(&c, |view| {
+        view.waiting_in_zerus.first().is_some_and(|row| row.state == State::Unknown)
+    });
+    let original = held.waiting_in_zerus[0].request_id.clone();
+    let later = enqueue(&c, "Later queued message");
+    let follower = later.waiting_in_zerus[1].request_id.clone();
+    let current = c.current().unwrap();
+    let current_text = "d".repeat(1000 * 1024);
+    c.edit(
+        current.handle,
+        current.rev + 1,
+        current.text_epoch,
+        current_text.clone(),
+        0,
+        0,
+    );
+    store.flush();
+    use sha2::{Digest, Sha256};
+    let folder = format!("{:x}", Sha256::digest(held.key.as_bytes()));
+    let paths = [
+        store.root().join(&folder).join("draft.json"),
+        store.root().join("outbox").join(&folder).join("queue.json"),
+    ];
+    let snapshot = || {
+        paths
+            .iter()
+            .map(|path| {
+                (
+                    std::fs::read(path).unwrap(),
+                    std::fs::metadata(path).unwrap().modified().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let files_before = snapshot();
+    let binding = c.skip_waiting_binding(&c.lock()).unwrap();
+    let (tx, rx) = oneshot::channel();
+    c.remove_waiting_intent(
+        held.handle,
+        &original,
+        Some(WaitingRemovalIntent::SkipUnknown { binding, restore: true }),
+        tx,
+    );
+    let error = rx.blocking_recv().unwrap().unwrap_err();
+    assert!(error.contains("1 MiB") && error.contains("original"), "{error}");
+    store.flush();
+    assert_eq!(snapshot(), files_before, "a refused Restore changed stored data");
+    let unchanged = c.current().unwrap();
+    assert_eq!(unchanged.text, current_text);
+    assert_eq!(unchanged.waiting_in_zerus.len(), 2);
+    assert_eq!(unchanged.waiting_in_zerus[0].request_id, original);
+    assert_eq!(unchanged.waiting_in_zerus[1].request_id, follower);
+    let saved = zerus_client_core::drafts::read_draft(store.root(), &held.key);
+    assert!(saved.storage_error.is_none());
+    assert_eq!(saved.draft.draft.text, current_text);
+    assert_eq!(saved.draft.outbox.len(), 2);
+    assert_eq!(saved.draft.outbox[0].request_id, original);
+    assert_eq!(saved.draft.outbox[1].request_id, follower);
+}
+
+#[test]
 fn ordinary_send_starts_the_exact_guarded_offer_before_the_busy_native_turn_ends() {
     for agent in ["opencode", "dsh"] {
         let root = dir("native-queue-ordinary-send");

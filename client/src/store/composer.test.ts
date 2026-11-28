@@ -1501,6 +1501,32 @@ it("forwards the exact native Skip intent once and preserves the queue after ref
   });
 });
 
+it("flushes and awaits the pending editor edit before taking a native Restore snapshot", async () => {
+  const f = fakes();
+  const original = { request_id: "original", run_id: "run-1", conversation_id: "conv-1", state: "unknown" as const, preview: "original" };
+  const follower = { ...original, request_id: "follower", state: "waiting" as const };
+  const binding = { handle: 1, key: KEY, target: { computer: "studio", name: SESSION.name, run_id: "run-1", conversation_id: "conv-1" },
+    selection_epoch: 3, route_revision: 2, queue_revision: 1, queue: [["original", "unknown"], ["follower", "waiting"]] } as import("../types").SkipWaiting;
+  const writing = held<void>();
+  const order: string[] = [];
+  const remove = vi.fn(async () => { order.push("restore"); return view({ text: "Latest edit\n\nOriginal", text_epoch: 2, waiting_in_zerus: [follower] }); });
+  await createRoot(async (dispose) => {
+    try {
+      const c = createComposer({ ...f.port, edit: () => { order.push("edit"); return writing.call(); }, removeWaiting: remove }, f.timers);
+      c.apply(view({ waiting_in_zerus: [original, follower], skip_waiting: binding }));
+      c.input("Latest edit", 11, 11);
+      const restoring = c.removeWaiting(1, "original", { kind: "skip_unknown", binding, restore: true });
+      await tick();
+      expect(writing.count()).toBe(1);
+      expect(remove).not.toHaveBeenCalled();
+      writing.answer();
+      await restoring;
+      expect(order).toEqual(["edit", "restore"]);
+      expect(remove).toHaveBeenCalledOnce();
+    } finally { dispose(); }
+  });
+});
+
 it("applies a restored original as an ordinary editable draft without sending", async () => {
   const f = fakes();
   const original = { request_id: "original", run_id: "run-1", conversation_id: "conv-1", state: "unknown" as const, preview: "original" };

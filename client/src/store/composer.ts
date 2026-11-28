@@ -458,6 +458,11 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
     const key = view()?.key;
     calling.add(h);
     try {
+      if (intent?.restore) {
+        await flush();
+        await Promise.allSettled([...edits]);
+        if (h !== handle() || opening() > 0 || key !== view()?.key) return;
+      }
       const next = intent ? await port.removeWaiting(h, requestId, intent) : await port.removeWaiting(h, requestId);
       if (h === handle() && opening() === 0 && key === next.key && h === next.handle) batch(() => {
         if (!next.waiting_in_zerus?.some(row => row.request_id === requestId)) {

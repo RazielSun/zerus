@@ -77,8 +77,8 @@ export function OutboxActions(props: { item: OutboxItem }) {
   };
   const removalLabel = () => skippable() ? tr("Skip and continue…") : tr("Remove from Zerus queue…");
   const restorable = () => {
-    const item = skippable();
-    return item && activeCheck()?.observation !== "accepted" ? item : undefined;
+    const item = skippable(), observation = activeCheck()?.observation;
+    return item && (observation === "unresolved" || observation === "no_input") ? item : undefined;
   };
   const confirming = () => {
     const action = review(), item = current();
@@ -93,7 +93,8 @@ export function OutboxActions(props: { item: OutboxItem }) {
   };
   const remove = (expected: unknown, restore: boolean) => {
     const bound = confirming();
-    if (!bound || bound !== expected || !removable()) return;
+    if (!bound || bound !== expected || !removable()
+      || (restore && restorable()?.request_id !== bound.requestId)) return;
     setReview(undefined);
     scope?.done();
     if (bound.skipScope) {
