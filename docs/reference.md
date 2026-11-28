@@ -341,6 +341,33 @@ and is not automatically retried. There is no crash-atomic exactly-once promise.
 
 <a id="recovery"></a>
 
+
+## Experimental Claude Code backend
+
+Zerus can store an opt-in OmniRoute profile on this computer. The profile
+contains the loopback port, exact `codex/<model>` and enabled flag. OmniRoute
+is installed and managed independently. The default probe port is `20128`.
+A profile never changes the default Claude account or an existing session.
+A separately installed Zerus adapter could supply route proof in the future.
+It would still leave installation and management of OmniRoute to the owner.
+
+`hgs account claude-gateway status --json` checks the local health and Messages
+endpoints without credentials or an inference request. A detected listener is
+Unconfigured until Zerus can verify that the credential is restricted to the
+exact model over OpenAI Responses with gateway fallback disabled. The current
+OmniRoute public probes do not supply that proof, so an external installation
+remains Unconfigured even if its dashboard lists the model. Zerus refuses a
+test launch in that state.
+
+`hgs account claude-gateway set --json` accepts a bounded local change with
+`expected_revision` (null for the first profile) and a `selection` object
+containing `enabled`, `port` and `model`. A test launch would require the
+current Ready revision and a fresh launch ID. Its separate Claude settings
+directory keeps the normal account out of the test. The owner-controlled
+credential reference is `claude-omniroute/credential` under the local hgs
+configuration directory. Only the native child would receive the credential
+at spawn. Test conversations have no saved resume or fork recipe.
+
 ## Pause, resume and reboot
 
 ```sh
