@@ -64,12 +64,16 @@ export HGS_TEST_BIN="$PWD/target/debug/hgs"
 bash tests/test_hgs.sh 2>&1 | tee artifacts/test-results/cli-smoke.log
 # Cold fixture compilation belongs to preparation, not a parallel test worker's
 # 240 s setup budget. Its own target directory keeps the verified debug CLI intact.
-cargo +1.99.1 test --locked --test voice_recovery_fixture --no-run \
+cargo +1.100.1 test --locked --test voice_recovery_fixture --no-run \
     --target-dir target/speech-recovery --message-format=json \
     > artifacts/test-results/speech-recovery-build.jsonl
 HGS_TEST_SPEECH_RECOVERY_BIN=$(python3 scripts/ci/speech-recovery-executable.py \
     artifacts/test-results/speech-recovery-build.jsonl)
 export HGS_TEST_SPEECH_RECOVERY_BIN
+# The phone transport stand-in uses the same public open_phone cache as mobile;
+# a second native hgs store must not acquire cutover custody from raw updates.
+cargo build --locked --example task_phone_cache
+export HGS_TEST_TASK_PHONE_BIN="$PWD/target/debug/examples/task_phone_cache"
 python3 scripts/ci/python-tests.py 2>&1 | tee artifacts/test-results/python.log
 cargo build --release --locked
 if [ "$phase" = all ]; then

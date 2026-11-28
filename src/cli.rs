@@ -180,7 +180,7 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
        hgs [@host] search --query <text> [--limit N]   search saved session contents
        hgs [@host] search --indexed --query <text> [--limit 1..100] [--cursor C]   content-search-query-v1
        hgs [@host] search --index-status | --index-step | --index-discover | --index-catchup   bounded index diagnostics (JSON stdin for step)
-       hgs [@host] schedules <session> [--json]   native DeepSeek Schedule tasks (JSON stdin changes)
+       hgs [@host] schedules {<session>|--session-id ID} [--json]   native DeepSeek Schedule tasks (JSON stdin changes)
        hgs machine ls | set <alias> --json <profile> | remove <alias> | reset <alias>
        hgs machine resolve <alias>          effective SSH settings (no connection)
        hgs swarm get | preview PEER | join PEER | sync | worker   shared project catalog
@@ -1965,8 +1965,8 @@ fn resolve_label(command: &str, args: &[String]) -> Result<()> {
 }
 
 /// The arguments with `--session-id ID` replaced by the selected session's
-/// current name. A name given before the flag must be that name; arguments
-/// after it are the command's own (a message, a new name, a path).
+/// current name. Schedules and parent-link commands follow the durable ID
+/// across Rename. Other commands require the current name before the selector.
 fn select_session(command: &str, args: &[String]) -> Result<Vec<String>> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if command=="effort"||command=="settings" {return select_picker_session(command,args);}
@@ -1989,10 +1989,14 @@ fn select_session(command: &str, args: &[String]) -> Result<Vec<String>> {
     state::session_id::select(&name, &id);
     let mut rest = args.to_vec();
     rest.drain(at..at + 2);
-    match args[..at].iter().find(|arg| !arg.starts_with('-')) {
-        Some(given) if *given != name => Err(Error::new(
+    match args[..at].iter().position(|arg| !arg.starts_with('-')) {
+        Some(index) if matches!(command, "schedules" | "parent") => {
+            rest[index] = name;
+            Ok(rest)
+        }
+        Some(index) if args[index] != name => Err(Error::new(
             1,
-            format!("Session ID {id} is {name}, not {given}"),
+            format!("Session ID {id} is {name}, not {}", args[index]),
         )),
         Some(_) => Ok(rest),
         None => {

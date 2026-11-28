@@ -462,7 +462,17 @@ impl Service {
         body: Option<&Value>,
         limit: Duration,
     ) -> Result<Value> {
-        let response = request(&self.reg, method, path, body, Instant::now() + limit)?;
+        self.call_until(method, path, body, Instant::now() + limit)
+    }
+
+    pub(super) fn call_until(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        deadline: Instant,
+    ) -> Result<Value> {
+        let response = request(&self.reg, method, path, body, deadline)?;
         if (200..300).contains(&response.status) {
             return Ok(response.body);
         }

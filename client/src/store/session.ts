@@ -105,6 +105,7 @@ createRoot(() => {
     const opened = composer.open(identity && s ? {
       computer: s.computer, key: s.catalogKey, name: s.name, archive_id: s.state === "archived" ? s.archiveId ?? null : null,
       subagent: child ? { agent_id: child, parent_conversation_id: s.conversationId ?? "" } : undefined, session_id: s.sessionId ?? null,
+      run_id: s.runId ?? "", conversation_id: s.conversationId ?? "",
     } : undefined);
     // The first new-run frame may be its only state. Rust must bind the
     // composer's followed key before that frame can reach its observer.

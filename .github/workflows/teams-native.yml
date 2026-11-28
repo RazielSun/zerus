@@ -108,9 +108,9 @@ jobs:
       - name: Build the exact CLI with pinned Rust and at most two jobs
         shell: bash
         run: |
-          rustup toolchain install 1.99.1 --profile minimal
-          RUSTUP_TOOLCHAIN=1.99.1 cargo build --locked --bin hgs
-          RUSTUP_TOOLCHAIN=1.99.1 cargo test --locked --no-run --bin hgs --message-format=json \
+          rustup toolchain install 1.100.1 --profile minimal
+          RUSTUP_TOOLCHAIN=1.100.1 cargo build --locked --bin hgs
+          RUSTUP_TOOLCHAIN=1.100.1 cargo test --locked --no-run --bin hgs --message-format=json \
             > "$RUNNER_TEMP/unit-tests-build.jsonl"
       # The person's create, stop and task intake run by the unit-test executable's contract
       # entry (zerus-63rru.182). It is test-only: the hgs under test never holds it.
@@ -172,9 +172,9 @@ jobs:
       - name: Build the exact CLI with pinned Rust and at most two jobs
         shell: bash
         run: |
-          rustup toolchain install 1.99.1 --profile minimal
-          RUSTUP_TOOLCHAIN=1.99.1 cargo build --locked --bin hgs
-          RUSTUP_TOOLCHAIN=1.99.1 cargo test --locked --no-run --bin hgs --message-format=json \
+          rustup toolchain install 1.100.1 --profile minimal
+          RUSTUP_TOOLCHAIN=1.100.1 cargo build --locked --bin hgs
+          RUSTUP_TOOLCHAIN=1.100.1 cargo test --locked --no-run --bin hgs --message-format=json \
             > "$RUNNER_TEMP/unit-tests-build.jsonl"
       # The person's native Team actions run by the unit-test executable's contract entry
       # (zerus-63rru.182). It is test-only: the hgs under test never holds it.

@@ -84,7 +84,7 @@ impl<N: Native + 'static> Connector<N> {
         {
             return None;
         }
-        let machine = self.send_outcome_machine()?;
+        let machine = self.native_machine()?;
         let encoding = self.send_outcome_encoding();
         let digest = contract::native_digest(payload, encoding).ok()?;
         let binding = json!({"schema":2,"message_request_id":id,"computer_id":self.settings.binding,

@@ -2343,7 +2343,12 @@ enum Existing {
     Unknown(String),
 }
 
+#[cfg(test)]
 fn existing(receipt_path: &Path, digest: &str, name: &str) -> Existing {
+    existing_with(receipt_path, |receipt| existing_value(receipt, digest, name))
+}
+
+fn existing_with(receipt_path: &Path, classify: impl FnOnce(Value) -> Existing) -> Existing {
     match fs::symlink_metadata(receipt_path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Existing::Absent,
         Err(error) => return Existing::Unknown(error.to_string()),
@@ -2356,14 +2361,35 @@ fn existing(receipt_path: &Path, digest: &str, name: &str) -> Existing {
         Ok(receipt) => receipt,
         Err(error) => return Existing::Unknown(error),
     };
-    existing_value(receipt, digest, name)
+    classify(receipt)
 }
 
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
 fn existing_value(receipt: Value, digest: &str, name: &str) -> Existing {
-    if string(&receipt, "digest") != digest || string(&receipt, "name") != name {
-        return Existing::Unknown("request ID was already used for different content".into());
+    // Callers with only the legacy label and payload cannot return a bound receipt.
+    existing_value_with_route(receipt, digest, name, |_| false)
+}
+
+fn existing_value_with_route(
+    receipt: Value,
+    digest: &str,
+    name: &str,
+    bound_route: impl FnOnce(&Value) -> bool,
+) -> Existing {
+    let wrong_payload =
+        || Existing::Unknown("request ID was already used for different content".into());
+    if string(&receipt, "digest") != digest {
+        return wrong_payload();
     }
-    if receipt["status"] == "submitted" {
+    let submitted = receipt["status"] == "submitted";
+    if submitted && !receipt["delivery_binding"].is_null() {
+        if !bound_route(&receipt) {
+            return Existing::Unknown("request ID belongs to another session".into());
+        }
+    } else if string(&receipt, "name") != name {
+        return wrong_payload();
+    }
+    if submitted {
         // Replay the exact durable acknowledgement. Reformatting parsed
         // floats can round its subsecond timestamp differently.
         return Existing::Submitted(receipt);
@@ -2935,8 +2961,16 @@ fn submit_core(
         if request.only_when_idle && !mode.idle_input_ready(&read(name)?) {
             return Err("The agent began work before the team reminder could be submitted.".into());
         }
+        let codex_activity = matches!(origin, Origin::Person)
+            .then(|| acceptance::codex_terminal::BeforeEnter::capture(&record))
+            .flatten();
+        let enter_clock = std::time::Instant::now();
+        let enter_at = now();
         terminal.send(pane, &[backend::Key::Named("Enter")])?;
         if !native {
+            if let Some(turn) = codex_activity.and_then(|witness| witness.turn_after(enter_at, enter_clock)) {
+                receipt["codex_terminal_turn_id"] = turn;
+            }
             receipt["status"] = json!("submitted");
             receipt_index::persist(&receipt_path, &receipt)?;
         }

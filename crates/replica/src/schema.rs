@@ -294,7 +294,9 @@ impl TaskView {
         if self.team.is_some() || self.team_invalid {
             return None;
         }
-        if self.stage != Stage::Review || !self.writable || self.cancelled_at.is_some()
+        if self.stage != Stage::Review
+            || !self.writable
+            || self.cancelled_at.is_some()
             || self.summary.trim().is_empty()
         {
             return None;
@@ -302,8 +304,10 @@ impl TaskView {
         let mut attempt = None;
         if let Some(execution) = &self.execution {
             let current = execution.current.as_ref()?;
-            if execution.conflict || !execution.unknown.is_empty()
-                || !execution.unexplained.is_empty() || current.phase != Phase::Ready
+            if execution.conflict
+                || !execution.unknown.is_empty()
+                || !execution.unexplained.is_empty()
+                || current.phase != Phase::Ready
             {
                 return None;
             }
@@ -313,22 +317,35 @@ impl TaskView {
         }
         // Legacy writers have no attempt ID. Two current reports merged
         // from different replicas still provide no single settled result.
-        let opened = self.log.iter().rposition(|entry| {
-            entry.kind == "resumed"
-                || entry.kind == "stage" && matches!(entry.text.as_str(), "todo" | "backlog")
-        }).map_or(0, |position| position + 1);
-        let mut reports = self.log.iter().enumerate().skip(opened).filter(|(_, entry)| {
-            entry.kind == "report" && entry.stale.is_none()
-                && (entry.reported_attempt.as_deref() == attempt
-                    || (entry.reported_attempt.is_none() && entry.actor == Actor::Person))
-        });
+        let opened = self
+            .log
+            .iter()
+            .rposition(|entry| {
+                entry.kind == "resumed"
+                    || entry.kind == "stage" && matches!(entry.text.as_str(), "todo" | "backlog")
+            })
+            .map_or(0, |position| position + 1);
+        let mut reports = self
+            .log
+            .iter()
+            .enumerate()
+            .skip(opened)
+            .filter(|(_, entry)| {
+                entry.kind == "report"
+                    && entry.stale.is_none()
+                    && (entry.reported_attempt.as_deref() == attempt
+                        || (entry.reported_attempt.is_none() && entry.actor == Actor::Person))
+            });
         let (index, report) = reports.next()?;
         let reporter_matches = match &report.actor {
             Actor::Person => true,
             Actor::Agent(session) => self.session.as_ref() == Some(session),
         };
-        (reports.next().is_none() && reporter_matches
-            && report.at == self.stage_at && report.text == self.summary).then_some(index)
+        (reports.next().is_none()
+            && reporter_matches
+            && report.at == self.stage_at
+            && report.text == self.summary)
+            .then_some(index)
     }
 
     pub fn review_editable(&self) -> bool {
@@ -344,7 +361,9 @@ impl TaskView {
             return Some("team");
         }
         Some(if self.review_editable() {
-            self.review_assignment.as_ref().map_or("triage", |assignment| assignment.owner.as_str())
+            self.review_assignment
+                .as_ref()
+                .map_or("triage", |assignment| assignment.owner.as_str())
         } else {
             "triage"
         })

@@ -136,7 +136,11 @@ pub(crate) fn eligible_report(view: &TaskView) -> Option<usize> {
     (!unfinished).then_some(report)
 }
 
-pub(crate) fn heads<'a>(view: &'a TaskView, ids: &'a [String], report: &str) -> Vec<(&'a str, &'a Decision)> {
+pub(crate) fn heads<'a>(
+    view: &'a TaskView,
+    ids: &'a [String],
+    report: &str,
+) -> Vec<(&'a str, &'a Decision)> {
     let mut candidates = Vec::new();
     let mut superseded = HashSet::new();
     for (entry, id) in view.log.iter().zip(ids) {

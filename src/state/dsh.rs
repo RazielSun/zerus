@@ -1946,25 +1946,32 @@ fn schedule_item(entry: &Value) -> Value {
 
 /// Official DeepSeek Schedule tasks of one exact session: list them, or with
 /// `--json` delete, edit (native compare-and-set) or read delivery history.
-fn schedules(name: &str, record: &Value, args: &[String]) -> Result<Value> {
-    if record["permissions_pending"] == true && args.iter().any(|arg| arg == "--json") {
-        return Err("Resume this DeepSeek session to finish permission setup before managing its schedules".into());
-    }
+fn schedules(record: &Value, args: &[String]) -> Result<Value> {
+    let request = if args.iter().any(|arg| arg == "--json") {
+        if record["permissions_pending"] == true {
+            return Err("Resume this DeepSeek session to finish permission setup before managing its schedules".into());
+        }
+        let request = checked_request(record)?;
+        if !["delete", "update", "history"].contains(&string(&request, "action")) {
+            return Err("Choose delete, update or history".into());
+        }
+        Some(request)
+    } else {
+        None
+    };
     let ping = rpc(record, "ping", json!({}))?;
     if !supports(&ping, "schedules") { return Err(OLDER_ADAPTER.into()); }
-    let identity = json!({"name":name,"run_id":record["run_id"],"conversation_id":record["conversation_id"]});
+    let identity = json!({"name":record["name"],"run_id":record["run_id"],"conversation_id":record["conversation_id"]});
     let unavailable = "Native Schedule is not enabled for this DeepSeek profile; enable Automation tasks in Native UI Plugins";
-    if !args.iter().any(|arg| arg == "--json") {
+    let Some(request) = request else {
         let listed = rpc(record, "schedules", json!({"sessionId":record["conversation_id"],"action":"list"}))?;
         if listed["available"] != true { return Err(unavailable.into()); }
         let mut output = identity;
         output["generation"] = listed["generation"].clone();
         output["items"] = json!(listed["items"].as_array().into_iter().flatten().map(schedule_item).collect::<Vec<_>>());
         return Ok(output);
-    }
-    let request = checked_request(record)?;
+    };
     let action = string(&request, "action");
-    if !["delete", "update", "history"].contains(&action) { return Err("Choose delete, update or history".into()); }
     if request["expected_generation"] != ping["generation"] { return Err("DeepSeek host changed; refresh schedules".into()); }
     let mut params = json!({"sessionId":record["conversation_id"],"action":action,"generation":ping["generation"],"id":request["id"]});
     for (from, to) in [("expected", "expected"), ("title", "title"), ("prompt", "prompt"), ("change", "change"), ("limit", "limit"), ("before", "before")] {
@@ -2886,7 +2893,7 @@ pub(crate) fn dispatch(command: &str, args: &[String]) -> Result<i32> {
             dispatch_lock::transaction(name, &expected, || remove(&record))?;
         }
         "exists" => return Ok(0),
-        "schedules" => println!("{}", schedules(name, &record, &args[1..])?),
+        "schedules" => println!("{}", schedules(&record, &args[1..])?),
         _ => {
             return Err(format!(
                 "{command} is not supported for native DeepSeek sessions yet"

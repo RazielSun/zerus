@@ -507,7 +507,7 @@ pub(crate) fn launch(
     }
     let cwd = cwd.unwrap();
     let selected = model
-        .map(|value| catalog::offered_model(&service, &cwd, value, effort.unwrap_or("")))
+        .map(|value| catalog::offered_launch_model(&service, &cwd, value, effort.unwrap_or("")))
         .transpose()?;
     let mut record = json!({"backend":"opencode","service":"opencode2","agent":"opencode","name":name,"cwd":cwd,"launch_id":launch_id,"run_id":uuid::Uuid::new_v4().to_string(),"conversation_id":new_id("ses_"),"created":now(),"agent_home":config_home(),"creation_pending":true});
     if let Some(parent) = parent { record["parent"] = parent; }

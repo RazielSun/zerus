@@ -1014,13 +1014,15 @@ fn apply(app: &AppHandle, outcome: Outcome) {
             },
             move || {
                 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-                if completion
-                    .as_ref()
-                    .is_some_and(|completion| !completion.current())
                 {
-                    return false;
+                    !completion
+                        .as_ref()
+                        .is_some_and(|completion| !completion.current())
                 }
-                true
+                #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+                {
+                    true
+                }
             },
         );
     }
@@ -1029,13 +1031,15 @@ fn apply(app: &AppHandle, outcome: Outcome) {
         let completion = outcome.completion.clone();
         window_notice_if(app, "Zerus", &text, move || {
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            if completion
-                .as_ref()
-                .is_some_and(|completion| !completion.current())
             {
-                return false;
+                !completion
+                    .as_ref()
+                    .is_some_and(|completion| !completion.current())
             }
-            true
+            #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+            {
+                true
+            }
         });
     }
     if crate::main_window(app).is_some() {
