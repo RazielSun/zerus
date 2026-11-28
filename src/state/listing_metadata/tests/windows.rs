@@ -131,6 +131,8 @@ fn invalid_opt_in_or_the_kill_switch_preserves_an_existing_cache_unchanged() {
 fn advisory_refusal_preserves_each_original_write_outcome_without_replay() {
     for outcome in ["success", "refused", "unknown"] {
         let root = fixture();
+        let index = root.path().join("listing-metadata/index.sqlite3");
+        assert!(!index.exists());
         let path = path(root.path());
         let original = record();
         let original_bytes = original.to_string();
@@ -164,6 +166,11 @@ fn advisory_refusal_preserves_each_original_write_outcome_without_replay() {
             }
         );
         assert_eq!(calls, 1, "{outcome}: never retry the canonical callback");
+        assert!(
+            index.is_file(),
+            "{outcome}: advisory open must be attempted"
+        );
+        assert!(fs::read(&index).unwrap().is_empty());
         let expected = if outcome == "refused" {
             assert_eq!(identity(&path), before);
             original_bytes
@@ -182,6 +189,8 @@ fn advisory_refusal_preserves_each_original_write_outcome_without_replay() {
 fn advisory_refusal_preserves_each_original_removal_outcome_without_replay() {
     for outcome in ["success", "refused", "unknown"] {
         let root = fixture();
+        let index = root.path().join("listing-metadata/index.sqlite3");
+        assert!(!index.exists());
         let path = path(root.path());
         let bytes = record().to_string();
         storage::atomic(&path, &bytes).unwrap();
@@ -208,6 +217,11 @@ fn advisory_refusal_preserves_each_original_removal_outcome_without_replay() {
             }
         );
         assert_eq!(calls, 1, "{outcome}: never retry the canonical callback");
+        assert!(
+            index.is_file(),
+            "{outcome}: advisory open must be attempted"
+        );
+        assert!(fs::read(&index).unwrap().is_empty());
         if outcome == "refused" {
             assert_eq!(identity(&path), before);
             assert_eq!(fs::read(&path).unwrap(), bytes.as_bytes());
