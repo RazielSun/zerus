@@ -1,6 +1,6 @@
 // Switch (`hgs switch`): which sessions can switch and the account choices of
 // its window. Pure; no store reads.
-import type { AccountsView } from "../../types";
+import type { Account } from "../../types";
 import type { ActionRow } from "./actions-ui";
 
 export const SWITCH_AGENTS = ["claude", "codex", "kimi"] as const;
@@ -14,31 +14,27 @@ export function switchAvailable(row: Pick<ActionRow, "cmd" | "tracked" | "state"
     && (SWITCH_AGENTS as readonly string[]).includes(row.cmd ?? "");
 }
 
-export interface SwitchAccount { id: string; label: string; signedOut: boolean; isDefault: boolean }
+export interface SwitchAccount { id: string; label: string; signedOut: boolean; isDefault: boolean; current: boolean }
 
-/** The accounts of `agent` on the session's computer, its default first. For
- * the session's own agent, the account it uses is left out, with any other
- * profile Zerus groups as that same account. Only an account Zerus knows is
- * signed out is marked; a status still being read is not. */
-export function switchAccounts(view: AccountsView, computer: string, agent: string, current: { agent: string; account: string }): SwitchAccount[] {
+/** Every account of `agent` among one computer's launch accounts (New
+ * session's groups), each profile its own choice, its default first. The
+ * account the session already uses is marked current. Only an account Zerus
+ * read as signed out is marked signed out; one still being read is not. */
+export function switchAccounts(groups: readonly Account[], agent: string, current: { agent: string; account: string }): SwitchAccount[] {
   const own = current.account || `native-${current.agent}`;
   const found = new Map<string, SwitchAccount>();
-  for (const account of view.accounts) {
-    if (account.provider !== agent) continue;
-    const members = account.members.filter((m) => m.provider === agent && m.host === computer);
-    if (agent === current.agent && members.some((m) => m.id === own)) continue;
-    for (const member of members) {
-      if (found.has(member.id)) continue;
-      found.set(member.id, { id: member.id, label: account.label || member.label || member.id, signedOut: member.state === "signed-out", isDefault: member.is_default });
-    }
+  for (const group of groups) for (const member of group.members) {
+    if (member.provider !== agent || found.has(member.id)) continue;
+    found.set(member.id, { id: member.id, label: member.label || group.label || member.id, signedOut: member.state === "signed-out",
+      isDefault: member.is_default, current: agent === current.agent && member.id === own });
   }
   return [...found.values()].sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.label.localeCompare(b.label));
 }
 
-/** The account the window starts on: the first that is not signed out, or ""
- * for the agent's default when none is listed. */
+/** The account the window starts on: another signed-in account, else the
+ * session's own, else the first listed; "" when none is listed. */
 export function initialAccount(list: readonly SwitchAccount[]): string {
-  return list.find((a) => !a.signedOut)?.id ?? "";
+  return (list.find((a) => !a.current && !a.signedOut) ?? list.find((a) => !a.signedOut) ?? list[0])?.id ?? "";
 }
 
 /** The new session's default tag: the current one, or `session` for an

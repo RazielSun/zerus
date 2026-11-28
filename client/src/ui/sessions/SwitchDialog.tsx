@@ -1,4 +1,4 @@
-import { Show, createEffect, createMemo, createSignal, on, onMount } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { Icon } from "../lib/icons";
 import { TextInput } from "../lib/TextField";
 import { Dropdown } from "../lib/Dropdown";
@@ -6,7 +6,8 @@ import { AgentTile } from "./SessionCard";
 import type { ActionRow } from "./actions-ui";
 import { tagProblem } from "./actions-ui";
 import { notify, perform } from "../../store/actions";
-import { accountsPage, loadAccounts } from "../../store/accounts";
+import { launchAccountRows, launchAccounts, launchAccountsClose, onLaunchAccountsChanged } from "../../bridge";
+import type { Account, LaunchAccounts } from "../../types";
 import { agentKind, catalog } from "../../store/catalog";
 import { SWITCH_AGENTS, agentLabel, defaultTag, initialAccount, switchAccounts } from "./switch-ui";
 import { tr } from "../../i18n";
@@ -21,25 +22,37 @@ export default function SwitchDialog(props: { row: ActionRow; close(): void }) {
   const currentAccount = catalog.rows[props.row.key]?.accountId ?? "";
   const [tag, setTag] = createSignal(defaultTag(props.row.name));
   const [agent, setAgent] = createSignal<string>(SWITCH_AGENTS.find((a) => a === current) ?? SWITCH_AGENTS[0]);
-  const accounts = createMemo(() => switchAccounts(accountsPage(), props.row.computer, agent(), { agent: current, account: currentAccount }));
+  // New session's account rows of the session's computer: its catalog, then
+  // the limits that tell which accounts are signed out, followed while open.
+  const [groups, setGroups] = createSignal<Account[]>();
+  const [error, setError] = createSignal("");
+  const arrived = (answer: LaunchAccounts) => { if (answer.loaded) { setGroups(answer.groups); setError(answer.error ?? ""); } };
+  onMount(() => {
+    const computer = props.row.computer;
+    let closed = false;
+    const stop = onLaunchAccountsChanged((changed) => {
+      if (changed === computer) void launchAccountRows(computer).then((answer) => { if (!closed) arrived(answer); }, () => {});
+    });
+    void launchAccounts(computer, false, null).then((answer) => { if (!closed) arrived(answer); },
+      (failure) => { if (!closed) { setGroups([]); setError(String(failure)); } });
+    onCleanup(() => { closed = true; stop(); void launchAccountsClose(); });
+  });
+  const accounts = createMemo(() => switchAccounts(groups() ?? [], agent(), { agent: current, account: currentAccount }));
   const [account, setAccount] = createSignal("");
   const [archive, setArchive] = createSignal(true);
-  onMount(() => { void loadAccounts(); });
-  createEffect(on(accounts, (list) => {
-    if (!list.some((a) => a.id === account() && !a.signedOut)) setAccount(initialAccount(list) || list[0]?.id || "");
+  createEffect(on([accounts, agent], ([list]) => {
+    const chosen = list.find((a) => a.id === account());
+    if (!chosen || chosen.signedOut) setAccount(initialAccount(list));
   }));
-  // The session's own agent needs another account; another agent may use its
-  // default unless every account listed for it is signed out.
-  const reading = () => accountsPage().loading && !accounts().length;
-  const usable = () => accounts().some((a) => !a.signedOut);
-  const refusal = () => reading() || usable() ? ""
-    : agent() === current ? tr("%1 has no other account on this computer.", agentLabel(agent()))
-    : accounts().length ? tr("%1 has no signed-in account on this computer.", agentLabel(agent())) : "";
-  const accountOptions = () => reading() ? [{ value: "", label: tr("Reading accounts…"), disabled: true }]
+  const loading = () => groups() === undefined;
+  const chosen = () => accounts().find((a) => a.id === account());
+  const refusal = () => chosen()?.current ? tr("This session already uses this account.")
+    : chosen()?.signedOut ? tr("%1 has no signed-in account on this computer.", agentLabel(agent())) : "";
+  const accountOptions = () => loading() ? [{ value: "", label: tr("Loading accounts…"), disabled: true }]
     : accounts().length ? accounts().map((a) => ({ value: a.id, label: a.signedOut ? tr("%1 (signed out)", a.label) : a.label, disabled: a.signedOut }))
-    : agent() === current ? [] : [{ value: "", label: tr("Default account") }];
+    : [{ value: "", label: tr("Default account") }];
   const problem = () => tagProblem(tag());
-  const blocked = () => !!problem() || reading() || !!refusal();
+  const blocked = () => !!problem() || loading() || !!refusal();
   const submit = (event: Event) => {
     event.preventDefault();
     if (blocked()) return;
@@ -62,7 +75,7 @@ export default function SwitchDialog(props: { row: ActionRow; close(): void }) {
             options={SWITCH_AGENTS.map((a) => ({ value: a, textValue: agentLabel(a), label: () => <><AgentTile agent={agentKind(a)} size={20} /><span>{agentLabel(a)}</span></> }))} /></div>
         <div class="form-row"><label for="switch-account">{tr("Account")}</label>
           <Dropdown id="switch-account" class="field" value={account()} onChange={setAccount} options={accountOptions()} /></div>
-        <Show when={refusal()}><div class="hint dlg-error">{refusal()}</div></Show>
+        <Show when={refusal() || error()}><div class="hint dlg-error">{refusal() || error()}</div></Show>
         <label class="check-row"><input type="checkbox" checked={archive()} onChange={(event) => setArchive(event.currentTarget.checked)} /> {tr("Archive original session")}</label>
       </div>
       <div class="dlg-foot"><span class="spacer" /><button type="button" class="btn" onClick={props.close}>{tr("Cancel")}</button>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AccountsView } from "../../types";
+import type { Account } from "../../types";
 import type { ActionRow } from "./actions-ui";
 import { defaultTag, initialAccount, switchAccounts, switchAvailable } from "./switch-ui";
 
@@ -19,38 +19,35 @@ describe("switch availability", () => {
 });
 
 describe("switch accounts", () => {
-  const member = (id: string, host: string, provider: string, extra = {}) => ({ id, host, provider, label: id, state: "ready", signed_in: true, is_default: false, ...extra });
-  const view = { accounts: [
-    { provider: "kimi", label: "Kimi", members: [member("native-kimi", "local", "kimi", { is_default: true }), member("native-kimi", "mac", "kimi")] },
-    { provider: "claude", label: "Claude Routim", members: [member("claude-routim", "local", "claude", { state: "signed-out", signed_in: false })] },
-    // One account signed in twice on this computer: the same subscription.
-    { provider: "claude", label: "Calude main", members: [member("native-claude", "local", "claude", { is_default: true }), member("claude-copy", "local", "claude")] },
-    { provider: "claude", label: "Claude work", members: [member("claude-work", "local", "claude", { state: "checking", signed_in: false })] },
-  ] } as unknown as AccountsView;
+  const member = (id: string, provider: string, label: string, extra = {}) => ({ id, provider, label, state: "ready", is_default: false, ...extra });
+  const groups = [
+    { provider: "kimi", label: "Kimi", members: [member("native-kimi", "kimi", "Kimi", { is_default: true })] },
+    { provider: "claude", label: "Claude Routim", members: [member("claude-routim", "claude", "Claude Routim")] },
+    // Two profiles Zerus groups as one login stay two launch choices.
+    { provider: "claude", label: "Calude main", members: [member("native-claude", "claude", "Calude main", { is_default: true }), member("claude-copy", "claude", "Claude copy")] },
+    { provider: "claude", label: "Claude old", members: [member("claude-old", "claude", "Claude old", { state: "signed-out" })] },
+  ] as unknown as Account[];
   const ids = (list: { id: string }[]) => list.map((a) => a.id);
 
-  it("lists another agent's accounts on the session's computer, its default first", () => {
-    expect(switchAccounts(view, "local", "claude", { agent: "kimi", account: "native-kimi" })).toEqual([
-      { id: "native-claude", label: "Calude main", signedOut: false, isDefault: true },
-      { id: "claude-copy", label: "Calude main", signedOut: false, isDefault: false },
-      { id: "claude-routim", label: "Claude Routim", signedOut: true, isDefault: false },
-      { id: "claude-work", label: "Claude work", signedOut: false, isDefault: false },
+  it("lists every account of the agent, its default first, and marks the session's own", () => {
+    expect(switchAccounts(groups, "claude", { agent: "claude", account: "native-claude" })).toEqual([
+      { id: "native-claude", label: "Calude main", signedOut: false, isDefault: true, current: true },
+      { id: "claude-copy", label: "Claude copy", signedOut: false, isDefault: false, current: false },
+      { id: "claude-old", label: "Claude old", signedOut: true, isDefault: false, current: false },
+      { id: "claude-routim", label: "Claude Routim", signedOut: false, isDefault: false, current: false },
     ]);
-    expect(ids(switchAccounts(view, "mac", "kimi", { agent: "claude", account: "native-claude" }))).toEqual(["native-kimi"]);
-    expect(switchAccounts(view, "local", "codex", { agent: "claude", account: "native-claude" })).toEqual([]);
-  });
-
-  it("never offers the account the session already uses", () => {
-    expect(ids(switchAccounts(view, "local", "claude", { agent: "claude", account: "native-claude" }))).toEqual(["claude-routim", "claude-work"]);
     // A session without a recorded account uses the agent's own login.
-    expect(ids(switchAccounts(view, "local", "claude", { agent: "claude", account: "" }))).toEqual(["claude-routim", "claude-work"]);
-    expect(ids(switchAccounts(view, "local", "claude", { agent: "claude", account: "claude-work" }))).toEqual(["native-claude", "claude-copy", "claude-routim"]);
-    expect(switchAccounts(view, "local", "kimi", { agent: "kimi", account: "native-kimi" })).toEqual([]);
+    expect(switchAccounts(groups, "claude", { agent: "claude", account: "" }).find((a) => a.current)?.id).toBe("native-claude");
+    expect(switchAccounts(groups, "claude", { agent: "kimi", account: "native-kimi" }).some((a) => a.current)).toBe(false);
+    expect(ids(switchAccounts(groups, "kimi", { agent: "claude", account: "native-claude" }))).toEqual(["native-kimi"]);
+    expect(switchAccounts(groups, "codex", { agent: "claude", account: "native-claude" })).toEqual([]);
   });
 
-  it("starts on the first account that is not signed out", () => {
-    const list = switchAccounts(view, "local", "claude", { agent: "claude", account: "native-claude" });
-    expect(initialAccount(list)).toBe("claude-work");
+  it("starts on another signed-in account, else the session's own", () => {
+    expect(initialAccount(switchAccounts(groups, "claude", { agent: "claude", account: "native-claude" }))).toBe("claude-copy");
+    expect(initialAccount(switchAccounts(groups, "claude", { agent: "kimi", account: "native-kimi" }))).toBe("native-claude");
+    expect(initialAccount(switchAccounts(groups, "kimi", { agent: "kimi", account: "native-kimi" }))).toBe("native-kimi");
+    expect(initialAccount(switchAccounts([groups[3]], "claude", { agent: "kimi", account: "native-kimi" }))).toBe("claude-old");
     expect(initialAccount([])).toBe("");
   });
 });

@@ -3633,12 +3633,13 @@ tracking evidence without changing reply/read identities or restarting agents.
 continues a session's work in a new session with another agent or account. The
 window asks for the new session's name (the current one by default), the agent
 (Claude, Codex or Kimi, each with its mark), the account and **Archive original
-session** (checked by default). The account list never offers the account the
-session already uses, nor another profile Zerus groups as that same account; the
-session's own agent therefore needs another account on that computer. Another
-agent without listed accounts uses its default account. Only an account whose
-sign-in Zerus has read as signed out is marked and cannot be chosen; Switch is
-unavailable when no listed account remains. The CLI is `hgs [@host] switch SESSION
+session** (checked by default). The account list is New session's: every
+account of the agent on the session's computer, read from its catalog and
+followed as their limits arrive. It includes the account the session already
+uses; while that one is chosen, Switch is unavailable, and the window starts on
+another signed-in account when there is one. An agent without listed accounts
+uses its default account. Only an account Zerus has read as signed out is marked
+and cannot be chosen. The CLI is `hgs [@host] switch SESSION
 --agent claude|codex|kimi [--account ID] [-n TAG] [--keep] [--expected-run-id
 RUN]`. Unless `--keep`, the session is first stopped with the ordinary bounded
 pause (a busy agent refuses it and keeps running, and nothing changes) and

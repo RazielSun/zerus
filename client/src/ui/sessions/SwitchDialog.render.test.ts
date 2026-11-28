@@ -4,14 +4,20 @@ import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 import type { ActionRow } from "./actions-ui";
 
-const member = (id: string, provider: string, extra = {}) => ({ id, host: "local", provider, label: id, state: "ready", signed_in: true, is_default: false, ...extra });
-const view = { loading: false, accounts: [
-  { provider: "claude", label: "Claude main", members: [member("native-claude", "claude", { is_default: true })] },
-  { provider: "claude", label: "Claude work", members: [member("claude-work", "claude")] },
-  { provider: "kimi", label: "Kimi", members: [member("native-kimi", "kimi", { is_default: true })] },
-  { provider: "codex", label: "Codex", members: [member("native-codex", "codex", { state: "signed-out", signed_in: false })] },
-] };
-vi.mock("../../store/accounts", () => ({ accountsPage: () => view, loadAccounts: vi.fn(async () => {}) }));
+const member = (id: string, provider: string, label: string, extra = {}) => ({ id, provider, label, state: "ready", is_default: false, ...extra });
+const groups = (work = "ready") => [
+  { provider: "claude", label: "Claude main", members: [member("native-claude", "claude", "Claude main", { is_default: true })] },
+  { provider: "claude", label: "Claude work", members: [member("claude-work", "claude", "Claude work", { state: work })] },
+  { provider: "kimi", label: "Kimi", members: [member("native-kimi", "kimi", "Kimi", { is_default: true })] },
+  { provider: "codex", label: "Codex", members: [member("native-codex", "codex", "Codex", { state: "signed-out" })] },
+];
+const changed: ((computer: string) => void)[] = [];
+vi.mock("../../bridge", () => ({
+  launchAccounts: vi.fn(async () => ({ loaded: true, error: null, profiles: [], groups: groups() })),
+  launchAccountRows: vi.fn(async () => ({ loaded: true, error: null, profiles: [], groups: groups() })),
+  launchAccountsClose: vi.fn(async () => {}),
+  onLaunchAccountsChanged: vi.fn((listener: (computer: string) => void) => { changed.push(listener); return () => {}; }),
+}));
 vi.mock("../../store/actions", () => ({ notify: vi.fn(), perform: vi.fn(async () => {}) }));
 vi.mock("../../store/catalog", () => ({
   catalog: { rows: { "claude-row": { accountId: "native-claude" }, "kimi-row": { accountId: "native-kimi" } } },
@@ -25,70 +31,102 @@ vi.mock("../../i18n", () => ({ tr: (text: string, ...args: string[]) => args.red
 
 import SwitchDialog from "./SwitchDialog";
 import { perform } from "../../store/actions";
+import { launchAccountRows, launchAccounts, launchAccountsClose } from "../../bridge";
 
 let host: HTMLDivElement, dispose: (() => void) | undefined;
-const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
-beforeEach(() => { host = document.createElement("div"); document.body.append(host); });
-afterEach(() => { dispose?.(); document.body.replaceChildren(); vi.clearAllMocks(); });
+const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+beforeEach(() => { host = document.createElement("div"); document.body.append(host); changed.length = 0; });
+afterEach(() => { dispose?.(); dispose = undefined; document.body.replaceChildren(); vi.clearAllMocks(); });
 
-function open(row: Partial<ActionRow>) {
+async function open(row: Partial<ActionRow> = {}) {
   const full = { key: "claude-row", computer: "local", name: "claude/zerus/review", cmd: "claude", ...row } as ActionRow;
   dispose = render(() => createComponent(SwitchDialog, { row: full, close: () => {} }), host);
+  await flush();
 }
 async function choices(id: string) {
   host.querySelector<HTMLButtonElement>(`#${id}`)!.click();
   await flush();
   return [...document.querySelectorAll<HTMLElement>('[role="option"]')];
 }
+async function choose(id: string, value: string) {
+  (await choices(id)).find((o) => o.dataset.value === value)!.click();
+  await flush();
+}
+const submit = () => host.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+const send = () => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
 
 describe("the Switch window", () => {
   it("shows each agent with its mark", async () => {
-    open({});
+    await open();
     const agents = await choices("switch-agent");
     expect(agents.map((o) => o.dataset.value)).toEqual(["claude", "codex", "kimi"]);
     expect(agents.map((o) => o.querySelector(".agent-tile")?.getAttribute("title"))).toEqual(["claude", "codex", "kimi"]);
     expect(host.querySelector("#switch-agent .agent-tile")?.getAttribute("title")).toBe("claude");
   });
 
-  it("does not offer the account the session already uses", async () => {
-    open({});
-    const accounts = await choices("switch-account");
-    expect(accounts.map((o) => o.dataset.value)).toEqual(["claude-work"]);
-    expect(accounts.map((o) => o.textContent)).toEqual(["Claude work"]);
+  it("reads the computer's launch accounts and stops following them when it closes", async () => {
+    await open();
+    expect(launchAccounts).toHaveBeenCalledWith("local", false, null);
+    dispose!(); dispose = undefined;
+    expect(launchAccountsClose).toHaveBeenCalledOnce();
   });
 
-  it("names the archive choice for the original session and keeps it on", () => {
-    open({});
+  it("lists the session's own account and cannot switch while it is chosen", async () => {
+    await open();
+    const accounts = await choices("switch-account");
+    expect(accounts.map((o) => o.textContent)).toEqual(["Claude main", "Claude work"]);
+    expect(host.querySelector("#switch-account")!.textContent).toBe("Claude work");
+    expect(submit().disabled).toBe(false);
+    accounts[0].click(); await flush();
+    expect(host.textContent).toContain("This session already uses this account.");
+    expect(submit().disabled).toBe(true);
+    send();
+    expect(perform).not.toHaveBeenCalled();
+  });
+
+  it("starts on the session's own account when its agent has no other", async () => {
+    await open({ key: "kimi-row", name: "kimi/zerus/review", cmd: "kimi" });
+    expect(host.querySelector("#switch-account")!.textContent).toBe("Kimi");
+    expect(host.textContent).toContain("This session already uses this account.");
+    expect(submit().disabled).toBe(true);
+  });
+
+  it("waits for the accounts before it can switch", async () => {
+    let answer!: (value: unknown) => void;
+    vi.mocked(launchAccounts).mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }) as never);
+    await open();
+    expect(host.querySelector("#switch-account")!.textContent).toBe("Loading accounts…");
+    expect(submit().disabled).toBe(true);
+    answer({ loaded: true, error: null, profiles: [], groups: groups() }); await flush();
+    expect(host.querySelector("#switch-account")!.textContent).toBe("Claude work");
+  });
+
+  it("follows the accounts' sign-in as their limits arrive", async () => {
+    await open();
+    vi.mocked(launchAccountRows).mockResolvedValueOnce({ loaded: true, error: null, profiles: [], groups: groups("signed-out") } as never);
+    changed.forEach((listener) => listener("local")); await flush();
+    const work = (await choices("switch-account")).find((o) => o.dataset.value === "claude-work")!;
+    expect([work.textContent, work.getAttribute("aria-disabled")]).toEqual(["Claude work (signed out)", "true"]);
+  });
+
+  it("cannot switch to an agent whose accounts are all signed out", async () => {
+    await open();
+    await choose("switch-agent", "codex");
+    expect(host.textContent).toContain("Codex has no signed-in account on this computer.");
+    expect(submit().disabled).toBe(true);
+  });
+
+  it("names the archive choice for the original session and keeps it on", async () => {
+    await open();
     const box = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
     expect(box.closest("label")?.textContent?.trim()).toBe("Archive original session");
     expect(box.checked).toBe(true);
   });
 
-  it("cannot switch to the session's own agent without another account", async () => {
-    open({ key: "kimi-row", name: "kimi/zerus/review", cmd: "kimi" });
-    await flush();
-    expect(host.textContent).toContain("Kimi has no other account on this computer.");
-    const submit = host.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-    expect(submit.disabled).toBe(true);
-    host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    expect(perform).not.toHaveBeenCalled();
-  });
-
-  it("marks an account Zerus knows is signed out and cannot switch to an agent with only those", async () => {
-    open({});
-    (await choices("switch-agent")).find((o) => o.dataset.value === "codex")!.click();
-    await flush();
-    expect(host.textContent).toContain("Codex has no signed-in account on this computer.");
-    expect(host.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(true);
-    const account = host.querySelector<HTMLButtonElement>("#switch-account")!;
-    expect([account.textContent, account.disabled]).toEqual(["Codex (signed out)", true]);
-  });
-
   it("switches to another agent's chosen account", async () => {
-    open({});
-    (await choices("switch-agent")).find((o) => o.dataset.value === "kimi")!.click();
-    await flush();
-    host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await open();
+    await choose("switch-agent", "kimi");
+    send();
     expect(perform).toHaveBeenCalledWith(expect.objectContaining({ name: "claude/zerus/review" }),
       { kind: "switch", agent: "kimi", account_id: "native-kimi", tag: "review", archive: true });
   });
