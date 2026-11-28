@@ -64,7 +64,7 @@ class ParallelClientCore(unittest.TestCase):
             "RUN_ARCH": {"arch-package"},
             "RUN_MACOS": {"cli-macos-debug", "cli-macos-core", "cli-macos-native", "cli-macos",
                           "clippy-macos", "client-native-macos-core", "client-native-macos-tauri", "connector-macos"},
-            "RUN_WINDOWS": {"windows-tests", "windows-desktop", "windows-host", "client-native-windows"},
+            "RUN_WINDOWS": {"windows-tests", "windows-encrypted-runtime", "windows-desktop", "windows-host", "client-native-windows"},
             "RUN_IOS": {"ios"},
         }
         for choices in product((False, True), repeat=len(platforms)):
