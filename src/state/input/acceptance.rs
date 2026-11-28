@@ -328,6 +328,37 @@ pub(in crate::state) fn pending_receipt_of(record: &Value) -> Option<Value> {
     stored_receipt(record)
 }
 
+/// Bind the first admitted main prompt of a confirmed terminal submission
+/// while the hook holds the same state lock as Send. This is Activity
+/// provenance only. It does not settle unknown input or change a receipt.
+pub(in crate::state) fn codex_terminal_prompt(
+    record: &Value,
+    event: &Value,
+    previously_seen: &Value,
+) -> Option<String> {
+    let submitted = record["input_pending_at"].as_f64()?;
+    if record["agent"] != "codex"
+        || event["hook_event_name"] != "UserPromptSubmit"
+        || event["session_id"] != record["conversation_id"]
+        || string(record, "conversation_id").is_empty()
+        || !string(event, "agent_id").is_empty()
+        || !string(event, "keep_warm").is_empty()
+        || codex_turn(event).is_none()
+        || !previously_seen.as_f64().is_some_and(|at| at < submitted)
+        || !record["input_seen_at"].as_f64().is_some_and(|at| at > submitted)
+    {
+        return None;
+    }
+    let receipt = stored_receipt(record)?;
+    (receipt["status"] == "submitted"
+        && receipt["transport"] == "terminal"
+        && receipt.get("origin").is_none()
+        && (receipt["conversation_id"] == record["conversation_id"]
+            || bootstrap::hook(record, &receipt, event))
+        && hook_text("codex", event) == receipt["submitted_text"].as_str())
+    .then(|| string(&receipt, "request_id").to_owned())
+}
+
 /// Claim the first matching native hook while this exact guarded request
 /// still owns Terminal's input. A queued hook can reuse the current turn's
 /// Claude prompt ID, so that ID alone cannot identify the Activity row.

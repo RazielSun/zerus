@@ -209,6 +209,8 @@ export function mergeAttachmentMessages(given: readonly ActivityEvent[], summary
     // Every already bound row reserves its request, including complete rows,
     // local cards and rows that are no longer eligible for body replacement.
     const owners = events.flatMap((event, index) => requests(event).includes(request)
+      || (codexTerminalReceiptId(event) === request
+        && event.run_id === receipt.run_id && event.conversation_id === receipt.conversation_id)
       || (originals?.has(request) && outboxReceiptId(event) === request
         && exactOutboxScope(event, { run_id: String(summary?.run_id ?? ""),
           conversation_id: String(summary?.conversation_id ?? "") }, summary)) ? [index] : []);
@@ -232,6 +234,7 @@ export function mergeAttachmentMessages(given: readonly ActivityEvent[], summary
     const exact = nativeReceipt
       ? events.flatMap((event, index) => nativeMatch(event) && requests(event).every(id => id === request) ? [index] : [])
       : owners.length || originals?.has(request) ? owners : events.flatMap((event, index) => own(event) && !opencodePromptId(event)
+        && !codexTerminalReceiptId(event)
         && !ownMessageTruncated(event) && !requests(event).length && !event.attachments?.length
         && ownMessageText(event).trim() === submitted ? [index] : []);
     if (exact.length !== 1 || !own(events[exact[0]])) continue;
@@ -849,7 +852,8 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
       if (role === "user" && agyOffer(e)) {
         receiptUnconfirmed = delivery !== "submitted";
         receipt = receiptUnconfirmed ? tr("Delivery not confirmed") : tr("Sent");
-      } else if (role === "user" && e.source === "hgs_delivery" && (e.claude_queued_outbox === true || (e as DisplayEvent)[TERMINAL_ACK])) {
+      } else if (role === "user" && (codexTerminalReceiptId(e) || (e as DisplayEvent)[TERMINAL_ACK]
+        || (e.source === "hgs_delivery" && e.claude_queued_outbox === true))) {
         receipt = tr("Submitted to terminal");
       } else if (delivery === "queued" || delivery === "not_delivered") {
         receipt = delivery === "queued" ? tr("Queued") : tr("Not delivered");
@@ -919,9 +923,20 @@ interface OriginalChanges {
 }
 
 /** Only a bound receipt can take over a queued row's display identity. */
+function codexTerminalReceiptId(event: ActivityEvent): string | undefined {
+  if (event.type !== "UserPromptSubmit" || (event.source && event.source !== "journal")
+    || childEvent(event) || !ordinaryTurn(event)
+    || typeof event.run_id !== "string" || !event.run_id
+    || typeof event.conversation_id !== "string" || !event.conversation_id) return undefined;
+  const request = event.codex_terminal_request_id;
+  return typeof request === "string"
+    && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(request)
+    && request !== "00000000-0000-0000-0000-000000000000" ? request : undefined;
+}
+
 function outboxReceiptId(event: ActivityEvent): string | undefined {
   if (event.inherited_from || childEvent(event) || !ordinaryTurn(event) || messageRole(event) !== "user" || !PROMPTS.has(event.type ?? "")) return undefined;
-  const id = opencodePromptId(event) ? event.request_id
+  const id = codexTerminalReceiptId(event) ?? (opencodePromptId(event) ? event.request_id
     : event.source === "hgs_delivery" ? event.message_id
     : event.type === "TurnStarted" && event.turn_origin === "user" && typeof event.kimi_request_id === "string"
       && Number.isSafeInteger(event.kimi_turn_id) && event.kimi_conversation_id === event.conversation_id
@@ -930,7 +945,7 @@ function outboxReceiptId(event: ActivityEvent): string | undefined {
       ? event.dsh_request_id
     : event.claude_prompt_id && typeof event.claude_outbox_request_id === "string"
       && claudePromptMatch(event, event.claude_outbox_request_id, event.claude_prompt_id, event.run_id, event.conversation_id)
-      ? event.claude_outbox_request_id : undefined;
+      ? event.claude_outbox_request_id : undefined);
   return typeof id === "string" ? id : undefined;
 }
 
