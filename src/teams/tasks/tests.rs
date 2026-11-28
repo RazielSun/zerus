@@ -827,7 +827,19 @@ fn person_gesture_intake_refuses_before_task_metadata_or_queue_writes() {
         let after = task(&h, &reference);
         assert_eq!(after.revision(), revision);
         assert_eq!(after.team().unwrap(), before.team().unwrap());
-        assert!(h.store.queue(TEAM, 200, None).unwrap().rows.is_empty());
+        let queued: i64 = h
+            .store
+            .db
+            .as_ref()
+            .unwrap()
+            .query_row("SELECT count(*) FROM nodes WHERE team=?1", [TEAM], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(queued, 0, "a bare Person refusal wrote no queue node");
+        if preview {
+            assert!(h.store.queue(TEAM, 200, None).unwrap().rows.is_empty());
+        }
     }
 }
 // Timing controls begin with the same explicitly modeled native Person intake.
