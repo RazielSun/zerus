@@ -2366,6 +2366,7 @@ fn existing_with(receipt_path: &Path, classify: impl FnOnce(Value) -> Existing) 
 
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
 fn existing_value(receipt: Value, digest: &str, name: &str) -> Existing {
+    // Callers with only the legacy label and payload cannot return a bound receipt.
     existing_value_with_route(receipt, digest, name, |_| false)
 }
 
@@ -2373,7 +2374,7 @@ fn existing_value_with_route(
     receipt: Value,
     digest: &str,
     name: &str,
-    renamed: impl FnOnce(&Value) -> bool,
+    bound_route: impl FnOnce(&Value) -> bool,
 ) -> Existing {
     let wrong_payload =
         || Existing::Unknown("request ID was already used for different content".into());
@@ -2381,7 +2382,11 @@ fn existing_value_with_route(
         return wrong_payload();
     }
     let submitted = receipt["status"] == "submitted";
-    if string(&receipt, "name") != name && (!submitted || !renamed(&receipt)) {
+    if submitted && !receipt["delivery_binding"].is_null() {
+        if !bound_route(&receipt) {
+            return Existing::Unknown("request ID belongs to another session".into());
+        }
+    } else if string(&receipt, "name") != name {
         return wrong_payload();
     }
     if submitted {

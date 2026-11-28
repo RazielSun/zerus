@@ -69,7 +69,7 @@ fn renamed_waiting(
 }
 
 fn current_binding(path: &Path, name: &str, run: &str, conversation: &str) -> Option<Value> {
-    if conversation.is_empty() || path.parent()?.parent()? != storage::existing_absolute_root().ok()? {
+    if path.parent()?.parent()? != storage::existing_absolute_root().ok()? {
         return None;
     }
     outcome::selected_binding(name, run, conversation)
@@ -100,6 +100,7 @@ pub(super) fn admit(
             original["request_id"] == id
                 && original["run_id"] == *run
                 && original["conversation_id"] == *conversation
+                && (original["name"] == name || !conversation.is_empty())
                 && string(original, "name").split_once('/').is_some_and(|(provider, _)| {
                     name.split_once('/').is_some_and(|(now, _)| now == provider)
                 })
@@ -166,7 +167,7 @@ pub(super) fn prepare(witness: &NotOffered) -> Result<()> {
 pub(super) fn remember(witness: &NotOffered) -> Result<()> {
     let mut value = value(witness)?;
     value["outbox_waiting"] = json!(witness.waits_for_idle_send());
-    if witness.waits_for_idle_send() {
+    if witness.waits_for_idle_send() && !witness.conversation_id.is_empty() {
         if let Some(binding) = current_binding(
             &witness.receipts,
             &witness.name,
