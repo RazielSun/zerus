@@ -2343,7 +2343,12 @@ enum Existing {
     Unknown(String),
 }
 
+#[cfg(test)]
 fn existing(receipt_path: &Path, digest: &str, name: &str) -> Existing {
+    existing_with(receipt_path, |receipt| existing_value(receipt, digest, name))
+}
+
+fn existing_with(receipt_path: &Path, classify: impl FnOnce(Value) -> Existing) -> Existing {
     match fs::symlink_metadata(receipt_path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Existing::Absent,
         Err(error) => return Existing::Unknown(error.to_string()),
@@ -2356,14 +2361,30 @@ fn existing(receipt_path: &Path, digest: &str, name: &str) -> Existing {
         Ok(receipt) => receipt,
         Err(error) => return Existing::Unknown(error),
     };
-    existing_value(receipt, digest, name)
+    classify(receipt)
 }
 
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
 fn existing_value(receipt: Value, digest: &str, name: &str) -> Existing {
-    if string(&receipt, "digest") != digest || string(&receipt, "name") != name {
-        return Existing::Unknown("request ID was already used for different content".into());
+    existing_value_with_route(receipt, digest, name, |_| false)
+}
+
+fn existing_value_with_route(
+    receipt: Value,
+    digest: &str,
+    name: &str,
+    renamed: impl FnOnce(&Value) -> bool,
+) -> Existing {
+    let wrong_payload =
+        || Existing::Unknown("request ID was already used for different content".into());
+    if string(&receipt, "digest") != digest {
+        return wrong_payload();
     }
-    if receipt["status"] == "submitted" {
+    let submitted = receipt["status"] == "submitted";
+    if string(&receipt, "name") != name && (!submitted || !renamed(&receipt)) {
+        return wrong_payload();
+    }
+    if submitted {
         // Replay the exact durable acknowledgement. Reformatting parsed
         // floats can round its subsecond timestamp differently.
         return Existing::Submitted(receipt);
