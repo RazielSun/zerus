@@ -215,6 +215,8 @@ if os.environ.get('HGS_SHOULD_NOT_EXIST'):
     raise SystemExit(88)
 if os.environ['CLI_PHASE_TEST_SYSTEM'] == 'Darwin':
     assert os.environ['TMPDIR'] == os.environ['CLI_PHASE_CANONICAL_TMP']
+if {name!r} == 'python3' and sys.argv[1:] == ['scripts/ci/python-tests.py']:
+    assert os.environ['HGS_TEST_TASK_PHONE_BIN'] == str(Path.cwd()/'target/debug/examples/task_phone_cache')
 with open(os.environ['CALL_LOG'], 'a') as log:
     print({name!r} + ':' + ' '.join(sys.argv[1:]), file=log)
 ''')
@@ -259,6 +261,7 @@ with open(os.environ['CALL_LOG'], 'a') as log:
                 remaining=prelude+['python3:-','bash:tests/test_hgs.sh',
                            'cargo:+1.100.1 test --locked --test voice_recovery_fixture --no-run --target-dir target/speech-recovery --message-format=json',
                            'python3:scripts/ci/speech-recovery-executable.py artifacts/test-results/speech-recovery-build.jsonl',
+                           'cargo:build --locked --example task_phone_cache',
                            'python3:scripts/ci/python-tests.py','cargo:build --release --locked']
                 with self.subTest(system=system):
                     self.assertEqual(results['debug'],debug)

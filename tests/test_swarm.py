@@ -1024,7 +1024,11 @@ class Swarm(unittest.TestCase):
         path = self.root / 'a/swarm/replica-members.json'
         store_id = self.root / 'b/state/replica/store-id'
         before = store_id.read_text().strip()
-        self.task('b', 'add', '--project', 'a', text='Store binding fixture')
+        task = self.task('b', 'add', '--project', 'a', text='Store binding fixture')['task']
+        # Retain an independently admitted copy before b loses its store pin.
+        self.call('a', 'sync')
+        self.assertEqual(len(self.task('a', 'list', '--project', 'a')['tasks']), 1)
+        self.task('b', 'comment', task['id'], '--project', 'a', text='Force the inventory after the admitted copy')
         flag = self.root / 'reset-store-b'
         flag.touch()
         self.call('a', 'sync')
@@ -1034,6 +1038,9 @@ class Swarm(unittest.TestCase):
         self.assertEqual(record['store'], before, record)
         self.assertFalse(record['projects']['a']['complete'], record)
         self.assertEqual(record['projects']['a'].get('reason'), 'changed_identity', record)
+        # The old pin cannot re-adopt itself. b must pull from a's fresh,
+        # independently admitted response before its replacement store is sound.
+        self.call('b', 'sync')
         self.call('a', 'sync')
         record = json.loads(path.read_text())['b']
         self.assertEqual(record['store'], store_id.read_text().strip())
