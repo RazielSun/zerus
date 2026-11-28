@@ -17,7 +17,7 @@ export type Inline =
   | { kind: "external" | "file"; href: string; children: Inline[] };
 
 export type Alignment = "left" | "center" | "right";
-export interface ListItem { task: boolean; checked: boolean; blocks: MarkdownBlock[] }
+export interface ListItem { number?: number; task: boolean; checked: boolean; blocks: MarkdownBlock[] }
 export type MarkdownBlock =
   | { kind: "p" | "text"; inline: Inline[] }
   | { kind: "heading"; level: 1 | 2 | 3 | 4 | 5 | 6; inline: Inline[] }
@@ -131,7 +131,12 @@ function blocks(tokens: Token[], depth: number): MarkdownBlock[] {
         const list = token as Tokens.List;
         if (depth >= MAX_DEPTH) { out.push(literal(list.raw)); break; }
         out.push({ kind: "list", ordered: list.ordered, start: typeof list.start === "number" ? list.start : 1,
-          items: list.items.map((item) => ({ task: !!item.task, checked: !!item.checked, blocks: blocks(item.tokens ?? [], depth + 1) })) });
+          items: list.items.map((item) => {
+            // The lexer keeps the original marker on each item, including after a gap.
+            const marker = list.ordered ? /^ {0,3}(\d{1,9})[.)]/.exec(item.raw) : null;
+            return { ...(marker && { number: Number(marker[1]) }), task: !!item.task, checked: !!item.checked,
+              blocks: blocks(item.tokens ?? [], depth + 1) };
+          }) });
         break;
       }
       case "table": {
