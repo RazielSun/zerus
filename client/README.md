@@ -332,6 +332,14 @@ network and IPC, plus a refusal to start the app while a canonical guard is
 reachable. There is no unsandboxed mode. `scripts/test_gui_sandbox.py` requires
 every script that starts a display to use it or to state why not.
 
+The Linux WebKit recovery smoke uses that isolation with no live data source or
+native agents. It kills only the renderer descended from its retained app PID,
+checks three automatic reloads, requires the native Reload action on the fourth
+crash, and activates it. After `npm run build`, build the app with
+`--no-default-features --features tauri/custom-protocol`, then run
+`scripts/webkit-recovery-smoke.py --app src-tauri/target/debug/zerus-client
+--output FRESH_DIRECTORY`.
+
 ## New session
 
 The New session dialog (`src/store/newSession.ts`, `src/ui/sessions/NewSessionDialog.tsx`)
