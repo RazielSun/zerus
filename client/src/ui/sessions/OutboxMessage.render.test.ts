@@ -5,11 +5,12 @@ import { render } from "solid-js/web";
 import { composer } from "../../store/composer";
 import { composerCheckDelivery } from "../../bridge";
 import type { DeliveryObservation, SkipWaiting } from "../../types";
-import { OutboxActions, OutboxScope } from "./OutboxMessage";
+import { OutboxActions, OutboxHeader, OutboxScope } from "./OutboxMessage";
 import type { OutboxItem } from "./types";
 
 vi.mock("../../bridge", () => ({ composerCheckDelivery: vi.fn() }));
-vi.mock("../../i18n", () => ({ tr: (source: string) => source }));
+vi.mock("../../i18n", () => ({ tr: (source: string, ...values: unknown[]) => values.reduce<string>((text, value, index) =>
+  text.replace(`%${index + 1}`, String(value)), source) }));
 vi.mock("../../store/composer", () => ({ composer: {
   operationLocked: () => false, waitingMessages: () => [], removeWaiting: vi.fn(), skipWaitingBinding: vi.fn(),
 } }));
@@ -21,7 +22,8 @@ afterEach(() => { dispose?.(); document.body.replaceChildren(); vi.restoreAllMoc
 function skipFixture() {
   const head: OutboxItem = { handle: 7, request_id: "original", run_id: "run", conversation_id: "conversation",
     state: "unknown", preview: "Original text", can_check_delivery: true };
-  const follower: OutboxItem = { ...head, request_id: "follower", state: "waiting", can_check_delivery: false };
+  const follower: OutboxItem = { ...head, request_id: "follower", state: "waiting", can_check_delivery: false,
+    blockedBy: { requestId: head.request_id, preview: head.preview } };
   const rows = () => [head, follower];
   vi.spyOn(composer, "waitingMessages").mockImplementation(rows);
   const binding: SkipWaiting = { handle: head.handle, key: "key", target: { computer: "studio", name: "claude/sample-project/review", run_id: "run", conversation_id: "conversation" },
@@ -30,12 +32,27 @@ function skipFixture() {
   const host = document.createElement("div"); document.body.append(host);
   dispose = render(() => createComponent(OutboxScope.Provider, {
     value: { rows, done: vi.fn() },
-    get children() { return [head, follower].map((item) => createComponent(OutboxActions, { item })); },
+    get children() { return [head, follower].map((item) => [
+      createComponent(OutboxHeader, { item }), createComponent(OutboxActions, { item }),
+    ]); },
   }), host);
-  return { head, binding, host,
+  return { head, follower, rows, binding, host,
     skip: () => host.querySelector<HTMLButtonElement>('[aria-label="Skip and continue…"]')!,
     restore: () => [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Skip and restore draft") };
 }
+
+it("shows the Unknown blocking original and safe recovery without blaming follower readiness", () => {
+  const f = skipFixture();
+  const stamps = () => [...f.host.querySelectorAll(".act-stamp")];
+  expect(stamps()).toHaveLength(2);
+  expect(stamps()[1].getAttribute("title")).toBeNull();
+  expect(f.host.textContent).toContain("Waiting on the first queued message (delivery not confirmed): Original text");
+  expect([...f.host.querySelectorAll("button")].filter(button => button.textContent === "Check delivery")).toHaveLength(1);
+  expect(f.skip().textContent).toBe("Skip and continue…");
+  expect(f.rows()).toEqual([f.head, f.follower]);
+  expect(composerCheckDelivery).not.toHaveBeenCalled();
+  expect(composer.removeWaiting).not.toHaveBeenCalled();
+});
 
 it("checks only the original Unknown Activity head and discards an observation after a scope change", async () => {
   const head: OutboxItem = { handle: 7, request_id: "00000000-0000-4000-8000-000000000001",
