@@ -11,11 +11,12 @@ const secondPath = `cache/${"b".repeat(64)}/second-image.png`;
 const recordedPath = `cache/${"c".repeat(64)}/recorded-image.png`;
 const replacementLocalPath = `cache/${"d".repeat(64)}/second-image.png`;
 const changedDigestPath = `cache/${"e".repeat(64)}/pasted-image.png`;
-const freshReceiptPath = `cache/${"f".repeat(64)}/recorded-image.png`;
+const freshReceiptPath = `cache/${"e".repeat(64)}/recorded-image.png`;
 let holdFetch = false;
 let failFetch = false;
 let failedReads = 0;
 let racingReads = 0;
+let replacementDigest: unknown;
 let releaseFetch: (() => void) | undefined;
 function takeHeldFetch() {
   const release = releaseFetch;
@@ -31,7 +32,13 @@ const internals = {
     if (command === "attachment_fetch") {
       const request = (args.file as { request_id?: string }).request_id;
       let selected = request === "synthetic-image-request-b" ? secondPath : recordedPath;
-      if (request === "synthetic-racing-receipt" && ++racingReads > 1) selected = freshReceiptPath;
+      if (request === "synthetic-racing-receipt") {
+        racingReads++;
+        if (racingReads > 1) {
+          replacementDigest = args.previewDigest;
+          selected = freshReceiptPath;
+        }
+      }
       const answer = { path: selected, name: "pasted-image.png", mime: "image/png", bytes: 87, thumbnail: true, image_size: { width: 160, height: 100 } };
       if (failFetch) {
         failFetch = false;
@@ -136,6 +143,7 @@ async function run() {
   const staleUrl = internals.convertFileSrc(recordedPath, "zerus-file");
   if (images.some(node => node.getAttribute("src") === staleUrl)) throw new Error("the old receipt crossed into the new digest generation");
   if (racingReads !== 2) throw new Error("the new generation did not admit its own receipt read");
+  if (replacementDigest !== "e".repeat(64)) throw new Error("the new read omitted the replacement digest at the native boundary");
   takeHeldFetch()();
   await decoded(freshReceiptPath);
   disposeShared();

@@ -18,7 +18,7 @@ import { attachmentFetch, attachmentMedia, attachmentOpen, attachmentPin, attach
 import { posterUrl, visiblePoster } from "./video-poster";
 import { createVirtualizer, elementScroll, type Range } from "@tanstack/solid-virtual";
 import { notify } from "../../store/actions";
-import { previews } from "../../store/attachments";
+import { previews, type PreviewGeneration } from "../../store/attachments";
 import { mediaPlayback, retainedMediaId, setRetainedMediaId } from "../../store/mediaPlayback";
 import { pageHidden } from "../../store/visibility";
 import { recordingBlob } from "./voice-playback";
@@ -406,7 +406,7 @@ function AttachmentCard(props: { file: ItemAttachment; scope?: AttachmentScope }
   const target = createMemo(() => cardTarget(props.file, props.scope), undefined, { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
   const isImage = createMemo(() => props.file.image);
   const localPath = () => isImage() ? props.file.preview_path : undefined;
-  const [receiptGeneration, setReceiptGeneration] = createSignal<string>();
+  const [receiptGeneration, setReceiptGeneration] = createSignal<PreviewGeneration>();
   const handoff = createImageHandoff();
   const cardIdentity = () => ({
     request: props.file.request_id,
@@ -433,9 +433,10 @@ function AttachmentCard(props: { file: ItemAttachment; scope?: AttachmentScope }
       reset = localChanged || !sameMetadata || (!bindingOnly && (!sameSlot || now.request !== previous.request || !sameTarget));
     }
     if (reset) handoff.reset();
-    if (localChanged) {
+    if (localChanged && now.preview) {
       // Another view can still be using the old read for the same receipt.
-      setReceiptGeneration(createUniqueId());
+      // The native result must match this local copy's content-addressed path.
+      setReceiptGeneration({ id: createUniqueId(), digest: now.preview.split("/")[1] });
     }
     if (now.preview && (reset || now.preview !== previous?.preview)) handoff.local(convertFileSrc(now.preview, "zerus-file"));
   }));
