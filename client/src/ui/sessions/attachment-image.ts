@@ -29,9 +29,10 @@ export function createImageHandoff() {
     remoteSource,
     local(value: string | undefined) {
       if (!value) return;
+      const previous = localSource(), wasFailed = failed.has(value);
       failed.delete(value);
       setLocalSource(value);
-      if (!url()) setUrl(value);
+      if (!url() || previous !== value || wasFailed) setUrl(value);
     },
     remote(value: string | undefined) {
       if (!value || (value === localSource() && !failed.has(value))) return;
@@ -43,7 +44,8 @@ export function createImageHandoff() {
       const local = localSource() === value, remote = remoteSource()?.url === value;
       if (!local && !remote) return false;
       loadedSources.add(value);
-      if (remote || !url()) setUrl(value);
+      const workingLocal = localSource() && !failed.has(localSource()!);
+      if (!url() || (remote && !workingLocal)) setUrl(value);
       return true;
     },
     broken(value: string, current: () => boolean): boolean {

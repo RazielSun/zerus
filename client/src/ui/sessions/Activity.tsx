@@ -418,16 +418,23 @@ function AttachmentCard(props: { file: ItemAttachment; scope?: AttachmentScope }
     name: props.file.name,
     mime: props.file.mime,
     meta: props.file.meta,
+    preview: props.file.preview_path,
     target: target(),
   });
+  let lastLocalPath: string | undefined;
   createEffect(on(cardIdentity, (now, previous) => {
-    if (!previous || JSON.stringify(now) === JSON.stringify(previous)) return;
-    const sameFile = now.index === previous.index && now.name === previous.name
-      && now.mime === previous.mime && now.meta === previous.meta;
-    const bindingOnly = sameFile && now.request !== previous.request
+    const localChanged = !!lastLocalPath && !!now.preview && now.preview !== lastLocalPath;
+    if (now.preview) lastLocalPath = now.preview;
+    if (!previous) return;
+    const sameMetadata = now.name === previous.name && now.mime === previous.mime && now.meta === previous.meta;
+    const sameSlot = now.index === previous.index
+      || (previous.index < 0 && now.index >= 0) || (previous.index >= 0 && now.index < 0);
+    const bindingOnly = sameMetadata && sameSlot && now.request !== previous.request
       && (!now.request || !previous.request)
       && Boolean(now.target) !== Boolean(previous.target);
-    if (!bindingOnly) handoff.reset();
+    const sameTarget = JSON.stringify(now.target) === JSON.stringify(previous.target);
+    if (localChanged || !sameMetadata
+      || (!bindingOnly && (!sameSlot || now.request !== previous.request || !sameTarget))) handoff.reset();
   }));
   const localPath = () => isImage() ? props.file.preview_path : undefined;
   createEffect(on(localPath, (path) => {

@@ -10,14 +10,14 @@ describe('stable sent-image presentation',()=>{
   }
   expect(imageSize({width:0,height:10})).toBeUndefined();expect(imageSize({width:1e9,height:1e9})).toBeUndefined();
  });
- it('restores the local source when the connected recorded copy fails',()=>{
+ it('uses a loaded recorded copy only after the local copy fails',()=>{
   createRoot(dispose=>{
    const handoff=createImageHandoff();
    try {
     handoff.remote('recorded');handoff.local('local');
-    expect(handoff.url()).toBe('local');
-    expect(handoff.loaded('recorded',()=>true)).toBe(true);expect(handoff.url()).toBe('recorded');
-    expect(handoff.broken('recorded',()=>true)).toBe(true);expect(handoff.url()).toBe('local');
+    expect(handoff.loaded('recorded',()=>true)).toBe(true);expect(handoff.url()).toBe('local');
+    expect(handoff.broken('local',()=>true)).toBe(true);expect(handoff.url()).toBe('recorded');
+    expect(handoff.broken('recorded',()=>true)).toBe(true);expect(handoff.url()).toBeUndefined();
    } finally { dispose(); }
   });
  });
