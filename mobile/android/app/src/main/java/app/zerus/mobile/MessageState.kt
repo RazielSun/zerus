@@ -11,7 +11,7 @@ data class OutgoingMessage(val requestId: String, val target: Target, val text: 
     val deliveryDismissed: Boolean = false, val sendIntent: SendIntent? = null, val sendReceiptProof: SendReceiptProof? = null, val sendCorrelation: SendCorrelation? = null, val coverage: OutgoingCoverage? = null,
     val nativeSendIntent: NativeSendIntent? = null, val nativeSendProof: NativeSendProof? = null) {
     fun recover() = if (status == "sending" || nativeSendIntent!=null && status in setOf("submitted","recorded") && !NativeSendOutcome.confirmed(this)) copy(status = "uncertain", error = "Delivery was interrupted. Check its receipt before sending again.", deliveryDismissed = false) else this
-    fun belongsTo(current: Target): Boolean = target == current || target.resolvesTo(current)
+    fun belongsTo(current: Target): Boolean = target.sameSession(current) || target.resolvesTo(current)
     val blocksSending get() = status == "sending" || status == "uncertain" && !deliveryDismissed
 }
 

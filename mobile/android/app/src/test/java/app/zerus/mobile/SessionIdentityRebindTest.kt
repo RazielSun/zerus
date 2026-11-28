@@ -102,6 +102,28 @@ class SessionIdentityRebindTest {
         assertEquals("saved text", found!!.text)
     }
 
+    @Test fun legacyUncertainSendStillBelongsToAfterTheCatalogGainsAUuid() {
+        val legacy = OutgoingMessage("request", Target("computer", "name", "run", "conversation", "workspace"), "text", emptyList(), 100.0, status = "uncertain")
+        val bound = Target("computer", "name", "run", "conversation", "workspace", sessionId = "33333333-3333-4333-8333-333333333333")
+        assertTrue(legacy.belongsTo(bound))
+        assertTrue(legacy.blocksSending)
+        // A different session (different run or different proven ID) does not belong.
+        assertFalse(legacy.belongsTo(bound.copy(run = "other-run")))
+        assertFalse(legacy.belongsTo(bound.copy(session = "other-name")))
+    }
+
+    @Test fun enqueueBindsTheOutgoingRowToTheVerifiedCurrentTarget() {
+        val staleDraft = Draft(Target("computer", "old-label", "run", "conversation", "workspace", sessionId = "33333333-3333-4333-8333-333333333333"), "text")
+        val current = staleDraft.target.copy(session = "new-label")
+        // The ViewModel rebinds the draft to the current target before enqueueing a new Send.
+        val bound = staleDraft.copy(target = current)
+        val state = MessageState(drafts = listOf(staleDraft)).enqueue(bound, "request", 100.0)
+        val message = state.outgoing.single()
+        assertEquals(current, message.target)
+        assertEquals("new-label", message.target.session)
+        assertEquals("33333333-3333-4333-8333-333333333333", message.target.sessionId)
+    }
+
     @Test fun reusedOldNameGetsNothing() {
         // A legacy draft under (old-name, R1, C1) with no session id.
         val oldDraft = Draft(Target("computer", "old-name", "run-a", "conversation-a", "workspace"), "stale text")

@@ -3529,7 +3529,9 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         val frozen=if(nativeIntent==null && original.attachments.isEmpty()) captureSendIntent(target,id,original.text,expectedCompactionId.takeIf { it.isNotBlank() }) else null
-        val written = try { durable({ state -> state.enqueue(original, id, at, frozen, nativeIntent) }, { state, committed -> MessageChanges.enqueueAcknowledged(state, original, committed, id) }) }
+        // A newly initiated Send binds to the verified current target (durable ID + current label) for both the row and the intent.
+        val boundOriginal = if (original.target.sameSession(target)) original.copy(target = target) else original
+        val written = try { durable({ state -> state.enqueue(boundOriginal, id, at, frozen, nativeIntent) }, { state, committed -> MessageChanges.enqueueAcknowledged(state, boundOriginal, committed, id) }) }
         catch (e: Exception) { error = "Could not save the outgoing message. It was not sent. Your composition is preserved."; deliveryFlights -= id; syncOutgoing(); preparingTargets -= target.key; continuationEnqueuing = ""; cancelCompactContinuation(); return@launch }
         preparingTargets -= target.key
         val message = written.outgoing.first { it.requestId == id }

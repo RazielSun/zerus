@@ -27,6 +27,14 @@ data class Target(val computerId: String, val session: String, val run: String, 
         sessionId.ifBlank { session } == other.sessionId.ifBlank { other.session } &&
         run == other.run && conversation == other.conversation && archiveId == other.archiveId &&
         agentId == other.agentId && parentConversation == other.parentConversation
+    /** Same session by proven stable identity: connection/machine/run/conversation plus session ID when both sides carry one, else the label. */
+    fun sameSession(other: Target): Boolean {
+        val sameId = if (sessionId.isNotBlank() && other.sessionId.isNotBlank()) sessionId == other.sessionId
+            else session == other.session
+        return sameId && connectionId == other.connectionId && computerId == other.computerId &&
+            run == other.run && conversation == other.conversation && archiveId == other.archiveId &&
+            agentId == other.agentId && parentConversation == other.parentConversation
+    }
     fun json(): JSONObject {
         require(archiveId.isBlank()) { "Archived conversations are read-only." }
         return JSONObject().put("expected_run_id", run).put("expected_conversation_id", if(agentId.isBlank()) conversation else parentConversation).also { if(agentId.isNotBlank()) it.put("agent_id",agentId) }
