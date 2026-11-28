@@ -32,6 +32,32 @@ pub(super) fn malformed(error: &serde_json::Error) -> bool {
     )
 }
 
+/// A malformed legacy alias cannot prove its name or resolve a rename. Its
+/// filename still pins the corresponding route key: only absence is safe.
+pub(super) fn legacy_route_absent(root: &Directory, key: &Key) -> anyhow::Result<()> {
+    key.validate()?;
+    if key.0.contains('/') && !key.0.starts_with("bindings/") {
+        return Ok(());
+    }
+    match std::fs::symlink_metadata(root.path.join("name_routes")) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return checked(root.verify()),
+        Err(error) => return Err(error.into()),
+        Ok(_) => (),
+    }
+    let routes = checked(root.child("name_routes"))?;
+    let name = Path::new(&key.0).file_name().unwrap();
+    match std::fs::symlink_metadata(routes.path.join(name)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+        Err(error) => return Err(error.into()),
+        Ok(_) => anyhow::bail!(
+            "Damaged legacy binding needs proven route absence: {}",
+            key.0
+        ),
+    }
+    checked(routes.verify())?;
+    checked(root.verify())
+}
+
 pub(super) fn encode(key: &Key) -> anyhow::Result<String> {
     key.validate()?;
     let damaged = Issue {
@@ -62,7 +88,8 @@ pub(super) fn decode(key: &Key, value: Value) -> anyhow::Result<Value> {
 /// Optional observation around the existing canonical watch builder. It never
 /// supplies records to an effect and never changes ordinary canonical readers.
 pub(in crate::state) struct Capture {
-    root: Directory,
+    root: PathBuf,
+    object: (u64, u64),
     dirs: String,
     until: Instant,
     bytes: usize,
@@ -75,7 +102,8 @@ impl Capture {
         let root = checked(Directory::open(&crate::platform::canonical(root)?))?;
         let dirs = repair::directories_at(&root)?;
         Ok(Self {
-            root,
+            object: checked(root.object())?,
+            root: root.path.clone(),
             dirs,
             until,
             bytes: 0,
@@ -84,14 +112,22 @@ impl Capture {
             census_verified: false,
         })
     }
+    fn directory(&self) -> anyhow::Result<Directory> {
+        let root = checked(Directory::open(&self.root))?;
+        anyhow::ensure!(
+            checked(root.object())? == self.object,
+            "Session display root changed"
+        );
+        Ok(root)
+    }
     pub(in crate::state) fn begin_records(&mut self) -> anyhow::Result<()> {
-        self.dirs = repair::directories_at(&self.root)?;
+        self.dirs = repair::directories_at(&self.directory()?)?;
         self.census_verified = false;
         Ok(())
     }
     pub(in crate::state) fn end_records(&mut self) -> anyhow::Result<()> {
         anyhow::ensure!(
-            repair::directories_at(&self.root)? == self.dirs,
+            repair::directories_at(&self.directory()?)? == self.dirs,
             "Session binding namespace changed during canonical display census"
         );
         self.census_verified = true;
@@ -107,11 +143,12 @@ impl Capture {
             .ok_or_else(|| anyhow::anyhow!("Invalid damaged source"))?
             .replace('\\', "/"));
         key.validate()?;
-        let (directory, file) = self.open(&key)?;
+        let root = self.directory()?;
+        let (directory, file) = Self::open(&root, &key)?;
         let stamp = store::version(&file)?;
         checked(directory.verify())?;
         let observed = listing::selected_record(
-            &self.root.path,
+            &root.path,
             &key.0,
             &json!({"native_stamp":stamp}),
             &mut self.bytes,
@@ -121,6 +158,7 @@ impl Capture {
         );
         match observed {
             Err(error) if invalid_json(&error) => {
+                legacy_route_absent(&root, &key)?;
                 let issue = serde_json::from_str::<Value>(&encode(&key)?)?["damaged"].clone();
                 self.witnesses.push((key, stamp, issue));
                 Ok(())
@@ -129,8 +167,8 @@ impl Capture {
             Ok(_) => anyhow::bail!("Session binding changed during damaged-source observation"),
         }
     }
-    fn open(&self, key: &Key) -> anyhow::Result<(Directory, File)> {
-        let mut directory = checked(Directory::open(&self.root.path))?;
+    fn open(root: &Directory, key: &Key) -> anyhow::Result<(Directory, File)> {
+        let mut directory = checked(Directory::open(&root.path))?;
         let path = Path::new(&key.0);
         for part in path.parent().unwrap().components() {
             directory = checked(directory.child(part.as_os_str().to_str().unwrap()))?;
@@ -154,19 +192,23 @@ impl Capture {
             self.census_verified,
             "Session display census was not verified"
         );
+        // Retain native no-follow pins only while observing. Windows pins deny
+        // canonical replacement; no display handle may span lifecycle writes.
+        let root = self.directory()?;
         for (key, stamp, _) in &self.witnesses {
             anyhow::ensure!(
                 Instant::now() < self.until,
                 "Damaged-source verification timed out"
             );
-            let (directory, file) = self.open(key)?;
+            let (directory, file) = Self::open(&root, key)?;
+            legacy_route_absent(&root, key)?;
             anyhow::ensure!(
                 store::version(&file)? == *stamp,
                 "Damaged session binding changed before publication"
             );
             checked(directory.verify())?;
         }
-        checked(self.root.verify())?;
+        checked(root.verify())?;
         value["session_issues"] = json!(self
             .witnesses
             .iter()

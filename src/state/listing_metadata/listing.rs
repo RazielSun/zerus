@@ -77,6 +77,7 @@ struct Canonical {
     witnesses: Vec<(Key, String)>,
     rows: Vec<(String, Value)>,
 }
+
 impl Canonical {
     fn capture(path: &Path) -> anyhow::Result<Self> {
         let root = checked(Directory::open(&crate::platform::canonical(path)?))?;
@@ -144,6 +145,7 @@ impl Canonical {
             ) {
                 Ok(record) => record,
                 Err(error) if damage::invalid_json(&error) => {
+                    damage::legacy_route_absent(&root, key)?;
                     let mut seed: Value = serde_json::from_str(&damage::encode(key)?)?;
                     seed["native_stamp"] = json!(stamp);
                     rows.push((key.0.clone(), seed));
@@ -825,4 +827,44 @@ pub(in crate::state) fn merge(
         Ok(value)
     };
     run()
+}
+
+#[cfg(test)]
+mod damaged_route_tests {
+    use super::*;
+    use std::fs;
+    #[test]
+    fn a_bounded_canonical_damaged_legacy_row_requires_route_absence() {
+        for namespace in ["", "bindings"] {
+            let root = tempfile::tempdir().unwrap();
+            let key = format!("{}.json", storage::label_key("claude/example/damaged"));
+            let bad = root.path().join(namespace).join(&key);
+            storage::atomic(&bad, "{\"damaged\":").unwrap();
+            assert!(Canonical::capture(root.path()).is_ok());
+            let route = root.path().join("name_routes").join(&key);
+            storage::atomic(&route, "{\"unresolved\":").unwrap();
+            assert!(Canonical::capture(root.path()).is_err(), "{namespace:?} damaged row bypassed its route");
+        }
+    }
+
+    #[test]
+    fn canonical_watch_display_pins_do_not_span_the_original_canonical_write() {
+        let container = tempfile::tempdir().unwrap();
+        let root = container.path().join("state");
+        let name = format!("{}.json", storage::label_key("claude/example/damaged"));
+        storage::atomic(&root.join(&name), "{\"damaged\":").unwrap();
+        let mut capture = damage::Capture::new(&root, Instant::now() + Duration::from_secs(2)).unwrap();
+        capture.begin_records().unwrap();
+        capture.observe(Path::new(&name)).unwrap();
+        capture.end_records().unwrap();
+        // The existing canonical lifecycle may write after its census; display
+        // observation must not retain a Windows deny-write directory handle.
+        storage::atomic(&root.join("canonical.tmp"), "original canonical write").unwrap();
+        let mut body = json!({"sessions":[]});
+        capture.attach(&mut body).unwrap();
+        assert_eq!(body["session_issues"][0]["file"], name);
+        fs::rename(&root, container.path().join("original")).unwrap();
+        storage::atomic(&root.join(&name), "{\"damaged\":").unwrap();
+        assert!(capture.attach(&mut json!({})).is_err(), "a replacement root cannot borrow the original census");
+    }
 }

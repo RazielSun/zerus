@@ -55,4 +55,7 @@ it("drops stale, unrelated-machine and resolved diagnostics", async () => {
   setMachineFilter(["another machine"]); await settle(); expect(host.querySelector(".sp-listing-issues")).toBeNull();
   setMachineFilter([]); publish("reconnecting"); await settle(); expect(host.querySelector(".sp-listing-issues")).toBeNull();
   publish("live", []); await settle(); expect(host.querySelector(".sp-listing-issues")).toBeNull();
+  publish(); await settle(); expect(host.querySelector(".sp-listing-issues")).toBeTruthy();
+  applyBatch({ ...emptyBatch(), machines: [{ computer: "", machine: { host: "fixture" } as MachineMeta }] });
+  await settle(); expect(host.querySelector(".sp-listing-issues")).toBeNull();
 });

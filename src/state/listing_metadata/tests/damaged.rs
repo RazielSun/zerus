@@ -70,6 +70,52 @@ fn unsupported_valid_json_is_still_unknown_instead_of_a_malformed_display_row() 
 }
 
 #[test]
+fn a_damaged_legacy_binding_with_a_route_never_completes_even_from_cached_diagnostics() {
+    for namespace in ["", "bindings"] {
+        let root = fixture();
+        let bad = root
+            .path()
+            .join(namespace)
+            .join(damaged_path(root.path()).file_name().unwrap());
+        storage::atomic(&bad, "{\"damaged\":").unwrap();
+        assert!(repair_to_end(root.path()).complete);
+        let route = root
+            .path()
+            .join("name_routes")
+            .join(bad.file_name().unwrap());
+        storage::atomic(&route, "{\"unresolved\":").unwrap();
+        assert!(
+            Store::open(root.path()).unwrap().page(None).is_err(),
+            "an existing diagnostic must recheck route absence at read time"
+        );
+        assert!(
+            !repair_to_end(root.path()).complete,
+            "cached {namespace:?} damage bypassed its unresolved route"
+        );
+        assert!(Store::open(root.path()).unwrap().page(None).is_err());
+        let original = fs::read(&bad).unwrap();
+        fs::remove_file(&route).unwrap();
+        fs::create_dir(&route).unwrap();
+        assert!(
+            !repair_to_end(root.path()).complete,
+            "an unreadable route object is not absence"
+        );
+        fs::remove_dir(&route).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.path().join("missing-route"), &route).unwrap();
+            assert!(
+                !repair_to_end(root.path()).complete,
+                "a dangling route link is not absence"
+            );
+            fs::remove_file(&route).unwrap();
+        }
+        assert!(repair_to_end(root.path()).complete);
+        assert_eq!(fs::read(bad).unwrap(), original);
+    }
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 fn damaged_display_evidence_cannot_decode_as_a_binding_or_drive_reconciliation() {
     let root = fixture();
@@ -110,6 +156,13 @@ fn canonical_display_diagnostics_require_an_unchanged_object_and_complete_census
     observed.attach(&mut body).unwrap();
     assert_eq!(body["sessions"], json!([record()]));
     assert_eq!(body["session_issues"][0]["file"], key.to_str().unwrap());
+    let route = root.path().join("name_routes").join(key);
+    storage::atomic(&route, "{\"unresolved\":").unwrap();
+    assert!(observed.attach(&mut json!({})).is_err());
+    let mut routed = capture();
+    routed.begin_records().unwrap();
+    assert!(routed.observe(key).is_err());
+    fs::remove_file(route).unwrap();
     let replacement = root.path().join("replacement.tmp");
     storage::atomic(&replacement, "{\"damaged\":").unwrap();
     fs::rename(replacement, &bad).unwrap();

@@ -224,7 +224,9 @@ fn observe(store: &Store, key: &Key, stats: &mut Stats) -> anyhow::Result<Observ
     let cached:Option<String>=store.db.query_row("SELECT CASE WHEN length(CAST(seed AS BLOB))<=262144 THEN seed ELSE NULL END FROM sources WHERE source=?1 AND stamp=?2 AND tombstone=0 AND issue IS NULL",params![key.0,stamp],|r|r.get(0)).optional()?.flatten();
     if let Some(seed) = cached.filter(|seed| model::display_decode(key, seed).is_ok()) {
         let projected = model::display_decode(key, &seed)?;
-        if projected.get("damaged").is_none() && !current_route(store, key, &projected["record"], stats)? {
+        if projected.get("damaged").is_some() {
+            damage::legacy_route_absent(&store.root, key)?;
+        } else if !current_route(store, key, &projected["record"], stats)? {
             return Ok(Observation::Later);
         }
         checked(parent.verify())?;
@@ -263,6 +265,7 @@ fn observe(store: &Store, key: &Key, stats: &mut Stats) -> anyhow::Result<Observ
     let value: Value = match serde_json::from_slice(&bytes) {
         Ok(value) => value,
         Err(error) if damage::malformed(&error) => {
+            damage::legacy_route_absent(&store.root, key)?;
             return Ok(Observation::Known { seed: Some(damage::encode(key)?), stamp: Some(stamp) });
         }
         Err(error) => return Err(error.into()),

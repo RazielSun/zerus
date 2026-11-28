@@ -9184,7 +9184,9 @@ the healthy session list. These entries have no session identity or actions,
 never enter canonical admission or reconciliation, and do not repair the file.
 Shared state JSON is not a session binding. Unknown I/O, incomplete membership,
 pending publication and changed or replaced source objects still refuse a
-complete display cut. An ordinary listing with more than 16 diagnostics sets
+complete display cut. A damaged legacy key also requires proven absence of its
+matching name route; unresolved or unreadable routes remain a refusal, including
+for cached diagnostics. An ordinary listing with more than 16 diagnostics sets
 `session_issues_truncated`; a canonical watch census exceeding its 16-file
 diagnostic read bound refuses instead of claiming complete coverage.
 

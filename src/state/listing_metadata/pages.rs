@@ -76,6 +76,9 @@ impl Store {
             bytes += source.len() + seed.len() + stamp.len();
             let key = Key(source.clone());
             let mut value = model::display_decode(&key, &seed)?;
+            if value.get("damaged").is_some() {
+                damage::legacy_route_absent(&self.root, &key)?;
+            }
             value["native_stamp"] = json!(stamp);
             fresh &= self.source_stamp(&key).ok().flatten().as_deref() == Some(stamp.as_str());
             rows.push((source, value));
