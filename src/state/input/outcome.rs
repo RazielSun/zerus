@@ -59,15 +59,15 @@ impl Terminal {
 /// Called only while the live NotOffered witness's original input lock is held.
 /// Read one selected slot and an existing machine identity; never initialize it.
 pub(super) fn binding(witness: &NotOffered) -> Option<Value> {
-    selected_binding(&witness.name, &witness.run_id, &witness.conversation_id)
+    selected_binding(&witness.name, &witness.run_id, Some(&witness.conversation_id))
 }
 
 /// Identity metadata only. The caller holds Root and supplies its selected route.
-pub(super) fn selected_binding(name: &str, run: &str, conversation: &str) -> Option<Value> {
+pub(super) fn selected_binding(name: &str, run: &str, conversation: Option<&str>) -> Option<Value> {
     let record = storage::read_selected_metadata(name).ok()?;
     if record["name"] != name
         || record["run_id"] != run
-        || string(&record, "conversation_id") != conversation
+        || conversation.is_some_and(|id| string(&record, "conversation_id") != id)
         || !matches!(string(&record, "agent"), "claude" | "codex" | "kimi")
     {
         return None;

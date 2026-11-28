@@ -68,7 +68,7 @@ fn renamed_waiting(
         && bound(&old.refusal, id, &old.refusal.session, run, conversation, digest)
 }
 
-fn current_binding(path: &Path, name: &str, run: &str, conversation: &str) -> Option<Value> {
+fn current_binding(path: &Path, name: &str, run: &str, conversation: Option<&str>) -> Option<Value> {
     if path.parent()?.parent()? != storage::existing_absolute_root().ok()? {
         return None;
     }
@@ -87,7 +87,7 @@ pub(super) fn admit(
 ) -> (Existing, bool) {
     let run = &request.expected_run_id;
     let conversation = &request.expected_conversation_id;
-    let selected = || current_binding(path, name, run, conversation);
+    let selected = || current_binding(path, name, run, Some(conversation));
     let previous = super::existing_with(path, |receipt| {
         if receipt["delivery_binding"]["session_id"].as_str().is_some_and(|original| {
             session_id::selected().is_some_and(|route| {
@@ -97,6 +97,11 @@ pub(super) fn admit(
             return Existing::Unknown("request ID belongs to another session".into());
         }
         super::existing_value_with_route(receipt, digest, name, |original| {
+            // SessionStart can establish the conversation after the first
+            // submission. This exception only returns its same-label receipt.
+            let first_message = original["name"] == name
+                && original["first_message"] == true
+                && conversation.is_empty();
             original["request_id"] == id
                 && original["run_id"] == *run
                 && original["conversation_id"] == *conversation
@@ -104,7 +109,8 @@ pub(super) fn admit(
                 && string(original, "name").split_once('/').is_some_and(|(provider, _)| {
                     name.split_once('/').is_some_and(|(now, _)| now == provider)
                 })
-                && selected().is_some_and(|binding| original["delivery_binding"] == binding)
+                && current_binding(path, name, run, (!first_message).then_some(conversation))
+                    .is_some_and(|binding| original["delivery_binding"] == binding)
         })
     });
     if public && matches!(previous, Existing::Unknown(_)) {
@@ -172,7 +178,7 @@ pub(super) fn remember(witness: &NotOffered) -> Result<()> {
             &witness.receipts,
             &witness.name,
             &witness.run_id,
-            &witness.conversation_id,
+            Some(&witness.conversation_id),
         ) {
             value["delivery_binding"] = binding;
         }

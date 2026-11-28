@@ -144,6 +144,42 @@ class NativeSendOutcome(unittest.TestCase):
         self.assertEqual(invoke(send, raw), accepted)
         self.assertEqual(f.received(), entered)
 
+    def test_bound_first_message_acknowledgement_replays_after_session_start(self):
+        f = self.fixture
+        f.fresh_unconfirmed()
+        raw = json.dumps(dict(self.request, expected_conversation_id=''))
+        sent = self.send(raw, versioned=False)
+        self.assertEqual(sent.returncode, 0, sent.stdout + sent.stderr)
+        acknowledgement = json.loads(sent.stdout)
+        self.assertTrue(acknowledgement['first_message'])
+        self.assertEqual(acknowledgement['conversation_id'], '')
+        self.assertEqual(acknowledgement['delivery_binding']['session_id'], SESSION)
+        f.wait_for(lambda: f.received().endswith(b'\r'))
+        input_bytes = f.received()
+        stored = self.receipt.read_bytes()
+
+        hook = subprocess.run(
+            [str(test_input.HGS), '__state', 'hook'],
+            env=dict(f.env, HGS_SESSION=f.name, HGS_RUN_ID=f.run_id),
+            input=json.dumps(dict(hook_event_name='SessionStart', session_id=f.conversation_id)),
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(hook.returncode, 0, hook.stderr)
+        self.assertEqual(f.inspect()['conversation_id'], f.conversation_id)
+        repeated = self.send(raw, versioned=False)
+        self.assertEqual(repeated.returncode, 0, repeated.stdout + repeated.stderr)
+        self.assertEqual(json.loads(repeated.stdout), acknowledgement)
+        self.assertEqual(self.receipt.read_bytes(), stored)
+        self.assertEqual(f.received(), input_bytes)
+        f.record = json.loads(f.record_path.read_text())
+        f.record['run_id'] = str(uuid.uuid4())
+        f.write_record()
+        changed_run = self.send(raw, versioned=False)
+        self.assertNotEqual(changed_run.returncode, 0)
+        self.assertEqual(changed_run.stdout, '')
+        self.assertEqual(self.receipt.read_bytes(), stored)
+        self.assertEqual(f.received(), input_bytes)
+
     def test_guarded_wait_and_original_acknowledgement_follow_rename(self):
         import base64
         f = self.fixture
