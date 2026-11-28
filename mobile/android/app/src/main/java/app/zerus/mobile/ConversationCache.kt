@@ -105,13 +105,16 @@ internal class EncryptedConversationFiles(
         else memory[target.key]?.takeIf { validAge(it.storedAt) }?.raw
     }
     private fun validAge(at: Long) = at > 0 && at <= now() && now() - at <= ttlMillis
-    private fun identity(target: Target, raw: JSONObject): Boolean =
-        target.connectionId.isNotBlank() && target.computerId.isNotBlank() && target.session.isNotBlank() &&
-        target.key.toByteArray(Charsets.UTF_8).size <= 16 * 1024 &&
-        raw.string("name") == target.session && raw.string("run_id") == target.run &&
-        raw.string("conversation_id") == target.conversation && raw.string("archive_id") == target.archiveId &&
-        (target.archiveId.isNotBlank() || raw.string("state") != "archived") &&
-        raw.string("agent_id") == target.agentId && (target.agentId.isBlank() || raw.string("parent_conversation_id") == target.parentConversation)
+    private fun identity(target: Target, raw: JSONObject): Boolean {
+        val sameSession = if (target.sessionId.isNotBlank()) raw.string("session_id") == target.sessionId
+            else raw.string("name") == target.session
+        return target.connectionId.isNotBlank() && target.computerId.isNotBlank() && target.session.isNotBlank() &&
+            target.key.toByteArray(Charsets.UTF_8).size <= 16 * 1024 &&
+            sameSession && raw.string("run_id") == target.run &&
+            raw.string("conversation_id") == target.conversation && raw.string("archive_id") == target.archiveId &&
+            (target.archiveId.isNotBlank() || raw.string("state") != "archived") &&
+            raw.string("agent_id") == target.agentId && (target.agentId.isBlank() || raw.string("parent_conversation_id") == target.parentConversation)
+    }
     private fun name(target: Target) = MessageDigest.getInstance("SHA-256")
         .digest(target.key.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) } + ".bin"
     private fun ensureRoot() {

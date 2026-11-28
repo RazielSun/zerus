@@ -1,0 +1,53 @@
+package app.zerus.mobile
+
+import org.junit.Assert.*
+import org.junit.Test
+import org.json.JSONObject
+
+class SessionIdentityRebindTest {
+    private fun session(computer: String, label: String, run: String, conv: String, sessionId: String) =
+        Session(Target(computer, label, run, conv, "workspace", sessionId = sessionId), label, "claude", "active", "", "", 0, JSONObject())
+
+    @Test fun targetKeyUsesTheDurableSessionIdNotTheLabel() {
+        val before = Target("computer", "old-name", "run", "conversation", "workspace", sessionId = "11111111-1111-4111-8111-111111111111")
+        val renamed = before.copy(session = "new-name")
+        assertEquals(before.key, renamed.key)
+        val reused = Target("computer", "old-name", "run", "conversation", "workspace", sessionId = "22222222-2222-4222-8222-222222222222")
+        assertNotEquals(before.key, reused.key)
+    }
+
+    @Test fun renameRebindsTheStoredDraftToTheDurableIdAndCurrentLabel() {
+        val oldDraft = Draft(Target("computer", "old-name", "run", "conversation", "workspace"), "saved text",
+            attachments = listOf(Attachment("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "note.txt", "text/plain", 5, "a".repeat(64))))
+        val catalog = listOf(session("computer", "new-name", "run", "conversation", "11111111-1111-4111-8111-111111111111"))
+        val rebound = SessionIdentityRebind.state(MessageState(drafts = listOf(oldDraft)), catalog)
+        val draft = rebound.drafts.single()
+        assertEquals("11111111-1111-4111-8111-111111111111", draft.target.sessionId)
+        assertEquals("new-name", draft.target.session)
+        assertEquals("saved text", draft.text)
+        assertEquals(oldDraft.attachments, draft.attachments)
+    }
+
+    @Test fun reusedOldNameGetsNothing() {
+        // A legacy draft under (old-name, R1, C1) with no session id.
+        val oldDraft = Draft(Target("computer", "old-name", "run-a", "conversation-a", "workspace"), "stale text")
+        // A brand-new session that reuses "old-name" has a different run/conversation and a new session id.
+        val reused = listOf(session("computer", "old-name", "run-b", "conversation-b", "22222222-2222-4222-8222-222222222222"))
+        val rebound = SessionIdentityRebind.state(MessageState(drafts = listOf(oldDraft)), reused)
+        val draft = rebound.drafts.single()
+        assertEquals("", draft.target.sessionId)
+        assertEquals("old-name", draft.target.session)
+        assertEquals("run-a", draft.target.run)
+        // The reused-name session's key never equals the stale draft's key.
+        assertNotEquals(reused.single().target.key, draft.target.key)
+    }
+
+    @Test fun unprovenDataStaysUnderItsLegacyKey() {
+        val oldDraft = Draft(Target("computer", "missing", "run", "conversation", "workspace"), "kept")
+        // No catalog session matches run/conversation, so nothing is rebound or lost.
+        val empty = emptyList<Session>()
+        val rebound = SessionIdentityRebind.state(MessageState(drafts = listOf(oldDraft)), empty)
+        assertEquals(oldDraft, rebound.drafts.single())
+        assertEquals(oldDraft.target.key, rebound.drafts.single().target.key)
+    }
+}

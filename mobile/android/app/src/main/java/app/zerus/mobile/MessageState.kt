@@ -73,9 +73,10 @@ data class MessageState(val drafts: List<Draft> = emptyList(), val outgoing: Lis
 }
 
 object MessageCodec {
-    fun target(value: JSONObject) = Target(value.getString("computer"), value.getString("session"), value.getString("run"), value.getString("conversation"), value.getString("connection"), value.string("archive"), value.string("agent"), value.string("parent_conversation"))
+    fun target(value: JSONObject) = Target(value.getString("computer"), value.getString("session"), value.getString("run"), value.getString("conversation"), value.getString("connection"), value.string("archive"), value.string("agent"), value.string("parent_conversation"), value.string("session_id"))
     fun targetJson(target: Target) = JSONObject().put("connection", target.connectionId).put("computer", target.computerId)
         .put("session", target.session).put("run", target.run).put("conversation", target.conversation).also {
+            if (target.sessionId.isNotBlank()) it.put("session_id", target.sessionId)
             if (target.archiveId.isNotBlank()) it.put("archive", target.archiveId)
             if (target.agentId.isNotBlank()) it.put("agent",target.agentId).put("parent_conversation",target.parentConversation)
         }
