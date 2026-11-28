@@ -411,9 +411,7 @@ function AttachmentCard(props: { file: ItemAttachment; scope?: AttachmentScope }
     previews.show(now.computer, now.ref);
     onCleanup(() => previews.hide(now.computer, now.ref));
   }));
-  const handoff = createImageHandoff(async (url) => {
-    const image = new Image(); image.src = url; await image.decode();
-  });
+  const handoff = createImageHandoff();
   const localPath = () => isImage() ? props.file.preview_path : undefined;
   createEffect(on(localPath, (path) => {
     if (!path) { void handoff.local(undefined); return; }
@@ -426,10 +424,8 @@ function AttachmentCard(props: { file: ItemAttachment; scope?: AttachmentScope }
     const now = target();
     return now && isImage() ? previews.state(now.computer, now.ref) : undefined;
   };
-  createEffect(on([target, remote], ([now, state]) => {
-    void handoff.remote(state?.kind === "ready" ? state.url : undefined, () => {
-      if (now && target() === now && remote() === state) previews.failed(now.computer, now.ref);
-    });
+  createEffect(on([target, remote], ([, state]) => {
+    handoff.remote(state?.kind === "ready" ? state.url : undefined);
   }));
   const size = () => {
     const state = remote();

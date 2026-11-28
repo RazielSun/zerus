@@ -1,4 +1,4 @@
-import { createSignal, onCleanup } from "solid-js";
+import { createSignal } from "solid-js";
 import type { ImageSize } from "../../types";
 
 export function imageSize(value: unknown): ImageSize | undefined {
@@ -14,33 +14,26 @@ export function fittedImage(size: ImageSize | undefined) {
   return { width: `${size.width * scale}px`, height: `${size.height * scale}px` };
 }
 
-/** Publish only decoded sources. A failed recorded copy never replaces a
- * working local preview, even when both copies use the same cache URL. */
-export function createImageHandoff(decode: (url: string) => Promise<void>) {
+/** Mount each guarded source itself, rather than decoding a separate image
+ * before mounting another. Keep a working source and fall back on a real error. */
+export function createImageHandoff() {
   const [url, setUrl] = createSignal<string>();
-  let localRevision = 0, remoteRevision = 0;
-  onCleanup(() => { localRevision++; remoteRevision++; });
+  const sources: string[] = [];
+  const failed = new Set<string>();
+  const offer = (value: string | undefined) => {
+    if (!value) return;
+    if (!sources.includes(value)) sources.push(value);
+    failed.delete(value);
+    if (!url()) setUrl(value);
+  };
   return {
     url,
-    async local(value: string | undefined) {
-      const ticket = ++localRevision;
-      if (!value || url()) return;
-      try {
-        await decode(value);
-        if (ticket === localRevision && !url()) setUrl(value);
-      } catch { /* The guarded history read may restore this same URL. */ }
-    },
-    async remote(value: string | undefined, failed?: () => void) {
-      const ticket = ++remoteRevision;
-      if (!value || value === url()) return;
-      try {
-        await decode(value);
-        if (ticket === remoteRevision) setUrl(value);
-      } catch { if (ticket === remoteRevision) failed?.(); }
-    },
+    local: offer,
+    remote: offer,
     broken(value: string, current: () => boolean): boolean {
       if (url() !== value || !current()) return false;
-      setUrl(undefined);
+      failed.add(value);
+      setUrl(sources.find(source => source !== value && !failed.has(source)));
       return true;
     },
   };
