@@ -66,6 +66,7 @@ pub const NOT_SAVED_CHECKPOINT: &str =
 const CHECKPOINT: &str = "deferred_input";
 /// Saved drafts skips larger manifests.
 pub(crate) const MAX_MANIFEST: u64 = 1024 * 1024;
+pub const RESTORE_TOO_LARGE: &str = "Draft not restored: the combined draft exceeds the 1 MiB storage limit. The original is still in the Zerus queue and the current draft is unchanged.";
 const PREVIEW_CHARS: usize = 200;
 /// The session part of a draft key for a session with a durable ID
 /// (`machine\nid:<session_id>`), zerus-ucck P2c-2. Session names never hold
@@ -467,24 +468,24 @@ fn save_direct(root: &Path, key: &str, draft: &StoredDraft) -> Result<(), String
     save_editable(root, key, draft, None)
 }
 
-fn save_editable(
-    root: &Path,
+fn attachment_values(files: &[Attachment]) -> Vec<Value> {
+    files
+        .iter()
+        .map(|attachment| {
+            json!({
+                "name": attachment.name, "mime": attachment.mime, "reference": attachment.reference,
+                "sha256": sha256_hex(&attachment.bytes), "bytes": attachment.bytes.len(),
+            })
+        })
+        .collect()
+}
+
+fn editable_manifest(
     key: &str,
     draft: &StoredDraft,
     queue_claim: Option<&str>,
-) -> Result<(), String> {
-    if key.is_empty() {
-        return Ok(());
-    }
-    if draft.outbox_damaged {
-        return Err(not_saved("the local message queue is unreadable"));
-    }
-    let path = folder(root, key);
-    if fs::create_dir_all(&path).is_err() || !private(root, 0o700) || !private(&path, 0o700) {
-        return Err("Draft not saved: cannot create private draft storage. Keep this window open until saving succeeds.".into());
-    }
-    let mut retained = HashSet::new();
-    let attachments = write_attachments(&path, &draft.draft.attachments, &mut retained)?;
+) -> Result<Vec<u8>, String> {
+    let attachments = attachment_values(&draft.draft.attachments);
     let mut manifest = json!({
         "version": 1, "key": key, "text": draft.draft.text,
         "position": draft.position, "anchor": draft.anchor, "label": draft.label,
@@ -514,7 +515,32 @@ fn save_editable(
     if let Some(claim) = queue_claim {
         manifest["queue_claim"] = json!(claim);
     }
-    atomic_write(&path.join("draft.json"), manifest.to_string().as_bytes())?;
+    Ok(manifest.to_string().into_bytes())
+}
+
+fn save_editable(
+    root: &Path,
+    key: &str,
+    draft: &StoredDraft,
+    queue_claim: Option<&str>,
+) -> Result<(), String> {
+    if key.is_empty() {
+        return Ok(());
+    }
+    if draft.outbox_damaged {
+        return Err(not_saved("the local message queue is unreadable"));
+    }
+    let manifest = editable_manifest(key, draft, queue_claim)?;
+    if manifest.len() as u64 > MAX_MANIFEST {
+        return Err(not_saved("the serialized draft exceeds 1 MiB"));
+    }
+    let path = folder(root, key);
+    if fs::create_dir_all(&path).is_err() || !private(root, 0o700) || !private(&path, 0o700) {
+        return Err("Draft not saved: cannot create private draft storage. Keep this window open until saving succeeds.".into());
+    }
+    let mut retained = HashSet::new();
+    write_attachments(&path, &draft.draft.attachments, &mut retained)?;
+    atomic_write(&path.join("draft.json"), &manifest)?;
     prune_blobs(&path, &retained);
     Ok(())
 }
@@ -676,19 +702,15 @@ fn write_attachments(
     files: &[Attachment],
     retained: &mut HashSet<String>,
 ) -> Result<Vec<Value>, String> {
-    let mut attachments = Vec::with_capacity(files.len());
-    for attachment in files {
-        let digest = sha256_hex(&attachment.bytes);
+    let attachments = attachment_values(files);
+    for (attachment, value) in files.iter().zip(&attachments) {
+        let digest = value["sha256"].as_str().expect("attachment digest");
         let name = format!("{digest}.bin");
         let blob = path.join(&name);
         if !blob.exists() {
             atomic_write(&blob, &attachment.bytes)?;
         }
         retained.insert(name);
-        attachments.push(json!({
-            "name": attachment.name, "mime": attachment.mime, "reference": attachment.reference,
-            "sha256": digest, "bytes": attachment.bytes.len(),
-        }));
     }
     Ok(attachments)
 }
@@ -1153,6 +1175,38 @@ impl DraftStore {
                     return done(Err(NOT_RECORDED.into()));
                 }
                 done(outbox::save(&root, &owned, &entries, None));
+            }),
+        );
+    }
+
+    /// Restores an explicitly skipped original as an editable draft, then
+    /// removes its queue entry. An oversized combined draft or a failed queue
+    /// write cannot lose the original.
+    pub fn restore_outbox(
+        &self,
+        key: &str,
+        draft: StoredDraft,
+        done: impl FnOnce(Result<(), String>) + Send + 'static,
+    ) {
+        let (root, owned, fence) = (self.root.clone(), key.to_owned(), self.fence.clone());
+        self.writer.enqueue(
+            key,
+            false,
+            Box::new(move || {
+                if !lock(&fence).gate.writes {
+                    return done(Err(NOT_RECORDED.into()));
+                }
+                let manifest = match editable_manifest(&owned, &draft, None) {
+                    Ok(manifest) => manifest,
+                    Err(error) => return done(Err(error)),
+                };
+                if manifest.len() as u64 > MAX_MANIFEST {
+                    return done(Err(RESTORE_TOO_LARGE.into()));
+                }
+                if let Err(error) = save_editable(&root, &owned, &draft, None) {
+                    return done(Err(error));
+                }
+                done(outbox::save(&root, &owned, &draft.outbox, None));
             }),
         );
     }

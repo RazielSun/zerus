@@ -56,7 +56,9 @@ pub(super) fn observe(file: &File) -> Option<StableIdentity> {
         attributes(file, 0, libc::ATTR_VOL_INFO | libc::ATTR_VOL_UUID)?;
     let mut volume_bytes = [0; 16];
     for (bytes, word) in volume_bytes
-        .chunks_exact_mut(4)
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
         .zip([uuid_a, uuid_b, uuid_c, uuid_d])
     {
         bytes.copy_from_slice(&word.to_ne_bytes());

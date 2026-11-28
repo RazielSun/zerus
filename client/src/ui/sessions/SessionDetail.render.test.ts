@@ -138,6 +138,49 @@ async function open(row: ViewRow, tab: "activity" | "processes" | "terminal" = "
   return key;
 }
 
+it("waits for fresh Claude loop state after reconnect before handing off to Terminal", async () => {
+  const row: ViewRow = { ...fixtureRow(), name: "claude/example/loops", agent: "claude", status: "scheduled",
+    caption: "Scheduled", terminal_supported: true };
+  const key = await open(row);
+  const publish = (rev: number, after: Record<string, unknown> = {}) => activity.applyActivity([{
+    computer: "", key: key.slice(1), kind: "state", payload: { rev, value: {
+      run_id: row.run_id, conversation_id: row.conversation_id, session_id: row.session_id,
+      runtime_state: "live", process_state: "running", terminal_supported: true,
+      claude_loops: [{ id: "cafecafe", mode: "fixed", next_at: null },
+        { id: "abcef012", mode: "dynamic_wakeup", next_at: Date.now() / 1000 + 600 }],
+      ...after,
+    } },
+  }]);
+  const buttons = () => [...host.querySelectorAll<HTMLButtonElement>("#icard-plan-claude-loops button")];
+  publish(2); await flush();
+  expect(buttons().map((button) => button.getAttribute("aria-label")))
+    .toEqual(["Stop loop abcef012 in Terminal", "Stop loop cafecafe in Terminal"]);
+  const stale = buttons()[0];
+  receive({ ...emptyBatch(), activity: [
+    { computer: "", key: key.slice(1), kind: "connection", payload: { ready: false } },
+    { computer: "", key: key.slice(1), kind: "connection", payload: { ready: true } },
+  ] });
+  expect(activity.summary()?.claude_loops).toEqual(expect.arrayContaining([expect.objectContaining({ id: "abcef012" })]));
+  expect(activity.currentSummary()).toBeUndefined();
+  expect(buttons()).toHaveLength(0);
+  stale.click();
+  expect(detailTab()).toBe("activity");
+
+  publish(1, { conversation_id: "other-conversation" }); await flush();
+  expect(buttons()).toHaveLength(0);
+  publish(2, { claude_loops: [{ id: "affeaffe", mode: "fixed", next_at: null }] }); await flush();
+  expect(buttons().map((button) => button.getAttribute("aria-label"))).toEqual(["Stop loop affeaffe in Terminal"]);
+  const write = vi.spyOn(bridge, "terminalWrite");
+  onTestFinished(() => write.mockRestore());
+  stale.click();
+  expect(detailTab()).toBe("activity");
+  buttons()[0].click();
+  await flush();
+  expect(detailTab()).toBe("terminal");
+  expect(host.textContent).toContain("Ask Claude in Terminal to run CronDelete for job affeaffe.");
+  expect(write).not.toHaveBeenCalled();
+});
+
 it("ignores an outdated OpenCode terminal status for the same selected row", async () => {
   const row = { ...fixtureRow(), name: "opencode/example/terminal-status", agent: "opencode" };
   const key = put(row);

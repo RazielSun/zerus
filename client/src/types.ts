@@ -970,7 +970,7 @@ export interface SkipWaiting {
   queue_revision: number;
   queue: [string, WaitingMessage["state"]][];
 }
-export type WaitingRemovalIntent = { kind: "skip_unknown"; binding: SkipWaiting };
+export type WaitingRemovalIntent = { kind: "skip_unknown"; binding: SkipWaiting; restore?: boolean };
 export type DeliveryObservation = "accepted" | "no_input" | "unresolved";
 export interface TerminalOutboxReceipt {
   request_id: string;

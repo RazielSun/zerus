@@ -2,6 +2,7 @@
 //! owned native process or scoped operator; a reply ticket authorizes acknowledgement
 //! or completion. Neither prose, a submitted message nor peer idleness settles it.
 use super::*;
+use crate::session_reference::Reference;
 use anyhow::{ensure, Context};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use sha2::{Digest, Sha256};
@@ -78,12 +79,22 @@ fn ticket(value: &Value, token: &str) -> Value {
         "expected_run_id":value["waiter"]["run_id"],"expected_conversation_id":value["waiter"]["endpoint"]["conversation"],
         "reply_token":token})
 }
+
+fn durable_producer(reference: &Reference) -> Option<(&str, &str, &str, &str)> {
+    (uuid(&reference.session) && !reference.run.is_empty()).then_some((
+        reference.machine.as_str(),
+        reference.session.as_str(),
+        reference.run.as_str(),
+        reference.conversation.as_str(),
+    ))
+}
+
 fn begin(db: &mut Connection, input: &Value, owner: &Value) -> anyhow::Result<Value> {
     let id = text(input, "request_id");
     ensure!(uuid(id), "request_id must be a canonical UUID");
     let label = text(input, "label");
     ensure!(clean(label, 240), "Invalid wait label");
-    let producer = crate::session_reference::Reference::parse(text(input, "producer_reference"))
+    let producer = Reference::parse(text(input, "producer_reference"))
         .map_err(|e| anyhow::anyhow!(e.message))?;
     ensure!(
         producer.archive.is_empty()
@@ -103,10 +114,7 @@ fn begin(db: &mut Connection, input: &Value, owner: &Value) -> anyhow::Result<Va
             || producer.name.split('/').next() != owner["endpoint"]["provider"].as_str(),
         "A session cannot wait for itself"
     );
-    let declaration_digest = format!(
-        "{:x}",
-        Sha256::digest(json!([owner, input["producer_reference"], label]).to_string())
-    );
+    let producer_id = durable_producer(&producer);
     let created = now();
     let payload = json!({"schema":1,"id":id,"waiter":owner,"producer":{
         "machine":producer.machine,"host":producer.host,"name":producer.name,
@@ -128,10 +136,22 @@ fn begin(db: &mut Connection, input: &Value, owner: &Value) -> anyhow::Result<Va
         .optional()?
     {
         let old: Value = serde_json::from_str(&old)?;
+        // Older journals already retained the reference even when their public
+        // producer object omitted the durable ID. An unbound original keeps
+        // its exact structured comparison and is never rebound during replay.
+        let recorded = Reference::parse(text(&old, "producer_reference"))
+            .map_err(|_| anyhow::anyhow!("Wait request identity changed"))?;
+        let same_producer = durable_producer(&recorded).map_or_else(
+            || {
+                old["producer"] == payload["producer"]
+                    && (recorded.session.is_empty() || recorded.session == producer.session)
+            },
+            |recorded_id| producer_id == Some(recorded_id),
+        );
         ensure!(
             old["waiter"]["endpoint"] == owner["endpoint"]
                 && old["waiter"]["run_id"] == owner["run_id"]
-                && old["producer"] == payload["producer"]
+                && same_producer
                 && old["label"] == payload["label"],
             "Wait request identity changed"
         );
@@ -157,6 +177,14 @@ fn begin(db: &mut Connection, input: &Value, owner: &Value) -> anyhow::Result<Va
         "{}{}",
         uuid::Uuid::new_v4().simple(),
         uuid::Uuid::new_v4().simple()
+    );
+    let producer_identity =
+        producer_id.map_or_else(|| json!([payload["producer"], producer.session]), |id| json!(id));
+    let declaration_digest = format!(
+        "{:x}",
+        Sha256::digest(
+            json!([owner["endpoint"], owner["run_id"], producer_identity, label]).to_string()
+        )
     );
     tx.execute("INSERT INTO waits(id,waiter_run,waiter_conversation,state,created,updated,token,payload) VALUES(?1,?2,?3,'awaiting_ack',?4,?4,?5,?6)",params![id,run,conversation,created,token,payload.to_string()])?;
     tx.execute("INSERT INTO owners VALUES(?1,?2,1) ON CONFLICT(run,conversation) DO UPDATE SET revision=revision+1",params![run,conversation])?;

@@ -11,6 +11,7 @@
 //! follows a parent this computer proved (zerus-d5twt).
 use super::*;
 use std::{fs, io::Read};
+use std::time::{Duration, Instant};
 
 mod advisory;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -23,6 +24,7 @@ pub(crate) const ENV: &str = "HGS_PARENT";
 const USAGE: &str = "usage: hgs parent <session> --json   (JSON stdin: expected_run_id, expected_conversation_id, action read|adopt|set|clear, optional replace; set or claimed adopt names parent {session_id, name, conversation_id, run_id})";
 /// The longest parent chain walked when refusing a cycle.
 const DEPTH: usize = 8;
+const LOOKUP_WAIT: Duration = Duration::from_secs(2);
 /// The source of a link another computer forwarded with a launch: a claim
 /// this computer cannot verify, never a live parent (zerus-l4ehe).
 const FORWARDED_SOURCE: &str = "forwarded";
@@ -126,9 +128,9 @@ static FORWARDED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 pub(crate) fn launcher_value() -> Result<String> {
     if let Some(choice) = CLAIMED.get() {
         let parent = claimed_parent(choice)?;
-        ancestors(&parent)?;
         let config = crate::config::Config::load().map_err(|e| e.message)?;
         let machine = observed_machine(&config).ok_or("This computer's identity cannot be read yet; retry later")?;
+        ancestors(&parent, &machine)?;
         return link_of(&parent, &machine, config.host(), "claimed")
             .map(|link| link.to_string()).ok_or("The parent identity is incomplete".into());
     }
@@ -258,11 +260,13 @@ pub(crate) fn decorate(sessions: &mut [Value]) {
         let found = if string(link, "source") == FORWARDED_SOURCE {
             "missing"
         } else {
-            by_session
-                .get(string(link, "session_id"))
-                .or_else(|| by_conversation.get(string(link, "conversation_id")))
-                .copied()
-                .unwrap_or("missing")
+            let id = string(link, "session_id");
+            let found = if id.is_empty() {
+                by_conversation.get(string(link, "conversation_id"))
+            } else {
+                by_session.get(id)
+            };
+            found.copied().unwrap_or("missing")
         };
         row["parent"]["state"] = json!(found);
     }
@@ -361,11 +365,24 @@ fn exact_choice(choice: &Choice) -> bool {
         && choice.name.len() <= 512 && !choice.name.chars().any(char::is_control)
 }
 
-/// Legacy label records can predate the SID index. Without a name hint,
-/// locate one exact SID through bounded metadata only, never full histories.
-fn claim_by_id(id: &str) -> Result<Option<Value>> {
-    use std::time::{Duration, Instant};
-    let until = Instant::now() + Duration::from_secs(2);
+fn chosen_parent(choice: &Choice) -> Result<Value> {
+    if !session_id::canonical(&choice.session_id) {
+        return Err("Choose the parent by its session ID".into());
+    }
+    parent_by_id(&choice.session_id, Instant::now() + LOOKUP_WAIT)?
+        .ok_or("The chosen parent is not a session on this computer".into())
+}
+
+/// A parent with a durable ID can be followed through its index or fixed ID
+/// layout. A legacy layout without an index needs a bounded metadata lookup
+/// by ID. The label in a choice or link is presentation data.
+fn parent_by_id(id: &str, until: Instant) -> Result<Option<Value>> {
+    if let Some(record) = read_session(id, "")? {
+        if record["rename_shadow"] == true {
+            return Err("A parent binding changed while it was read; retry".into());
+        }
+        return Ok(Some(record));
+    }
     let mut count = 0;
     let mut bytes = 0;
     let mut found = None;
@@ -377,36 +394,44 @@ fn claim_by_id(id: &str) -> Result<Option<Value>> {
         };
         for entry in entries {
             count += 1;
-            if count > 5000 || Instant::now() >= until { return Err("Parent lookup exceeded its metadata bound; include a name hint".into()); }
+            if count > 5000 || Instant::now() >= until { return Err("Parent lookup exceeded its metadata bound".into()); }
             let path = entry.map_err(|e| e.to_string())?.path();
             let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
             if path.extension().is_none_or(|v| v != "json") || !storage::binding_stem(namespace, stem) { continue; }
-            let raw = labels::read_file(&path, storage::ID_RECORD_BYTES).map_err(|e| e.to_string())?.ok_or("A parent binding disappeared")?;
+            let raw = labels::read_file(&path, storage::ID_RECORD_BYTES)
+                .map_err(|_| "A parent binding cannot be read safely".to_owned())?
+                .ok_or("A parent binding disappeared")?;
             bytes += raw.len();
-            if bytes > 64 << 20 { return Err("Parent lookup exceeded its byte bound; include a name hint".into()); }
+            if bytes > 64 << 20 { return Err("Parent lookup exceeded its byte bound".into()); }
             let record: Value = serde_json::from_slice(&raw).map_err(|_| "A parent binding cannot be read safely".to_owned())?;
             if string(&record, "session_id") != id || !string(&record, "archive_id").is_empty() || record["rename_shadow"] == true { continue; }
             if found.is_some() { return Err("The parent session ID is ambiguous".into()); }
             found = Some(string(&record, "name").to_owned());
         }
     }
-    if Instant::now() >= until { return Err("Parent lookup exceeded its metadata bound; include a name hint".into()); }
-    match found { Some(name) => read_session(id, &name), None => Ok(None) }
+    if Instant::now() >= until { return Err("Parent lookup exceeded its metadata bound".into()); }
+    let Some(name) = found else { return Ok(None); };
+    let record = read_session(id, &name)?.ok_or("A parent binding disappeared")?;
+    if record["rename_shadow"] == true {
+        return Err("A parent binding changed while it was read; retry".into());
+    }
+    Ok(Some(record))
 }
 
 /// Claims name a complete identity and must freshly match a live local row.
 fn claimed_parent(choice: &Choice) -> Result<Value> {
     if !exact_choice(choice) { return Err("A claimed parent needs its exact session_id, run_id and conversation_id".into()); }
-    let record = match read_session(&choice.session_id, &choice.name)? {
-        Some(record) => Some(record),
-        None if choice.name.is_empty() => claim_by_id(&choice.session_id)?,
-        None => None,
-    }.ok_or("The claimed parent is not a session on this computer")?;
-    if string(&record, "run_id") != choice.run_id || string(&record, "conversation_id") != choice.conversation_id {
+    let record = parent_by_id(&choice.session_id, Instant::now() + LOOKUP_WAIT)?
+        .ok_or("The claimed parent is not a session on this computer")?;
+    confirm_claimed_parent(choice, &record)
+}
+
+fn confirm_claimed_parent(choice: &Choice, record: &Value) -> Result<Value> {
+    if string(record, "run_id") != choice.run_id || string(record, "conversation_id") != choice.conversation_id {
         return Err("The claimed parent changed; refresh and retry".into());
     }
-    require_live(&record)?;
-    let current = read_session(&choice.session_id, string(&record, "name"))?.ok_or("The claimed parent disappeared")?;
+    require_live(record)?;
+    let current = read_session(&choice.session_id, string(record, "name"))?.ok_or("The claimed parent disappeared")?;
     if string(&current, "run_id") != choice.run_id || string(&current, "conversation_id") != choice.conversation_id {
         return Err("The claimed parent changed; refresh and retry".into());
     }
@@ -453,7 +478,10 @@ pub(crate) fn native_self() -> Result<Option<Value>> {
     let record = provider.native_caller(&native, &native_home)?.ok_or("The native conversation is not a tracked Zerus session on this computer")?;
     let choice = Choice { session_id: string(&record, "session_id").into(), name: string(&record, "name").into(),
         run_id: string(&record, "run_id").into(), conversation_id: string(&record, "conversation_id").into() };
-    claimed_parent(&choice).map(Some)
+    if !exact_choice(&choice) { return Err("A claimed parent needs its exact session_id, run_id and conversation_id".into()); }
+    // The native identity reader already resolved this record. Keep its
+    // bounded lookup and verify the binding again after the liveness read.
+    confirm_claimed_parent(&choice, &record).map(Some)
 }
 
 #[derive(serde::Deserialize)]
@@ -606,17 +634,15 @@ fn apply(name: &str, request: Request) -> Result<Value> {
                     (current, "claimed")
                 },
                 (None, Some(choice)) => {
-                    if !session_id::canonical(&choice.session_id) {
-                        return Err("Choose the parent by its session ID".into());
-                    }
-                    let parent = read_session(&choice.session_id, &choice.name)?
-                        .ok_or("The chosen parent is not a session on this computer")?;
+                    let parent = chosen_parent(choice)?;
                     if [(&choice.conversation_id, "conversation_id"), (&choice.run_id, "run_id")]
                         .iter()
                         .any(|(expected, key)| !expected.is_empty() && string(&parent, key) != expected.as_str())
                     {
                         return Err("The chosen parent changed; refresh and retry".into());
                     }
+                    // Project consent binds the label shown in the desktop
+                    // review and the native lock taken for it above.
                     if request.project.is_some() && (!exact_choice(choice) || string(&parent, "name") != choice.name || parent["rename_shadow"] == true) {
                         return Err("The chosen parent changed; refresh and retry".into());
                     }
@@ -633,7 +659,7 @@ fn apply(name: &str, request: Request) -> Result<Value> {
             {
                 return Err(if source == "adopt" { "A session cannot adopt itself" } else { "A session cannot be its own parent" }.into());
             }
-            if ancestors(&chosen)?.contains(&target.to_owned()) {
+            if ancestors(&chosen, &machine)?.contains(&target.to_owned()) {
                 return Err("This session already leads the chosen parent; the link would make a cycle".into());
             }
             if let Some(old) = previous.as_ref() {
@@ -681,18 +707,21 @@ fn apply(name: &str, request: Request) -> Result<Value> {
     Ok(reply)
 }
 
-/// The session IDs of `record`'s parents on this computer, nearest first,
-/// through the session ID index. Each record is read bounded, a regular file
+/// The session IDs of `record`'s parents on this computer, nearest first.
+/// Each record is read bounded, a regular file
 /// only, never following a final link or waiting on a FIFO (zerus-mzgfh). A
 /// chain that ends at a session this computer no longer lists, or on another
 /// computer, is complete. A chain longer than [`DEPTH`], or an indexed record
 /// that cannot be read, proves nothing, so adoption refuses (zerus-lwz9t).
-fn ancestors(record: &Value) -> Result<Vec<String>> {
+fn ancestors(record: &Value, machine: &str) -> Result<Vec<String>> {
     let mut found = Vec::new();
     let mut current = record.clone();
+    let until = Instant::now() + LOOKUP_WAIT;
     loop {
         // A forwarded parent is on another computer: the chain here ends.
-        let Some(link) = listed(&current).filter(|link| string(link, "source") != FORWARDED_SOURCE) else {
+        let Some(link) = listed(&current).filter(|link| {
+            string(link, "source") != FORWARDED_SOURCE && string(link, "machine") == machine
+        }) else {
             return Ok(found);
         };
         let id = string(&link, "session_id").to_owned();
@@ -703,7 +732,7 @@ fn ancestors(record: &Value) -> Result<Vec<String>> {
             return Err(format!("The caller's parents reach deeper than {DEPTH} sessions; adoption cannot rule out a cycle"));
         }
         found.push(id.clone());
-        let next = read_session(&id, string(&link, "name"))
+        let next = parent_by_id(&id, until)
             .map_err(|_| "A parent of the caller cannot be read safely; adoption cannot rule out a cycle".to_owned())?;
         let Some(next) = next else { return Ok(found); };
         current = next;
@@ -732,6 +761,22 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_durable_parent_never_falls_back_to_an_id_less_row() {
+        let parent = link();
+        let mut legacy = parent.clone();
+        legacy["session_id"] = json!("");
+        let mut rows = [
+            json!({"name":parent["name"], "conversation_id":parent["conversation_id"],
+                "state":"running", "process_state":"running"}),
+            json!({"parent":parent}),
+            json!({"parent":legacy}),
+        ];
+        decorate(&mut rows);
+        assert_eq!(rows[1]["parent"]["state"], "missing");
+        assert_eq!(rows[2]["parent"]["state"], "live");
+    }
+
+    #[test]
     fn native_parent_routes_and_chains_use_private_state() {
         let state = tempfile::tempdir().unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -748,6 +793,7 @@ mod tests {
     #[ignore = "process-isolated private state fixture"]
     fn native_parent_fixture() {
         if std::env::var("ZERUS_PARENT_FIXTURE").as_deref() != Ok("1") { return; }
+        let machine = "11111111-1111-4111-8111-111111111111";
         let mut prior: Option<Value> = None;
         for (provider, agent, conversation) in [
             (provider_binding::Provider::DeepSeek, "dsh", "session-native"),
@@ -769,18 +815,18 @@ mod tests {
                 assert_eq!(provider.native_caller(native, &home).unwrap(), Some(record.clone()));
                 // A cache miss reads fixed ID locations or the link's exact label.
                 assert_eq!(read_session(&id, &name).unwrap(), Some(record.clone()));
-                let before = ancestors(&record).unwrap();
+                let before = ancestors(&record, machine).unwrap();
                 session_index::note(&record, provider.kind(&record));
                 assert_eq!(read_session(&id, &name).unwrap(), Some(record.clone()));
-                assert_eq!(ancestors(&record).unwrap(), before);
-                prior = link_of(&record, "11111111-1111-4111-8111-111111111111", "fixture", "manual");
+                assert_eq!(ancestors(&record, machine).unwrap(), before);
+                prior = link_of(&record, machine, "fixture", "manual");
                 let child = json!({"parent":prior});
-                assert!(ancestors(&child).unwrap().contains(&id));
+                assert!(ancestors(&child, machine).unwrap().contains(&id));
                 // Unsafe indexed bindings never shorten a chain into success.
                 fs::write(&path, "{broken").unwrap();
-                assert!(ancestors(&child).is_err());
+                assert!(ancestors(&child, machine).is_err());
                 fs::remove_file(root().join("ids").join(format!("{id}.json"))).unwrap();
-                assert!(ancestors(&child).is_err());
+                assert!(ancestors(&child, machine).is_err());
                 atomic(&path, &record.to_string()).unwrap();
                 let mut duplicate = record.clone();
                 duplicate["session_id"] = json!(uuid::Uuid::new_v4().to_string());

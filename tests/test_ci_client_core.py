@@ -33,7 +33,7 @@ class ParallelClientCore(unittest.TestCase):
         self.assertNotRegex(core, r"(?m)^    if:")
         self.assertIn("ref: ${{ needs.source.outputs.commit }}", core)
         self.assertIn("persist-credentials: false", core)
-        install = "rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy"
+        install = "rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy"
         self.assertIn(install, core)
         self.assertLess(core.index(install), core.index(COMMAND))
         self.assertNotIn("continue-on-error", core)
@@ -50,9 +50,9 @@ class ParallelClientCore(unittest.TestCase):
         script = (ROOT / "scripts/ci/client-core.sh").read_text()
         self.assertIn("set -euo pipefail", script)
         self.assertEqual([line for line in script.splitlines() if line.startswith("cargo ")], [
-            "cargo +1.99.1 fmt --check --manifest-path client/core/Cargo.toml",
-            "cargo +1.99.1 clippy --locked --manifest-path client/core/Cargo.toml --target-dir target --all-targets -- -D warnings",
-            "cargo +1.99.1 test --locked --manifest-path client/core/Cargo.toml --target-dir target",
+            "cargo +1.100.1 fmt --check --manifest-path client/core/Cargo.toml",
+            "cargo +1.100.1 clippy --locked --manifest-path client/core/Cargo.toml --target-dir target --all-targets -- -D warnings",
+            "cargo +1.100.1 test --locked --manifest-path client/core/Cargo.toml --target-dir target",
         ])
 
     def test_client_core_is_required_in_every_selected_platform_combination(self):

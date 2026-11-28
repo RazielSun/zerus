@@ -40,6 +40,34 @@ import uuid
 
 import model_api_fixture as api
 
+def cancel_at_fresh_revision(hgs, team, node, *, run=None):
+    """Run only from the fixture lead's native shell, preserving its caller proof."""
+    run = run or subprocess.run
+
+    def invoke(arguments, **kw):
+        result = run([hgs, 'team', *arguments], capture_output=True, text=True, timeout=20, **kw)
+        value = json.loads(result.stdout)
+        if not isinstance(value, dict) or (result.returncode and value.get('ok') is not False):
+            raise ValueError('fixture team command outcome is unconfirmed')
+        return value
+
+    previous = None
+    for _ in range(3):
+        revision = invoke(['status', '--team', team, '--json'])['team']['revision']
+        if type(revision) is not int or revision < 0:
+            raise ValueError('fixture team revision is unavailable')
+        if revision == previous:
+            return reply
+        request = dict(request_id=str(uuid.uuid4()), team=team,
+                       expected_revision=revision, node=node, reason='Fixture cancel')
+        reply = invoke(['cancel', '--json'], input=json.dumps(request))
+        # Only this exact pre-effect refusal permits a fresh, separately
+        # identified request. Unknown delivery and all other refusals stop.
+        if reply.get('ok') is not False or (reply.get('error') or {}).get('code') != 'stale_revision':
+            return reply
+        previous = revision
+    return reply
+
 HGS = os.environ.get('HGS_TEST_BIN', '')
 # The person's native Team actions (zerus-63rru.182): the shipped hgs refuses a person's
 # team create, team stop and task add --team without the window's native confirmation.

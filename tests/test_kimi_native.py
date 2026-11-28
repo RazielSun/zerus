@@ -583,7 +583,8 @@ class NativeKimi(lifecycle.Harness):
         self.version = admitted_version(KIMI, os.environ.get('HGS_KIMI_TEST_SHA256', ''))
         # Kimi's trust panel wraps a folder wider than its frame, and only a
         # path on one row is answered through hgs: keep the fixture's short.
-        with mock.patch.object(tempfile, 'tempdir', '/tmp'):
+        # The receipt reader rejects symlink ancestors, including macOS's /tmp alias.
+        with mock.patch.object(tempfile, 'tempdir', str(Path('/tmp').resolve())):
             super().setUp()
         source = Path(KIMI).resolve()
         before = digest(source)

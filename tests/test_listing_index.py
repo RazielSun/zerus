@@ -828,7 +828,7 @@ class LiveListingIndex(test_pause.Harness):
                 result=subprocess.run([str(HGS),*args],env=self.env,capture_output=True,text=True,timeout=12)
                 if result.returncode:
                     self.assertEqual(result.stdout,'')
-                    if any(reason in result.stderr for reason in ['database is locked','building, stale or unavailable','still rebuilding','changed before publication']):
+                    if any(reason in result.stderr for reason in ['database is locked','building, stale or unavailable','still rebuilding','changed before publication','The session listing index is still being built. Try again shortly.']):
                         retry=True;break
                     self.fail(result.stderr)
                 raw=result.stdout;self.assertLessEqual(len(raw.encode()),512<<10)
