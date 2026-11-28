@@ -454,7 +454,8 @@ impl Loop {
                     ownership,
                 } => {
                     if let Some(ownership) = ownership.filter(|_| !legacy.is_empty()) {
-                        self.drafts.adopt(&legacy, &key, &session, &ownership, |_| {});
+                        self.drafts
+                            .adopt(&legacy, &key, &session, &ownership, |_| {});
                     }
                     let feed = self.feed.clone();
                     self.drafts.load(&key, move |loaded| {

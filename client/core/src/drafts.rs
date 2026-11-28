@@ -133,9 +133,9 @@ impl SessionOwnership {
     ) -> Option<Self> {
         let session_id = session_id.unwrap_or_default();
         if !session_id.is_empty() && !crate::creation::canonical_uuid(session_id)
-            || [machine, session_id, run_id, conversation_id].iter().any(|value| {
-                value.len() > 512 || value.chars().any(char::is_control)
-            })
+            || [machine, session_id, run_id, conversation_id]
+                .iter()
+                .any(|value| value.len() > 512 || value.chars().any(char::is_control))
             || session_id.is_empty() && (run_id.is_empty() || conversation_id.is_empty())
         {
             return None;
@@ -1880,11 +1880,23 @@ mod tests {
     #[test]
     fn legacy_ownership_requires_matching_persistent_identity() {
         let legacy = SessionOwnership::new("studio", None, "run-1", "conv-1").unwrap();
-        let upgraded = SessionOwnership::new("studio", Some("3f2a9c1d-6b7e-4c2a-9d1f-0a1b2c3d4e5f"), "run-1", "conv-1").unwrap();
+        let upgraded = SessionOwnership::new(
+            "studio",
+            Some("3f2a9c1d-6b7e-4c2a-9d1f-0a1b2c3d4e5f"),
+            "run-1",
+            "conv-1",
+        )
+        .unwrap();
         assert!(legacy.matches(&upgraded));
         assert!(upgraded.matches(&legacy));
         assert!(upgraded.matches(&upgraded));
-        let replacement = SessionOwnership::new("studio", Some("11111111-2222-4333-8444-555555555555"), "run-2", "conv-2").unwrap();
+        let replacement = SessionOwnership::new(
+            "studio",
+            Some("11111111-2222-4333-8444-555555555555"),
+            "run-2",
+            "conv-2",
+        )
+        .unwrap();
         assert!(!legacy.matches(&replacement));
         assert!(!upgraded.matches(&replacement));
         let other_machine = SessionOwnership::new("other", None, "run-1", "conv-1").unwrap();
