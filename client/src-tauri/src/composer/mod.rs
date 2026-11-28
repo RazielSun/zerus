@@ -432,6 +432,14 @@ pub struct ComposerView {
     pub offer: Option<DraftOffer>,
 }
 
+struct EditorEdit {
+    rev: u64,
+    epoch: u64,
+    text: String,
+    position: i64,
+    anchor: i64,
+}
+
 /// One composer's draft and state (`MessageComposer::Draft` plus its sets).
 pub(crate) struct Composer {
     pub(crate) handle: u64,
@@ -471,6 +479,7 @@ pub(crate) struct Composer {
     pub(crate) saves: u64,
     /// The newest save has not answered yet (`m_savingKeys`).
     pub(crate) saving: bool,
+    save_waiters: Vec<(u64, tokio::sync::oneshot::Sender<Result<(), String>>)>,
     /// The newest save failed; it is tried again (`m_failedSaves`).
     pub(crate) save_failed: bool,
     /// A Retry that leaves this draft as it is (Qt's `m_preservedDrafts`):
@@ -503,6 +512,8 @@ pub(crate) struct Composer {
     /// The native Check result that may admit Restore for this exact head.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     delivery_check: Option<outbox::DeliveryCheck>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    delivery_generation: u64,
     /// The desktop service still reported this draft's send in progress:
     /// it is checked again, read-only (zerus-5wmh.66.4.4).
     pub(crate) handed: Option<handed::Handed>,
@@ -541,6 +552,7 @@ impl Composer {
             attachments_rev: 0,
             saves: 0,
             saving: false,
+            save_waiters: Vec::new(),
             save_failed: false,
             kept: None,
             delivering: None,
@@ -557,6 +569,8 @@ impl Composer {
             outbox_revision: 0,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             delivery_check: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            delivery_generation: 0,
             handed: None,
             probed: false,
             offer: None,
@@ -1303,6 +1317,9 @@ impl Composers {
         }
         composer.saves += 1;
         composer.saving = true;
+        for (_, waiter) in std::mem::take(&mut composer.save_waiters) {
+            let _ = waiter.send(Err("The draft edit was superseded before its save completed.".into()));
+        }
         let me = self.clone();
         let (key, handle, revision) = (composer.key.clone(), composer.handle, composer.saves);
         self.0
@@ -1328,6 +1345,9 @@ impl Composers {
         else {
             return;
         };
+        for (_, waiter) in std::mem::take(&mut composer.save_waiters) {
+            let _ = waiter.send(result.clone());
+        }
         composer.saving = false;
         composer.save_failed = result.is_err();
         if result.is_err() || !keep_error {
@@ -1391,17 +1411,47 @@ impl Composers {
         position: i64,
         anchor: i64,
     ) {
+        self.edit_inner(handle, EditorEdit { rev, epoch, text, position, anchor }, None);
+    }
+
+    pub fn edit_saved(
+        &self,
+        handle: u64,
+        rev: u64,
+        epoch: u64,
+        text: String,
+        position: i64,
+        anchor: i64,
+    ) -> tokio::sync::oneshot::Receiver<Result<(), String>> {
+        let (done, saved) = tokio::sync::oneshot::channel();
+        self.edit_inner(handle, EditorEdit { rev, epoch, text, position, anchor }, Some(done));
+        saved
+    }
+
+    fn edit_inner(
+        &self,
+        handle: u64,
+        edit: EditorEdit,
+        done: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
+    ) {
         let mut hub = self.lock();
         let Some(composer) = Self::editable(&mut hub, handle) else {
-            return self.hand_back(hub, handle);
+            self.hand_back(hub, handle);
+            if let Some(done) = done {
+                let _ = done.send(Err("The draft edit was not accepted.".into()));
+            }
+            return;
         };
-        if epoch != composer.text_epoch || rev <= composer.rev {
+        if edit.epoch != composer.text_epoch || edit.rev <= composer.rev {
+            if let Some(done) = done {
+                let _ = done.send(Err("The draft edit was stale.".into()));
+            }
             return;
         }
-        composer.rev = rev;
-        composer.draft.text = text;
-        composer.position = position;
-        composer.anchor = anchor;
+        composer.rev = edit.rev;
+        composer.draft.text = edit.text;
+        composer.position = edit.position;
+        composer.anchor = edit.anchor;
         // The webview took the offer, or typed its own text: either ends it.
         composer.offer = None;
         if !composer.error && !composer.uncertain {
@@ -1409,6 +1459,9 @@ impl Composers {
         }
         composer.draft_cleared();
         self.save(composer);
+        if let Some(done) = done {
+            composer.save_waiters.push((composer.saves, done));
+        }
         drop(hub);
         self.changed();
     }
@@ -2123,7 +2176,7 @@ pub fn composer_visibility(state: State<'_, Composers>, hidden: bool) {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn composer_edit(
+pub async fn composer_edit(
     state: State<'_, Composers>,
     handle: u64,
     rev: u64,
@@ -2131,8 +2184,11 @@ pub fn composer_edit(
     text: String,
     position: i64,
     anchor: i64,
-) {
-    state.edit(handle, rev, epoch, text, position, anchor);
+) -> Result<(), String> {
+    state
+        .edit_saved(handle, rev, epoch, text, position, anchor)
+        .await
+        .unwrap_or_else(|_| Err("The draft save answer was lost.".into()))
 }
 
 /// Attach files: the native picker (`attachFiles`), then the reads. As in
@@ -2426,6 +2482,58 @@ pub(crate) mod tests {
             draft_key("studio", "claude/p/a", Some("a-1")),
             "studio\nclaude/p/a\na-1"
         );
+    }
+
+    #[test]
+    fn edit_save_answers_wait_for_the_exact_durable_result() {
+        let root = dir("edit-save-answer");
+        let store = drafts(&root);
+        let (c, _) = hub_on(&store);
+        c.open(Some(session()));
+        let view = until(&c, |v| v.loaded);
+        let saved = c.edit_saved(
+            view.handle,
+            view.rev + 1,
+            view.text_epoch,
+            "saved before answer".into(),
+            0,
+            0,
+        );
+        saved.blocking_recv().unwrap().unwrap();
+        assert_eq!(
+            read_draft(&root.join("drafts"), KEY).draft.draft.text,
+            "saved before answer"
+        );
+
+        let superseded = c.edit_saved(
+            view.handle,
+            view.rev + 1,
+            view.text_epoch,
+            "replaced".into(),
+            0,
+            0,
+        );
+        c.edit(
+            view.handle,
+            view.rev + 2,
+            view.text_epoch,
+            "newer edit".into(),
+            0,
+            0,
+        );
+        assert!(superseded.blocking_recv().unwrap().is_err());
+        store.flush();
+
+        c.lock().composers.get_mut(KEY).unwrap().outbox_damaged = true;
+        let failed = c.edit_saved(
+            view.handle,
+            view.rev + 3,
+            view.text_epoch,
+            "cannot be saved".into(),
+            0,
+            0,
+        );
+        assert!(failed.blocking_recv().unwrap().is_err());
     }
 
     #[test]

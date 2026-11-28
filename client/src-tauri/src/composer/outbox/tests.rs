@@ -402,6 +402,37 @@ fn skip_and_restore_appends_the_original_without_reusing_its_request_or_sending(
     assert_eq!(lock(&fake.calls).len(), 1);
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn restore_without_native_delivery_checks_is_explicitly_refused() {
+    let root = dir("skip-restore-unsupported");
+    let store = drafts(&root);
+    let (c, fake) = send_hub_with(&store, std::sync::Arc::new(|job| job()));
+    let target = target_session("claude");
+    present(&c, &fake, &target, "claude");
+    let mut inspected = details(&target, "claude", true, Some(false));
+    inspected["terminal_native_accept_supported"] = json!(true);
+    c.observe(&state(inspected));
+    *lock(&fake.outcome) = Box::new(|_, _| Outcome::Uncertain {
+        detail: "The original acknowledgement was lost".into(),
+    });
+    let before = until(&c, |view| view.offers_native_queue);
+    c.send_message(before.handle, before.rev + 1, before.text_epoch, "Original".into(), 0, 0);
+    let held = until(&c, |view| view.waiting_in_zerus.first().is_some_and(|row| row.state == State::Unknown));
+    let original = held.waiting_in_zerus[0].request_id.clone();
+    enqueue(&c, "Follower");
+    let binding = c.skip_waiting_binding(&c.lock()).unwrap();
+    let (tx, rx) = oneshot::channel();
+    c.remove_waiting_intent(
+        held.handle,
+        &original,
+        Some(WaitingRemovalIntent::SkipUnknown { binding, restore: true }),
+        tx,
+    );
+    assert_eq!(rx.blocking_recv().unwrap().unwrap_err(), RESTORE_UNAVAILABLE);
+    assert_eq!(c.current().unwrap().waiting_in_zerus.len(), 2);
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn skip_and_restore_rejects_an_oversized_combined_manifest_without_changes() {
@@ -1985,13 +2016,37 @@ fn check_delivery_observes_only_the_exact_unknown_claude_head() {
         assert_eq!(after.outbox, before.outbox);
         assert_eq!(after.draft, before.draft);
     }
-    *lock(&response) = positive;
+    *lock(&response) = positive.clone();
     change_route.store(true, std::sync::atomic::Ordering::Relaxed);
     assert_eq!(c.check_delivery(held.handle, &head_id, &reader), DeliveryObservation::Unresolved);
     assert_eq!(*lock(&reads), 5);
     assert!(lock(&fake.calls).is_empty());
     assert_eq!(schedule(), schedule_before);
     assert!(c.lock().composers[&held.key].delivery_check.is_none());
+
+    lock(&fake.row).catalog_source = Some(("original".into(), 1, 1));
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let stale = c.clone();
+    let stale_head = head_id.clone();
+    let stale_thread = std::thread::spawn(move || {
+        stale.check_delivery(held.handle, &stale_head, move |_, _, _, _| {
+            started_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            None
+        })
+    });
+    started_rx.recv().unwrap();
+    assert_eq!(
+        c.check_delivery(held.handle, &head_id, |_, _, _, _| Some(positive)),
+        DeliveryObservation::Accepted
+    );
+    release_tx.send(()).unwrap();
+    assert_eq!(stale_thread.join().unwrap(), DeliveryObservation::Unresolved);
+    assert_eq!(
+        c.lock().composers[&held.key].delivery_check.as_ref().map(|check| check.observation),
+        Some(DeliveryObservation::Accepted)
+    );
 }
 
 #[test]

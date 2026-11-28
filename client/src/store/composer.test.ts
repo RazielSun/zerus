@@ -1558,6 +1558,39 @@ it.each(["debounced", "already submitted"])("refuses Restore when the %s editor 
   });
 });
 
+it("retains an earlier rejected edit when the current flush succeeds", async () => {
+  const f = fakes();
+  const original = { request_id: "original", run_id: "run-1", conversation_id: "conv-1", state: "unknown" as const, preview: "original" };
+  const follower = { ...original, request_id: "follower", state: "waiting" as const };
+  const binding = { handle: 1, key: KEY, target: { computer: "studio", name: SESSION.name, run_id: "run-1", conversation_id: "conv-1" },
+    selection_epoch: 3, route_revision: 2, queue_revision: 1, queue: [["original", "unknown"], ["follower", "waiting"]] } as import("../types").SkipWaiting;
+  const writes: { resolve(): void; reject(error: Error): void }[] = [];
+  const remove = vi.fn();
+  await createRoot(async (dispose) => {
+    try {
+      const c = createComposer({ ...f.port,
+        edit: () => new Promise<void>((resolve, reject) => writes.push({ resolve, reject })), removeWaiting: remove,
+      }, f.timers, undefined, f.notify);
+      c.apply(view({ waiting_in_zerus: [original, follower], skip_waiting: binding }));
+      c.input("Earlier edit", 12, 12);
+      const earlier = c.flush();
+      await tick();
+      c.input("Current edit", 12, 12);
+      const restoring = c.removeWaiting(1, "original", { kind: "skip_unknown", binding, restore: true });
+      await tick();
+      expect(writes).toHaveLength(2);
+      writes[0].reject(new Error("earlier write failed"));
+      await earlier;
+      writes[1].resolve();
+      await restoring;
+      expect(remove).not.toHaveBeenCalled();
+      expect(f.notices).toEqual(["error sticky The latest draft edit could not be saved. Restore was refused and the original is still queued."]);
+      expect(c.text()).toBe("Current edit");
+      expect(c.waitingMessages()).toEqual([original, follower]);
+    } finally { dispose(); }
+  });
+});
+
 it("applies a restored original as an ordinary editable draft without sending", async () => {
   const f = fakes();
   const original = { request_id: "original", run_id: "run-1", conversation_id: "conv-1", state: "unknown" as const, preview: "original" };

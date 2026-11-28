@@ -14,6 +14,8 @@ use zerus_client_core::{Action, Outcome, Target, ViewRow};
 
 const CHECK_INTERVAL: f64 = 3.0;
 const BUSY: &str = "The draft could not be queued. Its text is still in the editor.";
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+const RESTORE_UNAVAILABLE: &str = "Restore requires native delivery checks on this platform. The original is still in the Zerus queue.";
 pub(super) fn reserved(c: &Composer) -> bool {
     c.outbox
         .first()
@@ -71,6 +73,7 @@ pub enum DeliveryObservation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct DeliveryCheck {
     request_id: String,
+    generation: u64,
     selection_epoch: u64,
     route_revision: u64,
     queue_revision: u64,
@@ -770,24 +773,29 @@ impl Composers {
         request_id: &str,
         read_receipt: impl FnOnce(&Target, &Action, &str, &(String, u64, u64)) -> Option<Value>,
     ) -> DeliveryObservation {
-        let (original, source, revision) = {
+        let (original, source, generation, selection, route, queue) = {
             let mut hub = self.lock();
             let Some((head, row)) = self.delivery_head(&hub, handle, request_id) else {
                 return DeliveryObservation::Unresolved;
             };
             let Some(source) = row.catalog_source else { return DeliveryObservation::Unresolved };
             let original = head.clone();
+            let (selection, route) = (hub.selection_epoch, hub.outbox_route_revision);
             // A previous result never admits Restore while a new Check runs.
-            if let Some(c) = hub.composers.get_mut(&original.draft_key) {
-                c.delivery_check = None;
-            }
-            (original, source, hub.outbox_route_revision)
+            let c = hub.composers.get_mut(&original.draft_key).expect("the checked composer");
+            c.delivery_check = None;
+            c.delivery_generation = c.delivery_generation.wrapping_add(1);
+            (original, source, c.delivery_generation, selection, route, c.outbox_revision)
         };
         // This is the validated point-read transport only, never the scheduler's
         // probe callback. It hashes the same guarded stdin, including files.
         let receipt = read_receipt(&original.target, &receipt_action(&original), &original.request_id, &source);
         let mut hub = self.lock();
-        if hub.outbox_route_revision != revision
+        if hub.outbox_route_revision != route
+            || hub.selection_epoch != selection
+            || hub.composers.get(&original.draft_key).is_none_or(|c| {
+                c.delivery_generation != generation || c.outbox_revision != queue
+            })
             || !self.delivery_head(&hub, handle, request_id).is_some_and(|(head, row)| {
                 head == &original && row.catalog_source.as_ref() == Some(&source)
             })
@@ -810,6 +818,7 @@ impl Composers {
         let c = hub.composers.get_mut(&key).expect("the checked head keeps its composer");
         c.delivery_check = Some(DeliveryCheck {
             request_id: original.request_id.clone(),
+            generation,
             selection_epoch,
             route_revision,
             queue_revision: c.outbox_revision,
@@ -1256,6 +1265,7 @@ impl Composers {
                     let admitted = hub.composers.get(&binding.key).is_some_and(|c| {
                         c.delivery_check.as_ref().is_some_and(|check| {
                             check.request_id == request_id
+                                && check.generation == c.delivery_generation
                                 && check.selection_epoch == binding.selection_epoch
                                 && check.route_revision == binding.route_revision
                                 && check.queue_revision == binding.queue_revision
@@ -1266,6 +1276,11 @@ impl Composers {
                         let _ = done.send(Err(BUSY.into()));
                         return;
                     }
+                }
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                if restore {
+                    let _ = done.send(Err(RESTORE_UNAVAILABLE.into()));
+                    return;
                 }
                 restore
             }

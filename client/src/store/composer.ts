@@ -209,6 +209,7 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
   const [closing, setClosing] = createSignal(false);
   /** Edits already handed to IPC, including a composer left meanwhile. */
   const edits = new Set<Promise<void>>();
+  const editFailures = new Set<number>();
   /** A send started: locked until Rust's view shows it (sending, waiting) or hands the text back. */
   const [starting, setStarting] = createSignal(false);
   /** The disabled Send's hint (Qt shows the status as a tooltip at the editor). */
@@ -354,7 +355,7 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
       edits.add(write);
       await write;
       return true;
-    } catch { return false; }
+    } catch { editFailures.add(h); return false; }
     finally { if (write) edits.delete(write); }
   }
 
@@ -367,6 +368,8 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
 
   function changed() {
     rev++;
+    const h = handle();
+    if (h !== undefined) editFailures.delete(h);
     dirty = true;
     timer?.();
     timer = undefined;
@@ -462,9 +465,10 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
     try {
       if (intent?.restore) {
         const refuse = () => notices("error", tr(RESTORE_EDIT_FAILED), true);
+        if (editFailures.has(h)) { refuse(); return; }
         if (!await flush()) { refuse(); return; }
         const pending = await Promise.allSettled([...edits]);
-        if (pending.some((edit) => edit.status === "rejected")) { refuse(); return; }
+        if (pending.some((edit) => edit.status === "rejected") || editFailures.has(h)) { refuse(); return; }
         if (h !== handle() || opening() > 0 || key !== view()?.key) return;
       }
       const next = intent ? await port.removeWaiting(h, requestId, intent) : await port.removeWaiting(h, requestId);
