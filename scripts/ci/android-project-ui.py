@@ -547,9 +547,9 @@ def main():
         assert ndk_properties["Pkg.Revision"] == "28.2.13676358"
         for path in (native_bin / "rustup", native_bin / "cargo-ndk", sdk / "ndk/28.2.13676358/source.properties"):
             tools_before[str(path)] = sha(path)
-        assert run("rust-version", [native_bin / "rustc", "+1.99.1", "--version"]).startswith("rustc 1.99.1 ")
-        assert run("cargo-ndk-version", [native_bin / "cargo", "+1.99.1", "ndk", "--version"]).strip() == "cargo-ndk 4.1.2"
-        targets = run("rust-targets", [native_bin / "rustup", "target", "list", "--installed", "--toolchain", "1.99.1"]).splitlines()
+        assert run("rust-version", [native_bin / "rustc", "+1.100.1", "--version"]).startswith("rustc 1.100.1 ")
+        assert run("cargo-ndk-version", [native_bin / "cargo", "+1.100.1", "ndk", "--version"]).strip() == "cargo-ndk 4.1.2"
+        targets = run("rust-targets", [native_bin / "rustup", "target", "list", "--installed", "--toolchain", "1.100.1"]).splitlines()
         assert {"aarch64-linux-android", "armv7-linux-androideabi", "x86_64-linux-android"} <= set(targets)
         save("native-tools.json", {"cargo_home": env["CARGO_HOME"], "rustup_home": env["RUSTUP_HOME"], "targets": targets,
                                    "scope": "prepared disposable hosted tools only; no inherited owner tool/cache environment"})

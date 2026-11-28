@@ -4,7 +4,7 @@
 name = "zerus-client-metrics-test"
 version = "0.0.0"
 edition = "2021"
-rust-version = "1.99"
+rust-version = "1.100.1"
 publish = false
 
 [lib]

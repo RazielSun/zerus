@@ -420,8 +420,8 @@ class NativeToolEnvironmentTests(unittest.TestCase):
                             'cmp "$hosted_rustup" "$CARGO_HOME/bin/rustup"',
                             'export PATH="$JAVA_HOME/bin:$CARGO_HOME/bin:/usr/bin:/bin"',
                             'export CARGO_BUILD_JOBS=2', "'ndk;28.2.13676358'",
-                            "rustup toolchain install 1.99.1 --profile minimal --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android",
-                            "cargo +1.99.1 install cargo-ndk --version 4.1.2 --locked",
+                            "rustup toolchain install 1.100.1 --profile minimal --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android",
+                            "cargo +1.100.1 install cargo-ndk --version 4.1.2 --locked",
                             ":app:rustAndroidLibraries :app:uniffiBindings"):
                 self.assertIn(command, block)
             self.assertLess(workflow.index("Check result and APK admission controls"), workflow.index("Prepare pinned task-replica"))

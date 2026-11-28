@@ -738,7 +738,7 @@ the complete voice request and result between enrolled endpoints.
 ## Build and install
 
 Install JDK 17 or 21, Android SDK platform 36 / build tools 36.0.0 and NDK
-28.2.13676358, Rust 1.99.1 with the targets `aarch64-linux-android`,
+28.2.13676358, Rust 1.100.1 with the targets `aarch64-linux-android`,
 `armv7-linux-androideabi` and `x86_64-linux-android`, and
 `cargo install cargo-ndk --version 4.1.2 --locked`. Set `JAVA_HOME` and
 `ANDROID_HOME` for those tools. The build compiles the task replica

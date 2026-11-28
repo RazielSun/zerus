@@ -27,19 +27,19 @@ conservative change selection, including both sides of renames.
 | Job | Automatic CI | Checks |
 | --- | --- | --- |
 | Resolve commit | Always | Exact test commit and suite selection for every other job |
-| Quick checks | Always | Privacy, Gitleaks 8.30.1 on the tree and every fetched branch and tag, Python/Bash syntax, version consistency, actionlint, stable/nightly publication contracts, locked Rust 1.99 unit tests, the replica crate (format, clippy, tests, golden vectors), Rust license notices |
+| Quick checks | Always | Privacy, Gitleaks 8.30.1 on the tree and every fetched branch and tag, Python/Bash syntax, version consistency, actionlint, stable/nightly publication contracts, locked Rust 1.100.1 unit tests, the replica crate (format, clippy, tests, golden vectors), Rust license notices |
 | Desktop client core | Always | The unchanged `client-core.sh` format, strict Clippy and test sequence on Ubuntu, in parallel with Quick and bound to the same resolved commit; required by Suite results |
-| Rust relay | Always | Rust 1.99 format, clippy, and every storage contract (cross-worker ones included) on its own PostgreSQL database; every `services/mobile/tests` module, with the Rust relay fixtures on per-test PostgreSQL databases and no skips; the speech suites against the Python reference relay; the deployment image and its 256 MiB envelope |
-| Rust mobile connector | Always | Rust 1.99 format, clippy, vector, binary and journal handoff tests; the black-box suites against the Python and Rust connectors concurrently with differential traces compared against the reviewed allowlist, and a 300 s soak of the Rust build (`services/mobile/tests/BLACKBOX.md`) |
-| Rust mobile connector on macOS | Always | Cold Rust 1.99 build, unit, vector and binary tests, and the black-box modules that need no real `hgs`, journal handoffs with the Python connector included |
-| iOS core tests and simulator build | Affected PR; full nightly/stable | The project task replica built with Rust 1.99.1 for the iPhone, the simulator and macOS (`mobile/ios/scripts/build-replica.sh`, without the release profile's LTO in this check), then `swift test` for the ZerusKit core and an unsigned Release build of the app for the iOS simulator, with the newest installed Xcode 26 or later and no signing identity |
+| Rust relay | Always | Rust 1.100.1 format, clippy, and every storage contract (cross-worker ones included) on its own PostgreSQL database; every `services/mobile/tests` module, with the Rust relay fixtures on per-test PostgreSQL databases and no skips; the speech suites against the Python reference relay; the deployment image and its 256 MiB envelope |
+| Rust mobile connector | Always | Rust 1.100.1 format, clippy, vector, binary and journal handoff tests; the black-box suites against the Python and Rust connectors concurrently with differential traces compared against the reviewed allowlist, and a 300 s soak of the Rust build (`services/mobile/tests/BLACKBOX.md`) |
+| Rust mobile connector on macOS | Always | Cold Rust 1.100.1 build, unit, vector and binary tests, and the black-box modules that need no real `hgs`, journal handoffs with the Python connector included |
+| iOS core tests and simulator build | Affected PR; full nightly/stable | The project task replica built with Rust 1.100.1 for the iPhone, the simulator and macOS (`mobile/ios/scripts/build-replica.sh`, without the release profile's LTO in this check), then `swift test` for the ZerusKit core and an unsigned Release build of the app for the iOS simulator, with the newest installed Xcode 26 or later and no signing identity |
 | Android unit tests and lint | Always | `testDebugUnitTest` and `lintRelease` of the Firebase variant that Dev ships, with a synthetic `google-services.json` and no credentials |
 | Linux CLI | Always | Stable Rust unit tests, terminal smoke tests, Python integration modules, release build |
-| Native desktop client | Linux with the CLI; macOS/Windows with their desktop jobs | Linux `client/media` audio/video tests, including synthetic GStreamer recordings, and `client/src-tauri` tests under headless Xvfb plus clippy with video; native macOS `client/core` tests, `client/media` video checks and `client/src-tauri` clippy (its test suite runs on the local Mac gate until `zerus-5wmh.78` is fixed); native Windows `client/core` tests, `client/media` video checks and `client/src-tauri` clippy (its test suite stays pending `zerus-5wmh.52`), all on standard runners with Rust 1.99.1 |
+| Native desktop client | Linux with the CLI; macOS/Windows with their desktop jobs | Linux `client/media` audio/video tests, including synthetic GStreamer recordings, and `client/src-tauri` tests under headless Xvfb plus clippy with video; native macOS `client/core` tests, `client/media` video checks and `client/src-tauri` clippy (its test suite runs on the local Mac gate until `zerus-5wmh.78` is fixed); native Windows `client/core` tests, `client/media` video checks and `client/src-tauri` clippy (its test suite stays pending `zerus-5wmh.52`), all on standard runners with Rust 1.100.1 |
 | Arch package | Always | Production package with the recipe's `check()`, namcap, staged and installed bundle checks; the only producer of the `arch-x86_64-<commit>` candidate artifact |
 | macOS CLI | Always | Native CLI integration and the maintained Next core/Tauri checks |
-| macOS CLI Clippy | Always | Rust 1.99.1 Clippy of the root `hgs` for macOS with all targets (`--all-targets -D warnings`), check only on a standard runner; it restores the CLI cache and never saves (zerus-3ldf4, zerus-8evem) |
-| Windows client and desktop | Affected PR; full nightly/stable | Rust tests, Rust 1.99 clippy for the Windows target, Windows client and session host integration tests, Tauri build with video and frontend notices, and the portable zip checked from an isolated extraction |
+| macOS CLI Clippy | Always | Rust 1.100.1 Clippy of the root `hgs` for macOS with all targets (`--all-targets -D warnings`), check only on a standard runner; it restores the CLI cache and never saves (zerus-3ldf4, zerus-8evem) |
+| Windows client and desktop | Affected PR; full nightly/stable | Rust tests, Rust 1.100.1 clippy for the Windows target, Windows client and session host integration tests, Tauri build with video and frontend notices, and the portable zip checked from an isolated extraction |
 | Windows real agents | Affected PR; full nightly/stable | One latest `win32-x64` Claude Code and Codex release in isolated session hosts of the release build, each against a local fake API; skipped or empty suites fail |
 | CI gate | Always | Requires every selected suite to succeed; fails on unexpected skips, cancellation and errors |
 
@@ -221,8 +221,8 @@ save them.
 | --- | --- | --- | --- | --- |
 | `msrv-v2-` | Quick checks | OS/arch, hash of `rustc -Vv`, month, `Cargo.lock` hash | Exact key missed; Rust checks passed | Shared Cargo target, incremental state and debug symbols disabled; monthly restart |
 | `cli-`, `windows-cli-` | CLI, Windows (macOS CLI Clippy restores `cli-` only) | OS/arch, hash of `rustc -Vv`, month, `Cargo.lock` hash | Exact key missed; Rust build passed | Monthly restart |
-| `connector-` | Rust mobile connector | OS/arch, hash of `rustc +1.99.1 -Vv`, month, `services/mobile/connector/Cargo.lock` hash | Exact key missed; connector tests passed | Monthly restart; about 400 MB before compression, without incremental state |
-| `client-native-` | Native desktop client | OS/arch, hash of `rustc +1.99.1 -Vv`, month, hashes of the three client lockfiles | Exact key missed; native checks passed | Monthly restart; Cargo registry and Git checkouts only, so multi-GB native target directories are never cached |
+| `connector-` | Rust mobile connector | OS/arch, hash of `rustc +1.100.1 -Vv`, month, `services/mobile/connector/Cargo.lock` hash | Exact key missed; connector tests passed | Monthly restart; about 400 MB before compression, without incremental state |
+| `client-native-` | Native desktop client | OS/arch, hash of `rustc +1.100.1 -Vv`, month, hashes of the three client lockfiles | Exact key missed; native checks passed | Monthly restart; Cargo registry and Git checkouts only, so multi-GB native target directories are never cached |
 | `arch-cargo-v1-` | Arch package | Month, hash of `Cargo.lock` and the connector's lock | Exact key missed; package built | Cargo registry only |
 | `android-gradle-v1-` | Android | Month, hash of the Gradle wrapper properties and `*.gradle.kts` | Exact key missed; tests and lint passed | Monthly restart; about 700 MB (`~/.gradle/caches` and `wrapper`) |
 | `arch-package-ccache-v1-` | Arch package | Run ID | Build passed with ccache misses | `CCACHE_MAXSIZE` 100 MB |
@@ -404,7 +404,7 @@ and [Dependabot options](https://docs.github.com/en/code-security/reference/supp
 ```sh
 python3 scripts/ci/check-source.py
 bash scripts/ci/cli.sh
-cargo +1.99.1 test --locked
+cargo +1.100.1 test --locked
 # Arch only, as an ordinary user with the documented build dependencies:
 bash scripts/ci/arch.sh
 ```
@@ -619,7 +619,7 @@ host in its session host step
 The `windows-desktop` job runs on a standard `windows-2025` runner. It disables
 Git's CRLF conversion before checkout, so fixtures and scripts keep LF, and every
 Python step uses one exact CPython 3.13 from the SHA-pinned `actions/setup-python`.
-It runs `cargo test` with stable Rust and `cargo +1.99.1 clippy --all-targets -- -D
+It runs `cargo test` with stable Rust and `cargo +1.100.1 clippy --all-targets -- -D
 warnings`: clippy is pinned like the relay lints, so a new stable release cannot
 fail an unchanged commit, and Windows-only code, compiled nowhere else, is checked
 against Rust 1.99. It builds the release `hgs.exe` and the `fake_ssh` and
@@ -744,7 +744,7 @@ test compares them) and run the host suites, including
 
 From Linux or macOS, `scripts/ci/check-windows-target.sh` type-checks all targets
 for `x86_64-pc-windows-msvc` without the MSVC toolchain (`clippy` instead of the
-default `check` runs `cargo +1.99.1 clippy -D warnings`). It needs `rustup target add
+default `check` runs `cargo +1.100.1 clippy -D warnings`). It needs `rustup target add
 x86_64-pc-windows-msvc` for the toolchains it uses. Build scripts that compile C get a
 stand-in compiler that writes empty objects, since nothing is linked; only the
 Windows job builds and tests the real binary.
@@ -1142,7 +1142,7 @@ start from the exact clean, committed source. The builder uses the existing Carg
 target directory; these paths show its default location:
 
 ```sh
-RUSTUP_TOOLCHAIN=1.99.1 python3 scripts/ci/native-effort-seed.py build \
+RUSTUP_TOOLCHAIN=1.100.1 python3 scripts/ci/native-effort-seed.py build \
   --source-sha "$(git rev-parse HEAD)" --hgs target/debug/hgs \
   --image target/debug/hgs-effort-seed --receipt target/debug/hgs-effort-seed.json
 python3 scripts/ci/agent-compatibility.py
@@ -1298,7 +1298,7 @@ Before any Python interpreter starts, the workflow creates a short private Unix
 `TMPDIR` (at most 24 bytes), with separate fresh private Cargo/rustup caches and
 home. It uses no shared Actions cache, provider credential or signing environment.
 Linux reuses the pinned tmux installer, macOS the existing Homebrew setup, and
-Windows the reviewed ConPTY fetcher and MSVC environment helper. Rust 1.99.1 is
+Windows the reviewed ConPTY fetcher and MSVC environment helper. Rust 1.100.1 is
 installed explicitly; preparation uses direct cargo/rustc paths with at most two
 compiler jobs. Public dependency downloads belong to this hosted preparation
 scope and never target an owner's installation.
@@ -1439,7 +1439,7 @@ No blanket formatting/clippy gate was added over legacy source: it would reject
 unrelated existing formatting rather than verify this change. Existing unit,
 integration and Qt suites provide the initial gate. Add stricter linting with a
 separate, reviewed baseline cleanup. The Windows job is the exception: it runs
-the pinned Rust 1.99 clippy with `-D warnings` over every module compiled for the
+the pinned Rust 1.100.1 clippy with `-D warnings` over every module compiled for the
 Windows target, which is clean today; Linux-only modules are not linted.
 Logs are under ignored
 `artifacts/test-results/`; packaging outputs are under ignored `artifacts/` and

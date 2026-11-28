@@ -63,19 +63,19 @@ the previous local run, or else by `scripts/ci/python-durations.json`.
 `artifacts/test-results/`. Zerus Next's Rust core and Tauri host have their own
 manifests/locks and maintained `client-native-*` CI jobs. The Tauri host's
 drive-folder integration tests run the actual CLI from the same source: build it
-with `cargo +1.99.1 build --locked --bin hgs` and set `HGS_TEST_BIN` to that
+with `cargo +1.100.1 build --locked --bin hgs` and set `HGS_TEST_BIN` to that
 binary's absolute path; `scripts/ci/client-native.sh` does both in its own
 target directory. The Qt build/test tree
 is retired; historical migration fixtures remain read-only compatibility data.
 Zerus tracks the newest
 stable Rust: `rust-version` and the toolchain pinned in CI follow the latest
 stable release, and raising them is routine maintenance. Run
-`cargo +1.99.1 test --locked` for that pinned toolchain.
+`cargo +1.100.1 test --locked` for that pinned toolchain.
 The replica crate has its own lockfile: run
-`cargo +1.99.1 test --locked --manifest-path crates/replica/Cargo.toml`; its
+`cargo +1.100.1 test --locked --manifest-path crates/replica/Cargo.toml`; its
 golden vectors must keep decoding, and `ZERUS_BLESS=1` only adds new ones.
 The event stream's frame crate has one too: run
-`cargo +1.99.1 test --locked --manifest-path crates/watch-protocol/Cargo.toml --target-dir target/watch-protocol`.
+`cargo +1.100.1 test --locked --manifest-path crates/watch-protocol/Cargo.toml --target-dir target/watch-protocol`.
 
 On Linux, the three worktree modules run through `scripts/ci/worktree-tests.py`
 in a fresh PID/mount namespace, including their live process blockers and private
@@ -188,9 +188,9 @@ The OpenCode 2 native suite needs an installed OpenCode 2.0.32 or newer 2.x. Run
 locally on request; full Linux and macOS CI run it with the latest release. See
 [OpenCode qualification](docs/opencode.md#qualification).
 
-For the Rust mobile relay, run `cargo +1.99.1 test --locked` inside
+For the Rust mobile relay, run `cargo +1.100.1 test --locked` inside
 `services/mobile/relay`. The Docker image uses that Rust binary. For the Rust
-mobile connector, run `cargo +1.99.1 test --locked` inside
+mobile connector, run `cargo +1.100.1 test --locked` inside
 `services/mobile/connector`; [its README](services/mobile/connector/README.md)
 names the variables its Python and `hgs` handoff tests need and how the
 black-box suites run against its binary. For the Python connector and reference
@@ -239,7 +239,7 @@ session host runs local sessions once they are enabled, and `hgs-tray.exe`.
 You need:
 
 - Visual Studio 2022 with the x64 C++ tools and Windows SDK;
-- Rust for MSVC: stable, and the pinned 1.99.1 with clippy;
+- Rust for MSVC: stable, and the pinned 1.100.1 with clippy;
 - Python 3.11 or later, Node.js 24/npm, Git for Windows with Git Bash, and 7-Zip;
 - Evergreen WebView2 for interactive Zerus Next checks (no Qt SDK/runtime).
 
@@ -248,7 +248,7 @@ scripts must keep LF line endings. Then, from Git Bash in the checkout:
 
 ```sh
 cargo test --locked </dev/null
-cargo +1.99.1 clippy --locked --all-targets -- -D warnings
+cargo +1.100.1 clippy --locked --all-targets -- -D warnings
 cargo build --release --locked
 cargo build --locked --example fake_ssh
 cargo build --locked --example fake_agent
@@ -264,9 +264,9 @@ HGS_TEST_CONPTY_DIR="$(cygpath -w "$PWD/target/conpty")" \
 HGS_TEST_BIN="$(cygpath -w "$PWD/target/release/hgs.exe")" \
 HGS_TEST_CONPTY_DIR="$(cygpath -w "$PWD/target/conpty")" \
   python -X utf8 scripts/ci/agent-compatibility.py </dev/null
-cargo +1.99.1 test --locked --manifest-path services/mobile/connector/Cargo.toml --lib windows_management::tests
-cargo +1.99.1 test --locked --manifest-path services/mobile/connector/Cargo.toml --test windows_gateway
-cargo +1.99.1 build --release --locked --manifest-path services/mobile/connector/Cargo.toml
+cargo +1.100.1 test --locked --manifest-path services/mobile/connector/Cargo.toml --lib windows_management::tests
+cargo +1.100.1 test --locked --manifest-path services/mobile/connector/Cargo.toml --test windows_gateway
+cargo +1.100.1 build --release --locked --manifest-path services/mobile/connector/Cargo.toml
 HGS_TEST_CONNECTOR="$(cygpath -w "$PWD/services/mobile/connector/target/release/zerus-mobile-connector.exe")" \
 HGS_TEST_BIN="$(cygpath -w "$PWD/target/release/hgs.exe")" \
 HGS_TEST_FAKE_AGENT="$(cygpath -w "$PWD/target/debug/examples/fake_agent.exe")" \
@@ -319,7 +319,7 @@ do not qualify a newly composed candidate.
 
 The separate [latest Kimi native workflow](.github/workflows/kimi-native.yml)
 runs these cases on disposable standard Linux and macOS runners for
-relevant PR changes or a manual run. It builds hgs once with Rust 1.99.1 and
+relevant PR changes or a manual run. It builds hgs once with Rust 1.100.1 and
 two jobs, seals the private Effort test image from the same source, runs the
 existing pinned tmux in a private prefix, resolves the official
 latest release once and verifies its versioned manifest, exact target, bounded
