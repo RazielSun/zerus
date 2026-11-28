@@ -41,14 +41,26 @@ fn saved_stop_uses_only_its_scoped_route_and_preserves_an_uncertain_result() {
     assert!(actions::invocation(&captured.target, &captured.action, REQUEST).is_err());
     let mut ack = json!({"request_id":REQUEST,"name":captured.target.name,"run_id":captured.target.run_id,
         "conversation_id":captured.target.conversation_id,"status":"uncertain"});
-    assert!(matches!(captured.completed(&inv, exited(&ack)), Outcome::Uncertain { .. }));
-    assert!(matches!(captured.completed(&inv, Exit::TimedOut), Outcome::Uncertain { .. }));
+    assert!(matches!(
+        captured.completed(&inv, exited(&ack)),
+        Outcome::Uncertain { .. }
+    ));
+    assert!(matches!(
+        captured.completed(&inv, Exit::TimedOut),
+        Outcome::Uncertain { .. }
+    ));
     ack["status"] = json!("completed");
     ack["result_target"] = json!({"name":captured.target.name,"run_id":captured.target.run_id,
         "conversation_id":captured.target.conversation_id});
-    assert!(matches!(captured.completed(&inv, exited(&ack)), Outcome::Done { cleanup: None, .. }));
+    assert!(matches!(
+        captured.completed(&inv, exited(&ack)),
+        Outcome::Done { cleanup: None, .. }
+    ));
     ack["result_target"]["archive_id"] = json!(ARCHIVE);
-    assert!(matches!(captured.completed(&inv, exited(&ack)), Outcome::Uncertain { .. }));
+    assert!(matches!(
+        captured.completed(&inv, exited(&ack)),
+        Outcome::Uncertain { .. }
+    ));
 }
 
 #[test]

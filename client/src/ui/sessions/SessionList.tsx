@@ -27,7 +27,7 @@ import { running } from "../../store/batch";
 import { grouping, headerOf, moveProject, setProjectCollapsed, setProjectToShow, sortProject } from "../../store/organization";
 import { TOOL_WIDTH, clearArchiveMenuEntry, machineMenu, moveRefusal, runSelection, selectedRows, selectionContextMenu, selectionCount } from "./selection-live";
 import { anyUnmuted, barTools, splitTools, toolEntry } from "./selection-ui";
-import { actionEntries, copyEntries, freshActionEntry, muteEntry } from "./ActionDialogs";
+import { actionEntries, copyEntries, freshActionEntry, muteEntry, switchEntry } from "./ActionDialogs";
 import { markAllEntry, markAllTip, markEntry, markProjectEntry, runMarkAll } from "./mark-entries";
 import { moveEntry, openCreateProjectDialog, openDeleteProjectDialog, openRenameProjectDialog } from "./OrganizationDialogs";
 import { backgroundEntries } from "./background-menu";
@@ -262,6 +262,7 @@ export function sessionMenu(s: Session, inspected?: import("../../types").Detail
     ...(fresh ? [fresh] : archived ? [] : [clearEntry(s, preparedClear)]),
     act.rename,
     moveEntry(s),
+    ...(archived ? [] : [switchEntry(s)]),
     { separator: true },
     ...(act.archive ? [act.archive] : []),
     ...(act.stopSaved ? [act.stopSaved] : []),
@@ -269,7 +270,7 @@ export function sessionMenu(s: Session, inspected?: import("../../types").Detail
   ];
 }
 
-/** Read only the capabilities needed by this opening; folders and Fork live in the header menu. */
+/** Read only the capabilities needed by this opening; folders and Fork live in the header menu, Switch in both. */
 function openSessionMenu(e: MouseEvent, s: Session) {
   let details = s.key === selectedKey() && !subagentOpen() ? detailsFor(s, !computerOffline(s.computer), followedFor(s.key)) : undefined;
   const items = sessionMenu(s, details), read = clearRead?.id === clearReadIdentity(s) ? clearRead : undefined;

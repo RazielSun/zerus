@@ -158,7 +158,9 @@ impl Captured {
             && text("conversation_id") == self.target.conversation_id
             && lifecycle
             && (!matches!(self.action, Action::StopSaved)
-                || value["allowed_actions"].as_array().is_some_and(|actions| actions.iter().any(|op| op == "stop_saved")))
+                || value["allowed_actions"]
+                    .as_array()
+                    .is_some_and(|actions| actions.iter().any(|op| op == "stop_saved")))
             && (!self.open_code_archive()
                 || (text("backend") == "opencode"
                     && value["allowed_actions"]
@@ -249,14 +251,20 @@ impl Captured {
         let outcome = if matches!(self.action, Action::StopSaved) {
             actions::classify_stop_saved(&self.target, inv, exit)
         } else {
-            actions::classify_scoped_lifecycle(&self.target, inv, exit, "The session was not changed.")
+            actions::classify_scoped_lifecycle(
+                &self.target,
+                inv,
+                exit,
+                "The session was not changed.",
+            )
         };
         match outcome {
             Outcome::Done { receipt, .. } => {
                 if matches!(self.action, Action::StopSaved)
                     && (receipt["result_target"]["name"] != self.target.name
                         || receipt["result_target"]["run_id"] != self.target.run_id
-                        || receipt["result_target"]["conversation_id"] != self.target.conversation_id
+                        || receipt["result_target"]["conversation_id"]
+                            != self.target.conversation_id
                         || !receipt["result_target"]["archive_id"].is_null())
                 {
                     return actions::uncertain("Stop outcome could not be confirmed.");

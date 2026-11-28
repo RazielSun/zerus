@@ -1,3 +1,4 @@
+import { switchReport } from "../ui/sessions/switch-ui";
 import { pendingEnd, isEndAction, captureEnd, sameEnd, type EndReference } from "./endActionBusy";
 import { createSignal, untrack } from "solid-js";
 import { createStore } from "solid-js/store";
@@ -103,6 +104,12 @@ export function createActions(
       return;
     }
     if (action.kind === "forget_binding") { notify("info", tr("Zerus forgot %1. The conversation stays in OpenCode.", row.name)); return; }
+    if (action.kind === "switch") {
+      // A switch that did not report back is never repeated.
+      if (out.outcome === "uncertain") { notify("warn", tr("The switch of %1 did not report back. Check its sessions before trying again.", row.name), true); return; }
+      notify("info", switchReport(row.name, action.agent, action.archive, out.receipt));
+      return;
+    }
     if (!cleanupHandled && out.outcome === "done" && out.cleanup && ["kept", "unconfirmed"].includes(out.cleanup.status)) {
       reportCleanup(out, row); return;
     }
