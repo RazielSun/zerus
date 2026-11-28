@@ -195,6 +195,11 @@ NATIVE_SEND_OUTCOME_FILES = ("ZerusViewModel.kt",)
 # pending-action predicate as contextBlocked.
 REVIEWED_MAIN_UPDATES = ROOT / "tests/fixtures/question-availability-reviewed-main-20261128.patch"
 REVIEWED_MAIN_UPDATES_SHA = "242feb2496cac8afcf5d593b482cd03412b6506848408b712f1bfa067b8c2067"
+# Exact 224dc8ca1..35f188ad8 reviewed scheduled-settings route delta.
+# Preserve every older projection and all original policy/writer hashes.
+SCHEDULED_SETTINGS_UPDATES = ROOT / "tests/fixtures/question-availability-scheduled-settings-main.patch"
+SCHEDULED_SETTINGS_UPDATES_SHA = "80a5edf3b5e5521358137e5c9d5c7d2fc170b31f671105008354050f0d9fc3a4"
+SCHEDULED_SETTINGS_FILES = ("ZerusViewModel.kt",)
 WORKSPACE_BASE_SHA = {
     "ZerusViewModel.kt": "5932d92ca74ccf37da9595a580bcb1457c93c83951976606c8defa8d1ee83326",
     "MainActivity.kt": "f68902349d1e0ac939582e9e139548663f5763c430a3c566f8823d9f045645f0",
@@ -203,6 +208,7 @@ BOTH_FILES = ("ZerusViewModel.kt", "MainActivity.kt")
 # Every reviewed update, newest first: reverse_reviewed_updates reverses them in
 # this order, and each fixture's duplicated-hunk check reverses the newer ones.
 REVIEWED_CHAIN = (
+    (SCHEDULED_SETTINGS_UPDATES, SCHEDULED_SETTINGS_UPDATES_SHA, SCHEDULED_SETTINGS_FILES),
     (REVIEWED_MAIN_UPDATES, REVIEWED_MAIN_UPDATES_SHA, BOTH_FILES),
     (NATIVE_SEND_OUTCOME_UPDATES, NATIVE_SEND_OUTCOME_UPDATES_SHA, NATIVE_SEND_OUTCOME_FILES),
     (OWN_MESSAGE_NAVIGATION_UPDATES, OWN_MESSAGE_NAVIGATION_UPDATES_SHA, BOTH_FILES),
@@ -334,6 +340,28 @@ def original_source(name, source, chain=REVIEWED_CHAIN):
 
 
 class QuestionAvailabilityProbeSourceTests(unittest.TestCase):
+    def test_scheduled_settings_delta_refuses_changed_missing_or_duplicated_hunks(self):
+        name = "ZerusViewModel.kt"
+        source = (MAIN / name).read_text()
+        self.assertTrue(original_source(name, source))
+        raw = SCHEDULED_SETTINGS_UPDATES.read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), SCHEDULED_SETTINGS_UPDATES_SHA)
+        # Cover every exact postimage, including the hunk that only removes
+        # the old unscoped observeScheduledSettings call.
+        hunks = re.split(r"(?m)^@@[^\n]*\n", raw.decode())[1:]
+        self.assertEqual(len(hunks), 3)
+        for hunk in hunks:
+            postimage = "".join(line[1:] for line in hunk.splitlines(keepends=True) if line[0] in " +")
+            self.assertEqual(source.count(postimage), 1)
+            for replacement in ("", postimage + postimage,
+                                postimage.rstrip("\n") + " // changed reviewed hunk\n"):
+                with self.subTest(hunk=hunk.splitlines()[0], replacement=replacement):
+                    changed = source.replace(postimage, replacement, 1)
+                    with self.assertRaises(AssertionError):
+                        reverse_reviewed_patch(name, changed, SCHEDULED_SETTINGS_UPDATES,
+                                               SCHEDULED_SETTINGS_UPDATES_SHA, SCHEDULED_SETTINGS_FILES)
+                    self.assertFalse(original_source(name, changed))
+
     def test_reviewed_main_delta_refuses_changed_missing_or_duplicated_hunks(self):
         for name, addition in (
             ("MainActivity.kt", "    val pendingSelection = model.hasPendingAttachmentSelection(target)\n"),

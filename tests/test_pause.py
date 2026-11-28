@@ -5060,8 +5060,11 @@ class Migration(Harness):
         name = self.start("codex")
         data = json.loads(settings.read_text())
         self.assertEqual(data["custom"], {"keep": True})
-        self.assertEqual(data["hooks"]["SessionStart"], [trusted_group])
-        self.assertEqual(data["hooks"]["Stop"], [custom_group, trusted_group])
+        # Refresh only the owned hook timeout; preserve its command and the
+        # personal hook group, as the maintained installer does on every OS.
+        refreshed_group = {"hooks": [dict(trusted_group["hooks"][0], timeout=15)]}
+        self.assertEqual(data["hooks"]["SessionStart"], [refreshed_group])
+        self.assertEqual(data["hooks"]["Stop"], [custom_group, refreshed_group])
         self.hgs("pause", name)
         self.resume(name)
         launches = [json.loads(line)["argv"] for line in (self.root / "argv.jsonl").read_text().splitlines()]
