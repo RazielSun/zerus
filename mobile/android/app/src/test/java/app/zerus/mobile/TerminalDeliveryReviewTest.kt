@@ -2,6 +2,7 @@ package app.zerus.mobile
 
 import org.junit.Assert.*
 import org.junit.Test
+import org.json.JSONArray
 import org.json.JSONObject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -82,6 +83,37 @@ class TerminalDeliveryReviewTest {
             review.check(original, capturedGeneration = 2L)
             assertEquals(1, reads)
         } finally { scope.cancel() }
+    }
+
+    @Test fun terminalCheckReadsOnlyTheLegacyOriginalWhoseNativeIntentProvesTheUuid() = runBlocking {
+        val id = "33333333-3333-4333-8333-333333333333"
+        val machine = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        for (conversation in listOf(target.conversation, "")) {
+            val legacy = original.copy(target = target.copy(conversation = conversation))
+            val payload = legacy.target.json().put("request_id", legacy.requestId).put("text", legacy.text)
+                .put("attachments", JSONArray().put(JSONObject().put("name", file.name).put("sha256", file.sha256)))
+            val intent = NativeSendOutcome.freeze(legacy, payload, "claude", machine, id, "compact")!!
+            val frozen = legacy.copy(nativeSendIntent = intent)
+            val persisted = MessageCodec.outgoing(MessageCodec.outgoingJson(frozen))
+            val accepted = target.copy(session = "renamed", sessionId = id)
+            val replacement = target.copy(sessionId = "44444444-4444-4444-8444-444444444444")
+            var selected = replacement
+            val reads = mutableListOf<OutgoingMessage>()
+            val review = TerminalDeliveryReview(
+                currentGeneration = { 1L },
+                selectedTarget = { selected },
+                terminalVisible = { true },
+                outgoing = { listOf(persisted) },
+                checkDelivery = { reads += it })
+
+            assertFalse(review.allowed(persisted, 1L))
+            review.check(persisted, 1L)
+            assertTrue(reads.isEmpty())
+            selected = accepted
+            assertTrue(review.allowed(persisted, 1L))
+            review.check(persisted, 1L)
+            assertEquals(listOf(frozen), reads)
+        }
     }
 
     @Test fun checkDeliverySettlesTheExactOriginalAndNeverEnqueuesANewSend() {
