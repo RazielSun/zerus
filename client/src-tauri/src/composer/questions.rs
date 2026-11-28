@@ -741,7 +741,6 @@ impl Composers {
             return;
         }
         draft.page = page;
-        draft.bind_new_content();
         self.save_answer(&mut hub, card, false, None);
         drop(hub);
         self.changed();
@@ -1675,6 +1674,23 @@ pub(crate) mod tests {
         c.open(Some(session()));
         c.observe(&state(asking(vec![card_json("tool:t1")])));
         assert_eq!(checked(&with_card(&c)), [true, false]);
+        let (card, _) = shown(&c);
+        c.question_page(&card, 1);
+        store.flush();
+        assert_eq!(c.lock().answers.drafts[&card].session_ownership, None, "a page move adds no proof");
+
+        let original = "3f2a9c1d-6b7e-4c2a-9d1f-0a1b2c3d4e5f";
+        c.open(Some(SessionRef {
+            session_id: Some(original.into()),
+            ..session()
+        }));
+        c.observe(&state(asking(vec![card_json("tool:t1")])));
+        assert_eq!(checked(&with_card(&c)), [false, false]);
+        let original_key = store_key("tool:t1").replace(
+            "studio\\nclaude/sample-project/review",
+            &format!("studio\\nid:{original}"),
+        );
+        assert_eq!(read_draft(&root.join("drafts"), &original_key).draft.form_state, serde_json::Map::new());
 
         let id = "11111111-2222-4333-8444-555555555555";
         c.open(Some(SessionRef {

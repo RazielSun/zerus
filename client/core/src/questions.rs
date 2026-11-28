@@ -911,7 +911,6 @@ impl AnswerDraft {
 
     /// The durable save before the answer goes (`prepareSendingAsync`).
     pub fn begin_sending(&mut self) {
-        self.bind_new_content();
         self.sending = true;
         self.error = false;
         self.notice = SAVING.to_owned();

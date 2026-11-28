@@ -1470,6 +1470,7 @@ impl Composers {
         if epoch != composer.text_epoch || rev <= composer.rev {
             return;
         }
+        let content_changed = composer.draft.text != text;
         composer.rev = rev;
         composer.draft.text = text;
         composer.position = position;
@@ -1480,7 +1481,9 @@ impl Composers {
             composer.notice.clear();
         }
         composer.draft_cleared();
-        composer.bind_new_content();
+        if content_changed {
+            composer.bind_new_content();
+        }
         self.save(composer);
         drop(hub);
         self.changed();
@@ -2964,7 +2967,24 @@ pub(crate) mod tests {
         store.flush();
         let (c, _) = hub_on(&store);
         c.open(Some(session()));
+        let loaded = until(&c, |v| v.loaded && v.text == "unproven legacy draft");
+        c.edit(
+            loaded.handle,
+            loaded.rev + 1,
+            loaded.text_epoch,
+            "unproven legacy draft".into(),
+            4,
+            1,
+        );
+        store.flush();
+        let mut renamed = session();
+        renamed.name = "claude/sample-project/renamed".into();
+        c.open(Some(renamed));
         until(&c, |v| v.loaded && v.text == "unproven legacy draft");
+        let renamed_key = "studio\nclaude/sample-project/renamed";
+        let moved = read_draft(&root.join("drafts"), renamed_key).draft;
+        assert_eq!(moved.draft.text, "unproven legacy draft");
+        assert_eq!(moved.session_ownership, None, "a caret move adds no proof");
 
         c.open(Some(SessionRef {
             session_id: Some("11111111-2222-4333-8444-555555555555".into()),
@@ -2973,10 +2993,7 @@ pub(crate) mod tests {
         let view = until(&c, |v| v.loaded && v.key == ID_KEY.replace(SESSION_ID, "11111111-2222-4333-8444-555555555555"));
         assert_eq!(view.text, "");
         store.flush();
-        assert_eq!(
-            read_draft(&root.join("drafts"), KEY).draft.draft.text,
-            "unproven legacy draft"
-        );
+        assert_eq!(read_draft(&root.join("drafts"), KEY).draft, StoredDraft::default());
     }
 
     /// A downgrade to a GUI that reads only name keys (simulated by a run
