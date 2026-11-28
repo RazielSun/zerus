@@ -55,7 +55,7 @@ internal class ScheduledSettingsRetry {
             original.status != "scheduled" || child.status != "scheduled" ||
             original.requestId.isBlank() || child.requestId.isBlank() || original.requestId == child.requestId ||
             original.applyAttemptId != child.requestId || child.applyAttemptId.isNotBlank() ||
-            original.target != target || !liveTarget(target) ||
+            !original.target.sameDurableIdentity(target) || !liveTarget(target) ||
             original.resultTarget?.let { it != target } == true || child.resultTarget?.let { it != target } == true ||
             !uuid(original.pendingId) || child.pendingId != original.pendingId) return false
         val requested = arguments(original.arguments, false) ?: return false
@@ -75,7 +75,7 @@ internal class ScheduledSettingsRetry {
         }
         val previous = records[original.requestId]
         if (previous != null && (!previous.consumed || previous.child.requestId == child.requestId ||
-                ackNanos <= previous.lastObservationNanos || previous.original.target != original.target ||
+                ackNanos <= previous.lastObservationNanos || !previous.original.target.sameDurableIdentity(original.target) ||
                 previous.original.arguments != original.arguments || previous.original.pendingId != original.pendingId ||
                 previous.model != model || previous.effort != effort)) return false
         if (records.values.any { it.child.requestId == child.requestId }) return false

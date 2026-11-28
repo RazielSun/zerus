@@ -27,6 +27,12 @@ data class Target(val computerId: String, val session: String, val run: String, 
         sessionId == other.sessionId && (sessionId.isNotBlank() || session == other.session) &&
         run == other.run && conversation == other.conversation && archiveId == other.archiveId &&
         agentId == other.agentId && parentConversation == other.parentConversation
+    /** Same live session for admission, excluding run (a Resume keeps the session): proven ID when both sides carry one, else the exact label. Two empty IDs never match. */
+    fun sameLiveSession(other: Target): Boolean =
+        connectionId == other.connectionId && computerId == other.computerId &&
+        sessionId == other.sessionId && (sessionId.isNotBlank() || session == other.session) &&
+        conversation == other.conversation && archiveId == other.archiveId &&
+        agentId == other.agentId && parentConversation == other.parentConversation
     fun json(): JSONObject {
         require(archiveId.isBlank()) { "Archived conversations are read-only." }
         return JSONObject().put("expected_run_id", run).put("expected_conversation_id", if(agentId.isBlank()) conversation else parentConversation).also { if(agentId.isNotBlank()) it.put("agent_id",agentId) }
