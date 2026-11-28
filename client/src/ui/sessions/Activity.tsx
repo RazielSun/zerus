@@ -761,6 +761,19 @@ function Item(props: {
         </header>
         {/* A fork's inherited row belongs to its source: never this session's attachments. */}
         <EchoBody item={it} scope={rowScope(it, props.scope)} />
+        <Show when={it.codexBusyMatch}>{(native) => <>
+          <button type="button" class="link" aria-expanded={open()} onClick={toggleOpen}>
+            {tr("Matched by text in the same Codex turn")}
+          </button>
+          <Show when={open()}>
+            <div class="act-body">
+              <p>{tr("The match does not confirm delivery of the Zerus send.")}</p>
+              <p>{tr("Codex input at %1", native().at)}</p>
+              <Body text={native().body ?? ""} />
+              <Show when={native().bodyTruncated}><p>{tr("Message is truncated")}</p></Show>
+            </div>
+          </Show>
+        </>}</Show>
       </article>
     </Show>
   );
