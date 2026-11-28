@@ -11,14 +11,14 @@ import { activityAnchorSeq, activityNearestRow, activityPositionCursor, activity
 import { ActivityHeights, activityMeasureWindow, activityOverscan, createActivityResize, syncActivityHeights } from "./activity-heights";
 import { searchPreview, clearSearchPreview } from "../../store/searchSelection";
 import { SearchHighlight } from "./SearchHighlight";
-import { For, Show, batch, createContext, createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack, useContext, type JSX } from "solid-js";
+import { For, Show, batch, createContext, createEffect, createMemo, createSignal, createUniqueId, on, onCleanup, onMount, untrack, useContext, type JSX } from "solid-js";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { createImageHandoff, fittedImage } from "./attachment-image";
 import { attachmentFetch, attachmentMedia, attachmentOpen, attachmentPin, attachmentUnpin, copyVerbatim, inTauri } from "../../bridge";
 import { posterUrl, visiblePoster } from "./video-poster";
 import { createVirtualizer, elementScroll, type Range } from "@tanstack/solid-virtual";
 import { notify } from "../../store/actions";
-import { previews } from "../../store/attachments";
+import { previews, type PreviewGeneration } from "../../store/attachments";
 import { mediaPlayback, retainedMediaId, setRetainedMediaId } from "../../store/mediaPlayback";
 import { pageHidden } from "../../store/visibility";
 import { recordingBlob } from "./voice-playback";
@@ -404,32 +404,73 @@ const openAttachment = createOpen({
  */
 function AttachmentCard(props: { file: ItemAttachment; scope?: AttachmentScope }) {
   const target = createMemo(() => cardTarget(props.file, props.scope), undefined, { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
-  // An image's thumbnail reads its file while the card shows (ActivityView.cpp:2126-2131).
-  const isImage = () => props.file.image;
-  createEffect(on([target, isImage], ([now, image]) => {
-    if (!now || !image) return;
-    previews.show(now.computer, now.ref);
-    onCleanup(() => previews.hide(now.computer, now.ref));
-  }));
-  const handoff = createImageHandoff(async (url) => {
-    const image = new Image(); image.src = url; await image.decode();
-  });
+  const isImage = createMemo(() => props.file.image);
   const localPath = () => isImage() ? props.file.preview_path : undefined;
+  const [replacement, setReplacement] = createSignal<{
+    target: ReturnType<typeof cardTarget>; path: string; generation: PreviewGeneration;
+  }>();
+  const receiptGeneration = createMemo(() => {
+    const scoped = replacement(), current = target();
+    return scoped && (scoped.target === current || (!scoped.target && localPath() === scoped.path))
+      ? scoped.generation : undefined;
+  });
+  const handoff = createImageHandoff();
+  const cardIdentity = () => ({
+    request: props.file.request_id,
+    index: props.file.index,
+    name: props.file.name,
+    mime: props.file.mime,
+    meta: props.file.meta,
+    preview: localPath(),
+    target: target(),
+  });
+  let lastLocalPath: string | undefined;
+  createEffect(on(cardIdentity, (now, previous) => {
+    const localChanged = !!previous && !!now.preview && now.preview !== lastLocalPath;
+    if (now.preview) lastLocalPath = now.preview;
+    let reset = false;
+    if (previous) {
+      const sameMetadata = now.name === previous.name && now.mime === previous.mime && now.meta === previous.meta;
+      const sameSlot = now.index === previous.index
+        || (previous.index < 0 && now.index >= 0) || (previous.index >= 0 && now.index < 0);
+      const bindingOnly = sameMetadata && sameSlot && now.request !== previous.request
+        && (!now.request || !previous.request)
+        && Boolean(now.target) !== Boolean(previous.target);
+      const sameTarget = now.target === previous.target;
+      reset = localChanged || !sameMetadata || (!bindingOnly && (!sameSlot || now.request !== previous.request || !sameTarget));
+    }
+    if (reset) handoff.reset();
+    if (localChanged && now.preview) {
+      // Another view can still be using the old read for the same receipt.
+      // The native result must match this local copy's content-addressed path.
+      setReplacement({ target: now.target, path: now.preview,
+        generation: { id: createUniqueId(), digest: now.preview.split("/")[1] } });
+    } else if (previous && now.target !== previous.target) {
+      const scoped = replacement();
+      // Bind an unbound replacement only while its exact local source is still shown.
+      setReplacement(scoped && !scoped.target && now.target && now.preview === scoped.path
+        ? { ...scoped, target: now.target } : undefined);
+    }
+    if (now.preview && (reset || now.preview !== previous?.preview)) handoff.local(convertFileSrc(now.preview, "zerus-file"));
+  }));
+  // The thumbnail reads its file while the card shows (ActivityView.cpp:2126-2131).
+  createEffect(on([target, isImage, receiptGeneration], ([now, image, generation]) => {
+    if (!now || !image) return;
+    previews.show(now.computer, now.ref, generation);
+    onCleanup(() => previews.hide(now.computer, now.ref, generation));
+  }));
   createEffect(on(localPath, (path) => {
-    if (!path) { void handoff.local(undefined); return; }
+    if (!path) return;
     // Retain the immutable local copy while this row shows it.
     attachmentPin(path);
-    void handoff.local(convertFileSrc(path, "zerus-file"));
     onCleanup(() => attachmentUnpin(path));
   }));
   const remote = () => {
     const now = target();
-    return now && isImage() ? previews.state(now.computer, now.ref) : undefined;
+    return now && isImage() ? previews.state(now.computer, now.ref, receiptGeneration()) : undefined;
   };
-  createEffect(on([target, remote], ([now, state]) => {
-    void handoff.remote(state?.kind === "ready" ? state.url : undefined, () => {
-      if (now && target() === now && remote() === state) previews.failed(now.computer, now.ref);
-    });
+  createEffect(on([target, remote], ([, state]) => {
+    handoff.remote(state?.kind === "ready" ? state.url : undefined);
   }));
   const size = () => {
     const state = remote();
@@ -438,14 +479,17 @@ function AttachmentCard(props: { file: ItemAttachment; scope?: AttachmentScope }
   const thumbnailError = (url: string, image: HTMLImageElement) => {
     if (!handoff.broken(url, () => image.isConnected)) return;
     const now = target(), state = remote();
-    if (now && state?.kind === "ready" && state.url === url) previews.failed(now.computer, now.ref);
+    if (now && state?.kind === "ready" && state.url === url) previews.failed(now.computer, now.ref, receiptGeneration());
   };
+  const image = (source: string) => <img src={source}
+    style={{ ...fittedImage(size()), display: handoff.url() === source ? undefined : "none" }} alt=""
+    onLoad={(event) => handoff.loaded(source, () => event.currentTarget.isConnected)}
+    onError={(event) => thumbnailError(source, event.currentTarget)} />;
   return <button type="button" class="att-card" aria-disabled={!target()} tabindex={target() ? 0 : -1}
     title={target() ? props.file.caption : tr("Attachment: %1", props.file.name)} onClick={() => { const now=target(); if(now) void openAttachment(now.computer,now.ref); }}>
     <Show when={props.file.image}>
-      <span class="att-thumb"><Show when={handoff.url()} keyed>{(url) =>
-        <img src={url} style={fittedImage(size())} alt="" onError={(event) => thumbnailError(url, event.currentTarget)} />
-      }</Show></span>
+      <span class="att-thumb"><Show when={handoff.localSource()} keyed>{(source) => image(source)}</Show>
+        <Show when={handoff.remoteSource()} keyed>{(source) => image(source.url)}</Show></span>
     </Show>
     <span class="att-caption">{props.file.caption}</span>
     <span class="dim">{props.file.meta}</span>
@@ -604,8 +648,8 @@ function ItemBody(props: { item: ActivityItem; scope?: AttachmentScope }) {
       <Show when={it().attachments}>
         <div class="act-attachments" classList={{ "act-outbox-files": !!it().outbox }}>
           <For each={it().attachments?.map((_, index) => index)}>{(index) => (
-            // Reserve the same card geometry before its delivery receipt arrives.
-            // A missing request remains read-only; it never authorizes a file read.
+            // Metadata arriving through the receipt must not replace the card's DOM node.
+            // AttachmentCard resets its guarded state if the request or index changes.
             <AttachmentCard file={it().attachments![index]} scope={props.scope} />
           )}</For>
         </div>
