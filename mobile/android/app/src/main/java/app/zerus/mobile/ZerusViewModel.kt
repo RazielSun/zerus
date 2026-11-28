@@ -1436,7 +1436,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         if(retry!=null && (retry.original!=authorized || !retry.target.sameDurableIdentity(target) || args.opt("model")!=retry.model || args.opt("effort")!=retry.effort || args.opt("expected_pending_id")!=retry.pendingId)) return "The authorized settings identity changed."
         if(frame.target != target || target.agentId.isNotBlank() || target.archiveId.isNotBlank() || authorized.operation != "settings" || authorized.status != "scheduled" || (authorized.applyAttemptId.isNotBlank() && retry==null) ||
             !authorized.target.sameLiveSession(target) ||
-            raw.string("name") != target.session || raw.string("run_id") != target.run || raw.string("conversation_id") != target.conversation ||
+            !ScheduledSettingsRoute.matchesInspection(target,raw) ||
             raw.string("pending_settings_id") != authorized.pendingId || args.string("expected_pending_id") != authorized.pendingId || raw.string("settings_apply_when") != "now" || raw.string("phase") != "idle" || raw.string("activity") != "idle") return "The authorized settings identity changed."
         if("settings" !in relayOperations[target.connectionId].orEmpty() || "settings" !in machineOperations[MachineKey(target.connectionId,target.computerId)].orEmpty() || contextBlocked(target) || target.key in preparingTargets || outgoing.any { it.belongsTo(target) && it.blocksSending }) return "Resolve pending delivery first."
         return SessionActionPolicies.inspectReason(target,"settings",args,raw)
@@ -1459,6 +1459,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             val frame=runCatching { inspectOnce(connection,target).await() }
             scheduledReadScheduler.result(target,android.os.SystemClock.elapsedRealtime(),frame.isSuccess)
             val inspected=frame.getOrNull() ?: continue
+            if (!ScheduledSettingsRoute.matchesInspection(target,inspected.raw)) continue
             if(inspected.raw.string("pending_settings_id")!=intent.pendingId) {
                 editState { state -> state.sessionActions.find { it.requestId==intent.requestId && it.applyAttemptId.isBlank() }?.let { state.action(it.copy(status="cancelled",error="Native pending settings changed; the old intent was not applied.")) } ?: state }
             }

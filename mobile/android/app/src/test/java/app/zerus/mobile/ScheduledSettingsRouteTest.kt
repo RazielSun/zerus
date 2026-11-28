@@ -50,6 +50,33 @@ class ScheduledSettingsRouteTest {
         assertNotNull(ScheduledSettingsRoute.liveTarget(first, connectionId, listOf(computer(JSONArray().put(row("renamed", id, run = "new-run"))))))
     }
 
+    @Test fun twoEligibleLabelsForOneIdentityRefuseBothFirstApplyAndRetry() {
+        val retry = intent("old-label", id)
+        val rows = JSONArray().put(row("renamed", id)).put(row("another-label", id))
+        val computers = listOf(computer(rows))
+        assertNull(ScheduledSettingsRoute.liveTarget(retry, connectionId, computers))
+        assertNull(ScheduledSettingsRoute.liveTarget(retry.copy(applyAttemptId = ""), connectionId, computers))
+    }
+
+    @Test fun firstApplyAfterResumeNeedsTheNativeInspectionId() {
+        val first = intent("old-label", id).copy(applyAttemptId = "")
+        val ready = row("renamed", id, run = "new-run")
+        val target = requireNotNull(ScheduledSettingsRoute.liveTarget(first, connectionId, listOf(computer(JSONArray().put(ready)))))
+        assertTrue(ScheduledSettingsRoute.matchesInspection(target, ready))
+        val missingId = JSONObject(ready.toString()).apply { remove("session_id") }
+        assertFalse(ScheduledSettingsRoute.matchesInspection(target, missingId))
+        assertFalse(ScheduledSettingsRoute.matchesInspection(target,
+            row("renamed", "00000000-0000-4000-8000-000000000091", run = "new-run")))
+        assertFalse(ScheduledSettingsRoute.matchesInspection(target, row("renamed", id, run = "run")))
+
+        val legacy = first.copy(target = first.target.copy(sessionId = ""))
+        val legacyReady = row(legacy.target.session, "", run = "new-run").apply { remove("session_id") }
+        val legacyRoute = requireNotNull(ScheduledSettingsRoute.liveTarget(legacy, connectionId,
+            listOf(computer(JSONArray().put(legacyReady)))))
+        assertTrue(ScheduledSettingsRoute.matchesInspection(legacyRoute, legacyReady))
+        assertFalse(ScheduledSettingsRoute.matchesInspection(legacyRoute, missingId))
+    }
+
     @Test fun relayPostsTheLiveLabelNotTheStoredLabel() = runBlocking {
         val server = MockWebServer()
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"request_id":"req-1"}"""))
