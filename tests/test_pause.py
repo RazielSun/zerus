@@ -4120,6 +4120,54 @@ class Archive(Harness):
         self.assertEqual(self.binding(name)["pid"], before["pid"])
         self.assertFalse(self.archived(name))
 
+    @unittest.skipUnless(sys.platform == "linux", "A group pidfd observes every original thread")
+    def test_stop_saved_waits_for_a_thread_after_its_leader_exits(self):
+        path = self.bin / "claude"
+        source = path.read_text()
+        handler = "def stop(*args):\n"
+        self.assertEqual(source.count(handler), 1)
+        source = source.replace(handler, handler + "    ctypes.CDLL(None).pthread_exit(None)\n")
+        start = 'event("SessionStart")\nfor line in sys.stdin:'
+        self.assertEqual(source.count(start), 1)
+        source = source.replace(start, """
+import ctypes, threading
+def hold_thread():
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    until = time.monotonic() + 25
+    while time.monotonic() < until and not (home / "release-thread").exists():
+        (home / "thread-heartbeat").touch()
+        time.sleep(.04)
+    os._exit(0)
+threading.Thread(target=hold_thread, daemon=True).start()
+event("SessionStart")
+import select
+while True:
+    if not select.select([sys.stdin], [], [], .05)[0]: continue
+    line = sys.stdin.readline()
+    if not line: break""")
+        path.write_text(source)
+        heartbeat = self.root / "thread-heartbeat"
+        try:
+            name = self.start("claude", "keep-saved")
+            self.wait(heartbeat.is_file)
+            original = self.binding(name)
+            request = dict(request_id=str(uuid.uuid4()), action="stop_saved",
+                           expected_run_id=original["run_id"], expected_conversation_id=original["conversation_id"])
+            result = self.stop_saved_action(name, request)
+            self.assertEqual(result["status"], "uncertain", result)
+            self.assertEqual(Path(f"/proc/{original['pid']}/stat").read_text().rsplit(")", 1)[1].split()[0], "Z")
+            last_beat = heartbeat.stat().st_mtime_ns
+            self.wait(lambda: heartbeat.stat().st_mtime_ns > last_beat)
+            self.assertEqual(self.stop_saved_action(name, request), result)
+            self.t("has-session", "-t", "=" + name)
+            self.assertNotEqual(self.binding(name).get("completion_reason"), "user_stopped")
+            self.assertFalse(self.archived(name))
+            # The tree wait itself must withhold confirmation. A later refusal
+            # to close a terminal does not make a leader-only test correct.
+            self.assertIn("original binding and terminal were kept", result["error"])
+        finally:
+            (self.root / "release-thread").touch()
+
     def test_terminate_dry_run_does_not_change_binding_or_process(self):
         name = self.start("codex")
         before = self.binding(name)

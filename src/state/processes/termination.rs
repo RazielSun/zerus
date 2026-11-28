@@ -294,7 +294,16 @@ impl Termination {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline && crate::platform::shutdown_signal() == 0 {
             if self.processes.values().all(|frozen| {
-                frozen.process.state() == Ok(ProcessState::Exited)
+                #[cfg(target_os = "linux")]
+                {
+                    // A zombie leader can still have live threads. Only the
+                    // original process pidfd proves the whole group exited.
+                    matches!(frozen.process.exit_observed(), Ok(true))
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    frozen.process.state() == Ok(ProcessState::Exited)
+                }
             }) {
                 return Ok(());
             }
