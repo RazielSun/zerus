@@ -511,7 +511,7 @@ class WorkflowSecurityTests(unittest.TestCase):
     def test_checks_gate_requires_exactly_the_selected_suites(self):
         gate = job((ROOT / ".github/workflows/checks.yml").read_text(), "gate")
         self.assertIn("needs: [source, quick, client-core, client-frontend, relay, connector, connector-macos, ios, android, client-native-linux, client-native-macos-core, client-native-macos-tauri, client-native-windows, cli, "
-                      "cli-macos-debug, cli-macos-core, cli-macos-native, cli-macos, clippy-macos, arch-package, windows-tests, windows-desktop, windows-host]", gate)
+                      "cli-macos-debug, cli-macos-core, cli-macos-native, cli-macos, clippy-macos, arch-package, windows-tests, windows-encrypted-runtime, windows-desktop, windows-host]", gate)
         self.assertIn("RUN_WINDOWS: ${{ needs.source.outputs.run_windows == 'true' }}", gate)
         script = re.search(r"(?s)python3 - <<'PY'\n(.*?)\n          PY", gate)[1]
         code = compile(textwrap.dedent(script), "workflow-checks-gate", "exec")
@@ -521,7 +521,7 @@ class WorkflowSecurityTests(unittest.TestCase):
                 "cli-macos-native": "success", "cli-macos": "success", "clippy-macos": "success", "arch": "success", "arch-package": "success",
                 "mac-desktop": "success", "connector-macos": "success", "ios": "success"}
         # All Windows jobs are selected together, and each must pass on its own.
-        windows = ("client-native-windows", "windows-tests", "windows-desktop", "windows-host")
+        windows = ("client-native-windows", "windows-tests", "windows-encrypted-runtime", "windows-desktop", "windows-host")
         for name in windows:
             for selected, result, success in [("true", "success", True), ("true", "failure", False),
                                               ("true", "skipped", False), ("true", "cancelled", False),
@@ -887,7 +887,7 @@ class WorkflowSecurityTests(unittest.TestCase):
         code = compile(textwrap.dedent(script), "workflow-checks-gate", "exec")
         names = ("source", "quick", "client-core", "client-frontend", "relay", "connector", "connector-macos", "ios", "android", "client-native-linux", "client-native-macos-core", "client-native-macos-tauri", "client-native-windows",
                  "cli", "cli-macos-debug", "cli-macos-core", "cli-macos-native", "cli-macos", "clippy-macos", "arch-package",
-                 "windows-tests", "windows-desktop", "windows-host")
+                 "windows-tests", "windows-encrypted-runtime", "windows-desktop", "windows-host")
         for run_macos, smoke_result, success in [("true", "success", True), ("true", "failure", False),
                                                  ("true", "skipped", False), ("false", "skipped", True),
                                                  ("false", "success", False)]:
@@ -931,7 +931,7 @@ class WorkflowSecurityTests(unittest.TestCase):
         code = compile(textwrap.dedent(script), "workflow-checks-gate", "exec")
         names = ("source", "quick", "client-core", "client-frontend", "relay", "connector", "connector-macos", "ios", "android", "client-native-linux", "client-native-macos-core", "client-native-macos-tauri", "client-native-windows",
                  "cli", "cli-macos-debug", "cli-macos-core", "cli-macos-native", "cli-macos", "clippy-macos", "arch-package",
-                 "windows-tests", "windows-desktop", "windows-host")
+                 "windows-tests", "windows-encrypted-runtime", "windows-desktop", "windows-host")
         for run_ios, ios_result, success in [("true", "success", True), ("true", "failure", False),
                                                ("true", "skipped", False), ("true", "cancelled", False),
                                                ("false", "skipped", True), ("false", "success", False)]:
@@ -1002,7 +1002,7 @@ class WorkflowSecurityTests(unittest.TestCase):
                          {"actions/cache/restore", "actions/cache/save"})
         names = re.findall(r"(?m)^  ([a-z][\w-]*):\n", checks.split("\njobs:\n", 1)[1])
         # Restore-only consumers never save: two jobs saving one key would race.
-        read_only = {"client-core": {"rust-cache"}, "windows-tests": {"rust-cache"}, "windows-host": {"rust-cache"}, "client-native-macos-core": {"rust-cache"},
+        read_only = {"client-core": {"rust-cache"}, "windows-tests": {"rust-cache"}, "windows-encrypted-runtime": {"rust-cache"}, "windows-host": {"rust-cache"}, "client-native-macos-core": {"rust-cache"},
                      "clippy-macos": {"rust-cache"}}
         saves = 0
         for name in names:
@@ -1242,29 +1242,32 @@ class WorkflowSecurityTests(unittest.TestCase):
             if "uses: actions/cache/" in step or "uses: actions/upload-artifact@" in step:
                 self.assertFalse([path for path in self.step_paths(step) if "conpty" in path.lower()], step)
 
-    def test_windows_encrypted_runtime_requires_setup_but_not_root_test_success(self):
-        selected = self.checks_steps('windows-tests')
-        root = next(step for step in selected if 'name: Root unit tests and pinned lints\n' in step)
-        encrypted = next(step for step in selected if 'name: Windows encrypted runtime contracts\n' in step)
-        logs = next(step for step in selected if 'name: Retain Windows unit and connector logs\n' in step)
-        self.assertIn('        id: root-tests\n', root)
-        expression = re.search(r'if: \$\{\{ (.*?) \}\}', encrypted)[1]
-        expression = expression.replace('&&', ' and ').replace('||', ' or ')
-        expression = re.sub(r'!(?!=)', 'not ', expression)
-        expression = re.sub(r'\bsteps\.([\w-]+)\.', r"steps['\1'].", expression)
-        for cancelled, outcome in product((False, True), ('success', 'failure', 'skipped', 'cancelled', '')):
-            with self.subTest(cancelled=cancelled, root_outcome=outcome):
-                admitted = eval(expression, {'__builtins__': {}}, {
-                    'cancelled': lambda: cancelled,
-                    'steps': {'root-tests': SimpleNamespace(outcome=outcome)},
-                })
-                self.assertEqual(admitted, not cancelled and outcome in ('success', 'failure'))
-        self.assertIn('--locked --manifest-path services/mobile/connector/Cargo.toml --target-dir target --lib encrypted_runtime </dev/null', encrypted)
-        self.assertIn('artifacts/test-results/windows-encrypted-runtime.log', encrypted)
-        self.assertNotIn('continue-on-error', job((ROOT / '.github/workflows/checks.yml').read_text(), 'windows-tests'))
-        self.assertLess(selected.index(root), selected.index(encrypted))
-        self.assertLess(selected.index(encrypted), selected.index(logs))
+    def test_windows_encrypted_runtime_runs_in_parallel_with_the_root_tests(self):
+        checks = (ROOT / '.github/workflows/checks.yml').read_text()
+        root = job(checks, 'windows-tests')
+        encrypted = job(checks, 'windows-encrypted-runtime')
+        for name in ('needs', 'if', 'runs-on'):
+            self.assertEqual(field(encrypted, name), field(root, name))
+        self.assertEqual(field(encrypted, 'needs'), 'source')
+        self.assertEqual(field(encrypted, 'timeout-minutes'), '20')
+        self.assertEqual(field(root, 'timeout-minutes'), '60')
+        self.assertNotIn('--lib encrypted_runtime', root)
+        self.assertNotIn('continue-on-error', encrypted)
+        self.assertIn('git config --global core.autocrlf false', encrypted)
+        self.assertIn('ref: ${{ needs.source.outputs.commit }}', encrypted)
+        self.assertIn('persist-credentials: false', encrypted)
+        self.assertIn('actions/cache/restore@', encrypted)
+        self.assertNotIn('actions/cache/save', encrypted)
+        self.assertNotIn('secrets.', encrypted)
+        self.assertNotIn('environment:', encrypted)
+        steps = self.checks_steps('windows-encrypted-runtime')
+        runtime = next(step for step in steps if 'name: Windows encrypted runtime contracts\n' in step)
+        logs = next(step for step in steps if 'name: Retain Windows encrypted runtime log\n' in step)
+        self.assertIn('--locked --manifest-path services/mobile/connector/Cargo.toml --target-dir target --lib encrypted_runtime </dev/null', runtime)
+        self.assertIn('artifacts/test-results/windows-encrypted-runtime.log', runtime)
+        self.assertIn('path: artifacts/test-results/windows-encrypted-runtime.log', logs)
         self.assertIn('        if: always()\n', logs)
+        self.assertLess(steps.index(runtime), steps.index(logs))
 
     def test_windows_real_agents_run_in_a_bounded_credential_free_job_of_their_own(self):
         checks = (ROOT / ".github/workflows/checks.yml").read_text()

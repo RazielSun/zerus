@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import threading
 import time
@@ -48,7 +49,11 @@ class NativeCodexInput(unittest.TestCase):
         self.addCleanup(self.server.release.set)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.provider_url = f'http://127.0.0.1:{self.server.server_port}/v1'
-        if self._testMethodName == 'test_native_hook_turn_is_the_rollout_turn_of_the_input':
+        if self._testMethodName in (
+            'test_native_hook_turn_is_the_rollout_turn_of_the_input',
+            'test_terminal_activity_binds_each_receipt_to_its_own_native_prompt',
+            'test_terminal_activity_does_not_bind_manual_prompt_after_missed_hook',
+        ):
             self.native_features = 'mentions_v2=false\nhooks=true\n'
         native.NativeCodexClear.setUp(self)
         (self.root / 'literalreviewer.log').write_text('Synthetic file-completion target.\n')
@@ -57,6 +62,20 @@ class NativeCodexInput(unittest.TestCase):
         return self.tmux('capture-pane', '-p', '-t', self.pane)
 
     def prepare_native_hooks(self):
+        if self._testMethodName in (
+            'test_terminal_activity_binds_each_receipt_to_its_own_native_prompt',
+            'test_terminal_activity_does_not_bind_manual_prompt_after_missed_hook',
+        ):
+            command = shlex.join(['env', f'HGS_SESSION={self.name}', f'HGS_RUN_ID={self.run_id}',
+                                  f'HGS_STATE_DIR={self.state}', f'HGS_CONFIG_DIR={self.root / "config"}',
+                                  f'PATH={self.env["PATH"]}', str(test_input.HGS), '__state', 'hook'])
+            handler = {'hooks': [{'type': 'command', 'command': command, 'timeout': 15}]}
+            gate = self.root / 'drop-prompt-hook'
+            prompt_handler = {'hooks': [{'type': 'command', 'timeout': 15,
+                'command': f'test -f {shlex.quote(str(gate))} || exec {command}'}]}
+            (self.native_home / 'hooks.json').write_text(json.dumps({'hooks': {
+                'UserPromptSubmit': [prompt_handler], 'Stop': [handler]}}))
+            return
         if self._testMethodName == 'test_native_hook_turn_is_the_rollout_turn_of_the_input':
             import test_claude_input_native as claude
             self.hook_log, command = claude.identity_recorder(self.root)
@@ -66,7 +85,6 @@ class NativeCodexInput(unittest.TestCase):
             return
         if self._testMethodName != 'test_native_five_second_hook_timeout_keeps_acceptance_under_contention':
             return
-        import shlex
         # Model two seconds of scheduling/startup delay before the real hook.
         # A held SQLite writer adds its real three-second busy wait. The native
         # five-second hook budget then expires; acceptance must already survive.
@@ -656,6 +674,99 @@ class NativeCodexInput(unittest.TestCase):
                     and row.get('payload', {}).get('type') == 'user_message']
         self.assertEqual(messages, ['Previous fixture request', text, control])
 
+
+    def test_terminal_activity_binds_each_receipt_to_its_own_native_prompt(self):
+        if type(self) is not NativeCodexInput:
+            self.skipTest('the hook receipt is independent of the composer variant')
+        phrase = 'A distinct native turn with repeated text.'
+
+        def native_inputs():
+            return [row['payload']['message'] for line in Path(self.record['transcript']).read_bytes().splitlines()
+                    if (row := json.loads(line)).get('payload', {}).get('type') == 'user_message']
+
+        def done(count):
+            record = json.loads(self.record_path.read_bytes())
+            return (len(native_inputs()) == count + 1 and record['activity'] == 'idle'
+                    and record.get('input_seen_at', 0) > record.get('input_pending_at', 0))
+
+        with_file = self.payload(text='Review [Image #1]', attachments=[
+            dict(name='report.png', mime='image/png', reference='[Image #1]',
+                 data_base64='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jHPsAAAAASUVORK5CYII=')])
+        receipts = []
+        for count, request in enumerate([with_file, self.payload(text=phrase), self.payload(text=phrase)], 1):
+            receipt = self.send(request)
+            self.assertEqual((receipt['status'], receipt['transport'], receipt['request_id']),
+                             ('submitted', 'terminal', request['request_id']))
+            self.assertTrue(receipt.get('codex_terminal_turn_id'))
+            self.wait_for(lambda: done(count))
+            receipts.append(receipt)
+
+        self.tmux('send-keys', '-l', '-t', self.pane, phrase)
+        self.wait_for(lambda: f'› {phrase}' in self.screen().split('Worked for')[-1])
+        # Native paste-burst detection can interpret an immediate Enter as a newline.
+        time.sleep(.2)
+        self.tmux('send-keys', '-t', self.pane, 'Enter')
+        self.wait_for(lambda: done(4))
+        output = subprocess.check_output([str(test_input.HGS), 'inspect', self.name], env=self.env, timeout=15)
+        summary = json.loads(output)
+        expected_receipt = json.loads((test_input.REPO / 'tests/fixtures/codex-terminal-attachment-receipt.json').read_bytes())
+        first = receipts[0]
+        expected_receipt.update(message_id=first['request_id'], run_id=self.run_id,
+                                conversation_id=self.conversation_id, at=first['submitted_at'],
+                                submitted_text=first['submitted_text'])
+        expected_receipt['attachments'][0]['request_id'] = first['request_id']
+        self.assertEqual(summary['attachment_messages'], [expected_receipt])
+        projected, = summary['attachment_messages']
+        card, = projected['attachments']
+        fetched = subprocess.check_output([str(test_input.HGS), 'attachment', self.name,
+            '--request', card['request_id'], '--index', str(card['index']),
+            '--conversation', projected['conversation_id']], env=self.env, timeout=15)
+        self.assertEqual(json.loads(fetched)['data_base64'], with_file['attachments'][0]['data_base64'])
+        prompts = [event for event in summary['message_events'] if event['type'] == 'UserPromptSubmit']
+        self.assertEqual([event['message_text'] for event in prompts],
+                         [receipt['submitted_text'] for receipt in receipts] + [phrase])
+        self.assertEqual([event.get('codex_terminal_request_id') for event in prompts],
+                         [receipt['request_id'] for receipt in receipts] + [None])
+        self.assertTrue(all(event['run_id'] == self.run_id
+                            and event['conversation_id'] == self.conversation_id for event in prompts[:3]))
+        self.assertEqual(native_inputs(), ['Previous fixture request',
+                         *[receipt['submitted_text'] for receipt in receipts], phrase])
+
+    def test_terminal_activity_does_not_bind_manual_prompt_after_missed_hook(self):
+        if type(self) is not NativeCodexInput:
+            self.skipTest('the hook receipt is independent of the composer variant')
+        text = 'Manual input repeats an earlier original.'
+        gate = self.root / 'drop-prompt-hook'
+        gate.touch()
+        receipt = self.send(self.payload(text=text))
+        self.assertEqual((receipt['transport'], receipt['status']), ('terminal', 'submitted'))
+
+        def payloads(kind):
+            return [payload for line in Path(self.record['transcript']).read_bytes().splitlines(keepends=True)
+                    if line.endswith(b'\n') and (payload := json.loads(line).get('payload', {})).get('type') == kind]
+
+        def stopped_after_original():
+            record = json.loads(self.record_path.read_bytes())
+            return (len(payloads('user_message')) == 2
+                    and record.get('recovery_success_at', 0) > receipt['submitted_at'])
+
+        self.wait_for(stopped_after_original)
+        record = json.loads(self.record_path.read_bytes())
+        self.assertLess(record.get('input_seen_at', 0), receipt['submitted_at'])
+        gate.unlink()
+        self.tmux('send-keys', '-l', '-t', self.pane, text)
+        self.wait_for(lambda: f'› {text}' in self.screen().split('Worked for')[-1])
+        time.sleep(.2)
+        self.tmux('send-keys', '-t', self.pane, 'Enter')
+        self.wait_for(lambda: len(payloads('user_message')) == 3)
+        output = subprocess.check_output([str(test_input.HGS), 'inspect', self.name], env=self.env, timeout=15)
+        prompts = [event for event in json.loads(output)['message_events']
+                   if event['type'] == 'UserPromptSubmit']
+        self.assertEqual([event['message_text'] for event in prompts], [text])
+        self.assertIsNone(prompts[0].get('codex_terminal_request_id'))
+        first, second = [start['turn_id'] for start in payloads('task_started')]
+        self.assertNotEqual(first, second)
+        self.assertEqual(receipt['codex_terminal_turn_id'], first)
 
     def test_native_hook_turn_is_the_rollout_turn_of_the_input(self):
         # zerus-46l1q review R3-1 (the reviewer's probe): Codex's natural
