@@ -71,6 +71,7 @@ pub(super) fn action(action: &Action) -> &'static str {
         Action::StartFresh => zerus_client_core::source!("Start fresh session"),
         Action::Rename { .. } => zerus_client_core::source!("Rename session"),
         Action::Archive => zerus_client_core::source!("Archive session"),
+        Action::StopSaved => zerus_client_core::source!("Stop session"),
         Action::Terminate | Action::Kill | Action::TerminateShell { .. } => {
             zerus_client_core::source!("Terminate session")
         }

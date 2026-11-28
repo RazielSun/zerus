@@ -470,6 +470,7 @@ export type Action =
   | { kind: "rename"; new_name: string; archive_id: string | null }
   | { kind: "archive" }
   | { kind: "terminate" }
+  | { kind: "stop_saved" }
   | { kind: "kill" }
   | { kind: "terminate_shell"; identity: UntrackedShellIdentity }
   | { kind: "start_fresh" }

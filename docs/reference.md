@@ -381,6 +381,14 @@ verification. An incomplete check keeps the terminal; failed teardown restores
 only processes suspended by this operation. A failed or unconfirmed stop does not
 start worktree cleanup. Pause and native Stop keep their existing behavior.
 
+On Linux and macOS, **Stop session…** ends a running Claude Code, Codex or
+Kimi session with a confirmed resumable conversation and keeps it in **Saved**.
+The CLI equivalent is `hgs terminate SESSION --keep-saved`. The controller sends
+SIGTERM to the verified original agent and its pinned descendants, then waits
+for their exit. The working folder and Zerus drafts are kept. Resume starts a
+new run of the same conversation. If exit is unconfirmed, check the original
+session before another action. Windows does not currently offer this operation.
+
 Process names, shared process groups and the working folder never authorize
 termination of other programs. Already orphaned processes whose session ownership
 cannot be verified stay untouched; a surviving process using the checkout still

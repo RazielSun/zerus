@@ -678,6 +678,11 @@ fn help_text() -> Cow<'static, str> {
     } else {
         usage
     };
+    let usage = if cfg!(any(target_os = "linux", target_os = "macos")) {
+        Cow::Owned(format!("{usage}\n       hgs [@host] terminate <session> --keep-saved [--expected-run-id ID]\n       {STOP_SAVED}\n"))
+    } else {
+        usage
+    };
     match crate::tasks::controls::help_marker() {
         Some(marker) => format!("{usage}\n{marker}\n").into(),
         None => usage,
@@ -1687,6 +1692,7 @@ fn peer_json_archives(config: &Config, peer: &str, archives: bool) -> Value {
 pub(crate) const SELECTOR: &str = "session-id-selector-v1";
 // A peer with this marker refuses a retired session after resolving its ID.
 const RETIRED_PROVIDER_SELECTOR: &str = "retired-provider-selector-v1";
+const STOP_SAVED: &str = "stop-saved-v1";
 
 /// A help marker a peer lists: a whole line, or text within a line.
 #[derive(Debug)]
@@ -1695,9 +1701,8 @@ pub(crate) enum Marker {
     Text(&'static str),
 }
 
-/// Every marker a peer must list before it receives `--session-id`, for the
-/// command or for the one a guarded `--expect-machine` call wraps: what that
-/// call needs already, then the selector. None without a selector.
+/// Every marker a peer must list for the exact command, including one wrapped
+/// by `--expect-machine`. Selectors and Stop into Saved require negotiation.
 fn selector_markers(command: &str, args: &[String]) -> Result<Option<Vec<Marker>>> {
     let (inner, rest, mut markers) = if command == "--expect-machine" {
         let offset = if args.get(1).is_some_and(|arg| arg == "--client") { 3 } else { 1 };
@@ -1712,8 +1717,12 @@ fn selector_markers(command: &str, args: &[String]) -> Result<Option<Vec<Marker>
     };
     let selector = session_id_flag(inner, rest)?;
     let reference = is_reference_call(inner, rest);
-    if selector.is_none() && !reference {
+    let keep_saved = inner == "terminate" && rest.iter().any(|arg| arg == "--keep-saved");
+    if selector.is_none() && !reference && !keep_saved {
         return Ok(None);
+    }
+    if keep_saved {
+        markers.push(Marker::Line(STOP_SAVED));
     }
     match inner {
         "notifications" => markers.push(Marker::Line("session-notifications-v1")),
@@ -2599,9 +2608,12 @@ fn remote_via(
     };
     let wrapped_path_info = command == "--expect-machine" && args.get(1).is_some_and(|actual| actual == "path-info");
     let remote = if let Some(markers) = selector_markers(command, &args)? {
-        // An older peer would read the flag as a session name; it must
-        // advertise the selector, and what the command needs already, first.
-        gated(&markers, &remote_args)
+        // An older peer must refuse before it sees a new selector or stop flag.
+        if markers.iter().any(|marker| matches!(marker, Marker::Line(STOP_SAVED))) {
+            gated_with_message(&markers, &remote_args, "update the selected computer to stop a session into Saved")
+        } else {
+            gated(&markers, &remote_args)
+        }
     } else if command == "path-info" || wrapped_path_info {
         // An older peer would read an unknown command as an agent launch, so
         // the actual command's marker gates it, wrapped by --expect-machine
@@ -4676,6 +4688,11 @@ mod tests {
         assert_eq!(names(selector_markers("--expect-machine", &args(&[machine, "send", reference, "--json"])).unwrap().unwrap()),
             ["guarded-create-v1", REFERENCE_SELECTOR]);
         assert!(selector_markers("inspect", &args(&[reference])).unwrap().is_none());
+        assert!(selector_markers("terminate", &args(&["codex/p/a"])).unwrap().is_none());
+        assert_eq!(names(selector_markers("terminate", &args(&["codex/p/a", "--keep-saved"])).unwrap().unwrap()),
+            [STOP_SAVED]);
+        assert_eq!(names(selector_markers("--expect-machine", &args(&[machine, "terminate", "codex/p/a", "--keep-saved"])).unwrap().unwrap()),
+            ["guarded-create-v1", STOP_SAVED]);
         // Everything the CLI forwards to a peer with a selector carries it.
         for command in SESSION_COMMANDS {
             assert!(selector_markers(command, &args(&["--session-id", id])).unwrap().is_some(), "{command}");

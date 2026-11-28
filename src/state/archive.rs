@@ -256,6 +256,7 @@ pub(super) fn contains_selected(record: &Value) -> Result<bool> {
 fn reconcile_candidate(record: &Value, snapshot: &Snapshot) -> bool {
     // An environment that cannot be read counts as live: never archived.
     !terminating::pending(record)
+        && !terminate::saved::completed(record)
         && !supervisor::owned_pending(record)
         && !terminal_live(snapshot, record).unwrap_or(true)
         && !process_alive(record)
@@ -311,6 +312,7 @@ pub(super) fn reconcile_locked(snapshot: &Snapshot) -> Result<(Vec<Value>, Vec<V
         // Held original owners keep their binding; only their cohort finalizer
         // may retire it. An unrelated listing must remain available.
         if terminating::pending(record)
+            || terminate::saved::completed(record)
             || supervisor::owned_pending(record)
             || terminal_live(snapshot, record).unwrap_or(true)
             || process_alive(record)
@@ -366,7 +368,7 @@ fn reconcile_active_records_locked(
     let mut archive_unavailable = false;
     for record in bindings {
         // Retain opaque owned reservations before consulting archive membership.
-        if terminating::pending(&record) || supervisor::owned_pending(&record) {
+        if terminating::pending(&record) || terminate::saved::completed(&record) || supervisor::owned_pending(&record) {
             result.push(record);
             continue;
         }

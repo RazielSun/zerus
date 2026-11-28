@@ -217,7 +217,9 @@ impl WriteKind {
     pub fn of(action: &Action) -> Self {
         match action {
             Action::Settings { .. } => Self::Settings,
-            Action::Terminate | Action::Kill | Action::TerminateShell { .. } => Self::Terminate,
+            Action::Terminate | Action::StopSaved | Action::Kill | Action::TerminateShell { .. } => {
+                Self::Terminate
+            }
             Action::ClearContext { .. } => Self::Clear,
             _ => Self::Update,
         }
@@ -1210,7 +1212,7 @@ pub async fn untracked_shell_identity(
         inv.args[at + 1] = i64::MAX.to_string();
         let zerus_client_core::Exit::Code {
             code: 0, stdout, ..
-        } = run_delayed(&default_hgs(), &inv)
+        } = run_delayed(&default_hgs(), &inv, false)
         else {
             return Err(UNVERIFIED.into());
         };
@@ -1243,6 +1245,7 @@ pub async fn run_action(
     // refused at the dispatcher's entry, before any lane, probe or hgs call
     // (`uncaptured_end`, zerus-sa9qn.25).
     let ending = matches!(action, Action::Archive | Action::Terminate);
+    let stop_saved = matches!(action, Action::StopSaved);
     let machine = if ending {
         crate::worktree_cleanup::machine(&source, &target.computer).unwrap_or_default()
     } else {
@@ -1257,7 +1260,7 @@ pub async fn run_action(
             target.clone(),
             action,
             machine.clone(),
-            run_delayed,
+            move |hgs, inv| run_delayed(hgs, inv, stop_saved),
             Some(captured),
             None,
         )
@@ -1371,12 +1374,17 @@ async fn dispatch_end_reserved_with(
 fn run_delayed(
     hgs: &std::path::Path,
     inv: &zerus_client_core::Invocation,
+    stop_saved: bool,
 ) -> zerus_client_core::Exit {
+    use zerus_client_core::Exit;
     zerus_client_core::run_limited(hgs, inv, &[], zerus_client_core::end_action::METADATA_LIMIT)
         .unwrap_or_else(|_| {
-            zerus_client_core::Exit::StartFailed(
-                "The reply is too large. Check the session before retrying.".into(),
-            )
+            let detail = "The reply is too large. Check the session before retrying.";
+            if stop_saved && inv.request_id.is_some() {
+                Exit::Abnormal { stderr: detail.into() }
+            } else {
+                Exit::StartFailed(detail.into())
+            }
         })
 }
 
@@ -1693,7 +1701,7 @@ pub(crate) async fn dispatch_cleanup_reserved(
         uuid::Uuid::new_v4().to_string(),
         move |hgs, inv, _| {
             if bounded {
-                run_delayed(hgs, inv)
+                run_delayed(hgs, inv, false)
             } else {
                 run(hgs, inv)
             }
@@ -1753,7 +1761,7 @@ pub(crate) async fn dispatch_delayed(
         captured.target.clone(),
         captured.action.clone(),
         machine,
-        run_delayed,
+        |hgs, inv| run_delayed(hgs, inv, false),
         Some((captured, claim)),
         Some(request_id),
     )
@@ -1954,17 +1962,17 @@ async fn dispatch_reserved_original(
     .then(|| state.listed_session_id(&target))
     .flatten();
     let selectors = Arc::clone(&state.selectors);
-    let termination: Option<crate::pump::Termination> = (WriteKind::of(&action)
-        == WriteKind::Terminate
-        && !matches!(action, Action::TerminateShell { .. }))
-    .then(|| {
-        state
-            .termination_pump
-            .get()?
-            .upgrade()?
-            .capture_termination(&target)
-    })
-    .flatten();
+    // Only operations that produce an archive need archive move tracking.
+    let termination: Option<crate::pump::Termination> =
+        matches!(action, Action::Terminate | Action::Kill)
+            .then(|| {
+                state
+                    .termination_pump
+                    .get()?
+                    .upgrade()?
+                    .capture_termination(&target)
+            })
+            .flatten();
     let cleanup_receipt = cleanup.clone();
     let delayed_receipt = delayed.as_ref().map(|(captured, _)| captured.clone());
     let native_read = read_call.as_mut().map(crate::readsync::Call::native);

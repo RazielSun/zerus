@@ -102,6 +102,7 @@ pub enum Action {
     },
     Archive,
     Terminate,
+    StopSaved,
     /// `hgs kill NAME`: Terminate for a live session without an HGS archive
     /// (`killSession`; `SessionsWindow::terminateSession` picks it).
     Kill,
@@ -584,7 +585,7 @@ pub fn invocation(
         // scoped `hgs session-action` envelope (`end_action::Captured`) or a
         // confirmed cleanup's; never as a name-only or run-only call. An
         // untracked shell keeps its own proof-bound envelope below.
-        Action::Archive | Action::Terminate | Action::Kill | Action::Forget => {
+        Action::Archive | Action::Terminate | Action::StopSaved | Action::Kill | Action::Forget => {
             return Err(crate::end_action::UNDELAYED.into())
         }
         Action::TerminateShell { identity } => {
@@ -774,11 +775,21 @@ pub fn invocation(
             }
             (args, None, 60, 90, None)
         }
-        Action::Switch { agent, account_id, tag, archive } => {
+        Action::Switch {
+            agent,
+            account_id,
+            tag,
+            archive,
+        } => {
             if let Some(problem) = tag_problem(tag) {
                 return Err(problem.into());
             }
-            let mut args = vec!["switch".to_owned(), name, "--agent".to_owned(), agent.clone()];
+            let mut args = vec![
+                "switch".to_owned(),
+                name,
+                "--agent".to_owned(),
+                agent.clone(),
+            ];
             if let Some(account) = account_id.as_ref().filter(|id| !id.is_empty()) {
                 args.extend(["--account".to_owned(), account.clone()]);
             }
@@ -2389,16 +2400,40 @@ pub(crate) fn classify_scoped_lifecycle(
     exit: Exit,
     not_completed: &str,
 ) -> Outcome {
+    classify_lifecycle(target, invocation, exit, not_completed, failed)
+}
+
+pub(crate) fn classify_stop_saved(target: &Target, invocation: &Invocation, exit: Exit) -> Outcome {
+    classify_lifecycle(
+        target,
+        invocation,
+        exit,
+        "The session was not stopped.",
+        uncertain,
+    )
+}
+
+fn classify_lifecycle(
+    target: &Target,
+    invocation: &Invocation,
+    exit: Exit,
+    not_completed: &str,
+    unconfirmed: impl Fn(String) -> Outcome,
+) -> Outcome {
     const FALLBACK: &str = "Could not complete the request. Check the session before retrying.";
     match exit {
-        Exit::TimedOut => failed("Request timed out. Check the session before retrying."),
-        Exit::WriteFailed => failed("Transfer failed. Check the session before retrying."),
+        Exit::TimedOut => {
+            unconfirmed("Request timed out. Check the session before retrying.".into())
+        }
+        Exit::WriteFailed => {
+            unconfirmed("Transfer failed. Check the session before retrying.".into())
+        }
         Exit::StartFailed(error) => failed(error),
         Exit::Abnormal { stderr } => {
-            failed(trimmed_stderr(&stderr).unwrap_or_else(|| FALLBACK.to_owned()))
+            unconfirmed(trimmed_stderr(&stderr).unwrap_or_else(|| FALLBACK.to_owned()))
         }
         Exit::Code { code, stderr, .. } if code != 0 => {
-            failed(trimmed_stderr(&stderr).unwrap_or_else(|| FALLBACK.to_owned()))
+            unconfirmed(trimmed_stderr(&stderr).unwrap_or_else(|| FALLBACK.to_owned()))
         }
         Exit::Code { stdout, .. } => {
             let receipt: Value = serde_json::from_slice(&stdout).unwrap_or(Value::Null);
@@ -2415,14 +2450,16 @@ pub(crate) fn classify_scoped_lifecycle(
                 (true, Some("failed")) => {
                     failed(reason.unwrap_or_else(|| not_completed.to_owned()))
                 }
-                (true, Some("uncertain")) => failed(match reason {
+                (true, Some("uncertain")) => unconfirmed(match reason {
                     Some(reason) => format!(
                         "The result was not confirmed ({reason}). Refresh before trying again."
                     ),
                     None => "The result was not confirmed. Refresh before trying again.".to_owned(),
                 }),
                 (true, Some("completed")) => done(receipt, None),
-                _ => failed("Invalid acknowledgement. Check the session before retrying."),
+                _ => unconfirmed(
+                    "Invalid acknowledgement. Check the session before retrying.".into(),
+                ),
             }
         }
     }
@@ -2489,13 +2526,21 @@ fn classify_read(target: &Target, exit: Exit) -> Outcome {
 fn classify_switch(exit: Exit) -> Outcome {
     match exit {
         Exit::TimedOut | Exit::Abnormal { .. } => Outcome::Uncertain {
-            detail: "The switch did not report back. Check its sessions before trying again.".into(),
+            detail: "The switch did not report back. Check its sessions before trying again."
+                .into(),
         },
-        Exit::Code { code: 0, ref stdout, .. } => {
-            let moved = String::from_utf8_lossy(stdout)
-                .lines()
-                .any(|line| line.starts_with("hgs: switched ") && line.ends_with(" with its conversation"));
-            done(json!({"conversation": if moved { "moved" } else { "studied" }}), None)
+        Exit::Code {
+            code: 0,
+            ref stdout,
+            ..
+        } => {
+            let moved = String::from_utf8_lossy(stdout).lines().any(|line| {
+                line.starts_with("hgs: switched ") && line.ends_with(" with its conversation")
+            });
+            done(
+                json!({"conversation": if moved { "moved" } else { "studied" }}),
+                None,
+            )
         }
         exit => classify_write(exit, false),
     }
@@ -3988,29 +4033,88 @@ mod tests {
     #[test]
     fn switch_invocation_names_target_and_archive_choice() {
         let switch = |account: Option<&str>, archive: bool| Action::Switch {
-            agent: "kimi".into(), account_id: account.map(str::to_owned), tag: "next".into(), archive,
+            agent: "kimi".into(),
+            account_id: account.map(str::to_owned),
+            tag: "next".into(),
+            archive,
         };
         let inv = invocation(&target(""), &switch(None, true), "u").unwrap();
-        assert_eq!(inv.args, ["switch", "claude/sample-project/review", "--agent", "kimi", "-n", "next",
-                              "--expected-run-id", "run-1"]);
+        assert_eq!(
+            inv.args,
+            [
+                "switch",
+                "claude/sample-project/review",
+                "--agent",
+                "kimi",
+                "-n",
+                "next",
+                "--expected-run-id",
+                "run-1"
+            ]
+        );
         assert_eq!(inv.stdin, None);
         let kept = invocation(&target("mac"), &switch(Some("work"), false), "u").unwrap();
-        assert_eq!(kept.args, ["@mac", "switch", "claude/sample-project/review", "--agent", "kimi", "--account", "work",
-                               "-n", "next", "--keep", "--expected-run-id", "run-1"]);
-        let bad = Action::Switch { agent: "kimi".into(), account_id: None, tag: "a/b".into(), archive: true };
+        assert_eq!(
+            kept.args,
+            [
+                "@mac",
+                "switch",
+                "claude/sample-project/review",
+                "--agent",
+                "kimi",
+                "--account",
+                "work",
+                "-n",
+                "next",
+                "--keep",
+                "--expected-run-id",
+                "run-1"
+            ]
+        );
+        let bad = Action::Switch {
+            agent: "kimi".into(),
+            account_id: None,
+            tag: "a/b".into(),
+            archive: true,
+        };
         assert!(invocation(&target(""), &bad, "u").is_err());
-        let refused = Exit::Code { code: 1, stdout: Vec::new(), stderr: "hgs: claude/sample-project/review: agent is busy\n".into() };
-        assert_eq!(classify(&target(""), &switch(None, true), &inv, refused), failed("hgs: claude/sample-project/review: agent is busy"));
+        let refused = Exit::Code {
+            code: 1,
+            stdout: Vec::new(),
+            stderr: "hgs: claude/sample-project/review: agent is busy\n".into(),
+        };
+        assert_eq!(
+            classify(&target(""), &switch(None, true), &inv, refused),
+            failed("hgs: claude/sample-project/review: agent is busy")
+        );
         // A stopped call may still have archived the session or started its successor.
-        for exit in [Exit::TimedOut, Exit::Abnormal { stderr: String::new() }] {
-            assert!(matches!(classify(&target(""), &switch(None, true), &inv, exit), Outcome::Uncertain { .. }));
+        for exit in [
+            Exit::TimedOut,
+            Exit::Abnormal {
+                stderr: String::new(),
+            },
+        ] {
+            assert!(matches!(
+                classify(&target(""), &switch(None, true), &inv, exit),
+                Outcome::Uncertain { .. }
+            ));
         }
         // The receipt says whether the conversation itself moved to the other account.
-        let ok = |stdout: &str| Exit::Code { code: 0, stdout: stdout.as_bytes().to_vec(), stderr: String::new() };
+        let ok = |stdout: &str| Exit::Code {
+            code: 0,
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: String::new(),
+        };
         let moved = ok("hgs: paused claude/p/x\nhgs: switched claude/p/x to claude/p/x with its conversation\n");
-        assert_eq!(classify(&target(""), &switch(None, true), &inv, moved), done(json!({"conversation":"moved"}), None));
+        assert_eq!(
+            classify(&target(""), &switch(None, true), &inv, moved),
+            done(json!({"conversation":"moved"}), None)
+        );
         let studied = ok("hgs: started kimi/p/x\nhgs: switched claude/p/x to kimi/p/x\n");
-        assert_eq!(classify(&target(""), &switch(None, true), &inv, studied), done(json!({"conversation":"studied"}), None));
+        assert_eq!(
+            classify(&target(""), &switch(None, true), &inv, studied),
+            done(json!({"conversation":"studied"}), None)
+        );
     }
 
     #[test]
