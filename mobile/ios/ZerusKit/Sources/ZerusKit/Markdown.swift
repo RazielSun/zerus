@@ -26,6 +26,7 @@ public indirect enum MarkdownBlock: Hashable, Sendable {
 public struct MarkdownListItem: Hashable, Sendable {
     public let blocks: [MarkdownBlock]
     public let checked: Bool?
+    public let number: Int?
 }
 
 public enum MarkdownAlignment: Hashable, Sendable { case left, center, right }
@@ -172,8 +173,12 @@ public struct MarkdownParser: Sendable {
             case .orderedList, .unorderedList:
                 var start: Int?
                 let items = try node.children.map { child -> MarkdownListItem in
-                    if case .listItem(let ordinal) = child.kind, case .orderedList = kind, start == nil { start = ordinal }
-                    return task(try blocks(child.children))
+                    var number: Int?
+                    if case .listItem(let ordinal) = child.kind, case .orderedList = kind {
+                        if start == nil { start = ordinal }
+                        number = ordinal
+                    }
+                    return task(try blocks(child.children), number: number)
                 }
                 if case .orderedList = kind { return .items(start: start ?? 1, items: items) }
                 return .items(start: nil, items: items)
@@ -204,13 +209,13 @@ public struct MarkdownParser: Sendable {
     }
 
     /// GFM task markers that Foundation leaves as literal text.
-    func task(_ blocks: [MarkdownBlock]) -> MarkdownListItem {
-        guard case .paragraph(var content)? = blocks.first, case .text(let text)? = content.first else { return MarkdownListItem(blocks: blocks, checked: nil) }
+    func task(_ blocks: [MarkdownBlock], number: Int?) -> MarkdownListItem {
+        guard case .paragraph(var content)? = blocks.first, case .text(let text)? = content.first else { return MarkdownListItem(blocks: blocks, checked: nil, number: number) }
         let markers: [(String, Bool)] = [("[ ] ", false), ("[x] ", true), ("[X] ", true)]
-        guard let marker = markers.first(where: { text.hasPrefix($0.0) }) else { return MarkdownListItem(blocks: blocks, checked: nil) }
+        guard let marker = markers.first(where: { text.hasPrefix($0.0) }) else { return MarkdownListItem(blocks: blocks, checked: nil, number: number) }
         let rest = String(text.dropFirst(marker.0.count))
         if rest.isEmpty { content.removeFirst() } else { content[0] = .text(rest) }
-        return MarkdownListItem(blocks: [.paragraph(content)] + blocks.dropFirst(), checked: marker.1)
+        return MarkdownListItem(blocks: [.paragraph(content)] + blocks.dropFirst(), checked: marker.1, number: number)
     }
 
     func codeLinesFit(_ text: String) -> Bool {

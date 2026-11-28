@@ -52,12 +52,35 @@ final class MarkdownTests: XCTestCase {
         guard case .items(let start, let ordered)? = document.blocks.first, case .items(let none, let tasks)? = document.blocks.last else { return XCTFail() }
         XCTAssertEqual(3, start)
         XCTAssertEqual(2, ordered.count)
+        XCTAssertEqual([3, 4], ordered.map(\.number))
         XCTAssertNil(none)
         XCTAssertEqual([true, false], tasks.map(\.checked))
+        XCTAssertTrue(tasks.allSatisfy { $0.number == nil })
         guard case .paragraph(let waiting)? = tasks[1].blocks.first, case .items(_, let nested)? = tasks[1].blocks.last,
               case .paragraph(let child)? = nested.first?.blocks.first else { return XCTFail() }
         XCTAssertEqual("Waiting", MarkdownText.plain(waiting))
         XCTAssertEqual("Nested", MarkdownText.plain(child))
+    }
+
+    func testOrderedListKeepsAuthoredJumpAndContinuation() {
+        let document = parser.parse([
+            "1. First", "2. Second", "3. Third", "   4-5-6-7-8-9 -- continuation",
+            "10. Tenth", "11. Eleventh", "12. Twelfth", "13. Thirteenth",
+        ].joined(separator: "\n"))
+        XCTAssertFalse(document.literalFallback)
+        guard case .items(_, let items)? = document.blocks.first else { return XCTFail() }
+        XCTAssertEqual([1, 2, 3, 10, 11, 12, 13], items.map(\.number))
+        guard case .paragraph(let third)? = items[2].blocks.first else { return XCTFail() }
+        XCTAssertTrue(MarkdownText.plain(third).contains("4-5-6-7-8-9 -- continuation"))
+    }
+
+    func testConsecutiveOrderedListsKeepTheirAuthoredNumbers() {
+        for start in [1, 5] {
+            let document = parser.parse([start, start + 1, start + 2].map { "\($0). Item" }.joined(separator: "\n"))
+            guard case .items(let actualStart, let items)? = document.blocks.first else { return XCTFail() }
+            XCTAssertEqual(start, actualStart)
+            XCTAssertEqual([start, start + 1, start + 2], items.map(\.number))
+        }
     }
 
     func testNestedQuotesRulesAndSetextHeadingsAreBlocks() {
