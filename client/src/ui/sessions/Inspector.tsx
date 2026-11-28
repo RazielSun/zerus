@@ -34,6 +34,7 @@ import "../styles/inspector.css";
 import { InspectorQueue } from "./InspectorQueue";
 import { claudeLoopRows, type ClaudeLoop } from "./claude-loops";
 import { useNow } from "../../store/latest";
+import { activity } from "../../store/session";
 import { terminal } from "../../store/terminal";
 import { zonedTimeOf } from "../lib/dates";
 
@@ -109,9 +110,10 @@ function Subagents(props: { session: Session | undefined; online: boolean }) {
 function ClaudeLoops() {
   const clock = useNow(1000);
   const row = () => selected();
+  const inspection = () => activity.target()?.id === row()?.key ? activity.currentSummary() : undefined;
   const readLoops = (at: number) => {
     const s = row();
-    return claudeLoopRows(s, raw(), !!s && !computerOffline(s.computer) && !subagentOpen(), at);
+    return claudeLoopRows(s, inspection(), !!s && !computerOffline(s.computer) && !subagentOpen(), at);
   };
   const loops = createMemo(() => readLoops(clock()), undefined, {
     equals: (a, b) => a.length === b.length && a.every((job, i) =>
@@ -119,7 +121,7 @@ function ClaudeLoops() {
   });
   const available = () => {
     const s = row();
-    return !!s && hasTerminal(s, detailsFromInspection(raw()));
+    return !!s && hasTerminal(s, detailsFromInspection(inspection()));
   };
   const handoff = (shown: ClaudeLoop) => {
     if (!available() || !readLoops(Date.now() / 1000).some((current) =>

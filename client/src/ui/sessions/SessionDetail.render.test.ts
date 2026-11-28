@@ -138,7 +138,7 @@ async function open(row: ViewRow, tab: "activity" | "processes" | "terminal" = "
   return key;
 }
 
-it("hands the exact live Claude loop to Terminal without entering input", async () => {
+it("waits for fresh Claude loop state after reconnect before handing off to Terminal", async () => {
   const row: ViewRow = { ...fixtureRow(), name: "claude/example/loops", agent: "claude", status: "scheduled",
     caption: "Scheduled", terminal_supported: true };
   const key = await open(row);
@@ -156,18 +156,28 @@ it("hands the exact live Claude loop to Terminal without entering input", async 
   expect(buttons().map((button) => button.getAttribute("aria-label")))
     .toEqual(["Stop loop abcef012 in Terminal", "Stop loop cafecafe in Terminal"]);
   const stale = buttons()[0];
-  publish(3, { conversation_id: "other-conversation" }); await flush();
+  receive({ ...emptyBatch(), activity: [
+    { computer: "", key: key.slice(1), kind: "connection", payload: { ready: false } },
+    { computer: "", key: key.slice(1), kind: "connection", payload: { ready: true } },
+  ] });
+  expect(activity.summary()?.claude_loops).toEqual(expect.arrayContaining([expect.objectContaining({ id: "abcef012" })]));
+  expect(activity.currentSummary()).toBeUndefined();
   expect(buttons()).toHaveLength(0);
   stale.click();
   expect(detailTab()).toBe("activity");
 
-  publish(4); await flush();
+  publish(1, { conversation_id: "other-conversation" }); await flush();
+  expect(buttons()).toHaveLength(0);
+  publish(2, { claude_loops: [{ id: "affeaffe", mode: "fixed", next_at: null }] }); await flush();
+  expect(buttons().map((button) => button.getAttribute("aria-label"))).toEqual(["Stop loop affeaffe in Terminal"]);
   const write = vi.spyOn(bridge, "terminalWrite");
   onTestFinished(() => write.mockRestore());
+  stale.click();
+  expect(detailTab()).toBe("activity");
   buttons()[0].click();
   await flush();
   expect(detailTab()).toBe("terminal");
-  expect(host.textContent).toContain("Ask Claude in Terminal to run CronDelete for job abcef012.");
+  expect(host.textContent).toContain("Ask Claude in Terminal to run CronDelete for job affeaffe.");
   expect(write).not.toHaveBeenCalled();
 });
 
