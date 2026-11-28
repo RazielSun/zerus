@@ -7,8 +7,9 @@ use std::time::Duration;
 use zerus_client_core::attachments::{Attachment, Draft};
 use zerus_client_core::drafts::{
     import_at_start, import_once, import_sources, qt_root, read_draft, read_index, Cursor,
-    DraftStore, ImportConflict, ImportReport, ImportSource, IndexPage, Loaded, Page, SessionOwnership,
-    StoredDraft, Summary, ALREADY_EXISTS, IMPORT_MARKER, INTERRUPTED, NOT_RESTORED, UNCONFIRMED,
+    DraftStore, ImportConflict, ImportReport, ImportSource, IndexPage, Loaded, Page,
+    SessionOwnership, StoredDraft, Summary, ALREADY_EXISTS, IMPORT_MARKER, INTERRUPTED,
+    NOT_RESTORED, UNCONFIRMED,
 };
 
 struct Scratch(PathBuf);
@@ -1196,7 +1197,13 @@ fn a_name_key_draft_moves_once_to_its_session_id_key() {
         "a key is not its own legacy"
     );
     save(&store, &id_key, draft("already here", &[])).unwrap();
-    assert!(!wait(|done| store.adopt(KEY, &id_key, label, &ownership(), done)));
+    assert!(!wait(|done| store.adopt(
+        KEY,
+        &id_key,
+        label,
+        &ownership(),
+        done
+    )));
     assert_eq!(
         load(&store, KEY).draft.draft.text,
         "typed before the upgrade"
@@ -1204,7 +1211,13 @@ fn a_name_key_draft_moves_once_to_its_session_id_key() {
     assert_eq!(load(&store, &id_key).draft.draft.text, "already here");
 
     save(&store, &id_key, StoredDraft::default()).unwrap();
-    assert!(wait(|done| store.adopt(KEY, &id_key, label, &ownership(), done)));
+    assert!(wait(|done| store.adopt(
+        KEY,
+        &id_key,
+        label,
+        &ownership(),
+        done
+    )));
     let moved = load(&store, &id_key).draft;
     assert_eq!(moved.draft, held.draft);
     assert_eq!(
@@ -1320,7 +1333,13 @@ fn a_damaged_name_key_draft_stays_where_it_is() {
         }
     }
     let manifest = fs::read(dir.join("draft.json")).unwrap();
-    assert!(!wait(|done| store.adopt(KEY, &id_key, "claude/p/a", &ownership(), done)));
+    assert!(!wait(|done| store.adopt(
+        KEY,
+        &id_key,
+        "claude/p/a",
+        &ownership(),
+        done
+    )));
     assert_eq!(fs::read(dir.join("draft.json")).unwrap(), manifest);
     assert!(!folder(&root, &id_key).join("draft.json").exists());
 }
@@ -1367,10 +1386,22 @@ fn form_state_alone_moves_and_is_never_overwritten() {
         json!([{"id": "q_0", "options": ["opt_0_1"]}]),
     );
     save(&store, &id_key, other.clone()).unwrap();
-    assert!(!wait(|done| store.adopt(KEY, &id_key, "claude/p/a", &ownership(), done)));
+    assert!(!wait(|done| store.adopt(
+        KEY,
+        &id_key,
+        "claude/p/a",
+        &ownership(),
+        done
+    )));
     assert_eq!(load(&store, &id_key).draft.form_state, other.form_state);
     save(&store, &id_key, StoredDraft::default()).unwrap();
-    assert!(wait(|done| store.adopt(KEY, &id_key, "claude/p/a", &ownership(), done)));
+    assert!(wait(|done| store.adopt(
+        KEY,
+        &id_key,
+        "claude/p/a",
+        &ownership(),
+        done
+    )));
     assert_eq!(load(&store, &id_key).draft.form_state, chosen.form_state);
     assert!(load(&store, KEY).draft.form_state.is_empty());
 }

@@ -39,7 +39,7 @@ impl BeforeEnter {
         file.seek(SeekFrom::Start(offset.checked_sub(1)?)).ok()?;
         let mut last = [0];
         file.read_exact(&mut last).ok()?;
-        if last != [b'\n'] || stamp(&file)? != before {
+        if last != *b"\n" || stamp(&file)? != before {
             return None;
         }
         Some(Self {

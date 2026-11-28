@@ -18,7 +18,7 @@ import time
 
 SPEC = importlib.util.spec_from_file_location('local_ci', Path(__file__).with_name('local-linux.py'))
 CI = importlib.util.module_from_spec(SPEC); SPEC.loader.exec_module(CI)
-SUPPORTED = {'windows-tests', 'windows-desktop', 'windows-host', 'client-native-windows'}
+SUPPORTED = {'windows-tests', 'windows-encrypted-runtime', 'windows-desktop', 'windows-host', 'client-native-windows'}
 TOOLCHAINS = {
     'rustup toolchain install stable --profile minimal && rustup default stable',
     'rustup toolchain install 1.100.1 --profile minimal --component clippy',
@@ -326,7 +326,7 @@ def main():
     runner = Runner(args, report)
     try:
         runner.prepare()
-        order = {'windows-tests': 0, 'client-native-windows': 1, 'windows-desktop': 2, 'windows-host': 3}
+        order = {'windows-encrypted-runtime': 0, 'windows-tests': 1, 'client-native-windows': 2, 'windows-desktop': 3, 'windows-host': 4}
         for job in sorted(report['jobs'], key=lambda j: order.get(j['id'], 9)):
             if any('body' in step for step in job['steps']):runner.run_job(job)
         report['completed'] = True
