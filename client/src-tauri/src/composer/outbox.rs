@@ -35,6 +35,7 @@ const QUEUE_OLD_HOST: &str = zerus_client_core::source!(
 pub(crate) struct OutboxAdmission {
     composers: Composers,
     revision: u64,
+    original: Entry,
 }
 
 impl OutboxAdmission {
@@ -43,7 +44,13 @@ impl OutboxAdmission {
         // a definite order. Release the hub as soon as the spawn returns,
         // leaving stdin, stdout and the wait to the ordinary runner.
         let hub = self.composers.lock();
-        let started = (!hub.closed && hub.outbox_route_revision == self.revision).then(child);
+        let started = (!hub.closed
+            && hub.outbox_route_revision == self.revision
+            && self
+                .composers
+                .listed_outbox_row(&self.original)
+                .is_some_and(|row| row.name == self.original.target.name))
+            .then(child);
         drop(hub);
         started
     }
@@ -161,7 +168,7 @@ pub(super) fn view(
                     let active = target(ctx);
                     !active.run_id.is_empty()
                         && !active.conversation_id.is_empty()
-                        && (entry.target != active || entry.catalog_key != ctx.session.key)
+                        && !in_context(entry, ctx)
                 }),
             can_check_delivery: cfg!(any(target_os = "linux", target_os = "macos"))
                 && index == 0
@@ -178,10 +185,7 @@ pub(super) fn view(
                     ctx.online
                         && !ctx.session.archived()
                         && ctx.session.subagent.is_none()
-                        && entry.catalog_key == ctx.session.key
-                        && entry.target == target(ctx)
-                        && ctx.row.run_id.as_deref() == Some(&entry.target.run_id)
-                        && ctx.row.conversation_id.as_deref() == Some(&entry.target.conversation_id)
+                        && in_context(entry, ctx)
                 }),
         })
         .collect()
@@ -194,6 +198,38 @@ fn target(ctx: &super::send::Context) -> Target {
         run_id: ctx.run(),
         conversation_id: ctx.conversation(),
     }
+}
+
+// The durable draft key already owns this queue. A legacy entry without
+// that ID keeps its exact-label guard.
+fn owns_row(entry: &Entry, row: &ViewRow) -> bool {
+    let target = &entry.target;
+    let session = match entry.draft_key.split_once("\nid:") {
+        Some((computer, id)) => {
+            computer == target.computer
+                && row.session_id.as_deref() == Some(id)
+                && (row.name == target.name
+                    || (zerus_client_core::creation::canonical_uuid(id)
+                        && row
+                            .name
+                            .split_once('/')
+                            .zip(target.name.split_once('/'))
+                            .is_some_and(|((current, _), (original, _))| current == original)))
+        }
+        None => row.name == target.name,
+    };
+    session
+        && row.run_id.as_deref() == Some(&target.run_id)
+        && row.conversation_id.as_deref() == Some(&target.conversation_id)
+}
+
+fn in_context(entry: &Entry, ctx: &Context) -> bool {
+    entry.target.computer == ctx.session.computer
+        && entry.catalog_key == ctx.session.key
+        && ctx.row.name == ctx.session.name
+        && entry.target.run_id == ctx.run()
+        && entry.target.conversation_id == ctx.conversation()
+        && owns_row(entry, &ctx.row)
 }
 
 fn claude_delivery_head(
@@ -214,17 +250,15 @@ fn claude_delivery_head(
         && row.parent.is_none()
         && row.agent == "claude"
         && original.name.starts_with("claude/")
-        && row.name == original.name
+        && row.name == session.name
         && row.state == "running"
         && row.process_state == "running"
         && zerus_client_core::creation::canonical_uuid(&entry.request_id)
         && entry.draft_key == key
         && entry.catalog_key == session.key
         && original.computer == session.computer
-        && original.name == session.name
         && session.session_id.as_ref().is_none_or(|id| row.session_id.as_ref() == Some(id))
-        && row.run_id.as_deref() == Some(original.run_id.as_str())
-        && row.conversation_id.as_deref() == Some(original.conversation_id.as_str())
+        && owns_row(entry, row)
         && exact_input_details(row, (&original.run_id, &original.conversation_id), details)
         && details["claude_outbox_supported"] == true
 }
@@ -333,6 +367,7 @@ impl Composers {
         let admission = OutboxAdmission {
             composers: self.clone(),
             revision,
+            original: entry.clone(),
         };
         let target = entry.target.clone();
         let request = entry.request_id.clone();
@@ -410,9 +445,7 @@ impl Composers {
             }
             if !exact
                 || c.outbox.first().is_some_and(|head| {
-                    head.target != target
-                        || head.draft_key != ctx.key
-                        || head.catalog_key != ctx.session.key
+                    head.draft_key != ctx.key || !in_context(head, ctx)
                 })
             {
                 return ManualSend::Blocked(QUEUE_TARGET_CHANGED.into());
@@ -692,19 +725,23 @@ impl Composers {
         }));
     }
 
-    fn outbox_row(&self, entry: &Entry) -> Option<ViewRow> {
+    fn listed_outbox_row(&self, entry: &Entry) -> Option<ViewRow> {
         let t = &entry.target;
         let (row, online) = (self.0.deps.rows)(&t.computer, &entry.catalog_key, &t.name)?;
         (online
-            && row.name == t.name
-            && entry.draft_key.split_once("\nid:").is_none_or(|(_, id)| row.session_id.as_deref() == Some(id))
-            && row.run_id.as_deref() == Some(&t.run_id)
-            && row.conversation_id.as_deref() == Some(&t.conversation_id)
+            && owns_row(entry, &row)
             && row.process_state == "running"
             && row.state == "running"
-            && supported_agent(&row.agent)
-            && (self.0.deps.facts)(&t.computer, &t.name, &t.run_id).is_none())
+            && supported_agent(&row.agent))
         .then_some(row)
+    }
+
+    fn outbox_row(&self, entry: &Entry) -> Option<ViewRow> {
+        let row = self.listed_outbox_row(entry)?;
+        let target = &entry.target;
+        (self.0.deps.facts)(&target.computer, &row.name, &target.run_id)
+            .is_none()
+            .then_some(row)
     }
 
     fn check_outbox(&self, entry: &Entry) -> Option<serde_json::Value> {
@@ -719,7 +756,17 @@ impl Composers {
         if !eligible {
             return None;
         }
-        (self.0.deps.inspect)(&entry.target, None, None).ok()
+        let target = Target {
+            name: row.name.clone(),
+            ..entry.target.clone()
+        };
+        let details = (self.0.deps.inspect)(&target, None, None).ok()?;
+        if target.name != entry.target.name
+            && details["session_id"].as_str() != row.session_id.as_deref()
+        {
+            return None;
+        }
+        Some(details)
     }
 
     fn check_outbox_receipt(&self, entry: &Entry) -> Option<serde_json::Value> {
@@ -784,13 +831,6 @@ impl Composers {
         } else {
             DeliveryObservation::Unresolved
         }
-    }
-
-    fn ready(&self, entry: &Entry, details: &serde_json::Value) -> bool {
-        let Some(row) = self.outbox_row(entry) else {
-            return false;
-        };
-        self.entry_ready(entry, &row, details)
     }
 
     fn entry_ready(&self, entry: &Entry, row: &ViewRow, details: &Value) -> bool {
@@ -876,7 +916,10 @@ impl Composers {
     }
 
     fn reserve_head(&self, hub: &mut Hub, key: String, entry: Entry, details: serde_json::Value) {
-        if hub.closed || !self.ready(&entry, &details) {
+        let Some(row) = self.outbox_row(&entry) else {
+            return;
+        };
+        if hub.closed || !self.entry_ready(&entry, &row, &details) {
             return;
         }
         let Some(c) = hub.composers.get_mut(&key) else {
@@ -890,8 +933,15 @@ impl Composers {
         {
             return;
         }
+        // Save the label the native offer will actually use. If it becomes
+        // Unknown, receipt checks must keep this label even after another rename.
+        let mut offered = entry.clone();
+        offered.target.name = row.name;
         c.queue_writing = true;
-        c.outbox[0].state = State::Reserved;
+        c.outbox[0] = Entry {
+            state: State::Reserved,
+            ..offered.clone()
+        };
         c.outbox_revision = c.outbox_revision.wrapping_add(1);
         let route_revision = hub.outbox_route_revision;
         let me = self.clone();
@@ -904,7 +954,7 @@ impl Composers {
                 };
                 c.queue_writing = false;
                 if let Err(error) = saved {
-                    c.outbox[0].state = State::Waiting;
+                    c.outbox[0] = entry;
                     c.outbox_revision = c.outbox_revision.wrapping_add(1);
                     c.storage_error = Some(error);
                     drop(hub);
@@ -918,7 +968,7 @@ impl Composers {
                 me.outbox_changed();
                 let work = me.clone();
                 (me.0.deps.spawn)(Box::new(move || {
-                    work.dispatch_head(key, entry, &details, route_revision);
+                    work.dispatch_head(key, offered, &details, route_revision);
                 }));
             }
         });
@@ -939,6 +989,7 @@ impl Composers {
                 && hub.composers.get(&key).is_some_and(|c| {
                     c.outbox.first().is_some_and(|head| {
                         head.state == State::Reserved && head.request_id == entry.request_id
+                            && head.target == entry.target
                     })
                 })
         };
@@ -950,7 +1001,7 @@ impl Composers {
             return;
         }
         let outcome = if let Some(row) = self.outbox_row(&entry) {
-            if !self.entry_ready(&entry, &row, details)
+            if row.name != entry.target.name || !self.entry_ready(&entry, &row, details)
                 || self.lock().outbox_route_revision != route_revision
             {
                 self.settle_head(key, entry, None);

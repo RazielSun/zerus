@@ -15,6 +15,9 @@ fn target_session(agent: &str) -> SessionRef {
 fn details(target: &SessionRef, agent: &str, is_busy: bool, pending: Option<bool>) -> Value {
     let mut value = ready();
     value["name"] = json!(target.name);
+    if let Some(id) = &target.session_id {
+        value["session_id"] = json!(id);
+    }
     value["agent"] = json!(agent);
     value["activity"] = json!(if is_busy { "busy" } else { "idle" });
     value["phase"] = json!(if is_busy { "tool" } else { "idle" });
@@ -1682,6 +1685,77 @@ fn claude_fifo_waits_for_native_queue_and_reconciles_one_lost_acknowledgement() 
     assert_eq!(lock(&fake.calls).len(), 1);
 }
 
+#[test]
+fn saved_outbox_follows_the_session_id_through_rename_and_old_name_reuse() {
+    use std::sync::Arc;
+
+    let root = dir("outbox-rename");
+    let store = drafts(&root);
+    let (c, fake) = send_hub_with(&store, Arc::new(|job| job()));
+    let original = SessionRef {
+        session_id: Some("11111111-1111-4111-8111-111111111111".into()),
+        ..target_session("claude")
+    };
+    lock(&fake.row).session_id.clone_from(&original.session_id);
+    let editor = present(&c, &fake, &original, "claude");
+    let file = root.join("fixture.txt");
+    std::fs::write(&file, b"original attachment").unwrap();
+    c.attach_paths(editor.handle, vec![file], Default::default());
+    until(&c, |v| v.attachments.len() == 1);
+    let queued = enqueue(&c, "the queued original");
+    let id = queued.waiting_in_zerus[0].request_id.clone();
+    c.edit(
+        queued.handle,
+        queued.rev + 1,
+        queued.text_epoch,
+        "separate draft".into(),
+        0,
+        0,
+    );
+
+    // The name lookup fallback can see a replacement. Even giving that row
+    // the same run and conversation cannot substitute its different session ID.
+    lock(&fake.row).session_id = Some("22222222-2222-4222-8222-222222222222".into());
+    lock(&fake.row).phase = Some("idle".into());
+    settle_next(&c, &fake, &store, details(&original, "claude", false, Some(false)));
+    assert!(lock(&fake.calls).is_empty());
+
+    let renamed = SessionRef {
+        name: "claude/sample-project/renamed".into(),
+        ..original.clone()
+    };
+    {
+        let mut row = lock(&fake.row);
+        row.name.clone_from(&renamed.name);
+        row.session_id.clone_from(&renamed.session_id);
+    }
+    c.open(Some(renamed.clone()));
+    c.observe(&state(details(&renamed, "claude", false, Some(false))));
+    assert!(!c.current().unwrap().waiting_in_zerus[0].target_changed);
+    let current_name = renamed.name.clone();
+    *lock(&fake.outcome) = Box::new(move |_, request| Outcome::Done {
+        receipt: json!({
+            "request_id": request,
+            "name": current_name,
+            "run_id": "run-1",
+            "conversation_id": "conv-1",
+            "status": "submitted",
+            "transport": "terminal",
+        }),
+        cleanup: None,
+    });
+    settle_next(&c, &fake, &store, details(&renamed, "claude", false, Some(false)));
+    let drained = until(&c, |v| v.waiting_in_zerus.is_empty());
+    assert_eq!(drained.key, queued.key);
+    assert_eq!(drained.text, "separate draft");
+    let calls = lock(&fake.calls);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0.name, renamed.name);
+    assert_eq!(calls[0].2, id);
+    assert!(matches!(&calls[0].1, Action::SendWhenIdle { text, attachments }
+        if text == "the queued original" && attachments[0].bytes.as_ref() == b"original attachment"));
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn check_delivery_observes_only_the_exact_unknown_claude_head() {
@@ -1692,7 +1766,12 @@ fn check_delivery_observes_only_the_exact_unknown_claude_head() {
     let root = dir("claude-check-delivery");
     let store = drafts(&root);
     let (c, fake) = send_hub_with(&store, Arc::new(|job| job()));
-    let session = SessionRef { computer: String::new(), ..target_session("claude") };
+    let session = SessionRef {
+        computer: String::new(),
+        session_id: Some("11111111-1111-4111-8111-111111111111".into()),
+        ..target_session("claude")
+    };
+    lock(&fake.row).session_id.clone_from(&session.session_id);
     lock(&fake.row).catalog_source = Some(("original".into(), 1, 1));
     {
         let mut row = lock(&fake.row);
@@ -1729,6 +1808,15 @@ fn check_delivery_observes_only_the_exact_unknown_claude_head() {
         format!("{:x}", Sha256::digest(invocation(target, action, id).unwrap().stdin.unwrap()))
     };
     lock(&fake.calls).clear();
+    let renamed = SessionRef { name: "claude/sample-project/renamed".into(), ..session.clone() };
+    lock(&fake.row).name.clone_from(&renamed.name);
+    c.open(Some(renamed.clone()));
+    let mut renamed_details = state(details(&renamed, "claude", false, Some(false)));
+    renamed_details.activity[0].computer = zerus_client_core::ComputerId::local();
+    c.observe(&renamed_details);
+    let held = c.current().unwrap();
+    assert!(held.waiting_in_zerus[0].can_check_delivery, "Rename hid Check delivery");
+    assert!(!held.waiting_in_zerus[0].target_changed);
     std::fs::remove_file(path).unwrap();
     store.flush();
     let before = zerus_client_core::drafts::read_draft(store.root(), &held.key).draft;
@@ -1751,6 +1839,7 @@ fn check_delivery_observes_only_the_exact_unknown_claude_head() {
         *lock(&count) += 1;
         assert_eq!(id, exact_id);
         assert_eq!(target.computer, computer);
+        assert_eq!(target.name, "claude/sample-project/review", "read the original offer");
         let query = outbox_status(target, action, id).unwrap();
         assert!(query.args.windows(2).any(|args| args == ["delivery", "outbox-status"]));
         let input: Value = serde_json::from_slice(query.stdin.as_deref().unwrap()).unwrap();
