@@ -14,27 +14,31 @@ export function switchAvailable(row: Pick<ActionRow, "cmd" | "tracked" | "state"
     && (SWITCH_AGENTS as readonly string[]).includes(row.cmd ?? "");
 }
 
-export interface SwitchAccount { id: string; label: string; signedIn: boolean; isDefault: boolean }
+export interface SwitchAccount { id: string; label: string; signedOut: boolean; isDefault: boolean }
 
-/** The accounts of `agent` on the session's computer, its default first. */
-export function switchAccounts(view: AccountsView, computer: string, agent: string): SwitchAccount[] {
+/** The accounts of `agent` on the session's computer, its default first. For
+ * the session's own agent, the account it uses is left out, with any other
+ * profile Zerus groups as that same account. Only an account Zerus knows is
+ * signed out is marked; a status still being read is not. */
+export function switchAccounts(view: AccountsView, computer: string, agent: string, current: { agent: string; account: string }): SwitchAccount[] {
+  const own = current.account || `native-${current.agent}`;
   const found = new Map<string, SwitchAccount>();
   for (const account of view.accounts) {
     if (account.provider !== agent) continue;
-    for (const member of account.members) {
-      if (member.provider !== agent || member.host !== computer || found.has(member.id)) continue;
-      found.set(member.id, { id: member.id, label: account.label || member.label || member.id, signedIn: member.signed_in, isDefault: member.is_default });
+    const members = account.members.filter((m) => m.provider === agent && m.host === computer);
+    if (agent === current.agent && members.some((m) => m.id === own)) continue;
+    for (const member of members) {
+      if (found.has(member.id)) continue;
+      found.set(member.id, { id: member.id, label: account.label || member.label || member.id, signedOut: member.state === "signed-out", isDefault: member.is_default });
     }
   }
   return [...found.values()].sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.label.localeCompare(b.label));
 }
 
-/** The account the window starts on: the target agent's default, or for the
- * session's own agent its first other account. */
-export function initialAccount(list: readonly SwitchAccount[], agent: string, currentAgent: string, currentAccount: string): string {
-  if (agent !== currentAgent) return list[0]?.id ?? "";
-  const current = currentAccount || `native-${currentAgent}`;
-  return list.find((a) => a.id !== current)?.id ?? list[0]?.id ?? "";
+/** The account the window starts on: the first that is not signed out, or ""
+ * for the agent's default when none is listed. */
+export function initialAccount(list: readonly SwitchAccount[]): string {
+  return list.find((a) => !a.signedOut)?.id ?? "";
 }
 
 /** The new session's default tag: the current one, or `session` for an

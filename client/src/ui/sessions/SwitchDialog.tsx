@@ -1,11 +1,13 @@
-import { For, Show, createEffect, createMemo, createSignal, on, onMount } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, on, onMount } from "solid-js";
 import { Icon } from "../lib/icons";
 import { TextInput } from "../lib/TextField";
+import { Dropdown } from "../lib/Dropdown";
+import { AgentTile } from "./SessionCard";
 import type { ActionRow } from "./actions-ui";
 import { tagProblem } from "./actions-ui";
 import { notify, perform } from "../../store/actions";
 import { accountsPage, loadAccounts } from "../../store/accounts";
-import { catalog } from "../../store/catalog";
+import { agentKind, catalog } from "../../store/catalog";
 import { SWITCH_AGENTS, agentLabel, defaultTag, initialAccount, switchAccounts } from "./switch-ui";
 import { tr } from "../../i18n";
 
@@ -19,17 +21,28 @@ export default function SwitchDialog(props: { row: ActionRow; close(): void }) {
   const currentAccount = catalog.rows[props.row.key]?.accountId ?? "";
   const [tag, setTag] = createSignal(defaultTag(props.row.name));
   const [agent, setAgent] = createSignal<string>(SWITCH_AGENTS.find((a) => a === current) ?? SWITCH_AGENTS[0]);
-  const accounts = createMemo(() => switchAccounts(accountsPage(), props.row.computer, agent()));
+  const accounts = createMemo(() => switchAccounts(accountsPage(), props.row.computer, agent(), { agent: current, account: currentAccount }));
   const [account, setAccount] = createSignal("");
   const [archive, setArchive] = createSignal(true);
   onMount(() => { void loadAccounts(); });
-  createEffect(on([accounts, agent], ([list, chosen]) => {
-    if (!list.some((a) => a.id === account())) setAccount(initialAccount(list, chosen, current, currentAccount));
+  createEffect(on(accounts, (list) => {
+    if (!list.some((a) => a.id === account() && !a.signedOut)) setAccount(initialAccount(list) || list[0]?.id || "");
   }));
+  // The session's own agent needs another account; another agent may use its
+  // default unless every account listed for it is signed out.
+  const reading = () => accountsPage().loading && !accounts().length;
+  const usable = () => accounts().some((a) => !a.signedOut);
+  const refusal = () => reading() || usable() ? ""
+    : agent() === current ? tr("%1 has no other account on this computer.", agentLabel(agent()))
+    : accounts().length ? tr("%1 has no signed-in account on this computer.", agentLabel(agent())) : "";
+  const accountOptions = () => reading() ? [{ value: "", label: tr("Reading accounts…"), disabled: true }]
+    : accounts().length ? accounts().map((a) => ({ value: a.id, label: a.signedOut ? tr("%1 (signed out)", a.label) : a.label, disabled: a.signedOut }))
+    : agent() === current ? [] : [{ value: "", label: tr("Default account") }];
   const problem = () => tagProblem(tag());
+  const blocked = () => !!problem() || reading() || !!refusal();
   const submit = (event: Event) => {
     event.preventDefault();
-    if (problem()) return;
+    if (blocked()) return;
     props.close();
     notify("info", tr("Starting %1 for %2…", agentLabel(agent()), props.row.name));
     void perform(props.row, { kind: "switch", agent: agent(), account_id: account() || null, tag: tag(), archive: archive() });
@@ -45,18 +58,15 @@ export default function SwitchDialog(props: { row: ActionRow; close(): void }) {
           <TextInput id="switch-tag" class="field" data-initial autofocus value={tag()} onInput={(event) => setTag(event.currentTarget.value)} /></div>
         <Show when={problem()}><div class="hint dlg-error">{problem()}</div></Show>
         <div class="form-row"><label for="switch-agent">{tr("Agent")}</label>
-          <select id="switch-agent" class="field" value={agent()} onChange={(event) => setAgent(event.currentTarget.value)}>
-            <For each={SWITCH_AGENTS}>{(a) => <option value={a}>{agentLabel(a)}</option>}</For>
-          </select></div>
+          <Dropdown id="switch-agent" class="field" value={agent()} onChange={setAgent}
+            options={SWITCH_AGENTS.map((a) => ({ value: a, textValue: agentLabel(a), label: () => <><AgentTile agent={agentKind(a)} size={20} /><span>{agentLabel(a)}</span></> }))} /></div>
         <div class="form-row"><label for="switch-account">{tr("Account")}</label>
-          <select id="switch-account" class="field" value={account()} onChange={(event) => setAccount(event.currentTarget.value)}>
-            <Show when={!accounts().length}><option value="">{tr("Default account")}</option></Show>
-            <For each={accounts()}>{(a) => <option value={a.id}>{a.signedIn ? a.label : tr("%1 (signed out)", a.label)}</option>}</For>
-          </select></div>
-        <label class="check-row"><input type="checkbox" checked={archive()} onChange={(event) => setArchive(event.currentTarget.checked)} /> {tr("Archive this session")}</label>
+          <Dropdown id="switch-account" class="field" value={account()} onChange={setAccount} options={accountOptions()} /></div>
+        <Show when={refusal()}><div class="hint dlg-error">{refusal()}</div></Show>
+        <label class="check-row"><input type="checkbox" checked={archive()} onChange={(event) => setArchive(event.currentTarget.checked)} /> {tr("Archive original session")}</label>
       </div>
       <div class="dlg-foot"><span class="spacer" /><button type="button" class="btn" onClick={props.close}>{tr("Cancel")}</button>
-        <button type="submit" class="btn primary" disabled={!!problem()}>{tr("Switch")}</button></div>
+        <button type="submit" class="btn primary" disabled={blocked()}>{tr("Switch")}</button></div>
     </form>
   );
 }

@@ -19,28 +19,39 @@ describe("switch availability", () => {
 });
 
 describe("switch accounts", () => {
-  const member = (id: string, host: string, provider: string, extra = {}) => ({ id, host, provider, label: id, signed_in: true, is_default: false, ...extra });
+  const member = (id: string, host: string, provider: string, extra = {}) => ({ id, host, provider, label: id, state: "ready", signed_in: true, is_default: false, ...extra });
   const view = { accounts: [
     { provider: "kimi", label: "Kimi", members: [member("native-kimi", "local", "kimi", { is_default: true }), member("native-kimi", "mac", "kimi")] },
-    { provider: "claude", label: "Claude Routim", members: [member("claude-routim", "local", "claude", { signed_in: false })] },
-    { provider: "claude", label: "Calude main", members: [member("native-claude", "local", "claude", { is_default: true })] },
+    { provider: "claude", label: "Claude Routim", members: [member("claude-routim", "local", "claude", { state: "signed-out", signed_in: false })] },
+    // One account signed in twice on this computer: the same subscription.
+    { provider: "claude", label: "Calude main", members: [member("native-claude", "local", "claude", { is_default: true }), member("claude-copy", "local", "claude")] },
+    { provider: "claude", label: "Claude work", members: [member("claude-work", "local", "claude", { state: "checking", signed_in: false })] },
   ] } as unknown as AccountsView;
+  const ids = (list: { id: string }[]) => list.map((a) => a.id);
 
-  it("lists the agent's accounts on the session's computer, its default first", () => {
-    expect(switchAccounts(view, "local", "claude")).toEqual([
-      { id: "native-claude", label: "Calude main", signedIn: true, isDefault: true },
-      { id: "claude-routim", label: "Claude Routim", signedIn: false, isDefault: false },
+  it("lists another agent's accounts on the session's computer, its default first", () => {
+    expect(switchAccounts(view, "local", "claude", { agent: "kimi", account: "native-kimi" })).toEqual([
+      { id: "native-claude", label: "Calude main", signedOut: false, isDefault: true },
+      { id: "claude-copy", label: "Calude main", signedOut: false, isDefault: false },
+      { id: "claude-routim", label: "Claude Routim", signedOut: true, isDefault: false },
+      { id: "claude-work", label: "Claude work", signedOut: false, isDefault: false },
     ]);
-    expect(switchAccounts(view, "mac", "kimi").map((a) => a.id)).toEqual(["native-kimi"]);
-    expect(switchAccounts(view, "local", "codex")).toEqual([]);
+    expect(ids(switchAccounts(view, "mac", "kimi", { agent: "claude", account: "native-claude" }))).toEqual(["native-kimi"]);
+    expect(switchAccounts(view, "local", "codex", { agent: "claude", account: "native-claude" })).toEqual([]);
   });
 
-  it("starts on another account of the session's own agent", () => {
-    const list = switchAccounts(view, "local", "claude");
-    expect(initialAccount(list, "claude", "claude", "native-claude")).toBe("claude-routim");
-    expect(initialAccount(list, "claude", "claude", "")).toBe("claude-routim");
-    expect(initialAccount(list, "claude", "kimi", "native-kimi")).toBe("native-claude");
-    expect(initialAccount([], "codex", "claude", "")).toBe("");
+  it("never offers the account the session already uses", () => {
+    expect(ids(switchAccounts(view, "local", "claude", { agent: "claude", account: "native-claude" }))).toEqual(["claude-routim", "claude-work"]);
+    // A session without a recorded account uses the agent's own login.
+    expect(ids(switchAccounts(view, "local", "claude", { agent: "claude", account: "" }))).toEqual(["claude-routim", "claude-work"]);
+    expect(ids(switchAccounts(view, "local", "claude", { agent: "claude", account: "claude-work" }))).toEqual(["native-claude", "claude-copy", "claude-routim"]);
+    expect(switchAccounts(view, "local", "kimi", { agent: "kimi", account: "native-kimi" })).toEqual([]);
+  });
+
+  it("starts on the first account that is not signed out", () => {
+    const list = switchAccounts(view, "local", "claude", { agent: "claude", account: "native-claude" });
+    expect(initialAccount(list)).toBe("claude-work");
+    expect(initialAccount([])).toBe("");
   });
 });
 
