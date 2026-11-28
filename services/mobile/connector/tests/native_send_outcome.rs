@@ -270,9 +270,17 @@ mod journal_controls {
             let s = Scratch::new("legacy-phone-claude");
             let calls = Rc::new(RefCell::new(vec![]));
             let n = Connector::new(
-                LegacyClaude { change, calls: calls.clone() },
+                LegacyClaude {
+                    change,
+                    calls: calls.clone(),
+                },
                 Journal::open(&s.path("journal"), "fixture", EPOCH).unwrap(),
-                Settings {interval: 5.0, binding: "fixture".into(), default_timeout: 45.0, clock_scale: 1.0},
+                Settings {
+                    interval: 5.0,
+                    binding: "fixture".into(),
+                    default_timeout: 45.0,
+                    clock_scale: 1.0,
+                },
                 Box::new(|| EPOCH),
             );
             let help = "session-id-selector-v1\nmobile-peer-session-id-v1";
@@ -284,7 +292,10 @@ mod journal_controls {
                 *n.fleet.as_ref().unwrap().local_id.borrow_mut() = Some(MACHINE.into());
             }
             if selected {
-                n.state.borrow_mut().session_ids.insert("run".into(), SID.into());
+                n.state
+                    .borrow_mut()
+                    .session_ids
+                    .insert("run".into(), SID.into());
             }
             let payload = wrapper(true)["payload"].clone();
             let request = json!({"operation":"send","request_id":ORIGINAL,"computer_id":"fixture",
@@ -298,7 +309,10 @@ mod journal_controls {
                 }
                 Some("selector") => {
                     assert_eq!(reply["state"], "failed", "{reply}");
-                    assert_eq!(reply["error"], zerus_mobile_connector::session_selector::CHANGED);
+                    assert_eq!(
+                        reply["error"],
+                        zerus_mobile_connector::session_selector::CHANGED
+                    );
                 }
                 Some("submitted") => {
                     assert_eq!(reply["state"], "completed", "{reply}");
@@ -314,7 +328,13 @@ mod journal_controls {
             let calls = calls.borrow();
             assert_eq!(calls.len(), 1, "one original and no retry or fallback Send");
             assert_eq!(calls[0].payload.as_ref(), Some(&payload));
-            assert_eq!(calls[0].argv.iter().any(|arg| arg == "--delivery-outcome-v2"), opted_in);
+            assert_eq!(
+                calls[0]
+                    .argv
+                    .iter()
+                    .any(|arg| arg == "--delivery-outcome-v2"),
+                opted_in
+            );
         }
     }
 
