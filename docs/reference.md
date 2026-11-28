@@ -915,8 +915,9 @@ parents. New DeepSeek and OpenCode bindings record the proven launcher directly,
 before native creation; they never trust an inherited `HGS_PARENT` value.
 DeepSeek and OpenCode agents cannot prove process ownership from their shared
 host. They can explicitly claim a parent identity: `adopt` may also name
-`parent` with an exact `session_id`, `run_id` and `conversation_id` (optional
-name hint). The parent must freshly match a live session on this computer;
+`parent` with an exact `session_id`, `run_id` and `conversation_id`. The
+optional name is a label and may be stale after Rename. The parent must
+freshly match a live session on this computer;
 the recorded source is `claimed`, distinct from process-proven `adopt`.
 The same choice is accepted by new `hgs claude/codex/kimi/dsh/opencode` launches
 as `--parent JSON`, for example `--parent "$(hgs self --json | jq -c .parent_identity)"`.
@@ -8130,10 +8131,15 @@ profile's own patch disables it:
 
 ```sh
 hgs schedules dsh/project/work            # tasks of this session as JSON
+hgs schedules --session-id ID             # follows the same session across Rename
 echo '{"request_id":"UUID","expected_run_id":"RUN","expected_conversation_id":"session-ID",
   "expected_generation":"GENERATION","action":"update","id":"schedule-ID",
   "expected":{...record from the list...},"title":"New name"}' | hgs schedules dsh/project/work --json
 ```
+
+Use `--session-id` for a saved target. When it is present, the durable ID
+selects the session on the addressed computer even if a supplied label has
+changed or been reused. A bare label selects its current holder.
 
 `action` is `delete`, `update` (the native compare-and-set; `title`, `prompt`
 and the native `change` timing object) or `history` (`limit` 1-100, optional
