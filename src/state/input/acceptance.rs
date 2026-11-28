@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::io::{Read, Seek, SeekFrom};
 
 mod bootstrap;
+pub(super) mod codex_terminal;
 mod kimi_order;
 mod uncertainty;
 pub(in crate::state) use kimi_order::{
@@ -74,14 +75,7 @@ fn source_bounded(path: &Path, conversation: Option<&str>, row_bytes: usize) -> 
     let before = stamp(&file)?;
     let mut native_header = None;
     if let Some(id) = conversation {
-        let mut header = Vec::new();
-        (&mut file).take(HEADER).read_to_end(&mut header).ok()?;
-        let end = header.iter().position(|byte| *byte == b'\n')?;
-        let row: Value = serde_json::from_slice(&header[..end]).ok()?;
-        if row["type"] != "session_meta" || row["payload"]["id"] != id {
-            return None;
-        }
-        native_header = Some(row);
+        native_header = Some(codex_header(&mut file, id)?);
     }
     let start = before.2.saturating_sub(BYTES);
     file.seek(SeekFrom::Start(start)).ok()?;
@@ -111,6 +105,14 @@ fn source_bounded(path: &Path, conversation: Option<&str>, row_bytes: usize) -> 
         held: file,
         stamp: before,
     })
+}
+
+fn codex_header(file: &mut fs::File, conversation: &str) -> Option<Value> {
+    let mut header = Vec::new();
+    file.take(HEADER).read_to_end(&mut header).ok()?;
+    let end = header.iter().position(|byte| *byte == b'\n')?;
+    let row: Value = serde_json::from_slice(&header[..end]).ok()?;
+    (row["type"] == "session_meta" && row["payload"]["id"] == conversation).then_some(row)
 }
 
 fn kimi(record: &Value) -> Option<Source> {
@@ -328,8 +330,8 @@ pub(in crate::state) fn pending_receipt_of(record: &Value) -> Option<Value> {
     stored_receipt(record)
 }
 
-/// Bind the first admitted main prompt of a confirmed terminal submission
-/// while the hook holds the same state lock as Send. This is Activity
+/// Join a confirmed terminal submission to the native turn witnessed by
+/// Send while it still held the input lock. This is Activity
 /// provenance only. It does not settle unknown input or change a receipt.
 pub(in crate::state) fn codex_terminal_prompt(
     record: &Value,
@@ -343,18 +345,18 @@ pub(in crate::state) fn codex_terminal_prompt(
         || string(record, "conversation_id").is_empty()
         || !string(event, "agent_id").is_empty()
         || !string(event, "keep_warm").is_empty()
-        || codex_turn(event).is_none()
         || !previously_seen.as_f64().is_some_and(|at| at < submitted)
         || !record["input_seen_at"].as_f64().is_some_and(|at| at > submitted)
     {
         return None;
     }
+    let turn = codex_turn(event)?;
     let receipt = stored_receipt(record)?;
     (receipt["status"] == "submitted"
         && receipt["transport"] == "terminal"
+        && receipt["codex_terminal_turn_id"] == turn
         && receipt.get("origin").is_none()
-        && (receipt["conversation_id"] == record["conversation_id"]
-            || bootstrap::hook(record, &receipt, event))
+        && receipt["conversation_id"] == record["conversation_id"]
         && hook_text("codex", event) == receipt["submitted_text"].as_str())
     .then(|| string(&receipt, "request_id").to_owned())
 }
