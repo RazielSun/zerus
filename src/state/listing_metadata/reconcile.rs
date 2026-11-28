@@ -48,7 +48,10 @@ impl Reconcile {
                 stamp.len() <= 1024 && seed.len() <= model::SEED_BYTES,
                 "Invalid reconciliation hint"
             );
-            let seed = Seed::decode(&key, &seed)?;
+            let seed = model::display_decode(&key, &seed)?;
+            if seed.get("damaged").is_some() {
+                continue;
+            }
             if source.starts_with("dsh/")
                 || source.starts_with("opencode/")
                 || seed["record"]["paused"] == true

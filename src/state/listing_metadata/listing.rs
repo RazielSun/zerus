@@ -133,7 +133,7 @@ impl Canonical {
         let mut read = 0;
         let mut files = 0;
         for (key, stamp) in &witnesses {
-            let record = selected_record(
+            let record = match selected_record(
                 &root.path,
                 &key.0,
                 &json!({"native_stamp":stamp}),
@@ -141,7 +141,16 @@ impl Canonical {
                 &mut files,
                 COMPAT_ENTRIES,
                 until,
-            )?;
+            ) {
+                Ok(record) => record,
+                Err(error) if damage::invalid_json(&error) => {
+                    let mut seed: Value = serde_json::from_str(&damage::encode(key)?)?;
+                    seed["native_stamp"] = json!(stamp);
+                    rows.push((key.0.clone(), seed));
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             // Unsupported private/public shapes refuse before native overlays.
             let _projection = Seed::encode(key, &record)?;
             if !key.0.contains('/') || key.0.starts_with("bindings/") {
@@ -462,6 +471,8 @@ pub(in crate::state) fn merge(
         };
         let mut public_witnesses = Vec::new();
         let mut witness_bytes = 0usize;
+        let mut issues = Vec::new();
+        let mut issues_truncated = false;
         let native_until = until.min(Instant::now() + Duration::from_secs(1));
         loop {
             anyhow::ensure!(
@@ -487,6 +498,22 @@ pub(in crate::state) fn merge(
             let start_count = rows.len();
             for (source, seed) in batch {
                 anyhow::ensure!(Instant::now() < until, OVERLAY_DEADLINE);
+                if let Some(issue) = seed.get("damaged") {
+                    if let Some(reader) = &reader {
+                        let stamp = seed["native_stamp"].as_str().ok_or_else(|| anyhow::anyhow!("Missing damaged source version"))?;
+                        reader.verify_source(&source, stamp)?;
+                        witness_bytes += source.len() + stamp.len();
+                        anyhow::ensure!(witness_bytes <= if query.paged { PAGE_BYTES } else { BODY_BYTES },
+                                        "Damaged display witnesses exceeded their bound");
+                        public_witnesses.push((source.clone(), stamp.to_owned()));
+                    }
+                    if issues.len() < damage::LIMIT {
+                        issues.push(issue.clone());
+                    } else {
+                        issues_truncated = true;
+                    }
+                    continue;
+                }
                 let mut record = seed["record"].clone();
                 if source.starts_with("dsh/") {
                     deepseek.push(record);
@@ -759,6 +786,12 @@ pub(in crate::state) fn merge(
             }
         }
         value["sessions"] = Value::Array(rows);
+        if !issues.is_empty() {
+            value["session_issues"] = json!(issues);
+            if issues_truncated {
+                value["session_issues_truncated"] = json!(true);
+            }
+        }
         if let Some(page) = archive_page {
             value["archive_page"] = page;
         }
@@ -785,6 +818,9 @@ pub(in crate::state) fn merge(
             }
         } else {
             canonical.as_ref().unwrap().verify()?;
+        }
+        for issue in &issues {
+            eprintln!("hgs: cannot read session binding {}: invalid JSON", string(issue, "file"));
         }
         Ok(value)
     };

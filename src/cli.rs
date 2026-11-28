@@ -2878,7 +2878,7 @@ fn local_json_archives_attempt(
     let ids = state::listed_ids(&listing);
     let mut merged = match ordinary {
         Some(query) => state::merge_ordinary_listing(raw, &ids, archives, query, until),
-        None => state::merge_listing_archives(raw, &ids, archives).map_err(anyhow::Error::msg),
+        None => state::merge_canonical_listing(raw, &ids, archives, until).map_err(anyhow::Error::msg),
     }?;
     merged["archive_paging"] = json!(true);
     merged["archive_revision"] = json!(state::archive_catalog::revision().map_err(|e|Error::new(1,e))?);

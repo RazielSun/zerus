@@ -1,4 +1,5 @@
 import { TextInput } from "../lib/TextField";
+import { ListingIssues } from "./ListingIssues";
 import { steadyTitle } from "../lib/steady-title";
 import { inspectSession, windowVisibility } from "../../bridge";
 import { sessionTerminalEntry } from "../../store/sessionTerminal";
@@ -804,6 +805,7 @@ export function SessionList() {
           <ScopeButton icon="accounts" label="accounts" selected={selectedFilterAccounts().map((a) => a.id)} set={chooseFilterAccounts} choices={accountChoices()} total={[...pickerCounts().account.values()].reduce((n, v) => n + v, 0)} open={refreshAccounts} />
         </div>
         <FilterChips />
+        <ListingIssues />
         <Show when={listRevealNotice()}>{(notice) => <div class="sp-reveal-notice" role="status">{notice()}</div>}</Show>
         <Show when={folderFilter()}>{(folder) => <div class="filter-chips"><button class="fchip-sel" title={`${native(folder().path, folder().style)}${tr("\nClear folder filter")}`} onClick={clearFolderScope}>{tr("Folder: %1", leaf(folder().path, folder().style))}<Icon name="x" size={11} /></button></div>}</Show>
 

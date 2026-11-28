@@ -222,9 +222,9 @@ fn observe(store: &Store, key: &Key, stats: &mut Stats) -> anyhow::Result<Observ
     };
     let stamp = store::version(&file)?;
     let cached:Option<String>=store.db.query_row("SELECT CASE WHEN length(CAST(seed AS BLOB))<=262144 THEN seed ELSE NULL END FROM sources WHERE source=?1 AND stamp=?2 AND tombstone=0 AND issue IS NULL",params![key.0,stamp],|r|r.get(0)).optional()?.flatten();
-    if let Some(seed) = cached.filter(|seed| Seed::decode(key, seed).is_ok()) {
-        let projected = Seed::decode(key, &seed)?;
-        if !current_route(store, key, &projected["record"], stats)? {
+    if let Some(seed) = cached.filter(|seed| model::display_decode(key, seed).is_ok()) {
+        let projected = model::display_decode(key, &seed)?;
+        if projected.get("damaged").is_none() && !current_route(store, key, &projected["record"], stats)? {
             return Ok(Observation::Later);
         }
         checked(parent.verify())?;
@@ -260,7 +260,13 @@ fn observe(store: &Store, key: &Key, stats: &mut Stats) -> anyhow::Result<Observ
         store::version(&current)? == stamp,
         "Display source route changed during bounded read"
     );
-    let value: Value = serde_json::from_slice(&bytes)?;
+    let value: Value = match serde_json::from_slice(&bytes) {
+        Ok(value) => value,
+        Err(error) if damage::malformed(&error) => {
+            return Ok(Observation::Known { seed: Some(damage::encode(key)?), stamp: Some(stamp) });
+        }
+        Err(error) => return Err(error.into()),
+    };
     if !current_route(store, key, &value, stats)? {
         return Ok(Observation::Later);
     }
@@ -289,7 +295,7 @@ fn project(store: &Store, s: &mut Scan, key: &Key, stats: &mut Stats) -> anyhow:
                 .execute("DELETE FROM intents WHERE source=?1", [&key.0])?;
             if let Some(seed) = seed {
                 let value: Value = serde_json::from_str(&seed)?;
-                if value["record"]["rename_shadow"] != true {
+                if value.get("damaged").is_some() || value["record"]["rename_shadow"] != true {
                     store.db.execute(
                         "INSERT OR REPLACE INTO snapshots(generation,source,seed,stamp) VALUES(?1,?2,?3,?4)",
                         params![s.generation, key.0, seed, stamp],

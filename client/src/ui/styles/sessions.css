@@ -4,6 +4,8 @@
    list.* group carries the Qt badge, edge and frame colours. No hover changes
    layout: only backgrounds and colours change. */
 .sp-reveal-notice { padding: 6px 12px; color: var(--z-color-muted); font-size: 11px; }
+.sp-listing-issues ul { margin: 4px 0 0; padding-left: 18px; }
+.sp-listing-issues code { overflow-wrap: anywhere; }
 .vrow.locate-pulse-a::after, .vrow.locate-pulse-b::after {
   content: ""; position: absolute; inset: 3px 5px; border-radius: 9px; pointer-events: none; z-index: 2;
   background: color-mix(in srgb, var(--z-color-accent) 22%, transparent); border: 2px solid var(--z-color-accent);

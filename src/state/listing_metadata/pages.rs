@@ -75,7 +75,7 @@ impl Store {
             }
             bytes += source.len() + seed.len() + stamp.len();
             let key = Key(source.clone());
-            let mut value = Seed::decode(&key, &seed)?;
+            let mut value = model::display_decode(&key, &seed)?;
             value["native_stamp"] = json!(stamp);
             fresh &= self.source_stamp(&key).ok().flatten().as_deref() == Some(stamp.as_str());
             rows.push((source, value));

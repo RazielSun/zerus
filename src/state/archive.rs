@@ -357,7 +357,7 @@ pub(super) fn reconcile_active_locked(snapshot: &Snapshot) -> Result<Vec<Value>>
 pub(super) fn reconcile_selected_locked(snapshot: &Snapshot, record: Value) -> Result<()> {
     reconcile_active_records_locked(snapshot, vec![record]).map(drop)
 }
-fn reconcile_active_records_locked(
+pub(super) fn reconcile_active_records_locked(
     snapshot: &Snapshot,
     bindings: Vec<Value>,
 ) -> Result<Vec<Value>> {
