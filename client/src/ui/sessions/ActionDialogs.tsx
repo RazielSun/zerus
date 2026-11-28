@@ -18,6 +18,7 @@ import { targetOf } from "../../store/actions";
 import { setSetting } from "../../store/settings";
 import { sessionForks } from "../../store/sessionForks";
 import { FORK_CHECKING, FORK_HINT } from "./fork-ui";
+import { switchAvailable } from "./switch-ui";
 import { tr, trc } from "../../i18n";
 import { readCleanupOffer, waitForCleanupOffer, type CleanupProgram } from "./termination-offer";
 import { TerminationPrograms } from "./TerminationPrograms";
@@ -26,6 +27,7 @@ import { captureUntrackedShell, untrackedShell, UNVERIFIED_SHELL } from "../../s
 import type { Action } from "../../types";
 
 const ForkDialog = lazy(() => import("./ForkDialog"));
+const SwitchDialog = lazy(() => import("./SwitchDialog"));
 
 // The guarded session actions: the entries both menus share, the Rename,
 // Terminate, Forget (saved or archived), Start fresh and selection dialogs.
@@ -113,6 +115,16 @@ export function actionEntries(s: Session, details?: Details, options: { context?
         send({ type: "open", kind: "forget", ...opening });
       },
     },
+  };
+}
+
+/** Switch: a new session with another agent or account continues this session's work. */
+export function switchEntry(s: Session): Item {
+  const row = snapshotOf(s);
+  const available = switchAvailable(row, !computerOffline(s.computer), updating(s.computer, s.name));
+  return { label: tr("Switch agent or account…"), icon: "user-round-cog", disabled: !available,
+    hint: tr("Continue this work in a new session with another agent or account"),
+    action: () => { if (available) send({ type: "open", kind: "switch", row }); },
   };
 }
 
@@ -492,10 +504,11 @@ export function ActionDialogs() {
     });
   });
   return (
-    <dialog class="dlg" ref={el} role={open()?.kind === "rename" || open()?.kind === "fork" || !open() ? "dialog" : "alertdialog"} aria-labelledby="action-dlg-title"
-      aria-describedby={open() && open()?.kind !== "rename" && open()?.kind !== "fork" ? "action-dlg-body" : undefined} style={{ width: open()?.kind === "fork" ? "480px" : "460px" }} onClose={closeDialog}>
+    <dialog class="dlg" ref={el} role={open()?.kind === "rename" || open()?.kind === "fork" || open()?.kind === "switch" || !open() ? "dialog" : "alertdialog"} aria-labelledby="action-dlg-title"
+      aria-describedby={open() && open()?.kind !== "rename" && open()?.kind !== "fork" && open()?.kind !== "switch" ? "action-dlg-body" : undefined} style={{ width: open()?.kind === "fork" || open()?.kind === "switch" ? "480px" : "460px" }} onClose={closeDialog}>
       <Show when={open()} keyed>
-        {(p) => (p.kind === "fork" ? <ForkDialog row={p.row} details={p.details} close={closeDialog} /> : p.kind === "rename" ? <RenameDialog row={p.row} close={closeDialog} />
+        {(p) => (p.kind === "fork" ? <ForkDialog row={p.row} details={p.details} close={closeDialog} />
+          : p.kind === "switch" ? <SwitchDialog row={p.row} close={closeDialog} /> : p.kind === "rename" ? <RenameDialog row={p.row} close={closeDialog} />
           : p.kind === "fresh" ? <FreshDialog row={p.row} close={closeDialog} /> : p.kind === "forget" ? <ForgetDialog row={p.row} bound={p.bound} close={closeDialog} />
           : p.kind === "batch" ? <BatchDialog copy={p.copy} answer={p.answer} close={closeDialog} /> : p.kind === "terminate" ? <TerminateDialog row={p.row} close={closeDialog} />
           : p.kind === "archive" ? <ArchiveDialog row={p.row} close={closeDialog} />
