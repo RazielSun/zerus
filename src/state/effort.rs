@@ -216,24 +216,7 @@ fn newest_claude_catalog(record: &Value) -> Option<(Option<SystemTime>, u64, Pat
         .max_by_key(|(modified, _, _)| *modified)
 }
 
-fn claude_catalog(record: &Value) -> Vec<ModelOption> {
-    type Cached = (u64, Option<SystemTime>, Vec<ModelOption>);
-    static CACHE: OnceLock<Mutex<BTreeMap<PathBuf, Cached>>> = OnceLock::new();
-    let Some((modified, size, path)) = newest_claude_catalog(record) else {
-        return vec![];
-    };
-    let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
-    if let Some((cached_size, stamp, models)) = cache.lock().ok().as_ref().and_then(|c| c.get(&path)) {
-        if *cached_size == size && *stamp == modified {
-            return models.clone();
-        }
-    }
-    let Some(value) = File::open(&path)
-        .ok()
-        .and_then(|file| serde_json::from_reader::<_, Value>(BufReader::new(file.take(MAX_TAIL))).ok())
-    else {
-        return vec![];
-    };
+fn claude_models(value: &Value) -> Vec<ModelOption> {
     let catalog = &value["catalog"];
     if value["version"] != 2 || string(catalog, "surface") != "cc" {
         return vec![];
@@ -272,10 +255,42 @@ fn claude_catalog(record: &Value) -> Vec<ModelOption> {
             default_effort,
         });
     }
-    if let Ok(mut cached) = cache.lock() {
-        cached.insert(path, (size, modified, models.clone()));
-    }
     models
+}
+
+fn claude_catalog_snapshot_observed(record: &Value, after: impl FnOnce()) -> (Vec<ModelOption>, bool) {
+    type Cached = (u64, Option<SystemTime>, Vec<ModelOption>, Option<f64>);
+    static CACHE: OnceLock<Mutex<BTreeMap<PathBuf, Cached>>> = OnceLock::new();
+    let Some((modified, size, path)) = newest_claude_catalog(record) else {
+        return (vec![], true);
+    };
+    let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+    let cached = cache.lock().ok().and_then(|entries| entries.get(&path).cloned());
+    let (models, stale_at) = match cached {
+        Some((cached_size, stamp, models, stale_at)) if cached_size == size && stamp == modified => (models, stale_at),
+        _ => {
+            let Some(value) = File::open(&path)
+                .ok()
+                .and_then(|file| serde_json::from_reader::<_, Value>(BufReader::new(file.take(MAX_TAIL))).ok())
+            else {
+                return (vec![], true);
+            };
+            let stale_at = value["staleAt"].as_f64().filter(|stale| stale.is_finite());
+            let models = claude_models(&value);
+            if let Ok(mut entries) = cache.lock() {
+                entries.insert(path, (size, modified, models.clone(), stale_at));
+            }
+            (models, stale_at)
+        }
+    };
+    after();
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs_f64() * 1000.0;
+    let unavailable = models.is_empty() || stale_at.is_none_or(|stale| stale <= now);
+    (models, unavailable)
+}
+
+fn claude_catalog(record: &Value) -> Vec<ModelOption> {
+    claude_catalog_snapshot_observed(record, || {}).0
 }
 
 fn history(record: &Value) -> Settings {
@@ -787,33 +802,24 @@ pub(super) fn pending_catalog_available(record: &Value) -> bool {
     !catalog(record).is_empty()
 }
 
-fn claude_catalog_unavailable(record: &Value) -> bool {
-    if claude_catalog(record).is_empty() {
-        return true;
-    }
-    let Some((_, _, path)) = newest_claude_catalog(record) else {
-        return true;
-    };
-    let Some(value) = File::open(path)
-        .ok()
-        .and_then(|file| serde_json::from_reader::<_, Value>(BufReader::new(file.take(MAX_TAIL))).ok())
-    else {
-        return true;
-    };
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs_f64() * 1000.0;
-    value["staleAt"].as_f64().is_none_or(|stale| !stale.is_finite() || stale <= now)
-}
-
-pub(super) fn account_models(provider: &str, home: &Path) -> Value {
+fn account_models_observed(provider: &str, home: &Path, after: impl FnOnce()) -> Value {
     let record = json!({"agent":provider,"agent_home":home});
-    let models = catalog(&record);
+    let (models, unavailable) = if provider == "claude" {
+        claude_catalog_snapshot_observed(&record, after)
+    } else {
+        (catalog(&record), false)
+    };
     let mut result = json!({"models":models.iter().take(64).map(|m| json!({"id":m.id,"label":m.label,
         "effort_options":m.efforts,"default_effort":m.default_effort})).collect::<Vec<_>>(),
         "truncated":models.len()>64});
     if provider == "claude" {
-        result["catalog_unavailable"] = json!(claude_catalog_unavailable(&record));
+        result["catalog_unavailable"] = json!(unavailable);
     }
     result
+}
+
+pub(super) fn account_models(provider: &str, home: &Path) -> Value {
+    account_models_observed(provider, home, || {})
 }
 
 fn settings_reason(record: &Value, models: &[ModelOption]) -> &'static str {
@@ -3647,6 +3653,25 @@ mod tests {
         assert_eq!(options(&record, "claude-haiku-5-5").len(), 5);
         assert!(options(&record, "claude-haiku-4-5").is_empty());
         assert!(catalog(&json!({"agent":"claude","agent_home":home.path().join("missing")})).is_empty());
+    }
+
+    #[test]
+    fn claude_catalog_models_and_availability_survive_a_refresh_boundary() {
+        for (initial_stale, replacement_stale) in [(false, true), (true, false)] {
+            let home = claude_home();
+            let path = home.path().join("cache/model-catalog/org-0123456789ab-cc.json");
+            let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_millis() as i64;
+            let mut original: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            original["staleAt"] = json!(if initial_stale { 0 } else { now + 60_000 });
+            fs::write(&path, original.to_string()).unwrap();
+            let result = account_models_observed("claude", home.path(), || {
+                let mut replacement: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                replacement["staleAt"] = json!(if replacement_stale { 0 } else { now + 60_000 });
+                fs::write(&path, replacement.to_string()).unwrap();
+            });
+            assert!(!result["models"].as_array().unwrap().is_empty());
+            assert_eq!(result["catalog_unavailable"], initial_stale, "{initial_stale} -> {replacement_stale}");
+        }
     }
 
     #[test]
