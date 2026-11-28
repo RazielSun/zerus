@@ -42,5 +42,5 @@ Drafts create no task documents or member worktrees. Do not create planned
 tasks with hgs task add. Approval freezes the draft; wait for confirmed
 publication and phase acceptance. Approval requires the person's authority.
 Keep an uncertain task on its original receipt. The service applies Auto
-policy. Phase 0 remains
-the intake queue. Your queue and report duties are in hgs guide team-lead.
+policy. Phase 0 remains the intake queue. See hgs guide team-lead for your
+queue and report duties.
