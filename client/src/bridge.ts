@@ -854,11 +854,15 @@ export const createDirectory = (computer: ComputerId, path: string) => desktopNe
 type ClaudeGatewaySelection = { enabled: boolean; port: number; model: string };
 export interface ClaudeGatewayView {
   status: "not_detected" | "unconfigured" | "ready";
-  reason: "no_listener" | "missing_profile" | "disabled" | "messages_unavailable" | "route_unverified" | "credential_unavailable" | "verified";
-  profile: { revision: string; selection: ClaudeGatewaySelection } | null;
+  reason: "no_listener" | "missing_profile" | "disabled" | "messages_unavailable" | "route_unverified" | "credential_unavailable" | "verified" | "owner_confirmed";
+  profile: { revision: string; selection: ClaudeGatewaySelection; owner_confirmation?: string } | null;
   default_port: number;
+  confirmation_reference?: string | null;
 }
-type ClaudeGatewayRead = { op: "status" } | { op: "set"; expected_revision: string | null; selection: ClaudeGatewaySelection };
+type ClaudeGatewayRead = { op: "status" }
+  | { op: "set"; expected_revision: string | null; selection: ClaudeGatewaySelection }
+  | { op: "confirm_route"; expected_revision: string;
+    decision: { action: "confirm"; credential_reference: string } | { action: "revoke" } };
 type ClaudeGatewayLaunch = { op: "launch"; revision: string; directory: string; launch_id: string };
 export function claudeGateway(request: ClaudeGatewayRead): Promise<ClaudeGatewayView>;
 export function claudeGateway(request: ClaudeGatewayLaunch): Promise<{ launch_id: string }>;

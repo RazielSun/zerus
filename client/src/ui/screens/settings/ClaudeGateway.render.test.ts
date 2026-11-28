@@ -66,6 +66,39 @@ it("opts in explicitly and saves the exact base revision", async () => {
   expect(services.folder).not.toHaveBeenCalled();
 });
 
+it("requires an explicit confirmation of the saved route and permits revocation", async () => {
+  const reference = "a".repeat(64);
+  const newRevision = "6f576b2d-e532-4f00-8f05-a1f1a913a7ab";
+  const pending: ClaudeGatewayView = { ...ready, status: "unconfigured", reason: "route_unverified",
+    confirmation_reference: reference };
+  const confirmed: ClaudeGatewayView = { ...ready, reason: "owner_confirmed",
+    profile: { selection, revision: newRevision, owner_confirmation: reference } };
+  const host = mount(pending);
+  await loaded(host, "Unconfigured");
+  expect(host.textContent).toContain("fallback disabled");
+  expect(button(host, "Start test session").disabled).toBe(true);
+  expect(services.profile.mock.calls).toEqual([[{ op: "status" }]]);
+  const model = host.querySelector<HTMLInputElement>("#omniroute-model")!;
+  model.value = "codex/change";
+  model.dispatchEvent(new Event("input", { bubbles: true }));
+  expect(button(host, "Confirm route").disabled).toBe(true);
+  model.value = selection.model;
+  model.dispatchEvent(new Event("input", { bubbles: true }));
+  services.profile.mockResolvedValueOnce(confirmed);
+  button(host, "Confirm route").click();
+  await loaded(host, "Ready (owner-confirmed)");
+  expect(services.profile).toHaveBeenLastCalledWith({ op: "confirm_route", expected_revision: revision,
+    decision: { action: "confirm", credential_reference: reference } });
+  expect(button(host, "Start test session").disabled).toBe(false);
+  services.profile.mockResolvedValueOnce(pending);
+  button(host, "Revoke confirmation").click();
+  await loaded(host, "Unconfigured");
+  expect(services.profile).toHaveBeenLastCalledWith({ op: "confirm_route", expected_revision: newRevision,
+    decision: { action: "revoke" } });
+  expect(button(host, "Start test session").disabled).toBe(true);
+  expect(services.folder).not.toHaveBeenCalled();
+});
+
 it("requests one disposable launch from a Ready revision after the folder picker returns", async () => {
   const host = mount(ready);
   await loaded(host, "Ready");

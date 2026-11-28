@@ -145,7 +145,7 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
        hgs [@host] wait begin|ack|finish|cancel|list|check-provider --json   explicit independent-agent waits (JSON stdin)
        hgs [@host] terminal <session> --json scoped terminal screen/input
        hgs [@host] AGENT DIRECTORY --new -n TAG -d --launch-id UUID
-       hgs account claude-gateway status|set --json   local experimental OmniRoute profile
+       hgs account claude-gateway status|set|confirm-route --json   local experimental OmniRoute profile
        hgs account claude-gateway launch DIRECTORY --profile-revision UUID --launch-id UUID
        claude-omniroute-profile-v1
        hgs [@host] session-action <session> --json scoped native lifecycle action

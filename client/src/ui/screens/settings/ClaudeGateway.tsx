@@ -24,6 +24,7 @@ export function ClaudeGatewaySection() {
       : enabled() || !!model() || port() !== String(view()?.default_port);
   };
   const canLaunch = () => view()?.status === "ready" && !!view()?.profile?.selection.enabled && !dirty() && !busy();
+  const canConfirm = () => !!view()?.confirmation_reference && !dirty() && !busy();
 
   const show = (next: ClaudeGatewayView) => batch(() => {
     const saved = next.profile?.selection;
@@ -57,6 +58,16 @@ export function ClaudeGatewaySection() {
     const next = await claudeGateway({ op: "set", expected_revision, selection: selection() });
     if (active) show(next);
   });
+  const confirmRoute = (confirm: boolean) => void perform(async () => {
+    if (dirty()) return;
+    const expected_revision = view()?.profile?.revision;
+    const credential_reference = view()?.confirmation_reference;
+    if (!expected_revision || (confirm ? !credential_reference : !view()?.profile?.owner_confirmation)) return;
+    const next = await claudeGateway({ op: "confirm_route", expected_revision,
+      decision: confirm && credential_reference ? { action: "confirm", credential_reference } : { action: "revoke" },
+    });
+    if (active) show(next);
+  });
   const launch = () => {
     const revision = view()?.profile?.revision;
     if (!revision || !canLaunch()) return;
@@ -75,7 +86,7 @@ export function ClaudeGatewaySection() {
     switch (view()?.status) {
       case "not_detected": return tr("Not detected");
       case "unconfigured": return tr("Unconfigured");
-      case "ready": return tr("Ready");
+      case "ready": return view()?.reason === "owner_confirmed" ? tr("Ready (owner-confirmed)") : tr("Ready");
       default: return busy() ? tr("Checking…") : "";
     }
   };
@@ -104,9 +115,18 @@ export function ClaudeGatewaySection() {
         <TextInput id="omniroute-model" class="field mono" placeholder="codex/<model>" maxLength={102}
           spellcheck={false} value={model()} disabled={busy() || !view()} onInput={(e) => setModel(e.currentTarget.value)} />
       </Row>
+      <Show when={view()?.confirmation_reference}>
+        <p class="set-hint">{tr("Confirm only if this gateway routes the exact saved model through OpenAI Responses with fallback disabled.")}</p>
+      </Show>
       <Actions>
         <button type="button" class="btn" disabled={busy() || !inTauri()} onClick={refresh}>{tr("Refresh")}</button>
         <button type="button" class="btn" disabled={busy() || !view() || !valid() || !dirty()} onClick={save}>{tr("Save")}</button>
+        <Show when={view()?.confirmation_reference}>
+          <button type="button" class="btn" disabled={!canConfirm()} onClick={() => confirmRoute(true)}>{tr("Confirm route")}</button>
+        </Show>
+        <Show when={view()?.profile?.owner_confirmation}>
+          <button type="button" class="btn" disabled={busy() || dirty()} onClick={() => confirmRoute(false)}>{tr("Revoke confirmation")}</button>
+        </Show>
         <button type="button" class="btn primary" disabled={!canLaunch()} onClick={launch}>{tr("Start test session")}</button>
       </Actions>
       <Show when={message()}><p role="status" class="set-hint">{message()}</p></Show>
