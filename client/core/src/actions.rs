@@ -148,6 +148,16 @@ pub enum Action {
         #[serde(default)]
         archive_id: Option<String>,
     },
+    /// `hgs switch NAME --agent A [--account ID] -n TAG [--keep]
+    /// [--expected-run-id R]`: the session's work continues in a new session
+    /// with another agent or account; the session is archived unless kept.
+    Switch {
+        agent: String,
+        #[serde(default)]
+        account_id: Option<String>,
+        tag: String,
+        archive: bool,
+    },
     /// `hgs compact-context NAME --json` (`requestCompactContext`): the
     /// agent's native /compact. Its receipt's `request_id` is the compaction
     /// a waiting message names (compact-to-send).
@@ -763,6 +773,24 @@ pub fn invocation(
                 ]);
             }
             (args, None, 60, 90, None)
+        }
+        Action::Switch { agent, account_id, tag, archive } => {
+            if let Some(problem) = tag_problem(tag) {
+                return Err(problem.into());
+            }
+            let mut args = vec!["switch".to_owned(), name, "--agent".to_owned(), agent.clone()];
+            if let Some(account) = account_id.as_ref().filter(|id| !id.is_empty()) {
+                args.extend(["--account".to_owned(), account.clone()]);
+            }
+            args.extend(["-n".to_owned(), tag.clone()]);
+            if !archive {
+                args.push("--keep".to_owned());
+            }
+            if !target.run_id.is_empty() {
+                args.extend(["--expected-run-id".to_owned(), target.run_id.clone()]);
+            }
+            // The stop, the archive and the new launch, each bounded.
+            (args, None, 90, 120, None)
         }
         Action::CompactContext => {
             if target.run_id.is_empty() || target.conversation_id.is_empty() {
@@ -3935,6 +3963,24 @@ mod tests {
         ] {
             assert_eq!(classify(&t, &stage, &inv, exit), failed(detail));
         }
+    }
+
+    #[test]
+    fn switch_invocation_names_target_and_archive_choice() {
+        let switch = |account: Option<&str>, archive: bool| Action::Switch {
+            agent: "kimi".into(), account_id: account.map(str::to_owned), tag: "next".into(), archive,
+        };
+        let inv = invocation(&target(""), &switch(None, true), "u").unwrap();
+        assert_eq!(inv.args, ["switch", "claude/sample-project/review", "--agent", "kimi", "-n", "next",
+                              "--expected-run-id", "run-1"]);
+        assert_eq!(inv.stdin, None);
+        let kept = invocation(&target("mac"), &switch(Some("work"), false), "u").unwrap();
+        assert_eq!(kept.args, ["@mac", "switch", "claude/sample-project/review", "--agent", "kimi", "--account", "work",
+                               "-n", "next", "--keep", "--expected-run-id", "run-1"]);
+        let bad = Action::Switch { agent: "kimi".into(), account_id: None, tag: "a/b".into(), archive: true };
+        assert!(invocation(&target(""), &bad, "u").is_err());
+        let refused = Exit::Code { code: 1, stdout: Vec::new(), stderr: "hgs: claude/sample-project/review: agent is busy\n".into() };
+        assert!(matches!(classify(&target(""), &switch(None, true), &inv, refused), Outcome::Failed { .. }));
     }
 
     #[test]

@@ -79,6 +79,7 @@ pub(super) fn action(action: &Action) -> &'static str {
         | Action::SendWhenNativeAccepts { .. } => zerus_client_core::source!("Send message"),
         Action::StopProcess { .. } => zerus_client_core::source!("Stop process"),
         Action::Fork { .. } => zerus_client_core::source!("Fork session"),
+        Action::Switch { .. } => zerus_client_core::source!("Switch agent or account"),
         Action::StageFiles { .. } => zerus_client_core::source!("Transfer attachments"),
         Action::SendNow { .. } => zerus_client_core::source!("Send queued message"),
         Action::RemoveQueued { .. } => zerus_client_core::source!("Remove queued message"),

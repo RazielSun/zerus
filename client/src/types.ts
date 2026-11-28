@@ -471,6 +471,8 @@ export type Action =
   | { kind: "kill" }
   | { kind: "terminate_shell"; identity: UntrackedShellIdentity }
   | { kind: "start_fresh" }
+  /** `hgs switch`: a new session with another agent or account studies this one's work. */
+  | { kind: "switch"; agent: string; account_id: string | null; tag: string; archive: boolean }
   | { kind: "forget" }
   | { kind: "forget_binding" }
   | { kind: "restore"; archive_id: string }
