@@ -412,9 +412,22 @@ function AttachmentCard(props: { file: ItemAttachment; scope?: AttachmentScope }
     onCleanup(() => previews.hide(now.computer, now.ref));
   }));
   const handoff = createImageHandoff();
-  const cardIdentity = () => JSON.stringify([props.file.request_id, props.file.index, target()]);
+  const cardIdentity = () => ({
+    request: props.file.request_id,
+    index: props.file.index,
+    name: props.file.name,
+    mime: props.file.mime,
+    meta: props.file.meta,
+    target: target(),
+  });
   createEffect(on(cardIdentity, (now, previous) => {
-    if (now !== previous) handoff.reset();
+    if (!previous || JSON.stringify(now) === JSON.stringify(previous)) return;
+    const sameFile = now.index === previous.index && now.name === previous.name
+      && now.mime === previous.mime && now.meta === previous.meta;
+    const bindingOnly = sameFile && now.request !== previous.request
+      && (!now.request || !previous.request)
+      && Boolean(now.target) !== Boolean(previous.target);
+    if (!bindingOnly) handoff.reset();
   }));
   const localPath = () => isImage() ? props.file.preview_path : undefined;
   createEffect(on(localPath, (path) => {
