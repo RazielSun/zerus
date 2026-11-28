@@ -163,6 +163,8 @@ mod windows_shell;
 mod worktree_cleanup;
 #[cfg(feature = "live")]
 mod worktree_policy;
+#[cfg(feature = "live")]
+mod claude_gateway;
 
 use tauri::{AppHandle, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
@@ -1737,6 +1739,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         analytics::analytics_save_review,
         approvals::approvals_list,
         approvals::approvals_detail,
+        claude_gateway::claude_gateway,
         worktree_policy::worktree_policy_view,
         worktree_policy::worktree_policy_read,
         worktree_policy::worktree_policy_choose,

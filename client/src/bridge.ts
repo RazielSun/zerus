@@ -851,6 +851,21 @@ export const listDirectories = (computer: ComputerId, path: string, hidden: bool
 /** New folder in the folder browser: its receipt. A lost one is read again, never sent again. */
 export const createDirectory = (computer: ComputerId, path: string) => desktopNewSession<Record<string, unknown>>("create_directory", { computer, path });
 /** The system folder dialog on this computer; null when cancelled. */
+type ClaudeGatewaySelection = { enabled: boolean; port: number; model: string };
+export interface ClaudeGatewayView {
+  status: "not_detected" | "unconfigured" | "ready";
+  reason: "no_listener" | "missing_profile" | "disabled" | "messages_unavailable" | "route_unverified" | "credential_unavailable" | "verified";
+  profile: { revision: string; selection: ClaudeGatewaySelection } | null;
+  default_port: number;
+}
+type ClaudeGatewayRead = { op: "status" } | { op: "set"; expected_revision: string | null; selection: ClaudeGatewaySelection };
+type ClaudeGatewayLaunch = { op: "launch"; revision: string; directory: string; launch_id: string };
+export function claudeGateway(request: ClaudeGatewayRead): Promise<ClaudeGatewayView>;
+export function claudeGateway(request: ClaudeGatewayLaunch): Promise<{ launch_id: string }>;
+export function claudeGateway(request: ClaudeGatewayRead | ClaudeGatewayLaunch) {
+  return desktop<ClaudeGatewayView | { launch_id: string }>("claude_gateway", { request });
+}
+
 export const pickLocalFolder = (start: string) => desktopNewSession<string | null>("pick_local_folder", { start });
 export const localFolderExists = (path: string) => desktopNewSession<boolean>("local_folder_exists", { path });
 /** The folder's OpenCode model catalog; `name` words an older computer's update text. */
