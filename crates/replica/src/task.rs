@@ -897,7 +897,9 @@ impl TaskDoc {
             execution,
         };
         view.review_assignment = match self.report_review_assignment() {
-            Some(decision) if view.review_report().and_then(|at| ids.get(at)) == Some(&decision.report) => {
+            Some(decision)
+                if view.review_report().and_then(|at| ids.get(at)) == Some(&decision.report) =>
+            {
                 decision.assignment
             }
             _ => assignment,
@@ -1247,7 +1249,12 @@ impl TaskDoc {
     fn report_review_assignment(&self) -> Option<ReportReviewAssignment> {
         decode::<ReportReviewAssignment>(&self.fields(), REPORTED_REVIEW)
             .ok()
-            .filter(|value| value.assignment.as_ref().is_none_or(|assignment| assignment.check().is_ok()))
+            .filter(|value| {
+                value
+                    .assignment
+                    .as_ref()
+                    .is_none_or(|assignment| assignment.check().is_ok())
+            })
     }
 
     pub fn set_review_assignment(
@@ -1294,15 +1301,22 @@ impl TaskDoc {
         now: i64,
     ) -> Result<()> {
         if self.revision() != revision {
-            return Err(Error::new("The task changed. Refresh before choosing a reviewer."));
+            return Err(Error::new(
+                "The task changed. Refresh before choosing a reviewer.",
+            ));
         }
         let (view, log_ids) = self.view_with_history_ids()?;
-        let report = view.review_report().and_then(|at| log_ids.get(at))
+        let report = view
+            .review_report()
+            .and_then(|at| log_ids.get(at))
             .ok_or_else(|| Error::new("Only a settled ordinary task report can be classified."))?;
         if let Some(assignment) = assignment {
             assignment.check()?;
         }
-        let decision = ReportReviewAssignment { report: report.clone(), assignment: assignment.cloned() };
+        let decision = ReportReviewAssignment {
+            report: report.clone(),
+            assignment: assignment.cloned(),
+        };
         let fields = self.fields();
         let has_queued = fields.get(QUEUED_REVIEW).is_some();
         if !has_queued && self.report_review_assignment().as_ref() == Some(&decision) {
@@ -1318,9 +1332,18 @@ impl TaskDoc {
     }
 
     pub(crate) fn record_quick_review(
-        &self, decision: &crate::quick_review::Decision, actor: &Actor, now: i64,
+        &self,
+        decision: &crate::quick_review::Decision,
+        actor: &Actor,
+        now: i64,
     ) -> Result<()> {
-        let entry = self.log("quick_review", actor, now, &Self::quick_review_log(decision), None)?;
+        let entry = self.log(
+            "quick_review",
+            actor,
+            now,
+            &Self::quick_review_log(decision),
+            None,
+        )?;
         entry.insert("quick_review", serde_json::to_string(decision)?)?;
         self.commit()
     }
