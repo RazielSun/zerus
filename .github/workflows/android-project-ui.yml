@@ -175,6 +175,7 @@ jobs:
             runtime_package="${runtime_pin%%=*}"
             runtime_version="${runtime_pin#*=}"
             runtime_candidate="$(apt-cache policy "$runtime_package" | awk '/Candidate:/ {print $2}')"
+            printf '%s expected=%s actual=%s\n' "$runtime_package" "$runtime_version" "$runtime_candidate"
             test "$runtime_candidate" = "$runtime_version"
           done
           sudo apt-get install --yes --no-install-recommends "${runtime_pins[@]}"
