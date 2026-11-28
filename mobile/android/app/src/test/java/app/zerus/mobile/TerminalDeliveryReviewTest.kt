@@ -76,6 +76,10 @@ class TerminalDeliveryReviewTest {
         // Regression 3: a blocker replaced on A is a no-op even at the current generation.
         val next = original.copy(requestId = "22222222-2222-4222-8222-222222222222")
         assertFalse(TerminalBlocker.allowed(original, afterRoundTrip, afterRoundTrip, targetA, terminalVisible = true, outgoing = listOf(next)))
+        // Same request id but a changed row (status/error/content) is also a no-op — full row identity.
+        val changedRow = original.copy(error = "New receipt error")
+        assertFalse(TerminalBlocker.allowed(original, afterRoundTrip, afterRoundTrip, targetA, terminalVisible = true, outgoing = listOf(changedRow)))
+        assertFalse(TerminalBlocker.allowed(original, afterRoundTrip, afterRoundTrip, targetA, terminalVisible = true, outgoing = listOf(original.copy(status = "submitted"))))
         // Navigation to B and a closed Terminal both reject, independent of generation.
         assertFalse(TerminalBlocker.allowed(original, captured, captured, targetB, terminalVisible = true, outgoing = listOf(original)))
         assertFalse(TerminalBlocker.allowed(original, captured, captured, targetA, terminalVisible = false, outgoing = listOf(original)))
@@ -84,27 +88,51 @@ class TerminalDeliveryReviewTest {
         assertFalse(TerminalBlocker.allowed(moved, captured, captured, targetA, terminalVisible = true, outgoing = listOf(moved)))
     }
 
-    @Test fun staleTerminalDismissNeverReachesTheDurableWriteWhileAFreshOneDoes() = runBlocking {
+    @Test fun terminalReviewEntryRejectsStaleAndChangedBlockersAndRunsFreshEffects() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
-            val state = MessageState(drafts = listOf(editor), outgoing = listOf(original))
+            val buffer = TerminalBuffer(target, "binding", "buffered input")
+            val state = MessageState(drafts = listOf(editor), outgoing = listOf(original), terminalBuffers = listOf(buffer))
             val actor = OrderedStatePersistence(state, scope, { }, Dispatchers.Unconfined)
-            // Mirrors ZerusViewModel.dismissOutgoing's terminal-scoped entry: the generation+blocker
-            // gate runs before the durable write that actually mutates state.
-            suspend fun dismissEntry(capturedGeneration: Long, currentGeneration: Long): MessageState =
-                if (!TerminalBlocker.allowed(original, capturedGeneration, currentGeneration, target, terminalVisible = true, actor.state.value.outgoing)) {
-                    actor.state.value
-                } else {
-                    actor.durable({ MessageChanges.dismissOutgoing(it, original) })
-                }
-            // Stale A -> B -> A callback: the entry returns before any durable write; nothing changes.
-            assertFalse(dismissEntry(capturedGeneration = 0L, currentGeneration = 2L).outgoing.single().deliveryDismissed)
-            assertEquals(state, actor.durableState)
-            // Fresh callback after returning: proceeds through the real durable write.
-            val dismissed = dismissEntry(capturedGeneration = 2L, currentGeneration = 2L)
-            assertTrue(dismissed.outgoing.single().deliveryDismissed)
-            assertFalse(dismissed.outgoing.single().blocksSending)
-            assertEquals(editor, dismissed.drafts.single())
+
+            var reads = 0
+            var writes = 0
+            var currentGen = 0L
+            var selectedTarget: Target? = target
+            var terminalVisible = true
+            var outgoing: List<OutgoingMessage> = listOf(original)
+
+            val review = TerminalDeliveryReview(
+                currentGeneration = { currentGen },
+                selectedTarget = { selectedTarget },
+                terminalVisible = { terminalVisible },
+                outgoing = { outgoing },
+                checkDelivery = { reads++ },
+                persist = { reduce -> writes++; actor.durable(reduce) })
+
+            // Stale A -> B -> A callback: captured generation 0, current 2 — zero reads, zero writes.
+            currentGen = 2L
+            review.check(original, capturedGeneration = 0L)
+            review.dismiss(original, capturedGeneration = 0L)
+            assertEquals(0, reads); assertEquals(0, writes)
+            assertFalse(actor.durableState.outgoing.single().deliveryDismissed)
+
+            // Changed blocker under the same UUID: a different row is now the blocker — zero effects.
+            outgoing = listOf(original.copy(error = "New receipt error"))
+            review.check(original, capturedGeneration = 2L)
+            review.dismiss(original, capturedGeneration = 2L)
+            assertEquals(0, reads); assertEquals(0, writes)
+
+            // Fresh render: the current blocker matches — Check reads once, Dismiss writes once.
+            outgoing = listOf(original)
+            review.check(original, capturedGeneration = 2L)
+            assertEquals(1, reads)
+            review.dismiss(original, capturedGeneration = 2L)
+            assertEquals(1, writes)
+            assertTrue(actor.durableState.outgoing.single().deliveryDismissed)
+            assertFalse(actor.durableState.outgoing.single().blocksSending)
+            assertEquals(listOf(editor), actor.durableState.drafts)
+            assertEquals(listOf(buffer), actor.durableState.terminalBuffers)
         } finally { scope.cancel() }
     }
 

@@ -18,11 +18,11 @@ object TerminalBlocker {
         return matches(message, selectedTarget, terminalVisible, outgoing)
     }
 
-    /** True only when [message] is still the exact outgoing original blocking the currently open Terminal. */
+    /** True only when [message] is still the exact current blocking row (full row equality, not just request id). */
     fun matches(message: OutgoingMessage, selectedTarget: Target?, terminalVisible: Boolean, outgoing: List<OutgoingMessage>): Boolean {
         val target = selectedTarget ?: return false
         if (!terminalVisible || !message.belongsTo(target)) return false
-        val blocker = outgoing.lastOrNull { it.belongsTo(target) && it.blocksSending }
-        return blocker?.requestId == message.requestId
+        val blocker = outgoing.lastOrNull { it.belongsTo(target) && it.blocksSending } ?: return false
+        return blocker == message
     }
 }
