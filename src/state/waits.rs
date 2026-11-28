@@ -142,7 +142,10 @@ fn begin(db: &mut Connection, input: &Value, owner: &Value) -> anyhow::Result<Va
         let recorded = Reference::parse(text(&old, "producer_reference"))
             .map_err(|_| anyhow::anyhow!("Wait request identity changed"))?;
         let same_producer = durable_producer(&recorded).map_or_else(
-            || old["producer"] == payload["producer"],
+            || {
+                old["producer"] == payload["producer"]
+                    && (recorded.session.is_empty() || recorded.session == producer.session)
+            },
             |recorded_id| producer_id == Some(recorded_id),
         );
         ensure!(
@@ -175,7 +178,8 @@ fn begin(db: &mut Connection, input: &Value, owner: &Value) -> anyhow::Result<Va
         uuid::Uuid::new_v4().simple(),
         uuid::Uuid::new_v4().simple()
     );
-    let producer_identity = producer_id.map_or_else(|| payload["producer"].clone(), |id| json!(id));
+    let producer_identity =
+        producer_id.map_or_else(|| json!([payload["producer"], producer.session]), |id| json!(id));
     let declaration_digest = format!(
         "{:x}",
         Sha256::digest(
