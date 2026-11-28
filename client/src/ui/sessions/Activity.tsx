@@ -412,7 +412,7 @@ function AttachmentCard(props: { file: ItemAttachment; scope?: AttachmentScope }
     onCleanup(() => previews.hide(now.computer, now.ref));
   }));
   const handoff = createImageHandoff();
-  const cardIdentity = () => JSON.stringify([target(), props.file.preview_path]);
+  const cardIdentity = () => JSON.stringify([props.file.request_id, props.file.index, target()]);
   createEffect(on(cardIdentity, (now, previous) => {
     if (now !== previous) handoff.reset();
   }));
@@ -603,10 +603,10 @@ function ItemBody(props: { item: ActivityItem; scope?: AttachmentScope }) {
       <Show when={it().code}><pre class="act-code mono">{it().code}</pre></Show>
       <Show when={it().attachments}>
         <div class="act-attachments" classList={{ "act-outbox-files": !!it().outbox }}>
-          <For each={it().attachments?.map((file, index) => JSON.stringify([file.request_id, index, file.name, file.preview_path ?? ""]))}>{(_key, index) => (
-            // Reserve the same card geometry before its delivery receipt arrives.
-            // A missing request remains read-only; it never authorizes a file read.
-            <AttachmentCard file={it().attachments![index()]} scope={props.scope} />
+          <For each={it().attachments?.map((_, index) => index)}>{(index) => (
+            // Metadata arriving through the receipt must not replace the card's DOM node.
+            // AttachmentCard resets its guarded state if the request or index changes.
+            <AttachmentCard file={it().attachments![index]} scope={props.scope} />
           )}</For>
         </div>
       </Show>

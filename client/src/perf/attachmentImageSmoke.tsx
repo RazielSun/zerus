@@ -48,17 +48,22 @@ async function decoded(expected = path) {
 async function run() {
   const dispose = render(() => <OutgoingMessage item={item()} scope={scope} />, root);
   await decoded();
+  const sentCard = root.querySelector(".att-card")!;
+  const sentImage = root.querySelector(".att-thumb img")!;
   stage = "native echo";
   setItem({ ...item(), attachments: [file] });
   await decoded();
+  if (root.querySelector(".att-card") !== sentCard || root.querySelector(".att-thumb img") !== sentImage) throw new Error("native echo replaced the working attachment DOM");
   dispose();
   root.replaceChildren();
   stage = "reopen";
   render(() => <OutgoingMessage item={item()} scope={scope} />, root);
   await decoded();
   stage = "same-mount replacement";
+  const reusedCard = root.querySelector(".att-card")!;
   setItem({ ...item(), attachments: [{ ...file, name: "second-image.png", caption: "[Image #1] second-image.png", request_id: "synthetic-image-request-b" }] });
   await decoded(secondPath);
+  if (root.querySelector(".att-card") !== reusedCard) throw new Error("the in-place attachment change replaced its card node");
   report({ failures: [], sent_image: true, native_echo: true, reopened: true, same_mount_replacement: true });
 }
 void run().catch(error => report({ failures: [String(error)] }));
