@@ -1126,9 +1126,9 @@ export const inboxRemove = (handle: number, run: string, conversation: string, m
   desktop<import("./types").InboxRemoveReply>("inbox_remove", { handle, run_id: run, conversation_id: conversation, message_id: messageId });
 export const localInspect = (handle: number, id: string) => desktop<Inspect | null>("local_inspect", { handle, id });
 /** Reads an Activity attachment into the private cache, after the reads ahead of it (composer/fetch.rs). */
-export async function attachmentFetch(computer: string, file: AttachmentRef): Promise<Fetched> {
+export async function attachmentFetch(computer: string, file: AttachmentRef, previewDigest?: string): Promise<Fetched> {
   if (!inTauri()) throw "Attachments need the desktop app.";
-  return invoke<Fetched>("attachment_fetch", { computer, file });
+  return invoke<Fetched>("attachment_fetch", { computer, file, previewDigest });
 }
 
 /** A view shows the cached copy at `path`: the cache bound keeps it until it is unpinned. */

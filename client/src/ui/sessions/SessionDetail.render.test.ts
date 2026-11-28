@@ -138,6 +138,49 @@ async function open(row: ViewRow, tab: "activity" | "processes" | "terminal" = "
   return key;
 }
 
+it("waits for fresh Claude loop state after reconnect before handing off to Terminal", async () => {
+  const row: ViewRow = { ...fixtureRow(), name: "claude/example/loops", agent: "claude", status: "scheduled",
+    caption: "Scheduled", terminal_supported: true };
+  const key = await open(row);
+  const publish = (rev: number, after: Record<string, unknown> = {}) => activity.applyActivity([{
+    computer: "", key: key.slice(1), kind: "state", payload: { rev, value: {
+      run_id: row.run_id, conversation_id: row.conversation_id, session_id: row.session_id,
+      runtime_state: "live", process_state: "running", terminal_supported: true,
+      claude_loops: [{ id: "cafecafe", mode: "fixed", next_at: null },
+        { id: "abcef012", mode: "dynamic_wakeup", next_at: Date.now() / 1000 + 600 }],
+      ...after,
+    } },
+  }]);
+  const buttons = () => [...host.querySelectorAll<HTMLButtonElement>("#icard-plan-claude-loops button")];
+  publish(2); await flush();
+  expect(buttons().map((button) => button.getAttribute("aria-label")))
+    .toEqual(["Stop loop abcef012 in Terminal", "Stop loop cafecafe in Terminal"]);
+  const stale = buttons()[0];
+  receive({ ...emptyBatch(), activity: [
+    { computer: "", key: key.slice(1), kind: "connection", payload: { ready: false } },
+    { computer: "", key: key.slice(1), kind: "connection", payload: { ready: true } },
+  ] });
+  expect(activity.summary()?.claude_loops).toEqual(expect.arrayContaining([expect.objectContaining({ id: "abcef012" })]));
+  expect(activity.currentSummary()).toBeUndefined();
+  expect(buttons()).toHaveLength(0);
+  stale.click();
+  expect(detailTab()).toBe("activity");
+
+  publish(1, { conversation_id: "other-conversation" }); await flush();
+  expect(buttons()).toHaveLength(0);
+  publish(2, { claude_loops: [{ id: "affeaffe", mode: "fixed", next_at: null }] }); await flush();
+  expect(buttons().map((button) => button.getAttribute("aria-label"))).toEqual(["Stop loop affeaffe in Terminal"]);
+  const write = vi.spyOn(bridge, "terminalWrite");
+  onTestFinished(() => write.mockRestore());
+  stale.click();
+  expect(detailTab()).toBe("activity");
+  buttons()[0].click();
+  await flush();
+  expect(detailTab()).toBe("terminal");
+  expect(host.textContent).toContain("Ask Claude in Terminal to run CronDelete for job affeaffe.");
+  expect(write).not.toHaveBeenCalled();
+});
+
 it("ignores an outdated OpenCode terminal status for the same selected row", async () => {
   const row = { ...fixtureRow(), name: "opencode/example/terminal-status", agent: "opencode" };
   const key = put(row);
@@ -1450,6 +1493,75 @@ it("shows terminal-only Send recovery in Activity and uses guarded local actions
   expect(calls.filter(call => call.command === "send_message")).toHaveLength(1);
 });
 
+
+it("shows a busy Codex text match and its native record without confirming delivery", async () => {
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.matches(".act-scroll") ? 24_000 : 400;
+  });
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
+  onTestFinished(() => { height.mockRestore(); width.mockRestore(); });
+  const row: ViewRow = { ...fixtureRow("Busy Codex"), name: "codex/example/busy", agent: "codex" };
+  const request = uuid(99902), detail = "An independently typed equal input.";
+  const scope = { run_id: row.run_id!, conversation_id: row.conversation_id! };
+  const unknown: LocalMessage = { ...scope, id: request, text: detail, status: "error", attachments: [],
+    submitted_at: 100, error: "Delivery not confirmed", uncertain: true, message_id: null,
+    submitted_text: null, source: "zerus_terminal_status", voice: null };
+  const sent: LocalMessage = { ...unknown, status: "sent", uncertain: false, error: "",
+    message_id: request, submitted_text: detail };
+  const receipt = { ...scope, request_id: request, preview: detail, queued_at: 100, attachments: [] };
+  const view = { ...sessionComposer(row), available: true, local: [] };
+  vi.mocked(bridge.composerOpen).mockResolvedValue(view);
+  const key = (await open(row)).slice(1);
+  const native = { ...scope, seq: 7, type: "UserPromptSubmit", at: 101, detail };
+  const match = { request_id: request, native_seq: 7, submitted_at: 100, has_files: false };
+  const originalRow = () => host.querySelector(`#item-local-${request}`);
+  const nativeRow = () => host.querySelector("#item-s7");
+  const disclosures = () => [...host.querySelectorAll("button")].filter(
+    button => button.textContent?.trim() === "Matched by text in the same Codex turn");
+  let rev = 1;
+  const frame = async (label: string, fields: Partial<ComposerView>, hasNative: boolean, matched: boolean, grouped: boolean) => {
+    rev++;
+    receive({ ...emptyBatch(), composer: { ...view, ...fields, rev }, activity: [
+      { computer: "", key, kind: "replace", payload: { events: hasNative ? [native] : [], cursor: hasNative ? 7 : 0 } },
+      { computer: "", key, kind: "state", payload: { rev, value: { ...scope,
+        codex_busy_activity_matches: matched ? [match] : [],
+      } } },
+    ] });
+    await vi.waitFor(() => {
+      expect(Number(!!nativeRow()) + disclosures().length, label).toBe(Number(hasNative));
+      expect(disclosures(), label).toHaveLength(Number(grouped));
+    });
+    if (hasNative && !grouped) expect(nativeRow()?.querySelector(".act-receipt")?.textContent, label).toBe("Sent");
+  };
+
+  await frame("native arrives first", {}, true, true, false);
+  await frame("submitted receipt appears", { terminal_only_outbox: [receipt] }, true, true, true);
+  await frame("submitted receipt disappears from the composer", {}, true, true, true);
+  await frame("the retained submitted receipt has no current match", {}, true, false, false);
+  await frame("a successful local send precedes its native row", { local: [sent] }, false, true, false);
+  await frame("native row arrives after successful send", { local: [sent] }, true, true, true);
+  await frame("successful send retires and the match leaves the inspection page", {}, true, false, false);
+  const filler = Array.from({ length: 51 }, (_, index) => ({
+    ...sent, id: uuid(91000 + index), message_id: uuid(91000 + index),
+    text: `Older displayed message ${index}`, submitted_at: index + 1,
+  }));
+  await frame("the placed send stays during a full page of newer rows", { local: filler }, true, true, true);
+  await frame("successful local send ages out of placement", { local: filler }, true, true, false);
+  expect(originalRow()).toBeNull();
+
+  await frame("Unknown original appears", { local: [unknown] }, true, true, true);
+  expect(originalRow()?.querySelector(".act-stamp")?.textContent).toBe("Delivery not confirmed");
+  expect(originalRow()?.querySelector(".act-receipt")).toBeNull();
+  const [disclosure] = disclosures();
+  expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+  disclosure.click();
+  expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+  expect(originalRow()?.textContent).toContain("The match does not confirm delivery of the Zerus send.");
+  expect(originalRow()?.textContent).toContain("Codex input at");
+
+  await frame("Unknown original disappears", {}, true, true, false);
+  expect(originalRow()).toBeNull();
+});
 
 it("Plan queue production Activity reveals the unmounted exact original and cancels a stale jump", async () => {
   // Happy DOM supplies geometry only. Activity, its real TanStack virtualizer,

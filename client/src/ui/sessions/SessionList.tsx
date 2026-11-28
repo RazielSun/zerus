@@ -27,7 +27,7 @@ import { running } from "../../store/batch";
 import { grouping, headerOf, moveProject, setProjectCollapsed, setProjectToShow, sortProject } from "../../store/organization";
 import { TOOL_WIDTH, clearArchiveMenuEntry, machineMenu, moveRefusal, runSelection, selectedRows, selectionContextMenu, selectionCount } from "./selection-live";
 import { anyUnmuted, barTools, splitTools, toolEntry } from "./selection-ui";
-import { actionEntries, copyEntries, freshActionEntry, muteEntry } from "./ActionDialogs";
+import { actionEntries, copyEntries, freshActionEntry, muteEntry, switchEntry } from "./ActionDialogs";
 import { markAllEntry, markAllTip, markEntry, markProjectEntry, runMarkAll } from "./mark-entries";
 import { moveEntry, openCreateProjectDialog, openDeleteProjectDialog, openRenameProjectDialog } from "./OrganizationDialogs";
 import { backgroundEntries } from "./background-menu";
@@ -194,7 +194,7 @@ function clearReadFor(s: Session) {
     if (!catalog.rows[s.key] || !online) {
       clearRead = { id, checking: false };
     } else {
-      const session: SessionRef = { computer: s.computer, key: s.catalogKey, name: s.name, archive_id: s.archiveId ?? null, session_id: s.sessionId ?? null };
+      const session: SessionRef = { computer: s.computer, key: s.catalogKey, name: s.name, archive_id: s.archiveId ?? null, session_id: s.sessionId ?? null, run_id: s.runId ?? "", conversation_id: s.conversationId ?? "" };
       const read = clearRead;
       read.pending = composerClearControl(session).then((control) => {
         read.checking = false;
@@ -228,7 +228,7 @@ function clearEntry(s: Session, prepared?: ClearRead): MenuEntry {
       if (catalog.rows[s.key]?.state !== s.state) { notify("error", tr(STATE_CHANGED), true); return; }
       if (selected) { composer.openClear(); return; }
       if (!read?.control?.enabled || clearRead?.id !== read.id) return;
-      const session: SessionRef = { computer: s.computer, key: s.catalogKey, name: s.name, archive_id: s.archiveId ?? null, session_id: s.sessionId ?? null };
+      const session: SessionRef = { computer: s.computer, key: s.catalogKey, name: s.name, archive_id: s.archiveId ?? null, session_id: s.sessionId ?? null, run_id: s.runId ?? "", conversation_id: s.conversationId ?? "" };
       const control = read.control;
       setSelectedKey(s.key);
       setSubagentOpen(undefined);
@@ -262,13 +262,14 @@ export function sessionMenu(s: Session, inspected?: import("../../types").Detail
     ...(fresh ? [fresh] : archived ? [] : [clearEntry(s, preparedClear)]),
     act.rename,
     moveEntry(s),
+    ...(archived ? [] : [switchEntry(s)]),
     { separator: true },
     ...(act.archive ? [act.archive] : []),
     act.end,
   ];
 }
 
-/** Read only the capabilities needed by this opening; folders and Fork live in the header menu. */
+/** Read only the capabilities needed by this opening; folders and Fork live in the header menu, Switch in both. */
 function openSessionMenu(e: MouseEvent, s: Session) {
   let details = s.key === selectedKey() && !subagentOpen() ? detailsFor(s, !computerOffline(s.computer), followedFor(s.key)) : undefined;
   const items = sessionMenu(s, details), read = clearRead?.id === clearReadIdentity(s) ? clearRead : undefined;

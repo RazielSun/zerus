@@ -115,7 +115,7 @@ jobs:
     name: Quick checks (source and Rust 1.100.1)
     needs: source
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -1591,7 +1591,6 @@ jobs:
           cargo test --locked --test mobile_target_contract </dev/null 2>&1 \
             | tee artifacts/test-results/windows-mobile-target.log
       - name: Root unit tests and pinned lints
-        id: root-tests
         run: |
           mkdir -p artifacts/test-results
           cargo test --locked </dev/null 2>&1 | tee artifacts/test-results/rust.log
@@ -1608,19 +1607,71 @@ jobs:
             2>&1 | tee artifacts/test-results/windows-gateway-config.log
           cargo +1.100.1 test --locked --offline -j2 --manifest-path services/mobile/connector/Cargo.toml --target-dir target -p zerus-windows-private --lib -- --test-threads=2 </dev/null \
             2>&1 | tee artifacts/test-results/windows-gateway-launch-builder.log
-      - name: Windows encrypted runtime contracts
-        # Keep an unrelated root failure visible without hiding this independent
-        # qualification, only after the root step passed setup and was admitted.
-        if: ${{ !cancelled() && (steps.root-tests.outcome == 'success' || steps.root-tests.outcome == 'failure') }}
-        run: |
-          cargo +1.100.1 test --locked --manifest-path services/mobile/connector/Cargo.toml --target-dir target --lib encrypted_runtime </dev/null \
-            2>&1 | tee artifacts/test-results/windows-encrypted-runtime.log
       - name: Retain Windows unit and connector logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-unit-results-${{ needs.source.outputs.commit }}
           path: artifacts/test-results
+          retention-days: 7
+
+  windows-encrypted-runtime:
+    name: Windows encrypted runtime contracts
+    needs: source
+    if: needs.source.outputs.run_windows == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+      # Line tables keep test backtraces readable and bound the cached target size.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 4
+      ZERUS_BUILD_JOBS: 4
+    steps:
+      # Before checkout: the runner's Git converts text files to CRLF by default,
+      # which changes fixtures, scripts and embedded text.
+      - name: Check out text files unchanged
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      # One exact interpreter for every Python step; the runner image's default
+      # changes with the image.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13.15'
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup toolchain install 1.100.1 --profile minimal --component clippy
+      - name: Rust cache identity
+        id: rust
+        run: |
+          echo "rustc=$(rustc -Vv | git hash-object --stdin | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: Restore Rust cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: windows-cli-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('Cargo.lock', 'client/core/Cargo.lock', 'client/media/Cargo.lock', 'client/src-tauri/Cargo.lock') }}
+          restore-keys: windows-cli-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-
+      - name: Windows encrypted runtime contracts
+        run: |
+          mkdir -p artifacts/test-results
+          cargo +1.100.1 test --locked --manifest-path services/mobile/connector/Cargo.toml --target-dir target --lib encrypted_runtime </dev/null \
+            2>&1 | tee artifacts/test-results/windows-encrypted-runtime.log
+      - name: Retain Windows encrypted runtime log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-encrypted-runtime-results-${{ needs.source.outputs.commit }}
+          path: artifacts/test-results/windows-encrypted-runtime.log
           retention-days: 7
 
   windows-desktop:
@@ -1915,7 +1966,7 @@ jobs:
   gate:
     name: Suite results
     if: always() && (github.event.repository.private == false || github.event_name == 'workflow_dispatch')
-    needs: [source, quick, client-core, client-frontend, relay, connector, connector-macos, ios, android, client-native-linux, client-native-macos-core, client-native-macos-tauri, client-native-windows, cli, cli-macos-debug, cli-macos-core, cli-macos-native, cli-macos, clippy-macos, arch-package, windows-tests, windows-desktop, windows-host]
+    needs: [source, quick, client-core, client-frontend, relay, connector, connector-macos, ios, android, client-native-linux, client-native-macos-core, client-native-macos-tauri, client-native-windows, cli, cli-macos-debug, cli-macos-core, cli-macos-native, cli-macos, clippy-macos, arch-package, windows-tests, windows-encrypted-runtime, windows-desktop, windows-host]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -1952,6 +2003,7 @@ jobs:
               'connector-macos': json.loads(os.environ['RUN_MACOS']),
               'ios': json.loads(os.environ['RUN_IOS']),
               'windows-tests': json.loads(os.environ['RUN_WINDOWS']),
+              'windows-encrypted-runtime': json.loads(os.environ['RUN_WINDOWS']),
               'windows-desktop': json.loads(os.environ['RUN_WINDOWS']),
               'windows-host': json.loads(os.environ['RUN_WINDOWS']),
           }

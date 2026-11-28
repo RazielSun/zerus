@@ -175,6 +175,33 @@ export function receiptFiles(id: string, files: unknown): files is EventAttachme
     && typeof file.bytes === "number" && Number.isFinite(file.bytes) && file.bytes >= 0);
 }
 
+function mergeCodexTerminalFiles(events: ActivityEvent[], receipt: ActivityEvent, request: string,
+  conversation: unknown): boolean {
+  if (typeof receipt.run_id !== "string" || !receipt.run_id || typeof receipt.conversation_id !== "string"
+    || !receipt.conversation_id || receipt.conversation_id !== conversation
+    || !receiptFiles(request, receipt.attachments) || eventAt(receipt) <= 0) return false;
+  const sameScope = (event: ActivityEvent) =>
+    event.run_id === receipt.run_id && event.conversation_id === receipt.conversation_id;
+  const native = events.flatMap((event, index) =>
+    sameScope(event) && codexTerminalReceiptId(event) === request
+    && (event.attachment_request_id === undefined || event.attachment_request_id === request) ? [index] : []);
+  const copy = events.findIndex(event => sameScope(event) && event.source === "hgs_delivery" && event.message_id === request);
+  const files = { attachments: receipt.attachments, attachment_request_id: request };
+  if (native.length === 1) {
+    const index = native[0];
+    events[index] = { ...events[index], ...files, detail: receipt.detail,
+      message_text: receipt.detail, message_text_truncated: false };
+    if (copy >= 0) events.splice(copy, 1);
+  } else if (copy >= 0) {
+    events[copy] = { ...events[copy], ...receipt, ...files };
+  } else {
+    // Without the hook's exact request binding the receipt is its own row.
+    const next = events.findIndex(event => eventAt(event) > eventAt(receipt));
+    events.splice(next < 0 ? events.length : next, 0, { ...receipt, ...files });
+  }
+  return true;
+}
+
 /**
  * Reconciles a native numbered prompt echo with its one exact delivery receipt.
  * Public receipt metadata supplies the request and index; an echoed host path
@@ -186,9 +213,9 @@ export function mergeAttachmentMessages(given: readonly ActivityEvent[], summary
   if (!receipts.length) return given;
   const events = [...given];
   const valid = receipts.filter(receipt => receipt.source === "hgs_delivery" && receipt.codex_outbox !== true && receipt.attachments?.length
-    && typeof receipt.submitted_text === "string" && receipt.submitted_text.trim()
-    && (receipt.claude_outbox === true || receipt.dsh_outbox === true
-      || echoMatchesFiles(receipt.submitted_text, receipt.attachments)));
+    && (receipt.codex_terminal === true || (typeof receipt.submitted_text === "string" && receipt.submitted_text.trim()
+      && (receipt.claude_outbox === true || receipt.dsh_outbox === true
+        || echoMatchesFiles(receipt.submitted_text, receipt.attachments)))));
   const own = (event: ActivityEvent) => event.source !== "hgs_voice" && !childEvent(event) && !event.origin
     && (!event.turn_origin || event.turn_origin === "user") && !event.inherited_from && PROMPTS.has(event.type ?? "");
   const requests = (event: ActivityEvent): string[] => [...new Set([
@@ -199,8 +226,12 @@ export function mergeAttachmentMessages(given: readonly ActivityEvent[], summary
   let changed = false;
   for (const receipt of valid) {
     const request = typeof receipt.message_id === "string" ? receipt.message_id : "";
-    const submitted = String(receipt.submitted_text).trim();
     if (!request || receipts.filter(other => other.message_id === request).length !== 1) continue;
+    if (receipt.codex_terminal === true) {
+      if (mergeCodexTerminalFiles(events, receipt, request, summary?.conversation_id)) changed = true;
+      continue;
+    }
+    const submitted = String(receipt.submitted_text).trim();
     const nativeReceipt = receipt.claude_outbox === true || receipt.dsh_outbox === true;
     if (nativeReceipt && (!receiptFiles(request, receipt.attachments)
       || receipt.attachments.some(file => file.reference !== "" && !/^\[(Image|File) #[1-9][0-9]{0,8}\]$/.test(file.reference ?? "")))) continue;
@@ -232,6 +263,7 @@ export function mergeAttachmentMessages(given: readonly ActivityEvent[], summary
     const exact = nativeReceipt
       ? events.flatMap((event, index) => nativeMatch(event) && requests(event).every(id => id === request) ? [index] : [])
       : owners.length || originals?.has(request) ? owners : events.flatMap((event, index) => own(event) && !opencodePromptId(event)
+        && !codexTerminalReceiptId(event)
         && !ownMessageTruncated(event) && !requests(event).length && !event.attachments?.length
         && ownMessageText(event).trim() === submitted ? [index] : []);
     if (exact.length !== 1 || !own(events[exact[0]])) continue;
@@ -849,7 +881,8 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
       if (role === "user" && agyOffer(e)) {
         receiptUnconfirmed = delivery !== "submitted";
         receipt = receiptUnconfirmed ? tr("Delivery not confirmed") : tr("Sent");
-      } else if (role === "user" && e.source === "hgs_delivery" && (e.claude_queued_outbox === true || (e as DisplayEvent)[TERMINAL_ACK])) {
+      } else if (role === "user" && (codexTerminalReceiptId(e) || (e as DisplayEvent)[TERMINAL_ACK]
+        || (e.source === "hgs_delivery" && (e.codex_terminal === true || e.claude_queued_outbox === true)))) {
         receipt = tr("Submitted to terminal");
       } else if (delivery === "queued" || delivery === "not_delivered") {
         receipt = delivery === "queued" ? tr("Queued") : tr("Not delivered");
@@ -919,9 +952,20 @@ interface OriginalChanges {
 }
 
 /** Only a bound receipt can take over a queued row's display identity. */
+function codexTerminalReceiptId(event: ActivityEvent): string | undefined {
+  if (event.type !== "UserPromptSubmit" || (event.source && event.source !== "journal")
+    || childEvent(event) || !ordinaryTurn(event)
+    || typeof event.run_id !== "string" || !event.run_id
+    || typeof event.conversation_id !== "string" || !event.conversation_id) return undefined;
+  const request = event.codex_terminal_request_id;
+  return typeof request === "string"
+    && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(request)
+    && request !== "00000000-0000-0000-0000-000000000000" ? request : undefined;
+}
+
 function outboxReceiptId(event: ActivityEvent): string | undefined {
   if (event.inherited_from || childEvent(event) || !ordinaryTurn(event) || messageRole(event) !== "user" || !PROMPTS.has(event.type ?? "")) return undefined;
-  const id = opencodePromptId(event) ? event.request_id
+  const id = codexTerminalReceiptId(event) ?? (opencodePromptId(event) ? event.request_id
     : event.source === "hgs_delivery" ? event.message_id
     : event.type === "TurnStarted" && event.turn_origin === "user" && typeof event.kimi_request_id === "string"
       && Number.isSafeInteger(event.kimi_turn_id) && event.kimi_conversation_id === event.conversation_id
@@ -930,7 +974,7 @@ function outboxReceiptId(event: ActivityEvent): string | undefined {
       ? event.dsh_request_id
     : event.claude_prompt_id && typeof event.claude_outbox_request_id === "string"
       && claudePromptMatch(event, event.claude_outbox_request_id, event.claude_prompt_id, event.run_id, event.conversation_id)
-      ? event.claude_outbox_request_id : undefined;
+      ? event.claude_outbox_request_id : undefined);
   return typeof id === "string" ? id : undefined;
 }
 
@@ -989,6 +1033,47 @@ const outgoing = (item: TranscriptItem): item is ActivityItem =>
 
 const TERMINAL_RECEIPT = Symbol("transport-only Activity receipt");
 type TerminalReceiptItem = ActivityItem & { [TERMINAL_RECEIPT]?: true };
+
+/** Group presentation only. Every selected native prompt still has one row,
+ * and the original's delivery label and actions come from its own record. */
+function groupCodexBusyActivity(items: TranscriptItem[], events: readonly ActivityEvent[],
+  summary: Record<string, unknown> | undefined, scope: OutboxIdentity | undefined,
+  discarded: ReadonlySet<string>): TranscriptItem[] {
+  const matches = summary?.codex_busy_activity_matches;
+  const run = summary?.run_id, conversation = summary?.conversation_id;
+  if (!Array.isArray(matches) || !run || !conversation
+    || (scope && (scope.run_id !== run || scope.conversation_id !== conversation))) return items;
+  const prompts = new Set(events.flatMap(event => event.type === "UserPromptSubmit"
+    && (!event.source || event.source === "journal") && event.run_id === run
+    && (!event.conversation_id || event.conversation_id === conversation)
+    && !event.inherited_from && !childEvent(event) && ordinaryTurn(event)
+    && !codexTerminalReceiptId(event) && !event.activity_display_key ? [eventKey(event)] : []));
+  const byId = new Map(items.map(item => [item.id, item]));
+  const groups = new Map<string, TranscriptItem>(), consumed = new Set<string>(), requests = new Set<string>();
+  for (const match of matches.slice(0, 64)) {
+    const request = match?.request_id;
+    const submittedAt = match?.submitted_at;
+    if (typeof request !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(request)
+      || discarded.has(request) || requests.has(request)
+      || !Number.isSafeInteger(match.native_seq) || match.native_seq <= 0
+      || typeof submittedAt !== "number" || !Number.isFinite(submittedAt) || submittedAt <= 0
+      || typeof match.has_files !== "boolean") continue;
+    const nativeId = `s${match.native_seq}`;
+    const native = byId.get(nativeId);
+    if (!prompts.has(nativeId) || native?.kind !== "user" || consumed.has(nativeId)) continue;
+    const localId = `local-${request}`;
+    const original = byId.get(localId) ?? byId.get(`r${request}`);
+    // A display match cannot stand in for a missing original. Leave the
+    // native prompt's own row and status intact when it is all we have.
+    if (original?.kind !== "user" || (match.has_files && !original.attachments?.length)) continue;
+    groups.set(original.id, { ...original,
+      codexBusyMatch: { body: native.body, bodyTruncated: native.bodyTruncated, at: native.at },
+    });
+    consumed.add(nativeId);
+    requests.add(request);
+  }
+  return groups.size ? items.flatMap(item => groups.get(item.id) ?? (consumed.has(item.id) ? [] : [item])) : items;
+}
 const terminalReceipt = (item: ActivityItem) => (item as TerminalReceiptItem)[TERMINAL_RECEIPT] === true;
 const evidenceOrder = (item: ActivityItem) => item.outbox ? 0 : item.local || terminalReceipt(item) ? 1 : 2;
 
@@ -1173,7 +1258,7 @@ export function createTranscriptProjection() {
         for (const event of attachmentPage) {
           const id = outboxReceiptId(event), target = id && outboxRequests.get(id);
           if (!id || !target || target.terminalOnly !== "local" || recorded.has(id)
-            || event.source !== "hgs_delivery" || !exactOutboxScope(event, target, summary)
+            || event.codex_terminal === true || event.source !== "hgs_delivery" || !exactOutboxScope(event, target, summary)
             || !event.attachments?.length || !receiptFiles(id, event.attachments)) continue;
           copies.set(id, copies.has(id) ? undefined : event);
         }
@@ -1216,9 +1301,11 @@ export function createTranscriptProjection() {
         ...queued.map(row => [`local-${row.request_id}`, row.queued_at ?? 0] as const),
         ...local.filter(row => row.source !== "hgs_voice").map(row => [`local-${row.id}`, row.submitted_at] as const),
       ]);
-      if (!active.size && !positions.size) return items;
-      const times = new Map(verified.map(event => [event.activity_display_key as string || eventKey(event), eventAt(event)]));
-      return placeOriginals(positions, items, active, discarded, conflicts, times);
+      const placed = active.size || positions.size
+        ? placeOriginals(positions, items, active, discarded, conflicts,
+          new Map(verified.map(event => [event.activity_display_key as string || eventKey(event), eventAt(event)])))
+        : items;
+      return groupCodexBusyActivity(placed, verified, summary, scope, discarded);
     },
   };
 }
