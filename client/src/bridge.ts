@@ -623,6 +623,7 @@ export type AccountEditKind = "rename" | "default" | "remove" | "permissions" | 
 export interface AccountModelCatalog {
   models: {id:string;label:string;effort_options:string[]}[];
   defaults: {model:string;effort:string}; provider_defaults: {model:string;effort:string}; effort_supported:boolean;
+  catalog_unavailable?: boolean;
 }
 export interface AccountEditValues {label?:string;mode?:string;model?:string;effort?:string;color?:string;emoji?:string}
 export interface AccountEditView { handle: string; kind: AccountEditKind; label: string; machine: string; provider: string; permission_mode?:string; compact_on_expiry?:boolean; permission_detail?:string; models?:AccountModelCatalog|null;

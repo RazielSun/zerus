@@ -202,14 +202,10 @@ fn claude_footer(screen: &str) -> Option<String> {
 
 /// Claude Code caches its account's signed model catalog for the /model picker.
 /// The picker lists main models and its expandable overflow section.
-fn claude_catalog(record: &Value) -> Vec<ModelOption> {
-    type Cached = (u64, Option<SystemTime>, Vec<ModelOption>);
-    static CACHE: OnceLock<Mutex<BTreeMap<PathBuf, Cached>>> = OnceLock::new();
-    let Ok(entries) = fs::read_dir(agent_home(record).join("cache").join("model-catalog")) else {
-        return vec![];
-    };
+fn newest_claude_catalog(record: &Value) -> Option<(Option<SystemTime>, u64, PathBuf)> {
+    let entries = fs::read_dir(agent_home(record).join("cache").join("model-catalog")).ok()?;
     // One file per account and organization; the newest belongs to this sign-in.
-    let newest = entries
+    entries
         .flatten()
         .take(64)
         .filter(|entry| entry.file_name().to_string_lossy().ends_with("-cc.json"))
@@ -217,8 +213,13 @@ fn claude_catalog(record: &Value) -> Vec<ModelOption> {
             let meta = entry.metadata().ok().filter(|meta| meta.is_file())?;
             Some((meta.modified().ok(), meta.len(), entry.path()))
         })
-        .max_by_key(|(modified, _, _)| *modified);
-    let Some((modified, size, path)) = newest else {
+        .max_by_key(|(modified, _, _)| *modified)
+}
+
+fn claude_catalog(record: &Value) -> Vec<ModelOption> {
+    type Cached = (u64, Option<SystemTime>, Vec<ModelOption>);
+    static CACHE: OnceLock<Mutex<BTreeMap<PathBuf, Cached>>> = OnceLock::new();
+    let Some((modified, size, path)) = newest_claude_catalog(record) else {
         return vec![];
     };
     let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
@@ -786,11 +787,33 @@ pub(super) fn pending_catalog_available(record: &Value) -> bool {
     !catalog(record).is_empty()
 }
 
+fn claude_catalog_unavailable(record: &Value) -> bool {
+    if claude_catalog(record).is_empty() {
+        return true;
+    }
+    let Some((_, _, path)) = newest_claude_catalog(record) else {
+        return true;
+    };
+    let Some(value) = File::open(path)
+        .ok()
+        .and_then(|file| serde_json::from_reader::<_, Value>(BufReader::new(file.take(MAX_TAIL))).ok())
+    else {
+        return true;
+    };
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs_f64() * 1000.0;
+    value["staleAt"].as_f64().is_none_or(|stale| !stale.is_finite() || stale <= now)
+}
+
 pub(super) fn account_models(provider: &str, home: &Path) -> Value {
-    let models = catalog(&json!({"agent":provider,"agent_home":home}));
-    json!({"models":models.iter().take(64).map(|m| json!({"id":m.id,"label":m.label,
+    let record = json!({"agent":provider,"agent_home":home});
+    let models = catalog(&record);
+    let mut result = json!({"models":models.iter().take(64).map(|m| json!({"id":m.id,"label":m.label,
         "effort_options":m.efforts,"default_effort":m.default_effort})).collect::<Vec<_>>(),
-        "truncated":models.len()>64})
+        "truncated":models.len()>64});
+    if provider == "claude" {
+        result["catalog_unavailable"] = json!(claude_catalog_unavailable(&record));
+    }
+    result
 }
 
 fn settings_reason(record: &Value, models: &[ModelOption]) -> &'static str {
