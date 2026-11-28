@@ -2812,6 +2812,8 @@ fn remote_via(
     Ok(rc)
 }
 
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn local_json(config: &Config) -> Result<Value> { local_json_archives(config, true) }
 /// `ls --json --local --no-archives`, which `hgs watch` streams.
 pub(crate) fn local_listing(config: &Config) -> Result<Value> { local_json_archives(config, false) }
 /// Only the status reducer's counts, through the same fresh listing observation.

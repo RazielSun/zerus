@@ -71,10 +71,20 @@ pub fn run(config: &Config, target: &str, args: &[String], dry: bool) -> Result<
 }
 
 fn this(config: &Config) -> Result<Value> {
-    let counts = crate::cli::local_status_counts(config)?;
+    let (local_sessions, counts) = {
+        #[cfg(target_os = "linux")]
+        {
+            (platform::local_sessions(), crate::cli::local_status_counts(config)?)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let listing = crate::cli::local_json(config)?;
+            (listing["local_sessions"] != false, listing_counts(&listing))
+        }
+    };
     let executable = std::env::current_exe().ok().map(|path| path.display().to_string());
     Ok(json!({"host":config.host(),"ok":true,"hgs_version":VERSION,"executable":executable,
-        "local_sessions":platform::local_sessions(),"sessions":counts,
+        "local_sessions":local_sessions,"sessions":counts,
         "services":{"desktop":desktop(),"swarm_worker":swarm(config),
             "recovery_worker":crate::state::recovery_worker_running().map(running),
             "mobile_connector":connector(config)}}))

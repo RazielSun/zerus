@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -267,14 +266,25 @@ else:sys.exit(1)
             except BlockingIOError:time.sleep(.02)
         else:self.fail('private metadata worker did not stop')
         (self.state/'listing-metadata/disabled').unlink()
-        with sqlite3.connect(self.state/'listing-metadata/certified/index.sqlite3') as db:
-            db.execute('UPDATE meta SET ready=0')
-        blocked=self.hold(self.state/'listing-coverage-v1/certified-worker.lock')
+        shutil.move(self.state/'listing-metadata/certified',self.state/'listing-metadata/certified-retained')
+        (self.state/'listing-metadata/certified').write_text('unavailable synthetic index')
         refused=self.hgs('status','--local','--json',code=1)
-        blocked.close()
+        self.assertIn('not a directory',refused.lower())
 
-
-        self.assertIn('stale or unavailable',refused)
+    @unittest.skipUnless(sys.platform == 'darwin', 'the original non-Linux listing fallback')
+    def test_status_above_the_legacy_inventory_cap_uses_the_original_listing_path(self):
+        for index in range(257):
+            name=f'codex/example/saved-{index:04}'
+            record=dict(version=1,name=name,agent='codex',session_id=str(uuid.uuid4()),run_id=f'run-{index}',
+                        conversation_id=str(uuid.uuid4()),created=index,updated=index,phase='interrupted',activity='idle',
+                        cwd='/srv/example',base=['codex'],prompt='Synthetic public request')
+            (self.state/(hashlib.sha256(name.encode()).hexdigest()+'.json')).write_text(json.dumps(record))
+        status=json.loads(self.hgs('status','--local','--json'))
+        listing=json.loads(self.hgs('ls','--json','--local'))
+        self.assertEqual(status['sessions']['stopped'],257)
+        self.assertEqual(status['sessions']['live'],0)
+        self.assertEqual(status['sessions']['stopped'],len(listing['sessions']))
+        self.assertFalse((self.state/'listing-metadata').exists(),'the fallback must not invent indexed coverage')
 
     def test_one_machine_and_invalid_requests(self):
         status = json.loads(self.hgs('@new', 'status', '--json'))
