@@ -1046,42 +1046,67 @@ class LiveListingIndex(test_pause.Harness):
         self.hgs('listing-index','enable','--json')
         self.wait(lambda:json.loads(self.hgs('listing-index','status','--json'))['state']=='ready')
         errors=[];stop=threading.Event();started=threading.Event();writes=[]
+        reader_ready=threading.Event();final_waiting=threading.Event()
+        advance=threading.Event();finished=threading.Event();deadline=0
         def writer():
             try:
                 for n in range(4):
-                    if stop.is_set():break
+                    if n==3:
+                        # Retain one real write until the exact final read and
+                        # its parity checks finish. The original read deadline
+                        # bounds this handoff as well as the final commit.
+                        final_waiting.set()
+                        if not reader_ready.wait(8):raise TimeoutError('reader did not establish its budget')
+                        if stop.is_set():return
+                        if not advance.wait(max(0,deadline-time.monotonic())):
+                            raise TimeoutError('final writer handoff exceeded the original deadline')
+                    if stop.is_set():return
                     self.send_event(owners[13],'UserPromptSubmit',prompt=f'Private mixed writer {n}')
                     writes.append(n);started.set()
-                    if stop.wait(1.5):break
+                    if n<2 and stop.wait(1.5):return
             except Exception as error:errors.append(repr(error));started.set()
-        thread=threading.Thread(target=writer);thread.start();self.assertTrue(started.wait(8))
-        attempts=[]
+            finally:finished.set()
+        thread=threading.Thread(target=writer);thread.start();attempts=[]
         try:
-            deadline=time.monotonic()+12
+            self.assertTrue(started.wait(8))
+            deadline=time.monotonic()+12;reader_ready.set()
             while time.monotonic()<deadline:
-                began=time.monotonic()
+                began=time.monotonic();held=final_waiting.is_set()
                 result,resources=self.measured_full()
-                attempts.append(dict(resources=resources,code=result.returncode,seconds=time.monotonic()-began,bytes=len(result.stdout.encode()),error=result.stderr.strip(),writer_alive=thread.is_alive()))
-                if result.returncode==0 or 'overlays exceeded their' in result.stderr:break
-                self.assertEqual(result.stdout,'');time.sleep(.05)
-        finally:stop.set();thread.join(10)
-        print(json.dumps(dict(control='root-mix94',writes=writes,attempts=attempts)),flush=True)
-        self.assertFalse(errors,errors);self.assertFalse(thread.is_alive());self.assertEqual(result.returncode,0,result.stderr)
-        self.assertTrue(attempts[-1]['writer_alive'])
-        body=json.loads(result.stdout);rows=body['sessions']
-        self.assertEqual(len(rows),len(owners));self.assertEqual({row['name'] for row in rows},set(owners))
-        before={name:self.binding(name) for name in owners}
-        for row in rows:
-            for key in ['session_id','run_id','conversation_id']:self.assertEqual(row[key],before[row['name']][key])
-            self.assertNotIn('listing_details',row,'withdrawn inert representation escaped')
-        oracle=subprocess.run([str(HGS),'__state','merge'],input=json.dumps(body),env=self.env,capture_output=True,text=True,timeout=12)
-        self.assertEqual(oracle.returncode,0,oracle.stderr)
-        self.assert_rows(json.loads(oracle.stdout)['sessions'],rows)
-        self.assertEqual({name:self.binding(name) for name in owners},before,'listing changed canonical records')
-        target=owners[-1];detail=json.loads(self.hgs('inspect',target,'--skip-processes'))
-        for key in ['name','run_id','conversation_id']:self.assertEqual(detail[key],before[target][key])
-        capture=os.environ.get('ZERUS_LISTING_MIXED_CAPTURE')
-        if capture:Path(capture).write_text(result.stdout)
+                attempts.append(dict(resources=resources,code=result.returncode,seconds=time.monotonic()-began,bytes=len(result.stdout.encode()),error=result.stderr.strip(),writer_alive=thread.is_alive(),writer_waiting_before_read=held))
+                if result.returncode==0:
+                    if held:break
+                else:
+                    if 'overlays exceeded their' in result.stderr:break
+                    self.assertEqual(result.stdout,'')
+                time.sleep(.05)
+            self.assertFalse(errors,errors);self.assertEqual(result.returncode,0,result.stderr)
+            self.assertTrue(attempts[-1]['writer_alive'])
+            self.assertTrue(attempts[-1]['writer_waiting_before_read'])
+            self.assertTrue(final_waiting.is_set());self.assertFalse(finished.is_set())
+            self.assertEqual(writes,[0,1,2],'the fourth original write must still be pending')
+            body=json.loads(result.stdout);rows=body['sessions']
+            self.assertEqual(len(rows),len(owners));self.assertEqual({row['name'] for row in rows},set(owners))
+            before={name:self.binding(name) for name in owners}
+            for row in rows:
+                for key in ['session_id','run_id','conversation_id']:self.assertEqual(row[key],before[row['name']][key])
+                self.assertNotIn('listing_details',row,'withdrawn inert representation escaped')
+            oracle=subprocess.run([str(HGS),'__state','merge'],input=json.dumps(body),env=self.env,capture_output=True,text=True,timeout=12)
+            self.assertEqual(oracle.returncode,0,oracle.stderr)
+            self.assert_rows(json.loads(oracle.stdout)['sessions'],rows)
+            self.assertEqual({name:self.binding(name) for name in owners},before,'listing changed canonical records')
+            target=owners[-1];detail=json.loads(self.hgs('inspect',target,'--skip-processes'))
+            for key in ['name','run_id','conversation_id']:self.assertEqual(detail[key],before[target][key])
+            capture=os.environ.get('ZERUS_LISTING_MIXED_CAPTURE')
+            if capture:Path(capture).write_text(result.stdout)
+            advance.set()
+            self.assertTrue(finished.wait(max(0,deadline-time.monotonic())),
+                            'the fourth original write exceeded the original deadline')
+            self.assertFalse(errors,errors);self.assertEqual(writes,[0,1,2,3])
+        finally:
+            stop.set();reader_ready.set();advance.set();thread.join(10)
+            print(json.dumps(dict(control='root-mix94-held-final-write',writes=writes,attempts=attempts)),flush=True)
+            self.assertFalse(thread.is_alive(),'the private writer did not physically settle')
 
     def test_full_mobile_snapshot_supports_live_inventory_without_whole_record_overlays(self):
         import threading
@@ -1196,7 +1221,9 @@ class LiveListingIndex(test_pause.Harness):
 
     def save_listing_binding(self, path, record):
         pending = path.with_suffix('.test-pending')
-        pending.write_text(json.dumps(record))
+        # Match the private canonical publication, including its mode.
+        with os.fdopen(os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as file:
+            json.dump(record, file)
         pending.replace(path)
 
     def test_native_birth_disagreement_is_unverified_in_listing_and_watch(self):
@@ -1212,7 +1239,8 @@ class LiveListingIndex(test_pause.Harness):
         self.save_listing_binding(path, record)
         canonical = selected(self.projected())
         proof = {"version": 1, "session_id": record["session_id"], "run_id": record["run_id"],
-                 "conversation_id": record["conversation_id"], "send": True}
+                 "conversation_id": record["conversation_id"], "send": True,
+                 "pause": True, "terminate": True}
         self.assertEqual((canonical['runtime_state'], canonical['process_state']), ('live', 'unverified'))
         self.assertEqual(canonical.get('native_readiness'), proof)
         self.assertFalse(canonical['terminal_supported'])
