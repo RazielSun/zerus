@@ -30,4 +30,14 @@ object SessionIdentityRebind {
         if (bound == state.drafts) return state
         return state.copy(drafts = bound)
     }
+
+    /** Rebind reading-position records so viewport restoration follows the durable session ID. */
+    fun readState(state: ConversationReadState, sessions: List<Session>): ConversationReadState {
+        val bound = state.records.map { record ->
+            val next = target(record.target, sessions)
+            if (next == record.target) record else record.copy(target = next)
+        }
+        if (bound == state.records) return state
+        return state.copy(records = bound)
+    }
 }

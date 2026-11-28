@@ -59,6 +59,7 @@ class ConversationCache(context: Context) {
         files.invalidate(null)
         withContext(NonCancellable + Dispatchers.IO) { files.clear() }
     }
+    suspend fun migrate(sessions: List<Session>): Int = withContext(Dispatchers.IO) { files.migrate(sessions) }
     companion object {
         private const val KEY_ALIAS = "zerus_conversation_cache_v1"
         private val KEY_LOCK = Any()
@@ -220,6 +221,24 @@ internal class EncryptedConversationFiles(
         ensureRoot(); root.listFiles()?.forEach { it.delete() }
         synchronized(memoryLock) { memory.clear(); if (pendingClears > 0) pendingClears-- }
         syncDirectory()
+    }
+    /** Re-key legacy label-keyed cache files to the durable session ID when a catalog row proves the binding. */
+    fun migrate(sessions: List<Session>): Int = synchronized(diskLock) {
+        if (runCatching { ensureRoot() }.isFailure) return@synchronized 0
+        var migrated = 0
+        for (file in objects()) {
+            val entry = decode(file) ?: continue
+            val next = SessionIdentityRebind.target(entry.target, sessions)
+            if (next == entry.target) continue
+            write(next, JSONObject(entry.raw), entry.observedAt, generation(next.connectionId))
+            if (name(next) != file.name) {
+                file.delete()
+                synchronized(memoryLock) { memory.remove(entry.target.key) }
+                migrated++
+            }
+        }
+        syncDirectory()
+        migrated
     }
     companion object {
         private val DIRECTORY_LOCKS = ConcurrentHashMap<String, Any>()

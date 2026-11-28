@@ -28,6 +28,44 @@ class SessionIdentityRebindTest {
         assertEquals(oldDraft.attachments, draft.attachments)
     }
 
+    @Test fun renameRebindsTheViewportRecord() {
+        val record = ConversationReadRecord(
+            Target("computer", "old-name", "run", "conversation", "workspace"),
+            seen = listOf("event-1"),
+            viewport = SavedConversationViewport("event-1", 40, following = true))
+        val state = ConversationReadState(records = listOf(record))
+        val catalog = listOf(session("computer", "new-name", "run", "conversation", "11111111-1111-4111-8111-111111111111"))
+        val rebound = SessionIdentityRebind.readState(state, catalog)
+        val r = rebound.records.single()
+        assertEquals("11111111-1111-4111-8111-111111111111", r.target.sessionId)
+        assertEquals("new-name", r.target.session)
+        assertEquals("event-1", r.viewport!!.eventId)
+        assertEquals(40, r.viewport!!.offset)
+        assertEquals(listOf("event-1"), r.seen)
+    }
+
+    @Test fun readStateKeyIsStableAcrossRename() {
+        val before = Target("computer", "old-name", "run", "conversation", "workspace", sessionId = "11111111-1111-4111-8111-111111111111")
+        val renamed = before.copy(session = "new-name")
+        assertEquals(ConversationReadPolicies.key(before), ConversationReadPolicies.key(renamed))
+    }
+
+    @Test fun restartRoundTripPreservesDraftAndRebindsItToTheDurableId() {
+        val oldDraft = Draft(Target("computer", "old-name", "run", "conversation", "workspace"), "saved text",
+            attachments = listOf(Attachment("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "note.txt", "text/plain", 5, "a".repeat(64))))
+        // Simulate an app restart: persist, then reload from storage.
+        val reloaded = MessageCodec.state(JSONObject(MessageCodec.stateJson(MessageState(drafts = listOf(oldDraft))).toString()))
+        assertEquals(oldDraft, reloaded.drafts.single())
+        // After restart, the fresh catalog rebinds the persisted draft to the durable ID.
+        val catalog = listOf(session("computer", "new-name", "run", "conversation", "11111111-1111-4111-8111-111111111111"))
+        val rebound = SessionIdentityRebind.state(reloaded, catalog)
+        val draft = rebound.drafts.single()
+        assertEquals("11111111-1111-4111-8111-111111111111", draft.target.sessionId)
+        assertEquals("new-name", draft.target.session)
+        assertEquals("saved text", draft.text)
+        assertEquals(oldDraft.attachments, draft.attachments)
+    }
+
     @Test fun reusedOldNameGetsNothing() {
         // A legacy draft under (old-name, R1, C1) with no session id.
         val oldDraft = Draft(Target("computer", "old-name", "run-a", "conversation-a", "workspace"), "stale text")
