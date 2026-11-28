@@ -53,7 +53,12 @@ jobs:
             target
           key: msrv-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: msrv-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-
-      - run: cargo +1.100.1 test --locked
+      # Warm only on an exact-key miss; an exact hit means the cache already
+      # holds this compiler/month/lock build, so re-running the suite wastes a
+      # runner and delays the CI-completion regression for nothing to save.
+      - name: Run root tests to warm the cache
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        run: cargo +1.100.1 test --locked
       # Save only on an exact-key miss after a green root test. The caller's
       # cache-mode: write confines this to trusted upstream main pushes.
       - name: Save Rust 1.100.1 cache
