@@ -46,6 +46,8 @@ BASELINES = _focus_projection.BASELINES
 
 EMULATOR_PROVISIONING_PATCH = ROOT / "tests/fixtures/android-ui-pinned-emulator.patch"
 EMULATOR_PROVISIONING_PATCH_SHA = "578d5b5f371df92b128a5d53204ad9cfab961f50683f64deaf0a43a413e5b2ef"
+TOOL_PROVISIONING_PATCH = ROOT / "tests/fixtures/android-ui-reviewed-tools-20261128.patch"
+TOOL_PROVISIONING_PATCH_SHA = "37bbdada4bfe5d61e0013db4c9ac6c36f92b621048fe101e8e0a8d6702705c90"
 
 
 def without_reviewed_20261122_image(source):
@@ -70,9 +72,17 @@ def without_reviewed_libxi_security_update(source):
 
 
 def without_pinned_emulator_provisioning(source):
-    """Reverse the exact reviewed provisioning delta without changing any driver oracle."""
-    raw = EMULATOR_PROVISIONING_PATCH.read_bytes()
-    assert hashlib.sha256(raw).hexdigest() == EMULATOR_PROVISIONING_PATCH_SHA
+    return reverse_driver_patch(source, EMULATOR_PROVISIONING_PATCH, EMULATOR_PROVISIONING_PATCH_SHA)
+
+
+def without_reviewed_tool_provisioning(source):
+    return reverse_driver_patch(source, TOOL_PROVISIONING_PATCH, TOOL_PROVISIONING_PATCH_SHA)
+
+
+def reverse_driver_patch(source, fixture, digest):
+    """Reverse one exact reviewed provisioning delta; keep every driver oracle."""
+    raw = fixture.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == digest
     sections = raw.decode().split("diff --git ")
     assert sections[0] == "" and len(sections) == 2
     header, body = sections[1].split("\n", 1)
@@ -1348,6 +1358,7 @@ class ApprovalHarnessTests(unittest.TestCase):
 
     def test_android_focus_diagnostics_project_to_exact_reviewed_driver_and_unchanged_ui(self):
         source = (ROOT / "scripts/ci/android-project-ui.py").read_text()
+        source = without_reviewed_tool_provisioning(source)
         source = without_reviewed_libxi_security_update(source)
         source = without_reviewed_expat_security_update(source)
         original = without_pinned_emulator_provisioning(without_reviewed_20261122_image(source))
@@ -1392,7 +1403,8 @@ class ApprovalHarnessTests(unittest.TestCase):
                 without_reviewed_20261122_image(source.replace(line, replacement))
 
     def test_emulator_provisioning_projection_refuses_changed_missing_or_duplicate_hunks(self):
-        source = without_reviewed_libxi_security_update((ROOT / "scripts/ci/android-project-ui.py").read_text())
+        source = without_reviewed_tool_provisioning((ROOT / "scripts/ci/android-project-ui.py").read_text())
+        source = without_reviewed_libxi_security_update(source)
         source = without_reviewed_expat_security_update(source)
         source = without_reviewed_20261122_image(source)
         without_pinned_emulator_provisioning(source)
@@ -1404,6 +1416,19 @@ class ApprovalHarnessTests(unittest.TestCase):
             for altered in ("", new + new, changed):
                 with self.subTest(hunk=index, altered=altered[:80]), self.assertRaises(AssertionError):
                     without_pinned_emulator_provisioning(source.replace(new, altered, 1))
+
+    def test_tool_sweep_projection_refuses_changed_missing_or_duplicate_hunks(self):
+        source = (ROOT / "scripts/ci/android-project-ui.py").read_text()
+        original = without_reviewed_tool_provisioning(source)
+        self.assertEqual(hashlib.sha256(original.encode()).hexdigest(), "fdeab113716dd7861882c5294cb7671b8ecd387d8dad91a69056bcf5425d1ff0")
+        hunks = re.split(r"(?m)^@@[^\n]*\n", TOOL_PROVISIONING_PATCH.read_text())[1:]
+        for index, hunk in enumerate(hunks):
+            new = "".join(line[1:] for line in hunk.splitlines(keepends=True) if line[0] in " +")
+            addition = next(line[1:] for line in hunk.splitlines(keepends=True) if line[0] == "+" and line[1:].strip())
+            changed = new.replace(addition, addition.rstrip("\n") + " # changed\n", 1)
+            for altered in ("", new + new, changed):
+                with self.subTest(hunk=index, altered=altered[:80]), self.assertRaises(AssertionError):
+                    without_reviewed_tool_provisioning(source.replace(new, altered, 1))
 
     def test_expat_security_projection_refuses_changed_missing_or_duplicate_version(self):
         source = (ROOT / "scripts/ci/android-project-ui.py").read_text()

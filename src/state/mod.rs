@@ -33,6 +33,7 @@ mod compact_context;
 mod continuations;
 mod cache_hint;
 mod claude_approval;
+mod claude_loops;
 mod attempts;
 pub(crate) mod backend;
 pub(crate) mod dsh;
