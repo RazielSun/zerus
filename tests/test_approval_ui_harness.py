@@ -40,12 +40,15 @@ def module(name, path):
 
 _focus_projection = module("review_focus_projection", "tests/review_focus_projection.py")
 original_review_fixture = _focus_projection.original_review_fixture
+current_review_fixture = _focus_projection.current_review_fixture
 reverse_focus_wait = _focus_projection.reverse_focus_wait
 BASELINES = _focus_projection.BASELINES
 
 
 EMULATOR_PROVISIONING_PATCH = ROOT / "tests/fixtures/android-ui-pinned-emulator.patch"
 EMULATOR_PROVISIONING_PATCH_SHA = "578d5b5f371df92b128a5d53204ad9cfab961f50683f64deaf0a43a413e5b2ef"
+TOOL_PROVISIONING_PATCH = ROOT / "tests/fixtures/android-ui-reviewed-tools-20261128.patch"
+TOOL_PROVISIONING_PATCH_SHA = "37bbdada4bfe5d61e0013db4c9ac6c36f92b621048fe101e8e0a8d6702705c90"
 
 
 def without_reviewed_20261122_image(source):
@@ -70,9 +73,17 @@ def without_reviewed_libxi_security_update(source):
 
 
 def without_pinned_emulator_provisioning(source):
-    """Reverse the exact reviewed provisioning delta without changing any driver oracle."""
-    raw = EMULATOR_PROVISIONING_PATCH.read_bytes()
-    assert hashlib.sha256(raw).hexdigest() == EMULATOR_PROVISIONING_PATCH_SHA
+    return reverse_driver_patch(source, EMULATOR_PROVISIONING_PATCH, EMULATOR_PROVISIONING_PATCH_SHA)
+
+
+def without_reviewed_tool_provisioning(source):
+    return reverse_driver_patch(source, TOOL_PROVISIONING_PATCH, TOOL_PROVISIONING_PATCH_SHA)
+
+
+def reverse_driver_patch(source, fixture, digest):
+    """Reverse one exact reviewed provisioning delta; keep every driver oracle."""
+    raw = fixture.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == digest
     sections = raw.decode().split("diff --git ")
     assert sections[0] == "" and len(sections) == 2
     header, body = sections[1].split("\n", 1)
@@ -262,7 +273,7 @@ def cached_send_memory(source, anchor, window, package, end, clock, current_card
         sleeps += 1
 
 
-def prepare_anchor_memory(source, cached, lookup, clock, package):
+def prepare_anchor_memory(source, cached, lookup, clock, package, healthy=lambda: True):
     """Interpret the finite fixture preparation source over memory fakes; never Kotlin or Android evidence."""
     state = source.split('// BEGIN EARLY_SEND_LIVE_ANCHOR state\n', 1)[1].split('// END EARLY_SEND_LIVE_ANCHOR state', 1)[0]
     setter = re.fullmatch(r'\s*var node: AccessibilityNodeInfo = initialNode\s*private set\s*'
@@ -275,28 +286,34 @@ def prepare_anchor_memory(source, cached, lookup, clock, package):
         '    // END EARLY_SEND_LIVE_ANCHOR preparation', 1)[0]
     assert body.startswith('        cached.prepareAnchor {\n') and body.endswith('        }\n    }\n')
     body = body[len('        cached.prepareAnchor {\n'):-len('        }\n    }\n')]
+    body = re.sub(r'(?m)^[ \t]*//[^\n]*\n', '', body)
     token = re.compile(r'\s*(?:'
         r'(?P<end>val end = checkNotNull\(cached.resumeEnd\))|'
-        r'val fresh = checkNotNull\(visible\("(?P<label>[^"]+)"\)\) \{ "(?P<missing>[^"]+)" }|'
+        r'(?P<lookup>var fresh: AccessibilityNodeInfo\? = null\s*'
+        r'while \(fresh == null\) \{\s*requireHealthyFixture\(\)\s*'
+        r'check\((?P<before_identity>[\s\S]*?)\) \{ "(?P<identity_failure>[^"]+)" }\s*'
+        r'check\((?P<before_deadline>[\s\S]*?)\) \{ "(?P<deadline_failure>[^"]+)" }\s*'
+        r'fresh = visible\("(?P<label>[^"]+)"\)\s*'
+        r'if \(fresh == null\) SystemClock.sleep\((?P<delay>\d+)\)\s*})|'
+        r'(?P<live>val live = checkNotNull\(fresh\)) \{ "(?P<missing>[^"]+)" }|'
         r'check\((?P<guard>[\s\S]*?)\) \{\s*"(?P<failure>[^"]+)"\s*}|'
-        r'(?P<result>fresh)(?=\s*$))')
+        r'(?P<result>live)(?=\s*$))')
     operations = []
     while body.strip():
         match = token.match(body)
         assert match, 'unrecognized preparation source'
         operations.append(match.groupdict())
         body = body[match.end():]
-    assert [next(key for key in ('end', 'label', 'guard', 'result') if op[key]) for op in operations] == [
-        'end', 'guard', 'guard', 'label', 'guard', 'guard', 'guard', 'guard', 'guard', 'guard', 'guard',
-        'guard', 'guard', 'result']
-    assert [op['label'] for op in operations if op['label']] == ['Send answer']
+    assert [next(key for key in ('end', 'lookup', 'live', 'guard', 'result') if op[key]) for op in operations] == [
+        'end', 'lookup', 'live', *['guard'] * 9, 'result']
+    assert operations[1]['label'] == 'Send answer' and int(operations[1]['delay']) == 30
 
     def evaluate(expression, values):
         for literal, replacement in (
             ('SystemClock.elapsedRealtime()', 'clock.now'),
-            ('fresh.windowId', 'fresh.window'), ('fresh.packageName?.toString()', 'fresh.package'),
-            ('targetContext.packageName', 'package'), ('fresh.isVisibleToUser', 'fresh.visible'),
-            ('fresh.text?.toString()', 'fresh.text'), ('fresh.contentDescription?.toString()', 'fresh.description'),
+            ('live.windowId', 'live.window'), ('live.packageName?.toString()', 'live.package'),
+            ('targetContext.packageName', 'package'), ('live.isVisibleToUser', 'live.visible'),
+            ('live.text?.toString()', 'live.text'), ('live.contentDescription?.toString()', 'live.description'),
             ('&&', ' and '), ('||', ' or ')):
             expression = expression.replace(literal, replacement)
         tree = ast.parse(' '.join(expression.splitlines()), mode='eval')
@@ -305,7 +322,7 @@ def prepare_anchor_memory(source, cached, lookup, clock, package):
         assert all(isinstance(node, allowed) for node in ast.walk(tree))
         for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
             assert isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name)
-            assert (call.func.value.id, call.func.attr) in {('cached', 'current'), ('fresh', 'refresh')}
+            assert (call.func.value.id, call.func.attr) in {('cached', 'current'), ('live', 'refresh')}
             assert not call.args and not call.keywords
         assert {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)} <= values.keys()
         return eval(compile(tree, '<live-anchor-source-predicate>', 'eval'), {'__builtins__': {}}, values)
@@ -317,13 +334,24 @@ def prepare_anchor_memory(source, cached, lookup, clock, package):
         if operation['end']:
             values['end'] = cached.end
             assert values['end'] is not None
-        elif operation['label']:
-            values['fresh'] = lookup(operation['label'])
-            assert values['fresh'] is not None, operation['missing']
+        elif operation['lookup']:
+            values['fresh'] = None
+            while values['fresh'] is None:
+                assert healthy(), 'fixture health failed'
+                assert evaluate(operation['before_identity'], values), operation['identity_failure']
+                assert evaluate(operation['before_deadline'], values), operation['deadline_failure']
+                values['fresh'] = lookup(operation['label'])
+                if values['fresh'] is None:
+                    # Model the actual fixed sleep, including an expiry between
+                    # polls. It never permits another lookup at/after the end.
+                    clock.now += int(operation['delay'])
+        elif operation['live']:
+            values['live'] = values['fresh']
+            assert values['live'] is not None, operation['missing']
         elif operation['guard']:
             assert evaluate(operation['guard'], values), operation['failure']
         else:
-            cached.node = values['fresh']
+            cached.node = values['live']
     return cached.node
 
 
@@ -1348,6 +1376,7 @@ class ApprovalHarnessTests(unittest.TestCase):
 
     def test_android_focus_diagnostics_project_to_exact_reviewed_driver_and_unchanged_ui(self):
         source = (ROOT / "scripts/ci/android-project-ui.py").read_text()
+        source = without_reviewed_tool_provisioning(source)
         source = without_reviewed_libxi_security_update(source)
         source = without_reviewed_expat_security_update(source)
         original = without_pinned_emulator_provisioning(without_reviewed_20261122_image(source))
@@ -1392,7 +1421,8 @@ class ApprovalHarnessTests(unittest.TestCase):
                 without_reviewed_20261122_image(source.replace(line, replacement))
 
     def test_emulator_provisioning_projection_refuses_changed_missing_or_duplicate_hunks(self):
-        source = without_reviewed_libxi_security_update((ROOT / "scripts/ci/android-project-ui.py").read_text())
+        source = without_reviewed_tool_provisioning((ROOT / "scripts/ci/android-project-ui.py").read_text())
+        source = without_reviewed_libxi_security_update(source)
         source = without_reviewed_expat_security_update(source)
         source = without_reviewed_20261122_image(source)
         without_pinned_emulator_provisioning(source)
@@ -1404,6 +1434,19 @@ class ApprovalHarnessTests(unittest.TestCase):
             for altered in ("", new + new, changed):
                 with self.subTest(hunk=index, altered=altered[:80]), self.assertRaises(AssertionError):
                     without_pinned_emulator_provisioning(source.replace(new, altered, 1))
+
+    def test_tool_sweep_projection_refuses_changed_missing_or_duplicate_hunks(self):
+        source = (ROOT / "scripts/ci/android-project-ui.py").read_text()
+        original = without_reviewed_tool_provisioning(source)
+        self.assertEqual(hashlib.sha256(original.encode()).hexdigest(), "fdeab113716dd7861882c5294cb7671b8ecd387d8dad91a69056bcf5425d1ff0")
+        hunks = re.split(r"(?m)^@@[^\n]*\n", TOOL_PROVISIONING_PATCH.read_text())[1:]
+        for index, hunk in enumerate(hunks):
+            new = "".join(line[1:] for line in hunk.splitlines(keepends=True) if line[0] in " +")
+            addition = next(line[1:] for line in hunk.splitlines(keepends=True) if line[0] == "+" and line[1:].strip())
+            changed = new.replace(addition, addition.rstrip("\n") + " # changed\n", 1)
+            for altered in ("", new + new, changed):
+                with self.subTest(hunk=index, altered=altered[:80]), self.assertRaises(AssertionError):
+                    without_reviewed_tool_provisioning(source.replace(new, altered, 1))
 
     def test_expat_security_projection_refuses_changed_missing_or_duplicate_version(self):
         source = (ROOT / "scripts/ci/android-project-ui.py").read_text()
@@ -1689,7 +1732,7 @@ class ApprovalHarnessTests(unittest.TestCase):
         self.assertEqual(source.count('prepareEarlySendAnchor('), 3)  # One definition and the two fixed call sites.
 
     def test_android_live_anchor_has_a_source_bound_obsolete_node_counterexample(self):
-        source = original_review_fixture()
+        source = current_review_fixture()
         clock = SimpleNamespace(now=1000)
         def node(*, refresh=True, parent=None, clickable=False, enabled=True):
             return SimpleNamespace(refresh=lambda: refresh, parent=parent, clickable=clickable, enabled=enabled,
@@ -1724,7 +1767,7 @@ class ApprovalHarnessTests(unittest.TestCase):
             assert not cached_send_memory(source, cache.node, 7, 'app.zerus.mobile', 4000, clock)[0].enabled
 
     def test_android_live_anchor_refuses_missing_foreign_late_faulted_or_repeated_preparation(self):
-        source = original_review_fixture()
+        source = current_review_fixture()
         clock = SimpleNamespace(now=1000)
         def candidate(**changes):
             value = SimpleNamespace(refresh=lambda: True, window=7, package='app.zerus.mobile', visible=True,
@@ -1732,7 +1775,7 @@ class ApprovalHarnessTests(unittest.TestCase):
             value.__dict__.update(changes)
             return value
         rows = [
-            ('missing', lambda: None, {}, 'label is unavailable'),
+            ('missing', lambda: None, {}, 'deadline expired before label acquisition'),
             ('obsolete', lambda: candidate(refresh=lambda: False), {}, 'label is obsolete'),
             ('window', lambda: candidate(window=8), {}, 'window changed'),
             ('unknown-window', candidate, {'window': -1}, 'window changed'),
@@ -1755,10 +1798,11 @@ class ApprovalHarnessTests(unittest.TestCase):
             with self.subTest(refusal=name), self.assertRaisesRegex(AssertionError, reason):
                 prepare_anchor_memory(source, cache, acquire, clock, 'app.zerus.mobile')
             self.assertIs(cache.node, old)
-            self.assertEqual(len(queries), 0 if name in ('unarmed', 'current-before', 'expired-before') else 1)
+            expected = 0 if name in ('unarmed', 'current-before', 'expired-before') else (100 if name == 'missing' else 1)
+            self.assertEqual(len(queries), expected)
             with self.assertRaisesRegex(AssertionError, 'preparation repeated'):
                 prepare_anchor_memory(source, cache, acquire, clock, 'app.zerus.mobile')
-            self.assertLessEqual(len(queries), 1)
+            self.assertEqual(len(queries), expected)
         for stage in ('query-error', 'refresh-error', 'query-expired', 'refresh-expired', 'current-after-query', 'current-after-validation'):
             clock.now = 1000
             old = object()
@@ -2656,6 +2700,124 @@ class ApprovalHarnessTests(unittest.TestCase):
         self.assertIn('staleDisabledAction(label, "Send answer") == action', source)
         self.assertNotIn('injectInputEvent', walker)
         self.assertNotIn('performAction', walker)
+
+
+class LiveAnchorWaitSourceTests(unittest.TestCase):
+    """Source-bound memory controls only, never Kotlin or physical UI evidence."""
+
+    @staticmethod
+    def candidate(**changes):
+        value = SimpleNamespace(refresh=lambda: True, window=7, package='app.zerus.mobile',
+                                visible=True, text='Send answer', description=None)
+        value.__dict__.update(changes)
+        return value
+
+    @staticmethod
+    def cache(end=4000):
+        return SimpleNamespace(node=object(), window=7, end=end, start=1000, generation=4,
+                               snapshot=object(), current=lambda: True, attempted=False)
+
+    def test_delayed_label_keeps_one_attempt_and_the_original_bound_end(self):
+        source, clock, cache = current_review_fixture(), SimpleNamespace(now=1000), self.cache()
+        original, bound = cache.node, (cache.window, cache.end, cache.start, cache.generation, cache.snapshot)
+        fresh, queries = self.candidate(), []
+        def acquire(label):
+            self.assertIs(cache.node, original)
+            queries.append((label, clock.now))
+            return fresh if len(queries) == 3 else None
+        self.assertIs(prepare_anchor_memory(source, cache, acquire, clock, 'app.zerus.mobile'), fresh)
+        self.assertEqual(queries, [('Send answer', 1000), ('Send answer', 1030), ('Send answer', 1060)])
+        self.assertEqual((cache.window, cache.end, cache.start, cache.generation, cache.snapshot), bound)
+        self.assertTrue(cache.attempted)
+        with self.assertRaisesRegex(AssertionError, 'preparation repeated'):
+            prepare_anchor_memory(source, cache, acquire, clock, 'app.zerus.mobile')
+        self.assertEqual(len(queries), 3)
+
+    def test_wait_refuses_expiry_health_fault_and_changed_card_without_adopting(self):
+        source = current_review_fixture()
+        for mode, expected in [('expiry', 2), ('unhealthy', 1), ('health-fault', 0),
+                               ('changed-card', 1), ('read-fault', 1)]:
+            clock, cache, queries = SimpleNamespace(now=1000), self.cache(end=1060), []
+            original, snapshot = cache.node, cache.snapshot
+            cache.current = lambda: mode != 'changed-card' or clock.now < 1030
+            def healthy():
+                if mode == 'health-fault':
+                    raise RuntimeError('fixture already failed')
+                return mode != 'unhealthy' or clock.now < 1030
+            def acquire(label):
+                queries.append((label, clock.now))
+                if mode == 'read-fault':
+                    raise RuntimeError('owned read failed')
+                return None
+            with self.subTest(mode=mode), self.assertRaises((AssertionError, RuntimeError)):
+                prepare_anchor_memory(source, cache, acquire, clock, 'app.zerus.mobile', healthy)
+            self.assertEqual(len(queries), expected)
+            self.assertTrue(all(now < 1060 for _, now in queries))
+            self.assertIs(cache.node, original)
+            self.assertIs(cache.snapshot, snapshot)
+            self.assertEqual((cache.end, cache.start, cache.generation), (1060, 1000, 4))
+            with self.assertRaisesRegex(AssertionError, 'preparation repeated'):
+                prepare_anchor_memory(source, cache, acquire, clock, 'app.zerus.mobile', healthy)
+            self.assertEqual(len(queries), expected)
+
+    def test_partial_last_tick_and_late_results_never_get_another_read_or_adoption(self):
+        source = current_review_fixture()
+        for mode in ['last-missing', 'late-query', 'late-validation', 'expired-before']:
+            clock, cache, queries = SimpleNamespace(now=1000), self.cache(end=1010), []
+            original = cache.node
+            if mode == 'expired-before':
+                clock.now = cache.end
+            def refresh():
+                if mode == 'late-validation':
+                    clock.now = cache.end
+                return True
+            def acquire(label):
+                queries.append(clock.now)
+                if mode == 'last-missing':
+                    return None
+                if mode == 'late-query':
+                    clock.now = cache.end
+                return self.candidate(refresh=refresh)
+            with self.subTest(mode=mode), self.assertRaises(AssertionError):
+                prepare_anchor_memory(source, cache, acquire, clock, 'app.zerus.mobile')
+            self.assertEqual(queries, [] if mode == 'expired-before' else [1000])
+            self.assertIs(cache.node, original)
+            self.assertEqual(cache.end, 1010)
+
+    def test_reviewed_retry_projection_refuses_changed_missing_or_duplicated_hunks(self):
+        source = current_review_fixture()
+        original = _focus_projection.reverse_label_wait(source)
+        self.assertNotIn('while (fresh == null)', original)
+        self.assertIn('checkNotNull(visible("Send answer"))', original)
+        self.assertEqual(
+            reverse_focus_wait(_focus_projection.FIXTURE, source),
+            original_review_fixture(),
+        )
+        body = _focus_projection.LABEL_WAIT_PATCH.read_text().split('\n@@', 1)[1].split('\n', 1)[1]
+        lines = body.splitlines(keepends=True)
+        new = ''.join(line[1:] for line in lines if line[0] in ' +')
+        self.assertEqual(source.count(new), 1)
+        for changed in [new.replace('SystemClock.sleep(30)', 'SystemClock.sleep(0)'), '', new + new]:
+            with self.subTest(change=changed[:40]), self.assertRaises(AssertionError):
+                reverse_focus_wait(_focus_projection.FIXTURE, source.replace(new, changed, 1))
+
+    def test_current_preparation_only_observes_under_the_same_deadline(self):
+        source = current_review_fixture()
+        helper = source.split('    private fun prepareEarlySendAnchor(', 1)[1].split(
+            '// END EARLY_SEND_LIVE_ANCHOR preparation', 1)[0]
+        code = re.sub(r'(?m)^[ \t]*//[^\n]*\n', '', helper)
+        self.assertEqual(code.count('visible("Send answer")'), 1)
+        self.assertEqual(code.count('requireHealthyFixture()'), 1)
+        self.assertEqual(code.count('check(cached.current())'), 3)
+        self.assertEqual(code.count('SystemClock.elapsedRealtime() < end'), 3)
+        self.assertEqual(code.count('SystemClock.sleep(30)'), 1)
+        for forbidden in ['await(', 'node(', 'catch (', 'Thread(', 'performAction', 'injectInputEvent',
+                          '.begin(', '.bindReview(', 'resumeEnd =', 'reviewStart =', 'boundSnapshot =',
+                          'boundGeneration =']:
+            self.assertNotIn(forbidden, code)
+        reader = lambda text: text.split('    private fun cachedSendButton(', 1)[1].split('    private fun tap(', 1)[0]
+        self.assertEqual(reader(source), reader(_focus_projection.reverse_label_wait(source)))
+        self.assertEqual(source.count('prepareEarlySendAnchor('), 3)
 
 
 class StaleComposeRoleSourceTests(unittest.TestCase):

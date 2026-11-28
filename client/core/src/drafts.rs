@@ -66,6 +66,7 @@ pub const NOT_SAVED_CHECKPOINT: &str =
 const CHECKPOINT: &str = "deferred_input";
 /// Saved drafts skips larger manifests.
 pub(crate) const MAX_MANIFEST: u64 = 1024 * 1024;
+pub const RESTORE_TOO_LARGE: &str = "Draft not restored: the combined draft exceeds the 1 MiB storage limit. The original is still in the Zerus queue and the current draft is unchanged.";
 const PREVIEW_CHARS: usize = 200;
 /// The session part of a draft key for a session with a durable ID
 /// (`machine\nid:<session_id>`), zerus-ucck P2c-2. Session names never hold
@@ -110,6 +111,61 @@ impl EarlierInputHold {
     }
 }
 
+/// Persisted proof that a legacy label-keyed draft belonged to a session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionOwnership {
+    pub machine: String,
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub run_id: String,
+    #[serde(default)]
+    pub conversation_id: String,
+}
+
+impl SessionOwnership {
+    pub fn new(
+        machine: &str,
+        session_id: Option<&str>,
+        run_id: &str,
+        conversation_id: &str,
+    ) -> Option<Self> {
+        let session_id = session_id.unwrap_or_default();
+        if !session_id.is_empty() && !crate::creation::canonical_uuid(session_id)
+            || [machine, session_id, run_id, conversation_id].iter().any(|value| {
+                value.len() > 512 || value.chars().any(char::is_control)
+            })
+            || session_id.is_empty() && (run_id.is_empty() || conversation_id.is_empty())
+        {
+            return None;
+        }
+        Some(Self {
+            machine: machine.into(),
+            session_id: session_id.into(),
+            run_id: run_id.into(),
+            conversation_id: conversation_id.into(),
+        })
+    }
+
+    pub fn matches(&self, current: &Self) -> bool {
+        if self.machine != current.machine
+            || !self.session_id.is_empty()
+                && !current.session_id.is_empty()
+                && self.session_id != current.session_id
+        {
+            return false;
+        }
+        if !self.session_id.is_empty() && self.session_id == current.session_id {
+            return true;
+        }
+        !self.run_id.is_empty()
+            && !self.conversation_id.is_empty()
+            && (self.run_id.as_str(), self.conversation_id.as_str())
+                == (current.run_id.as_str(), current.conversation_id.as_str())
+    }
+}
+
 pub mod outbox;
 
 /// One stored draft: the composer's text and attachments and what Qt keeps
@@ -128,6 +184,8 @@ pub struct StoredDraft {
     /// Saved drafts names the draft by it while its session is not listed.
     /// Empty for every other key, whose manifest then keeps its exact bytes.
     pub session_label: String,
+    /// Identity retained for a guarded legacy-key adoption; old drafts have none.
+    pub session_ownership: Option<SessionOwnership>,
     /// Saved while the message was being sent.
     pub sending: bool,
     pub uncertain: bool,
@@ -410,24 +468,24 @@ fn save_direct(root: &Path, key: &str, draft: &StoredDraft) -> Result<(), String
     save_editable(root, key, draft, None)
 }
 
-fn save_editable(
-    root: &Path,
+fn attachment_values(files: &[Attachment]) -> Vec<Value> {
+    files
+        .iter()
+        .map(|attachment| {
+            json!({
+                "name": attachment.name, "mime": attachment.mime, "reference": attachment.reference,
+                "sha256": sha256_hex(&attachment.bytes), "bytes": attachment.bytes.len(),
+            })
+        })
+        .collect()
+}
+
+fn editable_manifest(
     key: &str,
     draft: &StoredDraft,
     queue_claim: Option<&str>,
-) -> Result<(), String> {
-    if key.is_empty() {
-        return Ok(());
-    }
-    if draft.outbox_damaged {
-        return Err(not_saved("the local message queue is unreadable"));
-    }
-    let path = folder(root, key);
-    if fs::create_dir_all(&path).is_err() || !private(root, 0o700) || !private(&path, 0o700) {
-        return Err("Draft not saved: cannot create private draft storage. Keep this window open until saving succeeds.".into());
-    }
-    let mut retained = HashSet::new();
-    let attachments = write_attachments(&path, &draft.draft.attachments, &mut retained)?;
+) -> Result<Vec<u8>, String> {
+    let attachments = attachment_values(&draft.draft.attachments);
     let mut manifest = json!({
         "version": 1, "key": key, "text": draft.draft.text,
         "position": draft.position, "anchor": draft.anchor, "label": draft.label,
@@ -439,6 +497,9 @@ fn save_editable(
     // Only a draft keyed by session ID adds its session's label.
     if !draft.session_label.is_empty() {
         manifest["session_label"] = json!(draft.session_label);
+    }
+    if let Some(ownership) = &draft.session_ownership {
+        manifest["session_ownership"] = json!(ownership);
     }
     // Write delivery metadata only for drafts that carry it.
     if let Some(checkpoint) = &draft.checkpoint {
@@ -454,7 +515,32 @@ fn save_editable(
     if let Some(claim) = queue_claim {
         manifest["queue_claim"] = json!(claim);
     }
-    atomic_write(&path.join("draft.json"), manifest.to_string().as_bytes())?;
+    Ok(manifest.to_string().into_bytes())
+}
+
+fn save_editable(
+    root: &Path,
+    key: &str,
+    draft: &StoredDraft,
+    queue_claim: Option<&str>,
+) -> Result<(), String> {
+    if key.is_empty() {
+        return Ok(());
+    }
+    if draft.outbox_damaged {
+        return Err(not_saved("the local message queue is unreadable"));
+    }
+    let manifest = editable_manifest(key, draft, queue_claim)?;
+    if manifest.len() as u64 > MAX_MANIFEST {
+        return Err(not_saved("the serialized draft exceeds 1 MiB"));
+    }
+    let path = folder(root, key);
+    if fs::create_dir_all(&path).is_err() || !private(root, 0o700) || !private(&path, 0o700) {
+        return Err("Draft not saved: cannot create private draft storage. Keep this window open until saving succeeds.".into());
+    }
+    let mut retained = HashSet::new();
+    write_attachments(&path, &draft.draft.attachments, &mut retained)?;
+    atomic_write(&path.join("draft.json"), &manifest)?;
     prune_blobs(&path, &retained);
     Ok(())
 }
@@ -551,6 +637,7 @@ fn load_editable(root: &Path, key: &str) -> (StoredDraft, bool, Option<String>) 
             .cloned()
             .unwrap_or_default(),
         session_label: text("session_label"),
+        session_ownership: None,
         sending: flag("sending"),
         uncertain: flag("uncertain"),
         checkpoint: None,
@@ -559,6 +646,21 @@ fn load_editable(root: &Path, key: &str) -> (StoredDraft, bool, Option<String>) 
         outbox_damaged: false,
     };
     let mut valid = true;
+    if let Some(value) = object.get("session_ownership") {
+        match serde_json::from_value::<SessionOwnership>(value.clone()) {
+            Ok(ownership)
+                if SessionOwnership::new(
+                    &ownership.machine,
+                    Some(&ownership.session_id),
+                    &ownership.run_id,
+                    &ownership.conversation_id,
+                ) == Some(ownership.clone()) =>
+            {
+                draft.session_ownership = Some(ownership);
+            }
+            _ => valid = false,
+        }
+    }
     if let Some(value) = object.get("earlier_input_hold") {
         match serde_json::from_value::<EarlierInputHold>(value.clone()) {
             Ok(hold) if EarlierInputHold::new(&hold.run_id, &hold.conversation_id).is_some() => {
@@ -600,19 +702,15 @@ fn write_attachments(
     files: &[Attachment],
     retained: &mut HashSet<String>,
 ) -> Result<Vec<Value>, String> {
-    let mut attachments = Vec::with_capacity(files.len());
-    for attachment in files {
-        let digest = sha256_hex(&attachment.bytes);
+    let attachments = attachment_values(files);
+    for (attachment, value) in files.iter().zip(&attachments) {
+        let digest = value["sha256"].as_str().expect("attachment digest");
         let name = format!("{digest}.bin");
         let blob = path.join(&name);
         if !blob.exists() {
             atomic_write(&blob, &attachment.bytes)?;
         }
         retained.insert(name);
-        attachments.push(json!({
-            "name": attachment.name, "mime": attachment.mime, "reference": attachment.reference,
-            "sha256": digest, "bytes": attachment.bytes.len(),
-        }));
     }
     Ok(attachments)
 }
@@ -1081,6 +1179,38 @@ impl DraftStore {
         );
     }
 
+    /// Restores an explicitly skipped original as an editable draft, then
+    /// removes its queue entry. An oversized combined draft or a failed queue
+    /// write cannot lose the original.
+    pub fn restore_outbox(
+        &self,
+        key: &str,
+        draft: StoredDraft,
+        done: impl FnOnce(Result<(), String>) + Send + 'static,
+    ) {
+        let (root, owned, fence) = (self.root.clone(), key.to_owned(), self.fence.clone());
+        self.writer.enqueue(
+            key,
+            false,
+            Box::new(move || {
+                if !lock(&fence).gate.writes {
+                    return done(Err(NOT_RECORDED.into()));
+                }
+                let manifest = match editable_manifest(&owned, &draft, None) {
+                    Ok(manifest) => manifest,
+                    Err(error) => return done(Err(error)),
+                };
+                if manifest.len() as u64 > MAX_MANIFEST {
+                    return done(Err(RESTORE_TOO_LARGE.into()));
+                }
+                if let Err(error) = save_editable(&root, &owned, &draft, None) {
+                    return done(Err(error));
+                }
+                done(outbox::save(&root, &owned, &draft.outbox, None));
+            }),
+        );
+    }
+
     /// Visits one bounded portion of this store's saved queues on its writer.
     pub fn scan_outboxes(
         &self,
@@ -1227,8 +1357,9 @@ impl DraftStore {
 
     /// The one-time move of a session's draft from its name key to its
     /// session ID key (zerus-ucck P2c-2), on the writer like a rename: only
-    /// when `key` holds nothing and `legacy` holds a valid draft. The draft
-    /// moves as stored, with its delivery state and reserved input, and is
+    /// when `key` holds nothing and `legacy` holds a valid draft whose retained
+    /// ownership matches `ownership`; an old draft without that proof stays put.
+    /// The draft moves as stored, with its delivery state and reserved input, and is
     /// labelled `session_label` when it has no label of its own. The old key
     /// is emptied only after the new one is durable, so a failure leaves both
     /// recoverable and nothing is overwritten: a draft with content, a
@@ -1241,10 +1372,12 @@ impl DraftStore {
         legacy: &str,
         key: &str,
         session_label: &str,
+        ownership: &SessionOwnership,
         done: impl FnOnce(bool) + Send + 'static,
     ) {
         let (root, fence) = (self.root.clone(), self.fence.clone());
         let (legacy, owned, label) = (legacy.to_owned(), key.to_owned(), session_label.to_owned());
+        let ownership = ownership.clone();
         self.writer.enqueue(
             key,
             false,
@@ -1258,6 +1391,13 @@ impl DraftStore {
                 }
                 let (mut draft, valid) = load_once(&root, &legacy);
                 if !valid || !draft.held() {
+                    return done(false);
+                }
+                if draft
+                    .session_ownership
+                    .as_ref()
+                    .is_none_or(|proof| !proof.matches(&ownership))
+                {
                     return done(false);
                 }
                 if here.held() {
@@ -1736,6 +1876,22 @@ pub fn import_once(root: &Path, sources: &[ImportSource]) -> ImportReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_ownership_requires_matching_persistent_identity() {
+        let legacy = SessionOwnership::new("studio", None, "run-1", "conv-1").unwrap();
+        let upgraded = SessionOwnership::new("studio", Some("3f2a9c1d-6b7e-4c2a-9d1f-0a1b2c3d4e5f"), "run-1", "conv-1").unwrap();
+        assert!(legacy.matches(&upgraded));
+        assert!(upgraded.matches(&legacy));
+        assert!(upgraded.matches(&upgraded));
+        let replacement = SessionOwnership::new("studio", Some("11111111-2222-4333-8444-555555555555"), "run-2", "conv-2").unwrap();
+        assert!(!legacy.matches(&replacement));
+        assert!(!upgraded.matches(&replacement));
+        let other_machine = SessionOwnership::new("other", None, "run-1", "conv-1").unwrap();
+        assert!(!legacy.matches(&other_machine));
+        assert!(SessionOwnership::new("studio", None, "", "conv-1").is_none());
+        assert!(SessionOwnership::new("studio", Some("not-a-uuid"), "run-1", "conv-1").is_none());
+    }
 
     #[test]
     fn owners_follow_qt_key_kinds() {

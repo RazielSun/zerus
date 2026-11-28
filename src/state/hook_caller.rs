@@ -197,6 +197,15 @@ pub(super) fn background(pid: u32) -> Result<Caller> {
 }
 
 impl Caller {
+    /// A continued background job may legitimately report to its owning
+    /// window, while its scheduler belongs to a different native process.
+    pub(super) fn foreground_claude(&self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        { matches!(self.authority, Authority::Native { background: false, .. }) }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        { true }
+    }
+
     pub(super) fn bind_owner(&mut self, record: &Value) -> Result<()> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Authority::Native {

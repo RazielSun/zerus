@@ -391,11 +391,12 @@ fn kimi_completion_logged(db: &Connection, record: &Value, id: u64) -> Result<bo
 }
 
 pub(super) fn log_event(record: &Value, event: &Value) -> Result<()> {
-    log_event_with_send(record, event, None, None)
+    log_event_with_send(record, event, None, None, None)
 }
 
 pub(super) fn log_event_with_send(
     record: &Value, event: &Value, claude_request: Option<&str>, kimi_request: Option<&str>,
+    codex_terminal_request: Option<&str>,
 ) -> Result<()> {
     // Kimi's heartbeat and Claude's model switch change state, not Activity;
     // the model selector shows the switch.
@@ -427,6 +428,10 @@ pub(super) fn log_event_with_send(
         }
     }
     retain_message_text(&mut data, event);
+    if let Some(request) = codex_terminal_request {
+        data["codex_terminal_request_id"] = json!(request);
+        data["conversation_id"] = record["conversation_id"].clone();
+    }
     if record["agent"] == "claude" && event["hook_event_name"] == "UserPromptSubmit"
         && string(&data, "agent_id").is_empty()
         && string(&data, "origin").is_empty()
@@ -608,17 +613,14 @@ fn kimi_reply(db: &Connection, record: &Value, skip_scheduled: bool) -> Result<O
 /// A session's status. Its readers of the live pane (the effort footer and
 /// every terminal chooser) share one capture of it.
 pub(super) fn summary(record: &Value, live_pane: bool) -> Value {
-    // Every summary captures the latest reply.
-    #[cfg(test)]
-    read_order::note("reply");
-    kimi_tui_choice::observing(|| observed_summary(record, live_pane, None))
+    kimi_tui_choice::observing(|| observed_summary(record, live_pane, None, false))
 }
 
 pub(super) fn archive_summary(record: &Value, name_taken: bool) -> Value {
-    kimi_tui_choice::observing(|| observed_summary(record, false, Some(name_taken)))
+    kimi_tui_choice::observing(|| observed_summary(record, false, Some(name_taken), false))
 }
 
-fn observed_summary(record: &Value, live_pane: bool, archive_name_taken: Option<bool>) -> Value {
+fn observed_summary(record: &Value, live_pane: bool, archive_name_taken: Option<bool>, details: bool) -> Value {
     if record["backend"] == "agy" && !string(record, "archive_id").is_empty() {
         return retired_agy::row(record, None);
     }
@@ -628,6 +630,16 @@ fn observed_summary(record: &Value, live_pane: bool, archive_name_taken: Option<
         .as_object_mut()
         .unwrap()
         .extend(goals::summary(record).as_object().unwrap().clone());
+    if let Some((schedules, inventory)) =
+        claude_loops::projection(record, output["process_state"] == "running", details)
+    {
+        output["schedules"] = schedules;
+        if details {
+            output["claude_loops"] = inventory;
+        }
+    }
+    #[cfg(test)]
+    read_order::note("reply");
     if let Ok(reply) = latest_reply(record, output["schedules"]["recurring"].as_u64()) {
         output
             .as_object_mut()
@@ -1216,7 +1228,7 @@ pub(super) fn inspection_with(
             output[key] = value.clone();
         }
     }
-    let summary = summary(&record, panes.is_some());
+    let summary = kimi_tui_choice::observing(|| observed_summary(&record, panes.is_some(), None, true));
     output
         .as_object_mut()
         .unwrap()

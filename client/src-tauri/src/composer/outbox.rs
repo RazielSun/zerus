@@ -14,6 +14,8 @@ use zerus_client_core::{Action, Outcome, Target, ViewRow};
 
 const CHECK_INTERVAL: f64 = 3.0;
 const BUSY: &str = "The draft could not be queued. Its text is still in the editor.";
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+const RESTORE_UNAVAILABLE: &str = "Restore requires native delivery checks on this platform. The original is still in the Zerus queue.";
 pub(super) fn reserved(c: &Composer) -> bool {
     c.outbox
         .first()
@@ -74,6 +76,17 @@ pub enum DeliveryObservation {
     Unresolved,
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DeliveryCheck {
+    request_id: String,
+    generation: u64,
+    selection_epoch: u64,
+    route_revision: u64,
+    queue_revision: u64,
+    observation: DeliveryObservation,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct EntryView {
     pub request_id: String,
@@ -107,7 +120,11 @@ pub struct SkipWaiting {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WaitingRemovalIntent {
-    SkipUnknown { binding: SkipWaiting },
+    SkipUnknown {
+        binding: SkipWaiting,
+        #[serde(default)]
+        restore: bool,
+    },
 }
 
 /// Presentation evidence from a transport acknowledgement with no native
@@ -803,34 +820,58 @@ impl Composers {
         request_id: &str,
         read_receipt: impl FnOnce(&Target, &Action, &str, &(String, u64, u64)) -> Option<Value>,
     ) -> DeliveryObservation {
-        let (original, source, revision) = {
-            let hub = self.lock();
+        let (original, source, generation, selection, route, queue) = {
+            let mut hub = self.lock();
             let Some((head, row)) = self.delivery_head(&hub, handle, request_id) else {
                 return DeliveryObservation::Unresolved;
             };
             let Some(source) = row.catalog_source else { return DeliveryObservation::Unresolved };
-            (head.clone(), source, hub.outbox_route_revision)
+            let original = head.clone();
+            let (selection, route) = (hub.selection_epoch, hub.outbox_route_revision);
+            // A previous result never admits Restore while a new Check runs.
+            let c = hub.composers.get_mut(&original.draft_key).expect("the checked composer");
+            c.delivery_check = None;
+            c.delivery_generation = c.delivery_generation.wrapping_add(1);
+            (original, source, c.delivery_generation, selection, route, c.outbox_revision)
         };
         // This is the validated point-read transport only, never the scheduler's
         // probe callback. It hashes the same guarded stdin, including files.
-        let Some(receipt) = read_receipt(&original.target, &receipt_action(&original), &original.request_id, &source) else {
-            return DeliveryObservation::Unresolved;
-        };
-        let hub = self.lock();
-        if hub.outbox_route_revision != revision
+        let receipt = read_receipt(&original.target, &receipt_action(&original), &original.request_id, &source);
+        let mut hub = self.lock();
+        if hub.outbox_route_revision != route
+            || hub.selection_epoch != selection
+            || hub.composers.get(&original.draft_key).is_none_or(|c| {
+                c.delivery_generation != generation || c.outbox_revision != queue
+            })
             || !self.delivery_head(&hub, handle, request_id).is_some_and(|(head, row)| {
                 head == &original && row.catalog_source.as_ref() == Some(&source)
             })
         {
             return DeliveryObservation::Unresolved;
         }
-        if zerus_client_core::actions::terminal_outbox_refusal(&original.target, &receipt) {
+        let observation = if receipt.as_ref().is_some_and(|receipt| {
+            zerus_client_core::actions::terminal_outbox_refusal(&original.target, receipt)
+        }) {
             DeliveryObservation::NoInput
-        } else if receipt["proof"] == "native_claude_receipt" && receipt["status"] == "submitted" {
+        } else if receipt.as_ref().is_some_and(|receipt| {
+            receipt["proof"] == "native_claude_receipt" && receipt["status"] == "submitted"
+        }) {
             DeliveryObservation::Accepted
         } else {
             DeliveryObservation::Unresolved
-        }
+        };
+        let key = original.draft_key.clone();
+        let (selection_epoch, route_revision) = (hub.selection_epoch, hub.outbox_route_revision);
+        let c = hub.composers.get_mut(&key).expect("the checked head keeps its composer");
+        c.delivery_check = Some(DeliveryCheck {
+            request_id: original.request_id.clone(),
+            generation,
+            selection_epoch,
+            route_revision,
+            queue_revision: c.outbox_revision,
+            observation,
+        });
+        observation
     }
 
     fn entry_ready(&self, entry: &Entry, row: &ViewRow, details: &Value) -> bool {
@@ -1259,17 +1300,46 @@ impl Composers {
         done: oneshot::Sender<Result<super::ComposerView, String>>,
     ) {
         let mut hub = self.lock();
-        if let Some(WaitingRemovalIntent::SkipUnknown { binding }) = intent {
-            // Check while holding the same lock that enters the durable removal.
-            // A stale Skip is refused, never retried as a generic removal.
-            if binding.handle != handle
-                || binding.queue.first().is_none_or(|(id, _)| id != request_id)
-                || self.skip_waiting_binding(&hub).as_ref() != Some(&binding)
-            {
-                let _ = done.send(Err(BUSY.into()));
-                return;
+        let restore = match intent {
+            Some(WaitingRemovalIntent::SkipUnknown { binding, restore }) => {
+                // Check while holding the same lock that enters the durable removal.
+                // A stale Skip is refused, never retried as a generic removal.
+                if binding.handle != handle
+                    || binding.queue.first().is_none_or(|(id, _)| id != request_id)
+                    || self.skip_waiting_binding(&hub).as_ref() != Some(&binding)
+                {
+                    let _ = done.send(Err(BUSY.into()));
+                    return;
+                }
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if restore {
+                    let admitted = hub.composers.get(&binding.key).is_some_and(|c| {
+                        if c.saving || c.save_failed {
+                            return false;
+                        }
+                        c.delivery_check.as_ref().is_some_and(|check| {
+                            check.request_id == request_id
+                                && check.generation == c.delivery_generation
+                                && check.selection_epoch == binding.selection_epoch
+                                && check.route_revision == binding.route_revision
+                                && check.queue_revision == binding.queue_revision
+                                && matches!(check.observation, DeliveryObservation::Unresolved | DeliveryObservation::NoInput)
+                        })
+                    });
+                    if !admitted {
+                        let _ = done.send(Err(BUSY.into()));
+                        return;
+                    }
+                }
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                if restore {
+                    let _ = done.send(Err(RESTORE_UNAVAILABLE.into()));
+                    return;
+                }
+                restore
             }
-        }
+            None => false,
+        };
         let key = hub.open_key.clone();
         let Some(c) = Self::editable(&mut hub, handle)
             .filter(|c| key.as_ref() == Some(&c.key) && !reserved(c) && !c.queue_writing)
@@ -1282,33 +1352,71 @@ impl Composers {
             let _ = done.send(Err(BUSY.into()));
             return;
         };
+        let original = restore.then(|| entries[index].clone());
         entries.remove(index);
+        let mut restored = None;
+        if let Some(original) = original {
+            let mut stored = c.stored();
+            let original = Draft {
+                text: original.text,
+                attachments: original.attachments,
+                next_attachment_number: 1,
+            };
+            if let Err(error) = stored.draft.append(&original) {
+                let _ = done.send(Err(error));
+                return;
+            }
+            let cursor = stored
+                .draft
+                .text
+                .chars()
+                .map(char::len_utf16)
+                .sum::<usize>() as i64;
+            stored.position = cursor;
+            stored.anchor = cursor;
+            stored.outbox = entries.clone();
+            restored = Some(stored);
+        }
         c.queue_editing = true;
         let key = c.key.clone();
         let me = self.clone();
-        self.0.store.save_outbox(&key, entries.clone(), {
-            let key = key.clone();
-            move |result| {
-                let mut hub = me.lock();
-                let c = hub
-                    .composers
-                    .get_mut(&key)
-                    .expect("queue write keeps the draft");
-                c.queue_editing = false;
-                let reply = match result {
-                    Ok(()) => {
-                        c.outbox = entries;
-                        c.outbox_revision = c.outbox_revision.wrapping_add(1);
-                        c.queue_check_at = me.now() + CHECK_INTERVAL;
-                        me.view_of(&hub, &key).ok_or_else(|| BUSY.into())
+        let writing = restored.clone();
+        let remaining = entries.clone();
+        let callback_key = key.clone();
+        let callback = move |result| {
+            let mut hub = me.lock();
+            let c = hub
+                .composers
+                .get_mut(&callback_key)
+                .expect("queue write keeps the draft");
+            c.queue_editing = false;
+            let reply = match result {
+                Ok(()) => {
+                    c.outbox = entries;
+                    c.outbox_revision = c.outbox_revision.wrapping_add(1);
+                    c.queue_check_at = me.now() + CHECK_INTERVAL;
+                    if let Some(stored) = restored {
+                        c.draft = stored.draft;
+                        c.position = stored.position;
+                        c.anchor = stored.anchor;
+                        c.text_epoch += 1;
+                        c.removed = None;
+                        c.offer = None;
+                        c.attachments_changed();
                     }
-                    Err(error) => Err(error),
-                };
-                drop(hub);
-                me.outbox_changed();
-                let _ = done.send(reply);
-            }
-        });
+                    me.view_of(&hub, &callback_key).ok_or_else(|| BUSY.into())
+                }
+                Err(error) => Err(error),
+            };
+            drop(hub);
+            me.outbox_changed();
+            let _ = done.send(reply);
+        };
+        if let Some(stored) = writing {
+            self.0.store.restore_outbox(&key, stored, callback);
+        } else {
+            self.0.store.save_outbox(&key, remaining, callback);
+        }
     }
 }
 
