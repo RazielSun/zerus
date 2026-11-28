@@ -808,6 +808,45 @@ class OpenCodeNative(unittest.TestCase):
         self.assertEqual([s['id'] for s in sessions['data'] if s.get('title') == lost_tag], [lost_id])
         self.assertEqual(self.hgs(['inspect', 'opencode/workspace/' + lost_tag])['phase'], 'idle')
 
+    def test_02_cold_launch_waits_for_an_explicit_model(self):
+        self.assertFalse(self.registration_path().exists())
+        config_path = self.workspace / 'opencode.json'
+        original = json.loads((self.root / 'xdg-config/opencode/opencode.json').read_text())
+        provider = original['provider']['fixture']
+        provider['models']['alternate']['variants'] = [
+            {'id': 'high', 'body': {'reasoning_effort': 'high'}},
+        ]
+        config_path.write_text(json.dumps({
+            '$schema': 'https://opencode.ai/v2/config.json',
+            'model': 'fixture/local',
+            'update': 'disable',
+            'plugins': ['-opencode.provider.ollama', '-opencode.provider.lmstudio', '-opencode.provider.vllm'],
+            'providers': {'fixture': {
+                'name': provider['name'], 'package': '@opencode/ai/providers/openai-compatible',
+                'settings': provider['options'], 'env': ['ZERUS_LOCAL_FIXTURE_KEY'], 'models': provider['models'],
+            }},
+        }))
+        self.addCleanup(config_path.unlink)
+        self.env = {**self.env, 'OPENCODE_CONFIG': str(config_path), 'ZERUS_LOCAL_FIXTURE_KEY': FIXTURE_KEY}
+        name = 'cold-catalog-' + uuid.uuid4().hex[:8]
+        self.launch(name, '--model', 'fixture/alternate', '--effort', 'high')
+        created = self.hgs(['inspect', 'opencode/workspace/' + name])
+        self.assertEqual(self.session(created['conversation_id'])['model'],
+                         {'providerID': 'fixture', 'id': 'alternate', 'variant': 'high'})
+
+        unknown = 'unknown-catalog-' + uuid.uuid4().hex[:8]
+        started = time.monotonic()
+        refused = self.launch(unknown, '--model', 'fixture/does-not-exist', success=False)
+        elapsed = time.monotonic() - started
+        self.assertIn('OpenCode model is not offered', refused.stderr)
+        self.assertGreaterEqual(elapsed, 2.8)
+        self.assertLess(elapsed, 8)
+        self.assertFalse(self.binding_path('opencode/workspace/' + unknown).exists())
+        code, sessions = self.api('GET', '/api/session?limit=100')
+        self.assertEqual(code, 200)
+        relevant = [row['title'] for row in sessions['data'] if row.get('title') in (name, unknown)]
+        self.assertEqual(relevant, [name])
+
     def test_03_lost_response_and_queue_never_duplicate(self):
         b = self.create()
         name, conversation = b['name'], b['conversation_id']

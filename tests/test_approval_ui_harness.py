@@ -46,12 +46,43 @@ BASELINES = _focus_projection.BASELINES
 
 EMULATOR_PROVISIONING_PATCH = ROOT / "tests/fixtures/android-ui-pinned-emulator.patch"
 EMULATOR_PROVISIONING_PATCH_SHA = "578d5b5f371df92b128a5d53204ad9cfab961f50683f64deaf0a43a413e5b2ef"
+TOOL_PROVISIONING_PATCH = ROOT / "tests/fixtures/android-ui-reviewed-tools-20261128.patch"
+TOOL_PROVISIONING_PATCH_SHA = "37bbdada4bfe5d61e0013db4c9ac6c36f92b621048fe101e8e0a8d6702705c90"
+
+
+def without_reviewed_20261122_image(source):
+    """Reverse the exact new image row before the older provisioning context."""
+    reviewed = 'HOSTED_IMAGES = frozenset({"20261012.334.1", "20261018.339.1", "20261023.334.3", "20261111.370.1", "20261122.23.1"})\n'
+    assert source.count(reviewed) == 1
+    return source.replace(reviewed, reviewed.replace(', "20261122.23.1"', ''), 1)
+
+
+def without_reviewed_expat_security_update(source):
+    """Reverse only USN-9196-1's exact libexpat1 pin before older projections."""
+    reviewed = '    "libexpat1": "2.6.1-2ubuntu0.7",\n'
+    assert source.count(reviewed) == 1
+    return source.replace(reviewed, reviewed.replace("2.6.1-2ubuntu0.7", "2.6.1-2ubuntu0.6"), 1)
+
+
+def without_reviewed_libxi_security_update(source):
+    """Reverse only USN-9213-1's exact libxi6 pin before older projections."""
+    reviewed = '    "libxi6": "2:1.8.1-1ubuntu0.1",\n'
+    assert source.count(reviewed) == 1
+    return source.replace(reviewed, reviewed.replace("2:1.8.1-1ubuntu0.1", "2:1.8.1-1build1"), 1)
 
 
 def without_pinned_emulator_provisioning(source):
-    """Reverse the exact reviewed provisioning delta without changing any driver oracle."""
-    raw = EMULATOR_PROVISIONING_PATCH.read_bytes()
-    assert hashlib.sha256(raw).hexdigest() == EMULATOR_PROVISIONING_PATCH_SHA
+    return reverse_driver_patch(source, EMULATOR_PROVISIONING_PATCH, EMULATOR_PROVISIONING_PATCH_SHA)
+
+
+def without_reviewed_tool_provisioning(source):
+    return reverse_driver_patch(source, TOOL_PROVISIONING_PATCH, TOOL_PROVISIONING_PATCH_SHA)
+
+
+def reverse_driver_patch(source, fixture, digest):
+    """Reverse one exact reviewed provisioning delta; keep every driver oracle."""
+    raw = fixture.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == digest
     sections = raw.decode().split("diff --git ")
     assert sections[0] == "" and len(sections) == 2
     header, body = sections[1].split("\n", 1)
@@ -79,7 +110,7 @@ def without_native_tool_preparation(source):
     """Reverse only the exact three additive CI setup regions; retain the original UI driver pin."""
     pattern = re.compile(r'^([ ]*)# BEGIN NATIVE_TOOL_PREPARATION ([a-z-]+)\n[\s\S]*?'
                          r'^\1# END NATIVE_TOOL_PREPARATION \2\n', re.M)
-    expected = {'environment': '49fab68cc8d71b606afe8b6b7208d32c41c46b385c58fa766251c413054b9356', 'clean-env': 'c58d49ffa7706370446a921cceabdaf83ca674bc3a379fd8fa14ed21e2134c95', 'versions': 'a50cf2b520b2759368ec46bfb151f52dd64e4aaebc17589ab71d56fd68d114c4'}
+    expected = {'environment': '49fab68cc8d71b606afe8b6b7208d32c41c46b385c58fa766251c413054b9356', 'clean-env': 'c58d49ffa7706370446a921cceabdaf83ca674bc3a379fd8fa14ed21e2134c95', 'versions': '3964a85db12071419cb371f60c3ee50da80ffaaf2b31569b4af494f167a42e38'}
     matches = list(pattern.finditer(source))
     assert [match[2] for match in matches] == list(expected)
     assert all(hashlib.sha256(match[0].encode()).hexdigest() == expected[match[2]] for match in matches)
@@ -1218,13 +1249,13 @@ class ApprovalHarnessTests(unittest.TestCase):
         self.assertLess(steps.index(install), steps.index(build))
         self.assertLess(steps.index(build), steps.index(campaign))
         targets = "aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin"
-        self.assertIn("rustup toolchain install 1.99.1 --profile minimal --target " + targets, install)
+        self.assertIn("rustup toolchain install 1.100.1 --profile minimal --target " + targets, install)
         replica = (ROOT / "mobile/ios/scripts/build-replica.sh").read_text()
         self.assertEqual(re.search(r"^targets=\(([^\n]+)\)$", replica, re.M)[1].split(), targets.split(","))
         self.assertIn('CARGO_BUILD_JOBS: "2"', build)
         self.assertIn('CARGO_PROFILE_RELEASE_LTO: "false"', build)
         self.assertIn('CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"', build)
-        self.assertIn("run: RUSTUP_TOOLCHAIN=1.99.1 bash mobile/ios/scripts/build-replica.sh\n", build)
+        self.assertIn("run: RUSTUP_TOOLCHAIN=1.100.1 bash mobile/ios/scripts/build-replica.sh\n", build)
         # Preparation does not renew or enlarge the owned simulator campaign's limits.
         self.assertIn("    timeout-minutes: 25\n", workflow)
         self.assertIn("        timeout-minutes: 3\n", install)
@@ -1327,7 +1358,10 @@ class ApprovalHarnessTests(unittest.TestCase):
 
     def test_android_focus_diagnostics_project_to_exact_reviewed_driver_and_unchanged_ui(self):
         source = (ROOT / "scripts/ci/android-project-ui.py").read_text()
-        original = without_pinned_emulator_provisioning(source)
+        source = without_reviewed_tool_provisioning(source)
+        source = without_reviewed_libxi_security_update(source)
+        source = without_reviewed_expat_security_update(source)
+        original = without_pinned_emulator_provisioning(without_reviewed_20261122_image(source))
         self.assertEqual(hashlib.sha256(without_android_focus_diagnostics(without_native_tool_preparation(without_reviewed_hosted_image_update(original))).encode()).hexdigest(),
                          "49c3814a3ef8cdb7be01e3a4792a6f5045559fb7c89db87fd53784feb4e76450")
         for path, digest in {
@@ -1350,7 +1384,7 @@ class ApprovalHarnessTests(unittest.TestCase):
         self.assertEqual(ast.unparse(handler.body[-1]), "raise")
 
     def test_hosted_image_projection_refuses_changed_missing_or_duplicate_identity(self):
-        source = (ROOT / "scripts/ci/android-project-ui.py").read_text()
+        source = without_reviewed_20261122_image((ROOT / "scripts/ci/android-project-ui.py").read_text())
         line = next(line + "\n" for line in source.splitlines() if line.startswith("HOSTED_IMAGES = "))
         original = without_reviewed_hosted_image_update(source)
         self.assertNotIn('"20261111.370.1"', original)
@@ -1358,8 +1392,21 @@ class ApprovalHarnessTests(unittest.TestCase):
             with self.subTest(replacement=replacement), self.assertRaises(AssertionError):
                 without_reviewed_hosted_image_update(source.replace(line, replacement))
 
-    def test_emulator_provisioning_projection_refuses_changed_missing_or_duplicate_hunks(self):
+    def test_new_hosted_image_projection_refuses_changed_missing_or_duplicate_identity(self):
         source = (ROOT / "scripts/ci/android-project-ui.py").read_text()
+        line = next(line + "\n" for line in source.splitlines() if line.startswith("HOSTED_IMAGES = "))
+        original = without_reviewed_20261122_image(source)
+        self.assertNotIn('"20261122.23.1"', original)
+        self.assertIn('"20261111.370.1"', original)
+        for replacement in (line.replace("20261122.23.1", "20261122.23.2"), "", line * 2):
+            with self.subTest(replacement=replacement), self.assertRaises(AssertionError):
+                without_reviewed_20261122_image(source.replace(line, replacement))
+
+    def test_emulator_provisioning_projection_refuses_changed_missing_or_duplicate_hunks(self):
+        source = without_reviewed_tool_provisioning((ROOT / "scripts/ci/android-project-ui.py").read_text())
+        source = without_reviewed_libxi_security_update(source)
+        source = without_reviewed_expat_security_update(source)
+        source = without_reviewed_20261122_image(source)
         without_pinned_emulator_provisioning(source)
         hunks = re.split(r"(?m)^@@[^\n]*\n", EMULATOR_PROVISIONING_PATCH.read_text())[1:]
         for index, hunk in enumerate(hunks):
@@ -1369,6 +1416,37 @@ class ApprovalHarnessTests(unittest.TestCase):
             for altered in ("", new + new, changed):
                 with self.subTest(hunk=index, altered=altered[:80]), self.assertRaises(AssertionError):
                     without_pinned_emulator_provisioning(source.replace(new, altered, 1))
+
+    def test_tool_sweep_projection_refuses_changed_missing_or_duplicate_hunks(self):
+        source = (ROOT / "scripts/ci/android-project-ui.py").read_text()
+        original = without_reviewed_tool_provisioning(source)
+        self.assertEqual(hashlib.sha256(original.encode()).hexdigest(), "fdeab113716dd7861882c5294cb7671b8ecd387d8dad91a69056bcf5425d1ff0")
+        hunks = re.split(r"(?m)^@@[^\n]*\n", TOOL_PROVISIONING_PATCH.read_text())[1:]
+        for index, hunk in enumerate(hunks):
+            new = "".join(line[1:] for line in hunk.splitlines(keepends=True) if line[0] in " +")
+            addition = next(line[1:] for line in hunk.splitlines(keepends=True) if line[0] == "+" and line[1:].strip())
+            changed = new.replace(addition, addition.rstrip("\n") + " # changed\n", 1)
+            for altered in ("", new + new, changed):
+                with self.subTest(hunk=index, altered=altered[:80]), self.assertRaises(AssertionError):
+                    without_reviewed_tool_provisioning(source.replace(new, altered, 1))
+
+    def test_expat_security_projection_refuses_changed_missing_or_duplicate_version(self):
+        source = (ROOT / "scripts/ci/android-project-ui.py").read_text()
+        reviewed = '    "libexpat1": "2.6.1-2ubuntu0.7",\n'
+        original = without_reviewed_expat_security_update(source)
+        self.assertIn('    "libexpat1": "2.6.1-2ubuntu0.6",\n', original)
+        for replacement in (reviewed.replace("2.6.1-2ubuntu0.7", "2.6.1-2ubuntu0.8"), "", reviewed * 2):
+            with self.subTest(replacement=replacement), self.assertRaises(AssertionError):
+                without_reviewed_expat_security_update(source.replace(reviewed, replacement))
+
+    def test_libxi_security_projection_refuses_changed_missing_or_duplicate_version(self):
+        source = (ROOT / "scripts/ci/android-project-ui.py").read_text()
+        reviewed = '    "libxi6": "2:1.8.1-1ubuntu0.1",\n'
+        original = without_reviewed_libxi_security_update(source)
+        self.assertIn('    "libxi6": "2:1.8.1-1build1",\n', original)
+        for replacement in (reviewed.replace("2:1.8.1-1ubuntu0.1", "2:1.8.1-1ubuntu0.2"), "", reviewed * 2):
+            with self.subTest(replacement=replacement), self.assertRaises(AssertionError):
+                without_reviewed_libxi_security_update(source.replace(reviewed, replacement))
 
     def test_android_focus_capture_has_one_owned_filtered_read_and_no_new_clock(self):
         calls = []

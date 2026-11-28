@@ -58,6 +58,7 @@ def refused_draft(case, name, record, screen, calls):
     command = [str(test_input.HGS), 'send', name, '--delivery-outcome-v2', '--json']
     result = subprocess.run(command, input=raw, text=True, capture_output=True, env=case.env, timeout=15)
     case.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+    case.assertTrue(result.stdout, 'Missing terminal refusal outcome: ' + result.stderr)
     proof = json.loads(result.stdout)
     case.assertEqual((proof['schema'], proof['status'], proof['proof']), (2, 'not_offered', 'native_input_lock'))
     case.assertEqual((proof['request_id'], proof['machine_id'], proof['session_id']),

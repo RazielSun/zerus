@@ -76,6 +76,10 @@ export function OutboxActions(props: { item: OutboxItem }) {
       && JSON.stringify(binding.queue) === JSON.stringify(rows.map((row) => [row.request_id, row.state])) ? item : undefined;
   };
   const removalLabel = () => skippable() ? tr("Skip and continue…") : tr("Remove from Zerus queue…");
+  const restorable = () => {
+    const item = skippable(), observation = activeCheck()?.observation;
+    return item && (observation === "unresolved" || observation === "no_input") ? item : undefined;
+  };
   const confirming = () => {
     const action = review(), item = current();
     return action && item?.handle === action.handle && item.request_id === action.requestId
@@ -86,6 +90,20 @@ export function OutboxActions(props: { item: OutboxItem }) {
   const cancel = () => {
     setReview(undefined);
     removeButton?.focus();
+  };
+  const remove = (expected: unknown, restore: boolean) => {
+    const bound = confirming();
+    if (!bound || bound !== expected || !removable()
+      || (restore && restorable()?.request_id !== bound.requestId)) return;
+    setReview(undefined);
+    scope?.done();
+    if (bound.skipScope) {
+      if (!bound.skipBinding) return;
+      void composer.removeWaiting(bound.handle, bound.requestId,
+        { kind: "skip_unknown", binding: bound.skipBinding, ...(restore ? { restore: true } : {}) });
+    } else {
+      void composer.removeWaiting(bound.handle, bound.requestId);
+    }
   };
   return <>
     <Show when={props.item.target_changed}>
@@ -140,22 +158,19 @@ export function OutboxActions(props: { item: OutboxItem }) {
         <p>{action().skipScope
           ? tr("This original will leave the Zerus queue without being sent again. It may already have reached the agent. Later queued messages can then proceed.")
           : tr("Remove this message from the Zerus queue? This cannot undo delivery to the agent.")}</p>
+        <Show when={action().skipScope && restorable()}>
+          <p class="act-inbox-hint">{tr("Restore the original as an editable draft. Existing draft content is kept and nothing is sent automatically.")}</p>
+        </Show>
         <div class="act-local-actions">
           <button type="button" class="btn small" ref={(node) => queueMicrotask(() => {
             if (node.isConnected) node.focus();
           })} onClick={cancel}>{tr("Cancel")}</button>
-          <button type="button" class="btn small" disabled={!removable()} onClick={() => {
-            const bound = confirming();
-            if (!bound || bound !== action() || !removable()) return;
-            setReview(undefined);
-            scope?.done();
-            if (bound.skipScope) {
-              if (!bound.skipBinding) return;
-              void composer.removeWaiting(bound.handle, bound.requestId, { kind: "skip_unknown", binding: bound.skipBinding });
-            } else {
-              void composer.removeWaiting(bound.handle, bound.requestId);
-            }
-          }}>{action().skipScope ? tr("Skip and continue") : tr("Remove queued message")}</button>
+          <Show when={action().skipScope && restorable()}>
+            <button type="button" class="btn small" disabled={!removable()}
+              onClick={() => remove(action(), true)}>{tr("Skip and restore draft")}</button>
+          </Show>
+          <button type="button" class="btn small" disabled={!removable()}
+            onClick={() => remove(action(), false)}>{action().skipScope ? tr("Skip and continue") : tr("Remove queued message")}</button>
         </div>
       </div>
     }</Show>

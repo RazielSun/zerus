@@ -2,7 +2,13 @@ use super::*;
 
 #[test]
 fn fresh_activation_mints_ids_without_accepting_the_old_store_or_a_replacement() {
-    let temp = tempfile::tempdir().unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    // tempfile's default directory permissions follow umask; this positive
+    // receipt-store fixture must establish its own private root explicitly.
+    let temp = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
     let path = temp.path();
     private_dir(path).unwrap();
     let old_id = uuid::Uuid::new_v4().to_string();

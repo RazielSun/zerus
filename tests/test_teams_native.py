@@ -290,6 +290,41 @@ class TeamsContract(ClassFixture):
         self.assertEqual((parent.get('parent') or {}).get('name'), fx.sessions['lead']['name'],
                          'the member is linked to its lead (manual link written after binding)')
 
+        # The tool shell keeps its launch environment across both Renames.
+        member = fx.sessions['m1']
+        original_name = member['name']
+        original = fx.inspect('m1')
+        pid = fx.process('m1')
+        identity = {key: original[key] for key in ('session_id', 'run_id', 'conversation_id', 'launch_id')}
+
+        def rename_member(name):
+            fx.wait('member ready before Rename', lambda: fx.inspect('m1').get('activity') == 'idle',
+                    fixture.BOUND['turn'], 2)
+            reply = fx.json('session-action', member['name'], '--session-id', identity['session_id'], '--json',
+                            stdin=json.dumps(dict(request_id=str(uuid.uuid4()), action='rename', new_name=name,
+                                                  expected_run_id=identity['run_id'],
+                                                  expected_conversation_id=identity['conversation_id'])))
+            self.assertEqual(reply.get('status'), 'completed', reply)
+            member['name'] = name
+            renamed = fx.inspect('m1')
+            self.assertEqual(renamed.get('name'), name)
+            self.assertEqual({key: renamed[key] for key in identity}, identity)
+            self.assertEqual(fx.process('m1'), pid, 'Rename preserves the original native process')
+
+        for number in (1, 2):
+            rename_member(original_name + f'-renamed-{number}')
+            step = f'renamed-member-{number}'
+            out = fx.root / 'out' / f'{step}.json'
+            temp = out.with_suffix('.tmp')
+            fx.script(step, f'"$H" team current --json >{shlex.quote(str(temp))} 2>&1\n'
+                            f'mv {shlex.quote(str(temp))} {shlex.quote(str(out))}\n')
+            fx.send('m1', f'ZT-RUN {step}')
+            current = fx.wait('renamed member proved its identity in its own shell',
+                              lambda: out.is_file() and json.loads(out.read_text()), fixture.BOUND['turn'], 2)
+            fx.evidence.write(f'{step}.json', current)
+            self.assertEqual(current.get('actor'), dict(kind='session', member='m1', person='local', team=fx.team))
+        rename_member(original_name)
+
     def pinned_form(self, prompt):
         """Which acknowledgement form a delivered prompt pins: report-attempt exactly once
         and begin-attempt at most once (src/tasks/controls.rs pin_dispatch); anything else
@@ -399,11 +434,16 @@ class TeamsContract(ClassFixture):
         self.assertEqual((result['begin_exit'], result['report_exit']), (0, -1), result)
         node = fx.node_of(task_uuid)
         cancel = out / 'lead-cancel.json'
-        fx.script('lead-cancel', (
-            'rev=$("$H" team status --team ' + fx.team + ' --json | python3 -c "import json,sys; print(json.load(sys.stdin)[\'team\'][\'revision\'])")\n'
-            'printf \'{"request_id":"%s","team":"' + fx.team + '","expected_revision":%s,"node":' + str(node['id'])
-            + ',"reason":"Fixture cancel"}\' "$(python3 -c "import uuid; print(uuid.uuid4())")" "$rev" | '
-            '"$H" team cancel --json > ' + str(cancel) + ' 2>&1; echo done\n'))
+        arguments = ' '.join(shlex.quote(str(value)) for value in
+                             (fx.team, node['id'], cancel, Path(fixture.__file__).parent))
+        fx.script('lead-cancel', 'python3 - "$H" ' + arguments + " <<'PY'\n"
+                  'import json, sys\nfrom pathlib import Path\n'
+                  'sys.path.insert(0, sys.argv[5])\n'
+                  'from teams_native_fixture import cancel_at_fresh_revision\n'
+                  'reply = cancel_at_fresh_revision(sys.argv[1], sys.argv[2], int(sys.argv[3]))\n'
+                  'output = Path(sys.argv[4]); temporary = output.with_suffix(".tmp")\n'
+                  'temporary.write_text(json.dumps(reply)); temporary.replace(output)\n'
+                  'PY\necho done\n')
         fx.send('lead', 'ZT-RUN lead-cancel')
         reply = fx.wait('lead cancelled the task in its own shell',
                         lambda: cancel.is_file() and json.loads(cancel.read_text() or 'null'), fixture.BOUND['turn'], 2)
@@ -959,6 +999,52 @@ class QuestionAfterTrustContract(ClassFixture):
         self.assertEqual(startup, [], 'no member showed a startup card')
         journal_is(self, [LEAD_LAUNCH_BRIEF], 'the journal holds only the launch brief')
         ordinary_question_stays_the_persons(self, ['m1'])
+
+
+class TeamsCancelRevision(unittest.TestCase):
+    def reply(self, value):
+        return subprocess.CompletedProcess([], 0, json.dumps(value), '')
+
+    def test_only_an_explicit_stale_refusal_gets_a_new_request_at_a_fresh_revision(self):
+        run = mock.Mock(side_effect=[self.reply(dict(team=dict(revision=4))),
+            self.reply(dict(ok=False, error=dict(code='stale_revision'))),
+            self.reply(dict(team=dict(revision=5))), self.reply(dict(ok=True))])
+        self.assertTrue(fixture.cancel_at_fresh_revision('/fixture/hgs', 'team-id', 7, run=run)['ok'])
+        requests = [json.loads(call.kwargs['input']) for call in run.call_args_list if 'input' in call.kwargs]
+        self.assertEqual([request['expected_revision'] for request in requests], [4, 5])
+        self.assertEqual({(request['team'], request['node']) for request in requests}, {('team-id', 7)})
+        self.assertEqual(len({request['request_id'] for request in requests}), 2)
+
+    def test_unknown_and_other_refusals_are_never_retried(self):
+        for result in [self.reply(dict(ok=False, error=dict(code='delivery_unknown'))),
+                       self.reply(dict(ok=False, error=dict(code='forbidden')))]:
+            run = mock.Mock(side_effect=[self.reply(dict(team=dict(revision=4))), result])
+            self.assertFalse(fixture.cancel_at_fresh_revision('/fixture/hgs', 'team-id', 7, run=run)['ok'])
+            self.assertEqual(run.call_count, 2)
+
+    def test_unreadable_or_timed_out_cancel_is_never_retried(self):
+        for result in [subprocess.CompletedProcess([], 0, '{', ''),
+                       subprocess.TimeoutExpired('fixture-hgs', 20)]:
+            run = mock.Mock(side_effect=[self.reply(dict(team=dict(revision=4))), result])
+            with self.assertRaises((ValueError, subprocess.TimeoutExpired)):
+                fixture.cancel_at_fresh_revision('/fixture/hgs', 'team-id', 7, run=run)
+            self.assertEqual(run.call_count, 2)
+
+    def test_repeated_fresh_stale_refusals_keep_the_three_request_bound(self):
+        replies = []
+        for revision in [4, 5, 6]:
+            replies += [self.reply(dict(team=dict(revision=revision))),
+                        self.reply(dict(ok=False, error=dict(code='stale_revision')))]
+        run = mock.Mock(side_effect=replies)
+        self.assertFalse(fixture.cancel_at_fresh_revision('/fixture/hgs', 'team-id', 7, run=run)['ok'])
+        self.assertEqual(run.call_count, 6)
+
+    def test_a_stale_reply_without_a_changed_revision_does_not_repeat_the_cancel(self):
+        run = mock.Mock(side_effect=[self.reply(dict(team=dict(revision=4))),
+            self.reply(dict(ok=False, error=dict(code='stale_revision'))),
+            self.reply(dict(team=dict(revision=4)))])
+        self.assertFalse(fixture.cancel_at_fresh_revision('/fixture/hgs', 'team-id', 7, run=run)['ok'])
+        self.assertEqual(run.call_count, 3)
 
 
 class TeamsFixtureIsolation(unittest.TestCase):

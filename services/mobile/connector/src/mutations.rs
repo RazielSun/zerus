@@ -1123,9 +1123,12 @@ impl<N: Native + 'static> Connector<N> {
             None
         };
         if legacy.is_some() {
-            call.argv.insert(call.argv.len() - 1, "--delivery-outcome-v2".into());
+            call.argv
+                .insert(call.argv.len() - 1, "--delivery-outcome-v2".into());
         }
-        let result = self.write_native(call, started, negotiated.is_some()).await?;
+        let result = self
+            .write_native(call, started, negotiated.is_some())
+            .await?;
         if let Some(wrapper) = negotiated {
             if result["status"] == "not_offered" {
                 return crate::send_outcome::project(wrapper, &result, true);
@@ -1135,7 +1138,10 @@ impl<N: Native + 'static> Connector<N> {
             let original = self.call(crate::send_outcome::call(wrapper)?).await?;
             return crate::send_outcome::project(wrapper, &original, false);
         }
-        if let Some(binding) = legacy.as_ref().filter(|_| result["status"] == "not_offered") {
+        if let Some(binding) = legacy
+            .as_ref()
+            .filter(|_| result["status"] == "not_offered")
+        {
             let proof = crate::send_outcome::project(binding, &result, true)?;
             let reason = proof["reason"].as_str().ok_or(Failure::Generic)?;
             // The input-lock proof decides this receipt. A timeout, missing

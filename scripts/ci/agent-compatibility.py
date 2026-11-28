@@ -66,7 +66,7 @@ AGENTS = {
                 'test_claude_permission_native', 'test_task_context_native.NativeClaudeTaskContext',
                 'test_terminate_native.NativeClaudeTermination',
                 'test_claude_session_start_native.NativeClaudeSessionStartJSON',
-                'test_claude_theme_native.NativeClaudeTheme'],
+                'test_claude_theme_native.NativeClaudeTheme', 'test_claude_loops_native.NativeClaudeLoops'],
         windows=dict(suites=['test_windows_native_agents.NativeWindowsClaude',
                             'test_claude_session_start_native.NativeClaudeSessionStartJSON'], timeout=1200,
                      coverage=HOST_COVERAGE + '; exec-form answer channel for questions and approvals, Terminal answers, '
