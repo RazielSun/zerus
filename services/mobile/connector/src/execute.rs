@@ -442,12 +442,8 @@ impl<N: Native + 'static> Connector<N> {
             } else if ["task_send", "task_cancel"].contains(&validated.operation.as_str()) {
                 self.task_action(&validated, &mutation_started).await?
             } else if validated.operation == "inspect" {
-                self.inspect(
-                    &validated.session,
-                    validated.payload.as_ref(),
-                    inspection,
-                )
-                .await?
+                self.inspect(&validated.session, validated.payload.as_ref(), inspection)
+                    .await?
             } else {
                 self.run(&validated, request_id, &mutation_started).await?
             };

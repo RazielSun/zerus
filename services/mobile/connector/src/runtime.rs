@@ -484,7 +484,9 @@ impl<N: Native + 'static> Connector<N> {
         if self.peer {
             return Some(self.settings.binding.clone());
         }
-        LOCAL_MACHINE.try_with(Clone::clone).ok()
+        LOCAL_MACHINE
+            .try_with(Clone::clone)
+            .ok()
             .or_else(|| ENCRYPTED_LOCAL_MACHINE.try_with(Clone::clone).ok())
             .or_else(|| self.fleet.as_ref()?.local_id.borrow().clone())
     }
