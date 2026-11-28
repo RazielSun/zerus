@@ -102,6 +102,7 @@ pub enum Action {
     },
     Archive,
     Terminate,
+    StopSaved,
     /// `hgs kill NAME`: Terminate for a live session without an HGS archive
     /// (`killSession`; `SessionsWindow::terminateSession` picks it).
     Kill,
@@ -584,7 +585,7 @@ pub fn invocation(
         // scoped `hgs session-action` envelope (`end_action::Captured`) or a
         // confirmed cleanup's; never as a name-only or run-only call. An
         // untracked shell keeps its own proof-bound envelope below.
-        Action::Archive | Action::Terminate | Action::Kill | Action::Forget => {
+        Action::Archive | Action::Terminate | Action::StopSaved | Action::Kill | Action::Forget => {
             return Err(crate::end_action::UNDELAYED.into())
         }
         Action::TerminateShell { identity } => {
@@ -2399,16 +2400,40 @@ pub(crate) fn classify_scoped_lifecycle(
     exit: Exit,
     not_completed: &str,
 ) -> Outcome {
+    classify_lifecycle(target, invocation, exit, not_completed, failed)
+}
+
+pub(crate) fn classify_stop_saved(target: &Target, invocation: &Invocation, exit: Exit) -> Outcome {
+    classify_lifecycle(
+        target,
+        invocation,
+        exit,
+        "The session was not stopped.",
+        uncertain,
+    )
+}
+
+fn classify_lifecycle(
+    target: &Target,
+    invocation: &Invocation,
+    exit: Exit,
+    not_completed: &str,
+    unconfirmed: impl Fn(String) -> Outcome,
+) -> Outcome {
     const FALLBACK: &str = "Could not complete the request. Check the session before retrying.";
     match exit {
-        Exit::TimedOut => failed("Request timed out. Check the session before retrying."),
-        Exit::WriteFailed => failed("Transfer failed. Check the session before retrying."),
+        Exit::TimedOut => {
+            unconfirmed("Request timed out. Check the session before retrying.".into())
+        }
+        Exit::WriteFailed => {
+            unconfirmed("Transfer failed. Check the session before retrying.".into())
+        }
         Exit::StartFailed(error) => failed(error),
         Exit::Abnormal { stderr } => {
-            failed(trimmed_stderr(&stderr).unwrap_or_else(|| FALLBACK.to_owned()))
+            unconfirmed(trimmed_stderr(&stderr).unwrap_or_else(|| FALLBACK.to_owned()))
         }
         Exit::Code { code, stderr, .. } if code != 0 => {
-            failed(trimmed_stderr(&stderr).unwrap_or_else(|| FALLBACK.to_owned()))
+            unconfirmed(trimmed_stderr(&stderr).unwrap_or_else(|| FALLBACK.to_owned()))
         }
         Exit::Code { stdout, .. } => {
             let receipt: Value = serde_json::from_slice(&stdout).unwrap_or(Value::Null);
@@ -2425,14 +2450,16 @@ pub(crate) fn classify_scoped_lifecycle(
                 (true, Some("failed")) => {
                     failed(reason.unwrap_or_else(|| not_completed.to_owned()))
                 }
-                (true, Some("uncertain")) => failed(match reason {
+                (true, Some("uncertain")) => unconfirmed(match reason {
                     Some(reason) => format!(
                         "The result was not confirmed ({reason}). Refresh before trying again."
                     ),
                     None => "The result was not confirmed. Refresh before trying again.".to_owned(),
                 }),
                 (true, Some("completed")) => done(receipt, None),
-                _ => failed("Invalid acknowledgement. Check the session before retrying."),
+                _ => unconfirmed(
+                    "Invalid acknowledgement. Check the session before retrying.".into(),
+                ),
             }
         }
     }
