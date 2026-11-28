@@ -19,7 +19,7 @@ VERSIONS = {
     "libpng16-16t64": "1.6.43-5ubuntu0.7",
     "libexpat1": "2.6.1-2ubuntu0.7",
     "libdrm2": "2.4.125-1ubuntu0.1~24.04.2",
-    "libxi6": "2:1.8.1-1build1",
+    "libxi6": "2:1.8.1-1ubuntu0.1",
     "libxext6": "2:1.3.4-1build2",
     "libxkbfile1": "1:1.1.0-1build4"
 }
@@ -27,6 +27,21 @@ VERSION = VERSIONS["libpulse0"]
 
 
 class EmulatorRuntimeTests(unittest.TestCase):
+    def test_noble_security_libxi_receipt_requires_the_reviewed_update(self):
+        good = "".join(name + "=" + ("2:1.8.1-1ubuntu0.1" if name == "libxi6" else version) + "\n"
+                       for name, version in VERSIONS.items())
+        self.assertEqual(UI.verified_runtime_packages(good)["libxi6"], "2:1.8.1-1ubuntu0.1")
+        for refused in ("2:1.8.1-1build1", "2:1.8.1-1ubuntu0.2"):
+            with self.subTest(version=refused), self.assertRaises(AssertionError):
+                UI.verified_runtime_packages(good.replace("2:1.8.1-1ubuntu0.1", refused))
+        pin = json.loads((ROOT / "scripts/ci/android-project-ui-pins.json").read_text())["runtime_packages"]["libxi6"]
+        self.assertEqual(pin, {
+            "architecture": "amd64", "archive_bytes": 33200,
+            "archive_sha256": "6838f80980571efd51abd1a7b0f84c5d466c7a57b32bc98dd4b1801b2c358173",
+            "archive_url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxi/libxi6_1.8.1-1ubuntu0.1_amd64.deb",
+            "version": "2:1.8.1-1ubuntu0.1",
+        })
+
     def test_noble_security_expat_receipt_requires_the_reviewed_update(self):
         good = "".join(name + "=" + ("2.6.1-2ubuntu0.7" if name == "libexpat1" else version) + "\n"
                        for name, version in VERSIONS.items())
@@ -72,6 +87,8 @@ class EmulatorRuntimeTests(unittest.TestCase):
                     ("libpulse0", VERSION + ".new", VERSION, False, False), ("libpulse0", VERSION, VERSION + ".new", False, True),
                     ("libexpat1", "2.6.1-2ubuntu0.6", "2.6.1-2ubuntu0.7", False, False),
                     ("libexpat1", "2.6.1-2ubuntu0.7", "2.6.1-2ubuntu0.6", False, True),
+                    ("libxi6", "2:1.8.1-1build1", "2:1.8.1-1ubuntu0.1", False, False),
+                    ("libxi6", "2:1.8.1-1ubuntu0.1", "2:1.8.1-1build1", False, True),
                     (last, VERSIONS[last] + ".new", VERSIONS[last], False, False),
                     (last, VERSIONS[last], VERSIONS[last] + ".new", False, True)):
                 with self.subTest(workflow=name, package=package, candidate=candidate, installed=installed), tempfile.TemporaryDirectory() as directory:
