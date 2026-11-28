@@ -51,19 +51,20 @@ pub(crate) fn enabled(state: &Path) -> bool {
     preview_file(state).is_file()
 }
 
-/// The newly admitted CLI writers accept only a local caller.
-pub(crate) fn local_writer(args: &[String]) -> bool {
+fn command_words(args: &[String]) -> Vec<&str> {
     args.iter()
-        .find(|word| word.as_str() != "--json")
-        .is_some_and(|word| cli::local_writer(word))
+        .map(String::as_str)
+        .filter(|word| *word != "--json")
+        .collect()
+}
+
+/// The writer classifier shared by local dispatch and both forwarding checks.
+pub(crate) fn mutation(args: &[String]) -> bool {
+    cli::mutation(&command_words(args))
 }
 
 pub(crate) fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i32> {
-    let words: Vec<&str> = args
-        .iter()
-        .map(String::as_str)
-        .filter(|word| *word != "--json")
-        .collect();
+    let words = command_words(args);
     let (reply, exit) = match words.first().copied() {
         Some("preview") if !dry || !cli::mutation(&words) => preview(
             &config.state,

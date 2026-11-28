@@ -1360,19 +1360,35 @@ fn person_teams(w: &mut World, asked: &str, peer: &str) {
         .as_str()
         .unwrap()
         .contains("ancestry"));
-    let forwarded = create.replacen("hgs team", "hgs @unconfigured-peer team", 1);
-    let refused_hop = w.agent(asked, &forwarded);
-    assert_ne!(refused_hop.code, 0, "{}", refused_hop.out);
-    assert!(
-        refused_hop.err.contains("another computer"),
-        "{}",
-        refused_hop.err
-    );
-
-    let receiving_peer = create.replacen("hgs team", "hgs --client private-peer team", 1);
-    let rejected = w.agent(asked, &receiving_peer);
-    assert_ne!(rejected.code, 0, "{}", rejected.out);
-    assert!(rejected.err.contains("locally"), "{}", rejected.err);
+    // Each writer group must refuse on both sides of the peer route.
+    // Dry-run makes an accidental forwarding path harmless in this fixture.
+    let refused_peer = |command: &str| {
+        let rejected = w.agent(asked, command);
+        assert_ne!(rejected.code, 0, "{command}: {}", rejected.out);
+        assert!(
+            rejected.err.contains("Run this Teams command locally"),
+            "{command}: {}",
+            rejected.err
+        );
+    };
+    for mutation in [
+        "create --template bugfix",
+        "set-goal",
+        "preview on",
+        "preview off",
+        "catalog import",
+        "template save",
+        "template import",
+        "template remove bugfix",
+    ] {
+        for route in ["@unconfigured-peer", "--client private-peer"] {
+            refused_peer(&format!("hgs --dry-run {route} team {mutation} --json"));
+        }
+    }
+    refused_peer("hgs --client local team catalog import --json");
+    refused_peer(&format!(
+        "hgs --expect-machine {machine} --client private-peer team catalog import --json"
+    ));
 
     let catalog_path = w.root.join("tools/edit-catalog.json");
     let (ran, snapshot) = w.agent_json(asked, "hgs team catalog snapshot --json");

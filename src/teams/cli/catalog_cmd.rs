@@ -44,10 +44,7 @@ pub(super) fn run(
     let (command, rest) = args
         .split_first()
         .ok_or_else(|| input::usage(format!("{group} needs a command")))?;
-    let mutation = matches!(
-        (group, command.as_str()),
-        ("catalog", "import") | ("template", "import" | "save" | "remove")
-    );
+    let mutation = super::mutation(&[group, command.as_str()]);
     // Read and bound stdin before taking either writer lock.
     let buffered = if mutation && matches!(command.as_str(), "import" | "save") {
         Some(request_input(provided)?)

@@ -25,16 +25,13 @@ use zerus_team_plan::Problem;
 
 pub(super) const USAGE: &str = "usage: hgs team preview on|off|status | catalog show|snapshot|receipt|import|export | template list|show|save|import|export|remove | create|start-planning --template ID | list|waiting|status|base|inbox|queue|cards|journal|phases [--team ID] [--limit 1..200] [--after CURSOR] [--bundle] | phase --team ID --phase N | observed --team ID --phase N [--node N] [--window-ms N] [--limit 1..200] [--after CURSOR] | journal --recorded-timings [same page flags] [--timing-seqs IDS] | evidence --team ID --node N | current | validation-config (JSON read) | advance-base|validation-settings|settings|pause|resume|stop|archive|decide|admit|route|set-deps|set-phase-barrier|pause-phase|resume-phase|move-phase|set-phase-acceptance|submit-draft-phase|edit-draft-phase|approve-phase|reject-phase|undo-reject-phase|accept-phase|send-back-phase|submit-phase-corrections|edit-phase-corrections|approve-phase-corrections|reject-phase-corrections|undo-phase-correction-rejection|accept|return|reassign|hold|release|cancel|reply|reply-to-person|acknowledge-note|ask|verdict|pause-member|resume-member|stop-member|archive-member|add-member|lead-add-member|swap-member|rename-team|set-goal (JSON on stdin)";
 
-pub(super) fn local_writer(command: &str) -> bool {
-    matches!(command, "create" | "start-planning") || commands::variant(command).is_some()
-}
-
 pub(super) fn mutation(words: &[&str]) -> bool {
     match words {
-        ["preview", "on" | "off", ..]
+        ["create" | "start-planning", ..]
+        | ["preview", "on" | "off", ..]
         | ["catalog", "import", ..]
         | ["template", "save" | "import" | "remove", ..] => true,
-        [verb, ..] => local_writer(verb),
+        [verb, ..] => commands::variant(verb).is_some(),
         [] => false,
     }
 }

@@ -877,8 +877,8 @@ tool approvals.
   the writer, binds the audit to the original request and session, and keeps
   the check serialized with the commit. Forwarded commands and agents
   without proof are refused. Lead/member commands and service facts keep
-  their existing authority. The existing ordinary terminal routes for preview
-  and catalog still use their original caller checks.
+  their existing authority. Preview, catalog and template changes also
+  require a local caller.
 - A renderer `confirmed` flag grants no permission. The native window
   confirmation binds the exact payload, computer, configuration, store,
   team, revision and original UUID. After an uncertain result, Check reads
