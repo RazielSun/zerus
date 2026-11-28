@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -266,6 +267,12 @@ else:sys.exit(1)
             except BlockingIOError:time.sleep(.02)
         else:self.fail('private metadata worker did not stop')
         (self.state/'listing-metadata/disabled').unlink()
+        with sqlite3.connect(self.state/'listing-metadata/certified/index.sqlite3') as db:
+            db.execute('UPDATE meta SET ready=0')
+        blocked=self.hold(self.state/'listing-coverage-v1/launch.lock')
+        refused=self.hgs('status','--local','--json',code=1)
+        self.assertIn('stale or unavailable',refused)
+        blocked.close()
         shutil.move(self.state/'listing-metadata/certified',self.state/'listing-metadata/certified-retained')
         (self.state/'listing-metadata/certified').write_text('unavailable synthetic index')
         refused=self.hgs('status','--local','--json',code=1)
