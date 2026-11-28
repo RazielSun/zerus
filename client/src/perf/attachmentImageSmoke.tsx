@@ -8,7 +8,10 @@ import "../ui/styles/detail.css";
 
 const path = `cache/${"a".repeat(64)}/pasted-image.png`;
 const secondPath = `cache/${"b".repeat(64)}/second-image.png`;
+const recordedPath = `cache/${"c".repeat(64)}/recorded-image.png`;
 let holdFetch = false;
+let failFetch = false;
+let failedReads = 0;
 let releaseFetch: (() => void) | undefined;
 const internals = {
   convertFileSrc(value: string, protocol: string) {
@@ -17,8 +20,13 @@ const internals = {
   invoke(command: string, args: Record<string, unknown>) {
     if (command === "attachment_fetch") {
       const request = (args.file as { request_id?: string }).request_id;
-      const selected = request === "synthetic-image-request-b" ? secondPath : path;
+      const selected = request === "synthetic-image-request-b" ? secondPath : recordedPath;
       const answer = { path: selected, name: "pasted-image.png", mime: "image/png", bytes: 87, thumbnail: true, image_size: { width: 160, height: 100 } };
+      if (failFetch) {
+        failFetch = false;
+        failedReads++;
+        return Promise.reject(new Error("synthetic receipt read failed"));
+      }
       if (!holdFetch) return Promise.resolve(answer);
       holdFetch = false;
       return new Promise<typeof answer>(resolve => { releaseFetch = () => resolve(answer); });
@@ -42,7 +50,7 @@ const report = (value: unknown) => {
 async function decoded(expected = path) {
   const deadline = performance.now() + 10_000;
   while (performance.now() < deadline) {
-    const image = root.querySelector<HTMLImageElement>(".att-thumb img");
+    const image = [...root.querySelectorAll<HTMLImageElement>(".att-thumb img")].find(node => node.style.display !== "none");
     if (image?.complete && image.naturalWidth === 160 && image.naturalHeight === 100
       && image.getAttribute("src") === internals.convertFileSrc(expected, "zerus-file")) return;
     await sleep(30);
@@ -55,25 +63,33 @@ async function run() {
   await decoded();
   const sentCard = root.querySelector(".att-card")!;
   const sentImage = root.querySelector(".att-thumb img")!;
-  stage = "unbound to bound with held receipt";
-  holdFetch = true;
+  stage = "unbound to bound receipt";
+  const failing = new URLSearchParams(location.search).has("receipt-failure");
+  if (failing) failFetch = true; else holdFetch = true;
   setItem({ ...item(), attachments: [{ ...localFile, request_id: file.request_id }] });
   const fetchDeadline = performance.now() + 2000;
-  while (!releaseFetch && performance.now() < fetchDeadline) await sleep(10);
+  while (!releaseFetch && !failedReads && performance.now() < fetchDeadline) await sleep(10);
+  if (failing) {
+    if (failedReads !== 1) throw new Error("the receipt read did not fail exactly once");
+    await decoded();
+    if (root.querySelector(".att-card") !== sentCard || root.querySelector(".att-thumb img") !== sentImage) throw new Error("a failed receipt read replaced the working local image");
+    report({ failures: [], sent_image: true, failing_receipt: true });
+    return;
+  }
   if (!releaseFetch) throw new Error("the bound attachment was not fetched");
   if (root.querySelector(".att-card") !== sentCard || root.querySelector(".att-thumb img") !== sentImage) throw new Error("binding the receipt replaced the working local image");
   releaseFetch();
   releaseFetch = undefined;
-  await decoded();
+  await decoded(recordedPath);
   stage = "native echo";
   setItem({ ...item(), attachments: [file] });
-  await decoded();
+  await decoded(recordedPath);
   if (root.querySelector(".att-card") !== sentCard || root.querySelector(".att-thumb img") !== sentImage) throw new Error("native echo replaced the working attachment DOM");
   dispose();
   root.replaceChildren();
   stage = "reopen";
   render(() => <OutgoingMessage item={item()} scope={scope} />, root);
-  await decoded();
+  await decoded(recordedPath);
   stage = "same-mount replacement";
   const reusedCard = root.querySelector(".att-card")!;
   setItem({ ...item(), attachments: [{ ...file, name: "second-image.png", caption: "[Image #1] second-image.png", request_id: "synthetic-image-request-b" }] });

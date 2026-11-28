@@ -453,12 +453,15 @@ function AttachmentCard(props: { file: ItemAttachment; scope?: AttachmentScope }
     const now = target(), state = remote();
     if (now && state?.kind === "ready" && state.url === url) previews.failed(now.computer, now.ref);
   };
+  const image = (source: string) => <img src={source}
+    style={{ ...fittedImage(size()), display: handoff.url() === source ? undefined : "none" }} alt=""
+    onLoad={(event) => handoff.loaded(source, () => event.currentTarget.isConnected)}
+    onError={(event) => thumbnailError(source, event.currentTarget)} />;
   return <button type="button" class="att-card" aria-disabled={!target()} tabindex={target() ? 0 : -1}
     title={target() ? props.file.caption : tr("Attachment: %1", props.file.name)} onClick={() => { const now=target(); if(now) void openAttachment(now.computer,now.ref); }}>
     <Show when={props.file.image}>
-      <span class="att-thumb"><Show when={handoff.url()} keyed>{(url) =>
-        <img src={url} style={fittedImage(size())} alt="" onError={(event) => thumbnailError(url, event.currentTarget)} />
-      }</Show></span>
+      <span class="att-thumb"><Show when={handoff.localSource()} keyed>{(source) => image(source)}</Show>
+        <Show when={handoff.remoteSource()} keyed>{(source) => image(source.url)}</Show></span>
     </Show>
     <span class="att-caption">{props.file.caption}</span>
     <span class="dim">{props.file.meta}</span>

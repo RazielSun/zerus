@@ -14,32 +14,57 @@ export function fittedImage(size: ImageSize | undefined) {
   return { width: `${size.width * scale}px`, height: `${size.height * scale}px` };
 }
 
-/** Mount each guarded source itself, rather than decoding a separate image
- * before mounting another. Keep a working source and fall back on a real error. */
+/** Each source has one mounted image. A recorded source becomes visible only
+ * after that image loads; a failure keeps or restores the other working copy. */
 export function createImageHandoff() {
   const [url, setUrl] = createSignal<string>();
-  const sources: string[] = [];
+  const [localSource, setLocalSource] = createSignal<string>();
+  const [remoteSource, setRemoteSource] = createSignal<{ url: string; revision: number }>();
+  let remoteRevision = 0;
   const failed = new Set<string>();
-  const offer = (value: string | undefined) => {
-    if (!value) return;
-    if (!sources.includes(value)) sources.push(value);
-    failed.delete(value);
-    if (!url()) setUrl(value);
-  };
+  const loadedSources = new Set<string>();
   return {
     url,
-    reset() {
-      sources.length = 0;
-      failed.clear();
-      setUrl(undefined);
+    localSource,
+    remoteSource,
+    local(value: string | undefined) {
+      if (!value) return;
+      failed.delete(value);
+      setLocalSource(value);
+      if (!url()) setUrl(value);
     },
-    local: offer,
-    remote: offer,
-    broken(value: string, current: () => boolean): boolean {
-      if (url() !== value || !current()) return false;
-      failed.add(value);
-      setUrl(sources.find(source => source !== value && !failed.has(source)));
+    remote(value: string | undefined) {
+      if (!value || (value === localSource() && !failed.has(value))) return;
+      failed.delete(value);
+      setRemoteSource({ url: value, revision: ++remoteRevision });
+    },
+    loaded(value: string, current: () => boolean): boolean {
+      if (!current() || failed.has(value)) return false;
+      const local = localSource() === value, remote = remoteSource()?.url === value;
+      if (!local && !remote) return false;
+      loadedSources.add(value);
+      if (remote || !url()) setUrl(value);
       return true;
+    },
+    broken(value: string, current: () => boolean): boolean {
+      if (!current() || (localSource() !== value && remoteSource()?.url !== value)) return false;
+      failed.add(value);
+      loadedSources.delete(value);
+      if (url() === value) {
+        const localValue = localSource(), remoteValue = remoteSource()?.url;
+        const fallback = [localValue, remoteValue].find(source =>
+          source && source !== value && !failed.has(source)
+          && (source === localValue || loadedSources.has(source)));
+        setUrl(fallback);
+      }
+      return true;
+    },
+    reset() {
+      failed.clear();
+      loadedSources.clear();
+      setLocalSource(undefined);
+      setRemoteSource(undefined);
+      setUrl(undefined);
     },
   };
 }

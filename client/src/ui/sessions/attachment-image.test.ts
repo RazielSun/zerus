@@ -15,7 +15,8 @@ describe('stable sent-image presentation',()=>{
    const handoff=createImageHandoff();
    try {
     handoff.remote('recorded');handoff.local('local');
-    expect(handoff.url()).toBe('recorded');
+    expect(handoff.url()).toBe('local');
+    expect(handoff.loaded('recorded',()=>true)).toBe(true);expect(handoff.url()).toBe('recorded');
     expect(handoff.broken('recorded',()=>true)).toBe(true);expect(handoff.url()).toBe('local');
    } finally { dispose(); }
   });
@@ -28,6 +29,7 @@ describe('stable sent-image presentation',()=>{
     expect(handoff.broken('zerus-file://localhost/cache/image',()=>true)).toBe(true);
     expect(handoff.url()).toBeUndefined();
     handoff.remote('zerus-file://localhost/cache/image');
+    handoff.loaded('zerus-file://localhost/cache/image',()=>true);
     expect(handoff.url()).toBe('zerus-file://localhost/cache/image');
    } finally { dispose(); }
   });
@@ -37,10 +39,12 @@ describe('stable sent-image presentation',()=>{
    const handoff=createImageHandoff();
    try {
     handoff.remote('zerus-file://localhost/cache/image');
+    handoff.loaded('zerus-file://localhost/cache/image',()=>true);
     let earlierMountConnected=true;
     expect(handoff.broken('zerus-file://localhost/cache/image',()=>earlierMountConnected)).toBe(true);
     earlierMountConnected=false;
     handoff.remote('zerus-file://localhost/cache/image');
+    handoff.loaded('zerus-file://localhost/cache/image',()=>true);
     expect(handoff.broken('zerus-file://localhost/cache/image',()=>earlierMountConnected)).toBe(false);
     expect(handoff.url()).toBe('zerus-file://localhost/cache/image');
    } finally { dispose(); }
@@ -52,7 +56,7 @@ describe('stable sent-image presentation',()=>{
    try {
     handoff.local('local');handoff.remote('recorded');
     expect(handoff.url()).toBe('local');
-    expect(handoff.broken('recorded',()=>true)).toBe(false);
+    expect(handoff.broken('recorded',()=>true)).toBe(true);
    } finally { dispose(); }
   });
  });
@@ -63,6 +67,7 @@ describe('stable sent-image presentation',()=>{
     handoff.local('a');handoff.remote('recorded-a');
     handoff.reset();
     handoff.remote('b');
+    handoff.loaded('b',()=>true);
     expect(handoff.url()).toBe('b');
     expect(handoff.broken('a',()=>true)).toBe(false);
     expect(handoff.url()).toBe('b');
@@ -73,8 +78,8 @@ describe('stable sent-image presentation',()=>{
   createRoot(dispose=>{
    const handoff=createImageHandoff();
    try {
-    handoff.remote('recorded');handoff.local('local');
-    expect(handoff.broken('local',()=>true)).toBe(false);
+    handoff.remote('recorded');handoff.loaded('recorded',()=>true);handoff.local('local');
+    expect(handoff.broken('local',()=>true)).toBe(true);
     expect(handoff.url()).toBe('recorded');
    } finally { dispose(); }
   });
