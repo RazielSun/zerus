@@ -365,8 +365,11 @@ containing `enabled`, `port` and `model`. A test launch would require the
 current Ready revision and a fresh launch ID. Its separate Claude settings
 directory keeps the normal account out of the test. The owner-controlled
 credential reference is `claude-omniroute/credential` under the local hgs
-configuration directory. Only the native child would receive the credential
-at spawn. Test conversations have no saved resume or fork recipe.
+configuration directory. Only the pinned native child would receive the
+credential at spawn. The Linux path currently accepts the root-owned,
+Arch package-managed Claude Code ELF and verifies its identity again at spawn.
+A project executable, shell wrapper or unverifiable installation cannot
+receive this credential. Test conversations have no saved resume or fork recipe.
 
 ## Pause, resume and reboot
 

@@ -78,8 +78,8 @@ impl Fixture {
             Store(self.store.0.clone()),
             profile.revision,
             &Uuid::new_v4().to_string(),
-            executable,
             proof,
+            || installation::Claude::fixture(Path::new(executable)),
         )
         .unwrap()
     }
@@ -172,10 +172,7 @@ fn unauthenticated_discovery_and_exact_route_control() {
 fn native_spawn_refuses_rotated_credential_settings_override_and_stale_opt_in() {
     let fixture = Fixture::start();
     let original = fixture.save(enabled(fixture.port), None);
-    let program = fixture.dir.path().join("native-fixture");
-    fs::write(&program, "#!/bin/sh\nexit 26\n").unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
-    let launch = fixture.launch(original.clone(), program.to_str().unwrap());
+    let launch = fixture.launch(original.clone(), "/usr/bin/true");
     assert!(launch
         .command()
         .unwrap()
@@ -205,7 +202,7 @@ fn native_spawn_refuses_rotated_credential_settings_override_and_stale_opt_in() 
     assert!(launch.spawn().err().unwrap().message.contains("privately"));
     fs::remove_file(&credential).unwrap();
     write_private(&credential, TOKEN);
-    assert_eq!(launch.spawn().unwrap().wait().unwrap().code(), Some(26));
+    assert!(launch.spawn().unwrap().wait().unwrap().success());
 
     fixture.save(
         Selection {
@@ -221,6 +218,80 @@ fn native_spawn_refuses_rotated_credential_settings_override_and_stale_opt_in() 
         .message
         .contains("settings changed"));
     assert!(!fixture.dir.path().join("inference.jsonl").exists());
+}
+
+#[test]
+fn project_path_cannot_select_the_credential_recipient() {
+    const CHILD: &str = "ZERUS_TEST_GATEWAY_PROJECT_PATH";
+    if std::env::var_os(CHILD).is_some() {
+        assert_eq!(platform::which("claude").unwrap(), Path::new("bin/claude"));
+        assert!(installation::Claude::fixture(Path::new("bin/claude")).is_err());
+        let fixture = Fixture::start();
+        let profile = fixture.save(enabled(fixture.port), None);
+        let production = Launch::prepare_with(
+            Store(fixture.store.0.clone()),
+            profile.revision,
+            &Uuid::new_v4().to_string(),
+            proof,
+            installation::Claude::discover,
+        );
+        match production {
+            Ok(launch) => {
+                let version = launch.version_command().unwrap().output().unwrap();
+                assert!(version.status.success());
+                assert!(String::from_utf8_lossy(&version.stdout).contains("Claude Code"));
+                let status = launch.command().unwrap().arg("--version").output().unwrap();
+                assert!(status.status.success());
+            }
+            Err(refusal) => assert!(refusal
+                .message
+                .contains("no verified native Claude Code installation")),
+        }
+        let launch = fixture.launch(profile, "/usr/bin/true");
+        assert!(launch.spawn().unwrap().wait().unwrap().success());
+        assert!(!Path::new("credential-received").exists());
+        return;
+    }
+    let project = tempfile::tempdir().unwrap();
+    let bin = project.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let fake = bin.join("claude");
+    fs::write(&fake, "#!/bin/sh\nif [ \"${ANTHROPIC_AUTH_TOKEN+x}\" ]; then touch credential-received; fi\nprintf '2.1.332 (Claude Code)\\n'\nexit 37\n").unwrap();
+    fs::set_permissions(fake, fs::Permissions::from_mode(0o700)).unwrap();
+    let result = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "claude_gateway::tests::project_path_cannot_select_the_credential_recipient",
+            "--exact",
+        ])
+        .current_dir(project.path())
+        .env("PATH", "bin:/usr/bin:/bin")
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    assert!(!project.path().join("credential-received").exists());
+}
+
+#[test]
+fn replaced_native_image_cannot_receive_the_credential() {
+    let fixture = Fixture::start();
+    let profile = fixture.save(enabled(fixture.port), None);
+    let program = fixture.dir.path().join("claude");
+    fs::copy("/usr/bin/true", &program).unwrap();
+    let launch = fixture.launch(profile, program.to_str().unwrap());
+    let next = fixture.dir.path().join("next");
+    fs::copy("/usr/bin/false", &next).unwrap();
+    fs::rename(next, program).unwrap();
+    assert!(launch
+        .spawn()
+        .err()
+        .unwrap()
+        .message
+        .contains("installation changed"));
 }
 
 /// Run only with an official Claude binary in a private loopback-only
@@ -240,6 +311,9 @@ fn native_claude_streams_and_round_trips_a_tool_through_responses() {
         &project.join(".claude/settings.json"),
         r#"{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:1","ANTHROPIC_AUTH_TOKEN":"wrong"},"model":"other"}"#,
     );
+    let version = launch.version_command().unwrap().output().unwrap();
+    assert!(version.status.success());
+    assert!(String::from_utf8_lossy(&version.stdout).contains("Claude Code"));
     let output = launch
         .command()
         .unwrap()

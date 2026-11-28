@@ -16,6 +16,8 @@ use std::{
 };
 use uuid::Uuid;
 
+mod installation;
+
 pub const RECIPE: &str = "claude-omniroute-v1";
 const TOKEN_FILE: &str = "credential";
 const DEFAULT_PORT: u16 = 20128;
@@ -373,7 +375,7 @@ pub struct Launch {
     profile: Profile,
     credential_digest: [u8; 32],
     pub home: PathBuf,
-    pub program: String,
+    installed: installation::Claude,
 }
 
 impl Launch {
@@ -384,15 +386,21 @@ impl Launch {
         let revision =
             Uuid::parse_str(revision).map_err(|_| error("Invalid OmniRoute launch revision"))?;
         let store = Store::configured(config)?;
-        Self::prepare_with(store, revision, session, "claude", effective_policy)
+        Self::prepare_with(
+            store,
+            revision,
+            session,
+            effective_policy,
+            installation::Claude::discover,
+        )
     }
 
     fn prepare_with(
         store: Store,
         revision: Uuid,
         session: &str,
-        program: &str,
         policy: impl Fn(&str, &Path) -> Option<RoutePolicy>,
+        installed: impl FnOnce() -> Result<installation::Claude>,
     ) -> Result<Self> {
         let (profile, credential_digest) = verified_profile(store.view_with(policy)?, revision)?;
         // The current adapter has no verified Windows/macOS managed-policy
@@ -403,13 +411,7 @@ impl Launch {
             ));
         }
         managed_settings_are_absent(Path::new("/etc/claude-code"))?;
-        let program = platform::which(program)
-            .ok_or_else(|| error("Claude Code is missing from this computer's launch PATH"))?;
-        let program = fs::canonicalize(program)?;
-        let program = program
-            .to_str()
-            .ok_or_else(|| error("The Claude Code path must be UTF-8"))?
-            .to_owned();
+        let installed = installed()?;
         let id = Uuid::parse_str(session)
             .map_err(|_| error("Missing new OmniRoute session identity"))?;
         let homes = store.0.join("sessions");
@@ -428,7 +430,7 @@ impl Launch {
             profile,
             credential_digest,
             home,
-            program,
+            installed,
         })
     }
 
@@ -468,7 +470,14 @@ impl Launch {
         Ok(())
     }
 
+    pub fn version_command(&self) -> Result<Command> {
+        let mut command = self.installed.command()?;
+        command.env_clear().current_dir("/").arg("--version");
+        Ok(command)
+    }
+
     fn command(&self) -> Result<Command> {
+        let mut command = self.installed.command()?;
         let credential = private_file(&self.store.0.join(TOKEN_FILE))
             .and_then(|file| bounded(file, MAX_TOKEN))
             .map_err(|_| error("The local OmniRoute credential could not be read privately"))?;
@@ -488,13 +497,11 @@ impl Launch {
             ));
         }
         let model = &self.profile.selection.model;
-        let mut command = Command::new(&self.program);
         command.env_clear();
         // Keep the tracked hook's exact hgs context, plus ordinary locale and
         // terminal properties. Login-shell credentials, proxy and loader
         // substitutions must never inherit into this alternate route.
         for key in [
-            "PATH",
             "USER",
             "LOGNAME",
             "SHELL",
@@ -521,6 +528,7 @@ impl Launch {
             }
         }
         command
+            .env("PATH", "/usr/bin:/bin")
             .env("HOME", &self.home)
             .env("CLAUDE_CONFIG_DIR", &self.home)
             .env("DISABLE_AUTOUPDATER", "1")
