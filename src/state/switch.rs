@@ -1,0 +1,223 @@
+//! `hgs switch`: the work of a session continues in a new session with
+//! another agent or account, started in the same folder by the ordinary
+//! launch. Its first message tells it to study what the previous agent did.
+//! The previous session is archived first, unless `--keep`.
+//! See docs/superpowers/specs/2026-11-28-session-switch-design.md.
+use super::*;
+use std::process::Command;
+
+const USAGE: &str =
+    "usage: hgs switch <session> --agent claude|codex|kimi [--account ID] [-n TAG] [--keep] [--expected-run-id RUN]";
+
+#[derive(Debug, Default, PartialEq)]
+struct Request {
+    name: String,
+    agent: String,
+    account: Option<String>,
+    tag: Option<String>,
+    keep: bool,
+    expected_run: Option<String>,
+    dry: bool,
+}
+
+fn parse(args: &[String], dry: bool) -> Result<Request> {
+    let Some((name, rest)) = args.split_first() else { return Err(USAGE.into()) };
+    let mut request = Request { name: name.clone(), dry, ..Default::default() };
+    let mut rest = rest.iter();
+    while let Some(flag) = rest.next() {
+        let mut value = |slot: &mut Option<String>| -> Result<()> {
+            let value = rest.next().filter(|value| !value.is_empty()).ok_or(USAGE)?;
+            match slot.replace(value.clone()) {
+                Some(_) => Err(USAGE.into()),
+                None => Ok(()),
+            }
+        };
+        match flag.as_str() {
+            "--agent" if request.agent.is_empty() => {
+                let mut agent = None;
+                value(&mut agent)?;
+                request.agent = agent.unwrap();
+            }
+            "--account" => value(&mut request.account)?,
+            "-n" => value(&mut request.tag)?,
+            "--expected-run-id" => value(&mut request.expected_run)?,
+            "--keep" => request.keep = true,
+            "--dry-run" => request.dry = true,
+            _ => return Err(USAGE.into()),
+        }
+    }
+    if request.agent.is_empty() {
+        return Err(USAGE.into());
+    }
+    if !AGENTS.contains(&request.agent.as_str()) {
+        return Err("a session can switch to Claude, Codex or Kimi".into());
+    }
+    Ok(request)
+}
+
+fn agent_label(agent: &str) -> &str {
+    match agent {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "kimi" => "Kimi",
+        other => other,
+    }
+}
+
+/// A name as one shell word inside the prompt's command.
+fn quoted(name: &str) -> String {
+    format!("'{}'", name.replace('\'', "'\\''"))
+}
+
+/// The new agent's first message: who worked before it and where to read
+/// what that agent did.
+pub(super) fn prompt(record: &Value, account: &str, archive: Option<&str>) -> String {
+    let name = string(record, "name");
+    let model = string(record, "model");
+    let who = if model.is_empty() {
+        format!("{} (account {account})", agent_label(string(record, "agent")))
+    } else {
+        format!("{} (account {account}, model {model})", agent_label(string(record, "agent")))
+    };
+    let archived = archive.map(|id| format!(" --archive {id}")).unwrap_or_default();
+    let mut text = format!(
+        "You continue the work of the Zerus session {name}, where {who} worked before you. First study what it did:\n\
+         - its last messages and replies: hgs inspect {}{archived} | jq '.message_events[] | {{type, detail}}'\n",
+        quoted(name)
+    );
+    let transcript = string(record, "transcript");
+    if !transcript.is_empty() {
+        text.push_str(&format!("- its full conversation: {transcript}\n"));
+    }
+    text.push_str(
+        "- the shared folder: git status and git log\n\
+         Then summarise briefly what you understand the current state to be, and continue the work.\n",
+    );
+    text
+}
+
+/// What the launch is given for the session's folder, and the project part
+/// of the name the launch then builds: the session's own project alias when
+/// that alias is this folder, otherwise the folder itself.
+fn launch_folder(config: &crate::config::Config, project: &str, folder: &str) -> (String, String) {
+    let same = |dir: &str| {
+        std::fs::canonicalize(config.expand_home(dir)).ok() == std::fs::canonicalize(folder).ok()
+    };
+    if config.projects().is_ok_and(|projects| projects.iter().any(|p| p.name == project && same(&p.dir))) {
+        return (project.to_owned(), project.to_owned());
+    }
+    let base = Path::new(folder).file_name().and_then(|name| name.to_str()).unwrap_or(project);
+    (folder.to_owned(), base.to_owned())
+}
+
+pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
+    let request = parse(args, dry)?;
+    let name = &request.name;
+    if !record_path(name).exists() {
+        return Err(format!("{name}: no tracked session with this name"));
+    }
+    let record = read(name)?;
+    if request.expected_run.as_deref().is_some_and(|run| run != string(&record, "run_id")) {
+        return Err(format!("{name}: the session changed; refresh before switching"));
+    }
+    if !AGENTS.contains(&string(&record, "agent")) {
+        return Err(format!("{name}: only Claude, Codex and Kimi sessions can switch"));
+    }
+    if string(&record, "conversation_id").is_empty() {
+        return Err(format!("{name}: wait for a confirmed conversation before switching"));
+    }
+    let folder = string(&record, "launch_dir");
+    if !Path::new(folder).is_dir() {
+        return Err(format!("{name}: its folder is missing: {folder}"));
+    }
+    let config = crate::config::Config::load().map_err(|e| e.to_string())?;
+    if let Some(account) = &request.account {
+        crate::accounts::check(&config, account, &request.agent).map_err(|e| e.message)?;
+    }
+    let parts: Vec<&str> = name.splitn(3, '/').collect();
+    let tag = request.tag.clone().unwrap_or_else(|| parts.get(2).copied().unwrap_or("session").to_owned());
+    if let Some(problem) = zerus_client_core::actions::tag_problem(&tag) {
+        return Err(problem.into());
+    }
+    let (directory, project) = launch_folder(&config, parts.get(1).copied().unwrap_or(""), folder);
+    let target = format!("{}/{project}/{tag}", request.agent);
+    if target == *name && request.keep {
+        return Err(format!("{target}: the kept session already uses this name; choose another name"));
+    }
+    if target != *name && (live()?.contains_key(&target) || storage::label_taken(&target)) {
+        return Err(format!("{target}: a live or saved session already uses this name; choose another name"));
+    }
+    if request.dry {
+        println!("hgs: would switch {name} to {target}{}", if request.keep { "" } else { " and archive it" });
+        return Ok(0);
+    }
+    // Archived first: the new session names the archive and may take the
+    // same name. A busy agent refuses the ordinary pause and keeps running.
+    let archive = if request.keep {
+        None
+    } else {
+        if terminal_live(&live()?, &record)? {
+            lifecycle::pause(&[name.clone()], false)?;
+        }
+        Some(archive::manual_id(name)?)
+    };
+    let account_id = match string(&record, "account_id") {
+        "" => format!("native-{}", string(&record, "agent")),
+        id => id.to_owned(),
+    };
+    let account = crate::accounts::label(&config, &account_id).unwrap_or(account_id);
+    let text = prompt(&record, &account, archive.as_deref());
+    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut launch = Command::new(executable);
+    launch.args([request.agent.as_str(), directory.as_str(), "-n", tag.as_str()]);
+    if let Some(account) = &request.account {
+        launch.args(["--account", account.as_str()]);
+    }
+    launch.args(["-d", "--", text.as_str()]);
+    let output = launch.output().map_err(|e| e.to_string())?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    print!("{stdout}");
+    let restore = archive
+        .as_ref()
+        .map(|id| format!("; {name} is archived as {id}: restore it with hgs resume '{name}' --archive {id}"))
+        .unwrap_or_default();
+    if !output.status.success() || !stdout.contains(&format!("hgs: started {target}")) {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("{target} did not start: {}{restore}", detail.trim()));
+    }
+    println!("hgs: switched {name} to {target}");
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_names_history_transcript_and_git() {
+        let record = json!({"name":"claude/zerus/it's","agent":"claude","model":"claude-opus-5-5",
+            "transcript":"/state/claude/projects/x/c1.jsonl"});
+        assert_eq!(prompt(&record, "Claude Routim", Some("a1")),
+            "You continue the work of the Zerus session claude/zerus/it's, where Claude (account Claude Routim, model claude-opus-5-5) \
+             worked before you. First study what it did:\n\
+             - its last messages and replies: hgs inspect 'claude/zerus/it'\\''s' --archive a1 | jq '.message_events[] | {type, detail}'\n\
+             - its full conversation: /state/claude/projects/x/c1.jsonl\n\
+             - the shared folder: git status and git log\n\
+             Then summarise briefly what you understand the current state to be, and continue the work.\n");
+        let kept = prompt(&json!({"name":"kimi/p/x","agent":"kimi"}), "native-kimi", None);
+        assert!(kept.contains("Kimi (account native-kimi) worked"));
+        assert!(kept.contains("hgs inspect 'kimi/p/x' | jq"));
+        assert!(!kept.contains("full conversation"));
+    }
+
+    #[test]
+    fn a_request_names_one_target_agent() {
+        let args = |values: &[&str]| values.iter().map(|value| value.to_string()).collect::<Vec<_>>();
+        let request = parse(&args(&["claude/p/x", "--agent", "kimi", "-n", "next", "--keep"]), false).unwrap();
+        assert_eq!((request.agent.as_str(), request.tag.as_deref(), request.keep), ("kimi", Some("next"), true));
+        for bad in [&["claude/p/x"][..], &["claude/p/x", "--agent", "dsh"], &["claude/p/x", "--agent", "kimi", "--agent", "codex"],
+                    &["claude/p/x", "--agent", "kimi", "--fresh"], &[]] {
+            assert!(parse(&args(bad), false).is_err(), "{bad:?}");
+        }
+    }
+}

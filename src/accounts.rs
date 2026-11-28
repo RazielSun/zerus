@@ -471,6 +471,24 @@ pub fn prepare_mcp_servers(agent: &str) -> Result<()> {
     let home = platform::home().ok_or_else(||Error::new(1,"User home is missing."))?;
     mcp_servers::inherit(agent,Path::new(&home),Path::new(&profile))
 }
+/// The display label of account `id` on this computer, when it has one.
+pub(crate) fn label(config: &Config, id: &str) -> Option<String> {
+    lookup(config, id).ok().map(|(profile, _, _)| profile.label)
+}
+
+/// Whether account `id` exists for `provider`, checked as a launch checks
+/// it, without changing this process's environment.
+pub(crate) fn check(config: &Config, id: &str, provider: &str) -> Result<()> {
+    let (profile, home, native) = lookup(config, id)?;
+    if profile.provider != provider {
+        return Err(Error::new(1, "The selected account belongs to a different agent."));
+    }
+    if !native && !home.is_dir() {
+        return Err(Error::new(1, "Account profile home is missing; create the profile or log in first."));
+    }
+    Ok(())
+}
+
 pub fn select(config: &Config, id: &str, provider: &str) -> Result<Vec<String>> {
     let (profile, home, native) = lookup(config, id)?;
     if profile.provider != provider {

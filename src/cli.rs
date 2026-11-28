@@ -172,6 +172,8 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
        hgs [@host] keep-warm <session> --json   keep the prompt cache warm for 1-7 hours or always (session-keep-warm-v1)
        hgs [@host] question-routing <session> --json   send this child's questions to its parent, the person's switch (session-question-routing-v1)
        hgs [@host] fork <session> [-n name] [-d] [--archive ID]  branch into a new conversation
+       hgs [@host] switch <session> --agent A [--account ID] [-n tag] [--keep]
+                                 continue in a new session with another agent or account
        hgs [@host] effort <session> --json   change this agent's effort from JSON stdin
        hgs [@host] settings <session> --json model and effort for this session (JSON stdin)
        hgs [@host] recovery get | set | action   automatic recovery policy (JSON stdin for writes)
@@ -1403,6 +1405,14 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
         }
         "pause" | "resume" => pause_resume(&config, command, args, &client, dry),
         "fork" => fork_session(&config, args, &client, dry),
+        "switch" => {
+            env::set_var("HGS_CLIENT", &client);
+            let mut args = args.to_vec();
+            if dry {
+                args.push("--dry-run".into());
+            }
+            state_command("switch", &args)
+        }
         #[cfg(unix)]
         "notify" => notify(&config, args, dry),
         #[cfg(unix)]
@@ -1783,7 +1793,7 @@ const SESSION_COMMANDS: &[&str] = &[
     "terminal", "session-action", "session-action-status", "compact-context", "clear-context",
     "interrupt", "attachment", "file-read", "answer", "read", "notifications", "keep-warm", "question-routing", "fork", "effort",
     "settings", "schedules", "voice", "hooks", "a", "kill", "rename", "archive", "terminate",
-    "pause", "resume", "native-ui", "__dsh-ui-url", "parent",
+    "pause", "resume", "native-ui", "__dsh-ui-url", "parent", "switch",
 ];
 
 // These effectful routes must also refuse on a newer client talking to an
@@ -1894,7 +1904,7 @@ const REQUEST_GUARDED: &[&str] = &[
 /// Its guard is on its command line (`--expected-run-id`, `--run`, `--run-id`,
 /// `--expected-conversation-id`, `--conversation`).
 #[cfg_attr(not(test), allow(dead_code))]
-const FLAG_GUARDED: &[&str] = &["fork", "terminate", "resume", "processes", "reference", "a"];
+const FLAG_GUARDED: &[&str] = &["fork", "terminate", "resume", "processes", "reference", "a", "switch"];
 /// It carries none: a label several sessions share is refused (exit 5).
 #[cfg_attr(not(test), allow(dead_code))]
 const UNGUARDED: &[&str] = &["inspect", "kill", "rename", "archive", "pause", "native-ui", "__dsh-ui-url"];
