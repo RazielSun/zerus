@@ -82,6 +82,8 @@ mod inventory {
         ("kimi_session_state", NotACard),
         ("kimi_tasks", NotACard),
         ("launch", NotACard),
+        // Native scheduler provenance on UserPromptSubmit, not a question.
+        ("loop_wakeup", NotACard),
         ("model", NotACard),
         ("native", NotACard),
         ("native_chooser", NotACard),
