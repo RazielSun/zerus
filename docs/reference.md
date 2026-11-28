@@ -3626,6 +3626,28 @@ retain the `+` uncertainty marker. OpenCode child sessions are not shown in this
 version ([OpenCode controls](opencode.md#controls-and-limits)). Inspection reports native
 tracking evidence without changing reply/read identities or restarting agents.
 
+<a id="switch-session"></a>
+
+**Switch agent or account…** (Session actions) continues a session's work in a
+new session with another agent or account. The window asks for the new
+session's name (the current one by default), the agent (Claude, Codex or Kimi),
+the account (the agent's default account when none is chosen) and **Archive
+this session** (checked by default). The CLI is `hgs [@host] switch SESSION
+--agent claude|codex|kimi [--account ID] [-n TAG] [--keep] [--expected-run-id
+RUN]`. Unless `--keep`, the session is first stopped with the ordinary bounded
+pause (a busy agent refuses it and keeps running, and nothing changes) and
+archived. The new session then starts in the same folder through the ordinary
+launch, `hgs AGENT DIR -n TAG [--account ID] -d -- PROMPT`, so its account,
+permissions and model defaults apply as for any launch. Its first message names
+the previous session, agent, account and model and tells it to study what that
+agent did: its last messages with `hgs inspect SESSION [--archive ID] | jq
+'.message_events[] | {type, detail}'`, its native transcript file, and `git
+status` and `git log`, then summarise the state and continue. A name another
+live or saved session uses is refused before anything changes; a new session of
+the same agent may take the archived session's name. If the launch fails after
+archiving, the error names the archive to restore (`hgs resume SESSION
+--archive ID`).
+
 <a id="fork-session"></a>
 
 **Fork session…** creates an independent native conversation in the same folder,
