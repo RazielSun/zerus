@@ -406,7 +406,14 @@ function AttachmentCard(props: { file: ItemAttachment; scope?: AttachmentScope }
   const target = createMemo(() => cardTarget(props.file, props.scope), undefined, { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
   const isImage = createMemo(() => props.file.image);
   const localPath = () => isImage() ? props.file.preview_path : undefined;
-  const [receiptGeneration, setReceiptGeneration] = createSignal<PreviewGeneration>();
+  const [replacement, setReplacement] = createSignal<{
+    target: ReturnType<typeof cardTarget>; path: string; generation: PreviewGeneration;
+  }>();
+  const receiptGeneration = createMemo(() => {
+    const scoped = replacement(), current = target();
+    return scoped && (scoped.target === current || (!scoped.target && localPath() === scoped.path))
+      ? scoped.generation : undefined;
+  });
   const handoff = createImageHandoff();
   const cardIdentity = () => ({
     request: props.file.request_id,
@@ -429,14 +436,20 @@ function AttachmentCard(props: { file: ItemAttachment; scope?: AttachmentScope }
       const bindingOnly = sameMetadata && sameSlot && now.request !== previous.request
         && (!now.request || !previous.request)
         && Boolean(now.target) !== Boolean(previous.target);
-      const sameTarget = JSON.stringify(now.target) === JSON.stringify(previous.target);
+      const sameTarget = now.target === previous.target;
       reset = localChanged || !sameMetadata || (!bindingOnly && (!sameSlot || now.request !== previous.request || !sameTarget));
     }
     if (reset) handoff.reset();
     if (localChanged && now.preview) {
       // Another view can still be using the old read for the same receipt.
       // The native result must match this local copy's content-addressed path.
-      setReceiptGeneration({ id: createUniqueId(), digest: now.preview.split("/")[1] });
+      setReplacement({ target: now.target, path: now.preview,
+        generation: { id: createUniqueId(), digest: now.preview.split("/")[1] } });
+    } else if (previous && now.target !== previous.target) {
+      const scoped = replacement();
+      // Bind an unbound replacement only while its exact local source is still shown.
+      setReplacement(scoped && !scoped.target && now.target && now.preview === scoped.path
+        ? { ...scoped, target: now.target } : undefined);
     }
     if (now.preview && (reset || now.preview !== previous?.preview)) handoff.local(convertFileSrc(now.preview, "zerus-file"));
   }));

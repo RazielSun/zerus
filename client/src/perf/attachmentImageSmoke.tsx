@@ -40,6 +40,9 @@ const internals = {
         }
       }
       const answer = { path: selected, name: "pasted-image.png", mime: "image/png", bytes: 87, thumbnail: true, image_size: { width: 160, height: 100 } };
+      if (typeof args.previewDigest === "string" && selected.split("/")[1] !== args.previewDigest) {
+        return Promise.reject(new Error("synthetic receipt digest mismatch"));
+      }
       if (failFetch) {
         failFetch = false;
         failedReads++;
@@ -148,6 +151,16 @@ async function run() {
   await decoded(freshReceiptPath);
   disposeShared();
   sharedHost.remove();
-  report({ failures: [], sent_image: true, held_receipt: true, native_echo: true, reopened: true, same_mount_replacement: true, local_digest_replacement: true, stale_receipt_dropped: true });
+
+  const racingCard = root.querySelector(".att-card");
+  stage = "same-receipt echo after a digest change";
+  setItem({ ...item(), attachments: [{ ...file, request_id: racingFile.request_id }] });
+  await decoded(freshReceiptPath);
+  if (racingReads !== 2) throw new Error("the same receipt echo restarted the native read");
+  stage = "a different recorded-only receipt on the same card";
+  setItem({ ...item(), attachments: [{ ...file, request_id: "synthetic-image-request-b" }] });
+  await decoded(secondPath);
+  if (root.querySelector(".att-card") !== racingCard) throw new Error("the recorded-only receipt replaced the card node");
+  report({ failures: [], sent_image: true, held_receipt: true, native_echo: true, reopened: true, same_mount_replacement: true, local_digest_replacement: true, stale_receipt_dropped: true, digest_scoped_to_receipt: true });
 }
 void run().catch(error => report({ failures: [String(error)] }));
