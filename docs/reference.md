@@ -2342,6 +2342,11 @@ Kimi replies and intermediate public messages come from the exact conversation's
 cards. Nested `codex exec` reviews register as separate children, including
 `--ephemeral` runs without a transcript. Detection uses the rollout's `source:
 exec` or the native caller's ancestry to the verified live parent process.
+An agent of the session's own kind that a tool started (`claude -p` from the
+session's Bash tool) is a child too: in the caller's ancestry another program,
+such as the tool's shell, separates it from a process of the same agent above
+it. An agent's own wrapper chain (`node codex.js` over `codex`) and a project
+launcher's shells below the session's process do not count.
 Child events preserve the parent's conversation, model and history; ephemeral
 children show their recorded request, tools and result. Unknown inherited
 SessionStart events cannot replace an established parent. `/new` and `/clear`
