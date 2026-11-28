@@ -9303,8 +9303,19 @@ advance `reply_id`; a prompt queued into such a turn makes its reply the person'
 happens once no recurring job remains or while the count is unknown. DeepSeek
 sessions report the same `schedules` object from the active tasks of the native
 Schedule catalog while that optional bundle is loaded, with the earliest stored
-target as `next_at`; delivered reminders remain ordinary replies. Other
-providers report false and omit `schedules`.
+target as `next_at`; delivered reminders remain ordinary replies.
+
+A live Claude Code session with verified native loops reports
+`schedules: {count, next_at}`. `hgs inspect` also includes a bounded
+`claude_loops` list with the native job ID, `fixed` or `dynamic_wakeup` mode,
+and the native next-run time in Unix seconds when available. Zerus uses current
+Claude hooks and the owning process's durable `.claude/scheduled_tasks.json`
+entries. File-only jobs have an unknown next run until Claude reports one.
+The hook view reflects the latest native observation. An in-memory cancellation
+that emits no hook becomes visible at the next scheduler snapshot.
+The desktop lists loops in **Plan & agents**. **Stop in Terminal** opens the
+same session with the job ID and instructions to ask Claude to cancel it.
+Claude owns the scheduler and handles cancellation.
 
 ```sh
 printf '%s' '{"run_id":"…","conversation_id":"…","reply_id":"12:1787840176.5","attention_signature":null}' |
