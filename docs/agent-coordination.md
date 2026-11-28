@@ -78,8 +78,12 @@ Normally hgs proves the caller against its native process ancestry; `hgs self
 copied `waiter_reference`; hgs verifies the local computer, provider, saved run
 and conversation. This is an explicitly authored dependency, not observed native
 work. Archives, children, unconfirmed identities and self-waits are rejected.
-Renames retain the dependency; a new waiter run or cleared conversation does not
-inherit it.
+Renames retain the dependency. If the producer reference includes a durable
+session ID and run, retrying the same declaration with a freshly copied
+reference uses the original ticket when the computer, session ID, run and
+conversation match. If either field is absent, retry with the original producer
+reference, including any session ID it carries. A new waiter run or cleared
+conversation does not inherit the wait.
 
 The response contains public `wait` metadata, a `reply_host` routing hint and a private `reply_ticket` with
 `wait_id`, `waiter_machine`, `expected_run_id`, `expected_conversation_id` and

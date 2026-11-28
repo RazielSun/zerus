@@ -214,6 +214,14 @@ struct CatchUp {
 #[cfg(test)]
 thread_local! {
     static FAIL_CATCHUP_ENTRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static COUNT_ONLY_SLICE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+fn slice_live(deadline: Instant) -> bool {
+    #[cfg(test)]
+    if COUNT_ONLY_SLICE.with(std::cell::Cell::get) {
+        return true;
+    }
+    Instant::now() < deadline
 }
 /// One source's outcome: stamp and completeness, the walk's bookkeeping
 /// errors, a witness error this complete walk may clear, and the time.
@@ -385,7 +393,7 @@ impl Migration {
         let deadline = Instant::now() + SLICE;
         let mut examined = 0;
         let mut light = 0;
-        while examined < BATCH && Instant::now() < deadline {
+        while examined < BATCH && slice_live(deadline) {
             if self.walk.is_none() {
                 let Some(source) = self.sources.get(self.next_source).copied() else {
                     if self.background {

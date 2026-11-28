@@ -91,6 +91,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         else -> ""
     }
     internal val speechNavigation get() = navigationId
+    internal val terminalNavigation get() = navigationId
     internal fun voiceHostReason(target: Target): String = when {
         demo -> "Connect a computer to send voice messages."
         connections.none { it.id == target.connectionId } -> "The voice workspace is disconnected."
@@ -3593,10 +3594,22 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         } }) } catch (_: Exception) { error = "Could not save the delivery result. Check its receipt; the outgoing message remains recoverable."; return }
         if (selected?.target?.let(message::belongsTo) == true) refreshActivity()
     }
-    fun checkOutgoing(message: OutgoingMessage, automatic: Boolean = false) = viewModelScope.launch {
-        val connection = connections.find { it.id == message.target.connectionId } ?: return@launch
+    private val terminalReview by lazy {
+        TerminalDeliveryReview(
+            currentGeneration = { navigationId },
+            selectedTarget = { selected?.target },
+            terminalVisible = { terminalVisible },
+            outgoing = { outgoing },
+            checkDelivery = { message -> performCheck(message, automatic = false) })
+    }
+    fun checkOutgoing(message: OutgoingMessage, automatic: Boolean = false, terminalScope: Boolean = false, terminalGeneration: Long = 0L) = viewModelScope.launch {
+        if (terminalScope) { terminalReview.check(message, terminalGeneration); return@launch }
+        performCheck(message, automatic)
+    }
+    private suspend fun performCheck(message: OutgoingMessage, automatic: Boolean) {
+        val connection = connections.find { it.id == message.target.connectionId } ?: return
         val flight = "outgoing:${message.requestId}"
-        if (flight in receiptFlights || message.status == "sending") return@launch
+        if (flight in receiptFlights || message.status == "sending") return
         receiptFlights += flight
         try {
             val supported=SendReceiptRecovery.supported(relayOperations[message.target.connectionId],machineOperations[MachineKey(message.target.connectionId,message.target.computerId)])
