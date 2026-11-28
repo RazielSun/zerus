@@ -2757,7 +2757,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             }
             refreshReadAttention();adoptSharedReads()
             val index=withContext(Dispatchers.Default) { ConversationIndex.capture(preparedSessions,newMachines) }
-            if(connections == originalConnections) editState { state -> state.copy(conversationIndex=index) }
+            if(connections == originalConnections) editState { state -> SessionIdentityRebind.state(state.copy(conversationIndex=index), preparedSessions) }
             watchHistoryHeads()
             selectedProject?.let { chosen -> selectedProject = projects.find { it.key == chosen.key } ?: chosen }
             sessionProjectScope?.let { chosen -> sessionProjectScope = projects.find { it.key == chosen.key } ?: chosen }
