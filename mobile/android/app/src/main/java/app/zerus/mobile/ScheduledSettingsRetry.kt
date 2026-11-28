@@ -62,8 +62,8 @@ internal class ScheduledSettingsRetry {
         val attempted = arguments(child.arguments, true) ?: return false
         if (attempted.text("expected_pending_id") != original.pendingId) return false
         if (scheduledResult.text("request_id") != child.requestId || scheduledResult.text("status") != "scheduled" ||
-            scheduledResult.text("name") != target.session || scheduledResult.text("run_id") != target.run ||
-            scheduledResult.text("conversation_id") != target.conversation ||
+            !uuid(target.sessionId) || scheduledResult.text("session_id") != target.sessionId ||
+            scheduledResult.text("run_id") != target.run || scheduledResult.text("conversation_id") != target.conversation ||
             !emptyOptional(scheduledResult, "archive_id") || !emptyOptional(scheduledResult, "agent_id") ||
             !emptyOptional(scheduledResult, "parent_conversation_id") || scheduledResult.text("apply_when") != "ready" ||
             scheduledResult.text("pending_settings_id") != original.pendingId) return false
@@ -109,7 +109,7 @@ internal class ScheduledSettingsRetry {
         if (record.consumed || record.issued || target != record.child.target || !verified || !online ||
             requestStartNanos <= record.ackNanos || requestStartNanos <= record.lastObservationNanos ||
             nowNanos < requestStartNanos || nowNanos - requestStartNanos > 10_000_000_000L) return null
-        if (raw.text("name") != target.session || raw.text("run_id") != target.run ||
+        if (!uuid(target.sessionId) || raw.text("session_id") != target.sessionId || raw.text("run_id") != target.run ||
             raw.text("conversation_id") != target.conversation || !emptyOptional(raw, "archive_id") ||
             !emptyOptional(raw, "agent_id") || !emptyOptional(raw, "parent_conversation_id") ||
             raw.text("pending_settings_id") != record.child.pendingId ||

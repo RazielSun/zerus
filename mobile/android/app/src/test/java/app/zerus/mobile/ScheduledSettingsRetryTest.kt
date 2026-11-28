@@ -5,7 +5,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ScheduledSettingsRetryTest {
-    private val target = Target("fixture-computer", "codex/fixture/settings", "fixture-run", "fixture-conversation", "fixture-workspace")
+    private val target = Target("fixture-computer", "codex/fixture/settings", "fixture-run", "fixture-conversation", "fixture-workspace", sessionId = "33333333-3333-4333-8333-333333333333")
     private val pending = "11111111-1111-4111-8111-111111111111"
     private val ack = 1_000_000_000L
     private val second = 1_000_000_000L
@@ -19,10 +19,11 @@ class ScheduledSettingsRetryTest {
         SessionAction(id, t, "settings", JSONObject(arguments.toString()).put("expected_pending_id", pending).toString(),
             status = "scheduled", pendingId = pending)
     private fun receipt(c: SessionAction = child()) = JSONObject().put("request_id", c.requestId).put("name", c.target.session)
+        .put("session_id", c.target.sessionId)
         .put("run_id", c.target.run).put("conversation_id", c.target.conversation).put("status", "scheduled")
         .put("pending_settings_id", pending).put("model", "fixture-model").put("effort", "high").put("apply_when", "ready")
-    private fun raw(whenReady: String, t: Target = target) = JSONObject().put("name", t.session).put("run_id", t.run)
-        .put("conversation_id", t.conversation).put("pending_settings_id", pending).put("pending_model", "fixture-model")
+    private fun raw(whenReady: String, t: Target = target) = JSONObject().put("name", t.session).put("session_id", t.sessionId)
+        .put("run_id", t.run).put("conversation_id", t.conversation).put("pending_settings_id", pending).put("pending_model", "fixture-model")
         .put("pending_effort", "high").put("settings_change_supported", true).put("settings_apply_when", whenReady)
         .put("phase", "idle").put("activity", "idle")
     private data class Cycle(val tracker: ScheduledSettingsRetry, val original: SessionAction, val child: SessionAction)
@@ -150,13 +151,13 @@ class ScheduledSettingsRetryTest {
     }
 
     @Test fun nativeScheduledResultMustConfirmExactIdentityAndActualStringFullTuple() {
-        val changes: List<Pair<String, Any>> = listOf("request_id" to "other", "name" to "other", "run_id" to "other",
+        val changes: List<Pair<String, Any>> = listOf("request_id" to "other", "session_id" to "other", "run_id" to "other",
             "conversation_id" to "other", "pending_settings_id" to "other", "status" to "uncertain", "status" to "applied",
             "archive_id" to "archive", "agent_id" to "child", "parent_conversation_id" to "parent",
             "model" to true, "model" to 7, "model" to JSONObject.NULL, "model" to "", "effort" to false,
             "effort" to 1, "effort" to JSONObject.NULL, "apply_when" to "resume", "apply_when" to "now")
         for ((field, value) in changes) assertFalse("$field=$value", ScheduledSettingsRetry().register(original(), child(), ack, receipt().put(field, value)))
-        for (field in listOf("request_id", "name", "run_id", "conversation_id", "pending_settings_id", "status", "model", "effort", "apply_when")) {
+        for (field in listOf("request_id", "session_id", "run_id", "conversation_id", "pending_settings_id", "status", "model", "effort", "apply_when")) {
             val result = receipt().also { it.remove(field) }
             assertFalse("missing $field", ScheduledSettingsRetry().register(original(), child(), ack, result))
         }
@@ -191,7 +192,7 @@ class ScheduledSettingsRetryTest {
     }
 
     @Test fun freshNativePendingTupleReplacementRevokesTheCycleEvenIfItLaterReappears() {
-        val changes: List<Pair<String, Any>> = listOf("name" to "other", "run_id" to "other", "conversation_id" to "other",
+        val changes: List<Pair<String, Any>> = listOf("session_id" to "other", "run_id" to "other", "conversation_id" to "other",
             "pending_settings_id" to "other", "pending_model" to "other", "pending_effort" to "low",
             "pending_model" to true, "pending_effort" to false, "pending_effort" to JSONObject.NULL,
             "archive_id" to "archive", "agent_id" to "child", "parent_conversation_id" to "parent",
@@ -203,7 +204,7 @@ class ScheduledSettingsRetryTest {
             assertFalse(cycle.tracker.tracks(cycle.original))
             assertNull(cycle.inspect(raw("now"), ack + second * 2))
         }
-        for (field in listOf("name", "run_id", "conversation_id", "pending_settings_id", "pending_model", "pending_effort", "settings_change_supported")) {
+        for (field in listOf("session_id", "run_id", "conversation_id", "pending_settings_id", "pending_model", "pending_effort", "settings_change_supported")) {
             val cycle = cycle()
             assertNull(cycle.inspect(raw("ready")))
             assertNull(cycle.inspect(raw("now").also { it.remove(field) }, ack + second))
@@ -309,5 +310,35 @@ class ScheduledSettingsRetryTest {
         assertNull(second.tracker.consume(firstGrant))
         assertNotNull(first.tracker.consume(firstGrant))
         assertNotNull(second.tracker.consume(secondGrant))
+    }
+
+    @Test fun renameDuringPendingSettingsStillBindsByTheDurableId() {
+        val renamed = target.copy(session = "renamed/session")
+        val o = original(t = renamed); val c = child(t = renamed)
+        val tracker = ScheduledSettingsRetry()
+        // The receipt carries the pre-rename label but the same durable ID.
+        assertTrue(tracker.register(o, c, ack, receipt(c).put("name", "codex/fixture/settings")))
+        assertTrue(tracker.tracks(o))
+        // A fresh inspection with the old label and the same durable ID still grants.
+        val inspection = raw("now", renamed).put("name", "codex/fixture/settings")
+        assertNull(tracker.inspect(o, c, renamed, raw("ready", renamed).put("name", "codex/fixture/settings"), ack + 1, ack + 2, true, true))
+        assertNotNull(tracker.inspect(o, c, renamed, inspection, ack + second, ack + second + 1, true, true))
+    }
+
+    @Test fun labelReuseWithADifferentIdIsRefused() {
+        val reused = target.copy(sessionId = "44444444-4444-4444-8444-444444444444")
+        val tracker = ScheduledSettingsRetry()
+        assertFalse(tracker.register(original(), child(), ack, receipt().put("session_id", reused.sessionId)))
+        assertFalse(tracker.register(original(), child(), ack, receipt(child(t = reused))))
+        // A fresh inspection against the wrong durable ID also refuses.
+        val cycle = cycle()
+        assertNull(cycle.inspect(raw("now").put("session_id", reused.sessionId), ack + second, ack + second + 1))
+    }
+
+    @Test fun registrationRequiresAProvenDurableId() {
+        val noId = target.copy(sessionId = "")
+        val o = original(t = noId); val c = child(t = noId)
+        val tracker = ScheduledSettingsRetry()
+        assertFalse(tracker.register(o, c, ack, receipt(c)))
     }
 }
