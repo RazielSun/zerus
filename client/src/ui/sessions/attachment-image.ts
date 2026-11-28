@@ -1,4 +1,4 @@
-import { createSignal, onCleanup } from "solid-js";
+import { createSignal } from "solid-js";
 import type { ImageSize } from "../../types";
 
 export function imageSize(value: unknown): ImageSize | undefined {
@@ -14,34 +14,59 @@ export function fittedImage(size: ImageSize | undefined) {
   return { width: `${size.width * scale}px`, height: `${size.height * scale}px` };
 }
 
-/** Publish only decoded sources. A failed recorded copy never replaces a
- * working local preview, even when both copies use the same cache URL. */
-export function createImageHandoff(decode: (url: string) => Promise<void>) {
+/** Each source has one mounted image. A recorded source becomes visible only
+ * after that image loads; a failure keeps or restores the other working copy. */
+export function createImageHandoff() {
   const [url, setUrl] = createSignal<string>();
-  let localRevision = 0, remoteRevision = 0;
-  onCleanup(() => { localRevision++; remoteRevision++; });
+  const [localSource, setLocalSource] = createSignal<string>();
+  const [remoteSource, setRemoteSource] = createSignal<{ url: string; revision: number }>();
+  let remoteRevision = 0;
+  const failed = new Set<string>();
+  const loadedSources = new Set<string>();
   return {
     url,
-    async local(value: string | undefined) {
-      const ticket = ++localRevision;
-      if (!value || url()) return;
-      try {
-        await decode(value);
-        if (ticket === localRevision && !url()) setUrl(value);
-      } catch { /* The guarded history read may restore this same URL. */ }
+    localSource,
+    remoteSource,
+    local(value: string | undefined) {
+      if (!value) return;
+      const previous = localSource(), wasFailed = failed.has(value);
+      failed.delete(value);
+      setLocalSource(value);
+      if (!url() || previous !== value || wasFailed) setUrl(value);
     },
-    async remote(value: string | undefined, failed?: () => void) {
-      const ticket = ++remoteRevision;
-      if (!value || value === url()) return;
-      try {
-        await decode(value);
-        if (ticket === remoteRevision) setUrl(value);
-      } catch { if (ticket === remoteRevision) failed?.(); }
+    remote(value: string | undefined) {
+      if (!value || (value === localSource() && !failed.has(value))) return;
+      failed.delete(value);
+      setRemoteSource({ url: value, revision: ++remoteRevision });
+    },
+    loaded(value: string, current: () => boolean): boolean {
+      if (!current() || failed.has(value)) return false;
+      const local = localSource() === value, remote = remoteSource()?.url === value;
+      if (!local && !remote) return false;
+      loadedSources.add(value);
+      const workingLocal = localSource() && !failed.has(localSource()!);
+      if (!url() || (remote && !workingLocal)) setUrl(value);
+      return true;
     },
     broken(value: string, current: () => boolean): boolean {
-      if (url() !== value || !current()) return false;
-      setUrl(undefined);
+      if (!current() || (localSource() !== value && remoteSource()?.url !== value)) return false;
+      failed.add(value);
+      loadedSources.delete(value);
+      if (url() === value) {
+        const localValue = localSource(), remoteValue = remoteSource()?.url;
+        const fallback = [localValue, remoteValue].find(source =>
+          source && source !== value && !failed.has(source)
+          && (source === localValue || loadedSources.has(source)));
+        setUrl(fallback);
+      }
       return true;
+    },
+    reset() {
+      failed.clear();
+      loadedSources.clear();
+      setLocalSource(undefined);
+      setRemoteSource(undefined);
+      setUrl(undefined);
     },
   };
 }
