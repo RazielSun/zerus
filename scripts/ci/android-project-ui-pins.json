@@ -169,10 +169,10 @@
     },
     "libexpat1": {
       "architecture": "amd64",
-      "archive_bytes": 98940,
-      "archive_sha256": "494b8e672f722130c6bca6a7bc4cc31a43ca891a31d60d868bfdd699a3c20b13",
-      "archive_url": "https://archive.ubuntu.com/ubuntu/pool/main/e/expat/libexpat1_2.6.1-2ubuntu0.6_amd64.deb",
-      "version": "2.6.1-2ubuntu0.6"
+      "archive_bytes": 102592,
+      "archive_sha256": "780696796d079bd43f559938eb85e57ce2c220f837f363973a250fdebaaac1e0",
+      "archive_url": "https://archive.ubuntu.com/ubuntu/pool/main/e/expat/libexpat1_2.6.1-2ubuntu0.7_amd64.deb",
+      "version": "2.6.1-2ubuntu0.7"
     },
     "libnspr4": {
       "architecture": "amd64",

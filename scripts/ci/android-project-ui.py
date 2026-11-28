@@ -29,7 +29,7 @@ RUNTIME_PACKAGES = {
     "libnss3": "2:3.98-1ubuntu0.3",
     "libnspr4": "2:4.35-1.1build1",
     "libpng16-16t64": "1.6.43-5ubuntu0.7",
-    "libexpat1": "2.6.1-2ubuntu0.6",
+    "libexpat1": "2.6.1-2ubuntu0.7",
     "libdrm2": "2.4.125-1ubuntu0.1~24.04.2",
     "libxi6": "2:1.8.1-1build1",
     "libxext6": "2:1.3.4-1build2",
