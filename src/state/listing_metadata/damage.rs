@@ -183,6 +183,11 @@ impl Capture {
         Ok((directory, file))
     }
     pub(in crate::state) fn attach(&self, value: &mut Value) -> anyhow::Result<()> {
+        self.attach_after(value, |_| {})
+    }
+    // The release caller has no callback effects; tests can place one exact
+    // namespace change between two original source validations.
+    fn attach_after(&self, value: &mut Value, mut after: impl FnMut(&Key)) -> anyhow::Result<()> {
         if self.witnesses.is_empty() {
             return Ok(());
         }
@@ -195,6 +200,7 @@ impl Capture {
         // Retain native no-follow pins only while observing. Windows pins deny
         // canonical replacement; no display handle may span lifecycle writes.
         let root = self.directory()?;
+        let namespace = listing::observe_until(self.until, || repair::directories_at(&root))?;
         for (key, stamp, _) in &self.witnesses {
             anyhow::ensure!(
                 Instant::now() < self.until,
@@ -207,8 +213,13 @@ impl Capture {
                 "Damaged session binding changed before publication"
             );
             checked(directory.verify())?;
+            after(key);
         }
-        checked(root.verify())?;
+        anyhow::ensure!(
+            listing::observe_until(self.until, || repair::directories_at(&root))? == namespace,
+            "Session binding namespace changed during final diagnostic verification"
+        );
+        listing::observe_until(self.until, || checked(root.verify()))?;
         value["session_issues"] = json!(self
             .witnesses
             .iter()
@@ -221,5 +232,66 @@ impl Capture {
             );
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_route_arriving_after_the_first_of_two_final_checks_refuses_the_whole_cut() {
+        let root = tempfile::tempdir().unwrap();
+        let keys = ["claude/example/a", "claude/example/b"]
+            .map(|name| Key(format!("{}.json", storage::label_key(name))));
+        for key in &keys {
+            storage::atomic(&root.path().join(&key.0), "{\"damaged\":").unwrap();
+        }
+        let routes = root.path().join("name_routes");
+        std::fs::create_dir(&routes).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&routes, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // Distinct fixture mtime makes the namespace witness independent of
+        // clock granularity. The production deadline remains unchanged.
+        File::open(&routes)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1)),
+            )
+            .unwrap();
+        let mut capture =
+            Capture::new(root.path(), Instant::now() + Duration::from_secs(2)).unwrap();
+        capture.begin_records().unwrap();
+        for key in &keys {
+            capture.observe(Path::new(&key.0)).unwrap();
+        }
+        capture.end_records().unwrap();
+        let original = json!({"sessions":[{"name":"codex/example/healthy"}]});
+        let mut body = original.clone();
+        let mut checked = 0;
+        let result = capture.attach_after(&mut body, |key| {
+            checked += 1;
+            if checked == 1 {
+                assert_eq!(key, &keys[0]);
+                storage::atomic(&routes.join(&key.0), "{\"unresolved\":").unwrap();
+            }
+        });
+        assert_eq!(
+            checked, 2,
+            "the route must arrive between both successful file checks"
+        );
+        assert!(
+            result.is_err(),
+            "a late route for the first file escaped final validation"
+        );
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.contains("namespace changed"),
+            "wrong refusal: {error}"
+        );
+        assert_eq!(
+            body, original,
+            "no partial diagnostic body may be published"
+        );
     }
 }
