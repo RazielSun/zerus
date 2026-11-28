@@ -30,6 +30,7 @@ APP_SMOKES = {
 }
 # Scripts that start a display without the Zerus entry point.
 NOT_APP_STARTS = {
+    "attachment-image-smoke.py": "a private WebKitGTK page with synthetic attachment callbacks",
     "menu-smoke.py": "a browser against the local Vite server",
     "teams-workspace-layout-smoke.py": "a private WebKitGTK page with synthetic Teams callbacks",
     "newteam-footer-smoke.py": "a private WebKitGTK page with the New team form and synthetic refusals",
