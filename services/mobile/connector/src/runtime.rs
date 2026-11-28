@@ -18,7 +18,7 @@ use crate::journal::{is_mutation, Journal, JournalError};
 use crate::native::{native_argv, Call, Native, NativeError, NativeResult, Output};
 use crate::projects::{self, is_archived};
 use crate::request::{self, receipt};
-use crate::validate::Context;
+use crate::validate::{self, Context};
 use futures_util::future::{self, Either};
 use http::Method;
 use serde_json::{json, Map, Value};
@@ -132,6 +132,15 @@ pub struct State {
     /// The listed session ID of each live run in the latest listing
     /// (`session_selector::index`).
     pub session_ids: HashMap<String, String>,
+    inspection_labels: HashMap<String, InspectionLabel>,
+}
+
+/// A nonarchived label from the current native listing, indexed by a unique
+/// durable session ID. Inspection still checks these fields at the host.
+struct InspectionLabel {
+    name: String,
+    run: String,
+    conversation: String,
 }
 
 impl State {
@@ -396,6 +405,59 @@ impl<N: Native + 'static> Connector<N> {
         })
     }
 
+    /// A top-level scoped inspection may follow the listed label of the
+    /// already selected session. Child, archive and unscoped reads keep their
+    /// existing routing and admission.
+    pub(crate) fn listed_inspection(
+        &self,
+        selected: &crate::session_selector::Selection,
+        payload: &Value,
+    ) -> Option<(crate::session_selector::Selection, String)> {
+        if payload.get("archive_id").is_some() || payload.get("agent_id").is_some() {
+            return None;
+        }
+        let run = payload["expected_run_id"].as_str()?;
+        let conversation = payload["expected_conversation_id"].as_str()?;
+        if run.is_empty() || conversation.is_empty() {
+            return None;
+        }
+        let machine = self
+            .native_machine()
+            .filter(|id| crate::session_selector::canonical(id))?;
+        let state = self.state.borrow();
+        let label = state.inspection_labels.get(&selected.id)?;
+        if label.run != run
+            || label.conversation != conversation
+            || label.name.split('/').next() != selected.name.split('/').next()
+        {
+            return None;
+        }
+        Some((
+            crate::session_selector::Selection {
+                name: label.name.clone(),
+                id: selected.id.clone(),
+            },
+            machine,
+        ))
+    }
+
+    // Routed and encrypted calls already verify their physical machine before
+    // native dispatch. A direct v1 claim needs the same guard for this read.
+    pub(crate) async fn guard_inspection<T>(
+        &self,
+        machine: String,
+        future: impl Future<Output = T>,
+    ) -> T {
+        if self.peer
+            || LOCAL_MACHINE.try_with(|_| ()).is_ok()
+            || ENCRYPTED_LOCAL_MACHINE.try_with(|_| ()).is_ok()
+        {
+            future.await
+        } else {
+            Self::encrypted_guarded(machine, future).await
+        }
+    }
+
     /// The session a phone mutation also selects by ID (zerus-ucck P1c-2b):
     /// the listed session ID of the request's exact run, once every CLI on the
     /// call's path lists the markers. A call through a mobile peer entry point,
@@ -418,7 +480,7 @@ impl<N: Native + 'static> Connector<N> {
         }
     }
 
-    pub(crate) fn send_outcome_machine(&self) -> Option<String> {
+    pub(crate) fn native_machine(&self) -> Option<String> {
         if self.peer {
             return Some(self.settings.binding.clone());
         }
@@ -604,6 +666,28 @@ impl<N: Native + 'static> Connector<N> {
                 .collect();
             state.session_ids =
                 crate::session_selector::index(sessions.iter().filter_map(Value::as_object));
+            state.inspection_labels = sessions
+                .iter()
+                .filter_map(Value::as_object)
+                .filter(|row| !is_archived(row))
+                .filter_map(|row| {
+                    let run = row.get("run_id")?.as_str()?;
+                    let id = state.session_ids.get(run)?;
+                    if row.get("session_id")?.as_str()? != id {
+                        return None;
+                    }
+                    let name = validate::valid_session(row.get("name"))?;
+                    let conversation = row.get("conversation_id")?.as_str()?;
+                    Some((
+                        id.clone(),
+                        InspectionLabel {
+                            name: name.into(),
+                            run: run.into(),
+                            conversation: conversation.into(),
+                        },
+                    ))
+                })
+                .collect();
             state.archives = sessions
                 .iter()
                 .filter_map(Value::as_object)
