@@ -136,6 +136,27 @@ class TerminalDeliveryReviewTest {
         } finally { scope.cancel() }
     }
 
+    @Test fun dismissReducerOnlyDismissesTheExactCurrentBlocker() {
+        val targetA = target
+        // A is the captured blocker; B is committed as the newer blocker (different request id).
+        val b = original.copy(requestId = "22222222-2222-4222-8222-222222222222")
+        val ab = MessageState(outgoing = listOf(original, b))
+        assertEquals(ab, MessageChanges.dismissTerminalBlocker(ab, original))
+        assertFalse(ab.outgoing.first().deliveryDismissed)
+        assertFalse(ab.outgoing.last().deliveryDismissed)
+        // The same request id but a changed row (content differs) is also not the blocker anymore.
+        val changed = original.copy(error = "New receipt error")
+        assertEquals(MessageState(outgoing = listOf(changed)),
+            MessageChanges.dismissTerminalBlocker(MessageState(outgoing = listOf(changed)), original))
+        // Only when the captured row is still the exact current blocker is it dismissed.
+        val dismissed = MessageChanges.dismissTerminalBlocker(MessageState(outgoing = listOf(original)), original)
+        assertTrue(dismissed.outgoing.single().deliveryDismissed)
+        // A different frozen target never matches.
+        val moved = original.copy(target = target.copy(session = "other"))
+        assertEquals(MessageState(outgoing = listOf(original)),
+            MessageChanges.dismissTerminalBlocker(MessageState(outgoing = listOf(original)), moved))
+    }
+
     @Test fun checkDeliverySettlesTheExactOriginalAndNeverEnqueuesANewSend() {
         for (v in vectors()) {
             val w = v.getJSONObject("send").getJSONObject("payload")

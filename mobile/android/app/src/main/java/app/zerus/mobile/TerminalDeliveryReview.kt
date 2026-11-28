@@ -26,6 +26,6 @@ class TerminalDeliveryReview(
     /** Local dismissal of the exact blocking row; a stale callback is a no-op (no durable write). */
     suspend fun dismiss(message: OutgoingMessage, capturedGeneration: Long) {
         if (!allowed(message, capturedGeneration)) return
-        persist({ state -> MessageChanges.dismissOutgoing(state, message, recoverInterruptedSending = true) })
+        persist({ state -> MessageChanges.dismissTerminalBlocker(state, message) })
     }
 }
