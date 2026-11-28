@@ -428,7 +428,7 @@ impl Composers {
             AnswerDraft {
                 label: label.to_owned(),
                 session_label: session.to_owned(),
-                session_ownership: ownership.clone(),
+                current_ownership: ownership.clone(),
                 ..AnswerDraft::default()
             },
         );
@@ -481,15 +481,13 @@ impl Composers {
         }
         hub.answers.loading.remove(key);
         hub.answers.loads.remove(key);
-        let retained = hub
+        let current = hub
             .answers
             .drafts
             .get(key)
-            .and_then(|draft| draft.session_ownership.clone());
+            .and_then(|draft| draft.current_ownership.clone());
         let mut draft = AnswerDraft::from_loaded(loaded, label);
-        if draft.session_ownership.is_none() {
-            draft.session_ownership = retained;
-        }
+        draft.current_ownership = current;
         if draft.session_label.is_empty() {
             draft.session_label = session.to_owned();
         }
@@ -743,6 +741,7 @@ impl Composers {
             return;
         }
         draft.page = page;
+        draft.bind_new_content();
         self.save_answer(&mut hub, card, false, None);
         drop(hub);
         self.changed();
@@ -1659,6 +1658,41 @@ pub(crate) mod tests {
                 "claude/sample-project/review"
             )
         );
+    }
+
+    #[test]
+    fn an_unproven_answer_cannot_acquire_the_current_sessions_proof_on_load() {
+        let root = dir("q-adopt-unproven-cached");
+        let store = drafts(&root);
+        let mut stored = StoredDraft::default();
+        stored.form_state.insert(
+            "answers".into(),
+            json!([{"id": "q_0", "text": "", "other": false, "options": ["opt_0_0"]}]),
+        );
+        store.save_durable(&store_key("tool:t1"), stored, |_| {});
+        store.flush();
+        let (c, _) = send_hub_on(&store);
+        c.open(Some(session()));
+        c.observe(&state(asking(vec![card_json("tool:t1")])));
+        assert_eq!(checked(&with_card(&c)), [true, false]);
+
+        let id = "11111111-2222-4333-8444-555555555555";
+        c.open(Some(SessionRef {
+            session_id: Some(id.into()),
+            ..session()
+        }));
+        c.observe(&state(asking(vec![card_json("tool:t1")])));
+        assert_eq!(checked(&with_card(&c)), [false, false]);
+        store.flush();
+        assert_eq!(
+            read_draft(&root.join("drafts"), &store_key("tool:t1")).draft.form_state["answers"][0]["options"][0],
+            "opt_0_0"
+        );
+        let id_key = store_key("tool:t1").replace(
+            "studio\\nclaude/sample-project/review",
+            &format!("studio\\nid:{id}"),
+        );
+        assert_eq!(read_draft(&root.join("drafts"), &id_key).draft.form_state, serde_json::Map::new());
     }
 
     /// #1418 review: an answer chosen while its row had no ID, still held in

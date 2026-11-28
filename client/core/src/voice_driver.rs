@@ -451,26 +451,15 @@ impl Loop {
                     key,
                     legacy,
                     session,
+                    ownership,
                 } => {
-                    let feed = self.feed.clone();
-                    let drafts = Arc::clone(&self.drafts);
-                    let load_key = key.clone();
-                    let load = move |drafts: Arc<DraftStore>| {
-                        drafts.load(&load_key, move |loaded| {
-                            let _ = feed.send(Message::Loaded(token, loaded.draft));
-                        });
-                    };
-                    if legacy.is_empty() {
-                        load(drafts);
-                    } else {
-                        let read_legacy = legacy.clone();
-                        self.drafts.load(&read_legacy, move |loaded| {
-                            if let Some(ownership) = loaded.draft.session_ownership {
-                                drafts.adopt(&legacy, &key, &session, &ownership, |_| {});
-                            }
-                            load(drafts);
-                        });
+                    if let Some(ownership) = ownership.filter(|_| !legacy.is_empty()) {
+                        self.drafts.adopt(&legacy, &key, &session, &ownership, |_| {});
                     }
+                    let feed = self.feed.clone();
+                    self.drafts.load(&key, move |loaded| {
+                        let _ = feed.send(Message::Loaded(token, loaded.draft));
+                    });
                 }
                 Effect::Save { token, key, draft } => {
                     let feed = self.feed.clone();

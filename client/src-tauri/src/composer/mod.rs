@@ -467,6 +467,7 @@ pub(crate) struct Composer {
     /// draft belongs to, as last opened.
     pub(crate) session_label: String,
     session_ownership: Option<zerus_client_core::drafts::SessionOwnership>,
+    open_ownership: Option<zerus_client_core::drafts::SessionOwnership>,
     pub(crate) form_state: Map<String, Value>,
     pub(crate) rev: u64,
     pub(crate) text_epoch: u64,
@@ -544,6 +545,7 @@ impl Composer {
             label: String::new(),
             session_label: String::new(),
             session_ownership: None,
+            open_ownership: None,
             form_state: Map::new(),
             rev: 0,
             text_epoch: 0,
@@ -603,6 +605,10 @@ impl Composer {
     /// stays in memory (`trimDraftCache`'s saving and failed keys).
     fn unsaved(&self) -> bool {
         self.saving || self.save_failed || self.queue_writing
+    }
+
+    fn bind_new_content(&mut self) {
+        self.session_ownership = self.open_ownership.clone();
     }
 
     pub(crate) fn stored(&self) -> StoredDraft {
@@ -1055,7 +1061,7 @@ impl Composers {
             if legacy.is_some() {
                 composer.session_label = name;
             }
-            composer.session_ownership = ownership;
+            composer.open_ownership = ownership;
         }
         hub.order.retain(|k| k != &key);
         hub.order.push_back(key.clone());
@@ -1136,6 +1142,7 @@ impl Composers {
             composer.session_label = stored.session_label;
         }
         composer.form_state = stored.form_state;
+        composer.session_ownership = stored.session_ownership;
         composer.uncertain = stored.uncertain || stored.sending || loaded.notice.is_some();
         // Its original identity, as data: a reload never continues it.
         composer.checkpoint = stored.checkpoint.map(|checkpoint| *checkpoint);
@@ -1473,6 +1480,7 @@ impl Composers {
             composer.notice.clear();
         }
         composer.draft_cleared();
+        composer.bind_new_content();
         self.save(composer);
         drop(hub);
         self.changed();
@@ -1549,6 +1557,7 @@ impl Composers {
                     composer.notice.clear();
                     composer.error = false;
                 }
+                composer.bind_new_content();
                 self.save(composer);
             }
             Err(error) => composer.show_error(error),
@@ -1584,6 +1593,7 @@ impl Composers {
             composer.removed = Some((index, removed));
             composer.attachments_changed();
             composer.draft_cleared();
+            composer.bind_new_content();
             self.save(composer);
         }
         drop(hub);
@@ -1642,6 +1652,7 @@ impl Composers {
         let at = index.min(composer.draft.attachments.len());
         composer.draft.attachments.insert(at, attachment);
         composer.attachments_changed();
+        composer.bind_new_content();
         self.save(composer);
         drop(hub);
         self.changed();
@@ -2942,6 +2953,29 @@ pub(crate) mod tests {
         assert_eq!(
             read_draft(&root.join("drafts"), KEY).draft.draft.text,
             "legacy old-label draft"
+        );
+    }
+
+    #[test]
+    fn a_cached_unproven_legacy_draft_cannot_acquire_the_current_sessions_proof() {
+        let root = dir("label-reuse-cached-unproven");
+        let store = drafts(&root);
+        store.save_durable(KEY, stored("unproven legacy draft"), |_| {});
+        store.flush();
+        let (c, _) = hub_on(&store);
+        c.open(Some(session()));
+        until(&c, |v| v.loaded && v.text == "unproven legacy draft");
+
+        c.open(Some(SessionRef {
+            session_id: Some("11111111-2222-4333-8444-555555555555".into()),
+            ..session()
+        }));
+        let view = until(&c, |v| v.loaded && v.key == ID_KEY.replace(SESSION_ID, "11111111-2222-4333-8444-555555555555"));
+        assert_eq!(view.text, "");
+        store.flush();
+        assert_eq!(
+            read_draft(&root.join("drafts"), KEY).draft.draft.text,
+            "unproven legacy draft"
         );
     }
 

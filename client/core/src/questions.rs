@@ -590,6 +590,7 @@ pub struct AnswerDraft {
     /// [`StoredDraft::session_label`] of an answer keyed by session ID.
     pub session_label: String,
     pub session_ownership: Option<crate::drafts::SessionOwnership>,
+    pub current_ownership: Option<crate::drafts::SessionOwnership>,
     pub page: usize,
     pub sending: bool,
     pub submitted: bool,
@@ -622,6 +623,10 @@ fn clip_characters(value: &str, limit: usize) -> String {
 }
 
 impl AnswerDraft {
+    pub fn bind_new_content(&mut self) {
+        self.session_ownership = self.current_ownership.clone();
+    }
+
     /// A loaded answer draft (`restoredDraft`); `label` names it.
     pub fn from_loaded(loaded: &Loaded, label: &str) -> Self {
         let state = &loaded.draft.form_state;
@@ -805,6 +810,9 @@ impl AnswerDraft {
         self.error = false;
         self.uncertain = false;
         self.notice = SUBMITTED_CODEX.to_owned();
+        if changed {
+            self.bind_new_content();
+        }
         changed
     }
 
@@ -881,6 +889,7 @@ impl AnswerDraft {
         }
         self.confirm.clear();
         self.seeded.clear();
+        self.bind_new_content();
         true
     }
 
@@ -902,6 +911,7 @@ impl AnswerDraft {
 
     /// The durable save before the answer goes (`prepareSendingAsync`).
     pub fn begin_sending(&mut self) {
+        self.bind_new_content();
         self.sending = true;
         self.error = false;
         self.notice = SAVING.to_owned();

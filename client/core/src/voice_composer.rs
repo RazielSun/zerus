@@ -127,6 +127,8 @@ pub struct Target {
     pub session: String,
     pub run: String,
     pub conversation: String,
+    #[serde(default)]
+    pub session_id: String,
     /// The cold-cache warning before sending, empty for none.
     pub warning: String,
     pub available: bool,
@@ -141,6 +143,15 @@ pub struct Target {
 }
 
 impl Target {
+    pub fn ownership(&self) -> Option<crate::drafts::SessionOwnership> {
+        crate::drafts::SessionOwnership::new(
+            &self.host,
+            Some(&self.session_id),
+            &self.run,
+            &self.conversation,
+        )
+    }
+
     pub fn same_conversation(&self, other: &Target) -> bool {
         self.draft_only == other.draft_only
             && self.key == other.key
@@ -232,6 +243,7 @@ pub enum Effect {
         key: String,
         legacy: String,
         session: String,
+        ownership: Option<Box<crate::drafts::SessionOwnership>>,
     },
     /// Save the draft durably (an empty draft clears it) and answer
     /// [`VoiceComposer::saved`]; token 0 needs no answer.
@@ -629,6 +641,7 @@ impl VoiceComposer {
             key: self.storage_key(),
             legacy,
             session: self.current.session.clone(),
+            ownership: self.current.ownership().map(Box::new),
         });
     }
 
@@ -982,6 +995,7 @@ impl VoiceComposer {
             } else {
                 self.target.session.clone()
             },
+            session_ownership: self.target.ownership(),
             ..StoredDraft::default()
         }
     }

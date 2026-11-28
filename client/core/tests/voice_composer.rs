@@ -1041,6 +1041,7 @@ fn a_voice_draft_moves_once_from_the_name_key() {
     let by_id = Target {
         key: id_key.into(),
         legacy_key: "local\nclaude/p/fix".into(),
+        session_id: "3f2a9c1d-6b7e-4c2a-9d1f-0a1b2c3d4e5f".into(),
         ..target()
     };
     assert_eq!(

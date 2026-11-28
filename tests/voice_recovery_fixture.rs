@@ -70,12 +70,11 @@ fn voice_step(
                 key,
                 legacy,
                 session,
+                ownership,
             } => {
                 // As the driver does: a draft under the name key moves once first.
-                if !legacy.is_empty() {
-                    if let Some(ownership) = load(store, &legacy).session_ownership {
-                        store.adopt(&legacy, &key, &session, &ownership, |_| {});
-                    }
+                if let Some(ownership) = ownership.filter(|_| !legacy.is_empty()) {
+                    store.adopt(&legacy, &key, &session, &ownership, |_| {});
                 }
                 composer.loaded(token, Some(load(store, &key)))
             }
