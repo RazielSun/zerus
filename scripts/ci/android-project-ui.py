@@ -23,7 +23,7 @@ APP_CLASSES = {"Lapp/zerus/mobile/SessionProjectController;", "Lapp/zerus/mobile
 IMAGE = "system-images;android-35;google_apis;x86_64"
 SERIAL = "emulator-5554"
 REVISIONS = {"emulator": "37.2.12", IMAGE: "9.0.0"}
-HOSTED_IMAGES = frozenset({"20261012.334.1", "20261018.339.1", "20261023.334.3", "20261111.370.1"})
+HOSTED_IMAGES = frozenset({"20261012.334.1", "20261018.339.1", "20261023.334.3", "20261111.370.1", "20261122.23.1"})
 RUNTIME_PACKAGES = {
     "libpulse0": "1:16.1+dfsg1-2ubuntu10.1",
     "libnss3": "2:3.98-1ubuntu0.3",

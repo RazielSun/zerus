@@ -76,6 +76,7 @@ else:
                         "TEST_CANDIDATE": json.dumps({**VERSIONS, package: candidate}), "TEST_INSTALLED": json.dumps({**VERSIONS, package: installed}), "TEST_CALLS": str(calls)}
                     result = subprocess.run(["bash", "-c", shell], env=env, capture_output=True, text=True, timeout=5)
                     self.assertEqual(result.returncode == 0, success, result.stderr)
+                    self.assertIn(f"{package} expected={VERSIONS[package]} actual={candidate}\n", result.stdout)
                     rows = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
                     expected = ["apt-get", "install", "--yes", "--no-install-recommends", *[name + "=" + version for name, version in VERSIONS.items()]]
                     self.assertEqual(expected in rows, install)

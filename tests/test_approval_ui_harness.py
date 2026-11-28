@@ -48,6 +48,13 @@ EMULATOR_PROVISIONING_PATCH = ROOT / "tests/fixtures/android-ui-pinned-emulator.
 EMULATOR_PROVISIONING_PATCH_SHA = "578d5b5f371df92b128a5d53204ad9cfab961f50683f64deaf0a43a413e5b2ef"
 
 
+def without_reviewed_20261122_image(source):
+    """Reverse the exact new image row before the older provisioning context."""
+    reviewed = 'HOSTED_IMAGES = frozenset({"20261012.334.1", "20261018.339.1", "20261023.334.3", "20261111.370.1", "20261122.23.1"})\n'
+    assert source.count(reviewed) == 1
+    return source.replace(reviewed, reviewed.replace(', "20261122.23.1"', ''), 1)
+
+
 def without_pinned_emulator_provisioning(source):
     """Reverse the exact reviewed provisioning delta without changing any driver oracle."""
     raw = EMULATOR_PROVISIONING_PATCH.read_bytes()
@@ -1327,7 +1334,7 @@ class ApprovalHarnessTests(unittest.TestCase):
 
     def test_android_focus_diagnostics_project_to_exact_reviewed_driver_and_unchanged_ui(self):
         source = (ROOT / "scripts/ci/android-project-ui.py").read_text()
-        original = without_pinned_emulator_provisioning(source)
+        original = without_pinned_emulator_provisioning(without_reviewed_20261122_image(source))
         self.assertEqual(hashlib.sha256(without_android_focus_diagnostics(without_native_tool_preparation(without_reviewed_hosted_image_update(original))).encode()).hexdigest(),
                          "49c3814a3ef8cdb7be01e3a4792a6f5045559fb7c89db87fd53784feb4e76450")
         for path, digest in {
@@ -1350,7 +1357,7 @@ class ApprovalHarnessTests(unittest.TestCase):
         self.assertEqual(ast.unparse(handler.body[-1]), "raise")
 
     def test_hosted_image_projection_refuses_changed_missing_or_duplicate_identity(self):
-        source = (ROOT / "scripts/ci/android-project-ui.py").read_text()
+        source = without_reviewed_20261122_image((ROOT / "scripts/ci/android-project-ui.py").read_text())
         line = next(line + "\n" for line in source.splitlines() if line.startswith("HOSTED_IMAGES = "))
         original = without_reviewed_hosted_image_update(source)
         self.assertNotIn('"20261111.370.1"', original)
@@ -1358,8 +1365,18 @@ class ApprovalHarnessTests(unittest.TestCase):
             with self.subTest(replacement=replacement), self.assertRaises(AssertionError):
                 without_reviewed_hosted_image_update(source.replace(line, replacement))
 
-    def test_emulator_provisioning_projection_refuses_changed_missing_or_duplicate_hunks(self):
+    def test_new_hosted_image_projection_refuses_changed_missing_or_duplicate_identity(self):
         source = (ROOT / "scripts/ci/android-project-ui.py").read_text()
+        line = next(line + "\n" for line in source.splitlines() if line.startswith("HOSTED_IMAGES = "))
+        original = without_reviewed_20261122_image(source)
+        self.assertNotIn('"20261122.23.1"', original)
+        self.assertIn('"20261111.370.1"', original)
+        for replacement in (line.replace("20261122.23.1", "20261122.23.2"), "", line * 2):
+            with self.subTest(replacement=replacement), self.assertRaises(AssertionError):
+                without_reviewed_20261122_image(source.replace(line, replacement))
+
+    def test_emulator_provisioning_projection_refuses_changed_missing_or_duplicate_hunks(self):
+        source = without_reviewed_20261122_image((ROOT / "scripts/ci/android-project-ui.py").read_text())
         without_pinned_emulator_provisioning(source)
         hunks = re.split(r"(?m)^@@[^\n]*\n", EMULATOR_PROVISIONING_PATCH.read_text())[1:]
         for index, hunk in enumerate(hunks):

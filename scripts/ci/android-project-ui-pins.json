@@ -82,6 +82,32 @@
         "platform_tools": "37.0.1"
       },
       "version": "20261111.370.1"
+    },
+    {
+      "image": "ubuntu-24.04",
+      "java_home_variable": "JAVA_HOME_17_X64",
+      "java_provisioning": {
+        "action": "actions/setup-java",
+        "commit": "d1374f8ac74474200d16ef8ecee22c7ae7a51880",
+        "java_version": "17.0.20.1+1",
+        "version": "v6.3.0"
+      },
+      "jdk": "17.0.20.1+1",
+      "readme_git_blob": "695c232c4d7884d69b6d0c48fc56fffbba7d499a",
+      "readme_sha256": "c53c1e6ea2dc1c352669ffbc379834e67adff25e4c957eadf6f1e78a6843c9bb",
+      "readme_url": "https://github.com/actions/runner-images/blob/ubuntu24/20261122.23/images/ubuntu/Ubuntu2404-Readme.md",
+      "release_target_commit": "710e8ff2142ab0ff47974681dba1ae59b2ac4982",
+      "release_url": "https://github.com/actions/runner-images/releases/tag/ubuntu24/20261122.23",
+      "reviewed_date": "2026-11-28",
+      "runner_summary_jdk": "17.0.21+2",
+      "scope": "Official runner release and README identities bind this exact image. Its bundled Java differs; SHA-pinned setup-java explicitly supplies the unchanged reviewed Temurin build. Admission retains and verifies the actual bounded release file before checkout.",
+      "sdk": {
+        "build_tools": "36.0.0",
+        "command_line_tools": "12.0",
+        "platform": "android-36",
+        "platform_tools": "37.0.3"
+      },
+      "version": "20261122.23.1"
     }
   ],
   "jdk_release": {
