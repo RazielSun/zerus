@@ -2812,9 +2812,22 @@ fn remote_via(
     Ok(rc)
 }
 
-pub(crate) fn local_json(config: &Config) -> Result<Value> { local_json_archives(config, true) }
 /// `ls --json --local --no-archives`, which `hgs watch` streams.
 pub(crate) fn local_listing(config: &Config) -> Result<Value> { local_json_archives(config, false) }
+/// Only the status reducer's counts, through the same fresh listing observation.
+pub(crate) fn local_status_counts(_config: &Config) -> Result<Value> {
+    if !platform::local_sessions() {
+        return Ok(crate::status::Counts::default().render());
+    }
+    let query = state::ListingQuery { counts: true, ..state::ListingQuery::default() };
+    state::retry_ordinary_listing(Some(&query), |until| {
+        let listing = terminal().listing().map_err(|error| anyhow::anyhow!(error))?;
+        let raw = json!({"sessions":state::listed_rows(&listing)});
+        state::merge_ordinary_listing(raw, &state::listed_ids(&listing), true, &query, until)
+            .map(|value| value["sessions"].clone())
+    })
+    .map_err(|error| Error::new(1, state::listing_public_error(&error)))
+}
 fn local_json_archives(config: &Config, archives: bool) -> Result<Value> {
     local_json_archives_with(config, archives, None)
 }
@@ -2976,6 +2989,7 @@ fn list(config: &Config, args: &[String], global_dry: bool) -> Result<i32> {
             paged,
             cursor,
             page_size,
+            counts: false,
         };
         let local = if cfg!(target_os = "linux") {
             local_json_archives_with(config, archives, Some(&query))?

@@ -44,6 +44,7 @@ pub(crate) struct Query {
     pub paged: bool,
     pub cursor: Option<String>,
     pub page_size: usize,
+    pub counts: bool,
 }
 
 pub(crate) fn retry(
@@ -332,6 +333,25 @@ fn native_locator(
     ))
 }
 
+fn push_row(rows: &mut Vec<Value>, counts: &mut crate::status::Counts, query: &Query, row: Value) {
+    if query.counts {
+        counts.add(&row);
+    } else {
+        rows.push(row);
+    }
+}
+
+fn extend_rows(
+    rows: &mut Vec<Value>,
+    counts: &mut crate::status::Counts,
+    query: &Query,
+    additions: impl IntoIterator<Item = Value>,
+) {
+    for row in additions {
+        push_row(rows, counts, query, row);
+    }
+}
+
 pub(in crate::state) fn merge(
     mut value: Value,
     ids: &BTreeMap<String, String>,
@@ -409,20 +429,20 @@ pub(in crate::state) fn merge(
                 .unwrap()
                 .extend(telemetry::unavailable().as_object().unwrap().clone());
         }
-        let marks = read_marks::load();
-        let preferences = notifications::load();
-        let warm = keep_warm::load();
-        let routing = question_routing::load();
-        let outcomes = question_route_outcomes::Reader::load();
+        let marks = if query.counts { json!({}) } else { read_marks::load() };
+        let preferences = if query.counts { None } else { notifications::load() };
+        let warm = if query.counts { None } else { keep_warm::load() };
+        let routing = if query.counts { None } else { question_routing::load() };
+        let outcomes = if query.counts { None } else { question_route_outcomes::Reader::load() };
         let shared = Shared {
             marks: &marks,
             preferences: preferences.as_ref(),
             keep_warm: warm.as_ref(),
             question_routing: routing.as_ref(),
             route_outcomes: outcomes.as_ref(),
-            budget: read_marks::question_budget(),
+            budget: if query.counts { until } else { read_marks::question_budget() },
             #[cfg(target_os = "linux")]
-            readiness_until: native_launch::catalog_deadline(),
+            readiness_until: if query.counts { until } else { native_launch::catalog_deadline() },
         };
         let mut archive_page = if archives {
             // Reuse this observation for the archive's advisory Restore hint.
@@ -449,6 +469,7 @@ pub(in crate::state) fn merge(
             .cloned()
             .unwrap_or_default();
         let mut rows = Vec::new();
+        let mut counts = crate::status::Counts::default();
         let mut process_work = processes::WorkSample::default();
         let mut total_bytes = 0;
         let mut canonical_bytes = 0;
@@ -497,7 +518,7 @@ pub(in crate::state) fn merge(
                     continue;
                 }
                 if record["backend"] == "agy" {
-                    rows.push(retired_agy::row(&record, None));
+                    push_row(&mut rows, &mut counts, query, retired_agy::row(&record, None));
                     continue;
                 }
                 if archive::equivalent(&record, &archived) {
@@ -558,10 +579,12 @@ pub(in crate::state) fn merge(
                                         &mut process_work,
                                     ))
                                 })?;
+                            } else if query.counts {
+                                checked(count_live_row(&mut row, record))?;
                             } else {
                                 checked(live_row(&mut row, record, &shared, &mut process_work))?;
                             }
-                            rows.push(row);
+                            push_row(&mut rows, &mut counts, query, row);
                             Ok(())
                         })?;
                         continue;
@@ -595,26 +618,35 @@ pub(in crate::state) fn merge(
                 let name = string(&record, "name");
                 let parts: Vec<_> = name.splitn(3, '/').collect();
                 let mut row = json!({"name":name,"cmd":record["agent"],"project":parts.get(1),"tag":parts.get(2),"attached":0,"clients":[],"created":record["created"],"state":if record["paused"]==true {"paused"}else{"stopped"},"resumable":true});
-                row.as_object_mut().unwrap().extend(
-                    journal::summary(&record, false)
-                        .as_object()
-                        .unwrap()
-                        .clone(),
-                );
-                read_marks::enrich_listing(
-                    &mut row,
-                    &marks,
-                    journal::journal_name(&record),
-                    Ok(Some(Vec::new())),
-                );
-                notifications::enrich(
-                    &mut row,
-                    preferences.as_ref(),
-                    journal::journal_name(&record),
-                );
-                keep_warm::enrich(&mut row, warm.as_ref(), &record);
-                question_routing::enrich(&mut row, routing.as_ref());
-                rows.push(row);
+                if query.counts {
+                    row.as_object_mut().unwrap().extend(
+                        journal::normalized_activity(&record, false)
+                            .as_object()
+                            .unwrap()
+                            .clone(),
+                    );
+                } else {
+                    row.as_object_mut().unwrap().extend(
+                        journal::summary(&record, false)
+                            .as_object()
+                            .unwrap()
+                            .clone(),
+                    );
+                    read_marks::enrich_listing(
+                        &mut row,
+                        &marks,
+                        journal::journal_name(&record),
+                        Ok(Some(Vec::new())),
+                    );
+                    notifications::enrich(
+                        &mut row,
+                        preferences.as_ref(),
+                        journal::journal_name(&record),
+                    );
+                    keep_warm::enrich(&mut row, warm.as_ref(), &record);
+                    question_routing::enrich(&mut row, routing.as_ref());
+                }
+                push_row(&mut rows, &mut counts, query, row);
             }
             // Resolve deferred terminal membership before a slow provider can
             // consume the shared native observation clock.
@@ -676,8 +708,8 @@ pub(in crate::state) fn merge(
                 }
                 live = untracked;
             }
-            rows.extend(checked(dsh::listing_records(&deepseek, native_until))?);
-            rows.extend(checked(opencode::listing_records(&opencode, native_until))?);
+            extend_rows(&mut rows, &mut counts, query, checked(dsh::listing_records(&deepseek, native_until))?);
+            extend_rows(&mut rows, &mut counts, query, checked(opencode::listing_records(&opencode, native_until))?);
             for row in &rows[start_count..] {
                 total_bytes += serde_json::to_vec(row)?.len();
             }
@@ -693,17 +725,20 @@ pub(in crate::state) fn merge(
         // A late publisher/gap must invalidate the retained transaction's body.
 
         if !query.paged || query.cursor.is_none() {
-            rows.extend(live);
+            extend_rows(&mut rows, &mut counts, query, live);
         }
         if let Some(page) = archive_page.as_mut() {
-            rows.append(
+            let archived = std::mem::take(
                 page["sessions"]
                     .as_array_mut()
                     .ok_or_else(|| anyhow::anyhow!("Invalid archive preview"))?,
             );
+            extend_rows(&mut rows, &mut counts, query, archived);
             page.as_object_mut().unwrap().remove("sessions");
         }
-        finish_rows(&mut rows, &marks, &names);
+        if !query.counts {
+            finish_rows(&mut rows, &marks, &names);
+        }
         if query.paged {
             for row in &mut rows {
                 let Some(link) = row
@@ -758,7 +793,16 @@ pub(in crate::state) fn merge(
                 row["parent"] = pair.pop().unwrap()["parent"].clone();
             }
         }
-        value["sessions"] = Value::Array(rows);
+        if query.counts {
+            let mut summary = counts.render();
+            if let Some(total) = archive_page.as_ref().and_then(|page| page["total"].as_u64()) {
+                summary["archived"] = json!(total);
+                summary["archived_total_capped"] = json!(archive_page.as_ref().unwrap()["total_capped"] == true);
+            }
+            value["sessions"] = summary;
+        } else {
+            value["sessions"] = Value::Array(rows);
+        }
         if let Some(page) = archive_page {
             value["archive_page"] = page;
         }

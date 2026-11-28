@@ -686,6 +686,15 @@ fn label_row(session: &mut Value, record: &Value) {
     session["name"] = json!(name);
 }
 
+pub(crate) fn count_live_row(session: &mut Value, record: Value) -> Result<()> {
+    let record = kimi_completion::reconcile(claude_approval::reconcile(record));
+    session
+        .as_object_mut()
+        .ok_or("invalid session")?
+        .extend(journal::normalized_activity(&record, true).as_object().unwrap().clone());
+    Ok(())
+}
+
 fn live_row(session: &mut Value, record: Value, shared: &Shared, process_work: &mut processes::WorkSample) -> Result<()> {
     // An approval answered in Terminal sends no hook.
     let record = kimi_completion::reconcile(claude_approval::reconcile(record));
