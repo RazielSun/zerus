@@ -2484,11 +2484,19 @@ fn classify_read(target: &Target, exit: Exit) -> Outcome {
 /// `runWrite`: exit 0 is done; Archive and Terminate may report their worktree.
 /// A switch that was stopped or ended abnormally may already have archived
 /// the session or started its successor: never a definite failure.
+/// A switch's receipt says whether the conversation itself continues with
+/// the other account (`moved`) or a new agent studies it (`studied`).
 fn classify_switch(exit: Exit) -> Outcome {
     match exit {
         Exit::TimedOut | Exit::Abnormal { .. } => Outcome::Uncertain {
             detail: "The switch did not report back. Check its sessions before trying again.".into(),
         },
+        Exit::Code { code: 0, ref stdout, .. } => {
+            let moved = String::from_utf8_lossy(stdout)
+                .lines()
+                .any(|line| line.starts_with("hgs: switched ") && line.ends_with(" with its conversation"));
+            done(json!({"conversation": if moved { "moved" } else { "studied" }}), None)
+        }
         exit => classify_write(exit, false),
     }
 }
@@ -3997,6 +4005,12 @@ mod tests {
         for exit in [Exit::TimedOut, Exit::Abnormal { stderr: String::new() }] {
             assert!(matches!(classify(&target(""), &switch(None, true), &inv, exit), Outcome::Uncertain { .. }));
         }
+        // The receipt says whether the conversation itself moved to the other account.
+        let ok = |stdout: &str| Exit::Code { code: 0, stdout: stdout.as_bytes().to_vec(), stderr: String::new() };
+        let moved = ok("hgs: paused claude/p/x\nhgs: switched claude/p/x to claude/p/x with its conversation\n");
+        assert_eq!(classify(&target(""), &switch(None, true), &inv, moved), done(json!({"conversation":"moved"}), None));
+        let studied = ok("hgs: started kimi/p/x\nhgs: switched claude/p/x to kimi/p/x\n");
+        assert_eq!(classify(&target(""), &switch(None, true), &inv, studied), done(json!({"conversation":"studied"}), None));
     }
 
     #[test]

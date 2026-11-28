@@ -1,4 +1,4 @@
-import { agentLabel } from "../ui/sessions/switch-ui";
+import { switchReport } from "../ui/sessions/switch-ui";
 import { pendingEnd, isEndAction, captureEnd, sameEnd, type EndReference } from "./endActionBusy";
 import { createSignal, untrack } from "solid-js";
 import { createStore } from "solid-js/store";
@@ -103,9 +103,7 @@ export function createActions(
     if (action.kind === "switch") {
       // A switch that did not report back is never repeated.
       if (out.outcome === "uncertain") { notify("warn", tr("The switch of %1 did not report back. Check its sessions before trying again.", row.name), true); return; }
-      const agent = agentLabel(action.agent);
-      notify("info", action.archive ? tr("%1 is archived. Its work continues in a new %2 session.", row.name, agent)
-        : tr("A new %1 session continues the work of %2.", agent, row.name));
+      notify("info", switchReport(row.name, action.agent, action.archive, out.receipt));
       return;
     }
     if (!cleanupHandled && out.outcome === "done" && out.cleanup && ["kept", "unconfirmed"].includes(out.cleanup.status)) {

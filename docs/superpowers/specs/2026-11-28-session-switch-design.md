@@ -33,10 +33,18 @@ session is archived by default.
   and continue.
 - Only Claude, Codex and Kimi sessions with a confirmed conversation switch, to
   Claude, Codex or Kimi.
+- Another account of the same Claude or Codex session (owner request
+  2026-11-29: the history moves as if nothing changed) replaces step 2: the
+  conversation file is copied into that account's profile, where its agent
+  looks for it, and continued there by the ordinary native fork (`hgs fork`'s
+  path) with the session's own recipe and the other account. No prompt is sent;
+  the fork's Activity shows the earlier history. When the copy cannot be made,
+  the prompt launch runs instead and says why. Kimi keeps the prompt: its fork
+  works only inside one account's home. The session's own account is refused.
 
 ## Non-goals
 
-Moving a native conversation between accounts, replacing the agent inside a
+Moving a conversation between different agents, replacing the agent inside a
 session, editing the prompt, Activity boundaries, phone controls.
 
 ## Approaches

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """`hgs switch`: a new session on another agent or account studies the old one's work."""
 import json
+from pathlib import Path
 import subprocess
 import time
 import unittest
@@ -9,7 +10,7 @@ import test_fork
 import test_pause
 
 
-class Switch(test_fork.Base):
+class SwitchFixture(test_fork.Base):
     def start(self, *args):
         # A fake's SessionStart hook may still run as the session's child.
         name = super().start(*args)
@@ -28,13 +29,16 @@ class Switch(test_fork.Base):
         return [row for row in rows if agent is None or row['agent'] == agent]
 
     def prompt(self, agent):
-        self.wait(lambda: self.launches(agent))
-        argv = self.launches(agent)[-1]['argv']
-        return next(arg for arg in argv if arg.startswith('You continue the work'))
+        found = lambda: next((arg for row in self.launches(agent) for arg in row['argv']
+                              if arg.startswith('You continue the work')), None)
+        self.wait(found)
+        return found()
 
     def archives(self):
         return {path.stem: json.loads(path.read_text()) for path in (self.root / 'state/archives').glob('*.json')}
 
+
+class Switch(SwitchFixture):
     def test_switch_starts_the_new_agent_with_the_study_prompt_and_archives_the_old(self):
         name = self.start('claude', 'one')
         record = self.binding(name)
@@ -59,18 +63,6 @@ class Switch(test_fork.Base):
         self.wait(lambda: self.binding('codex/p/kept').get('conversation_id'))
         self.assertIn("hgs inspect 'claude/p/kept' | jq", self.prompt('codex'))
 
-    def test_same_agent_same_name_takes_the_freed_name(self):
-        self.hgs('account', 'add', 'next', '--provider', 'claude')
-        name = self.start('claude', 'same')
-        old = self.binding(name)
-        self.switch(name, '--agent', 'claude', '--account', 'next')
-        self.wait(lambda: self.binding(name).get('run_id') not in (None, old['run_id'])
-                  and self.binding(name).get('conversation_id'))
-        new = self.binding(name)
-        self.assertNotEqual(new['session_id'], old['session_id'])
-        self.assertEqual(new['agent_home'], str(self.root / 'cfg/accounts/next'))
-        self.assertEqual([a['name'] for a in self.archives().values()], [name])
-
     def test_a_custom_name(self):
         name = self.start('claude', 'old')
         self.switch(name, '--agent', 'kimi', '-n', 'fresh-start')
@@ -91,7 +83,8 @@ class Switch(test_fork.Base):
         self.assertIn('already uses this name', self.switch(name, '--agent', 'kimi', rc=1).stderr)
         self.assertTrue(self.binding(name))
         self.assertEqual((self.archives(), self.launches()), ({}, launches))
-        self.assertIn('choose another name', self.switch(name, '--agent', 'claude', '--keep', rc=1).stderr)
+        self.hgs('account', 'add', 'next', '--provider', 'claude')
+        self.assertIn('choose another name', self.switch(name, '--agent', 'claude', '--account', 'next', '--keep', rc=1).stderr)
 
     def test_requests_name_an_agent(self):
         name = self.start('claude', 'usage')
@@ -129,6 +122,140 @@ class Switch(test_fork.Base):
         refused = self.switch(name, '--agent', 'kimi', rc=1).stderr
         [archive] = self.archives()
         self.assertIn(f"restore it with hgs resume '{name}' --archive {archive}", refused)
+
+
+# The fork fakes of test_fork, reading the conversation they continue from the
+# account profile the fork runs in, where a switch copies it (exit 3 if absent).
+_FROM_PROFILE = '''existing = home / "history" / ((fork_parent or sid) + ".jsonl")
+if fork_parent:
+    pattern = ("projects/*/" if agent == "claude" else "sessions/**/*") + fork_parent + ".jsonl"
+    variable = "CLAUDE_CONFIG_DIR" if agent == "claude" else "CODEX_HOME"
+    profile = pathlib.Path(os.environ.get(variable) or pathlib.Path.home() / ("." + agent))
+    copies = sorted(profile.glob(pattern))
+    if not copies:
+        sys.exit(3)
+    existing = copies[0]'''
+TRANSFER_AGENT = test_fork.AGENT.replace(
+    'existing = home / "history" / ((fork_parent or sid) + ".jsonl")', _FROM_PROFILE)
+assert TRANSFER_AGENT != test_fork.AGENT
+
+
+class Transfer(SwitchFixture):
+    """Another account of the same agent continues the very conversation."""
+
+    def setUp(self):
+        original = test_pause.AGENT
+        test_pause.AGENT = TRANSFER_AGENT
+        try:
+            super().setUp()
+        finally:
+            test_pause.AGENT = original
+        self.env['HOME'] = str(self.root)
+
+    def accounts(self, agent, ids=('work', 'next')):
+        for account in ids:
+            self.hgs('account', 'add', account, '--provider', agent)
+
+    def converse(self, name, *turns):
+        # A fake rewrites its transcript when it stops: add to the stopped one.
+        path = Path(self.binding(name)['transcript'])
+        body = json.loads(path.read_text())
+        body['context'] = body.get('context', []) + list(turns)
+        path.write_text(json.dumps(body) + '\n')
+
+    def sources(self):
+        return {path: path.read_bytes() for path in self.root.rglob('*.jsonl') if 'history' in path.parts}
+
+    def moved(self, agent, start=(), account='next', profile='cfg/accounts/next'):
+        name = self.start(agent, 'one', *start)
+        self.hgs('pause', name)
+        self.converse(name, 'user request', 'agent reply')
+        before, sources = self.binding(name), self.sources()
+        out = self.switch(name, '--agent', agent, '--account', account).stdout
+        self.assertIn(f'hgs: switched {name} to {name} with its conversation', out)
+        self.wait(lambda: self.binding(name).get('run_id') not in (None, before['run_id'])
+                  and self.binding(name).get('conversation_id'))
+        after = self.binding(name)
+        self.assertEqual(after['account_id'], account)
+        self.assertEqual(after['fork_parent_id'], before['conversation_id'])
+        self.assertEqual(json.loads(Path(after['transcript']).read_text())['context'], ['user request', 'agent reply'])
+        copies = list((self.root / profile).rglob('*' + before['conversation_id'] + '.jsonl'))
+        self.assertEqual(len(copies), 1, copies)
+        for path, body in sources.items():
+            self.assertEqual(path.read_bytes(), body, path)
+        self.assertFalse([arg for row in self.launches(agent) for arg in row['argv'] if arg.startswith('You continue')])
+        self.assertEqual([a['name'] for a in self.archives().values()], [name])
+        return name, after
+
+    def test_claude_account_change_continues_the_conversation(self):
+        self.accounts('claude')
+        _, after = self.moved('claude', ('--account', 'work'))
+        self.assertEqual(after['agent_home'], str(self.root / 'cfg/accounts/next'))
+
+    def test_codex_account_change_continues_the_conversation(self):
+        self.accounts('codex')
+        self.moved('codex', ('--account', 'work'))
+
+    def test_the_native_account_moves_both_ways(self):
+        self.accounts('claude')
+        name, _ = self.moved('claude')
+        self.hgs('pause', name)
+        self.converse(name, 'next turn')
+        run = self.binding(name)['run_id']
+        self.assertIn('with its conversation', self.switch(name, '--agent', 'claude', '--account', 'native-claude').stdout)
+        self.wait(lambda: self.binding(name).get('run_id') not in (None, run) and self.binding(name).get('conversation_id'))
+        back = self.binding(name)
+        self.assertEqual((back['account_id'], back.get('agent_home')), ('native-claude', None))
+        self.assertEqual(json.loads(Path(back['transcript']).read_text())['context'], ['user request', 'agent reply', 'next turn'])
+        self.assertEqual(len(list((self.root / '.claude/projects').rglob('*.jsonl'))), 1)
+
+    def test_kept_session_stays_and_the_copy_takes_a_new_name(self):
+        self.accounts('claude')
+        name = self.start('claude', 'kept', '--account', 'work')
+        self.hgs('pause', name)
+        self.converse(name, 'kept turn')
+        self.switch(name, '--agent', 'claude', '--account', 'next', '-n', 'moved', '--keep')
+        self.wait(lambda: self.binding('claude/p/moved').get('conversation_id'))
+        self.assertEqual(json.loads(Path(self.binding('claude/p/moved')['transcript']).read_text())['context'], ['kept turn'])
+        self.assertTrue(self.binding(name))
+        self.assertEqual(self.archives(), {})
+
+    def test_the_session_own_account_is_refused(self):
+        self.accounts('claude')
+        name = self.start('claude', 'own', '--account', 'work')
+        launches = self.launches()
+        self.assertIn('already uses this account', self.switch(name, '--agent', 'claude', '--account', 'work', rc=1).stderr)
+        self.assertIn('already uses this account', self.switch(self.start('claude', 'native'), '--agent', 'claude', rc=1).stderr)
+        self.assertTrue(self.binding(name))
+        self.assertEqual(self.archives(), {})
+        self.assertEqual(len(self.launches()), len(launches) + 1)
+
+    def test_a_name_a_fork_cannot_take_is_refused_before_archiving(self):
+        self.accounts('claude')
+        name = self.start('claude', 'dots', '--account', 'work')
+        self.assertIn('cannot contain', self.switch(name, '--agent', 'claude', '--account', 'next', '-n', 'v1.2', rc=1).stderr)
+        self.assertTrue(self.binding(name))
+        self.assertEqual(self.archives(), {})
+
+    def test_an_unmovable_conversation_falls_back_to_the_study_prompt(self):
+        self.accounts('claude')
+        name = self.start('claude', 'lost', '--account', 'work')
+        self.hgs('pause', name)
+        Path(self.binding(name)['transcript']).unlink()
+        out = self.switch(name, '--agent', 'claude', '--account', 'next').stdout
+        self.assertIn('the conversation cannot move to the other account', out)
+        self.assertIn(f'hgs: switched {name} to {name}', out)
+        self.assertIn('Zerus session claude/p/lost', self.prompt('claude'))
+
+    def test_kimi_accounts_use_the_study_prompt(self):
+        self.accounts('kimi')
+        name = self.start('kimi', 'k')
+        self.assertEqual(self.switch(name, '--agent', 'kimi', '--account', 'next', '--dry-run').stdout,
+                         f'hgs: would switch {name} to {name} and archive it\n')
+        self.accounts('claude', ('claude-next',))
+        claude = self.start('claude', 'c')
+        self.assertEqual(self.switch(claude, '--agent', 'claude', '--account', 'claude-next', '--dry-run').stdout,
+                         f'hgs: would switch {claude} to {claude} with its conversation and archive it\n')
 
 
 import test_worktree_lifecycle

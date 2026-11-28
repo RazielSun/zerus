@@ -116,6 +116,13 @@ describe("the Switch window", () => {
     expect(submit().disabled).toBe(true);
   });
 
+  it("says the conversation itself continues when only the account changes", async () => {
+    await open();
+    expect(host.textContent).toContain("This conversation continues in a new session with the other account, with all its history.");
+    await choose("switch-agent", "kimi");
+    expect(host.textContent).toContain("Its agent first studies what this session's agent did.");
+  });
+
   it("names the archive choice for the original session and keeps it on", async () => {
     await open();
     const box = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!;

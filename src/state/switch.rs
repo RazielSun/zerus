@@ -1,10 +1,14 @@
 //! `hgs switch`: the work of a session continues in a new session with
-//! another agent or account, started in the same folder by the ordinary
-//! launch. Its first message tells it to study what the previous agent did.
-//! The previous session is archived first, unless `--keep`.
+//! another agent or account. Another account of the same Claude or Codex
+//! session continues the very conversation: a copy in that account's profile,
+//! forked natively there. Otherwise the ordinary launch starts it in the same
+//! folder, and its first message tells it to study what the previous agent
+//! did. The previous session is archived first, unless `--keep`.
 //! See docs/superpowers/specs/2026-11-28-session-switch-design.md.
 use super::*;
 use std::process::Command;
+
+mod transfer;
 
 const USAGE: &str =
     "usage: hgs switch <session> --agent claude|codex|kimi [--account ID] [-n TAG] [--keep] [--expected-run-id RUN]";
@@ -141,13 +145,45 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     if let Some(account) = &account {
         crate::accounts::check(&config, account, &request.agent).map_err(|e| e.message)?;
     }
+    let previous_account = match string(&record, "account_id") {
+        "" => format!("native-{}", string(&record, "agent")),
+        id => id.to_owned(),
+    };
+    let chosen = account.clone().unwrap_or_else(|| format!("native-{}", request.agent));
+    let same_agent = request.agent == string(&record, "agent");
+    if same_agent && chosen == previous_account {
+        return Err(format!("{name}: the session already uses this account; choose another account or agent"));
+    }
     let parts: Vec<&str> = name.splitn(3, '/').collect();
     let tag = request.tag.clone().unwrap_or_else(|| parts.get(2).copied().unwrap_or("session").to_owned());
     if let Some(problem) = zerus_client_core::actions::tag_problem(&tag) {
         return Err(problem.into());
     }
+    let unmovable = |reason: String| println!("hgs: the conversation cannot move to the other account ({reason}); the new session studies it instead");
+    // Another account of the same agent continues the conversation itself
+    // when its copy can be made; otherwise the new session studies it.
+    let moving = if same_agent && transfer::supported(&request.agent) {
+        let (home, recorded_home) = crate::accounts::launch_home(&config, &chosen, &request.agent).map_err(|e| e.message)?;
+        match transfer::check(&record, &home) {
+            Ok(_) => Some((home, fork::Account { id: chosen.clone(), recorded_home })),
+            Err(reason) => {
+                if !request.dry {
+                    unmovable(reason);
+                }
+                None
+            }
+        }
+    } else {
+        None
+    };
     let (directory, project) = launch_folder(&config, parts.get(1).copied().unwrap_or(""), folder);
-    let target = format!("{}/{project}/{tag}", request.agent);
+    // A fork is named as `hgs fork` names it, and its rules refuse here,
+    // before anything changes.
+    let launched = format!("{}/{project}/{tag}", request.agent);
+    let target = match moving {
+        Some(_) => fork::choose_name(name, Some(&tag), &Default::default())?,
+        None => launched.clone(),
+    };
     if target == *name && request.keep {
         return Err(format!("{target}: the kept session already uses this name; choose another name"));
     }
@@ -155,7 +191,8 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
         return Err(format!("{target}: a live or saved session already uses this name; choose another name"));
     }
     if request.dry {
-        println!("hgs: would switch {name} to {target}{}", if request.keep { "" } else { " and archive it" });
+        println!("hgs: would switch {name} to {target}{}{}", if moving.is_some() { " with its conversation" } else { "" },
+                 if request.keep { "" } else { " and archive it" });
         return Ok(0);
     }
     // Archived first: the new session names the archive and may take the
@@ -164,7 +201,7 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
         None
     } else {
         if terminal_live(&live()?, &record)? {
-            lifecycle::pause(&[name.clone()], false)?;
+            lifecycle::pause(std::slice::from_ref(name), false)?;
         }
         Some(archive::manual_id(name)?)
     };
@@ -174,10 +211,18 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
         .map(|id| format!("; {name} is archived as {id}: restore it with hgs resume '{name}' --archive {id}"))
         .unwrap_or_default();
     let fail = |error: String| format!("{target} did not start: {error}{restore}");
-    let previous_account = match string(&record, "account_id") {
-        "" => format!("native-{}", string(&record, "agent")),
-        id => id.to_owned(),
-    };
+    if let Some((home, account)) = &moving {
+        // Copied after the pause, so the copy holds the conversation's last turn.
+        match transfer::copy(&record, home) {
+            Ok(_) => {
+                let conversation = string(&record, "conversation_id");
+                let started = fork::start_in_account(name, &tag, archive.as_deref(), conversation, account).map_err(fail)?;
+                println!("hgs: switched {name} to {started} with its conversation");
+                return Ok(0);
+            }
+            Err(reason) => unmovable(reason),
+        }
+    }
     let label = crate::accounts::label(&config, &previous_account).unwrap_or(previous_account);
     let text = prompt(&record, &label, archive.as_deref());
     let executable = std::env::current_exe().map_err(|e| fail(e.to_string()))?;
@@ -191,12 +236,12 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     let output = launch.output().map_err(|e| fail(e.to_string()))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     print!("{stdout}");
-    let started = format!("hgs: started {target}");
+    let started = format!("hgs: started {launched}");
     if !output.status.success() || !stdout.lines().any(|line| line == started) {
         let detail = String::from_utf8_lossy(&output.stderr);
         return Err(fail(detail.trim().to_owned()));
     }
-    println!("hgs: switched {name} to {target}");
+    println!("hgs: switched {name} to {launched}");
     Ok(0)
 }
 

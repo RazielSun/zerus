@@ -2,6 +2,7 @@
 // its window. Pure; no store reads.
 import type { Account } from "../../types";
 import type { ActionRow } from "./actions-ui";
+import { tr } from "../../i18n";
 
 export const SWITCH_AGENTS = ["claude", "codex", "kimi"] as const;
 
@@ -41,4 +42,19 @@ export function initialAccount(list: readonly SwitchAccount[]): string {
  * untagged name, as `hgs switch` chooses. */
 export function defaultTag(name: string): string {
   return name.split("/").slice(2).join("/") || "session";
+}
+
+/** Another account of the same Claude or Codex session continues the very
+ * conversation (`hgs switch` copies it into that account's profile). */
+export const switchMoves = (agent: string, currentAgent: string): boolean =>
+  agent === currentAgent && (agent === "claude" || agent === "codex");
+
+/** The report of a finished switch, from its receipt: the CLI may still have
+ * started a studying agent when the conversation could not move. */
+export function switchReport(name: string, agent: string, archive: boolean, receipt: unknown): string {
+  const moved = (receipt as { conversation?: string } | null)?.conversation === "moved";
+  if (moved) return archive ? tr("%1 is archived. Its conversation continues with the other account.", name)
+    : tr("A new session continues the conversation of %1 with the other account.", name);
+  return archive ? tr("%1 is archived. Its work continues in a new %2 session.", name, agentLabel(agent))
+    : tr("A new %1 session continues the work of %2.", agentLabel(agent), name);
 }

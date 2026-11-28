@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Account } from "../../types";
 import type { ActionRow } from "./actions-ui";
-import { defaultTag, initialAccount, switchAccounts, switchAvailable } from "./switch-ui";
+import { defaultTag, initialAccount, switchAccounts, switchAvailable, switchMoves, switchReport } from "./switch-ui";
 
 const row = (fields: Partial<ActionRow>) => ({ cmd: "claude", tracked: true, state: "running", conversationId: "c1", ...fields }) as ActionRow;
 
@@ -56,5 +56,22 @@ describe("the new session's name", () => {
   it("keeps the tag, and names an untagged session as the CLI does", () => {
     expect(defaultTag("claude/zerus/review")).toBe("review");
     expect(defaultTag("claude/zerus")).toBe("session");
+  });
+});
+
+describe("what a switch continues", () => {
+  it("moves the conversation itself to another Claude or Codex account", () => {
+    expect(switchMoves("claude", "claude")).toBe(true);
+    expect(switchMoves("codex", "codex")).toBe(true);
+    expect(switchMoves("kimi", "kimi")).toBe(false);
+    expect(switchMoves("codex", "claude")).toBe(false);
+  });
+
+  it("reports what the CLI did, not what was asked", () => {
+    const moved = { conversation: "moved" }, studied = { conversation: "studied" };
+    expect(switchReport("claude/p/x", "claude", true, moved)).toBe("claude/p/x is archived. Its conversation continues with the other account.");
+    expect(switchReport("claude/p/x", "claude", false, moved)).toBe("A new session continues the conversation of claude/p/x with the other account.");
+    expect(switchReport("claude/p/x", "claude", true, studied)).toBe("claude/p/x is archived. Its work continues in a new Claude session.");
+    expect(switchReport("claude/p/x", "kimi", false, null)).toBe("A new Kimi session continues the work of claude/p/x.");
   });
 });

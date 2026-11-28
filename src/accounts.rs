@@ -489,6 +489,23 @@ pub(crate) fn check(config: &Config, id: &str, provider: &str) -> Result<()> {
     Ok(())
 }
 
+/// The profile a launch with account `id` gives `provider`, as `select`
+/// chooses it, without changing this process: the folder the agent reads its
+/// conversations from, and the home a session records ("" for the native
+/// default, which the launch leaves unset).
+pub(crate) fn launch_home(config: &Config, id: &str, provider: &str) -> Result<(PathBuf, String)> {
+    let (profile, home, native) = lookup(config, id)?;
+    if profile.provider != provider {
+        return Err(Error::new(1, "The selected account belongs to a different agent."));
+    }
+    if !native && !home.is_dir() {
+        return Err(Error::new(1, "Account profile home is missing; create the profile or log in first."));
+    }
+    let unset = env::var(home_var(provider)?).ok().is_none_or(|s| s.is_empty());
+    let recorded = if native && unset { String::new() } else { home.to_string_lossy().into_owned() };
+    Ok((home, recorded))
+}
+
 pub fn select(config: &Config, id: &str, provider: &str) -> Result<Vec<String>> {
     let (profile, home, native) = lookup(config, id)?;
     if profile.provider != provider {

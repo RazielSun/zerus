@@ -3788,7 +3788,7 @@ fn claude_history_exists(history_root: &Path, directory: &str) -> bool {
 
 /// Claude Code 2.1.322's VL/Pe/sre rule: escape UTF-16 units, and above 200
 /// units append the base-36 absolute signed wrapping hash of the original path.
-fn claude_history_folder(directory: &str) -> String {
+pub(crate) fn claude_history_folder(directory: &str) -> String {
     let mut escaped = String::with_capacity(208);
     let mut length = 0;
     let mut hash = 0_i32;

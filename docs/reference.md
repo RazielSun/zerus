@@ -3655,6 +3655,19 @@ the same agent may take the archived session's name. If the launch fails after
 archiving, the error names the archive to restore (`hgs resume SESSION
 --archive ID`).
 
+Another account of the same Claude or Codex session continues the conversation
+itself, with no first message. After the pause and archive, the conversation
+file is copied into that account's profile where its agent looks for it
+(Claude's project folder of the session's folder, Codex's dated `sessions`
+folder). The source is only read and checked unchanged; an identical copy there
+is reused and a different one refuses. A native fork then starts there with the
+session's own recipe (model, permissions and folder stay) and the other
+account, named as `hgs fork` names it, and its Activity shows the earlier
+history as for any fork. The CLI reports `hgs: switched SESSION to TARGET with
+its conversation`. A conversation that cannot be copied falls back to the
+prompt launch above, and the CLI says why. Kimi accounts use the prompt. The
+session's own account is refused before anything changes.
+
 <a id="fork-session"></a>
 
 **Fork session…** creates an independent native conversation in the same folder,

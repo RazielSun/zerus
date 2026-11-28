@@ -9,7 +9,7 @@ import { notify, perform } from "../../store/actions";
 import { launchAccountRows, launchAccounts, launchAccountsClose, onLaunchAccountsChanged } from "../../bridge";
 import type { Account, LaunchAccounts } from "../../types";
 import { agentKind, catalog } from "../../store/catalog";
-import { SWITCH_AGENTS, agentLabel, defaultTag, initialAccount, switchAccounts } from "./switch-ui";
+import { SWITCH_AGENTS, agentLabel, defaultTag, initialAccount, switchAccounts, switchMoves } from "./switch-ui";
 import { tr } from "../../i18n";
 
 /**
@@ -66,7 +66,8 @@ export default function SwitchDialog(props: { row: ActionRow; close(): void }) {
         <h2 id="action-dlg-title">{tr("Switch agent or account")}</h2><span class="grow" />
         <button type="button" class="icon-btn" title={tr("Close")} aria-label={tr("Close")} onClick={props.close}><Icon name="x" size={15} /></button></div>
       <div class="dlg-body">
-        <p class="muted">{tr("A new session continues this work in the same folder. Its agent first studies what this session's agent did.")}</p>
+        <p class="muted">{switchMoves(agent(), current) ? tr("This conversation continues in a new session with the other account, with all its history.")
+          : tr("A new session continues this work in the same folder. Its agent first studies what this session's agent did.")}</p>
         <div class="form-row"><label for="switch-tag">{tr("New session name")}</label>
           <TextInput id="switch-tag" class="field" data-initial autofocus value={tag()} onInput={(event) => setTag(event.currentTarget.value)} /></div>
         <Show when={problem()}><div class="hint dlg-error">{problem()}</div></Show>
