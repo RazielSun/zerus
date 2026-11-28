@@ -62,7 +62,7 @@ internal class ScheduledSettingsRetry {
         val attempted = arguments(child.arguments, true) ?: return false
         if (attempted.text("expected_pending_id") != original.pendingId) return false
         if (scheduledResult.text("request_id") != child.requestId || scheduledResult.text("status") != "scheduled" ||
-            !uuid(target.sessionId) || scheduledResult.text("session_id") != target.sessionId ||
+            !uuid(target.sessionId) ||
             scheduledResult.text("run_id") != target.run || scheduledResult.text("conversation_id") != target.conversation ||
             !emptyOptional(scheduledResult, "archive_id") || !emptyOptional(scheduledResult, "agent_id") ||
             !emptyOptional(scheduledResult, "parent_conversation_id") || scheduledResult.text("apply_when") != "ready" ||
@@ -106,7 +106,7 @@ internal class ScheduledSettingsRetry {
             records.remove(original.requestId)
             return null
         }
-        if (record.consumed || record.issued || target != record.child.target || !verified || !online ||
+        if (record.consumed || record.issued || !target.sameDurableIdentity(record.child.target) || !verified || !online ||
             requestStartNanos <= record.ackNanos || requestStartNanos <= record.lastObservationNanos ||
             nowNanos < requestStartNanos || nowNanos - requestStartNanos > 10_000_000_000L) return null
         if (!uuid(target.sessionId) || raw.text("session_id") != target.sessionId || raw.text("run_id") != target.run ||

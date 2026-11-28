@@ -1450,7 +1450,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             val computers=runCatching { api.computers(connection).optJSONArray("computers")?.objects().orEmpty() }.getOrNull() ?: continue
             for(intent in authorized.filter { it.target.connectionId==connection.id }) {
                 val computer=computers.find { it.string("id")==intent.target.computerId && it.optBoolean("online") } ?: continue
-                val row=computer.optJSONObject("snapshot")?.optJSONArray("sessions")?.objects().orEmpty().find { it.string("name")==intent.target.session && it.string("conversation_id")==intent.target.conversation && it.string("archive_id").isBlank() } ?: continue
+                val row=computer.optJSONObject("snapshot")?.optJSONArray("sessions")?.objects().orEmpty().find { it.string("session_id")==intent.target.sessionId && it.string("conversation_id")==intent.target.conversation && it.string("archive_id").isBlank() } ?: continue
                 if(intent.applyAttemptId.isBlank() && (row.string("activity")!="idle" || row.string("phase")!="idle")) continue
                 if(intent.applyAttemptId.isNotBlank() && row.string("run_id")!=intent.target.run) continue
                 candidates+=Triple(connection,intent,intent.target.copy(run=row.string("run_id")))
@@ -1475,7 +1475,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         val authorized=messageState.sessionActions.lastOrNull { action -> action.operation == "settings" && action.status == "scheduled" && action.pendingId == pending &&
             (action.applyAttemptId.isBlank() || scheduledSettingsRetry.tracks(action)) &&
             runCatching { JSONObject(action.arguments).string("expected_pending_id").isBlank() }.getOrDefault(false) &&
-            action.target.connectionId == frame.target.connectionId && action.target.computerId == frame.target.computerId && action.target.session == frame.target.session && action.target.conversation == frame.target.conversation } ?: return
+            action.target.sameDurableIdentity(frame.target) } ?: return
         val retry=if(authorized.applyAttemptId.isBlank()) null else {
             val child=messageState.sessionActions.find { it.requestId==authorized.applyAttemptId } ?: return
             scheduledSettingsRetry.inspect(authorized,child,frame.target,raw,frame.settingsInspectionStartNanos,android.os.SystemClock.elapsedRealtimeNanos(),true,online) ?: return

@@ -13,7 +13,7 @@ class ScheduledSettingsRearmTest {
     private val next=SessionAction("next",target,"settings",JSONObject(child.arguments).put("effort","high").toString())
     private fun consumed():ScheduledSettingsRetry.ConsumedGrant {
         val tracker=ScheduledSettingsRetry()
-        val result=JSONObject().put("request_id",child.requestId).put("name",target.session).put("session_id",target.sessionId).put("run_id",target.run).put("conversation_id",target.conversation)
+        val result=JSONObject().put("request_id",child.requestId).put("name",target.session).put("run_id",target.run).put("conversation_id",target.conversation)
             .put("status","scheduled").put("apply_when","ready").put("pending_settings_id",pending).put("model","synthetic").put("effort","high")
         assertTrue(tracker.register(original,child,1,result))
         val raw=JSONObject().put("name",target.session).put("session_id",target.sessionId).put("run_id",target.run).put("conversation_id",target.conversation)
