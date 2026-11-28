@@ -1036,12 +1036,15 @@ it("groups a busy Codex match for display without changing the original's delive
   ]);
   expect(rows({ ...summary, run_id: "replacement" })).toHaveLength(3);
   expect(createTranscriptProjection().build(native, summary)).toMatchObject([
-    { id: `local-${request}`, receipt: "Submitted to terminal", codexBusyMatch: { body: "equal" } },
+    { id: "s7", receipt: "Sent" },
     { id: "s8", receipt: "Sent" },
   ]);
   expect(createTranscriptProjection().build(native, { ...scope,
     codex_busy_activity_matches: [{ ...match, request_id: "3ece5afe-1a66-4d09-b52e-2883de996d11" }, match],
-  }, [original])).toHaveLength(3);
+  }, [original])).toMatchObject([
+    { id: `local-${request}`, local: { uncertain: true }, codexBusyMatch: { body: "equal" } },
+    { id: "s8", receipt: "Sent" },
+  ]);
   expect(first.codex_terminal_request_id).toBeUndefined();
 });
 

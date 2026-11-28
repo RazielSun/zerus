@@ -1063,12 +1063,10 @@ function groupCodexBusyActivity(items: TranscriptItem[], events: readonly Activi
     if (!prompts.has(nativeId) || native?.kind !== "user" || consumed.has(nativeId)) continue;
     const localId = `local-${request}`;
     const original = byId.get(localId) ?? byId.get(`r${request}`);
-    if ((original && original.kind !== "user") || (match.has_files && !original?.attachments?.length)) continue;
-    const row: ActivityItem = original ?? {
-      id: localId, kind: "user", at: timeText(submittedAt), body: native.body,
-      bodyTruncated: native.bodyTruncated, receipt: tr("Submitted to terminal"),
-    };
-    groups.set(original?.id ?? nativeId, { ...row,
+    // A display match cannot stand in for a missing original. Leave the
+    // native prompt's own row and status intact when it is all we have.
+    if (original?.kind !== "user" || (match.has_files && !original.attachments?.length)) continue;
+    groups.set(original.id, { ...original,
       codexBusyMatch: { body: native.body, bodyTruncated: native.bodyTruncated, at: native.at },
     });
     consumed.add(nativeId);

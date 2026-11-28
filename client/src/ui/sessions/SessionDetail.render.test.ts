@@ -1525,6 +1525,11 @@ it("shows a busy Codex text match and its native record without confirming deliv
   expect(disclosure.getAttribute("aria-expanded")).toBe("true");
   expect(originalRow()?.textContent).toContain("The match does not confirm delivery of the Zerus send.");
   expect(originalRow()?.textContent).toContain("Codex input at");
+
+  receive({ ...emptyBatch(), composer: { ...view, rev: 3, local: [] } });
+  await vi.waitFor(() => expect(originalRow()).toBeNull());
+  expect(host.querySelectorAll(".act-msg.k-user")).toHaveLength(1);
+  expect(host.querySelector("#item-s7 .act-receipt")?.textContent).toBe("Sent");
 });
 
 it("Plan queue production Activity reveals the unmounted exact original and cancels a stale jump", async () => {
