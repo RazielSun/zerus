@@ -155,6 +155,7 @@ pub(crate) mod parent_link;
 pub(crate) mod person_turn;
 mod recipes;
 mod rename;
+mod switch;
 mod resume_input;
 mod scan_cache;
 mod schedules;
@@ -2041,6 +2042,7 @@ pub fn dispatch(args: &[String]) -> Result<i32> {
         "pause" => return lifecycle::pause(&args, dry),
         "resume" => return lifecycle::resume(&args, dry),
         "fresh" => return lifecycle::fresh(&args, dry),
+        "switch" => return switch::run(&args, dry),
         "rename" => return rename::dispatch(&args, dry),
         "merge" => println!("{}", merge_snapshot(stdin_json()?)?),
         "list" => {
