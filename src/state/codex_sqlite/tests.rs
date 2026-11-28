@@ -230,13 +230,23 @@ fn writer_process() {
             fs::write(home.join("done"), "").unwrap();
         }
     }
-    if case == "busy" {
+    if case == "busy" || case == "changing" {
         let mut actions = fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(home.join("actions.jsonl"))
             .unwrap();
         for index in 0..200 {
+            if case == "changing" {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !home.join("go").exists() && !home.join("stop").exists() {
+                    assert!(
+                        Instant::now() < deadline,
+                        "controlled writer was not released"
+                    );
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
             if home.join("stop").exists() {
                 break;
             }
@@ -254,7 +264,26 @@ fn writer_process() {
                 json!({"action": index, "stamps": stamps(&home)})
             )
             .unwrap();
-            std::thread::sleep(Duration::from_millis(20));
+            if case == "busy" {
+                // A real writer remains admitted, with a stable committed
+                // view. Continuous changes have their own refusal witness.
+                db.execute_batch("BEGIN IMMEDIATE").unwrap();
+                writeln!(
+                    actions,
+                    "{}",
+                    json!({"action":"writer_held","stamps":stamps(&home)})
+                )
+                .unwrap();
+                fs::write(home.join("busy-held"), "").unwrap();
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !home.join("stop").exists() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                db.execute_batch("ROLLBACK").unwrap();
+                break;
+            }
+            fs::remove_file(home.join("go")).unwrap();
+            fs::write(home.join("done"), "").unwrap();
         }
     }
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -369,6 +398,14 @@ fn busy_writer() {
         return;
     }
     let mut writer = start("busy");
+    let deadline = until();
+    while !writer.home.join("busy-held").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "writer did not hold its transaction"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
     let directories = directories();
     let paths = rollout_paths(&writer.home, &[CHILD_ID.into()], until()).unwrap();
     assert_eq!(
@@ -398,6 +435,43 @@ fn busy_writer() {
     println!("before={}", writer.ready["stamps"]);
     println!("after={after}");
     println!("writer_actions={}", actions.len());
+    assert_removed(&directories);
+    writer.finish();
+}
+
+#[test]
+fn a_changing_writer_is_refused_without_native_side_effects() {
+    isolated("changing_writer");
+}
+
+#[test]
+#[ignore = "process-isolated private state fixture"]
+fn changing_writer() {
+    if std::env::var("ZERUS_CODEX_SQLITE_FIXTURE").as_deref() != Ok("1") {
+        return;
+    }
+    let mut writer = start("changing");
+    let home = writer.home.clone();
+    let directories = directories();
+    let changes = Rc::new(std::cell::Cell::new(0));
+    let observed = changes.clone();
+    AFTER_READ.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            let _ = fs::remove_file(home.join("done"));
+            writer_changes(&home);
+            observed.set(observed.get() + 1);
+        }));
+    });
+    let error = rollout_paths(&writer.home, &[CHILD_ID.into()], until()).unwrap_err();
+    AFTER_READ.with(|hook| {
+        hook.borrow_mut().take();
+    });
+    assert_eq!(error, "Codex catalog changed during every snapshot attempt");
+    assert_eq!(
+        changes.get(),
+        3,
+        "every bounded attempt sees a real native commit"
+    );
     assert_removed(&directories);
     writer.finish();
 }
