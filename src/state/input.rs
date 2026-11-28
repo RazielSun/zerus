@@ -2853,6 +2853,7 @@ fn submit_core(
     let mut deadline = std::time::Instant::now() + settle::WINDOW;
     let mut residue: Option<String> = None;
     let mut pasted_at = now();
+    let mut codex_append = None;
     let result: Result<()> = (|| {
         if let Some(queue) = &mut queue {
             let id = queue.offer()?;
@@ -2961,8 +2962,20 @@ fn submit_core(
         if request.only_when_idle && !mode.idle_input_ready(&read(name)?) {
             return Err("The agent began work before the team reminder could be submitted.".into());
         }
+        let codex_activity = matches!(origin, Origin::Person)
+            .then(|| acceptance::codex_terminal::BeforeEnter::capture(&record))
+            .flatten();
+        let enter_clock = std::time::Instant::now();
+        let enter_at = now();
         terminal.send(pane, &[backend::Key::Named("Enter")])?;
         if !native {
+            if let Some(mut witness) = codex_activity {
+                if let Some(turn) = witness.turn_after(enter_at, enter_clock) {
+                    receipt["codex_terminal_turn_id"] = turn;
+                } else if let Some(turn) = witness.active_turn().cloned() {
+                    codex_append = Some((witness, turn, enter_at, enter_clock));
+                }
+            }
             receipt["status"] = json!("submitted");
             receipt_index::persist(&receipt_path, &receipt)?;
         }
@@ -2994,6 +3007,14 @@ fn submit_core(
             end_typing(name, &record, &request_id, submitted_at, false);
         }
         return Err(uncertain(&mut receipt, error, residue));
+    }
+    if let Some((witness, turn, enter_at, enter_clock)) = codex_append {
+        // Codex's prompt hook takes Root before the in-turn user row appears.
+        // The submitted receipt is durable. The match only groups Activity.
+        drop(guard.take());
+        if let Some(append_at) = witness.append_after(&text, enter_at, enter_clock) {
+            let _ = journal::codex_busy::record_match(&record, &receipt, &turn, enter_at, append_at);
+        }
     }
     if native {
         // Claude runs its UserPromptSubmit hook, which takes this lock, before

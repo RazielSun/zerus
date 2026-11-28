@@ -161,6 +161,7 @@ jobs:
         run: |
           python3 -I -B tests/test_android_project_ui.py
           python3 -I -B tests/test_android_emulator_pin.py
+          python3 -I -B tests/test_android_platform_tools_pin.py
           python3 -I -B tests/test_android_emulator_runtime.py
       - name: Provision the reviewed emulator runtime libraries
         timeout-minutes: 5

@@ -215,6 +215,8 @@ if os.environ.get('HGS_SHOULD_NOT_EXIST'):
     raise SystemExit(88)
 if os.environ['CLI_PHASE_TEST_SYSTEM'] == 'Darwin':
     assert os.environ['TMPDIR'] == os.environ['CLI_PHASE_CANONICAL_TMP']
+if {name!r} == 'python3' and sys.argv[1:] == ['scripts/ci/python-tests.py']:
+    assert os.environ['HGS_TEST_TASK_PHONE_BIN'] == str(Path.cwd()/'target/debug/examples/task_phone_cache')
 with open(os.environ['CALL_LOG'], 'a') as log:
     print({name!r} + ':' + ' '.join(sys.argv[1:]), file=log)
 ''')
@@ -259,6 +261,7 @@ with open(os.environ['CALL_LOG'], 'a') as log:
                 remaining=prelude+['python3:-','bash:tests/test_hgs.sh',
                            'cargo:+1.100.1 test --locked --test voice_recovery_fixture --no-run --target-dir target/speech-recovery --message-format=json',
                            'python3:scripts/ci/speech-recovery-executable.py artifacts/test-results/speech-recovery-build.jsonl',
+                           'cargo:build --locked --example task_phone_cache',
                            'python3:scripts/ci/python-tests.py','cargo:build --release --locked']
                 with self.subTest(system=system):
                     self.assertEqual(results['debug'],debug)
@@ -424,7 +427,7 @@ class WorkflowContracts(unittest.TestCase):
     def test_selected_and_full_suite_gate_requires_new_native_even_if_aggregate_is_faked_success(self):
         body=security.job(self.checks,'gate');code=compile(security.inline_python(body),'suite-results','exec')
         mac=('cli-macos-debug','cli-macos-core','cli-macos-native','cli-macos','connector-macos','clippy-macos')
-        windows=('windows-tests','windows-desktop','windows-host','client-native-windows')
+        windows=('windows-tests','windows-encrypted-runtime','windows-desktop','windows-host','client-native-windows')
         always=('source','quick','client-core','client-frontend','relay','connector','android')
         for linux,macos,win in itertools.product((False,True),repeat=3):
             results={name:{'result':'success'} for name in always}

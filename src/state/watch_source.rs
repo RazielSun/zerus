@@ -391,7 +391,13 @@ pub(crate) fn probe(rows: &[&Value]) -> Result<Probe> {
             continue;
         }
         let terminal = string(&record, "archive_id").is_empty() && process_running;
+        // A provider can retire a wakeup or remove a durable job without a
+        // record write. Expired native times must also leave the catalog.
+        let claude_schedules_changed = record["agent"] == "claude"
+            && claude_loops::projection(&record, matched_pane && process_running, false)
+                .map_or(Value::Null, |(summary, _)| summary) != row["schedules"];
         if quiet
+            || claude_schedules_changed
             || !matched_pane
             || (row["process_state"] == zerus_client_core::view::PROCESS_UNVERIFIED) != unverified
             || row["terminal_supported"] != json!(terminal)

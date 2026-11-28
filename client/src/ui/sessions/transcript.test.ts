@@ -5,6 +5,7 @@ import type { ActivityItem, MediaMessage } from "./types";
 import { cardTarget, rowScope } from "./attachment-card";
 import { translateWithCatalog } from "../../i18n";
 import catalog from "../../i18n.ru.json";
+import codexTerminalAttachment from "../../../../tests/fixtures/codex-terminal-attachment-receipt.json";
 
 const local = (status: "sending" | "error" | "sent", uncertain = false, extra: Partial<LocalMessage> = {}): LocalMessage => ({
   id: `l-${status}-${uncertain}`, text: "hello", status, attachments: [], run_id: "r", conversation_id: "c",
@@ -940,6 +941,111 @@ it("preserves an original with transport-only acknowledgement and leaves unrelat
   expect(projection.build([before, unbound, transport, bound], scope, [], [], [], accepted)).toMatchObject([
     { id: "s1" }, { id: "local-first", receipt: "Sent" }, { id: "s2", receipt: "Sent" },
   ]);
+});
+
+it("joins each confirmed Codex terminal original to its own prompt across Activity refresh", () => {
+  const copy = codexTerminalAttachment;
+  const scope = { run_id: copy.run_id, conversation_id: copy.conversation_id };
+  const first = copy.message_id;
+  const second = "d8a188a5-8645-4048-9333-13e3a666a407";
+  const third = "2d909135-2766-48ad-b72b-7cb8de5ec263";
+  const [file] = copy.attachments;
+  const { detail: body, submitted_text: expanded } = copy;
+  const summary = { ...scope, attachment_messages: [copy] };
+  const locals = [
+    local("sent", false, { ...scope, id: first, source: "zerus_terminal_status", submitted_at: 100,
+      message_id: first, text: body, submitted_text: expanded, attachments: [file] }),
+    local("sent", false, { ...scope, id: second, source: "zerus_terminal_status", submitted_at: 102,
+      message_id: second, text: "equal", submitted_text: "equal" }),
+    local("error", true, { ...scope, id: "unknown", source: "zerus_terminal_status", submitted_at: 108, text: "equal" }),
+  ];
+  const terminalOnly = [{ ...scope, request_id: third, preview: "equal", queued_at: 104, attachments: [] }];
+  const prompt = (seq: number, at: number, detail: string, request?: string): ActivityEvent => ({
+    ...scope, seq, at, type: "UserPromptSubmit", detail, message_text: detail,
+    ...(request ? { codex_terminal_request_id: request } : {}),
+  });
+  const native = [
+    prompt(1, 101, expanded, first),
+    prompt(2, 103, "equal", second),
+    prompt(3, 105, "equal", third),
+    prompt(4, 107, "equal"),
+    prompt(5, 109, "equal"),
+  ];
+  const projection = createTranscriptProjection();
+  projection.build([], summary, locals, [], [], { terminalOnly, terminalScope: scope });
+  const rows = projection.build([], { ...summary, message_events: native }, locals, [], [], { terminalOnly, terminalScope: scope });
+  expect(rows).toHaveLength(6);
+  expect(rows).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: `local-${first}`, body, receipt: "Submitted to terminal",
+      attachments: [expect.objectContaining({ request_id: first, name: file.name })] }),
+    expect.objectContaining({ id: `local-${second}`, body: "equal", receipt: "Submitted to terminal" }),
+    expect.objectContaining({ id: `local-${third}`, body: "equal", receipt: "Submitted to terminal" }),
+    expect.objectContaining({ id: "s4", body: "equal", receipt: "Sent" }),
+    expect.objectContaining({ id: "s5", body: "equal", receipt: "Sent" }),
+    expect.objectContaining({ id: "local-unknown", local: expect.objectContaining({ uncertain: true, actions: ["inspect", "delete"] }) }),
+  ]));
+  const reopened = createTranscriptProjection().build(native, summary);
+  expect(reopened).toHaveLength(native.length);
+  expect(reopened[0]).toMatchObject({ body, attachments: [{ request_id: first }], receipt: "Submitted to terminal" });
+  expect(reopened.slice(1).map(row => (row as ActivityItem).receipt)).toEqual([
+    "Submitted to terminal", "Submitted to terminal", "Sent", "Sent",
+  ]);
+});
+
+it("keeps a Codex attachment receipt separate when the equal native prompt lacks turn proof", () => {
+  const receipt = codexTerminalAttachment;
+  const scope = { run_id: receipt.run_id, conversation_id: receipt.conversation_id };
+  const native = { ...scope, seq: 1, type: "UserPromptSubmit", at: 110,
+    detail: receipt.submitted_text, message_text: receipt.submitted_text };
+  const summary = { ...scope, attachment_messages: [receipt] };
+  expect(createTranscriptProjection().build([native], summary)).toMatchObject([
+    { body: receipt.detail, receipt: "Submitted to terminal", echoBody: undefined,
+      attachments: [{ request_id: receipt.message_id, index: 0 }] },
+    { id: "s1", body: native.detail, receipt: "Sent", attachments: undefined },
+  ]);
+  const foreign = { ...summary, attachment_messages: [{ ...receipt, conversation_id: "different" }] };
+  expect(createTranscriptProjection().build([native], foreign)).toMatchObject([
+    { id: "s1", body: native.detail, receipt: "Sent", attachments: undefined },
+  ]);
+  const differentRun = { ...native, run_id: "another-run", codex_terminal_request_id: receipt.message_id };
+  expect(createTranscriptProjection().build([differentRun], summary)).toMatchObject([
+    { body: receipt.detail, attachments: [{ request_id: receipt.message_id }] },
+    { id: "s1", body: native.detail, attachments: undefined },
+  ]);
+});
+
+it("groups a busy Codex match for display without changing the original's delivery or losing a native prompt", () => {
+  const scope = { run_id: "run", conversation_id: "conversation" };
+  const request = "78456006-9c7c-4ee9-bab7-893489a3a29a";
+  // The first native prompt may be the equal manual input after a swallowed
+  // desktop Enter. The match does not assign the original's request to it.
+  const first: ActivityEvent = { ...scope, type: "UserPromptSubmit", seq: 7, at: 101, detail: "equal" };
+  const later = { ...first, seq: 8, at: 103 };
+  const native = [first, later];
+  const match = { request_id: request, native_seq: 7, submitted_at: 100, has_files: false };
+  const summary = { ...scope, codex_busy_activity_matches: [match] };
+  const original = local("error", true, { ...scope, id: request, text: "equal", submitted_at: 100,
+    source: "zerus_terminal_status" });
+  const projection = createTranscriptProjection();
+  const rows = (frame: Record<string, unknown>) => projection.build(native, frame, [original]);
+  expect(rows(scope)).toHaveLength(3);
+  expect(rows(summary)).toMatchObject([
+    { id: `local-${request}`, local: { uncertain: true, actions: ["inspect", "delete"] },
+      codexBusyMatch: { body: "equal" } },
+    { id: "s8", receipt: "Sent" },
+  ]);
+  expect(rows({ ...summary, run_id: "replacement" })).toHaveLength(3);
+  expect(createTranscriptProjection().build(native, summary)).toMatchObject([
+    { id: "s7", receipt: "Sent" },
+    { id: "s8", receipt: "Sent" },
+  ]);
+  expect(createTranscriptProjection().build(native, { ...scope,
+    codex_busy_activity_matches: [{ ...match, request_id: "3ece5afe-1a66-4d09-b52e-2883de996d11" }, match],
+  }, [original])).toMatchObject([
+    { id: `local-${request}`, local: { uncertain: true }, codexBusyMatch: { body: "equal" } },
+    { id: "s8", receipt: "Sent" },
+  ]);
+  expect(first.codex_terminal_request_id).toBeUndefined();
 });
 
 it("keeps the full bounded page of hydrated transport acknowledgements eligible for exact binding", () => {

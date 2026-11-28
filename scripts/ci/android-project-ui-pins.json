@@ -159,6 +159,22 @@
       "revision": "9.0.0"
     }
   },
+  "platform_tools": {
+    "archive": {
+      "bytes": 9571024,
+      "checksum": "e1579b288a7ae4e9bc28dedec6a154d78b3c04ed",
+      "checksum_type": "sha1",
+      "sha256": "214548146cadb2ca3508143d8a1d4be4c59de5bb837253e3ede89ed74cf450d1",
+      "url": "https://dl.google.com/android/repository/platform-tools_r37.0.3-linux.zip"
+    },
+    "channel": "channel-0",
+    "metadata": {
+      "bytes": 385664,
+      "sha256": "e0e21658f189fbf221f703cbca947a5c91d661061c993f2cc435bacdf1002e3c",
+      "url": "https://dl.google.com/android/repository/repository2-1.xml"
+    },
+    "revision": "37.0.3"
+  },
   "runtime_packages": {
     "libdrm2": {
       "architecture": "amd64",
@@ -226,6 +242,6 @@
   },
   "runtime_selected_date": "2026-11-14",
   "schema": 1,
-  "scope": "Official stable package selection. The exact emulator archive is checked by byte count, published SHA-1 and recorded SHA-256 before private staging; sdkmanager fetches the system image on the disposable hosted VM. Ubuntu runtime packages require exact signed-repository candidate and installed versions. Local archive and dependency probes do not establish native UI qualification. Installed tool/image hashes are retained separately; no mapping of old development-host platform-tools binaries is claimed.",
+  "scope": "Official stable package selection. The exact emulator and Platform-Tools archives are checked by byte count, published SHA-1 and recorded SHA-256 before private staging; sdkmanager fetches the system image on the disposable hosted VM. Ubuntu runtime packages require exact signed-repository candidate and installed versions. Local archive and dependency probes do not establish native UI qualification. Installed tool/image hashes are retained separately; no mapping of old development-host platform-tools binaries is claimed.",
   "selected_date": "2026-10-24"
 }

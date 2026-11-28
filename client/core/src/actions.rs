@@ -148,6 +148,16 @@ pub enum Action {
         #[serde(default)]
         archive_id: Option<String>,
     },
+    /// `hgs switch NAME --agent A [--account ID] -n TAG [--keep]
+    /// [--expected-run-id R]`: the session's work continues in a new session
+    /// with another agent or account; the session is archived unless kept.
+    Switch {
+        agent: String,
+        #[serde(default)]
+        account_id: Option<String>,
+        tag: String,
+        archive: bool,
+    },
     /// `hgs compact-context NAME --json` (`requestCompactContext`): the
     /// agent's native /compact. Its receipt's `request_id` is the compaction
     /// a waiting message names (compact-to-send).
@@ -763,6 +773,34 @@ pub fn invocation(
                 ]);
             }
             (args, None, 60, 90, None)
+        }
+        Action::Switch {
+            agent,
+            account_id,
+            tag,
+            archive,
+        } => {
+            if let Some(problem) = tag_problem(tag) {
+                return Err(problem.into());
+            }
+            let mut args = vec![
+                "switch".to_owned(),
+                name,
+                "--agent".to_owned(),
+                agent.clone(),
+            ];
+            if let Some(account) = account_id.as_ref().filter(|id| !id.is_empty()) {
+                args.extend(["--account".to_owned(), account.clone()]);
+            }
+            args.extend(["-n".to_owned(), tag.clone()]);
+            if !archive {
+                args.push("--keep".to_owned());
+            }
+            if !target.run_id.is_empty() {
+                args.extend(["--expected-run-id".to_owned(), target.run_id.clone()]);
+            }
+            // The stop, the archive and the new launch, each bounded.
+            (args, None, 90, 120, None)
         }
         Action::CompactContext => {
             if target.run_id.is_empty() || target.conversation_id.is_empty() {
@@ -1412,6 +1450,7 @@ pub fn classify(target: &Target, action: &Action, invocation: &Invocation, exit:
         }
         Action::MarkRead { .. } => classify_read(target, exit),
         Action::Archive | Action::Terminate => classify_write(exit, true),
+        Action::Switch { .. } => classify_switch(exit),
         Action::TerminateShell { .. } => crate::end_action::Captured {
             target: target.clone(),
             action: action.clone(),
@@ -2453,6 +2492,33 @@ fn classify_read(target: &Target, exit: Exit) -> Outcome {
 }
 
 /// `runWrite`: exit 0 is done; Archive and Terminate may report their worktree.
+/// A switch that was stopped or ended abnormally may already have archived
+/// the session or started its successor: never a definite failure.
+/// A switch's receipt says whether the conversation itself continues with
+/// the other account (`moved`) or a new agent studies it (`studied`).
+fn classify_switch(exit: Exit) -> Outcome {
+    match exit {
+        Exit::TimedOut | Exit::Abnormal { .. } => Outcome::Uncertain {
+            detail: "The switch did not report back. Check its sessions before trying again."
+                .into(),
+        },
+        Exit::Code {
+            code: 0,
+            ref stdout,
+            ..
+        } => {
+            let moved = String::from_utf8_lossy(stdout).lines().any(|line| {
+                line.starts_with("hgs: switched ") && line.ends_with(" with its conversation")
+            });
+            done(
+                json!({"conversation": if moved { "moved" } else { "studied" }}),
+                None,
+            )
+        }
+        exit => classify_write(exit, false),
+    }
+}
+
 fn classify_write(exit: Exit, may_clean_up: bool) -> Outcome {
     match exit {
         Exit::Code {
@@ -3935,6 +4001,93 @@ mod tests {
         ] {
             assert_eq!(classify(&t, &stage, &inv, exit), failed(detail));
         }
+    }
+
+    #[test]
+    fn switch_invocation_names_target_and_archive_choice() {
+        let switch = |account: Option<&str>, archive: bool| Action::Switch {
+            agent: "kimi".into(),
+            account_id: account.map(str::to_owned),
+            tag: "next".into(),
+            archive,
+        };
+        let inv = invocation(&target(""), &switch(None, true), "u").unwrap();
+        assert_eq!(
+            inv.args,
+            [
+                "switch",
+                "claude/sample-project/review",
+                "--agent",
+                "kimi",
+                "-n",
+                "next",
+                "--expected-run-id",
+                "run-1"
+            ]
+        );
+        assert_eq!(inv.stdin, None);
+        let kept = invocation(&target("mac"), &switch(Some("work"), false), "u").unwrap();
+        assert_eq!(
+            kept.args,
+            [
+                "@mac",
+                "switch",
+                "claude/sample-project/review",
+                "--agent",
+                "kimi",
+                "--account",
+                "work",
+                "-n",
+                "next",
+                "--keep",
+                "--expected-run-id",
+                "run-1"
+            ]
+        );
+        let bad = Action::Switch {
+            agent: "kimi".into(),
+            account_id: None,
+            tag: "a/b".into(),
+            archive: true,
+        };
+        assert!(invocation(&target(""), &bad, "u").is_err());
+        let refused = Exit::Code {
+            code: 1,
+            stdout: Vec::new(),
+            stderr: "hgs: claude/sample-project/review: agent is busy\n".into(),
+        };
+        assert_eq!(
+            classify(&target(""), &switch(None, true), &inv, refused),
+            failed("hgs: claude/sample-project/review: agent is busy")
+        );
+        // A stopped call may still have archived the session or started its successor.
+        for exit in [
+            Exit::TimedOut,
+            Exit::Abnormal {
+                stderr: String::new(),
+            },
+        ] {
+            assert!(matches!(
+                classify(&target(""), &switch(None, true), &inv, exit),
+                Outcome::Uncertain { .. }
+            ));
+        }
+        // The receipt says whether the conversation itself moved to the other account.
+        let ok = |stdout: &str| Exit::Code {
+            code: 0,
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: String::new(),
+        };
+        let moved = ok("hgs: paused claude/p/x\nhgs: switched claude/p/x to claude/p/x with its conversation\n");
+        assert_eq!(
+            classify(&target(""), &switch(None, true), &inv, moved),
+            done(json!({"conversation":"moved"}), None)
+        );
+        let studied = ok("hgs: started kimi/p/x\nhgs: switched claude/p/x to kimi/p/x\n");
+        assert_eq!(
+            classify(&target(""), &switch(None, true), &inv, studied),
+            done(json!({"conversation":"studied"}), None)
+        );
     }
 
     #[test]

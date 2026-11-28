@@ -94,9 +94,14 @@ describe("the owner's compact session row menu", () => {
     expect(labels(sessionMenu(live))).toEqual([
       "Mark needs attention", "Mute", "---", "Add to favorites", "Compact session row", "---",
       "Open terminal", "Copy connect command", "Copy session ID", "---",
-      "Clear session…", "Rename…", "Move to project…", "---", "Terminate session…",
+      "Clear session…", "Rename…", "Move to project…", "Switch agent or account…", "---", "Terminate session…",
     ]);
     expect(menuItem("Terminate session…", sessionMenu(live))).toMatchObject({ icon: "circle-stop", danger: true });
+  });
+
+  it("a live row with a conversation offers Switch from its context menu", () => {
+    const live = toSession("", "run:run-switch", { name: "claude/example/switch", agent: "claude", state: "running", status: "ready", tracked: true, run_id: "run-switch", conversation_id: "conv-switch" });
+    expect(menuItem("Switch agent or account…", sessionMenu(live))).toMatchObject({ icon: "user-round-cog", disabled: false });
   });
 
   it("offers Stop and archive for a tracked running session", () => {
@@ -147,7 +152,7 @@ describe("the owner's compact session row menu", () => {
     const entry = (s = live) => sessionMenu(s).find((e) => "label" in e && e.label === "Clear session…") as Extract<MenuEntry, { label: string }>;
     expect(entry()).toMatchObject({ disabled: true, hint: "Checking whether this session can be cleared…" });
     await vi.waitFor(() => expect(entry().disabled).toBe(false));
-    expect(composerClearControl).toHaveBeenCalledWith({ computer: "", key: "run:run-live", name: "codex/example/live", archive_id: null, session_id: null });
+    expect(composerClearControl).toHaveBeenCalledWith({ computer: "", key: "run:run-live", name: "codex/example/live", archive_id: null, session_id: null, run_id: "run-live", conversation_id: "conv-live" });
     entry().action?.();
     await vi.waitFor(() => expect(composer.dialog()).toMatchObject({ kind: "clear", control: { run: "run-live" } }));
     expect(selectedKey()).toBe(live.key);
