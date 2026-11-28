@@ -315,6 +315,7 @@ describe("details", () => {
 describe("dialog helpers", () => {
   it("opens one dialog at a time", () => {
     const a = snapshotOf(row());
+    expect(dialogReducer(undefined, { type: "open", kind: "switch", row: a })).toEqual({ kind: "switch", row: a });
     let state = dialogReducer(undefined, { type: "open", kind: "rename", row: a });
     expect(state?.kind).toBe("rename");
     state = dialogReducer(state, { type: "open", kind: "terminate", row: a });
