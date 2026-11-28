@@ -65,14 +65,19 @@ class NativeCodexInput(unittest.TestCase):
         if self._testMethodName in (
             'test_terminal_activity_binds_each_receipt_to_its_own_native_prompt',
             'test_terminal_activity_does_not_bind_manual_prompt_after_missed_hook',
+            'test_busy_terminal_activity_binds_exact_original_append',
+            'test_busy_terminal_activity_keeps_concurrent_different_manual_input',
+            'test_busy_terminal_activity_keeps_two_rows_after_a_window_miss',
         ):
             command = shlex.join(['env', f'HGS_SESSION={self.name}', f'HGS_RUN_ID={self.run_id}',
                                   f'HGS_STATE_DIR={self.state}', f'HGS_CONFIG_DIR={self.root / "config"}',
                                   f'PATH={self.env["PATH"]}', str(test_input.HGS), '__state', 'hook'])
             handler = {'hooks': [{'type': 'command', 'command': command, 'timeout': 15}]}
             gate = self.root / 'drop-prompt-hook'
+            slow = self.root / 'delay-prompt-hook'
             prompt_handler = {'hooks': [{'type': 'command', 'timeout': 15,
-                'command': f'test -f {shlex.quote(str(gate))} || exec {command}'}]}
+                'command': f'test ! -f {shlex.quote(str(slow))} || sleep 2.5; '
+                           f'test -f {shlex.quote(str(gate))} || exec {command}'}]}
             (self.native_home / 'hooks.json').write_text(json.dumps({'hooks': {
                 'UserPromptSubmit': [prompt_handler], 'Stop': [handler]}}))
             return
@@ -268,7 +273,16 @@ class NativeCodexInput(unittest.TestCase):
     def test_ordered_manual_send_appends_behind_older_native_input_after_desktop_ack(self):
         self.held_tool_manual_send(ordered=True, earlier=True)
 
-    def held_tool_manual_send(self, ordered, earlier):
+    def test_busy_terminal_activity_binds_exact_original_append(self):
+        self.held_tool_manual_send(ordered=False, earlier=False, activity_proof='exact')
+
+    def test_busy_terminal_activity_keeps_concurrent_different_manual_input(self):
+        self.held_tool_manual_send(ordered=False, earlier=False, activity_proof='manual')
+
+    def test_busy_terminal_activity_keeps_two_rows_after_a_window_miss(self):
+        self.held_tool_manual_send(ordered=False, earlier=False, activity_proof='miss')
+
+    def held_tool_manual_send(self, ordered, earlier, activity_proof=None):
         import hashlib
         import base64
         # Hold the first actual tool call until the regular guarded Send finishes.
@@ -338,7 +352,30 @@ class NativeCodexInput(unittest.TestCase):
             details = subprocess.run([str(test_input.HGS),'inspect',self.name],env=self.env,capture_output=True,check=True)
             self.assertFalse(json.loads(details.stdout).get('input_queue'))
         send = (lambda body: guarded('--codex-ordered-turn',body)) if ordered else self.send
-        receipt = send(request)
+        manual = 'A different concurrent private Terminal input.'
+        if activity_proof:
+            from concurrent.futures import ThreadPoolExecutor
+
+            if activity_proof == 'miss':
+                (self.root / 'delay-prompt-hook').touch()
+            receipt_file = self.state / 'input_receipts' / f'{request["request_id"]}.json'
+            def submitted():
+                try:
+                    return json.loads(receipt_file.read_bytes())['status'] == 'submitted'
+                except FileNotFoundError:
+                    return False
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                pending = worker.submit(send, request)
+                self.wait_for(submitted)
+                if activity_proof == 'manual':
+                    self.tmux('send-keys', '-l', '-t', self.pane, manual)
+                    self.wait_for(lambda: manual in self.screen())
+                    time.sleep(.2)
+                    self.tmux('send-keys', '-t', self.pane, 'Enter')
+                release_tool.touch()
+                receipt = pending.result(timeout=15)
+        else:
+            receipt = send(request)
         self.assertEqual((receipt['status'], receipt['transport'], receipt['request_id']),
                          ('submitted','codex_queue' if earlier else 'terminal',request['request_id']))
         self.assertEqual(receipt['conversation_id'], self.conversation_id)
@@ -381,6 +418,20 @@ class NativeCodexInput(unittest.TestCase):
         self.assertEqual(turns[receipt['submitted_text']], turns[hold])
         self.assertNotIn(blocked['text'], turns)
         self.assertNotIn(typed, turns)
+        if activity_proof:
+            def prompts():
+                output = subprocess.check_output([str(test_input.HGS), 'inspect', self.name], env=self.env, timeout=15)
+                return [event for event in json.loads(output)['message_events'] if event['type'] == 'UserPromptSubmit']
+
+            self.wait_for(lambda: any(event.get('message_text') == receipt['submitted_text'] for event in prompts()))
+            sent = [event for event in prompts() if event.get('message_text') == receipt['submitted_text']]
+            self.assertEqual(len(sent), 1)
+            self.assertEqual(sent[0].get('codex_terminal_request_id'),
+                             None if activity_proof == 'miss' else request['request_id'])
+            if activity_proof == 'manual':
+                self.wait_for(lambda: any(event.get('message_text') == manual for event in prompts()))
+                other, = [event for event in prompts() if event.get('message_text') == manual]
+                self.assertIsNone(other.get('codex_terminal_request_id'))
 
     def test_busy_native_queue_admits_equal_requests_and_file_without_steering(self):
         self.busy_native_queue("working")

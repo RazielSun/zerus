@@ -2853,6 +2853,7 @@ fn submit_core(
     let mut deadline = std::time::Instant::now() + settle::WINDOW;
     let mut residue: Option<String> = None;
     let mut pasted_at = now();
+    let mut codex_append = None;
     let result: Result<()> = (|| {
         if let Some(queue) = &mut queue {
             let id = queue.offer()?;
@@ -2968,8 +2969,13 @@ fn submit_core(
         let enter_at = now();
         terminal.send(pane, &[backend::Key::Named("Enter")])?;
         if !native {
-            if let Some(turn) = codex_activity.and_then(|witness| witness.turn_after(enter_at, enter_clock)) {
-                receipt["codex_terminal_turn_id"] = turn;
+            if let Some(witness) = codex_activity {
+                if let Some(turn) = witness.active_turn() {
+                    receipt["codex_terminal_append_candidate_turn"] = turn.clone();
+                    codex_append = Some((witness, enter_at, enter_clock));
+                } else if let Some(turn) = witness.turn_after(enter_at, enter_clock) {
+                    receipt["codex_terminal_turn_id"] = turn;
+                }
             }
             receipt["status"] = json!("submitted");
             receipt_index::persist(&receipt_path, &receipt)?;
@@ -3002,6 +3008,14 @@ fn submit_core(
             end_typing(name, &record, &request_id, submitted_at, false);
         }
         return Err(uncertain(&mut receipt, error, residue));
+    }
+    if let Some((witness, enter_at, enter_clock)) = codex_append {
+        // Codex's prompt hook takes Root before the in-turn user row appears.
+        // The submitted receipt is durable; this proof only changes Activity.
+        drop(guard.take());
+        if let Some(append_at) = witness.append_after(&text, enter_at, enter_clock) {
+            let _ = journal::bind_codex_terminal_append(&record, &request_id, enter_at, append_at);
+        }
     }
     if native {
         // Claude runs its UserPromptSubmit hook, which takes this lock, before

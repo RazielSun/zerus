@@ -570,18 +570,32 @@ const MESSAGE_TYPES = new Set(["SessionCleared", "UserPromptSubmit", "UserPrompt
 export function mergeMessages(given: readonly ActivityEvent[], summary?: Record<string, unknown>): readonly ActivityEvent[] {
   if (!Array.isArray(summary?.message_events) || !summary.message_events.length) return given;
   const events = [...given];
-  const known = new Set(given.map(eventKey));
+  const known = new Map(given.map((event, index) => [eventKey(event), index]));
+  let promoted = false;
   for (const value of summary.message_events.slice(-100)) {
     if (!value || typeof value !== "object") continue;
     const message = value as ActivityEvent;
     if (!MESSAGE_TYPES.has(message.type ?? "") || childEvent(message)
       || typeof message.seq !== "number" || !Number.isSafeInteger(message.seq) || message.seq <= 0) continue;
     const key = eventKey(message);
-    if (known.has(key)) continue;
-    known.add(key);
+    const index = known.get(key);
+    if (index !== undefined) {
+      const existing = events[index];
+      const request = codexTerminalReceiptId(message);
+      // The bounded summary can carry proof added after the journal event arrived.
+      if (request && !existing.codex_terminal_request_id && existing.type === message.type
+        && existing.at === message.at && existing.run_id === message.run_id
+        && (!existing.conversation_id || existing.conversation_id === message.conversation_id)
+        && !childEvent(existing) && ordinaryTurn(existing)) {
+        events[index] = { ...existing, codex_terminal_request_id: request, conversation_id: message.conversation_id };
+        promoted = true;
+      }
+      continue;
+    }
+    known.set(key, events.length);
     events.push(message);
   }
-  if (events.length === given.length) return given;
+  if (events.length === given.length && !promoted) return given;
   if (events.every(event => typeof event.seq === "number" && event.seq > 0)) events.sort((a, b) => a.seq! - b.seq!);
   else if (events.every(event => typeof event.at === "number" && Number.isFinite(event.at) && event.at > 0)) events.sort((a, b) => a.at! - b.at!);
   return events;

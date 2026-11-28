@@ -705,9 +705,24 @@ mod tests {
         let enter_clock = std::time::Instant::now();
         let enter_at = now();
 "#,
-            r#"            if let Some(turn) = codex_activity.and_then(|witness| witness.turn_after(enter_at, enter_clock)) {
-                receipt["codex_terminal_turn_id"] = turn;
+            "    let mut codex_append = None;\n",
+            r#"            if let Some(witness) = codex_activity {
+                if let Some(turn) = witness.active_turn() {
+                    receipt["codex_terminal_append_candidate_turn"] = turn.clone();
+                    codex_append = Some((witness, enter_at, enter_clock));
+                } else if let Some(turn) = witness.turn_after(enter_at, enter_clock) {
+                    receipt["codex_terminal_turn_id"] = turn;
+                }
             }
+"#,
+            r#"    if let Some((witness, enter_at, enter_clock)) = codex_append {
+        // Codex's prompt hook takes Root before the in-turn user row appears.
+        // The submitted receipt is durable; this proof only changes Activity.
+        drop(guard.take());
+        if let Some(append_at) = witness.append_after(&text, enter_at, enter_clock) {
+            let _ = journal::bind_codex_terminal_append(&record, &request_id, enter_at, append_at);
+        }
+    }
 "#,
         ] {
             assert_eq!(original.matches(addition).count(), 1, "native terminal route changed");

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildTranscript, mergeAttachmentMessages, createActivityProjections, localFileAvailable, mergeLocal, createTranscriptProjection, toolPreview, TOOL_PREVIEW_SCAN } from "./transcript";
+import { buildTranscript, mergeAttachmentMessages, mergeMessages, createActivityProjections, localFileAvailable, mergeLocal, createTranscriptProjection, toolPreview, TOOL_PREVIEW_SCAN } from "./transcript";
 import type { ActivityEvent, EventAttachment, LocalMessage } from "../../types";
 import type { ActivityItem, MediaMessage } from "./types";
 import { cardTarget, rowScope } from "./attachment-card";
@@ -11,6 +11,32 @@ const local = (status: "sending" | "error" | "sent", uncertain = false, extra: P
   id: `l-${status}-${uncertain}`, text: "hello", status, attachments: [], run_id: "r", conversation_id: "c",
   submitted_at: 1_793_000_000, error: status === "error" ? "hgs: refused" : "", uncertain, message_id: null, submitted_text: null, source: null, voice: null,
   ...extra,
+});
+
+it("promotes the same streamed Codex prompt when its append proof arrives", () => {
+  const request = "78456006-9c7c-4ee9-bab7-893489a3a29a";
+  const first: ActivityEvent = { type: "UserPromptSubmit", seq: 7, at: 2, run_id: "run", detail: "equal", message_text: "equal" };
+  const manual: ActivityEvent = { ...first, seq: 8, at: 3 };
+  const proof: ActivityEvent = { ...first, conversation_id: "conversation", codex_terminal_request_id: request };
+  const streamed = [first, manual];
+  expect(mergeMessages(streamed, { message_events: [proof] })).toEqual([proof, manual]);
+  expect(mergeMessages(streamed, { message_events: [{ ...proof, run_id: "replaced" }] })).toBe(streamed);
+  expect(mergeMessages(streamed, { message_events: [{ ...proof, at: 1 }] })).toBe(streamed);
+
+  const scope = { run_id: "run", conversation_id: "conversation" };
+  const terminalOnly = [{ ...scope, request_id: request, preview: "equal", queued_at: 1, attachments: [] }];
+  const projection = createTranscriptProjection();
+  const rows = (message_events: ActivityEvent[]) =>
+    projection.build(streamed, { ...scope, message_events }, [], [], [], { terminalOnly, terminalScope: scope });
+  expect(rows([])).toMatchObject([
+    { id: `local-${request}`, receipt: "Submitted to terminal" },
+    { id: "s7", receipt: "Sent" },
+    { id: "s8", receipt: "Sent" },
+  ]);
+  expect(rows([proof])).toMatchObject([
+    { id: `local-${request}`, receipt: "Submitted to terminal" },
+    { id: "s8", receipt: "Sent" },
+  ]);
 });
 
 it("keeps Claude's queued file receipt across reload without matching equal native text", () => {

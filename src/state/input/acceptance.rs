@@ -333,11 +333,16 @@ pub(in crate::state) fn pending_receipt_of(record: &Value) -> Option<Value> {
 /// Join a confirmed terminal submission to the native turn witnessed by
 /// Send while it still held the input lock. This is Activity
 /// provenance only. It does not settle unknown input or change a receipt.
+pub(in crate::state) enum CodexTerminalPrompt {
+    Bound(String),
+    AppendCandidate(String),
+}
+
 pub(in crate::state) fn codex_terminal_prompt(
     record: &Value,
     event: &Value,
     previously_seen: &Value,
-) -> Option<String> {
+) -> Option<CodexTerminalPrompt> {
     let submitted = record["input_pending_at"].as_f64()?;
     if record["agent"] != "codex"
         || event["hook_event_name"] != "UserPromptSubmit"
@@ -352,13 +357,22 @@ pub(in crate::state) fn codex_terminal_prompt(
     }
     let turn = codex_turn(event)?;
     let receipt = stored_receipt(record)?;
-    (receipt["status"] == "submitted"
+    if !(receipt["status"] == "submitted"
         && receipt["transport"] == "terminal"
-        && receipt["codex_terminal_turn_id"] == turn
         && receipt.get("origin").is_none()
         && receipt["conversation_id"] == record["conversation_id"]
         && hook_text("codex", event) == receipt["submitted_text"].as_str())
-    .then(|| string(&receipt, "request_id").to_owned())
+    {
+        return None;
+    }
+    let request = string(&receipt, "request_id");
+    if receipt["codex_terminal_turn_id"] == turn {
+        Some(CodexTerminalPrompt::Bound(request.to_owned()))
+    } else if receipt["codex_terminal_append_candidate_turn"] == turn {
+        Some(CodexTerminalPrompt::AppendCandidate(request.to_owned()))
+    } else {
+        None
+    }
 }
 
 /// Claim the first matching native hook while this exact guarded request

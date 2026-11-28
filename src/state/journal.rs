@@ -328,6 +328,10 @@ fn child_policy_notice_tombstone_and_event_commit_together() {
 }
 
 fn event_db_at(root: &Path) -> Result<Connection> {
+    event_db_with_timeout(root, std::time::Duration::from_secs(3))
+}
+
+fn event_db_with_timeout(root: &Path, timeout: std::time::Duration) -> Result<Connection> {
     private_dir(root)?;
     let path = root.join("events.sqlite3");
     // Never close a raw descriptor of the live journal on Unix: it would drop
@@ -348,7 +352,7 @@ fn event_db_at(root: &Path) -> Result<Connection> {
     let db = Connection::open(&path).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     crate::sqlite_file::bind(&db, identity).map_err(|e| e.to_string())?;
-    db.busy_timeout(std::time::Duration::from_secs(3))
+    db.busy_timeout(timeout)
         .map_err(|e| e.to_string())?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, name TEXT, conversation TEXT, payload TEXT);
         CREATE INDEX IF NOT EXISTS events_session ON events(name, conversation, seq);
@@ -396,7 +400,7 @@ pub(super) fn log_event(record: &Value, event: &Value) -> Result<()> {
 
 pub(super) fn log_event_with_send(
     record: &Value, event: &Value, claude_request: Option<&str>, kimi_request: Option<&str>,
-    codex_terminal_request: Option<&str>,
+    codex_terminal_request: Option<&input::acceptance::CodexTerminalPrompt>,
 ) -> Result<()> {
     // Kimi's heartbeat and Claude's model switch change state, not Activity;
     // the model selector shows the switch.
@@ -428,9 +432,15 @@ pub(super) fn log_event_with_send(
         }
     }
     retain_message_text(&mut data, event);
-    if let Some(request) = codex_terminal_request {
-        data["codex_terminal_request_id"] = json!(request);
-        data["conversation_id"] = record["conversation_id"].clone();
+    match codex_terminal_request {
+        Some(input::acceptance::CodexTerminalPrompt::Bound(request)) => {
+            data["codex_terminal_request_id"] = json!(request);
+            data["conversation_id"] = record["conversation_id"].clone();
+        }
+        Some(input::acceptance::CodexTerminalPrompt::AppendCandidate(request)) => {
+            data["codex_terminal_append_candidate"] = json!(request);
+        }
+        None => (),
     }
     if record["agent"] == "claude" && event["hook_event_name"] == "UserPromptSubmit"
         && string(&data, "agent_id").is_empty()
@@ -498,6 +508,45 @@ pub(super) fn log_event_with_send(
     transaction.commit().map_err(|e| e.to_string())?;
     crate::analytics::native::collect(&root(), record, event);
     crate::analytics::adapters::hook(&root(), record, event);
+    Ok(())
+}
+
+/// A synchronous native prompt hook can finish before Codex appends its user
+/// input. Promote the exact hook row only after Send witnesses that append.
+pub(super) fn bind_codex_terminal_append(
+    record: &Value, request: &str, enter_at: f64, append_at: f64,
+) -> Result<()> {
+    let db = event_db_with_timeout(&root(), std::time::Duration::ZERO)?;
+    let name = journal_name(record);
+    let conversation = string(record, "conversation_id");
+    let mut search = db.prepare(
+        "SELECT seq,payload FROM (SELECT seq,payload FROM events
+          WHERE name=?1 AND conversation=?2 ORDER BY seq DESC LIMIT 64)
+          WHERE json_extract(payload,'$.codex_terminal_append_candidate')=?3 LIMIT 2"
+    ).map_err(|e| e.to_string())?;
+    let mut rows = search.query(params![name, conversation, request]).map_err(|e| e.to_string())?;
+    let Some(row) = rows.next().map_err(|e| e.to_string())? else { return Ok(()); };
+    let seq: i64 = row.get(0).map_err(|e| e.to_string())?;
+    let original: String = row.get(1).map_err(|e| e.to_string())?;
+    if rows.next().map_err(|e| e.to_string())?.is_some() {
+        return Ok(());
+    }
+    drop(rows);
+    drop(search);
+    let mut data: Value = serde_json::from_str(&original).map_err(|e| e.to_string())?;
+    if data["run_id"] != record["run_id"]
+        || data["type"] != "UserPromptSubmit"
+        || !data["at"].as_f64().is_some_and(|at| (enter_at..=append_at).contains(&at))
+    {
+        return Ok(());
+    }
+    data["codex_terminal_request_id"] = json!(request);
+    data["conversation_id"] = json!(conversation);
+    if let Some(fields) = data.as_object_mut() {
+        fields.remove("codex_terminal_append_candidate");
+    }
+    db.execute("UPDATE events SET payload=?1 WHERE seq=?2 AND name=?3 AND conversation=?4 AND payload=?5",
+        params![data.to_string(), seq, name, conversation, original]).map_err(|e| e.to_string())?;
     Ok(())
 }
 
