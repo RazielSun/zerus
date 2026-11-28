@@ -1354,7 +1354,6 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
                 val tracked = QuestionTracking.remember(messageState, frame.target, frame.questions)
                 if (tracked != messageState) editState { state -> QuestionTracking.remember(state, frame.target, frame.questions) }
                 observeContext(frame)
-                observeScheduledSettings(frame)
                 restoreHistory(frame.target)
                 val window=historyWindows[frame.target.key]
                 if(window?.atHead==true && !olderLoading && frame.observedAt>0 && frame.observedAt!=lastHistoryObservation) {
@@ -1445,32 +1444,36 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         val authorized=messageState.sessionActions.filter { it.operation == "settings" && it.status == "scheduled" && (it.applyAttemptId.isBlank() || scheduledSettingsRetry.tracks(it)) && it.pendingId.isNotBlank() &&
             runCatching { JSONObject(it.arguments).string("expected_pending_id").isBlank() }.getOrDefault(false) }
         if(authorized.isEmpty()) return
-        val candidates=mutableListOf<Triple<Connection,SessionAction,Target>>()
+        val candidates=mutableListOf<Pair<Connection,ScheduledSettingsRoute>>()
         for(connection in connections.filter { c -> authorized.any { it.target.connectionId==c.id } }) {
             val computers=runCatching { api.computers(connection).optJSONArray("computers")?.objects().orEmpty() }.getOrNull() ?: continue
             for(intent in authorized.filter { it.target.connectionId==connection.id }) {
-                val liveRoute=ScheduledSettingsRoute.liveTarget(intent,connection.id,computers) ?: continue
-                candidates+=Triple(connection,intent,liveRoute)
+                val liveRoute=ScheduledSettingsRoute.find(intent,connection.id,computers) ?: continue
+                candidates+=connection to liveRoute
             }
         }
-        val chosen=scheduledReadScheduler.choose(candidates.map { it.third },android.os.SystemClock.elapsedRealtime())
+        val chosen=scheduledReadScheduler.choose(candidates.map { it.second.target },android.os.SystemClock.elapsedRealtime())
         for(target in chosen) {
-            val (connection,intent,_)=candidates.first { it.third==target }
+            val scoped=candidates.filter { it.second.target==target }
+            val (connection,route)=scoped.first()
+            val intent=route.intent
             val frame=runCatching { inspectOnce(connection,target).await() }
             scheduledReadScheduler.result(target,android.os.SystemClock.elapsedRealtime(),frame.isSuccess)
             val inspected=frame.getOrNull() ?: continue
-            if (!ScheduledSettingsRoute.matchesInspection(target,inspected.raw)) continue
+            if (!route.admits(inspected.target,inspected.raw)) continue
             if(inspected.raw.string("pending_settings_id")!=intent.pendingId) {
-                editState { state -> state.sessionActions.find { it.requestId==intent.requestId && it.applyAttemptId.isBlank() }?.let { state.action(it.copy(status="cancelled",error="Native pending settings changed; the old intent was not applied.")) } ?: state }
+                editState { state -> state.sessionActions.find { it==intent && it.applyAttemptId.isBlank() }?.let { state.action(it.copy(status="cancelled",error="Native pending settings changed; the old intent was not applied.")) } ?: state }
             }
-            observeScheduledSettings(inspected)
+            observeScheduledSettings(inspected,scoped.map { it.second })
         }
     }
-    private fun observeScheduledSettings(frame: Frame) {
+    private fun observeScheduledSettings(frame: Frame, routes: List<ScheduledSettingsRoute>) {
         val raw=frame.raw;val pending=raw.string("pending_settings_id")
         if(pending.isBlank() || frame.settingsInspectionStartNanos<=0) return
         val online=connections.any { it.id==frame.target.connectionId } && machines.any { it.connectionId==frame.target.connectionId && it.id==frame.target.computerId && it.online }
-        val authorized=messageState.sessionActions.lastOrNull { action -> action.operation == "settings" && action.status == "scheduled" && action.pendingId == pending &&
+        val admitted=routes.filter { it.admits(frame.target,raw) }.mapTo(mutableSetOf()) { it.intent }
+        val authorized=messageState.sessionActions.lastOrNull { action -> action in admitted &&
+            action.operation == "settings" && action.status == "scheduled" && action.pendingId == pending &&
             (action.applyAttemptId.isBlank() || scheduledSettingsRetry.tracks(action)) &&
             runCatching { JSONObject(action.arguments).string("expected_pending_id").isBlank() }.getOrDefault(false) &&
             action.target.sameLiveSession(frame.target) } ?: return

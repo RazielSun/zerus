@@ -24,7 +24,7 @@ class ScheduledSettingsRouteTest {
     @Test fun renamedRowYieldsTheLiveLabelNotTheStoredLabel() {
         val stored = intent("old-label", id)
         val computers = listOf(computer(JSONArray().put(row("renamed", id))))
-        val live = ScheduledSettingsRoute.liveTarget(stored, connectionId, computers)
+        val live = ScheduledSettingsRoute.find(stored, connectionId, computers)?.target
         assertNotNull(live)
         assertEquals("renamed", live!!.session)
         assertEquals(id, live.sessionId)
@@ -34,34 +34,34 @@ class ScheduledSettingsRouteTest {
 
     @Test fun idlessFirstAttemptKeepsExactLabelMatching() {
         val stored = intent("old-label", "")
-        val same = ScheduledSettingsRoute.liveTarget(stored, connectionId, listOf(computer(JSONArray().put(row("old-label", "")))))
+        val same = ScheduledSettingsRoute.find(stored, connectionId, listOf(computer(JSONArray().put(row("old-label", "")))))?.target
         assertNotNull(same)
         assertEquals("old-label", same!!.session)
         // Two empty IDs never count as equal: a different label is refused.
-        val different = ScheduledSettingsRoute.liveTarget(stored, connectionId, listOf(computer(JSONArray().put(row("other-label", "")))))
+        val different = ScheduledSettingsRoute.find(stored, connectionId, listOf(computer(JSONArray().put(row("other-label", "")))))
         assertNull(different)
     }
 
     @Test fun retryKeepsTheExactRunWhileFirstApplyAdmitsANewRun() {
         val retry = intent("old-label", id).copy(applyAttemptId = "child")
-        assertNotNull(ScheduledSettingsRoute.liveTarget(retry, connectionId, listOf(computer(JSONArray().put(row("renamed", id, run = "run"))))))
-        assertNull(ScheduledSettingsRoute.liveTarget(retry, connectionId, listOf(computer(JSONArray().put(row("renamed", id, run = "new-run"))))))
+        assertNotNull(ScheduledSettingsRoute.find(retry, connectionId, listOf(computer(JSONArray().put(row("renamed", id, run = "run"))))))
+        assertNull(ScheduledSettingsRoute.find(retry, connectionId, listOf(computer(JSONArray().put(row("renamed", id, run = "new-run"))))))
         val first = intent("old-label", id).copy(applyAttemptId = "")
-        assertNotNull(ScheduledSettingsRoute.liveTarget(first, connectionId, listOf(computer(JSONArray().put(row("renamed", id, run = "new-run"))))))
+        assertNotNull(ScheduledSettingsRoute.find(first, connectionId, listOf(computer(JSONArray().put(row("renamed", id, run = "new-run"))))))
     }
 
     @Test fun twoEligibleLabelsForOneIdentityRefuseBothFirstApplyAndRetry() {
         val retry = intent("old-label", id)
         val rows = JSONArray().put(row("renamed", id)).put(row("another-label", id))
         val computers = listOf(computer(rows))
-        assertNull(ScheduledSettingsRoute.liveTarget(retry, connectionId, computers))
-        assertNull(ScheduledSettingsRoute.liveTarget(retry.copy(applyAttemptId = ""), connectionId, computers))
+        assertNull(ScheduledSettingsRoute.find(retry, connectionId, computers))
+        assertNull(ScheduledSettingsRoute.find(retry.copy(applyAttemptId = ""), connectionId, computers))
     }
 
     @Test fun firstApplyAfterResumeNeedsTheNativeInspectionId() {
         val first = intent("old-label", id).copy(applyAttemptId = "")
         val ready = row("renamed", id, run = "new-run")
-        val target = requireNotNull(ScheduledSettingsRoute.liveTarget(first, connectionId, listOf(computer(JSONArray().put(ready)))))
+        val target = requireNotNull(ScheduledSettingsRoute.find(first, connectionId, listOf(computer(JSONArray().put(ready))))).target
         assertTrue(ScheduledSettingsRoute.matchesInspection(target, ready))
         val missingId = JSONObject(ready.toString()).apply { remove("session_id") }
         assertFalse(ScheduledSettingsRoute.matchesInspection(target, missingId))
@@ -71,10 +71,44 @@ class ScheduledSettingsRouteTest {
 
         val legacy = first.copy(target = first.target.copy(sessionId = ""))
         val legacyReady = row(legacy.target.session, "", run = "new-run").apply { remove("session_id") }
-        val legacyRoute = requireNotNull(ScheduledSettingsRoute.liveTarget(legacy, connectionId,
-            listOf(computer(JSONArray().put(legacyReady)))))
+        val legacyRoute = requireNotNull(ScheduledSettingsRoute.find(legacy, connectionId,
+            listOf(computer(JSONArray().put(legacyReady))))).target
         assertTrue(ScheduledSettingsRoute.matchesInspection(legacyRoute, legacyReady))
         assertFalse(ScheduledSettingsRoute.matchesInspection(legacyRoute, missingId))
+    }
+
+    @Test fun verifiedForegroundFrameCannotPostSettingsWithTwoEligibleLabels() = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"request_id":"apply"}"""))
+        server.start()
+        try {
+            val connection = Connection(connectionId, "label", server.url("/").toString(), "fixture")
+            val api = RelayApi(OkHttpClient())
+            val first = intent("old-label", id).copy(applyAttemptId = "")
+            val accepted = row("renamed", id)
+            val duplicate = row("another-label", id)
+            suspend fun inspectAndPost(catalog: JSONArray, raw: JSONObject) {
+                val frame = first.target.copy(session = raw.string("name"))
+                val inspected = JSONObject(raw.toString()).put("pending_settings_id", first.pendingId).put("settings_apply_when", "now")
+                assertTrue(ScheduledSettingsRoute.matchesInspection(frame, inspected))
+                val route = ScheduledSettingsRoute.find(first, connectionId, listOf(computer(catalog))) ?: return
+                if (route.admits(frame, inspected)) {
+                    val args = JSONObject(first.arguments).put("expected_pending_id", first.pendingId)
+                    api.submit(connection, route.target, "settings", args, "apply", SendAttempt())
+                }
+            }
+
+            val ambiguous = JSONArray().put(accepted).put(duplicate)
+            inspectAndPost(ambiguous, accepted)
+            inspectAndPost(ambiguous, duplicate)
+            assertEquals(0, server.requestCount)
+
+            inspectAndPost(JSONArray().put(accepted), accepted)
+            assertEquals(1, server.requestCount)
+            assertEquals("renamed", JSONObject(server.takeRequest().body.readUtf8()).getString("session"))
+        } finally {
+            server.shutdown()
+        }
     }
 
     @Test fun relayPostsTheLiveLabelNotTheStoredLabel() = runBlocking {
