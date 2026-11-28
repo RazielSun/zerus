@@ -22,7 +22,7 @@ afterEach(() => { dispose?.(); document.body.replaceChildren(); vi.restoreAllMoc
 function skipFixture() {
   const head: OutboxItem = { handle: 7, request_id: "original", run_id: "run", conversation_id: "conversation",
     state: "unknown", preview: "Original text", can_check_delivery: true };
-  const follower: OutboxItem = { ...head, request_id: "follower", state: "waiting", can_check_delivery: false,
+  const follower: OutboxItem = { ...head, request_id: "follower", preview: "Follower text", state: "waiting", can_check_delivery: false,
     blockedBy: { requestId: head.request_id, preview: head.preview } };
   const rows = () => [head, follower];
   vi.spyOn(composer, "waitingMessages").mockImplementation(rows);
@@ -47,6 +47,7 @@ it("shows the Unknown blocking original and safe recovery without blaming follow
   expect(stamps()).toHaveLength(2);
   expect(stamps()[1].getAttribute("title")).toBeNull();
   expect(f.host.textContent).toContain("Waiting on the first queued message (delivery not confirmed): Original text");
+  expect(f.host.textContent).not.toContain("Waiting on the first queued message (delivery not confirmed): Follower text");
   expect([...f.host.querySelectorAll("button")].filter(button => button.textContent === "Check delivery")).toHaveLength(1);
   expect(f.skip().textContent).toBe("Skip and continue…");
   expect(f.rows()).toEqual([f.head, f.follower]);
