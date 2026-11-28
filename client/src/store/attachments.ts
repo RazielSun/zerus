@@ -19,9 +19,9 @@ export interface PreviewPort {
 
 export type PreviewState = { kind: "loading" } | { kind: "ready"; url: string; fetched: Fetched } | { kind: "failed" };
 
-/** One file of one message of one conversation on one computer (the Fetcher's key). */
-const keyOf = (computer: string, r: AttachmentRef) =>
-  JSON.stringify([computer, r.name, r.conversation_id, r.archive_id, r.agent_id, r.request_id, r.index]);
+/** An exact receipt route. A changed local image gets its own read generation. */
+const keyOf = (computer: string, r: AttachmentRef, generation?: string) =>
+  JSON.stringify([computer, r.name, r.conversation_id, r.archive_id, r.agent_id, r.request_id, r.index, generation]);
 
 export function createPreviews(port: PreviewPort) {
   const [states, setStates] = createStore<Record<string, PreviewState | undefined>>({});
@@ -54,18 +54,18 @@ export function createPreviews(port: PreviewPort) {
   }
 
   return {
-    state: (computer: string, ref: AttachmentRef): PreviewState => states[keyOf(computer, ref)] ?? { kind: "loading" },
+    state: (computer: string, ref: AttachmentRef, generation?: string): PreviewState => states[keyOf(computer, ref, generation)] ?? { kind: "loading" },
     /** A view shows the thumbnail. */
-    show(computer: string, ref: AttachmentRef) {
-      const key = keyOf(computer, ref);
+    show(computer: string, ref: AttachmentRef, generation?: string) {
+      const key = keyOf(computer, ref, generation);
       const entry = shown.get(key);
       if (entry) { entry.views++; return; }
       shown.set(key, { computer, ref, views: 1, retried: false });
       void load(key);
     },
     /** A view no longer shows it; the last one unpins its copy and forgets it. */
-    hide(computer: string, ref: AttachmentRef) {
-      const key = keyOf(computer, ref);
+    hide(computer: string, ref: AttachmentRef, generation?: string) {
+      const key = keyOf(computer, ref, generation);
       const entry = shown.get(key);
       if (!entry || --entry.views > 0) return;
       shown.delete(key);
@@ -73,8 +73,8 @@ export function createPreviews(port: PreviewPort) {
       put(key, undefined);
     },
     /** The image could not load the cached copy: read it once more, then show none. */
-    failed(computer: string, ref: AttachmentRef) {
-      const key = keyOf(computer, ref);
+    failed(computer: string, ref: AttachmentRef, generation?: string) {
+      const key = keyOf(computer, ref, generation);
       const entry = shown.get(key);
       if (!entry) return;
       if (entry.retried) { put(key, { kind: "failed" }); return; }

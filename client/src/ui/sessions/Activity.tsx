@@ -11,7 +11,7 @@ import { activityAnchorSeq, activityNearestRow, activityPositionCursor, activity
 import { ActivityHeights, activityMeasureWindow, activityOverscan, createActivityResize, syncActivityHeights } from "./activity-heights";
 import { searchPreview, clearSearchPreview } from "../../store/searchSelection";
 import { SearchHighlight } from "./SearchHighlight";
-import { For, Show, batch, createContext, createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack, useContext, type JSX } from "solid-js";
+import { For, Show, batch, createContext, createEffect, createMemo, createSignal, createUniqueId, on, onCleanup, onMount, untrack, useContext, type JSX } from "solid-js";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { createImageHandoff, fittedImage } from "./attachment-image";
 import { attachmentFetch, attachmentMedia, attachmentOpen, attachmentPin, attachmentUnpin, copyVerbatim, inTauri } from "../../bridge";
@@ -404,13 +404,9 @@ const openAttachment = createOpen({
  */
 function AttachmentCard(props: { file: ItemAttachment; scope?: AttachmentScope }) {
   const target = createMemo(() => cardTarget(props.file, props.scope), undefined, { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
-  // An image's thumbnail reads its file while the card shows (ActivityView.cpp:2126-2131).
-  const isImage = () => props.file.image;
-  createEffect(on([target, isImage], ([now, image]) => {
-    if (!now || !image) return;
-    previews.show(now.computer, now.ref);
-    onCleanup(() => previews.hide(now.computer, now.ref));
-  }));
+  const isImage = createMemo(() => props.file.image);
+  const localPath = () => isImage() ? props.file.preview_path : undefined;
+  const [receiptGeneration, setReceiptGeneration] = createSignal<string>();
   const handoff = createImageHandoff();
   const cardIdentity = () => ({
     request: props.file.request_id,
@@ -418,35 +414,46 @@ function AttachmentCard(props: { file: ItemAttachment; scope?: AttachmentScope }
     name: props.file.name,
     mime: props.file.mime,
     meta: props.file.meta,
-    preview: props.file.preview_path,
+    preview: localPath(),
     target: target(),
   });
   let lastLocalPath: string | undefined;
   createEffect(on(cardIdentity, (now, previous) => {
-    const localChanged = !!lastLocalPath && !!now.preview && now.preview !== lastLocalPath;
+    const localChanged = !!previous && !!now.preview && now.preview !== lastLocalPath;
     if (now.preview) lastLocalPath = now.preview;
-    if (!previous) return;
-    const sameMetadata = now.name === previous.name && now.mime === previous.mime && now.meta === previous.meta;
-    const sameSlot = now.index === previous.index
-      || (previous.index < 0 && now.index >= 0) || (previous.index >= 0 && now.index < 0);
-    const bindingOnly = sameMetadata && sameSlot && now.request !== previous.request
-      && (!now.request || !previous.request)
-      && Boolean(now.target) !== Boolean(previous.target);
-    const sameTarget = JSON.stringify(now.target) === JSON.stringify(previous.target);
-    if (localChanged || !sameMetadata
-      || (!bindingOnly && (!sameSlot || now.request !== previous.request || !sameTarget))) handoff.reset();
+    let reset = false;
+    if (previous) {
+      const sameMetadata = now.name === previous.name && now.mime === previous.mime && now.meta === previous.meta;
+      const sameSlot = now.index === previous.index
+        || (previous.index < 0 && now.index >= 0) || (previous.index >= 0 && now.index < 0);
+      const bindingOnly = sameMetadata && sameSlot && now.request !== previous.request
+        && (!now.request || !previous.request)
+        && Boolean(now.target) !== Boolean(previous.target);
+      const sameTarget = JSON.stringify(now.target) === JSON.stringify(previous.target);
+      reset = localChanged || !sameMetadata || (!bindingOnly && (!sameSlot || now.request !== previous.request || !sameTarget));
+    }
+    if (reset) handoff.reset();
+    if (localChanged) {
+      // Another view can still be using the old read for the same receipt.
+      setReceiptGeneration(createUniqueId());
+    }
+    if (now.preview && (reset || now.preview !== previous?.preview)) handoff.local(convertFileSrc(now.preview, "zerus-file"));
   }));
-  const localPath = () => isImage() ? props.file.preview_path : undefined;
+  // The thumbnail reads its file while the card shows (ActivityView.cpp:2126-2131).
+  createEffect(on([target, isImage, receiptGeneration], ([now, image, generation]) => {
+    if (!now || !image) return;
+    previews.show(now.computer, now.ref, generation);
+    onCleanup(() => previews.hide(now.computer, now.ref, generation));
+  }));
   createEffect(on(localPath, (path) => {
-    if (!path) { void handoff.local(undefined); return; }
+    if (!path) return;
     // Retain the immutable local copy while this row shows it.
     attachmentPin(path);
-    void handoff.local(convertFileSrc(path, "zerus-file"));
     onCleanup(() => attachmentUnpin(path));
   }));
   const remote = () => {
     const now = target();
-    return now && isImage() ? previews.state(now.computer, now.ref) : undefined;
+    return now && isImage() ? previews.state(now.computer, now.ref, receiptGeneration()) : undefined;
   };
   createEffect(on([target, remote], ([, state]) => {
     handoff.remote(state?.kind === "ready" ? state.url : undefined);
@@ -458,7 +465,7 @@ function AttachmentCard(props: { file: ItemAttachment; scope?: AttachmentScope }
   const thumbnailError = (url: string, image: HTMLImageElement) => {
     if (!handoff.broken(url, () => image.isConnected)) return;
     const now = target(), state = remote();
-    if (now && state?.kind === "ready" && state.url === url) previews.failed(now.computer, now.ref);
+    if (now && state?.kind === "ready" && state.url === url) previews.failed(now.computer, now.ref, receiptGeneration());
   };
   const image = (source: string) => <img src={source}
     style={{ ...fittedImage(size()), display: handoff.url() === source ? undefined : "none" }} alt=""

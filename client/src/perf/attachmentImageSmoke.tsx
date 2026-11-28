@@ -10,10 +10,19 @@ const path = `cache/${"a".repeat(64)}/pasted-image.png`;
 const secondPath = `cache/${"b".repeat(64)}/second-image.png`;
 const recordedPath = `cache/${"c".repeat(64)}/recorded-image.png`;
 const replacementLocalPath = `cache/${"d".repeat(64)}/second-image.png`;
+const changedDigestPath = `cache/${"e".repeat(64)}/pasted-image.png`;
+const freshReceiptPath = `cache/${"f".repeat(64)}/recorded-image.png`;
 let holdFetch = false;
 let failFetch = false;
 let failedReads = 0;
+let racingReads = 0;
 let releaseFetch: (() => void) | undefined;
+function takeHeldFetch() {
+  const release = releaseFetch;
+  releaseFetch = undefined;
+  if (!release) throw new Error(`the receipt was not held at ${stage}`);
+  return release;
+}
 const internals = {
   convertFileSrc(value: string, protocol: string) {
     return `${protocol}://localhost/${value.split("/").map(encodeURIComponent).join("/")}`;
@@ -21,7 +30,8 @@ const internals = {
   invoke(command: string, args: Record<string, unknown>) {
     if (command === "attachment_fetch") {
       const request = (args.file as { request_id?: string }).request_id;
-      const selected = request === "synthetic-image-request-b" ? secondPath : recordedPath;
+      let selected = request === "synthetic-image-request-b" ? secondPath : recordedPath;
+      if (request === "synthetic-racing-receipt" && ++racingReads > 1) selected = freshReceiptPath;
       const answer = { path: selected, name: "pasted-image.png", mime: "image/png", bytes: 87, thumbnail: true, image_size: { width: 160, height: 100 } };
       if (failFetch) {
         failFetch = false;
@@ -79,8 +89,7 @@ async function run() {
   }
   if (!releaseFetch) throw new Error("the bound attachment was not fetched");
   if (root.querySelector(".att-card") !== sentCard || root.querySelector(".att-thumb img") !== sentImage) throw new Error("binding the receipt replaced the working local image");
-  releaseFetch();
-  releaseFetch = undefined;
+  takeHeldFetch()();
   await decoded();
   stage = "native echo";
   setItem({ ...item(), attachments: [file] });
@@ -89,7 +98,7 @@ async function run() {
   dispose();
   root.replaceChildren();
   stage = "reopen";
-  render(() => <OutgoingMessage item={item()} scope={scope} />, root);
+  const disposeReopened = render(() => <OutgoingMessage item={item()} scope={scope} />, root);
   await decoded(recordedPath);
   stage = "same-mount replacement";
   const reusedCard = root.querySelector(".att-card")!;
@@ -99,6 +108,38 @@ async function run() {
   setItem({ ...item(), attachments: [{ ...file, name: "second-image.png", caption: "[Image #1] second-image.png", request_id: "synthetic-image-request-b", own: true, preview_path: replacementLocalPath }] });
   await decoded(replacementLocalPath);
   if (root.querySelector(".att-card") !== reusedCard) throw new Error("a new local digest replaced the card node");
-  report({ failures: [], sent_image: true, held_receipt: true, native_echo: true, reopened: true, same_mount_replacement: true, local_digest_replacement: true });
+
+  disposeReopened();
+  stage = "receipt held for original local digest";
+  const racingFile = { ...file, request_id: "synthetic-racing-receipt", own: true, preview_path: path };
+  holdFetch = true;
+  setItem({ ...item(), attachments: [racingFile] });
+  render(() => <OutgoingMessage item={item()} scope={scope} />, root);
+  await decoded();
+  const releaseStale = takeHeldFetch();
+  // A second Activity view can keep the original shared receipt read alive.
+  const sharedHost = document.createElement("div");
+  document.body.append(sharedHost);
+  const sharedItem = { ...item(), attachments: [{ ...file, request_id: racingFile.request_id }] };
+  const disposeShared = render(() => <OutgoingMessage item={sharedItem} scope={scope} />, sharedHost);
+
+  stage = "receipt pending across local digest change";
+  holdFetch = true;
+  setItem({ ...item(), attachments: [{ ...racingFile, preview_path: changedDigestPath }] });
+  await decoded(changedDigestPath);
+  releaseStale();
+  await sleep(30);
+  const images = [...root.querySelectorAll<HTMLImageElement>(".att-thumb img")];
+  const replacement = images.find(node => node.getAttribute("src") === internals.convertFileSrc(changedDigestPath, "zerus-file"));
+  if (!replacement) throw new Error("the replacement image disappeared");
+  replacement.dispatchEvent(new Event("error"));
+  const staleUrl = internals.convertFileSrc(recordedPath, "zerus-file");
+  if (images.some(node => node.getAttribute("src") === staleUrl)) throw new Error("the old receipt crossed into the new digest generation");
+  if (racingReads !== 2) throw new Error("the new generation did not admit its own receipt read");
+  takeHeldFetch()();
+  await decoded(freshReceiptPath);
+  disposeShared();
+  sharedHost.remove();
+  report({ failures: [], sent_image: true, held_receipt: true, native_echo: true, reopened: true, same_mount_replacement: true, local_digest_replacement: true, stale_receipt_dropped: true });
 }
 void run().catch(error => report({ failures: [String(error)] }));
