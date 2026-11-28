@@ -28,6 +28,11 @@ export function createImageHandoff() {
   };
   return {
     url,
+    reset() {
+      sources.length = 0;
+      failed.clear();
+      setUrl(undefined);
+    },
     local: offer,
     remote: offer,
     broken(value: string, current: () => boolean): boolean {

@@ -56,6 +56,19 @@ describe('stable sent-image presentation',()=>{
    } finally { dispose(); }
   });
  });
+ it('resets every source and stale error when a reused card changes attachments',()=>{
+  createRoot(dispose=>{
+   const handoff=createImageHandoff();
+   try {
+    handoff.local('a');handoff.remote('recorded-a');
+    handoff.reset();
+    handoff.remote('b');
+    expect(handoff.url()).toBe('b');
+    expect(handoff.broken('a',()=>true)).toBe(false);
+    expect(handoff.url()).toBe('b');
+   } finally { dispose(); }
+  });
+ });
  it('does not let a failed local copy replace a working recorded source',()=>{
   createRoot(dispose=>{
    const handoff=createImageHandoff();
