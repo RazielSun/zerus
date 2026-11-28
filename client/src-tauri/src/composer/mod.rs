@@ -2506,6 +2506,18 @@ pub(crate) mod tests {
         );
 
         let view = c.current().unwrap();
+        // The writer must not finish the first revision before both edits
+        // are queued. Dropping release on a failed assertion also frees it.
+        let (release, gate) = std::sync::mpsc::channel();
+        store.index(
+            IndexPage {
+                limit: 1,
+                before: None,
+            },
+            move |_| {
+                let _ = gate.recv();
+            },
+        );
         let superseded = c.edit_saved(
             view.handle,
             view.rev + 1,
@@ -2522,8 +2534,13 @@ pub(crate) mod tests {
             0,
             0,
         );
+        release.send(()).unwrap();
         assert!(superseded.blocking_recv().unwrap().is_err());
         store.flush();
+        assert_eq!(
+            read_draft(&root.join("drafts"), KEY).draft.draft.text,
+            "newer edit"
+        );
 
         c.lock().composers.get_mut(KEY).unwrap().outbox_damaged = true;
         let failed = c.edit_saved(
