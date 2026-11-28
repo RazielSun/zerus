@@ -57,7 +57,7 @@ fn stop(
     dry: bool,
     scope: Option<&session_action::Scope>,
 ) -> Result<i32> {
-    let (original, marker, terminal, tree) = {
+    let (original, marker, terminal, tree, signal_issue) = {
         let _guard = lock(None)?;
         let mut record = read(name)?;
         terminating::check_mutation(&record)?;
@@ -111,12 +111,12 @@ fn stop(
             scope.changing();
         }
         write(&mut record)?;
-        tree.request_normal_stop()?;
-        (record, (marker, pause_owner), terminal, tree)
+        let signal_issue = tree.request_normal_stop();
+        (record, (marker, pause_owner), terminal, tree, signal_issue)
     };
     // The supervisor and final hooks must be able to record exit while the
     // original marker prevents a concurrent write or automatic archive.
-    tree.wait_normal_exit()?;
+    tree.wait_normal_exit(signal_issue)?;
     terminal.settle()?;
     let _guard = lock(None)?;
     let mut record = read(name)?;

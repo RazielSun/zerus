@@ -277,20 +277,30 @@ impl Termination {
     /// Ask the pinned original tree to exit together. Restore only the
     /// temporary suspensions we issued and leave the terminal intact while
     /// any of these processes may still be running.
-    pub(in crate::state) fn request_normal_stop(&mut self) -> Result<()> {
-        for frozen in self.processes.values() {
-            frozen.process.terminate()?;
-        }
-        for frozen in self.processes.values_mut() {
-            if frozen.resume_on_drop {
-                frozen.process.resume()?;
-                frozen.resume_on_drop = false;
+    pub(in crate::state) fn request_normal_stop(&mut self) -> Option<String> {
+        // A process can exit during this handoff. An unavailable read for one
+        // pin must neither prove exit nor leave the other original pins suspended.
+        let mut issue = None;
+        for (&pid, frozen) in &self.processes {
+            if let Err(error) = frozen.process.terminate() {
+                issue.get_or_insert_with(|| format!("SIGTERM for original PID {pid}: {error}"));
             }
         }
-        Ok(())
+        for (&pid, frozen) in &mut self.processes {
+            if !frozen.resume_on_drop {
+                continue;
+            }
+            match frozen.process.resume() {
+                Ok(()) => frozen.resume_on_drop = false,
+                Err(error) => {
+                    issue.get_or_insert_with(|| format!("Restoring original PID {pid}: {error}"));
+                }
+            }
+        }
+        issue
     }
 
-    pub(in crate::state) fn wait_normal_exit(&self) -> Result<()> {
+    pub(in crate::state) fn wait_normal_exit(&self, signal_issue: Option<String>) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline && crate::platform::shutdown_signal() == 0 {
             if self.processes.values().all(|frozen| {
@@ -309,6 +319,10 @@ impl Termination {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        Err("Stop was not confirmed. The original binding and terminal were kept.".into())
+        let detail = "Stop was not confirmed. The original binding and terminal were kept.";
+        Err(match signal_issue {
+            Some(issue) => format!("{detail} {issue}"),
+            None => detail.into(),
+        })
     }
 }
