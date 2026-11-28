@@ -231,8 +231,12 @@ internal class EncryptedConversationFiles(
             val next = SessionIdentityRebind.target(entry.target, sessions)
             if (next == entry.target) continue
             write(next, JSONObject(entry.raw), entry.observedAt, generation(next.connectionId))
-            // Keep the source until the destination write is verified by a read-back.
-            if (name(next) != file.name && decode(File(root, name(next)))?.target?.sameDurableIdentity(next) == true) {
+            // Delete the source only after a verified copy of THIS source (same content) or a
+            // destination at least as fresh as the source; a declined write must never delete it.
+            val destination = File(root, name(next))
+            val dest = if (name(next) != file.name) decode(destination) else null
+            if (dest != null && dest.target.sameDurableIdentity(next) &&
+                (dest.raw == entry.raw || dest.observedAt >= entry.observedAt)) {
                 file.delete()
                 synchronized(memoryLock) { memory.remove(entry.target.key) }
                 migrated++

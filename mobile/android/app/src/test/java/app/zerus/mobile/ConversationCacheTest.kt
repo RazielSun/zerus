@@ -217,5 +217,23 @@ class ConversationCacheTest {
         assertEquals(1, root.listFiles()!!.size)
     }
 
+    @Test fun declinedWriteKeepsTheSourceEvenWithAnOlderDestinationPresent() {
+        val sid = "11111111-1111-4111-8111-111111111111"
+        val destination = Target("computer", "new-name", "run", "conversation", "workspace", sessionId = sid)
+        val destRaw = JSONObject().put("name", "new-name").put("run_id", "run").put("conversation_id", "conversation")
+            .put("session_id", sid)
+            .put("events", JSONArray().put(JSONObject().put("type", "UserPromptSubmit").put("seq", 1).put("at", 1).put("detail", "old-destination")))
+        cache.write(destination, destRaw)
+        clock += 10
+        val old = Target("computer", "old-name", "run", "conversation", "workspace")
+        val sourceRaw = JSONObject().put("name", "old-name").put("run_id", "run").put("conversation_id", "conversation")
+            .put("events", JSONArray().put(JSONObject().put("type", "UserPromptSubmit").put("seq", 1).put("at", 1).put("detail", "source")))
+        cache.write(old, sourceRaw)
+        val catalog = listOf(Session(destination, "new-name", "claude", "active", "", "", 0, JSONObject()))
+        assertEquals(0, cache.migrate(catalog))
+        // The source survives: a fresh engine still reads it under the old label.
+        assertNotNull(engine().read(old))
+    }
+
     private fun JSONObject.removeField(name: String): JSONObject = apply { remove(name) }
 }

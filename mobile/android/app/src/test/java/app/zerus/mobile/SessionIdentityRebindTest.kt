@@ -84,6 +84,24 @@ class SessionIdentityRebindTest {
         assertEquals("stale-label", rebound.drafts.single().target.session)
     }
 
+    @Test fun aCompetingRowWithoutAUuidAlsoBlocksRebind() {
+        val oldDraft = Draft(Target("computer", "old-name", "run", "conversation", "workspace"), "saved text")
+        val catalog = listOf(
+            session("computer", "first", "run", "conversation", "11111111-1111-4111-8111-111111111111"),
+            Session(Target("computer", "second", "run", "conversation", "workspace"), "second", "claude", "active", "", "", 0, JSONObject()))
+        val rebound = SessionIdentityRebind.state(MessageState(drafts = listOf(oldDraft)), catalog)
+        assertEquals(oldDraft, rebound.drafts.single())
+        assertEquals("", rebound.drafts.single().target.sessionId)
+    }
+
+    @Test fun composerFindsABoundDraftAcrossRenameByDurableIdentity() {
+        val bound = Draft(Target("computer", "old-label", "run", "conversation", "workspace", sessionId = "11111111-1111-4111-8111-111111111111"), "saved text")
+        val renamed = bound.target.copy(session = "new-label")
+        val found = QuestionPolicies.savedDraft(listOf(bound), renamed, null)
+        assertNotNull(found)
+        assertEquals("saved text", found!!.text)
+    }
+
     @Test fun reusedOldNameGetsNothing() {
         // A legacy draft under (old-name, R1, C1) with no session id.
         val oldDraft = Draft(Target("computer", "old-name", "run-a", "conversation-a", "workspace"), "stale text")

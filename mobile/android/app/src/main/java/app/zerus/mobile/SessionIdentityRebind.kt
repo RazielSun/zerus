@@ -11,7 +11,6 @@ package app.zerus.mobile
  */
 object SessionIdentityRebind {
     private fun index(sessions: List<Session>): Map<String, List<Session>> = sessions
-        .filter { it.target.sessionId.isNotBlank() }
         .groupBy { "${it.target.connectionId}\n${it.target.computerId}\n${it.target.run}\n${it.target.conversation}" }
 
     /** Rebind one target to the catalog session with the same immutable run/conversation, if uniquely proven. */
@@ -19,8 +18,9 @@ object SessionIdentityRebind {
         if (target.sessionId.isNotBlank()) return target // already bound: never change a stored target with its own ID
         val matches = index(sessions)["${target.connectionId}\n${target.computerId}\n${target.run}\n${target.conversation}"]
             ?: return target
-        if (matches.size != 1) return target // ambiguous: more than one row -> no rebind
+        if (matches.size != 1) return target // any competitor (with or without a UUID) -> no rebind
         val catalog = matches.single()
+        if (catalog.target.sessionId.isBlank()) return target // the single row proves no durable ID
         return target.copy(session = catalog.target.session, sessionId = catalog.target.sessionId)
     }
 
