@@ -66,6 +66,24 @@ class SessionIdentityRebindTest {
         assertEquals(oldDraft.attachments, draft.attachments)
     }
 
+    @Test fun duplicateRowsDoNotMoveAStoredDraft() {
+        val oldDraft = Draft(Target("computer", "old-name", "run", "conversation", "workspace"), "saved text")
+        val catalog = listOf(
+            session("computer", "first", "run", "conversation", "11111111-1111-4111-8111-111111111111"),
+            session("computer", "second", "run", "conversation", "22222222-2222-4222-8222-222222222222"))
+        val rebound = SessionIdentityRebind.state(MessageState(drafts = listOf(oldDraft)), catalog)
+        assertEquals(oldDraft, rebound.drafts.single())
+        assertEquals("", rebound.drafts.single().target.sessionId)
+    }
+
+    @Test fun alreadyBoundTargetIsNeverChanged() {
+        val bound = Draft(Target("computer", "stale-label", "run", "conversation", "workspace", sessionId = "11111111-1111-4111-8111-111111111111"), "saved text")
+        val catalog = listOf(session("computer", "fresh-label", "run", "conversation", "11111111-1111-4111-8111-111111111111"))
+        val rebound = SessionIdentityRebind.state(MessageState(drafts = listOf(bound)), catalog)
+        assertEquals(bound, rebound.drafts.single())
+        assertEquals("stale-label", rebound.drafts.single().target.session)
+    }
+
     @Test fun reusedOldNameGetsNothing() {
         // A legacy draft under (old-name, R1, C1) with no session id.
         val oldDraft = Draft(Target("computer", "old-name", "run-a", "conversation-a", "workspace"), "stale text")

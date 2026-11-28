@@ -191,5 +191,31 @@ class ConversationCacheTest {
         assertTrue(migrated!!.contains("kept"))
         assertNull(cache.read(old))
     }
+    @Test fun declinedMigrationKeepsTheLegacyFile() {
+        val old = Target("computer", "old-name", "run", "conversation", "workspace")
+        // A raw record without session_id: the destination write declines its identity check.
+        val history = JSONObject().put("name", "old-name").put("run_id", "run").put("conversation_id", "conversation")
+            .put("events", JSONArray().put(JSONObject().put("type", "UserPromptSubmit").put("seq", 1).put("at", 1).put("detail", "kept")))
+        cache.write(old, history)
+        val catalog = listOf(Session(Target("computer", "new-name", "run", "conversation", "workspace", sessionId = "11111111-1111-4111-8111-111111111111"), "new-name", "claude", "active", "", "", 0, JSONObject()))
+        assertEquals(0, cache.migrate(catalog))
+        // The legacy file is kept on disk and still readable under the old label.
+        assertNotNull(engine().read(old))
+    }
+
+    @Test fun coldRenameKeepsTheSameKeyCacheWhenOnlyTheLabelDiffers() {
+        val old = Target("computer", "old-name", "run", "conversation", "workspace", sessionId = "11111111-1111-4111-8111-111111111111")
+        val history = JSONObject().put("name", "old-name").put("run_id", "run").put("conversation_id", "conversation")
+            .put("session_id", "11111111-1111-4111-8111-111111111111")
+            .put("events", JSONArray().put(JSONObject().put("type", "UserPromptSubmit").put("seq", 1).put("at", 1).put("detail", "kept")))
+        cache.write(old, history)
+        val renamed = old.copy(session = "new-name")
+        val reopened = engine()
+        val read = reopened.read(renamed)
+        assertNotNull(read)
+        assertTrue(read!!.contains("kept"))
+        assertEquals(1, root.listFiles()!!.size)
+    }
+
     private fun JSONObject.removeField(name: String): JSONObject = apply { remove(name) }
 }

@@ -21,6 +21,12 @@ data class Machine(val connectionId: String, val id: String, val name: String, v
 data class Target(val computerId: String, val session: String, val run: String, val conversation: String, val connectionId: String = "demo", val archiveId: String = "", val agentId: String = "", val parentConversation: String = "", val sessionId: String = "") {
     /** Identity: the durable catalog session ID when known, else the label [session]. The label never acts as identity. */
     val key: String get() = JSONArray(listOf(connectionId, computerId, sessionId.ifBlank { session }, run, conversation) + (if (archiveId.isBlank()) emptyList() else listOf(archiveId)) + (if(agentId.isBlank()) emptyList() else listOf("agent",agentId,parentConversation))).toString()
+    /** Durable identity: trusted connection + machine + session ID + run/conversation + archive/child scope. The label is excluded. */
+    fun sameDurableIdentity(other: Target): Boolean =
+        connectionId == other.connectionId && computerId == other.computerId &&
+        sessionId.ifBlank { session } == other.sessionId.ifBlank { other.session } &&
+        run == other.run && conversation == other.conversation && archiveId == other.archiveId &&
+        agentId == other.agentId && parentConversation == other.parentConversation
     fun json(): JSONObject {
         require(archiveId.isBlank()) { "Archived conversations are read-only." }
         return JSONObject().put("expected_run_id", run).put("expected_conversation_id", if(agentId.isBlank()) conversation else parentConversation).also { if(agentId.isNotBlank()) it.put("agent_id",agentId) }
