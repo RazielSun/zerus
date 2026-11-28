@@ -5,6 +5,7 @@ import type { ActivityItem, MediaMessage } from "./types";
 import { cardTarget, rowScope } from "./attachment-card";
 import { translateWithCatalog } from "../../i18n";
 import catalog from "../../i18n.ru.json";
+import codexTerminalAttachment from "../../../../tests/fixtures/codex-terminal-attachment-receipt.json";
 
 const local = (status: "sending" | "error" | "sent", uncertain = false, extra: Partial<LocalMessage> = {}): LocalMessage => ({
   id: `l-${status}-${uncertain}`, text: "hello", status, attachments: [], run_id: "r", conversation_id: "c",
@@ -943,15 +944,13 @@ it("preserves an original with transport-only acknowledgement and leaves unrelat
 });
 
 it("joins each confirmed Codex terminal original to its own prompt across Activity refresh", () => {
-  const scope = { run_id: "r", conversation_id: "c" };
-  const first = "ccf2dfc5-3cbe-4b85-8595-00eeef1f17a0";
+  const copy = codexTerminalAttachment;
+  const scope = { run_id: copy.run_id, conversation_id: copy.conversation_id };
+  const first = copy.message_id;
   const second = "d8a188a5-8645-4048-9333-13e3a666a407";
   const third = "2d909135-2766-48ad-b72b-7cb8de5ec263";
-  const file = { request_id: first, index: 0, name: "report.png", mime: "image/png", bytes: 3, reference: "[Image #1]" };
-  const body = "Review [Image #1]";
-  const expanded = 'Review [Image #1] (Inspect the attached image at "/synthetic/attachments/message-example/01-report.png")';
-  const copy = { ...scope, type: "UserPromptSubmit", source: "hgs_delivery", message_id: first,
-    at: 100, detail: body, submitted_text: expanded, attachments: [file] };
+  const [file] = copy.attachments;
+  const { detail: body, submitted_text: expanded } = copy;
   const summary = { ...scope, attachment_messages: [copy] };
   const locals = [
     local("sent", false, { ...scope, id: first, source: "zerus_terminal_status", submitted_at: 100,
@@ -990,6 +989,28 @@ it("joins each confirmed Codex terminal original to its own prompt across Activi
   expect(reopened[0]).toMatchObject({ body, attachments: [{ request_id: first }], receipt: "Submitted to terminal" });
   expect(reopened.slice(1).map(row => (row as ActivityItem).receipt)).toEqual([
     "Submitted to terminal", "Submitted to terminal", "Sent", "Sent",
+  ]);
+});
+
+it("keeps a Codex attachment receipt separate when the equal native prompt lacks turn proof", () => {
+  const receipt = codexTerminalAttachment;
+  const scope = { run_id: receipt.run_id, conversation_id: receipt.conversation_id };
+  const native = { ...scope, seq: 1, type: "UserPromptSubmit", at: 110,
+    detail: receipt.submitted_text, message_text: receipt.submitted_text };
+  const summary = { ...scope, attachment_messages: [receipt] };
+  expect(createTranscriptProjection().build([native], summary)).toMatchObject([
+    { body: receipt.detail, receipt: "Submitted to terminal", echoBody: undefined,
+      attachments: [{ request_id: receipt.message_id, index: 0 }] },
+    { id: "s1", body: native.detail, receipt: "Sent", attachments: undefined },
+  ]);
+  const foreign = { ...summary, attachment_messages: [{ ...receipt, conversation_id: "different" }] };
+  expect(createTranscriptProjection().build([native], foreign)).toMatchObject([
+    { id: "s1", body: native.detail, receipt: "Sent", attachments: undefined },
+  ]);
+  const differentRun = { ...native, run_id: "another-run", codex_terminal_request_id: receipt.message_id };
+  expect(createTranscriptProjection().build([differentRun], summary)).toMatchObject([
+    { body: receipt.detail, attachments: [{ request_id: receipt.message_id }] },
+    { id: "s1", body: native.detail, attachments: undefined },
   ]);
 });
 

@@ -689,8 +689,9 @@ class NativeCodexInput(unittest.TestCase):
             return (len(native_inputs()) == count + 1 and record['activity'] == 'idle'
                     and record.get('input_seen_at', 0) > record.get('input_pending_at', 0))
 
-        with_file = self.payload(text='Read my fixture [File #1]', attachments=[
-            dict(name='report.txt', mime='text/plain', data_base64='Zml4dHVyZQ==')])
+        with_file = self.payload(text='Review [Image #1]', attachments=[
+            dict(name='report.png', mime='image/png', reference='[Image #1]',
+                 data_base64='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jHPsAAAAASUVORK5CYII=')])
         receipts = []
         for count, request in enumerate([with_file, self.payload(text=phrase), self.payload(text=phrase)], 1):
             receipt = self.send(request)
@@ -707,8 +708,21 @@ class NativeCodexInput(unittest.TestCase):
         self.tmux('send-keys', '-t', self.pane, 'Enter')
         self.wait_for(lambda: done(4))
         output = subprocess.check_output([str(test_input.HGS), 'inspect', self.name], env=self.env, timeout=15)
-        prompts = [event for event in json.loads(output)['message_events']
-                   if event['type'] == 'UserPromptSubmit']
+        summary = json.loads(output)
+        expected_receipt = json.loads((test_input.REPO / 'tests/fixtures/codex-terminal-attachment-receipt.json').read_bytes())
+        first = receipts[0]
+        expected_receipt.update(message_id=first['request_id'], run_id=self.run_id,
+                                conversation_id=self.conversation_id, at=first['submitted_at'],
+                                submitted_text=first['submitted_text'])
+        expected_receipt['attachments'][0]['request_id'] = first['request_id']
+        self.assertEqual(summary['attachment_messages'], [expected_receipt])
+        projected, = summary['attachment_messages']
+        card, = projected['attachments']
+        fetched = subprocess.check_output([str(test_input.HGS), 'attachment', self.name,
+            '--request', card['request_id'], '--index', str(card['index']),
+            '--conversation', projected['conversation_id']], env=self.env, timeout=15)
+        self.assertEqual(json.loads(fetched)['data_base64'], with_file['attachments'][0]['data_base64'])
+        prompts = [event for event in summary['message_events'] if event['type'] == 'UserPromptSubmit']
         self.assertEqual([event['message_text'] for event in prompts],
                          [receipt['submitted_text'] for receipt in receipts] + [phrase])
         self.assertEqual([event.get('codex_terminal_request_id') for event in prompts],
