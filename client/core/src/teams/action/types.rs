@@ -18,9 +18,15 @@ pub struct Confirmation {
     /// The dialog's stable name, for the frontend's labels.
     pub name: String,
     pub title: String,
+    /// The sentence in English (`message` rendered without a catalog).
     pub text: String,
     /// The confirming button's text.
     pub action: String,
+    /// The sentence as a catalog text: the native prompt's own first line for
+    /// the same call (`TeamAction::confirmation_text`), so the window's
+    /// fallback dialog renders the very sentence the native dialog shows.
+    /// Boxed, so a confirmation keeps `TeamOutcome` small.
+    pub message: Box<crate::text::Text>,
 }
 
 /// A create's permissions as the person confirmed them: every one of the
@@ -43,6 +49,107 @@ pub struct CreateDelegations {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TeamAction {
+    SetPhaseBarrier {
+        scope: zerus_team_plan::phase_control::PhaseControlScope,
+        barrier: bool,
+    },
+    PausePhase {
+        scope: zerus_team_plan::phase_control::PhaseControlScope,
+        pause: Option<String>,
+        reason: String,
+    },
+    ResumePhase {
+        scope: zerus_team_plan::phase_control::PhaseControlScope,
+        pause: Option<String>,
+    },
+    MovePhase {
+        scope: zerus_team_plan::phase_control::PhaseControlScope,
+        relative_to: zerus_team_plan::phase_control::PhaseControlScope,
+        placement: zerus_team_plan::phase_control::PhasePlacement,
+    },
+    SetPhaseAcceptance {
+        scope: zerus_team_plan::phase_control::PhaseControlScope,
+        acceptance: zerus_team_plan::Acceptance,
+    },
+    SendBackPhase {
+        phase: u32,
+        publication: String,
+        comment: String,
+    },
+    SubmitPhaseCorrections {
+        phase: u32,
+        publication: String,
+        rework: String,
+        draft: zerus_team_plan::draft::DraftInput,
+    },
+    EditPhaseCorrections {
+        phase: u32,
+        publication: String,
+        rework: String,
+        generation: u64,
+        draft: zerus_team_plan::draft::DraftInput,
+    },
+    ApprovePhaseCorrections {
+        phase: u32,
+        publication: String,
+        rework: String,
+        generation: u64,
+    },
+    RejectPhaseCorrections {
+        phase: u32,
+        publication: String,
+        rework: String,
+        generation: u64,
+        comment: String,
+    },
+    UndoPhaseCorrectionRejection {
+        phase: u32,
+        publication: String,
+        rework: String,
+        generation: u64,
+        rejection: String,
+    },
+    ApprovePhase {
+        phase: u32,
+        generation: u64,
+        confirm_initial: bool,
+    },
+    RejectPhase {
+        phase: u32,
+        generation: u64,
+        comment: String,
+    },
+    UndoRejectPhase {
+        phase: u32,
+        generation: u64,
+        rejection: String,
+    },
+    AcceptPhase {
+        phase: u32,
+        publication: String,
+    },
+    StartPlanning {
+        template: String,
+        project: String,
+        name: String,
+        goal: String,
+        home: String,
+        integration_branch: String,
+        base_commit: String,
+        #[serde(default)]
+        integration: Integration,
+        expected_template: String,
+        delegations: CreateDelegations,
+    },
+    SubmitDraftPhase {
+        phase: u32,
+        draft: zerus_team_plan::draft::DraftInput,
+    },
+    EditDraftPhase {
+        phase: u32,
+        generation: u64,
+        draft: zerus_team_plan::draft::DraftInput,
+    },
     /// Creates a team from a catalog template; the CLI resolves the bundle,
     /// and `team` is the new team's id.
     Create {
@@ -68,6 +175,32 @@ pub enum TeamAction {
         /// the team's in place of the template's.
         delegations: CreateDelegations,
     },
+    AddMember {
+        role: String,
+        agent: String,
+        #[serde(default)]
+        model: String,
+        #[serde(default)]
+        effort: String,
+        #[serde(default)]
+        account: zerus_team_plan::catalog::AccountChoice,
+    },
+    SwapMember {
+        member: String,
+        agent: String,
+        #[serde(default)]
+        model: String,
+        #[serde(default)]
+        effort: String,
+        #[serde(default)]
+        account: zerus_team_plan::catalog::AccountChoice,
+    },
+    RenameTeam {
+        name: String,
+    },
+    SetGoal {
+        goal: String,
+    },
     /// Pauses a team: it hands nothing out until resumed.
     // A variant with no fields is written `{}` so that, like every other
     // variant, it refuses a field this version does not know.
@@ -78,6 +211,9 @@ pub enum TeamAction {
     Stop {},
     /// Hides a done or stopped team, keeping its history.
     Archive {},
+    AdvanceBase {
+        commit: String,
+    },
     PauseMember {
         member: String,
     },
@@ -89,6 +225,10 @@ pub enum TeamAction {
     },
     ArchiveMember {
         member: String,
+    },
+    /// Person-reviewed advisory metadata, without execution policy.
+    ValidationConfig {
+        selection: zerus_team_plan::validation::Selection,
     },
     /// Changes the team's settings; the whole object, with its bounds.
     Settings {
@@ -108,12 +248,21 @@ pub enum TeamAction {
         node: NodeId,
         role: String,
         pipeline: String,
+        /// The window edits placement only. The native service binds the
+        /// existing task fields when it prepares the ordinary Route request.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keep_task_fields: bool,
         #[serde(default)]
         deps: Vec<Dep>,
         #[serde(default)]
         writes: Vec<String>,
         #[serde(default)]
         assignee: Option<String>,
+    },
+    /// Changes a task's dependencies before its first attempt or hand-out.
+    SetDeps {
+        node: NodeId,
+        deps: Vec<Dep>,
     },
     /// Accepts a node's report.
     Accept {
@@ -146,6 +295,15 @@ pub enum TeamAction {
     Reply {
         item: u64,
         text: String,
+    },
+    AskLead {
+        text: String,
+    },
+    LeaveLeadNote {
+        text: String,
+    },
+    ReadLeadNotice {
+        card: u64,
     },
     /// A member's question to its lead (`hgs team ask`).
     Ask {
@@ -188,6 +346,8 @@ pub enum TeamOutcome {
         detail: String,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         code: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        field: Option<String>,
         request_id: String,
     },
     /// It may have been applied. Never sent again by the desktop by itself:

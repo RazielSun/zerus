@@ -1,6 +1,6 @@
 //! Deliberate, identity-checked input to an existing interactive agent.
-//! A receipt acknowledges terminal submission, never a model response. Once input
-//! may have reached the PTY we retain its request ID and never automatically retry.
+//! A receipt acknowledges submission to a native input route, never a model response.
+//! Once input may have reached that route we retain its request ID and never retry.
 //! Codex's one-line status footer names its folder as `/…` or `~/…`, and with a
 //! Windows platform home also as a drive path or `~\…`. Under inbox ConPTY the
 //! hidden Claude and Kimi cursor stays at the end of the last painted row, so
@@ -13,15 +13,19 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::time::Duration;
 
+pub(in crate::state) mod acceptance;
+mod codex_queue;
 pub(crate) mod composer;
 mod diagnostic;
-mod refusal;
 pub(in crate::state) mod outcome;
+mod refusal;
 pub(crate) mod settle;
 pub(crate) mod task_refusal;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(in crate::state) mod native_send;
+#[cfg(target_os = "linux")]
+pub(super) mod native_readiness;
 
 /// Only this module's public dispatch constructs this provenance. Internal
 /// submit* callers, including those using Origin::Person, cannot mint it.
@@ -54,6 +58,8 @@ struct Request {
     attachments: Vec<Attachment>,
     #[serde(default)]
     expected_compaction_id: String,
+    #[serde(default)]
+    only_when_idle: bool,
 }
 
 fn validate(request: &Request) -> Result<Vec<Vec<u8>>> {
@@ -71,12 +77,7 @@ fn validate(request: &Request) -> Result<Vec<Vec<u8>>> {
     {
         return Err("message contains terminal control characters".into());
     }
-    // A slash command's first token is /name. Absolute paths have another
-    // slash in that token and are ordinary message text, even /help/file.png.
-    let text = request.text.trim_start();
-    let first = text.split_whitespace().next().unwrap_or("");
-    let slash_command = first.strip_prefix('/').is_some_and(|name| !name.contains('/'));
-    if slash_command || text.starts_with('!') {
+    if zerus_client_core::send::is_terminal_command(&request.text) {
         return Err("use Terminal for slash commands and shell commands".into());
     }
     if request.attachments.len() > 8 {
@@ -127,7 +128,7 @@ pub(super) fn validate_launch_prompt(text: &str) -> Result<()> {
     validate(&Request {
         request_id: uuid::Uuid::new_v4().to_string(), text: text.into(),
         expected_run_id: "launch".into(), expected_conversation_id: String::new(),
-        attachments: Vec::new(), expected_compaction_id: String::new(),
+        attachments: Vec::new(), expected_compaction_id: String::new(), only_when_idle: false,
     }).map(|_| ())
 }
 
@@ -174,15 +175,104 @@ pub(super) fn first_message_summary(record: &Value, live_pane: bool) -> Value {
 
 /// The record's checks before a task input, with their typed refusal
 /// (zerus-63rru.79).
-fn checked_record_gate(name: &str, request: &Request) -> std::result::Result<Value, Gate> {
+fn checked_record_gate(
+    name: &str, request: &Request, process: &mut ProcessCheck, mode: SendMode,
+) -> std::result::Result<Value, Gate> {
     let record = checked_input_gate(
         name,
         &request.expected_run_id,
         &request.expected_conversation_id,
         true,
+        process,
     )?;
     compact_context::check_continuation(&record, &request.expected_compaction_id)?;
+    if mode == SendMode::DesktopNativeAccept && !supports_native_accept(&record) {
+        return Err("This session does not support guarded native terminal Send".into());
+    }
+    if request.only_when_idle {
+        if !mode.idle_input_ready(&record)
+            || (mode != SendMode::DesktopNativeAccept && record["agent"] == "claude"
+                && input_queue::claude_waiting(&record).unwrap_or(true))
+        {
+            return Err(Gate::NotIdle);
+        }
+        if effort::pending_applies(&record) {
+            if mode == SendMode::DesktopNativeAccept {
+                return Err("Apply the pending model or effort settings before sending a queued message".into());
+            }
+            return Err(Gate::Other("The agent is not idle; the team reminder was not sent.".into()));
+        }
+    }
     Ok(record)
+}
+
+fn idle_reminder_ready(record: &Value) -> bool {
+    record["activity"] == "idle" && record["phase"] == "idle"
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SendMode {
+    Ordinary,
+    TerminalOutcome,
+    DesktopOutbox,
+    CodexQueue,
+    CodexOrderedTurn,
+    DesktopNativeAccept,
+}
+
+pub(super) fn supports_native_accept(record: &Value) -> bool {
+    match string(record, "agent") {
+        "claude" => true,
+        // Kimi Code uses ordered session wires. Older Python kimi-cli
+        // bindings keep the existing idle-only command.
+        "kimi" => string(record, "conversation_id").strip_prefix("session_")
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()),
+        _ => false,
+    }
+}
+
+impl SendMode {
+    fn check_send_gate(self, record: &Value) -> std::result::Result<(), Gate> {
+        // The native queue never types into the composer's current draft or dialog.
+        if self == Self::CodexQueue {
+            return Ok(());
+        }
+        if self == Self::DesktopNativeAccept && record["agent"] == "kimi" {
+            // Kimi gives a turn ID only after dequeue. An older native queue
+            // could otherwise prove a newer equal-text input as its first turn.
+            let terminal = backend::current();
+            let until = std::time::Instant::now() + Duration::from_millis(600);
+            return terminal_gate_with_capture(record, true, true, terminal, &|pane| {
+                terminal.capture_until(pane, backend::Capture::Styled, until, 512 * 1024)
+            }, true);
+        }
+        checked_send_gate(record)
+    }
+
+    fn idle_input_ready(self, record: &Value) -> bool {
+        if matches!(self, Self::CodexQueue | Self::CodexOrderedTurn) {
+            let busy = record["activity"] == "busy"
+                && matches!(record["phase"].as_str(), Some("working" | "tool" | "compacting"));
+            return record["agent"] == "codex" && (busy || idle_reminder_ready(record))
+                && !codex_tasks::unresolved(record)
+                && codex_questions::outbox_questions_clear(record, read_marks::question_budget()) == Ok(true)
+                && input_queue::codex_waiting(record) == Ok(false);
+        }
+        if self == Self::DesktopNativeAccept {
+            return supports_native_accept(record);
+        }
+        if idle_reminder_ready(record) {
+            return true;
+        }
+        self == Self::DesktopOutbox
+            && record["agent"] == "codex"
+            && record["phase"] == "interrupted"
+            && record["activity"] == "unknown"
+            && !telemetry::work_remains(record)
+            && !codex_tasks::multiple(record)
+            && codex_questions::outbox_questions_clear(record, read_marks::question_budget()) == Ok(true)
+            && input_queue::codex_waiting(record) == Ok(false)
+    }
 }
 
 pub(super) fn checked_ready(name: &str, run_id: &str, conversation_id: &str) -> Result<Value> {
@@ -324,6 +414,94 @@ pub(crate) fn resumed_readiness(record: &Value) -> Readiness {
     Readiness::Ready
 }
 
+/// A resumed run's supervisor as its record names it, by its pid and start,
+/// with the kernel birth of the process once seen with that start
+/// (zerus-5sl7r). The recorded start is wall-clock text: Linux derives it from
+/// the boot wall time, which moves when the clock is set, so the same live
+/// process can show another start later. A different start alone therefore
+/// proves nothing; only the kernel birth (start ticks on Linux, the stored
+/// start on macOS) tells another process at the pid from the same one.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ResumedSupervisor {
+    pid: u32,
+    start: String,
+    birth: Option<String>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl ResumedSupervisor {
+    /// The supervisor `record` names, when it names both its pid and start.
+    pub(crate) fn of(record: &Value) -> Option<Self> {
+        let supervisor = &record["supervisor"];
+        let start = string(supervisor, "start");
+        let pid = supervisor["pid"]
+            .as_u64()
+            .and_then(|pid| u32::try_from(pid).ok())
+            .unwrap_or(0);
+        (pid > 0 && !start.is_empty()).then(|| Self {
+            pid,
+            start: start.to_owned(),
+            birth: None,
+        })
+    }
+
+    /// This supervisor with the birth `known` pinned, when `known` names the
+    /// same pid and start.
+    pub(crate) fn keeping(mut self, known: Option<&Self>) -> Self {
+        if let Some(known) =
+            known.filter(|known| (known.pid, &known.start) == (self.pid, &self.start))
+        {
+            self.birth.clone_from(&known.birth);
+        }
+        self
+    }
+
+    /// Whether it exactly exited: no process has its pid (or only its zombie
+    /// does), or the process there has another kernel birth than the one
+    /// pinned. A live process at its pid whose birth was never pinned, or
+    /// whose start cannot be read, proves nothing. A live process whose start
+    /// matches the record has its birth pinned, read before and after the
+    /// start so that both describe one process.
+    pub(crate) fn exited(&mut self) -> bool {
+        self.exited_by(
+            |pid, birth| crate::platform::process_state(pid, birth).ok(),
+            |pid| crate::platform::process_identity(pid).map(|identity| identity.birth),
+            crate::platform::process_start_time,
+        )
+    }
+
+    /// [`Self::exited`] by `state` (the pid's state against a birth),
+    /// `birth` (the pid's kernel birth) and `start` (its wall-clock start).
+    fn exited_by(
+        &mut self,
+        state: impl Fn(u32, Option<&str>) -> Option<crate::platform::ProcessState>,
+        birth: impl Fn(u32) -> Option<String>,
+        start: impl Fn(u32) -> Option<String>,
+    ) -> bool {
+        use crate::platform::ProcessState::Exited;
+        if let Some(pinned) = &self.birth {
+            return state(self.pid, Some(pinned)) == Some(Exited);
+        }
+        if state(self.pid, None) == Some(Exited) {
+            return true;
+        }
+        let before = birth(self.pid);
+        if before.is_some()
+            && start(self.pid).as_deref() == Some(self.start.as_str())
+            && birth(self.pid) == before
+        {
+            self.birth = before;
+        }
+        false
+    }
+}
+
+/// Whether the previous ordinary input is still being entered or awaits acceptance.
+pub(super) fn previous_message_pending(record: &Value) -> bool {
+    ordinary_typing(record).is_some() || input_unconfirmed(record)
+}
+
 /// Whether the agent has not confirmed the last input hgs typed (zerus-iitw8).
 /// Only an input-acceptance event (UserPromptSubmit, a queued prompt, a turn or
 /// task start) or hgs's own native proof sets `input_seen_at`; a busy agent's
@@ -333,6 +511,7 @@ pub(crate) fn input_unconfirmed(record: &Value) -> bool {
     let seen = if record.get("input_seen_at").is_some() { "input_seen_at" } else { "last_event_at" };
     record["input_pending_at"].as_f64().is_some_and(|pending| {
         record[seen].as_f64().unwrap_or(0.0) <= pending
+            && !terminal::acknowledgment::matches(record)
             // The person cleared the composer since (Terminal's Clear input,
             // zerus-wkj9l): what was typed is gone from it, by their choice.
             && record["input_cleared_at"].as_f64().unwrap_or(0.0) <= pending
@@ -362,10 +541,13 @@ pub(crate) const PROOF_LIMIT: Duration = Duration::from_secs(40);
 /// toward refusing Clear input, never toward discarding a message being
 /// delivered (zerus-wkj9l.5 item 3).
 pub(crate) fn send_in_flight(record: &Value) -> bool {
-    let root = absolute_root().ok();
+    let root = storage::existing_absolute_root().ok();
     in_flight(record, now(), |request| {
         let path = root.as_ref()?.join("input_receipts").join(format!("{request}.json"));
-        serde_json::from_slice(&fs::read(path).ok()?).ok()
+        // Unavailable evidence keeps the recent proof closed, without following
+        // a link or waiting on a special file before the recovery read.
+        let bytes = labels::read_file(&path, 256 * 1024).ok()??;
+        serde_json::from_slice(&bytes).ok()
     })
 }
 
@@ -399,13 +581,58 @@ fn in_flight(record: &Value, at: f64, receipt: impl FnOnce(&str) -> Option<Value
     }
 }
 
+/// The distinct local CLI command establishes its launch proof once. Later
+/// checks must keep that proof for the same request.
+enum ProcessCheck {
+    Legacy,
+    #[cfg(target_os = "linux")]
+    Verify,
+    #[cfg(target_os = "linux")]
+    Pinned(Box<native_readiness::Witness>),
+}
+
+impl ProcessCheck {
+    fn admit(&mut self, record: &Value) -> bool {
+        #[cfg(target_os = "linux")]
+        if matches!(self, Self::Verify) {
+            let Some(witness) = native_readiness::witness(record) else {
+                return false;
+            };
+            *self = Self::Pinned(Box::new(witness));
+            return true;
+        }
+        self.recheck(record)
+    }
+
+    fn recheck(&self, record: &Value) -> bool {
+        match self {
+            Self::Legacy => process_alive(record),
+            #[cfg(target_os = "linux")]
+            Self::Verify => false,
+            #[cfg(target_os = "linux")]
+            Self::Pinned(witness) => native_readiness::witness(record).as_ref() == Some(witness.as_ref()),
+        }
+    }
+
+    fn pinned(&self) -> bool {
+        match self {
+            Self::Legacy => false,
+            #[cfg(target_os = "linux")]
+            Self::Verify => false,
+            #[cfg(target_os = "linux")]
+            Self::Pinned(_) => true,
+        }
+    }
+}
+
 fn checked_input(
     name: &str,
     run_id: &str,
     conversation_id: &str,
     allow_working: bool,
 ) -> Result<Value> {
-    checked_input_gate(name, run_id, conversation_id, allow_working).map_err(Gate::reason)
+    checked_input_gate(name, run_id, conversation_id, allow_working, &mut ProcessCheck::Legacy)
+        .map_err(Gate::reason)
 }
 
 /// `checked_input` with its typed refusal (zerus-63rru.79): a record whose
@@ -417,12 +644,14 @@ fn checked_input_gate(
     run_id: &str,
     conversation_id: &str,
     allow_working: bool,
+    process: &mut ProcessCheck,
 ) -> std::result::Result<Value, Gate> {
     // zerus-ucck P3c: the request's identities select among sessions that
     // share the label.
     expect(name, run_id, conversation_id)?;
-    let record = read(name)?;
-    checked_bound_record_gate(record, run_id, conversation_id, allow_working)
+    let mut record = read(name)?;
+    acceptance::reconcile_locked(&mut record)?;
+    checked_bound_record_gate(record, run_id, conversation_id, allow_working, process)
 }
 
 /// The keeper already holds the exact record, Root and SID. Reuse the native
@@ -431,11 +660,13 @@ fn checked_input_gate(
 pub(in crate::state) fn checked_bound_record(
     record: Value, run_id: &str, conversation_id: &str, allow_working: bool,
 ) -> Result<Value> {
-    checked_bound_record_gate(record, run_id, conversation_id, allow_working).map_err(Gate::reason)
+    checked_bound_record_gate(record, run_id, conversation_id, allow_working, &mut ProcessCheck::Legacy)
+        .map_err(Gate::reason)
 }
 
 fn checked_bound_record_gate(
     record: Value, run_id: &str, conversation_id: &str, allow_working: bool,
+    process: &mut ProcessCheck,
 ) -> std::result::Result<Value, Gate> {
     terminating::check_mutation(&record)?;
     if kimi_expiry::active(&record).is_some() && !kimi_expiry::owned(&record) {
@@ -445,7 +676,7 @@ fn checked_bound_record_gate(
     {
         return Err("session identity changed; refresh before sending".into());
     }
-    if !matches(&record, panes_of(&live()?, &record)) || !process_alive(&record) {
+    if !matches(&record, panes_of(&live()?, &record)) || !process.admit(&record) {
         return Err("the exact agent process is no longer running; resume it explicitly".into());
     }
     if claude_approval::current(&record).is_some() {
@@ -532,15 +763,15 @@ fn checked_bound_record_gate(
         idle_only(&record)?;
     }
     if ordinary_typing(&record).is_some() {
-        return Err("previous input has not been confirmed yet: another message is being entered into this session; try again in a few seconds".into());
+        return Err(Gate::PendingInput("previous input has not been confirmed yet: another message is being entered into this session; try again in a few seconds".into()));
     }
     if input_unconfirmed(&record) {
         // zerus-iitw8.6: a busy agent may hold it in its own queue until it
         // takes it, which only then confirms it.
         if string(&record, "activity") == "busy" {
-            return Err("previous input has not been confirmed by the agent; a busy agent may keep it queued until it accepts it. Send again once it does, or inspect Terminal".into());
+            return Err(Gate::PendingInput("previous input has not been confirmed by the agent; a busy agent may keep it queued until it accepts it. Send again once it does, or inspect Terminal".into()));
         }
-        return Err("previous input has not been confirmed by the agent; inspect Terminal before sending again".into());
+        return Err(Gate::PendingInput("previous input has not been confirmed by the agent; inspect Terminal. If its input is empty, use Release unconfirmed input there, or hgs acknowledge-input from a terminal outside Zerus".into()));
     }
     if settings_unconfirmed(&record) {
         return Err(SETTINGS_UNCONFIRMED.into());
@@ -563,7 +794,7 @@ fn settings_unconfirmed(record: &Value) -> bool {
     settings_unconfirmed_metadata(record)
 }
 
-fn settings_unconfirmed_metadata(record: &Value) -> bool {
+pub(super) fn settings_unconfirmed_metadata(record: &Value) -> bool {
     record["settings_unconfirmed_at"]
         .as_f64()
         .is_some_and(|at| record["last_event_at"].as_f64().unwrap_or(0.0) <= at)
@@ -575,13 +806,13 @@ const SETTINGS_UNCONFIRMED: &str = "the agent did not react to the last model se
 /// a user's existing draft. Never clear/edit the terminal's current draft.
 /// Reverse video marks the caret Claude draws itself (`claude_caret_placeholder`).
 #[derive(Clone, Copy, Default)]
-struct TerminalStyle {
-    dim: bool,
+pub(super) struct TerminalStyle {
+    pub(super) dim: bool,
     background: bool,
-    inverse: bool,
+    pub(super) inverse: bool,
 }
 
-fn styled_cells(row: &str, style: &mut TerminalStyle) -> Vec<(char, TerminalStyle)> {
+pub(super) fn styled_cells(row: &str, style: &mut TerminalStyle) -> Vec<(char, TerminalStyle)> {
     let mut chars = row.chars().peekable();
     let mut result = Vec::new();
     while let Some(ch) = chars.next() {
@@ -794,14 +1025,75 @@ fn codex_warning_footer(row: &str) -> bool {
         && matches!(tail, "warning · f2 to view" | "warnings · f2 to view")
 }
 
-/// Native 0.167 adds the agent-picker hint before the idle shortcuts hint.
-/// Accept only that fixed row and its optional existing warning indicator;
-/// arbitrary trailing content still cannot terminate a draft.
+// The live goal indicator uses a compact descending duration, e.g. 0s or 11h 51m.
+fn codex_active_goal(status: &str) -> bool {
+    let Some(elapsed) = status.strip_prefix("Pursuing goal (").and_then(|s| s.strip_suffix(')')) else {
+        return false;
+    };
+    let mut previous = 4;
+    elapsed.split(' ').all(|part| {
+        let Some((unit, digits)) = part.as_bytes().split_last() else { return false; };
+        let Some(rank) = b"smhd".iter().position(|u| u == unit) else { return false; };
+        let valid = rank < previous && !digits.is_empty()
+            && digits.len() <= 9 && digits.iter().all(u8::is_ascii_digit);
+        previous = rank;
+        valid
+    })
+}
+
+/// Native 0.167 adds an agent-picker hint; 0.169 uses a return-to-latest
+/// hint while its transcript is scrolled above the live composer. Accept only
+/// these fixed rows and the native goal and warning indicators.
 fn codex_shortcuts_footer(plain: &str) -> bool {
     let plain = plain.trim();
-    if plain.starts_with("? for shortcuts") { return true; }
-    let Some(tail) = plain.strip_prefix("← for agents · ? for shortcuts") else { return false; };
-    tail.is_empty() || (tail.starts_with(' ') && codex_warning_footer(tail))
+    if plain.starts_with("? for shortcuts") {
+        return true;
+    }
+    let Some(tail) = [
+        "← for agents · ? for shortcuts",
+        "enter/esc latest · ? shortcuts",
+    ]
+    .iter()
+    .find_map(|prefix| plain.strip_prefix(prefix)) else {
+        return false;
+    };
+    if tail.is_empty() {
+        return true;
+    }
+    if !tail.starts_with(' ') {
+        return false;
+    }
+    let status = tail.trim_start();
+    if codex_warning_footer(status) {
+        return true;
+    }
+    let (goal, warning) = status.split_once(" · ").map_or((status, None), |(goal, tail)| (goal, Some(tail)));
+    (goal == "Goal paused (/goal resume)" || codex_active_goal(goal))
+        && warning.is_none_or(codex_warning_footer)
+}
+
+
+/// Codex 0.172 can shorten the navigation hints to make room for this
+/// passive goal state. It describes an earlier provider refusal and is not
+/// the native rate-limit or goal-resume choice dialog.
+fn codex_usage_limited_goal_footer(plain: &str) -> bool {
+    let Some(tail) = plain.strip_prefix("  ← for agents") else {
+        return false;
+    };
+    let tail = tail.strip_prefix(" · ? for shortcuts").unwrap_or(tail);
+    let Some(tail) = tail.strip_prefix(' ') else {
+        return false;
+    };
+    let Some(warning) = tail
+        .trim_start_matches(' ')
+        .strip_prefix("Goal hit usage limits (/goal resume)")
+    else {
+        return false;
+    };
+    warning.is_empty()
+        || warning
+            .strip_prefix(" · ")
+            .is_some_and(codex_warning_footer)
 }
 
 
@@ -810,80 +1102,163 @@ fn codex_shortcuts_footer(plain: &str) -> bool {
 pub(super) fn codex_wrapped_columns(record: &Value, screen: &str, x: usize, y: usize) -> Option<usize> {
     use unicode_width::UnicodeWidthStr;
     if record["agent"] != "codex" { return None; }
-    let columns = screen.lines().map(|line| {
-        styled_row(line).iter().map(|(ch, _)| ch).collect::<String>().width()
-    }).max()?;
+    // History can contain OSC hyperlink targets, which are not display cells.
+    // Only the live composer/footer can hint at its wrapping; the selected
+    // backend must still supply the authoritative width before input is allowed.
+    let columns = screen
+        .lines()
+        .skip(y)
+        .map(|line| {
+            styled_row(line)
+                .iter()
+                .map(|(ch, _)| ch)
+                .collect::<String>()
+                .width()
+        })
+        .max()?;
     codex_wrapped_empty(record, screen, x, y, columns).then_some(columns)
 }
 
 /// A hard-wrapped native model/path footer, with this run's exact folder.
-/// Rejoin only the exact model/folder content. Native word and hyphen wraps
-/// need not fill each row; the current width still bounds row size and count.
-pub(super) fn codex_wrapped_empty(record: &Value, screen: &str, x: usize, y: usize, columns: usize) -> bool {
+/// Rejoin the exact model/folder, or a bounded title continuation after them.
+/// Native word and hyphen wraps need not fill a folder row; title continuations
+/// require one necessary word wrap. The native width bounds every row.
+pub(super) fn codex_wrapped_empty(
+    record: &Value,
+    screen: &str,
+    x: usize,
+    y: usize,
+    columns: usize,
+) -> bool {
     use unicode_width::UnicodeWidthStr;
     if string(record, "agent") != "codex" || columns <= 2 || string(record, "cwd").is_empty() {
         return false;
     }
     let lines: Vec<_> = screen.lines().collect();
-    let Some(input) = lines.get(y) else { return false; };
-    if !styled_row(input).iter().skip(x).any(|(ch, dim)| !ch.is_whitespace() && *dim) {
+    let Some(input) = lines.get(y) else {
+        return false;
+    };
+    if !styled_row(input)
+        .iter()
+        .skip(x)
+        .any(|(ch, dim)| !ch.is_whitespace() && *dim)
+    {
         return false;
     }
     let mut style = TerminalStyle::default();
-    let rows: Vec<_> = lines.iter().map(|line| {
-        let cells = styled_cells(line, &mut style);
-        let plain: String = cells.iter().map(|(ch, _)| ch).collect();
-        let unshaded = cells.iter().filter(|(ch, _)| !ch.is_whitespace())
-            .all(|(_, cell)| !cell.background && !cell.inverse);
-        (plain, unshaded)
-    }).collect();
-    let Some(first) = (y + 1..rows.len()).find(|&i| !rows[i].0.trim().is_empty()) else { return false; };
-    if first + 2 >= rows.len() { return false; }
+    let rows: Vec<_> = lines
+        .iter()
+        .map(|line| {
+            let cells = styled_cells(line, &mut style);
+            let plain: String = cells.iter().map(|(ch, _)| ch).collect();
+            let unshaded = cells
+                .iter()
+                .filter(|(ch, _)| !ch.is_whitespace())
+                .all(|(_, cell)| !cell.background && !cell.inverse);
+            let unfaded = cells
+                .iter()
+                .filter(|(ch, _)| !ch.is_whitespace())
+                .all(|(_, cell)| !cell.dim);
+            (plain, unshaded, unfaded)
+        })
+        .collect();
+    let Some(first) = (y + 1..rows.len()).find(|&i| !rows[i].0.trim().is_empty()) else {
+        return false;
+    };
+    if first + 2 >= rows.len() {
+        return false;
+    }
     let last = rows.len() - 1;
     let shortcuts = &rows[last].0;
-    if !shortcuts.trim_start().starts_with("← for agents · ? for shortcuts")
-        || !codex_shortcuts_footer(shortcuts) || !rows[first..].iter().all(|r| r.1)
+    if !shortcuts
+        .trim_start()
+        .starts_with("← for agents · ? for shortcuts")
+        || !codex_shortcuts_footer(shortcuts)
+        || !rows[first..].iter().all(|r| r.1)
     {
         return false;
     }
     let model = codex_footer_model(record);
     let first_row = &rows[first].0;
-    let Some(label_model) = first_row.split_whitespace().next() else { return false; };
-    if !first_row.starts_with("  ") || first_row[2..].starts_with(char::is_whitespace)
+    let Some(label_model) = first_row.split_whitespace().next() else {
+        return false;
+    };
+    if !first_row.starts_with("  ")
+        || first_row[2..].starts_with(char::is_whitespace)
         || !codex_status_row(first_row, model)
         || !codex_model_footer(first_row, model.or(Some(label_model)))
     {
         return false;
     }
-    let Some((label, path)) = first_row.split_once(" · ") else { return false; };
+    let Some((label, path)) = first_row.split_once(" · ") else {
+        return false;
+    };
     let prefix = format!("{label} · ");
-    if rows[first..=last].iter().any(|(row, _)| row.width() > columns) {
+    if rows[first..=last]
+        .iter()
+        .any(|(row, _, _)| row.width() > columns)
+    {
         return false;
     }
     let cwd = string(record, "cwd");
     let home_alias = crate::platform::home().and_then(|home| shown_path::home_alias(cwd, &home));
-    let Some(folder) = std::iter::once(cwd).chain(home_alias.as_deref()).find(|folder| {
-        // Two cells are the native left margin on every physical footer row.
-        // Permit no more rows than this exact footer needs at the fresh width.
-        let needed = (prefix.width() + folder.width() - 2).div_ceil(columns - 2);
-        if last - first != needed { return false; }
-        let windows = shown_path::drive(cwd);
-        let Some(mut remaining) = shown_path::strip_prefix(folder, path, windows) else { return false; };
-        for (row, _) in &rows[first + 1..last] {
-            let Some(part) = row.strip_prefix("  ").filter(|s| !s.trim().is_empty()) else { return false; };
-            // A native word wrap may consume exactly one separating space.
-            // Hyphens and every other character must remain in the capture.
-            let rest = shown_path::strip_prefix(remaining, part, windows).or_else(|| {
-                shown_path::strip_prefix(remaining.strip_prefix(' ')?, part, windows)
-            });
-            let Some(rest) = rest else { return false; };
-            remaining = rest;
-        }
-        remaining.is_empty()
-    }) else { return false; };
+    let Some(folder) = std::iter::once(cwd)
+        .chain(home_alias.as_deref())
+        .find(|folder| {
+            // Two cells are the native left margin on every physical footer row.
+            // Permit no more rows than this exact footer needs at the fresh width.
+            let needed = (prefix.width() + folder.width() - 2).div_ceil(columns - 2);
+            if last - first != needed {
+                return false;
+            }
+            let windows = shown_path::drive(cwd);
+            let Some(mut remaining) = shown_path::strip_prefix(folder, path, windows) else {
+                return false;
+            };
+            for (row, _, _) in &rows[first + 1..last] {
+                let Some(part) = row.strip_prefix("  ").filter(|s| !s.trim().is_empty()) else {
+                    return false;
+                };
+                // A native word wrap may consume exactly one separating space.
+                // Hyphens and every other character must remain in the capture.
+                let rest = shown_path::strip_prefix(remaining, part, windows).or_else(|| {
+                    shown_path::strip_prefix(remaining.strip_prefix(' ')?, part, windows)
+                });
+                let Some(rest) = rest else {
+                    return false;
+                };
+                remaining = rest;
+            }
+            remaining.is_empty()
+        })
+        .or_else(|| {
+            // A named thread can wrap its title after a complete model/cwd row.
+            // The title is decoration, never an identity or input-authority source.
+            if model.is_none() || last - first != 2 || !rows[first..last].iter().all(|row| row.2) {
+                return None;
+            }
+            std::iter::once(cwd)
+                .chain(home_alias.as_deref())
+                .find(|folder| {
+                    wrapped_title::matches(
+                        folder,
+                        first_row,
+                        &rows[first + 1].0,
+                        columns,
+                        shown_path::drive(cwd),
+                    )
+                })
+        })
+    else {
+        return false;
+    };
     // Folding footer rows does not move the cursor or alter the composer.
     // Reuse its existing cursor, placeholder and input-boundary checks.
-    let folded = format!("{}\n\x1b[0m{prefix}{folder}\n{}", lines[..first].join("\n"), lines[last]);
+    let folded = format!(
+        "{}\n\x1b[0m{prefix}{folder}\n{}",
+        lines[..first].join("\n"),
+        lines[last]
+    );
     composer_empty_for_model("codex", &folded, x, y, model)
 }
 
@@ -927,7 +1302,8 @@ fn composer_empty_for_model(agent: &str, screen: &str, cursor_x: usize, cursor_y
     if !prompt_empty(agent, row, previous, screen, cursor_x) {
         return false;
     }
-    let placeholder = styled_row(row)
+    let prompt_cells = styled_row(row);
+    let placeholder = prompt_cells
         .iter()
         .skip(cursor_x)
         .any(|(ch, dim)| !ch.is_whitespace() && *dim);
@@ -1006,8 +1382,25 @@ fn composer_empty_for_model(agent: &str, screen: &str, cursor_x: usize, cursor_y
                     && codex_status_row(&plain, model);
                 return input_background || single_line_footer
                     || lines.last().is_some_and(|line| {
-                        let plain: String = styled_row(line).iter().map(|(ch, _)| ch).collect();
-                        codex_shortcuts_footer(&plain)
+                        let footer: String = styled_row(line).iter().map(|(ch, _)| ch).collect();
+                        codex_shortcuts_footer(&footer)
+                            || (index == cursor_y + 2
+                                && index + 2 == lines.len()
+                                && exact_model
+                                && codex_status_row(&plain, model)
+                                && codex_usage_limited_goal_footer(&footer)
+                                && prompt_cells
+                                    .iter()
+                                    .skip(cursor_x)
+                                    .map(|(ch, _)| *ch)
+                                    .collect::<String>()
+                                    .trim_end()
+                                    == "Ask Codex to do anything"
+                                && styled_cells(line, &mut style)
+                                    .iter()
+                                    .all(|(ch, cell)| {
+                                        ch.is_whitespace() || (!cell.background && !cell.inverse)
+                                    }))
                     });
             }
         }
@@ -1020,6 +1413,17 @@ pub(super) fn checked_terminal(record: &Value, empty: bool) -> Result<()> {
     terminal_check(record, empty, false)
 }
 
+/// Use the native queue's bounded screen read for its empty-composer check.
+pub(super) fn checked_queue_terminal(
+    record: &Value,
+    capture: impl Fn(&str) -> Result<Vec<u8>>,
+) -> Result<()> {
+    if codex_tasks::multiple(record) {
+        return Err("Codex has separate native tasks; this Terminal action cannot verify the selected conversation".into());
+    }
+    terminal_gate_with_capture(record, true, false, backend::current(), &capture, false).map_err(Gate::reason)
+}
+
 /// The gate before a task input's first byte, with its typed refusal.
 fn checked_send_gate(record: &Value) -> std::result::Result<(), Gate> {
     terminal_gate_on(record, true, true, backend::current())
@@ -1027,6 +1431,9 @@ fn checked_send_gate(record: &Value) -> std::result::Result<(), Gate> {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(in crate::state) fn checked_send_terminal(record: &Value) -> Result<()> {
+    if codex_tasks::multiple(record) {
+        return Err("Codex task settings cannot verify the selected native conversation".into());
+    }
     terminal_check(record, true, true)
 }
 
@@ -1040,7 +1447,15 @@ pub(super) fn checked_terminal_on(record: &Value, empty: bool, terminal: &dyn ba
     terminal_check_on(record, empty, false, terminal)
 }
 
-fn terminal_check_on(record: &Value, empty: bool, sending: bool, terminal: &dyn backend::TerminalBackend) -> Result<()> {
+fn terminal_check_on(
+    record: &Value,
+    empty: bool,
+    sending: bool,
+    terminal: &dyn backend::TerminalBackend,
+) -> Result<()> {
+    if codex_tasks::multiple(record) && !sending {
+        return Err("Codex has separate native tasks; this Terminal action cannot verify the selected conversation".into());
+    }
     terminal_gate_on(record, empty, sending, terminal).map_err(Gate::reason)
 }
 
@@ -1064,17 +1479,20 @@ pub(crate) enum Gate {
         dialog: Option<Dialog>,
     },
     Other(String),
+    PendingInput(String),
+    NotIdle,
 }
 impl Gate {
     pub(crate) fn reason(self) -> String {
         match self {
-            Gate::Waiting { reason, .. } | Gate::Other(reason) => reason,
+            Gate::Waiting { reason, .. } | Gate::Other(reason) | Gate::PendingInput(reason) => reason,
+            Gate::NotIdle => "The agent is not idle; the team reminder was not sent.".into(),
         }
     }
     pub(crate) fn dialog(&self) -> Option<Dialog> {
         match self {
             Gate::Waiting { dialog, .. } => *dialog,
-            Gate::Other(_) => None,
+            Gate::Other(_) | Gate::PendingInput(_) | Gate::NotIdle => None,
         }
     }
 }
@@ -1162,6 +1580,19 @@ fn terminal_gate_on(
     sending: bool,
     terminal: &dyn backend::TerminalBackend,
 ) -> std::result::Result<(), Gate> {
+    terminal_gate_with_capture(record, empty, sending, terminal, &|pane| {
+        terminal.capture(pane, backend::Capture::Styled)
+    }, false)
+}
+
+fn terminal_gate_with_capture(
+    record: &Value,
+    empty: bool,
+    sending: bool,
+    terminal: &dyn backend::TerminalBackend,
+    capture: &dyn Fn(&str) -> Result<Vec<u8>>,
+    require_empty_queue: bool,
+) -> std::result::Result<(), Gate> {
     terminating::check_mutation(record)?;
     let pane = string(record, "pane");
     if !pane
@@ -1183,9 +1614,9 @@ fn terminal_gate_on(
         // Kimi replaces its progress screen with the session while the launch
         // prompt waits, so its decision frame must be one read (zerus-vg4mm).
         let (state, screen) = if string(record, "agent") == "kimi" {
-            stable_frame(terminal, &claim, state)?
+            stable_frame(terminal, &claim, state, capture)?
         } else {
-            let screen = terminal.capture(pane, backend::Capture::Styled)?;
+            let screen = capture(pane)?;
             (state, String::from_utf8_lossy(&screen).into_owned())
         };
         let screen = screen.as_str();
@@ -1243,6 +1674,30 @@ fn terminal_gate_on(
                 dialog: None,
             });
         }
+        if require_empty_queue {
+            if cursor_x != 5 {
+                return Err(Gate::Waiting {
+                    reason: "This Kimi terminal does not expose its busy input queue".into(),
+                    dialog: None,
+                });
+            }
+            // The boxed Kimi Code input row follows its top border. Only
+            // the hint directly above that border belongs to its queue.
+            if cursor_x == 5 && cursor_y.checked_sub(2)
+                .and_then(|index| screen.lines().nth(index))
+                .is_some_and(|row| input_queue::kimi_queue_hint(&settle::plain(row)))
+            {
+                return Err(Gate::Waiting {
+                    reason: "Kimi has an earlier native message waiting to start".into(),
+                    dialog: None,
+                });
+            }
+        }
+        // zerus-oz7cz: a pane too short for Claude's closing rule hides its
+        // composer's rows under the prompt; no paste there can be proved.
+        if sending && settle::cut(string(record, "agent"), screen, cursor_y) {
+            return Err(Gate::Other(settle::SHORT.into()));
+        }
     }
     Ok(())
 }
@@ -1258,11 +1713,12 @@ fn stable_frame(
     terminal: &dyn backend::TerminalBackend,
     claim: &backend::InputClaim,
     first: backend::InputState,
+    capture: &dyn Fn(&str) -> Result<Vec<u8>>,
 ) -> Result<(backend::InputState, String)> {
     const ATTEMPTS: usize = 5;
     let mut before = first;
     for attempt in 0..ATTEMPTS {
-        let screen = terminal.capture(claim.pane, backend::Capture::Styled)?;
+        let screen = capture(claim.pane)?;
         let after = terminal.input_state(claim)?;
         if before.cursor_x == after.cursor_x && before.cursor_y == after.cursor_y {
             return Ok((before, String::from_utf8_lossy(&screen).into_owned()));
@@ -1321,10 +1777,61 @@ pub(super) fn safe_filename(name: &str, index: usize) -> String {
 }
 
 pub(super) fn dispatch(args: &[String]) -> Result<i32> {
-    let terminal_outcome = args.len() == 3 && args[1] == "--delivery-outcome-v2" && args[2] == "--json";
-    if !terminal_outcome && (args.len() != 2 || args[1] != "--json") {
-        return Err("usage: hgs send <session> --json (JSON from stdin)".into());
+    let mode = match args {
+        [_, json] if json == "--json" => SendMode::Ordinary,
+        [_, outcome, json] if outcome == "--delivery-outcome-v2" && json == "--json" => SendMode::TerminalOutcome,
+        [_, idle, json] if idle == "--when-idle" && json == "--json" => SendMode::DesktopOutbox,
+        [name, order, json] if name.starts_with("codex/") && order == "--codex-ordered-turn" && json == "--json" => SendMode::CodexOrderedTurn,
+        [name, queue, json] if name.starts_with("codex/") && queue == "--codex-queue" && json == "--json" => SendMode::CodexQueue,
+        [_, native, json] if native == "--when-native-accepts" && json == "--json" => SendMode::DesktopNativeAccept,
+        _ => return Err("usage: hgs send <session> --json (JSON from stdin)".into()),
+    };
+    dispatch_send(&args[0], mode, ProcessCheck::Legacy)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn dispatch_verified(
+    _entry: &crate::cli::VerifiedCodexInput, name: &str, observe: bool,
+) -> Result<i32> {
+    if observe {
+        observe_dispatch_with(name, ProcessCheck::Verify)
+    } else {
+        // Selection remains read-only until the ordinary send owns Root.
+        super::resolve_label_unrepaired(name)?;
+        dispatch_send(name, SendMode::Ordinary, ProcessCheck::Verify)
     }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn send_desktop_verified(permit: &crate::desktop::verified_send::Permit)
+    -> Result<zerus_client_core::desktop::verified_send::Reply>
+{
+    use zerus_client_core::desktop::verified_send::{Outcome, Reply};
+    let intent = permit.intent()?;
+    let plan = intent.verify().map_err(str::to_owned)?;
+    let named = native_readiness::observation_record(&plan.session, &plan.run_id, &plan.conversation_id);
+    let outcome = match named {
+        Ok(record) if record["session_id"] == intent.session_id => {
+            session_id::select_guarded_route(&plan.session, &intent.session_id, &plan.run_id,
+                &plan.conversation_id, storage::in_id_layout(&record));
+            match submit_core(&plan.session, intent.send.original.as_bytes(), Origin::Person,
+                true, SendMode::Ordinary, Some(&|| permit.intent().map(|_| ())), ProcessCheck::Verify)
+            {
+                Ok(_) => Outcome::Submitted,
+                Err(Failure::NotOffered(witness)) => Outcome::Refused {
+                    reason: witness.reason.chars().take(MAX_OBSERVE_REASON).collect(),
+                },
+                Err(Failure::Unknown(_) | Failure::TerminalRefusal(_)) => Outcome::Unknown,
+            }
+        }
+        _ => Outcome::Refused { reason: "session identity changed; refresh before sending".into() },
+    };
+    Ok(Reply { request_id: plan.request_id, run_id: plan.run_id, conversation_id: plan.conversation_id, outcome })
+}
+
+fn dispatch_send(
+    name: &str, mode: SendMode, process: ProcessCheck,
+) -> Result<i32> {
     let mut input = Vec::new();
     io::stdin()
         .take((MAX_JSON + 1) as u64)
@@ -1333,26 +1840,48 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     if input.len() > MAX_JSON {
         return Err("message payload exceeds 29 MiB".into());
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if let Some(result) = native_send::front(&PublicSend(()), &args[0], &input) {
-        println!("{}", result?);
+    if matches!(mode, SendMode::DesktopOutbox | SendMode::CodexQueue | SendMode::CodexOrderedTurn | SendMode::DesktopNativeAccept) {
+        let request: Request = serde_json::from_slice(&input).map_err(|error| error.to_string())?;
+        if !request.only_when_idle || request.expected_conversation_id.is_empty() {
+            return Err("Automatic Send requires an exact conversation and the original outbox request".into());
+        }
+        let receipt = match submit_core(name, &input, Origin::Person, true, mode, None, process) {
+            Ok(receipt) => receipt,
+            Err(Failure::NotOffered(witness)) => {
+                let status = if witness.waits_for_idle_send() {
+                    "waiting_for_idle"
+                } else if mode == SendMode::DesktopNativeAccept || name.starts_with("codex/") || name.starts_with("kimi/") {
+                    "not_offered"
+                } else {
+                    return Err(witness.reason);
+                };
+                json!({"schema": 1, "status": status, "proof": "native_input_lock", "transport": "terminal",
+                    "request_id": witness.request_id, "name": witness.name, "run_id": witness.run_id,
+                    "conversation_id": witness.conversation_id, "input_sha256": witness.digest, "reason": witness.reason})
+            }
+            Err(Failure::Unknown(error)) => return Err(error),
+            Err(Failure::TerminalRefusal(_)) => return Err("Unexpected Send outcome".into()),
+        };
+        println!("{receipt}");
         return Ok(0);
     }
-    if terminal_outcome {
-        return match submit_core(&args[0], &input, Origin::Person, true, true) {
-            Ok(receipt) => { println!("{receipt}"); Ok(0) }
-            Err(Failure::TerminalRefusal(value)) => {
-                println!("{value}");
-                eprintln!("hgs: Message was not sent: {}", string(&value, "reason"));
-                Ok(1)
-            }
-            Err(Failure::NotOffered(witness)) => Err(witness.reason),
-            Err(Failure::Unknown(error)) => Err(error),
-        };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if matches!(process, ProcessCheck::Legacy) {
+        if let Some(result) = native_send::front(&PublicSend(()), name, &input) {
+            println!("{}", result?);
+            return Ok(0);
+        }
     }
-    let receipt = submit_with(&args[0], &input, Origin::Person, true)?;
-    println!("{receipt}");
-    Ok(0)
+    match submit_core(name, &input, Origin::Person, true, mode, None, process) {
+        Ok(receipt) => { println!("{receipt}"); Ok(0) }
+        Err(Failure::TerminalRefusal(value)) => {
+            println!("{value}");
+            eprintln!("hgs: Message was not sent: {}", string(&value, "reason"));
+            Ok(1)
+        }
+        Err(Failure::NotOffered(witness)) => Err(witness.reason),
+        Err(Failure::Unknown(error)) => Err(error),
+    }
 }
 
 /// The observation's stdin: one exact run and conversation of the session
@@ -1380,6 +1909,10 @@ const MAX_OBSERVE_REASON: usize = 1024;
 /// session, whose readiness only its terminal shows, is observed; the CLI's
 /// first disposition (`cli::observe_gate`) is the only caller.
 pub(super) fn observe_dispatch(name: &str) -> Result<i32> {
+    observe_dispatch_with(name, ProcessCheck::Legacy)
+}
+
+fn observe_dispatch_with(name: &str, process: ProcessCheck) -> Result<i32> {
     if !zerus_client_core::desktop::session_resume::observed(name) || name.contains('@') {
         return Err("hgs send --observe reads a local Codex session only".into());
     }
@@ -1402,7 +1935,7 @@ pub(super) fn observe_dispatch(name: &str) -> Result<i32> {
     // Among sessions that share the label, the request's own identities
     // select, as for a send, but read only: no index repair.
     let (ready, reason) =
-        match super::resolve_label_unrepaired(name).and_then(|()| observe(name, &request)) {
+        match observe(name, &request, process) {
             Ok(()) => (true, String::new()),
             Err(error) => (false, error.chars().take(MAX_OBSERVE_REASON).collect()),
         };
@@ -1413,14 +1946,30 @@ pub(super) fn observe_dispatch(name: &str) -> Result<i32> {
 /// The send's own gates before its lock, read only: the record and its
 /// process ([`checked_input`], which verifies a pending resume), then the
 /// empty composer without the send's diagnostic capture.
-fn observe(name: &str, request: &ObserveRequest) -> Result<()> {
-    let record = checked_input(
-        name,
-        &request.expected_run_id,
-        &request.expected_conversation_id,
-        true,
-    )?;
-    checked_terminal(&record, true)
+fn observe(name: &str, request: &ObserveRequest, mut process: ProcessCheck) -> Result<()> {
+    let run = &request.expected_run_id;
+    let conversation = &request.expected_conversation_id;
+    let mut record = observe_record(name, run, conversation, &process)?;
+    acceptance::reconcile_observed(&mut record)?;
+    let record = checked_bound_record_gate(record, run, conversation, true, &mut process)
+        .map_err(Gate::reason)?;
+    checked_terminal(&record, true)?;
+    if process.pinned() && !process.recheck(&record) {
+        return Err("the exact agent process is no longer running; resume it explicitly".into());
+    }
+    Ok(())
+}
+
+fn observe_record(name: &str, run: &str, conversation: &str, process: &ProcessCheck) -> Result<Value> {
+    #[cfg(target_os = "linux")]
+    if matches!(process, ProcessCheck::Verify) {
+        return native_readiness::observation_record(name, run, conversation);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = process;
+    super::resolve_label_unrepaired(name)?;
+    expect(name, run, conversation)?;
+    read(name)
 }
 
 /// Plain text for the session's current run and conversation (task prompts).
@@ -1437,6 +1986,38 @@ pub(super) fn submit_task(session: &zerus_replica::SessionKey, text: &str, attac
         "expected_run_id": string(&record, "run_id"),
         "expected_conversation_id": string(&record, "conversation_id"), "attachments": attachments});
     submit(name, request.to_string().as_bytes(), None)
+}
+
+/// [`submit_task`] whose `admit` check runs under Root right before the
+/// first effect; see [`super::submit_task_message_admitted`].
+pub(super) fn submit_task_admitted(
+    session: &zerus_replica::SessionKey,
+    text: &str,
+    attachments: &[Value],
+    admit: &dyn Fn() -> std::result::Result<(), String>,
+) -> Result<Value> {
+    let name = session.session.as_str();
+    let record = read(name)?;
+    if !session.session_id.is_empty() {
+        let key = if string(&record, "launch_id").is_empty() {
+            "run_id"
+        } else {
+            "launch_id"
+        };
+        if session.session_id != format!("{key}:{}", string(&record, key)) {
+            return Err("task session identity changed; refresh the task".into());
+        }
+    }
+    let request = json!({"request_id": uuid::Uuid::new_v4().to_string(), "text": text,
+        "expected_run_id": string(&record, "run_id"),
+        "expected_conversation_id": string(&record, "conversation_id"), "attachments": attachments});
+    submit_admitted(
+        name,
+        request.to_string().as_bytes(),
+        Origin::Person,
+        false,
+        Some(admit),
+    )
 }
 
 /// How a task input is bound to the task's original dispatch when it
@@ -1609,6 +2190,7 @@ pub(super) fn submit(name: &str, input: &[u8], recovery_id: Option<&str>) -> Res
 enum Origin<'a> {
     Person,
     Answer,
+    TechnicalReview,
     Recovery(&'a str),
     KeepWarm(&'a str),
 }
@@ -1616,7 +2198,7 @@ enum Origin<'a> {
 /// A keep-warm ping (`keep_warm::TEXT`) for ping `id`. Like a task reply it
 /// tells a refusal before any input from a possibly delivered ping.
 pub(super) fn submit_keep_warm(name: &str, input: &[u8], id: &str) -> Submission {
-    match submit_core(name, input, Origin::KeepWarm(id), false, false) {
+    match submit_core(name, input, Origin::KeepWarm(id), false, SendMode::Ordinary, None, ProcessCheck::Legacy) {
         Ok(receipt) => Submission::Receipt(receipt),
         Err(Failure::NotOffered(witness)) => Submission::NotOffered(*witness),
         Err(Failure::Unknown(error)) => Submission::Unknown(error),
@@ -1633,11 +2215,25 @@ pub(super) fn submit_answer(name: &str, input: &[u8]) -> Result<Value> {
 }
 
 fn submit_with(name: &str, input: &[u8], origin: Origin, retain_refusal: bool) -> Result<Value> {
-    submit_core(name, input, origin, retain_refusal, false).map_err(|failure| match failure {
-        Failure::NotOffered(witness) => witness.reason.clone(),
-        Failure::Unknown(error) => error,
-        Failure::TerminalRefusal(_) => "Terminal refusal is unavailable to internal callers".into(),
-    })
+    submit_admitted(name, input, origin, retain_refusal, None)
+}
+
+fn submit_admitted(
+    name: &str,
+    input: &[u8],
+    origin: Origin,
+    retain_refusal: bool,
+    admit: Option<&dyn Fn() -> std::result::Result<(), String>>,
+) -> Result<Value> {
+    submit_core(name, input, origin, retain_refusal, SendMode::Ordinary, admit, ProcessCheck::Legacy).map_err(
+        |failure| match failure {
+            Failure::NotOffered(witness) => witness.reason.clone(),
+            Failure::Unknown(error) => error,
+            Failure::TerminalRefusal(_) => {
+                "Terminal refusal is unavailable to internal callers".into()
+            }
+        },
+    )
 }
 
 /// A live, closed witness that ONE exact request's payload was never offered
@@ -1659,6 +2255,8 @@ pub(crate) struct NotOffered {
     /// The terminal gate refused because the terminal holds input
     /// (`Gate::Waiting`; zerus-63rru.79).
     pub(crate) waiting: bool,
+    idle_refusal: bool,
+    native_accept: bool,
     /// Which dialog the waiting terminal shows, when the refusal is a
     /// dialog's and a witness exists for it (zerus-63rru.83). The typed
     /// name, never read from a sentence.
@@ -1666,6 +2264,10 @@ pub(crate) struct NotOffered {
 }
 
 impl NotOffered {
+    fn waits_for_idle_send(&self) -> bool {
+        self.idle_refusal || (self.waiting && (self.name.starts_with("codex/") || self.name.starts_with("kimi/")))
+    }
+
     /// Whether this witness is for exactly this request, submitted to `name`
     /// with this run, conversation and payload digest.
     pub(crate) fn binds(
@@ -1687,6 +2289,19 @@ impl NotOffered {
     }
 }
 
+/// An automatic review notice only offers its own exact payload. It does
+/// not apply settings, cancel recovery or grant person-request authority.
+pub(super) fn technical_review_notice(
+    name: &str, input: &[u8], admit: &dyn Fn() -> std::result::Result<(), String>,
+) -> Submission {
+    match submit_core(name, input, Origin::TechnicalReview, false, SendMode::Ordinary, Some(admit), ProcessCheck::Legacy) {
+        Ok(receipt) => Submission::Receipt(receipt),
+        Err(Failure::NotOffered(witness)) => Submission::NotOffered(*witness),
+        Err(Failure::Unknown(error)) => Submission::Unknown(error),
+        Err(Failure::TerminalRefusal(_)) => Submission::Unknown("Review notice result unavailable.".into()),
+    }
+}
+
 /// What one exact task submission came to.
 pub(crate) enum Submission {
     /// The request's exact submitted receipt.
@@ -1700,7 +2315,7 @@ pub(crate) enum Submission {
 /// `submit` for a task reply that must tell a refusal before any input from
 /// one that may have delivered it.
 pub(super) fn submit_witnessed(name: &str, input: &[u8]) -> Submission {
-    match submit_core(name, input, Origin::Person, false, false) {
+    match submit_core(name, input, Origin::Person, false, SendMode::Ordinary, None, ProcessCheck::Legacy) {
         Ok(receipt) => Submission::Receipt(receipt),
         Err(Failure::NotOffered(witness)) => Submission::NotOffered(*witness),
         Err(Failure::Unknown(error)) => Submission::Unknown(error),
@@ -1728,7 +2343,12 @@ enum Existing {
     Unknown(String),
 }
 
+#[cfg(test)]
 fn existing(receipt_path: &Path, digest: &str, name: &str) -> Existing {
+    existing_with(receipt_path, |receipt| existing_value(receipt, digest, name))
+}
+
+fn existing_with(receipt_path: &Path, classify: impl FnOnce(Value) -> Existing) -> Existing {
     match fs::symlink_metadata(receipt_path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Existing::Absent,
         Err(error) => return Existing::Unknown(error.to_string()),
@@ -1741,14 +2361,35 @@ fn existing(receipt_path: &Path, digest: &str, name: &str) -> Existing {
         Ok(receipt) => receipt,
         Err(error) => return Existing::Unknown(error),
     };
-    existing_value(receipt, digest, name)
+    classify(receipt)
 }
 
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
 fn existing_value(receipt: Value, digest: &str, name: &str) -> Existing {
-    if string(&receipt, "digest") != digest || string(&receipt, "name") != name {
-        return Existing::Unknown("request ID was already used for different content".into());
+    // Callers with only the legacy label and payload cannot return a bound receipt.
+    existing_value_with_route(receipt, digest, name, |_| false)
+}
+
+fn existing_value_with_route(
+    receipt: Value,
+    digest: &str,
+    name: &str,
+    bound_route: impl FnOnce(&Value) -> bool,
+) -> Existing {
+    let wrong_payload =
+        || Existing::Unknown("request ID was already used for different content".into());
+    if string(&receipt, "digest") != digest {
+        return wrong_payload();
     }
-    if receipt["status"] == "submitted" {
+    let submitted = receipt["status"] == "submitted";
+    if submitted && !receipt["delivery_binding"].is_null() {
+        if !bound_route(&receipt) {
+            return Existing::Unknown("request ID belongs to another session".into());
+        }
+    } else if string(&receipt, "name") != name {
+        return wrong_payload();
+    }
+    if submitted {
         // Replay the exact durable acknowledgement. Reformatting parsed
         // floats can round its subsecond timestamp differently.
         return Existing::Submitted(receipt);
@@ -1824,8 +2465,9 @@ fn typing_ours(current: &Value, request_id: &str, run_id: &str) -> bool {
 
 /// Starts this send's marker term again when its window starts, after the
 /// paste (zerus-iitw8.8). The send has held the state lock since it wrote the
-/// marker, so the marker is still its own however long the paste took; the
-/// term stays one window plus slack.
+/// marker, or since it found the marker still its own after the unlocked wait
+/// before the paste (zerus-oz7cz), so the marker is still its own however
+/// long the paste took; the term stays one window plus slack.
 fn typing_from_paste(name: &str, request_id: &str, run_id: &str) -> Result<()> {
     let mut current = read(name)?;
     if string(&current, "run_id") != run_id || current[TYPING]["request_id"] != request_id {
@@ -1868,8 +2510,11 @@ fn submit_core(
     input: &[u8],
     origin: Origin,
     retain_refusal: bool,
-    terminal_outcome: bool,
+    mode: SendMode,
+    admit: Option<&dyn Fn() -> std::result::Result<(), String>>,
+    mut process: ProcessCheck,
 ) -> std::result::Result<Value, Failure> {
+    let terminal_outcome = mode == SendMode::TerminalOutcome;
     let unknown = Failure::Unknown;
     let request: Request =
         serde_json::from_slice(input).map_err(|e| unknown(format!("invalid send payload: {e}")))?;
@@ -1888,7 +2533,9 @@ fn submit_core(
             return Err(Failure::TerminalRefusal(value));
         }
     }
-    match refusal::admit(&receipt_path, &digest, name, &request_id, &request, retain_refusal) {
+    let (existing, prior_refusal) =
+        refusal::admit(&receipt_path, &digest, name, &request_id, &request, retain_refusal);
+    match existing {
         Existing::Absent => {}
         Existing::Submitted(receipt) => return Ok(receipt),
         Existing::Unknown(error) => return Err(unknown(error)),
@@ -1906,16 +2553,46 @@ fn submit_core(
         receipts: receipt_path.clone(),
         reason,
         waiting,
+        idle_refusal: false,
+        native_accept: mode == SendMode::DesktopNativeAccept,
         dialog,
     };
     let refused = |typed: bool, reason: String| remember_send_refusal(typed, witness(reason, false, None), retain_refusal, terminal_outcome);
     // The terminal gate's own refusal keeps its cause.
     let gated = |typed: bool, gate: Gate| {
         let waiting = matches!(gate, Gate::Waiting { .. });
+        let idle_refusal = matches!(gate, Gate::NotIdle);
+        let native_wait = mode == SendMode::DesktopNativeAccept
+            && (waiting || matches!(gate, Gate::PendingInput(_)));
         let dialog = gate.dialog().map(|d| d.name());
-        remember_send_refusal(typed, witness(gate.reason(), waiting, dialog), retain_refusal, terminal_outcome)
+        let mut witness = witness(gate.reason(), waiting, dialog);
+        witness.idle_refusal = idle_refusal;
+        witness.idle_refusal |= native_wait;
+        remember_send_refusal(typed, witness, retain_refusal, terminal_outcome)
     };
-    let record = checked_record_gate(name, &request).map_err(|gate| gated(typed, gate))?;
+    #[cfg(target_os = "linux")]
+    if matches!(process, ProcessCheck::Verify)
+        && (request.only_when_idle || !request.expected_compaction_id.is_empty())
+    {
+        return Err(refused(typed, "Verified send accepts only an ordinary message".into()));
+    }
+    let record = checked_record_gate(name, &request, &mut process, mode).map_err(|gate| gated(typed, gate))?;
+    // A writer acting at the person's request checks it here, under Root and
+    // before anything is typed (zerus-46l1q, review D2): every revocation
+    // comes before this send's admission (nothing is sent) or after it.
+    if let Some(Err(why)) = admit.map(|admit| admit()) {
+        return Err(refused(typed, why));
+    }
+    if codex_tasks::multiple(&record) && effort::pending_applies(&record) {
+        return Err(refused(
+            typed,
+            "Codex task settings need a verified native task; no settings or input were sent"
+                .into(),
+        ));
+    }
+    if matches!(origin, Origin::TechnicalReview) && effort::pending_applies(&record) {
+        return Err(refused(typed, "Review notice withheld while settings are pending.".into()));
+    }
     if matches!(origin, Origin::Answer) && effort::pending_applies(&record) {
         return Err(refused(
             typed,
@@ -1926,6 +2603,11 @@ fn submit_core(
     if matches!(origin, Origin::KeepWarm(_)) && effort::pending_applies(&record) {
         return Err(refused(typed, "model or effort settings are pending; no keep-warm ping was typed".into()));
     }
+    // zerus-szz00: Claude's send gate, its short-pane refusal included, comes
+    // before any pending settings key too; the gate after them stays.
+    if effort::pending_applies(&record) && settle::applies(string(&record, "agent")) {
+        mode.check_send_gate(&record).map_err(|gate| gated(typed, gate))?;
+    }
     // Pending settings may be typed here, whatever this returns.
     typed = effort::pending_applies(&record);
     if retain_refusal && typed { refusal::prepare(&witness(String::new(), false, None)).map_err(unknown)?; }
@@ -1933,9 +2615,9 @@ fn submit_core(
     match origin {
         Origin::Recovery(id) => recovery::check_submission(&record, id).map_err(|e| refused(typed, e))?,
         Origin::KeepWarm(id) => keep_warm::check_submission(&record, id).map_err(|e| refused(typed, e))?,
-        Origin::Person | Origin::Answer => {}
+        Origin::Person | Origin::Answer | Origin::TechnicalReview => {}
     }
-    checked_send_gate(&record).map_err(|gate| gated(typed, gate))?;
+    mode.check_send_gate(&record).map_err(|gate| gated(typed, gate))?;
     let attachments_root = root.join("attachments");
     private_dir(&attachments_root).map_err(|e| refused(typed, e))?;
     let attachments = tempfile::Builder::new()
@@ -1962,7 +2644,7 @@ fn submit_core(
     let text = attachments::terminal_text(request.text.trim(), &paths);
     let mut attachments = Some(attachments);
     let mut pre_send_compaction = Value::Null;
-    let decision = (matches!(origin, Origin::Person) && request.expected_compaction_id.is_empty())
+    let decision = (!request.only_when_idle && matches!(origin, Origin::Person) && request.expected_compaction_id.is_empty())
         .then(|| kimi_expiry::decision(&record)).flatten();
     if let Some(decision) = decision {
         // Reserve the ORIGINAL request and payload before the first compact
@@ -1995,7 +2677,7 @@ fn submit_core(
             return Err(refused(typed,"Session identity changed during pre-send compaction".into()));
         }
         kimi_expiry::release(&mut current, &request_id, &pre_send_compaction).map_err(unknown)?;
-        record = checked_record_gate(name,&request).map_err(|gate| gated(typed,gate))?;
+        record = checked_record_gate(name,&request,&mut process,mode).map_err(|gate| gated(typed,gate))?;
         checked_send_gate(&record).map_err(|gate| gated(typed,gate))?;
     }
     // Claude and Kimi treat a trailing backslash plus the next Enter as line
@@ -2016,32 +2698,76 @@ fn submit_core(
     };
     let buffer = format!("hgs-input-{request_id}");
     let terminal = backend::current();
+    // The original input lock still protects this decision from another
+    // Desktop Send. A matching duplicate returned its receipt before here.
+    let mode = if mode == SendMode::CodexOrderedTurn {
+        if codex_tasks::multiple(&record) {
+            return Err(refused(typed, "Codex task bindings changed before the ordered Send".into()));
+        }
+        match codex_queue::has_earlier(&record) {
+            Ok(true) => SendMode::CodexQueue,
+            Ok(false) => SendMode::CodexOrderedTurn,
+            Err(_) => return Err(gated(typed, Gate::NotIdle)),
+        }
+    } else { mode };
+    let mut queue = if mode == SendMode::CodexQueue || codex_tasks::multiple(&record) {
+        if !matches!(origin, Origin::Person) {
+            return Err(refused(
+                typed,
+                "This Codex native-task operation needs its exact native input route".into(),
+            ));
+        }
+        Some(codex_queue::Queue::prepare(&record, &text, mode == SendMode::CodexQueue)
+            .map_err(|e| if mode == SendMode::CodexQueue { gated(typed, Gate::NotIdle) } else { refused(typed, e) })?)
+    } else {
+        None
+    };
     // A staging error may leave a buffer loaded: unknown, never a witness.
-    if !terminal
-        .stage(&buffer, pasted.as_bytes(), backend::StageErrors::Read)
-        .map_err(|e| unknown(kimi_expiry::refused(&receipt_path,e)))?
+    if queue.is_none()
+        && !terminal
+            .stage(&buffer, pasted.as_bytes(), backend::StageErrors::Read)
+            .map_err(|e| unknown(kimi_expiry::refused(&receipt_path, e)))?
     {
         return Err(refused(
             typed,
             "could not stage terminal input; nothing was submitted".into(),
         ));
     }
-    let cleanup = || terminal.discard(&buffer);
+    let queued = queue.is_some();
+    let cleanup = || {
+        if !queued {
+            terminal.discard(&buffer);
+        }
+    };
     // Recheck immediately before the first input byte. All concurrent hgs writes
     // share this lock; a crash/exit can still race the PTY, so receipts are durable.
-    if let Err(gate) = checked_record_gate(name, &request).and_then(|r| checked_send_gate(&r)) {
+    if let Err(gate) = checked_record_gate(name, &request, &mut process, mode).and_then(|r| mode.check_send_gate(&r)) {
         cleanup();
         return Err(gated(typed, gate));
     }
     let checked = match origin {
         Origin::Recovery(id) => read(name).and_then(|record| recovery::check_submission(&record, id)),
         Origin::KeepWarm(id) => read(name).and_then(|record| keep_warm::check_submission(&record, id)),
-        Origin::Person | Origin::Answer => Ok(()),
+        Origin::Person | Origin::Answer | Origin::TechnicalReview => Ok(()),
     };
     if let Err(error) = checked {
         cleanup();
         return Err(refused(typed, error));
     }
+    let kimi_turn_floor = if agent == "kimi" && mode == SendMode::DesktopNativeAccept {
+        match acceptance::kimi_outbox_floor(&record) {
+            Some(floor) => Some(floor),
+            None => {
+                cleanup();
+                return Err(gated(typed, Gate::Waiting {
+                    reason: "Kimi's earlier native turn could not be confirmed".into(),
+                    dialog: None,
+                }));
+            }
+        }
+    } else {
+        None
+    };
     let submitted_at = now();
     if matches!(origin, Origin::Person | Origin::Answer) {
         recovery::cancel_for_input(&record).map_err(unknown)?;
@@ -2049,7 +2775,28 @@ fn submit_core(
     let mut receipt = json!({"request_id":request_id,"name":name,"run_id":request.expected_run_id,
         "conversation_id":string(&record,"conversation_id"),"first_message":string(&record,"conversation_id").is_empty(),"digest":digest,"status":"in_progress",
         "submitted_at":submitted_at,"submitted_text":text,"text":request.text.trim(),"attachments":paths,"transport":"terminal"});
-    if pre_send_compaction.is_object() { receipt["pre_send_compaction"] = pre_send_compaction; }
+    if queued {
+        receipt["transport"] = json!("codex_queue");
+    }
+    if mode == SendMode::CodexQueue { receipt["codex_outbox"] = json!(true); }
+    if agent == "claude" && request.only_when_idle {
+        receipt["claude_outbox"] = json!(true);
+    }
+    if prior_refusal && matches!(mode, SendMode::DesktopNativeAccept | SendMode::DesktopOutbox)
+        && matches!(agent, "claude" | "kimi")
+    {
+        receipt["terminal_native_after_refusal"] = json!(true);
+    }
+    if let Some(floor) = kimi_turn_floor {
+        receipt["kimi_outbox"] = json!(true);
+        receipt["kimi_activity_binding"] = json!(true);
+        receipt["kimi_turn_floor"] = json!(floor);
+    }
+    if pre_send_compaction.is_object() {
+        receipt["pre_send_compaction"] = pre_send_compaction;
+    }
+    #[cfg(any(test, debug_assertions))]
+    session_graph::receipt_pause();
     if let Some(target) = session_graph::target_receipt(&record) {
         delivery::bind(&mut receipt, &record, &target);
         receipt["graph_target"] = target;
@@ -2065,10 +2812,19 @@ fn submit_core(
     }
     // Preserve attachments after any possible input: the agent may read them later.
     let _ = attachments.map(tempfile::TempDir::keep);
+    acceptance::bind_native_context(&mut record, &receipt);
+    // Any input from anyone ends the person turn; the person's own next
+    // message starts a new one at its own prompt (zerus-46l1q).
+    super::person_turn::end(&mut record);
     record["input_pending_at"] = json!(submitted_at);
     // Clear input reads this send's receipt to tell an input still in its proof
     // window from one left uncertain or stuck (zerus-wkj9l.1).
     record["input_pending_request"] = json!(request_id);
+    if receipt["kimi_outbox"] == true {
+        record["input_pending_kimi_outbox"] = json!(request_id);
+    }
+    record["input_pending_digest"] = receipt["digest"].clone();
+    record["input_pending_text_sha256"] = json!(format!("{:x}", Sha256::digest(string(&receipt, "submitted_text").as_bytes())));
     // From this send on the record follows the acceptance rule.
     if record.get("input_seen_at").is_none() {
         record["input_seen_at"] = json!(0.0);
@@ -2098,6 +2854,58 @@ fn submit_core(
     let mut residue: Option<String> = None;
     let mut pasted_at = now();
     let result: Result<()> = (|| {
+        if let Some(queue) = &mut queue {
+            let id = queue.offer()?;
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if mode == SendMode::CodexQueue {
+                if let Some(client_id) = queue.client_id(&id) { receipt["codex_client_id"] = json!(client_id); }
+            }
+            receipt["native_queued_message_id"] = json!(id);
+            receipt["status"] = json!("submitted");
+            receipt_index::persist(&receipt_path, &receipt)?;
+            return Ok(());
+        }
+        // zerus-7cq23: a person can type into the terminal after the gate read
+        // the composer empty, and Claude keeps such text out of view above a
+        // paste taller than its view. Read it empty again right before the
+        // paste. The receipt is published, so this send is then uncertain,
+        // with nothing pasted and the person's text left as it is.
+        // zerus-oz7cz: a frame that moves while it is read is waited for
+        // without the state lock, then read once more under it with this
+        // send's marker checked again. A refusal's evidence is its own frame.
+        if native {
+            let mut before = settle::before_paste(terminal, &claim);
+            if matches!(before, settle::Before::Moving) {
+                guard = None;
+                settle::hold_still(terminal, &claim);
+                guard = writer_until(deadline)?;
+                if guard.is_none() {
+                    return Err("the state lock stayed busy until the window ended; nothing was pasted".into());
+                }
+                let current = read(name)?;
+                if !typing_ours(&current, &request_id, string(&record, "run_id")) {
+                    return Err("the session changed right before the paste; nothing was pasted".into());
+                }
+                terminating::check_mutation(&current)?;
+                before = settle::before_paste(terminal, &claim);
+            }
+            if let Some((error, composer)) = before.refused() {
+                residue = composer.or_else(|| settle::residue(terminal, &claim));
+                return Err(error.into());
+            }
+        }
+        if request.only_when_idle && !mode.idle_input_ready(&read(name)?) {
+            return Err("The agent began work before the team reminder could be pasted.".into());
+        }
+        if process.pinned() {
+            checked_terminal(&record, true)?;
+            if !process.recheck(&record) {
+                return Err("agent changed before paste".into());
+            }
+        }
+        if string(&record, "agent") == "kimi" && mode == SendMode::DesktopNativeAccept {
+            mode.check_send_gate(&record).map_err(Gate::reason)?;
+        }
         pasted_at = now();
         terminal.paste(&buffer, pane, backend::Paste::Composer)?;
         deadline = std::time::Instant::now() + settle::WINDOW;
@@ -2110,7 +2918,7 @@ fn submit_core(
             // session's hooks run meanwhile (zerus-iitw8.5).
             guard = None;
             loop {
-                let shown = settle::settle(terminal, &claim, deadline).map_err(|composer| {
+                let shown = settle::settle(terminal, &claim, &pasted, deadline).map_err(|composer| {
                     residue = composer;
                     "Claude's composer never showed the pasted message settled; no Enter was pressed".to_string()
                 })?;
@@ -2127,7 +2935,7 @@ fn submit_core(
                 // Root was released during settle: only this fresh record can
                 // fence the remaining Enter. Keep the writer through the key.
                 terminating::check_mutation(&current)?;
-                if settle::still(terminal, &claim, &shown) {
+                if settle::still(terminal, &claim, &pasted, &shown) {
                     break;
                 }
                 // It changed meanwhile: settle again, unlocked, in the same window.
@@ -2143,12 +2951,26 @@ fn submit_core(
         if string(&record, "agent") == "codex" {
             settle_codex_paste(terminal, pane, &pasted);
         }
-        if !process_alive(&record) || !matches(&record, panes_of(&live()?, &record)) {
+        if !process.recheck(&record) || !matches(&record, panes_of(&live()?, &record)) {
             return Err("agent changed after paste".into());
         }
         checked_terminal(&record, false)?;
+        if process.pinned() && !process.recheck(&record) {
+            return Err("agent changed after paste".into());
+        }
+        if request.only_when_idle && !mode.idle_input_ready(&read(name)?) {
+            return Err("The agent began work before the team reminder could be submitted.".into());
+        }
+        let codex_activity = matches!(origin, Origin::Person)
+            .then(|| acceptance::codex_terminal::BeforeEnter::capture(&record))
+            .flatten();
+        let enter_clock = std::time::Instant::now();
+        let enter_at = now();
         terminal.send(pane, &[backend::Key::Named("Enter")])?;
         if !native {
+            if let Some(turn) = codex_activity.and_then(|witness| witness.turn_after(enter_at, enter_clock)) {
+                receipt["codex_terminal_turn_id"] = turn;
+            }
             receipt["status"] = json!("submitted");
             receipt_index::persist(&receipt_path, &receipt)?;
         }
@@ -2186,13 +3008,17 @@ fn submit_core(
         // it records the message: wait for the proof without holding it. The
         // typing marker keeps other input out meanwhile.
         drop(guard.take());
-        let proof = settle::confirm(terminal, &claim, transcript.as_mut(), &text, pasted_at, deadline);
+        let proof = settle::confirm_witnessed(terminal, &claim, transcript.as_mut(), &text, pasted_at, deadline);
         let _guard = lock(None).map_err(unknown)?;
-        end_typing(name, &record, &request_id, submitted_at, matches!(proof, Ok(proof) if proof.recorded()));
+        end_typing(name, &record, &request_id, submitted_at, matches!(proof, Ok((proof, _)) if proof.recorded()));
         match proof {
-            Ok(proof) => {
+            Ok((proof, witnessed)) => {
                 receipt["status"] = json!("submitted");
                 receipt["native"] = json!(proof.name());
+                // The exact native input this send saw (zerus-46l1q, R3-1).
+                if !witnessed.is_null() {
+                    receipt["native_input"] = witnessed;
+                }
                 receipt_index::persist(&receipt_path, &receipt).map_err(unknown)?;
             }
             Err(composer) => {
@@ -2277,6 +3103,94 @@ mod tests {
             let args: Vec<String> = args.map(str::to_owned).into();
             let refusal = crate::state::dispatch(&args).unwrap_err();
             assert!(refusal.contains("is taken only as"), "{args:?}: {refusal}");
+        }
+    }
+
+    /// zerus-5sl7r: a recorded supervisor exited only by exact evidence: no
+    /// process at its pid (or only its zombie), or another kernel birth than
+    /// the one pinned when its start matched. A start that differs while a
+    /// process lives (a wall clock set since, as Linux derives the start from
+    /// the boot wall time), a start that cannot be read, or a record without
+    /// both its pid and start says nothing.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_resumed_supervisor_exited_only_by_exact_evidence() {
+        use crate::platform::ProcessState::{Exited, Running};
+        let pid = std::process::id();
+        let record =
+            |supervisor: Value| json!({"name": "claude/resumed", "supervisor": supervisor});
+        let named = |start: &str| {
+            ResumedSupervisor::of(&record(json!({"pid": pid, "start": start}))).unwrap()
+        };
+        let own = process_start(pid);
+        let mut supervisor = named(&own);
+        assert_eq!((supervisor.pid, supervisor.birth.as_deref()), (pid, None));
+        // Live with its recorded start: its birth is pinned.
+        assert!(!supervisor.exited());
+        let birth = crate::platform::process_identity(pid).unwrap().birth;
+        assert_eq!(supervisor.birth.as_deref(), Some(birth.as_str()));
+        // Live with another start (a clock set since): nothing, nothing pinned.
+        let mut shifted = named("Thu Jan  1 00:00:03 1970");
+        assert!(!shifted.exited());
+        assert_eq!(shifted.birth, None);
+        // A pinned birth is kept for the same pid and start only.
+        assert_eq!(
+            named(&own).keeping(Some(&supervisor)).birth,
+            Some(birth.clone())
+        );
+        assert_eq!(named("other").keeping(Some(&supervisor)).birth, None);
+        // Another birth at the pid than the one pinned: another process.
+        let mut reused = named(&own);
+        reused.birth = Some(format!("{birth}0"));
+        assert!(reused.exited());
+        // A finished child of this test: no process has its pid any more.
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let start = process_start(child.id());
+        let mut gone =
+            ResumedSupervisor::of(&record(json!({"pid": child.id(), "start": start}))).unwrap();
+        assert!(!start.is_empty());
+        assert!(!gone.exited());
+        assert!(gone.birth.is_some());
+        let mut unpinned =
+            ResumedSupervisor::of(&record(json!({"pid": child.id(), "start": "other"}))).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(gone.exited());
+        assert!(unpinned.exited());
+        // The rule alone: an unreadable state or birth proves nothing.
+        let mut any = named("start");
+        assert!(!any.exited_by(|_, _| None, |_| None, |_| None));
+        assert!(any.exited_by(|_, _| Some(Exited), |_| None, |_| None));
+        assert!(!any.exited_by(|_, _| Some(Running), |_| Some("7".into()), |_| None));
+        assert!(!any.exited_by(|_, _| Some(Running), |_| None, |_| Some("start".into())));
+        assert_eq!(any.birth, None);
+        assert!(!any.exited_by(
+            |_, _| Some(Running),
+            |_| Some("7".into()),
+            |_| Some("start".into())
+        ));
+        assert_eq!(any.birth.as_deref(), Some("7"));
+        assert!(any.exited_by(
+            |_, birth| (birth == Some("7")).then_some(Exited),
+            |_| None,
+            |_| None
+        ));
+        for unknown in [
+            json!({}),
+            json!(null),
+            json!({"pid": pid}),
+            json!({"start": "birth"}),
+            json!({"pid": 0, "start": "birth"}),
+            json!({"pid": pid, "start": ""}),
+        ] {
+            assert_eq!(
+                ResumedSupervisor::of(&record(unknown.clone())),
+                None,
+                "{unknown}"
+            );
         }
     }
 
@@ -2419,6 +3333,8 @@ mod tests {
             receipts: PathBuf::from("state/input_receipts/id.json"),
             reason: "refused".into(),
             waiting: false,
+            idle_refusal: false,
+            native_accept: false,
             dialog: None,
         };
         assert!(
@@ -2450,7 +3366,7 @@ mod tests {
             let witness = || NotOffered {
                 request_id: "id".into(), name: "n".into(), run_id: "r".into(),
                 conversation_id: "c".into(), digest: "d".into(), receipts: path.clone(),
-                reason: "terminal refused".into(), waiting: dialog.is_some(), dialog,
+                reason: "terminal refused".into(), waiting: dialog.is_some(), idle_refusal: false, native_accept: false, dialog,
             };
             fs::write(&path, original.to_string()).unwrap();
             assert!(matches!(before_input(false, witness()), Failure::NotOffered(w)
@@ -2828,6 +3744,95 @@ mod tests {
     }
 
     #[test]
+    fn codex_active_goal_shortcuts_keep_empty_input_and_protect_drafts() {
+        let footer = "← for agents · ? for shortcuts          Pursuing goal (11h 51m) · ⚠ 2 warnings · f2 to view";
+        let placeholder = "\x1b[2mAsk Codex to do anything\x1b[0m";
+        let screen = format!("Working\n\n› {placeholder}\n\n  GPT-6.2-Astra high · /project · Title · Main [default]\n  {footer}");
+        assert!(composer_empty("codex", &screen, 2, 2));
+        for elapsed in ["0s", "3s", "2m 7s", "1h", "1d 3h"] {
+            let line = format!("← for agents · ? for shortcuts   Pursuing goal ({elapsed})");
+            assert!(composer_empty("codex", &screen.replace(footer, &line), 2, 2));
+        }
+        for draft in ["draft", "\n  more input"] {
+            assert!(!composer_empty("codex", &screen.replace(placeholder, draft), 2, 2));
+        }
+        for change in ["11h 51m) draft", "11h approve", "1m 2h", "1h 2h", ""] {
+            assert!(!composer_empty("codex", &screen.replace("11h 51m", change), 2, 2));
+        }
+        assert!(!composer_empty("codex", &screen.replace("f2 to view", "enter to approve"), 2, 2));
+        assert!(!composer_empty("codex", &screen, 3, 2));
+    }
+
+    #[test]
+    fn codex_usage_limited_goal_footer_keeps_the_native_composer_boundary() {
+        // Codex 0.172.0, 94x52, with an unshaded prompt and the passive goal
+        // indicator occupying the shortcuts slot. Folder and title are synthetic.
+        let placeholder = "\x1b[2mAsk Codex to do anything\x1b[0m";
+        let footer = "  \x1b[1m←\x1b[0m for agents               \x1b[38;5;5mGoal hit usage limits (/goal resume)\x1b[39m · ⚠ \x1b[38;2;196;167;103m5 warnings\x1b[39m · \x1b[1mf2\x1b[0m to view";
+        let status = "  \x1b[38;2;246;226;183mGPT-6.2-Astra high\x1b[39m · /fixture/project-folder · Synthetic title in one row · Main [default]";
+        let screen = format!("{}\x1b[1m›\x1b[0m {placeholder}\n\n{status}\n{footer}", "\n".repeat(48));
+        let empty = |screen: &str| composer_empty_for_model("codex", screen, 2, 48, Some("gpt-6.2-astra"));
+        assert!(empty(&screen), "the usage-limit summary leaves the native composer empty");
+        for nonempty in [
+            screen.replace(placeholder, "genuine draft"),
+            screen.replace(placeholder, "\n  multiline draft"),
+            screen.replace(placeholder, "\x1b[2mResume paused goal?\x1b[0m\n  1. Resume goal\n  2. Leave paused"),
+            screen.replace("to view", "to approve"),
+            screen.replace("usage limits", "permissions"),
+            screen.replace("\x1b[38;5;5mGoal", "\x1b[7mGoal"),
+            screen.replace("Ask Codex to do anything", "imitated dim input"),
+            screen.replace("/fixture/project-folder", "not a directory"),
+        ] {
+            assert!(!empty(&nonempty));
+        }
+        assert!(!composer_empty_for_model("codex", &screen, 3, 48, Some("gpt-6.2-astra")));
+        assert!(!composer_empty_for_model("codex", &screen, 2, 48, Some("gpt-6.2-sol")));
+    }
+
+    #[test]
+    fn codex_scrolled_footer_preserves_the_live_composer_guards() {
+        // Native Codex 0.169.0, private Responses stream held open while PageUp
+        // and mouse-wheel scrolling change history above the live composer.
+        let screen = include_str!("../../tests/fixtures/codex-composer-scrolled-0169.txt");
+        assert!(composer_empty("codex", screen, 2, 31));
+        let plain = "enter/esc\x1b[0;2m latest\x1b[0m · \x1b[1m?\x1b[0m shortcuts";
+        let footer = screen.lines().last().unwrap();
+        for suffix in [
+            "",
+            "   ⚠ 1 warning · f2 to view",
+            "   ⚠ 2 warnings · f2 to view",
+        ] {
+            let changed = screen.replace(footer, &format!("  {plain}{suffix}"));
+            assert!(composer_empty("codex", &changed, 2, 31), "{suffix}");
+        }
+        for footer in [
+            "enter/esc latest · ? shortcuts draft",
+            "enter/esc latest · ? shortcuts ⚠ 0 warnings · f2 to view",
+            "enter/esc latest · ? shortcuts ⚠ 2 warnings · enter to approve",
+            "enter/esc latest · ? shortcuts\n  draft",
+            "enter/esc latest · Approve command?",
+            "enter latest · ? shortcuts",
+            "arbitrary footer",
+        ] {
+            let changed = screen.replace(screen.lines().last().unwrap(), footer);
+            assert!(!composer_empty("codex", &changed, 2, 31), "{footer}");
+        }
+        for draft in [
+            "",
+            "retained draft",
+            "\n  draft continuation",
+            "\n  enter/esc latest · ? shortcuts",
+        ] {
+            let changed = screen.replace("\x1b[2mAsk Codex to do anything\x1b[0m", draft);
+            assert!(!composer_empty("codex", &changed, 2, 31), "{draft}");
+        }
+        assert!(!composer_empty("codex", screen, 3, 31));
+        assert!(!composer_empty("codex", screen, 2, 30));
+        assert!(!composer_empty("claude", screen, 2, 31));
+        assert!(!composer_empty("kimi", screen, 2, 31));
+    }
+
+    #[test]
     fn codex_warning_footer_does_not_turn_an_empty_queue_composer_into_a_draft() {
         // Codex 0.166's separate warning row can occupy the shortcuts row.
         let screen = "Working\n\n\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m\n\n  GPT-6.1-Sol default · /fixture\n    ⚠ \x1b[33m2 warnings\x1b[0m · \x1b[1mf2\x1b[0m to view";
@@ -2923,6 +3928,7 @@ mod tests {
             expected_run_id: "run".into(),
             expected_conversation_id: String::new(),
             expected_compaction_id: String::new(),
+            only_when_idle: false,
             attachments: vec![],
         };
         assert!(validate(&r).is_ok());
@@ -3204,3 +4210,8 @@ mod clear_input_tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod wrapped_title_tests;
+
+mod wrapped_title;

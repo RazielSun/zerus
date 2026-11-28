@@ -16,13 +16,17 @@ pub(crate) mod caller;
 pub(crate) mod catalog;
 pub(crate) mod clean;
 mod cli;
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) use cli::fixture_lead_cards;
 // The member launch's host check (zerus-63rru.28) uses this once a DeepSeek
 // seat is accepted; until then only its tests do.
 #[cfg(unix)]
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod hosted;
+pub(crate) const OLDER_DEEPSEEK_HOST: &str = "older_deepseek_host";
 pub(crate) mod integrate;
 pub(crate) mod ops;
+pub(crate) mod providers;
 pub(crate) mod store;
 pub(crate) mod tasks;
 

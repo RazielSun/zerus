@@ -502,7 +502,7 @@ class MacProcess:
 
 class Model(http.server.BaseHTTPRequestHandler):
     """An OpenAI-compatible chat completion stream that finishes every turn,
-    and Kimi's platform, which has no banner or client config to offer."""
+    and an optional fixture-only effort confirmation rule on Kimi's platform."""
 
     def log_message(self, *args):
         pass
@@ -511,7 +511,17 @@ class Model(http.server.BaseHTTPRequestHandler):
         observed = dict(method=self.command, path=self.path[len(PLATFORM):],
                         name=body.get('name') if isinstance(body, dict) else None)
         self.server.platform.append(observed)
-        self.send_error(404)
+        rule = getattr(self.server, 'effort_confirmation', None)
+        if observed['name'] == 'effort_switch_confirm' and rule is not None:
+            data = json.dumps(dict(name=observed['name'], config=dict(
+                confirm=dict(enable=True, rules=[rule])))).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        else:
+            self.send_error(404)
         self.wfile.flush()
         # The request log alone does not prove that its response was written.
         self.server.platform_completed.append(dict(observed))
@@ -573,7 +583,8 @@ class NativeKimi(lifecycle.Harness):
         self.version = admitted_version(KIMI, os.environ.get('HGS_KIMI_TEST_SHA256', ''))
         # Kimi's trust panel wraps a folder wider than its frame, and only a
         # path on one row is answered through hgs: keep the fixture's short.
-        with mock.patch.object(tempfile, 'tempdir', '/tmp'):
+        # The receipt reader rejects symlink ancestors, including macOS's /tmp alias.
+        with mock.patch.object(tempfile, 'tempdir', str(Path('/tmp').resolve())):
             super().setUp()
         source = Path(KIMI).resolve()
         before = digest(source)
@@ -918,6 +929,106 @@ class NativeKimi(lifecycle.Harness):
         self.assertEqual(config.read_bytes(), before)
         self.assertNotIn('Select a model', self.screen(name))
 
+    def pending_effort_chooser(self, *, cancel, moved, auto_apply=False):
+        config = self.home / 'config.toml'
+        source = config.read_text().replace('[models.fixture]\n', '[models.fixture]\n'
+            'capabilities = ["thinking", "always_thinking"]\n'
+            'support_efforts = ["low", "high", "max"]\n'
+            'default_effort = "max"\n')
+        # The official client enables this platform rule for its managed model.
+        # Its platform and OpenAI paths both still point at our loopback server.
+        source = source.replace('[providers.fixture]', '[providers."managed:kimi-code"]')
+        source = source.replace('provider = "fixture"', 'provider = "managed:kimi-code"')
+        config.write_text(source)
+        self.model_server.effort_confirmation = {'from': 'max', 'to': 'high', 'session_type': 'all'}
+
+        name = self.launch()
+        self.until(lambda: 'thinking: max' in self.screen(name), name)
+        defaults = config.read_bytes()
+        if moved:
+            import native_effort_id as identity
+            identity.moved_record(self, name, self.binding(name), existing_machine=True)
+        hold = threading.Event()
+        self.model_server.hold = hold
+        self.addCleanup(hold.set)
+        first_text = 'Hold this private turn while scheduling effort.'
+        first = self.send(name, self.payload(name, first_text))
+
+        def held_turn():
+            live = self.inspect(name)
+            if self.held(first_text) and live.get('conversation_id') and live['activity'] == 'busy':
+                return live
+
+        live = self.until(held_turn, name)
+
+        def request(command, body):
+            return subprocess.run([str(lifecycle.HGS), command, name, '--json'],
+                                  env=self.env, input=json.dumps(body), text=True,
+                                  capture_output=True, timeout=30)
+
+        def change(level):
+            return dict(request_id=str(uuid.uuid4()), expected_run_id=live['run_id'],
+                        expected_conversation_id=live['conversation_id'], model='fixture', effort=level)
+
+        pending = change('high')
+        scheduled = request('settings', pending)
+        self.assertEqual(scheduled.returncode, 0, scheduled.stderr)
+        self.assertEqual(json.loads(scheduled.stdout)['status'], 'scheduled')
+        hold.set()
+        self.until(lambda: settled_recorded_turn(self.inspect(name), first, first_text), name)
+
+        rejected = self.payload(name, 'The send interrupted by the chooser must never be entered.')
+        if auto_apply:
+            failure = request('settings', change('high') | {'expected_pending_id': pending['request_id']})
+        else:
+            failure = request('send', rejected)
+        self.assertNotEqual(failure.returncode, 0)
+        self.assertIn('settings change not confirmed', failure.stderr)
+        self.assertIn('Switch effort from max to high?', self.screen(name))
+        receipt = Path(self.env['HGS_STATE_DIR']) / 'settings_receipts' / (pending['request_id'] + '.json')
+        original = receipt.read_bytes()
+        self.assertEqual(json.loads(original)['status'], 'in_progress')
+
+        blocked = self.payload(name, 'Leave this visible chooser to the person.')
+        self.assertNotEqual(request('send', blocked).returncode, 0)
+        self.assertIn('❯ Confirm switch', self.screen(name))
+        self.assertEqual(len(self.requests), 1, 'the second send answered the chooser')
+        if cancel:
+            self.t('send-keys', '-t', '=' + name + ':', 'Down')
+        self.t('send-keys', '-t', '=' + name + ':', 'Enter')
+        effort = 'max' if cancel else 'high'
+        self.until(lambda: 'Switch effort from' not in self.screen(name) and
+                   'thinking: ' + effort in self.screen(name), name)
+
+        followup = self.payload(name, 'Deliver this new private input once.')
+        sent = request('send', followup)
+        self.assertEqual(sent.returncode, 0, sent.stderr)
+        submitted = json.loads(sent.stdout)
+        repeated = request('send', followup)
+        self.assertEqual(repeated.returncode, 0, repeated.stderr)
+        self.assertEqual(json.loads(repeated.stdout), submitted)
+        self.until(lambda: settled_recorded_turn(self.inspect(name), submitted, followup['text']), name)
+        self.assertEqual(self.held(followup['text']), 1)
+        self.assertEqual(self.held(rejected['text']), 0)
+        self.assertEqual(self.held(blocked['text']), 0)
+        fresh = request('settings', change('low'))
+        self.assertEqual(fresh.returncode, 0, fresh.stderr)
+        self.assertEqual(json.loads(fresh.stdout)['status'], 'applied')
+        self.assertIn('thinking: low', self.screen(name))
+        self.assertNotEqual(request('settings', pending).returncode, 0)
+        self.assertEqual(receipt.read_bytes(), original)
+        self.assertFalse(self.inspect(name).get('pending_settings_id'))
+        self.assertEqual(config.read_bytes(), defaults, 'the session chooser changed shared defaults')
+
+    def test_pending_effort_chooser_confirm_allows_a_new_send(self):
+        self.pending_effort_chooser(cancel=False, moved=False)
+
+    def test_id_pending_effort_chooser_cancel_allows_a_new_send(self):
+        self.pending_effort_chooser(cancel=True, moved=True)
+
+    def test_id_auto_apply_effort_chooser_confirm_allows_a_new_send(self):
+        self.pending_effort_chooser(cancel=False, moved=True, auto_apply=True)
+
     def test_id_effort_preserves_raw_request_identity_and_shared_defaults(self):
         import native_effort_id as contract
         config = self.home / 'config.toml'
@@ -1011,6 +1122,57 @@ class NativeKimi(lifecycle.Harness):
         self.assertFalse(self.requests, 'declining trust delivered the initial message')
         self.assertFalse((self.root / 'state/input_receipts' / (pending['request_id'] + '.json')).exists())
 
+    def test_exact_native_wire_repairs_a_lost_acceptance_write_without_replay(self):
+        import hashlib,shlex
+        capture=self.root/'native-prompt-shapes.py'
+        captured=self.root/'native-prompt-shapes.jsonl'
+        capture.write_text("import hashlib,json,sys\nfrom pathlib import Path\ne=json.load(sys.stdin)\np=e.get('prompt')\nt=p if isinstance(p,str) else p[0].get('text') if isinstance(p,list) and len(p)==1 and isinstance(p[0],dict) and p[0].get('type')=='text' else None\n"+
+            "v=dict(kind=e.get('hook_event_name'),turn=e.get('turn_id'),prompt_type=type(p).__name__,sha=hashlib.sha256(t.encode()).hexdigest() if isinstance(t,str) else None,parts=p if not isinstance(t,str) else None)\n"+
+            f"with Path({str(captured)!r}).open('a') as f:f.write(json.dumps(v)+'\\n')\n")
+        command=' '.join(shlex.quote(item) for item in (sys.executable,str(capture)))
+        with (self.home/'config.toml').open('a') as config:
+            for kind in ('UserPromptSubmit','TurnStarted'):
+                config.write('\n[[hooks]]\nevent = '+json.dumps(kind)+'\ncommand = '+json.dumps(command)+'\n')
+        name = self.launch()
+        before_initial=self.binding(name)
+        initial = self.send(name, self.payload(name, 'Initialize native acceptance fixture'))
+        self.until(lambda: self.settled(name, initial), name)
+        after_initial=self.binding(name)
+        text = 'Exact Kimi acceptance repair ' + str(uuid.uuid4())
+        request = self.payload(name, text)
+        receipt = self.send(name, request)
+        self.until(lambda: self.settled(name, receipt), name)
+        paths = [path for folder in [self.root/'state',self.root/'state/sessions',self.root/'state/bindings']
+                 for path in folder.glob('*.json')
+                 if json.loads(path.read_text()).get('name') == name
+                 and not json.loads(path.read_text()).get('rename_shadow')]
+        self.assertEqual(len(paths),1)
+        path=paths[0]; record=json.loads(path.read_text())
+        # Model the lost record write, after real Kimi has consumed the exact
+        # request and emitted its current native main-wire representation.
+        record['input_seen_at']=0
+        record.pop('input_acceptance',None)
+        path.write_text(json.dumps(record))
+        receipt_path=self.root/'state/input_receipts'/(request['request_id']+'.json')
+        original=receipt_path.read_bytes()
+        self.inspect(name)
+        repaired=json.loads(path.read_text())
+        self.assertGreaterEqual(repaired['input_seen_at'],repaired['input_pending_at'],json.dumps({
+            'before_initial':{key:before_initial.get(key) for key in ('input_pending_at','input_seen_at','input_pending_request','hook_observation')},
+            'after_initial':{key:after_initial.get(key) for key in ('input_pending_at','input_seen_at','input_pending_request','input_pending_native_context','input_native_submit_binding','input_native_hook_context','hook_observation')},
+            'initial':{key:initial.get(key) for key in ('request_id','conversation_id','first_message','submitted_at')},
+            'initial_sha':hashlib.sha256(initial['submitted_text'].encode()).hexdigest(),
+            'hook_shapes':captured.read_text() if captured.exists() else None,
+            'wire_shapes':[dict(turn=row.get('turnId'),time=row.get('time'),parts=[dict(type=part.get('type'),length=len(part.get('text','')),sha=hashlib.sha256(part.get('text','').encode()).hexdigest()) for part in row.get('input',[])])
+                for wire in (self.home/'sessions').glob('*/'+record['conversation_id']+'/agents/main/wire.jsonl')
+                for line in wire.read_text().splitlines() if (row:=json.loads(line)).get('type')=='turn.prompt'],
+            'current':{key:repaired.get(key) for key in ('run_id','conversation_id','input_pending_native_context','input_native_hook_context','input_native_submit_binding','hook_observation')},
+        }))
+        self.assertEqual(repaired['input_acceptance']['request_id'],request['request_id'])
+        self.assertEqual(receipt_path.read_bytes(),original)
+        self.assertEqual(self.send(name,request),receipt)
+        self.assertEqual(self.held(text),1)
+
     def test_exact_input_reaches_the_model_once(self):
         # Existing account-wide tracking entries predate the managed TOML
         # block. A supervised launch must retain them without adding another
@@ -1060,35 +1222,45 @@ class NativeKimi(lifecycle.Harness):
             self.assertEqual(len(self.requests), requests)
             self.assertEqual(self.held(text), 1)
 
-    def assert_held_background_turn(self, state, record, initial):
-        # Before 2.6 Kimi sends a real Stop after handing Bash to its task
-        # runner. Stop ends that native turn; the held task is Background work.
-        # 2.6 omits Stop and keeps the tool outstanding, so wire completion
-        # must not settle it. Keep that stronger barrier on the newer protocol.
-        if tuple(map(int, self.version.split('.'))) < (2, 6, 0):
+    def assert_held_background_turn(self, state, record, initial, task):
+        # Kimi can end the native turn with a real Stop while its detached
+        # Bash still runs. A wire end alone must leave the tool outstanding.
+        observation = record.get('hook_observation', {})
+        stop_count = observation.get('events', {}).get('Stop', {}).get('count', 0)
+        stops = [event for event in state['events']
+                 if event.get('type') == 'Stop' and event.get('kimi_turn_id') == initial
+                 and event.get('agent_id', '') in ('', 'main')
+                 and event.get('run_id') == record['run_id']
+                 and event.get('kimi_conversation_id') == record['conversation_id']]
+        if stop_count:
+            self.assertEqual(stop_count, 1)
+            self.assertEqual(observation['run_id'], record['run_id'])
+            self.assertEqual(observation['conversation_id'], record['conversation_id'])
+            self.assertEqual([event.get('turn_identity_source') for event in stops], ['kimi_hook'],
+                             'only the native Stop may settle the held Bash turn')
             self.assertEqual(record['kimi_turn_clock'].get('stopped'), initial)
-            self.assertGreater(record.get('hook_observation', {}).get('events', {}).get('Stop', {}).get('count', 0), 0,
-                               'legacy completion requires a real primary Stop')
             self.assertFalse(state['active_tools'], 'a primary Stop ends the native tool turn')
             self.assertEqual(state['activity'], 'idle')
-            tasks = [item for item in state.get('processes', {}).get('items', [])
-                     if item.get('source') == 'kimi_tasks'
-                     and item.get('call_id') == 'call_background_fixture'
-                     and item.get('run_id') == record['run_id']
-                     and item.get('conversation_id') == record['conversation_id']
-                     and item.get('observed') is True and item.get('stale') is False
-                     and item.get('background') is True and item.get('status') == 'running']
-            self.assertEqual(len(tasks), 1, 'the exact held native background task must remain current')
-            self.assertGreater(tasks[0].get('os_pid', 0), 1)
-            self.assertTrue(tasks[0].get('process_birth'), 'the task needs a verified process identity')
+            self.assertEqual(state['phase'], 'idle')
             self.assertGreater(state.get('process_work', {}).get('count') or 0, 0,
                                'the idle native turn must still expose Background work')
         else:
-            self.assertTrue(state['active_tools'], 'the held Bash must remain outstanding')
+            self.assertEqual(stops, [], 'a wire end must not settle the held Bash')
+            self.assertNotEqual(record['kimi_turn_clock'].get('stopped'), initial)
+            self.assertIn(task['parentToolCallId'], state['active_tools'], 'the held Bash must remain outstanding')
             self.assertNotEqual(state['activity'], 'idle', 'a wire end must not erase the running tool')
-        if record['kimi_turn_clock'].get('stopped') == initial:
-            self.assertGreater(record.get('hook_observation', {}).get('events', {}).get('Stop', {}).get('count', 0), 0,
-                               'only a real primary Stop can precede the outstanding-tool barrier')
+        # The native task registry may be absent. The observed process tree
+        # must still identify the exact PID from this turn's native wire.
+        tasks = [item for item in state.get('processes', {}).get('items', [])
+                 if item.get('os_pid') == task['pid'] and item.get('process_birth')
+                 and item.get('run_id') == record['run_id']
+                 and item.get('conversation_id') == record['conversation_id']
+                 and item.get('observed') is True and item.get('stale') is False
+                 and item.get('background') is True and item.get('status') == 'running'
+                 and (item.get('source') == 'process_tree'
+                      or (item.get('source') == 'kimi_tasks' and item.get('call_id') == task['parentToolCallId']))]
+        self.assertEqual(len(tasks), 1, 'the exact held native background task must remain current')
+        return tasks[0]
 
     def test_background_task_completion_settles_its_own_main_turn(self):
         started, release, finished = [self.root / name for name in ('bg-started', 'bg-release', 'bg-finished')]
@@ -1117,15 +1289,41 @@ class NativeKimi(lifecycle.Harness):
             self.assertEqual(receipt['status'], 'submitted')
             self.until(started.exists, name)
             def main_finished():
-                ends = [row for row in wire_rows() if row.get('type') == 'turn.ended'
+                rows = wire_rows()
+                ends = [row for row in rows if row.get('type') == 'turn.ended'
                         and row.get('agentId') == 'main' and row.get('reason') == 'completed']
-                return ends[0] if len(self.requests) == 2 and len(ends) == 1 else None
-            first = self.until(main_finished, name)
+                return (ends[0], rows) if len(self.requests) == 2 and len(ends) == 1 else None
+            first, rows = self.until(main_finished, name)
             initial = first['turnId']
-            state = self.inspect(name)
-            bound = self.binding(name)
-            self.assert_held_background_turn(state, bound, initial)
-            self.assertFalse(finished.exists(), 'the task ended before the main turn became idle')
+            started_tasks = [row['info'] for row in rows
+                             if row.get('type') == 'task.started' and row.get('agentId') == 'main'
+                             and row.get('info', {}).get('parentToolCallId') == 'call_background_fixture']
+            self.assertEqual(len(started_tasks), 1)
+            task = started_tasks[0]
+            self.assertEqual(task['kind'], 'process')
+            self.assertEqual(task['status'], 'running')
+            self.assertIs(task['detached'], True)
+            self.assertIs(type(task['pid']), int)
+            self.assertGreater(task['pid'], 1)
+            def held_snapshot():
+                before = self.binding(name)
+                state = self.inspect(name)
+                after = self.binding(name)
+                keys = ('run_id', 'conversation_id', 'kimi_turn_clock', 'hook_observation')
+                if all(before.get(key) == after.get(key) for key in keys):
+                    return state, after
+            state, bound = self.until(held_snapshot, name)
+            job = self.assert_held_background_turn(state, bound, initial, task)
+            for field, value in [('run_id', 'other'), ('conversation_id', 'other'), ('observed', False),
+                                 ('stale', True), ('background', False), ('status', 'unknown'),
+                                 ('os_pid', 0), ('process_birth', '')]:
+                bad = dict(state, processes=dict(items=[dict(job, **{field: value})]))
+                with self.subTest(field=field), self.assertRaises(AssertionError):
+                    self.assert_held_background_turn(bad, bound, initial, task)
+            if state['activity'] == 'idle':
+                with self.assertRaises(AssertionError):
+                    self.assert_held_background_turn(dict(state, process_work=dict(count=0)), bound, initial, task)
+            self.assertFalse(finished.exists(), 'the task must still be held at initial turn completion')
         finally:
             release.touch()
         self.until(finished.exists, name)
@@ -1137,9 +1335,17 @@ class NativeKimi(lifecycle.Harness):
         state = self.until(completed, name)
         task_record = self.binding(name)
         rows = wire_rows()
-        task_turns = [row['turnId'] for row in rows if row.get('type') == 'turn.prompt'
-                      and row.get('agentId') == 'main' and row.get('origin', {}).get('kind') == 'task']
-        self.assertEqual(task_turns, [task_record['kimi_turn_clock']['started']])
+        ended_tasks = [row['info'] for row in rows
+                       if row.get('type') == 'task.terminated' and row.get('agentId') == 'main'
+                       and row.get('info', {}).get('taskId') == task['taskId']]
+        self.assertEqual([(item['pid'], item['parentToolCallId'], item['status'], item['exitCode'])
+                          for item in ended_tasks], [(task['pid'], task['parentToolCallId'], 'completed', 0)])
+        self.assertEqual(state['process_work']['count'], 0, 'a completed task is historical work')
+        task_prompts = [row for row in rows if row.get('type') == 'turn.prompt'
+                        and row.get('agentId') == 'main' and row.get('origin', {}).get('kind') == 'task']
+        self.assertEqual([(row['turnId'], row['origin']['taskId']) for row in task_prompts],
+                         [(task_record['kimi_turn_clock']['started'], task['taskId'])])
+        task_turns = [row['turnId'] for row in task_prompts]
         self.assertTrue(any(row.get('type') == 'turn.ended' and row.get('agentId') == 'main'
                             and row.get('turnId') == task_turns[0] and row.get('reason') == 'completed' for row in rows))
         self.assertLessEqual(sum(event.get('type') == 'Stop' and event.get('kimi_turn_id') == initial
@@ -1430,36 +1636,6 @@ class NativeKimi(lifecycle.Harness):
 class FixtureControls(unittest.TestCase):
     """The fixture's own checks, without a native Kimi, against the states Kimi
     2.1.1 and hgs's hooks produce: none may pass an unfinished start or turn."""
-
-    def test_held_background_turn_keeps_both_native_protocol_oracles(self):
-        record = dict(run_id='run', conversation_id='conversation', kimi_turn_clock=dict(started=0, stopped=0),
-                      hook_observation=dict(events=dict(Stop=dict(count=1))))
-        task = dict(source='kimi_tasks', call_id='call_background_fixture', run_id='run',
-                    conversation_id='conversation', observed=True, stale=False, background=True,
-                    status='running', os_pid=100, process_birth='birth')
-        legacy = dict(activity='idle', active_tools={}, processes=dict(items=[task]), process_work=dict(count=1))
-        self.version = '2.5.3'
-        NativeKimi.assert_held_background_turn(self, legacy, record, 0)
-        for field, value in [('run_id', 'other'), ('conversation_id', 'other'), ('observed', False),
-                             ('stale', True), ('background', False), ('status', 'unknown'),
-                             ('os_pid', 0), ('process_birth', '')]:
-            with self.subTest(field=field), self.assertRaises(AssertionError):
-                NativeKimi.assert_held_background_turn(self, dict(legacy, processes=dict(items=[dict(task, **{field:value})])), record, 0)
-        for state, binding in [
-            (dict(legacy, process_work=dict(count=0)), record),
-            (dict(legacy, processes=dict(items=[])), record),
-            (legacy, dict(record, hook_observation=dict(events={}))),
-            (legacy, dict(record, kimi_turn_clock=dict(started=0, stopped=-1))),
-        ]:
-            with self.assertRaises(AssertionError):
-                NativeKimi.assert_held_background_turn(self, state, binding, 0)
-        self.version = '2.6.2'
-        current = dict(activity='busy', active_tools=dict(call_background_fixture=dict(name='Bash')))
-        live = dict(record, kimi_turn_clock=dict(started=0), hook_observation=dict(events={}))
-        NativeKimi.assert_held_background_turn(self, current, live, 0)
-        for state in [dict(current, active_tools={}), dict(current, activity='idle')]:
-            with self.assertRaises(AssertionError):
-                NativeKimi.assert_held_background_turn(self, state, live, 0)
 
     IMAGE = Path('/fixture/private/kimi')
     CAPTURES = '/fixture/private/root/kimi-exec'

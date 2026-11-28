@@ -9,7 +9,7 @@
 #   --bindings-only  only the Swift bindings and the C header, from a build for
 #                    this host (it also runs on Linux, to check the Swift code)
 #
-# Environment: RUSTUP_TOOLCHAIN (default 1.99.1, as CI) and
+# Environment: RUSTUP_TOOLCHAIN (default 1.100.1, as CI) and
 #   ZERUS_REPLICA_TARGET_DIR (cargo's target directory, default Replica/cargo).
 # The full build needs Xcode and these Rust targets:
 #   rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios \
@@ -20,7 +20,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
 crate=$repo/crates/replica-ffi
 out=$repo/mobile/ios/ZerusKit/Replica
-export RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-1.99.1}
+export RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-1.100.1}
 target_dir=${ZERUS_REPLICA_TARGET_DIR:-$out/cargo}
 targets=(aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin)
 module=ZerusReplicaFFI
@@ -43,8 +43,8 @@ stamp=$(
     echo "$mode"
     cat "$here/build-replica.sh"
     rustc --version
-    cat crates/replica-ffi/Cargo.lock crates/replica-ffi/Cargo.toml crates/replica-ffi/uniffi.toml crates/replica/Cargo.toml crates/file-lock/Cargo.toml
-    find crates/replica/src crates/replica-ffi/src crates/file-lock/src -type f | LC_ALL=C sort | while read -r file; do
+    cat crates/replica-ffi/Cargo.lock crates/replica-ffi/Cargo.toml crates/replica-ffi/uniffi.toml crates/replica/Cargo.toml crates/file-lock/Cargo.toml services/mobile/crypto/Cargo.toml services/mobile/endpoint/Cargo.toml services/mobile/windows-private/Cargo.toml crates/mobile-task-edit/Cargo.toml
+    find crates/replica/src crates/replica-ffi/src crates/file-lock/src services/mobile/crypto/src services/mobile/endpoint/src services/mobile/windows-private/src crates/mobile-task-edit/src -type f | LC_ALL=C sort | while read -r file; do
       echo "$file"
       cat "$file"
     done

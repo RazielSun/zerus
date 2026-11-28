@@ -24,6 +24,7 @@ pub(super) fn team_counts(value: &Value) -> TeamCounts {
         },
         inbox: count(&value["inbox"], "open"),
         cards: count(&value["cards"], "open"),
+        lead_notices: count(&value["cards"], "lead_notices"),
     }
 }
 
@@ -42,6 +43,9 @@ fn member_cards(status: &Value) -> Vec<MemberCard> {
             session: session(member),
             model: optional_name(member, "model"),
             person_stopped: flag(member, "person_stopped"),
+            effort: optional_name(member, "effort"),
+            account_choice: super::editing::choice(member),
+            open_work: optional_count(member, "open_work"),
         })
         .collect()
 }
@@ -59,6 +63,11 @@ fn stage_card(node: &Value) -> StageCard {
         role: name(node, "role"),
         state: or_default(node, "state", "draft"),
         assignee: name(node, "assignee"),
+        holder: node
+            .get("holder")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty() && id.chars().take(NAME_CHARS + 1).count() <= NAME_CHARS)
+            .map(str::to_owned),
         implementer: name(node, "implementer"),
         kind: stage.and_then(stage_kind),
         target: stage.and_then(|stage| optional_count(stage, "target")),
@@ -74,7 +83,20 @@ fn is_stage(node: &Value) -> bool {
 
 fn card(node: &Value) -> QueueCard {
     QueueCard {
+        assigned_base: optional_name(node, "assigned_base"),
+        deps_editable: node.get("deps_editable").and_then(Value::as_bool),
         node: count(node, "id"),
+        deps: graph::dependencies(node),
+        phase: node
+            .get("phase")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n > 0),
+        origin: node
+            .get("origin")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok()),
+        layer: None,
         title: text(node, "title", LINE_CHARS),
         state: or_default(node, "state", "draft"),
         task: task_ref(node),
@@ -82,6 +104,10 @@ fn card(node: &Value) -> QueueCard {
         pipeline: name(node, "pipeline"),
         assignee: name(node, "assignee"),
         implementer: name(node, "implementer"),
+        earlier_implementers: earlier_implementers(node),
+        writes: writes(node).unwrap_or_default(),
+        fields_incomplete: writes(node).is_none()
+            || graph::dependencies(node).len() != super::array(node, "deps").len(),
         rank: name(node, "rank"),
         round: count(node, "round"),
         kind: row_kind(node),
@@ -94,6 +120,7 @@ fn card(node: &Value) -> QueueCard {
         holder: holder(node),
         pending_decision: optional_name(node, "pending_decision"),
         pending_replaceable: flag(node, "pending_replaceable"),
+        provider_policy_stopped: flag(node, "provider_policy_stopped"),
         stop_outcome: node.get("stop_outcome").filter(|v| v.is_object()).map(|v| {
             crate::teams::view::StopOutcomeCard {
                 code: name(v, "code"),
@@ -101,6 +128,44 @@ fn card(node: &Value) -> QueueCard {
             }
         }),
     }
+}
+
+/// A stage row's earlier implementers of its target: valid member names
+/// only, at most 200 (zerus-3u5yu).
+/// The row's write paths when every one is a plain path within the store's
+/// own bounds (200 paths of at most 4096 bytes); None when any is not, so the
+/// card says its fields are incomplete instead of dropping one (B3).
+fn writes(node: &Value) -> Option<Vec<String>> {
+    let list = super::array(node, "writes");
+    if list.len() > 200 {
+        return None;
+    }
+    list.iter()
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|path| {
+                    !path.is_empty() && path.len() <= 4096 && !path.chars().any(char::is_control)
+                })
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+fn earlier_implementers(node: &Value) -> Vec<String> {
+    node.get("earlier_implementers")
+        .and_then(Value::as_array)
+        .map(|ids| {
+            ids.iter()
+                .filter_map(Value::as_str)
+                .filter(|id| {
+                    !id.is_empty() && id.chars().take(NAME_CHARS + 1).count() <= NAME_CHARS
+                })
+                .take(200)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Folds the stage rows into the card they check, keeping every group in
@@ -176,7 +241,8 @@ fn group_by_state(mut cards: Vec<QueueCard>) -> Vec<BoardGroup> {
 
 /// The queue as the board's groups.
 pub(super) fn board(nodes: &[Value]) -> (Vec<BoardGroup>, bool) {
-    let (cards, truncated) = fold_stages(nodes);
+    let (mut cards, truncated) = fold_stages(nodes);
+    graph::layers(&mut cards);
     (group_by_state(cards), truncated)
 }
 
@@ -187,6 +253,8 @@ pub fn team(status: &Value, queue: &Value) -> TeamView {
     let (groups, truncated) = board(array(queue, "rows"));
     let revision = count(team, "revision");
     TeamView {
+        planning: super::planning::project(status),
+        plan: None,
         bar: TeamBar {
             id: name(team, "id"),
             project: name(team, "project"),
@@ -198,12 +266,44 @@ pub fn team(status: &Value, queue: &Value) -> TeamView {
             base_commit: name(team, "base_commit"),
             revision,
             counts: team_counts(&status["counts"]),
+            home: name(team, "home"),
         },
+        settings: crate::teams::settings::complete(&team["settings"]),
         members: member_cards(status),
+        member_roles: super::editing::roles(status),
+        routing_pipelines: routing_pipelines(team),
+        edit_goal: super::editing::goal(status),
         groups,
         truncated,
         next: next_cursor(queue),
         revision,
         after: None,
     }
+}
+
+fn routing_pipelines(team: &Value) -> Vec<RoutingPipeline> {
+    let bundle = &team["bundle"];
+    let roles = array(bundle, "roles")
+        .iter()
+        .take(MEMBERS_KEPT)
+        .filter_map(|role| role.get("id")?.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    array(bundle, "pipelines")
+        .iter()
+        .take(MEMBERS_KEPT)
+        .filter_map(|pipeline| {
+            let id = name(pipeline, "id");
+            let role = name(pipeline, "implementer");
+            if zerus_team_plan::id_problem(&id, "pipeline").is_some()
+                || !roles.contains(role.as_str())
+            {
+                return None;
+            }
+            Some(RoutingPipeline {
+                id,
+                role,
+                name: text(pipeline, "name", LINE_CHARS),
+            })
+        })
+        .collect()
 }

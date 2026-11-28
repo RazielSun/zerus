@@ -372,6 +372,22 @@ fn intent_value(value: Value) -> Option<Intent> {
 /// Called right after the writer lock is taken: puts back every lock a
 /// release took and did not finish, after a crash included (L2). It never
 /// fails the caller. An intent it cannot settle stays for the next holder.
+/// A bounded display observation cannot admit unknown checkout-lock recovery.
+/// Normal canonical callers retain the original recovery protocol unchanged.
+pub(super) fn listing_ready() -> Result<()> {
+    match fs::read_dir(intents()) {
+        Ok(mut entries) => {
+            if entries.next().is_some() {
+                Err(storage::listing_scope::refuse())
+            } else {
+                Ok(())
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 pub(super) fn recover_locked() {
     let Ok(entries) = fs::read_dir(intents()) else {
         return;
@@ -828,8 +844,16 @@ mod tests {
                 }
                 if case == "move_invalid_files" {
                     let before = fs::read(&binding).unwrap();
+                    // A temporary root can inherit a group the caller does not
+                    // belong to; chmod then silently drops the setgid bit.
+                    // Change only this owned negative fixture to our own group.
+                    // SAFETY: getegid only reads this private child's effective group.
+                    let group = unsafe { libc::getegid() };
+                    std::os::unix::fs::chown(&lock, None, Some(group)).unwrap();
+                    assert_eq!(fs::metadata(&lock).unwrap().gid(), group);
                     for mode in [0o664,0o646,0o4644,0o2644,0o1644] {
                         fs::set_permissions(&lock, fs::Permissions::from_mode(mode)).unwrap();
+                        assert_eq!(fs::metadata(&lock).unwrap().mode() & 0o7777, mode);
                         assert!(Protection::for_legacy_move(&mut legacy).is_err(), "mode{mode:o}");
                         assert_eq!(fs::read(&binding).unwrap(), before);
                     }

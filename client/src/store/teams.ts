@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { createRoot, createSignal, batch } from "solid-js";
 import { inTauri } from "../bridge";
 import type { TeamsOut } from "../types";
+import type { PhasePane } from "./team-phases";
+import type { Text as CoreText } from "../text";
 
 // The Teams views the desktop shows (M1): the team list, one followed team
 // and the owner cards. Every value comes from the `teams` key of the per-frame
@@ -27,6 +29,7 @@ export interface TeamSummary {
   member_sessions?: TeamMemberSession[] | null;
   /** Bounded metadata supplied by the same followed list read. */
   progress?: TeamProgress | null;
+  lead_notices?: number;
 }
 export interface TeamList {
   teams: TeamSummary[]; truncated: boolean; next: string | null;
@@ -37,15 +40,25 @@ export interface TeamMember {
   id: string; role: string; agent: string; account: string; state: string; lead: boolean; session: TeamSession | null; model?: string | null;
   /** The person stopped this member (the store refuses a second Stop). */
   person_stopped?: boolean;
+  effort?: string | null;
+  account_choice?: { mode: string; account?: string } | null;
+  open_work?: number | null;
 }
 export interface TeamMemberCounts { total: number; not_created: number; active: number; paused: number; removed: number }
 export interface TeamNodeCounts { waiting: number; pending: number; in_progress: number; reported: number; accepted: number; cancelled: number }
-export interface TeamCounts { members: TeamMemberCounts; nodes: TeamNodeCounts; inbox: number; cards: number }
-export interface TeamStage { node: number; index: number; role: string; state: string; assignee: string; implementer: string; kind?: "review" | "test" | "land" | null; target?: number | null; round?: number | null }
+export interface TeamCounts { members: TeamMemberCounts; nodes: TeamNodeCounts; inbox: number; cards: number; lead_notices?: number }
+export interface TeamStage { holder?: string | null; node: number; index: number; role: string; state: string; assignee: string; implementer: string; kind?: "review" | "test" | "land" | null; target?: number | null; round?: number | null }
 export interface TeamTaskRef { project: string; uuid: string }
+export interface TeamDependency { node: number; kind?: "hard" | "soft" }
 export interface TeamCard {
+  assigned_base?: string | null;
+  /** Authoritative store fact; absent on older reads keeps editing disabled. */
+  deps_editable?: boolean | null;
+  deps?: TeamDependency[]; phase?: number | null; origin?: number | null; layer?: number | null;
   node: number; title: string; state: string; task: TeamTaskRef | null; role: string; pipeline: string;
   assignee: string; implementer: string; rank: string; round: number; held: boolean; admitted: boolean;
+  /** For a stage card, its target's earlier implementers, whom its Reassign refuses (zerus-3u5yu). */
+  earlier_implementers?: string[];
   integrated: boolean; decided_by: string; stages: TeamStage[];
   kind?: "task" | "stage" | null; rounds?: number | null;
   /** Who holds the attempt (the holder the store's decisions use): null when
@@ -53,9 +66,15 @@ export interface TeamCard {
   holder?: string | null;
   /** The kind of the decision that has not settled, when one is pending. */
   pending_decision?: string | null;
+  /** Files or folders the task may change; absent when it names none (zerus-63rru.199 B3). */
+  writes?: string[];
+  /** The core could not read every dependency or write path of this row, so
+   * the window never sends a placement that would drop one (zerus-63rru.199 B3). */
+  fields_incomplete?: boolean;
   /** The pending decision has not started and a new Return, Reassign or
    * Cancel replaces it; absent (an older hgs) reads as false. */
   pending_replaceable?: boolean;
+  provider_policy_stopped?: boolean;
   /** The stop outcome of a stopped or archived team's row, as a stable
    * code plus the store's refusal reason as data; absent for a live
    * team's rows (zerus-63rru.52 round 2). */
@@ -65,18 +84,29 @@ export interface TeamGroup { state: string; cards: TeamCard[] }
 export interface TeamBar {
   id: string; project: string; name: string; status: string; goal: string; lead: string;
   integration_branch: string; base_commit: string; revision: number; counts: TeamCounts;
+  /** The computer the team lives on, from its status (zerus-63rru.199 C10); absent on an older read. */
+  home?: string;
 }
 export interface TeamView {
+  planning?: { known: boolean; paused: boolean; goal: string } | null;
+  plan?: PhasePane | null;
+  /** Complete bounded goal for the editor, distinct from the bar preview. */
+  edit_goal?: string | null;
+  member_roles?: Array<{ id: string; name: string; agent: string; model: string; effort: string; account: { mode: string; account?: string } }>;
+  routing_pipelines?: Array<{ id: string; name: string; role: string }>;
+  /** Absent when an older core or an incomplete/unknown read cannot show them whole. */
+  settings?: import("./team-settings").TeamSettings | null;
   bar: TeamBar; members: TeamMember[]; groups: TeamGroup[]; truncated: boolean; next: string | null; revision: number;
   /** The queue page's cursor; absent or null is the first page. */
   after?: string | null;
 }
 
 /** One service note beside a quoted report: a code and optional text. */
-export interface ServiceNote { code: string; text?: string | null }
+export interface ServiceNote { code: string; text?: string | null; parameters?: string[] }
 
 /** One open owner card that waits for the person. */
 export interface WaitingItem {
+  phase_reference?: { phase: number; generation: number; purpose: "review" | "accept" } | null;
   id: string;
   team: string;
   card: number;
@@ -89,6 +119,7 @@ export interface WaitingItem {
   /** The decisions the card takes, in order, as the core read them; absent
    * from an older core: acknowledged alone. */
   decisions?: string[];
+  decision?: string;
   /** The service's statements about a report the card quotes, apart from the
    * member's text; absent from an older core. */
   notes?: ServiceNote[];
@@ -106,7 +137,9 @@ export interface WaitingView {
   after?: string | null;
 }
 
-export interface TeamConfirmation { name: string; title: string; text: string; action: string }
+/** The core's confirmation; `message` is the native dialog's sentence as a
+ * catalog text (an older core sends only the English `text`). */
+export interface TeamConfirmation { name: string; title: string; text: string; action: string; message?: CoreText }
 export interface TeamCall {
   team: string;
   team_name?: string;
@@ -117,7 +150,7 @@ export interface TeamCall {
 }
 export type TeamOutcome =
   | { outcome: "done"; receipt: unknown; request_id: string }
-  | { outcome: "failed"; detail: string; code?: string; request_id: string }
+  | { outcome: "failed"; detail: string; code?: string; field?: string; request_id: string }
   | { outcome: "uncertain"; detail: string; request_id: string }
   | { outcome: "confirm"; confirmation: TeamConfirmation }
   | { outcome: "pending"; request_id: string };
@@ -150,6 +183,7 @@ export interface TeamCatalogTemplate {
 }
 export interface TeamCatalog { roles: TeamCatalogRole[]; pipelines: TeamCatalogPipeline[]; templates: TeamCatalogTemplate[]; planning_rules: string[] }
 export interface TeamProjectFacts { git: boolean; head: string; branch: string; reason: string }
+export interface TeamBaseFacts { team: string; revision: number; base_commit: string; refs: { reference: string; commit: string }[] }
 
 /** The data the views need from the platform; a test passes its own. */
 export interface TeamsTransport {
@@ -163,6 +197,7 @@ export interface TeamsTransport {
   catalog(): Promise<unknown>;
   saveTemplate(template: TeamCatalogTemplate): Promise<void>;
   project(path: string): Promise<unknown>;
+  base?(team: string): Promise<TeamBaseFacts>;
   /** Turns this computer's Teams preview on or off (`hgs team preview`). */
   preview(on: boolean): Promise<unknown>;
 }
@@ -186,6 +221,7 @@ export function tauriTeams(): TeamsTransport {
     async catalog() { live(); return invoke<unknown>("teams_catalog"); },
     async saveTemplate(template) { live(); await invoke("teams_template_save", { template }); },
     async project(path) { live(); return invoke<unknown>("teams_project", { path }); },
+    async base(team) { live(); return invoke<TeamBaseFacts>("teams_base", { team }); },
     async preview(on) { live(); return invoke<unknown>("teams_preview", { on }); },
   };
 }
@@ -208,7 +244,7 @@ export interface SessionIdentity { machine?: string | null; launchId?: string | 
 
 /** What the scanned list says about a session's team; an incomplete list says
  * `unknown`, never `none`. */
-export interface TeamOfSession { state: "lead" | "none" | "unknown"; team?: string }
+export interface TeamOfSession { state: "lead" | "none" | "unknown"; team?: string; exhausted?: boolean }
 
 /** The preview switch's answer: a refusal keeps hgs's own reason, and an
  * unknown result changes nothing on screen except a notice. */
@@ -230,7 +266,8 @@ export interface UnresolvedCall { call: TeamCall; detail: string; state: "uncert
  * the person has seen it or the view changes. A read failure never replaces
  * a view's reason: it is read with `teams.readFailureFor(key)` and goes when
  * that key reads again. `teams.failure()` is the newest reason of any kind. */
-export interface TeamFailure { key: string; code: string; message: string; source: string }
+/** `action` is the refused call's kind (G10): the banner names it. */
+export interface TeamFailure { key: string; code: string; message: string; source: string; action?: string }
 
 /** The New team dialog's one create intent: its team and request ids, kept in
  * the store so that closing the dialog keeps them. */
@@ -251,6 +288,8 @@ export const REVISION_WAIT_MS = 35 * 1000;
 export const FAILURES_KEPT = 16;
 /** Read keys whose failure is kept: `list`, `waiting` and a few teams. */
 const READ_FAILURES_KEPT = 8;
+/** Views whose newest applied action feedback is remembered for ordering. */
+const ORDER_KEPT = 64;
 
 const OFF_CODES = new Set(["teams_inactive", "unavailable"]);
 
@@ -292,6 +331,9 @@ export function createTeams(transport: TeamsTransport = tauriTeams()) {
   /** The list pages by the cursor they were read from ("" is the first),
    * replaced by every read of that page and pruned to the chain from the first. */
   const [listPagesBy, setListPagesBy] = createSignal<ReadonlyMap<string, ListPage>>(new Map());
+  /** One current browser page, independent of the five-page session lookup.
+   * Explicit paging can go further without accumulating more lookup pages. */
+  const [listPage, setListPage] = createSignal<TeamList>();
   const [waitingView, setWaitingView] = createSignal<WaitingView>();
   /** The last first page of Waiting: the rail counts it, never a later page. */
   const [waitingFirst, setWaitingFirst] = createSignal<WaitingView>();
@@ -303,6 +345,11 @@ export function createTeams(transport: TeamsTransport = tauriTeams()) {
   const [available, setAvailable] = createSignal<boolean>();
   const [off, setOff] = createSignal<"inactive" | "unavailable" | null>(null);
   const [followed, setFollowed] = createSignal<string>();
+  const [teamReadable, setTeamReadable] = createSignal(false);
+  const currentTeam = () => {
+    const shown = team();
+    return teamReadable() && shown?.bar.id === followed() ? shown : undefined;
+  };
   const [visible, setVisible] = createSignal(true);
   const [catalog, setCatalog] = createSignal<TeamCatalog>();
   const [catalogError, setCatalogError] = createSignal("");
@@ -310,11 +357,12 @@ export function createTeams(transport: TeamsTransport = tauriTeams()) {
   const [confirmation, setConfirmation] = createSignal<{ call: TeamCall; confirmation: TeamConfirmation } | null>(null);
   /** Every call whose result is unknown, bounded and never evicted by another. */
   const [unresolved, setUnresolved] = createSignal<UnresolvedCall[]>([]);
-  /** The request ids whose invoke is in flight: each holds an admitted slot. */
-  const [sending, setSending] = createSignal<readonly string[]>([]);
+  /** Each in-flight request holds a slot and the team whose controls it locks. */
+  const [inFlight, setInFlight] = createSignal<ReadonlyMap<string, string>>(new Map());
+  const sending = () => [...inFlight().keys()];
   const [createIntent, setCreateIntent] = createSignal<CreateIntent | null>(null);
-  /** Resolvers by team id, for the decisions that wait for that team's revision. */
-  const pendingViews = new Map<string, Set<(view: TeamView | null) => void>>();
+  /** Bounded native reads waiting on an exact Team and, optionally, its known revision. */
+  const pendingViews = new Map<string, Set<(view: TeamView | null) => boolean>>();
   /** List page cursors asked for and not yet answered, so one is never asked twice. */
   const requestedPages = new Set<string>();
   /** The list page this store last selected for the reader; null is the first. */
@@ -327,7 +375,8 @@ export function createTeams(transport: TeamsTransport = tauriTeams()) {
   let followGeneration = 0;
   let lastFollow: TeamFollow | undefined;
 
-  const busy = () => sending().length > 0;
+  const busy = (teamId?: string) => teamId === undefined
+    ? inFlight().size > 0 : [...inFlight().values()].includes(teamId);
   const unresolvedOf = (requestId: string) => unresolved().find((entry) => entry.call.request_id === requestId);
   function putUnresolved(call: TeamCall, detail: string, state: UnresolvedCall["state"]) {
     setUnresolved([...unresolved().filter((entry) => entry.call.request_id !== call.request_id), { call, detail, state }]);
@@ -341,8 +390,8 @@ export function createTeams(transport: TeamsTransport = tauriTeams()) {
 
   // ----------------------------------------------------------- failures
 
-  function failAction(source: string, code: string, message: string) {
-    const reason: TeamFailure = { key: "action", code, message, source };
+  function failAction(source: string, code: string, message: string, action?: string) {
+    const reason: TeamFailure = { key: "action", code, message, source, ...(action ? { action } : {}) };
     const next = new Map(actionFailures());
     next.delete(source);
     next.set(source, reason);
@@ -396,7 +445,7 @@ export function createTeams(transport: TeamsTransport = tauriTeams()) {
     stopped = true;
     batch(() => {
       setAvailable(false); setOff(code === "unavailable" ? "unavailable" : "inactive");
-      setListPagesBy(new Map()); setTeam(undefined); setWaitingView(undefined); setWaitingFirst(undefined);
+      setListPagesBy(new Map()); setListPage(undefined); setTeam(undefined); setTeamReadable(false); setWaitingView(undefined); setWaitingFirst(undefined);
     });
     requestedPages.clear();
     listSelected = null;
@@ -412,6 +461,7 @@ export function createTeams(transport: TeamsTransport = tauriTeams()) {
    * refresh, or a stale page read again) or is the chain's next cursor within
    * the bound; a page of no cursor in the chain, or one that left it, is not. */
   function applyList(view: TeamList) {
+    if ((view.after ?? null) === listSelected) setListPage(view);
     const key = view.after ?? "";
     const pages = new Map(listPagesBy());
     if (key !== "") {
@@ -465,7 +515,7 @@ export function createTeams(transport: TeamsTransport = tauriTeams()) {
     if (!found && scan.missing !== null) { requestListPage(scan.missing); return { state: "unknown" }; }
     requestListPage(null);
     if (found) return { state: "lead", team: found.id };
-    return scan.complete ? { state: "none" } : { state: "unknown" };
+    return scan.complete ? { state: "none" } : { state: "unknown", exhausted: scan.views.length > 0 };
   }
 
   /**
@@ -520,17 +570,29 @@ export function createTeams(transport: TeamsTransport = tauriTeams()) {
       if (entry.key.startsWith("team:")) {
         const id = entry.key.slice("team:".length);
         if (entry.kind === "team") {
-          const view = entry.payload as TeamView;
+          const incoming = entry.payload as TeamView;
+          // The existing Teams poller emits ComputerId::local() (empty ID).
+          // A different read target cannot retain this derived page/estimate.
+          const view = (!visible() || entry.computer !== "") && (incoming.plan?.observed || incoming.plan?.estimates)
+            ? { ...incoming, plan: { ...incoming.plan, observed: null, estimates: null } } : incoming;
           // A view is shown only for the followed team; a late view after
           // unfollow is dropped. A decision waiting for this team's revision
           // takes it without showing it.
-          if (view.bar.id === followed()) { batch(() => { setTeam(view); setAvailable(true); }); readSucceeded(entry.key); }
-          settleViews(view.bar.id, view);
+          if (view.bar.id !== id) continue;
+          if (id === followed()) batch(() => { setTeam(view); setTeamReadable(true); setAvailable(true); readSucceeded(entry.key); });
+          if (settleViews(id, view)) readSucceeded(entry.key);
         } else if (entry.kind === "failed") {
+          const shown = team();
+          if (shown?.bar.id === id) setTeamReadable(false);
+          if (shown?.bar.id === id && (shown.plan?.observed || shown.plan?.estimates)) {
+            setTeam({ ...shown, plan: { ...shown.plan!, observed: null, estimates: null } });
+          }
           if (payload.code !== "cursor_reset") settleViews(id, null);
         } else if (entry.kind === "ended") {
           const shown = team();
-          if (!shown || entry.key === `team:${shown.bar.id}` || entry.key === `team:${followed()}`) setTeam(undefined);
+          if (!shown || entry.key === `team:${shown.bar.id}` || entry.key === `team:${followed()}`) {
+            batch(() => { setTeam(undefined); setTeamReadable(false); });
+          }
           settleViews(id, null);
         }
       }
@@ -539,9 +601,20 @@ export function createTeams(transport: TeamsTransport = tauriTeams()) {
 
   function settleViews(id: string, view: TeamView | null) {
     const waiters = pendingViews.get(id);
-    if (!waiters) return;
-    pendingViews.delete(id);
-    for (const settle of waiters) settle(view);
+    if (!waiters) return false;
+    let accepted = false;
+    for (const settle of waiters) {
+      if (settle(view)) { waiters.delete(settle); accepted = true; }
+    }
+    if (!waiters.size) pendingViews.delete(id);
+    return accepted;
+  }
+
+  function clearObservedEstimates() {
+    const shown = team();
+    if (shown?.plan && (shown.plan.observed || shown.plan.estimates)) {
+      setTeam({ ...shown, plan: { ...shown.plan, observed: null, estimates: null } });
+    }
   }
 
   // ------------------------------------------------- discovery and scope
@@ -574,7 +647,7 @@ export function createTeams(transport: TeamsTransport = tauriTeams()) {
   async function hidden(hiddenNow: boolean) {
     setVisible(!hiddenNow);
     try {
-      if (hiddenNow) { hiddenAt = Date.now(); await transport.hidden(true); return; }
+      if (hiddenNow) { clearObservedEstimates(); hiddenAt = Date.now(); await transport.hidden(true); return; }
       const was = hiddenAt;
       hiddenAt = undefined;
       if (was !== undefined && Date.now() - was >= HIDDEN_RECHECK_MS) { await recheck(); return; }
@@ -586,17 +659,34 @@ export function createTeams(transport: TeamsTransport = tauriTeams()) {
   /** A Team tab follows its team beside the list and the waiting read. With
    * Teams off nothing is followed: only the application's recheck restarts. */
   async function openTeam(id: string) {
+    if (followed() !== id) {
+      clearObservedEstimates();
+      setTeamReadable(false);
+    }
     setFollowed(id);
     if (stopped) return;
     await follow(scope());
   }
   async function closeTeam() {
-    batch(() => { setFollowed(undefined); setTeam(undefined); });
+    batch(() => { setFollowed(undefined); setTeam(undefined); setTeamReadable(false); });
     if (stopped) return;
     await follow(scope());
   }
   async function tasksChanged() { if (followed() && !stopped) await transport.tasksChanged(); }
-  async function page(key: string, cursor: string | null) { if (!stopped) await transport.page(key, cursor); }
+  async function page(key: string, cursor: string | null) {
+    if (stopped) return;
+    const before = listSelected;
+    if (key === "list") listSelected = cursor;
+    try { await transport.page(key, cursor); }
+    catch (error) { if (key === "list" && listSelected === cursor) listSelected = before; throw error; }
+  }
+  /** Browsing and leaving the Teams screen restore the already-followed first page. */
+  async function firstListPage() {
+    if (!stopped && (listSelected !== null || listPage()?.after)) {
+      requestedPages.clear();
+      await page("list", null);
+    }
+  }
 
   // ------------------------------------------------------------- waiting
 
@@ -617,23 +707,30 @@ export function createTeams(transport: TeamsTransport = tauriTeams()) {
   const waitingLater = () => !!waitingView()?.after;
 
   /**
-   * The revision of a team a decision is made on. The resolver is registered
+   * Borrow one bounded native Team view. The resolver is registered
    * before the follow is sent, a read failure or an end settles it at once,
    * and [`REVISION_WAIT_MS`] settles a silent read. Afterwards the scope the
    * views want is followed again, unless another follow was sent meanwhile.
    */
-  async function revisionOf(id: string): Promise<number | undefined> {
-    const shown = team();
-    if (shown?.bar.id === id && followed() === id) return shown.revision;
+  async function readTeamSnapshot(id: string, minimumRevision = 0): Promise<TeamView | undefined> {
     if (stopped) return undefined;
-    let settle!: (view: TeamView | null) => void;
-    const answer = new Promise<number | undefined>((resolve) => { settle = (view) => resolve(view?.revision); });
+    const key = `team:${id}`, shown = currentTeam();
+    const matches = (view: TeamView) => view.bar.id === id && view.revision >= minimumRevision;
+    if (shown && !readFailureFor(key) && matches(shown)) return shown;
+    let settle!: (view: TeamView | null) => boolean;
+    const answer = new Promise<TeamView | null>((resolve) => {
+      settle = (view) => {
+        if (view && !matches(view)) return false;
+        resolve(view);
+        return true;
+      };
+    });
     const waiters = pendingViews.get(id) ?? new Set();
     waiters.add(settle);
     pendingViews.set(id, waiters);
     const timer = setTimeout(() => { pendingViews.get(id)?.delete(settle); settle(null); }, REVISION_WAIT_MS);
     const borrowed: TeamFollow = { list: true, waiting: true, team: id };
-    const sent = follow(borrowed);
+    const sent = follow(borrowed, !!readFailureFor(key) || team()?.bar.id === id);
     const generation = followGeneration;
     try {
       await sent;
@@ -641,17 +738,29 @@ export function createTeams(transport: TeamsTransport = tauriTeams()) {
       pendingViews.get(id)?.delete(settle);
       settle(null);
     }
-    const revision = await answer;
+    const snapshot = await answer;
     clearTimeout(timer);
     const left = pendingViews.get(id);
     if (left) { left.delete(settle); if (!left.size) pendingViews.delete(id); }
     if (generation === followGeneration && !stopped && !sameFollow(borrowed, scope())) await follow(scope()).catch(() => {});
-    return revision;
+    return snapshot ?? undefined;
   }
+  async function revisionOf(id: string): Promise<number | undefined> {
+    const shown = team();
+    if (shown?.bar.id === id && followed() === id) return shown.revision;
+    return (await readTeamSnapshot(id))?.revision;
+  }
+
   async function decide(card: WaitingItem, decision: string, source = "waiting"): Promise<TeamOutcome | undefined> {
     const expected_revision = await revisionOf(card.team);
     if (expected_revision === undefined) return undefined;
     return run({ team: card.team, expected_revision, request_id: newRequestId(), action: { kind: "decide", card: card.card, decision } }, source);
+  }
+
+  async function readLeadNotice(card: WaitingItem): Promise<TeamOutcome | undefined> {
+    const expected_revision = await revisionOf(card.team);
+    if (expected_revision === undefined) return undefined;
+    return run({ team: card.team, expected_revision, request_id: newRequestId(), action: { kind: "read_lead_notice", card: card.card } }, "waiting");
   }
 
   // ------------------------------------------------------------ New team
@@ -721,6 +830,10 @@ export function createTeams(transport: TeamsTransport = tauriTeams()) {
     const git = reply.git ?? reply.state === "ok";
     return { git, head: reply.head ?? "", branch: reply.branch ?? "", reason: git ? "" : "not a Git repository" };
   }
+  async function base(team: string): Promise<TeamBaseFacts> {
+    if (!transport.base) throw new Error("The team base read is unavailable.");
+    return transport.base(team);
+  }
 
   // ------------------------------------------------------------- actions
 
@@ -731,9 +844,45 @@ export function createTeams(transport: TeamsTransport = tauriTeams()) {
     if (except !== undefined) ids.delete(except);
     return ids.size;
   }
+  // A view's feedback follows the order of its actions (review of #2535).
+  // Every action, Check and Dismiss takes the next number of one store-wide
+  // counter when it is dispatched. A terminal outcome changes its view's
+  // reason only when no later action of that view has already applied its
+  // own; its request settles either way. The newest ORDER_KEPT views are
+  // remembered.
+  // A view's record is kept while it has an outstanding outcome: only such an
+  // outcome can arrive with an older order than one already applied. Beyond
+  // ORDER_KEPT, records of views with nothing outstanding are pruned, oldest
+  // first (delta review of #2535). A shown banner needs no record: no older
+  // outcome of its view is still to come.
+  let dispatched = 0;
+  const appliedFor = new Map<string, number>();
+  const outstanding = new Map<string, number>();
+  /** The next order for a view's action whose outcome is still to come. */
+  function dispatch(source: string): number {
+    outstanding.set(source, (outstanding.get(source) ?? 0) + 1);
+    return ++dispatched;
+  }
+  /** The view's outcome arrived, whatever it was. */
+  function arrived(source: string) {
+    const left = (outstanding.get(source) ?? 1) - 1;
+    if (left > 0) outstanding.set(source, left);
+    else outstanding.delete(source);
+  }
+  function inOrder(source: string, order: number): boolean {
+    if (order < (appliedFor.get(source) ?? 0)) return false;
+    appliedFor.delete(source);
+    appliedFor.set(source, order);
+    for (const oldest of [...appliedFor.keys()]) {
+      if (appliedFor.size <= ORDER_KEPT) break;
+      if (oldest !== source && !outstanding.has(oldest)) appliedFor.delete(oldest);
+    }
+    return true;
+  }
+
   const refuseFull = (call: TeamCall, source: string): TeamOutcome => {
     const detail = "There are too many unresolved actions. Check or dismiss them first.";
-    failAction(source, "unresolved_full", detail);
+    if (inOrder(source, ++dispatched)) failAction(source, "unresolved_full", detail, call.action.kind);
     // Nothing was sent: a create intent refused here has no other trace.
     if (!unresolvedOf(call.request_id) && createIntent()?.request_id === call.request_id) setCreateIntent(null);
     return { outcome: "failed", detail, code: "unresolved_full", request_id: call.request_id };
@@ -754,26 +903,33 @@ export function createTeams(transport: TeamsTransport = tauriTeams()) {
     return send(call, source, () => transport.actAgain(call));
   }
   async function send(call: TeamCall, source: string, act: () => Promise<TeamOutcome>): Promise<TeamOutcome> {
-    setSending([...sending(), call.request_id]);
+    const order = dispatch(source);
+    setInFlight((old) => new Map(old).set(call.request_id, call.team));
     try {
-      const outcome = await act();
-      return accept(call, outcome, source);
+      let outcome: TeamOutcome;
+      try { outcome = await act(); } finally { arrived(source); }
+      return accept(call, outcome, source, order);
     } catch (error) {
       const detail = errorText(error);
       putUnresolved(call, detail, "uncertain");
       return { outcome: "uncertain", detail, request_id: call.request_id };
     } finally {
-      setSending(sending().filter((id) => id !== call.request_id));
+      setInFlight((old) => { const next = new Map(old); next.delete(call.request_id); return next; });
     }
   }
-  function accept(call: TeamCall, outcome: TeamOutcome, source: string): TeamOutcome {
+  function accept(call: TeamCall, outcome: TeamOutcome, source: string, order: number): TeamOutcome {
     switch (outcome?.outcome) {
       case "confirm": setConfirmation({ call: { ...call, confirmed: false }, confirmation: outcome.confirmation }); return outcome;
       case "pending": putUnresolved(call, "The action waits for the team.", "pending"); return outcome;
-      case "done": settled(call.request_id); return outcome;
+      case "done":
+        settled(call.request_id);
+        // The asking view's next action that went through retires its reason
+        // (G10), unless a later action of that view has already answered.
+        if (source && inOrder(source, order)) clearFailure(source);
+        return outcome;
       case "failed":
         settled(call.request_id);
-        failAction(source, outcome.code ?? "", outcome.detail);
+        if (inOrder(source, order)) failAction(source, outcome.code ?? "", outcome.detail, call.action.kind);
         return outcome;
       case "uncertain": putUnresolved(call, outcome.detail, "uncertain"); return outcome;
       default: {
@@ -803,12 +959,16 @@ export function createTeams(transport: TeamsTransport = tauriTeams()) {
     const asking = entry ?? unresolved()[0];
     if (!asking) return false;
     if (sending().includes(asking.call.request_id)) return false;
+    const order = dispatch(source);
     try {
-      await transport.dismiss(asking.call);
+      try { await transport.dismiss(asking.call); } finally { arrived(source); }
       settled(asking.call.request_id);
+      // A Dismiss that went through answers for its view too: an older
+      // Dismiss of the view that fails later shows nothing.
+      inOrder(source, order);
       return true;
     } catch (error) {
-      failAction(source, "dismiss_failed", errorText(error));
+      if (inOrder(source, order)) failAction(source, "dismiss_failed", errorText(error));
       return false;
     }
   }
@@ -827,9 +987,9 @@ export function createTeams(transport: TeamsTransport = tauriTeams()) {
   const listNext = () => chainOf(listPagesBy()).next;
 
   return {
-    list, listed, listPages, listNext, team, failure, available, off, followed, visible, catalog, catalogError, newTeamOpen, confirmation, unresolved, uncertain, busy, sending,
-    waitingView, waitingCount, waitingLater, apply, probe, recheck, hidden, openTeam, closeTeam, tasksChanged, page, openWaiting, pageWaiting, firstWaitingPage, decide, revisionOf,
-    teamOfSession, summaryOf, unresolvedOf, failureFor, readFailureFor, preview, openNewTeam, closeNewTeam, reloadCatalog, createIntent, claimCreate, saveTemplate, project, run, runAgain, confirm, cancelConfirmation, check, dismiss, clearFailure,
+    list, listPage, firstListPage, listed, listPages, listNext, team, currentTeam, failure, available, off, followed, visible, catalog, catalogError, newTeamOpen, confirmation, unresolved, uncertain, busy, sending, base,
+    waitingView, waitingCount, waitingLater, apply, probe, recheck, hidden, openTeam, closeTeam, tasksChanged, page, openWaiting, pageWaiting, firstWaitingPage, decide, readLeadNotice, revisionOf,
+    teamOfSession, summaryOf, unresolvedOf, failureFor, readFailureFor, readTeamSnapshot, preview, openNewTeam, closeNewTeam, reloadCatalog, createIntent, claimCreate, saveTemplate, project, run, runAgain, confirm, cancelConfirmation, check, dismiss, clearFailure,
   };
 }
 

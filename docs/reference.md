@@ -121,6 +121,36 @@ HGS path variables, never HGS session/run identity. `self` never routes to a pee
 and refuses `--dry-run`. Claimed identity never enters send/graph attribution,
 task ownership or permission proof.
 
+`person_request` in the JSON reply shows whether the person's own message lets
+this session act for the person now (zerus-46l1q): `request_id`, `origin`
+(`desktop`), `age_seconds` and `expires_in_seconds`, or `null`. A desktop
+composer message the window admits through its deferred send writes a person
+mark in the desktop store, in the same transaction as its original row, naming
+the exact session, run, conversation and `hgs send` stdin digest. Question
+routes, `hgs send`, launches, team hand-outs, task dispatch, timers, recovery
+and keep-warm never write one; a first message to a conversation not yet known,
+a full ledger (4096 marks) and macOS, which refuses every deferred send
+original, write none. The Claude, Codex or Kimi prompt hook that reports exactly
+that receipt's text, after it was sent and outside any running tool call, starts
+the person turn; one message starts at most one, within twelve hours of its
+admission. Any later prompt of the main agent, any input receipt, any answer
+delivered into the session, a run or conversation change, or twelve hours end
+it. The hook records the native identity of the input it reports (Claude's
+`prompt_id`, Codex's `turn_id`, Kimi's user `turn_id`). The turn grants nothing
+until the send itself witnessed exactly that input: Claude's send writer records
+the typed user row that proved its submission in its receipt (`native_input`,
+the row's `promptId` and `uuid`), and the hook's `prompt_id` must be that
+`promptId`. A queue entry witnesses nothing, and neither do Codex and Kimi
+sends, whose senders record no native input: they send as before and grant
+nothing. Only Linux writes marks; on macOS and Windows the person's own message
+lets no agent act yet.
+Each command proves it again from the live record, the mark and the receipt;
+the mark is read only from the store of its own configuration, so a copied or
+redirected state folder carries none. Nothing is exported to an environment
+variable, flag, file, child or team member, and a process outside the agent's
+ancestry has none. This guards against accidental use; a process of the same
+user that writes Zerus state files directly is outside it.
+
 `hgs [@host] guide [send|wait|launch|stop]` prints compact instructions for
 agents that read, message, wait for, launch or stop other sessions. The text is
 compiled into hgs and stays small because agents read it into their context;
@@ -151,6 +181,11 @@ hides the Clear session icon and offers
 **Start fresh…** in the menu; an archived session shows **Restore session** in its
 place. **Restore session** follows the computer's restore decision, as batch
 Restore does; a computer that reports no actions keeps the earlier rule.
+
+Google Antigravity integration has been retired. Existing Zerus sessions and
+archives remain available for reading their saved Activity and identifiers.
+Zerus leaves existing account files and running programs in place, and retained
+session and archive records still protect their working folders.
 
 A Claude or Codex session that exited before its first message reported a
 conversation ID but wrote no transcript. Its archive therefore does not offer
@@ -354,6 +389,10 @@ prevents its removal. Run Terminate from outside the target's own process tree.
 The dormant [Linux descendant-custody resource](linux-descendant-custody.md) is
 qualified separately. It has no installed caller and does not enable graceful
 Terminate or change the verified tree and cleanup rules above.
+The [dormant original supervisor bridge](original-supervisor-owner.md) retains
+source-bound ownership behind a const-false gate. Its read-only observations
+grant no graceful, signal or cleanup authority; owned-mode records refuse the
+legacy root-only finalizer.
 
 Restore uses `claude --resume ID`, `codex resume ID`, `kimi --session ID` or the
 supported native DeepSeek operation. It preserves the original folder, account
@@ -466,7 +505,10 @@ With `@host` the flag reaches a peer only once its `hgs --help` lists
 `session-id-selector-v1` and every marker the call needs already, including a
 guarded `--expect-machine` call that wraps the command and `native-ui`, whose
 peer resolves the ID itself; an older peer is refused with "update the
-selected computer". Names stay unique for now. When several sessions later
+selected computer". A write addressed only by ID also requires the peer's
+`retired-provider-selector-v1` capability. On an older peer, the current
+session name and its ID can still identify a supported session for a write.
+Names stay unique for now. When several sessions later
 share a name, commands exit with status 5 and list the candidates; see
 `docs/superpowers/specs/2026-11-04-session-names-as-labels.md`. Because an
 older hgs can change a session's ID once, a client whose `--session-id` is no
@@ -829,12 +871,15 @@ group that holds any personal hook is kept as it is, and a command for another
 program is never treated as hgs's.
 Codex can request **Hooks need review** before both a new session and a saved
 conversation's resume or archive restore. Activity shows that exact native
-decision; messages remain blocked while it is open. Only the person's explicit
-choice trusts or skips hooks, and Codex persists that choice. A pending message
-receipt is never retried by recognizing or answering the card. Normal supervised
-startup preserves existing tracking definitions; an unchanged registration does
-not require trust again merely because the Zerus binary was updated. New or
-changed definitions can require a new native review.
+decision; messages remain blocked while it is open. Only the person's choice
+trusts or skips hooks: in Zerus, or through an agent's `hgs answer` at the
+person's request in that agent's own conversation (a standing request counts
+until the person withdraws it) or for a member of a team whose `confirm_trust`
+setting is on. Codex persists that choice.
+A pending message receipt is never retried by recognizing or answering the card.
+Normal supervised startup preserves existing tracking definitions; an unchanged
+registration does not require trust again merely because the Zerus binary was
+updated. New or changed definitions can require a new native review.
 The CLI and session core are Rust; SQLite is bundled and requires a C compiler at
 build time. Existing session bindings and provider history remain compatible.
 
@@ -870,8 +915,9 @@ parents. New DeepSeek and OpenCode bindings record the proven launcher directly,
 before native creation; they never trust an inherited `HGS_PARENT` value.
 DeepSeek and OpenCode agents cannot prove process ownership from their shared
 host. They can explicitly claim a parent identity: `adopt` may also name
-`parent` with an exact `session_id`, `run_id` and `conversation_id` (optional
-name hint). The parent must freshly match a live session on this computer;
+`parent` with an exact `session_id`, `run_id` and `conversation_id`. The
+optional name is a label and may be stale after Rename. The parent must
+freshly match a live session on this computer;
 the recorded source is `claimed`, distinct from process-proven `adopt`.
 The same choice is accepted by new `hgs claude/codex/kimi/dsh/opencode` launches
 as `--parent JSON`, for example `--parent "$(hgs self --json | jq -c .parent_identity)"`.
@@ -985,6 +1031,22 @@ another computer). Neither the listing nor the launch waits on the shared
 catalog: the link's machine identity is read once a caller is proven, without
 the catalog lock, and a launch without a readable identity records no parent.
 
+The live session context menu offers **Add to favorites** and **Remove from
+favorites**, including independent child sessions. A small star marks a favorite.
+Favorites stay in their existing project and parent hierarchy through collapsed
+groups, retaining only necessary ancestor context; unrelated siblings stay
+collapsed. A favorite's own child toggle independently shows or hides its native
+subagents and child sessions, even below a collapsed ancestor or project. Favorites
+also keep the necessary ancestor rows visible. These context rows start collapsed,
+but their own toggle can explicitly open their branch without opening the higher
+ancestor or its other branches. Favorites
+never override state, search, machine, project, account or folder filters or
+change status and filter counts. The local `sessions/favorites` preference uses
+canonical machine UUID plus durable session ID, surviving rename and restart
+without transferring to a reused name or row key. It keeps at most 2048 identities,
+oldest first; a row without those IDs cannot be favorited. Native internal
+subagents have no independent favorite preference in this version.
+
 The desktop session list nests a child under its parent when both are shown in
 the same project group, 26 px per level up to three levels, with a connector
 from the parent above. The parent's footer shows **Team** with working and all
@@ -996,8 +1058,10 @@ tile, its parent's account mark, its name and status, the summary as its
 tooltip) and never expands; the expand button's place stays empty, so its
 status lines up with the rows around it (owner, 2026-11-08). This
 device remembers a collapsed parent across relaunches by its computer's machine
-UUID and session ID (`sessions/collapsedTeams`, at most 2048 parents, the oldest
-forgotten first), so a rename, resume or restart keeps the choice; a parent
+UUID and session ID (`sessions/collapsedTeams`). Explicit expansion is remembered
+in `sessions/expandedTeams`, including on retained ancestors of favorites. Each
+list keeps at most 2048 parents, the oldest forgotten first, so a rename, resume
+or restart keeps the choice; a parent
 without those IDs keeps it for this window only. A child row's compact or full
 form is remembered like any row's. Nesting stops after eight levels; a deeper child starts at top
 level again. A child whose parent is not shown above it stays at top level with
@@ -1047,8 +1111,9 @@ carry it as well; their tool and permission approvals, listed as pending
 questions, count as approvals. A supervised child is quiet
 only when its host reports `human_request: false` and the row itself shows no
 such approval or sign-in; a host that does not report it keeps every request
-visible. A quiet child behaves like a muted session: no system notification, no rail, tray, menu bar or project header
-count, and gray badges and edge, while its status, Activity, unread reply,
+visible. A quiet child behaves like a muted session: no system notification or
+attention contribution to the rail, tray, menu bar or project header counts,
+and gray badges and edge, while its status, Activity, unread reply,
 questions and approvals stay as they are. Nothing is marked read. Unlike a
 muted session, it leaves the **Needs attention** filter, and **Active** unless
 it is working, in Background, Scheduled or has a draft: its unread reply, retry
@@ -1076,7 +1141,8 @@ answers, selects or approves anything, never builds a UI permit and never
 changes who is alerted: the child stays quiet exactly as above, and every
 person-only request still notifies. The service watches its own computer's
 rows on every catalog event, whatever the notification settings. A row is an
-edge when it is a running Claude child waiting for input (`phase: input`)
+edge when it is a running Claude, Kimi or DeepSeek child waiting for input
+(`phase: input`)
 whose parent is `live`, not forwarded, and whose host reports
 `human_request: false`; a new `attention_signature` is a new edge, and a
 question already pending at startup counts once. After about 3 seconds the
@@ -1084,13 +1150,38 @@ service reads the child with one bounded `hgs inspect NAME --after
 9223372036854775807 --skip-processes` and its `hgs reference`, at most one
 read per child and two in all, each with a 5-second timeout, from a
 deduplicated queue of at most 64 edges; it reads again immediately before
-sending. Only Claude's own AskUserQuestion card routes: source `hook`, the
-main agent, not optional, no `answer_delivery`, `can_answer: true` and a full
-identity. Claude Code's own prompts (`claude_native_question`), every
-synthetic native card, approvals, trust and sign-in never route. Codex asks
-blocking questions only through native prompts and its async questions are
-optional, so a Codex child has nothing to route in v1; Kimi, DeepSeek and
-OpenCode questions are a follow-up (zerus-sa9qn.34).
+sending. Qualified ordinary AskUserQuestion cards route: Claude's `hook`,
+Kimi's `kimi_wire`, DeepSeek's `dsh_native` ordinary requests, and OpenCode's
+`opencode_native` API-verified question tools,
+paired with that child's provider. They must name the main
+agent, be blocking and unanswered, carry `can_answer: true` and a full identity;
+Kimi also requires its qualified `kimi_tui` answer transport and positive
+`blocking` evidence from the exact native tool call, turn and questions. A
+background call or missing/changed tool-call history never establishes that
+proof. Its single-choice,
+multiple-choice, multi-part and Other-text answers retain the existing native
+request, terminal identity and original answer receipt guards. Routing delivers
+the question; the parent explicitly calls `hgs answer` under its own permissions.
+OpenCode qualifies only an active exact native session's pending form whose
+referenced assistant message contains the same running `question` tool call and
+whose complete fields match that tool's question input. It uses at most eight
+native message point reads in one 250 ms budget, without scanning history.
+Missing, changed, completed, foreign or ambiguous tool/form evidence stays
+unqualified; public form metadata alone never establishes authority. Generic
+forms and all permissions remain manual. Exact duplicate OpenCode answers return
+the original durable answered receipt before reading live native state, including
+after the form disappears or the run changes. Changed content or target under the
+same UUID is refused; legacy unbound, pending, unknown or unavailable receipts
+never permit another delivery.
+Claude Code's own prompts (`claude_native_question`), every synthetic native
+card, approvals (including Kimi plan and goal approvals), cache choices, trust
+and sign-in never route, even if answerable. Codex async questions are optional,
+so a Codex child has nothing to route. DeepSeek additionally requires its
+`native_dsh` transport and positive `blocking` evidence from the exact owned
+root's ordinary forever-waiting request. Timed waits, typed approval or plan
+intents and older resident bridges without this proof remain unrouted. Its
+existing durable answer UUID journal, host generation and consume-once request
+checks still govern every answer (zerus-fb9ky).
 
 The parent's own current row on the same computer, matched by the link's
 session ID, must be running a terminal agent (Claude, Codex or Kimi); the send
@@ -1177,7 +1268,7 @@ The person has two switches, both on by default (zerus-sa9qn.32):
   by the background service (Store schema 37) and changed only through the
   person's native frontend request (`question_routes`), never by a command
   an agent can run. It is shown only where the service routes (Linux).
-- **Send questions to PARENT** in a Claude child's Session actions is kept on
+- **Send questions to PARENT** in a qualified child's Session actions is kept on
   the child's computer beside its notification preference
   (`question-routing.json`, keyed by the child's durable session ID, so a
   rename or a new conversation keeps it) and shared with every desktop and
@@ -1361,11 +1452,28 @@ hgs resume codex/my-project/review --archive ID -d
 hgs kill codex/my-project/review --archive ID        # forget only this binding
 ```
 
-Archives live in `archives/`, each with an independent ID. A new launch with the
+Terminal archives live in `archives/`, each with an independent ID. A new launch with the
 same name preserves the archive. Restore refuses an occupied live or Saved name
 and removes an archive binding only after the native agent confirms the expected
 conversation. Failed restore keeps it. **Forget archive** preserves native history;
 `resume --all` excludes archives.
+
+For native DeepSeek sessions, `terminate` stops the selected session on its
+resident host and archives it. `archive` requires a stopped or paused session.
+DeepSeek archives use a separate local store so earlier CLIs can still use
+terminal archives after a rollback.
+Retirement requires the resident host to confirm the session is stopped. Restore
+resumes the archived conversation on that host. When the first restore result is
+unclear, Restore checks the original outcome without sending a second resume.
+Other sessions on the host stay available throughout.
+
+OpenCode offers **Archive** for a confirmed idle conversation with no pending
+input, queued messages or running native child. Closing the Terminal client
+leaves the saved conversation available. Archive moves its Zerus binding into
+a separate local store, and Restore rebinds the original native conversation
+and history in its original folder. Neither operation stops the shared
+OpenCode service. **Forget** removes the selected Zerus binding without
+creating an archive and preserves the native history.
 
 Desktop Restore keeps the opened conversation and its message draft when the
 resumed row confirms the archived conversation ID. Text, attachments and editor
@@ -1423,8 +1531,11 @@ order, subject to the archive page's byte budget. Live and Saved rows remain
 complete. The additive host-level `archive_page` describes this preview without
 duplicating its rows: `total`, `total_capped`, `next_cursor`, `previous_cursor`,
 `position`, `from`, `until`, `query`, and `command: ["archives","--json","--bounded"]`.
-Its total counts at most 50 archives; `total_capped: true` means a lower bound,
-and an empty `next_cursor` means there are no older rows. To continue, pass
+Its total counts at most 50 archives; `total_capped: true` means a lower bound.
+For a ready catalog an empty `next_cursor` means there are no older rows.
+While catalog coverage is unavailable, the preview has `partial: true`,
+`total_capped: true`, `catalog_complete: false` and an `error`; its empty
+window and cursor do not prove there are no archives. To continue, pass
 `next_cursor` as `cursor` with the same range/query to the command in the
 descriptor. New completions appear on Refresh; additions do not shift a
 continuation's date/ID keyset. Agents must follow this cursor to enumerate the
@@ -1432,8 +1543,8 @@ whole archive. `--no-archives` continues to omit archives and the preview
 descriptor, retaining `archive_paging` and `archive_revision` for client discovery.
 Only the preview's rows open summaries or check transcript metadata for actions;
 ordinary indexed polls do the same bounded work with 50 or 20,000 archives.
-Initial index creation and directory-generation reconciliation retain the
-existing one-time metadata indexing described below.
+Initial index creation and refresh run in the bounded background worker
+described below; a poll never rebuilds the archive catalog inline.
 `hgs status` forwards the preview's count as `sessions.archived`, with additive
 `archived_total_capped` when a preview is present; its text shows `50+ archived`
 for a capped count.
@@ -1470,11 +1581,30 @@ exact native identity. Cursors belong to one computer/catalog and cannot be
 reused after rebuilding it.
 
 A rebuildable `archive-catalog-v1.sqlite3` indexes metadata beside the durable
-state. Archive JSON files remain authoritative. Its first use indexes existing
-records; unchanged polls/pages reuse it, and atomic archive writes, rename,
-restore or forget update the directory generation. Only requested rows open
-conversation summaries, outside the state writer lock. Browsing never starts an
-agent or changes read marks. New archive pages use the additive mobile
+state. Archive JSON files remain authoritative. A cold or stale page reports
+incomplete coverage and requests one coalesced detached metadata worker; retry
+the read after that worker publishes complete coverage. The worker keeps its
+directory iterator between slices of at most 64 entries, 32 MiB of bounded
+native input and a cooperative 25 ms budget. It reads each new, changed or
+damaged entry once for the search, identity and folder-reference projections.
+Unchanged entries use device/inode/size/mtime/ctime versions and validated compact
+rows without rereading archive bodies; removed files retire only derived rows.
+Each helper is bounded to 60 seconds, 16 GiB of charged native input and 8192
+steps. A later request resumes from committed per-file progress; an interrupted
+walk never publishes a complete roster. The worker also bounds its inventory to
+100,000 directory entries and compact bookkeeping to 32 MiB. An over-limit or
+unreadable inventory remains explicitly unavailable.
+
+Unchanged polls/pages reuse the catalog; atomic archive writes, rename, restore
+or forget invalidate its directory generation. In-place changes are discovered
+by the next background version walk. Selected positives still read and verify
+the exact native archive. A negative identity lookup needs a fresh complete
+native filename/version census and a validated identity manifest independent of
+search omissions. Partial or stale coverage is never absence, and current
+bindings are retained while coverage is unavailable. Cleanup keeps its separate
+fresh canonical reference proof and its existing smaller budgets.
+Only requested rows open conversation summaries, outside the state writer lock.
+Browsing never starts an agent or changes read marks. New archive pages use the additive mobile
 `archive_list` capability; older computers retain their previously loaded archive
 view and need an updated CLI/connector/relay for paging. Archive IDs are admitted
 from validated pages for one hour (bounded to 2,000 recently paged instances),
@@ -1582,11 +1712,13 @@ Spotlight and System Settings for the unchanged `hgs-tray.app` bundle.
 Settings → Mobile connection also lists and pairs [phones](#machines-and-accounts). Settings → Mobile connection → Phone notifications sets when the phone notifies: immediately, as soon as you are away from every Zerus computer, or after 5, 10, 15 or 30 minutes away. The choice is shared through the swarm catalog; computers this one synchronizes with directly whose hgs is too old to receive it are named there.
 
 The tray has two counters: **active** sessions (the session list's Active filter:
-working or Background, Scheduled or Waiting, or needing attention, a subagent
-that asks included) and **Needs attention**. Attention includes input, approvals,
-errors and unread main-agent replies. An offline host adds only its Review later
-sessions to either counter; a dot marks incomplete data. The tooltip keeps the
-total number of sessions.
+working or Background, Scheduled or Waiting, needing attention, or a local draft)
+and **Needs attention**. A quiet supervised child's attention waits for its parent;
+its work, schedules, waits, drafts and the person's Review later mark still count
+as Active. Attention includes input, approvals, errors and unread main-agent replies.
+An offline host adds its Review later sessions to either counter and its local
+drafts to Active; a dot marks incomplete data. The tooltip keeps the total number
+of sessions.
 Linux application badges and the macOS Dock show the attention count, hiding zero.
 
 Zerus Next's tray menu (on Linux, macOS and Windows) has:
@@ -2011,6 +2143,20 @@ activity** returns to the live timeline. **Limited history searched**, **Some
 history unavailable** and excerpt labels describe incomplete coverage. Internal
 reasoning and system instructions are excluded.
 
+The unindexed `hgs search --query TEXT` scan and the indexed search's fallback
+bound discovery before loading histories: at most 2,000 directory entries,
+500 record reads and 4 MiB of raw record bytes, with a 500 ms discovery deadline.
+Large shell-job payloads count against that byte budget but are discarded while
+decoding search metadata. Directory enumeration rotates across current bindings,
+ID-layout sessions, archives and DeepSeek bindings instead of collecting an
+entire inventory. Results prefer recent records within the admitted subset;
+they do not imply the globally newest matches when discovery is incomplete.
+The reply then has `truncated: true` and `discovery.complete: false`, so the UI
+keeps **Limited history searched**. `--indexed` retains its separate paged index
+coverage and cursor contract. Discovery bytes also reduce the existing total
+history-read budget. This display-only scan never replaces a complete canonical
+inventory used for lifecycle, cleanup, caller proof or other authority decisions.
+
 **New reply** stays unread until its latest result is visible in an active window
 or an attached Terminal at the bottom. Background windows and old search results
 do not clear it. Read state is kept on the session's host: a reply or request
@@ -2144,7 +2290,18 @@ Shift+PgUp/PgDn in Terminal, and Alt+↑/↓ in the project list on the Projects
 
 Activity shows recorded public messages and tool events rather than a full copy
 of native history. User messages preserve literal text, Markdown markers and
-line breaks; agent replies render Markdown. The copy button at the right of a
+line breaks; agent replies render Markdown. New main-session prompt hooks retain
+up to 32,000 characters for Activity separately from their short list previews.
+Larger displayed messages have **Show more** and **Show less** controls. If only
+part of a message is available, Activity says so and points to Terminal. Older
+clipped previews can recover their body only through an existing exact native
+message, request or typed Kimi-turn binding in the same conversation. A shared
+prefix, nearby timestamp or one available candidate does not establish identity.
+Unbound pre-upgrade previews stay explicitly partial. Attached-message receipts
+remain reserved to their already bound row, including complete or local rows.
+This display repair adds no row,
+sends no input and never confirms delivery or native acceptance.
+The copy button at the right of a
 reply's header puts its Markdown source on the clipboard; a text selection still
 copies the visible text. Claude's recorded thinking appears in
 full as a quieter **Thinking** card: the same Markdown at the same size, without
@@ -2203,6 +2360,20 @@ such a job runs, such as `hgs task` or `hgs self`, acts as that session while
 the job is on its conversation.
 
 ### Sending and attachments
+
+On Linux, `hgs send-verified SESSION --observe --json` checks whether a local,
+established single-conversation Codex session accepts ordinary terminal input.
+Use `hgs send-verified SESSION --json` to send the ordinary message request with
+its exact run and conversation. This route checks the selected private binding,
+both original kernel process identities and the matching tmux pane. It can
+qualify a launch whose saved wall-clock start no longer matches. Observation
+has no input or state effects. The ordinary terminal and receipt checks still
+apply, and uncertain deliveries still require the original receipt.
+
+Use a plain local Codex session name and the direct command. Forwarding,
+session selectors and the receipt-v2 option belong to the established
+`hgs send` routes. Desktop, Teams, mobile and tracked agents use those routes.
+The direct command declines hosted calls and calls with unverified host ancestry.
 
 Enter sends, Shift-Enter inserts a line and Escape releases focus while keeping
 the draft, unless a turn is working. Paste images, drag local files or use the
@@ -2335,18 +2506,28 @@ checks; a missing locator never permits another send.
 The inspection's `receipt_projection` reports index coverage, its next cursor
 and explicit missing, corrupt or changed-original gaps. An unavailable or still
 building index is unknown coverage, not evidence that no message was sent.
-Legacy discovery runs in one coalesced background worker per state directory,
-with transactions limited to 64 directory entries or indexed bindings, or 25 ms,
-and a pause between
-batches. An interrupted worker retains committed locators and their sequence
-numbers; discovery reopens in the background. It never deletes or rewrites
-receipt history. New sends retain the original atomic receipt write and update
-the locator on a best-effort basis afterward.
+Legacy discovery runs in one coalesced background worker per state directory.
+Each transaction processes at most 64 original reads or 1,024 unchanged metadata
+checks, or runs for 25 ms, with a pause between batches. An explicit answer
+holds foreground priority across its nested checks and publication; the worker
+hands off between batches. SQLite writer custody is acquired
+before reading the transaction's snapshot; a transient busy worker retains its
+walk instead of exiting and starting over. A genuinely unavailable index stays
+unknown, with a 60-second worker failure backoff.
+An interrupted worker retains committed locators, their sequence numbers and a
+bounded continuation fenced by source directory, epoch, schema and row count.
+Discovery reopens with metadata checks; a retained row-count cursor resumes its
+count. An invalid continuation is discarded. It never deletes or rewrites receipt
+history. New sends retain the original atomic receipt write and update the locator
+on a best-effort basis afterward.
 
 Older caches remain unverified until the worker reconciles their originals.
 Removing a locator or changing its indexed identity invalidates coverage and
-snapshot cursors. Every worker restart reconciles the original directory even
-when its modification time is unchanged; inspection never does that walk.
+snapshot cursors. A healthy unchanged family needs no new directory walk.
+Periodic verification checks original metadata in bounded slices and parses only
+new or changed receipts; recently modified originals are re-read for coarse
+filesystem clocks. Invalidated projections and schema tokens require fresh
+original checks. Inspection never does that walk.
 Before clearing a cache discrepancy, the worker verifies every projection field
 against its validated original and repairs compatible metadata. A conflicting
 original fingerprint or pinned conversation remains an explicit gap.
@@ -2371,16 +2552,26 @@ incomplete coverage keeps recovery unknown. An explicit answer authority read
 can reconcile that family synchronously, then must validate every original and
 drain a complete snapshot before treating recovery as complete. A cursor from an
 incomplete snapshot requires a fresh chain after migration finishes. Locator
-coverage alone never proves an answer's submission.
+coverage alone never proves an answer's submission. A question-family witness
+is checked independently of unrelated terminal or provider backfills; a broken
+question witness still makes that recovery unknown.
 Codex terminal availability uses the same completed inspection snapshot and
 rechecks the live terminal identity without starting another receipt migration.
 Receipt readers open SQLite read-only with a bounded lock wait; a question
 inspection caps that wait at its remaining deadline. Actual answer input still
 requires fresh receipt recovery and the terminal's exact pending-question check.
-An explicit answer shares one 750 ms receipt-write busy-wait deadline across
-its nested checks and connections. Expiry before admission refuses without
-input; it never certifies stale coverage. Inspection retains its separate short
-read budget.
+An explicit answer shares one 750 ms receipt-write waiting budget across
+its nested checks and connections. Its first reconciliation parses the complete
+original question family. Later checks in that same answer still enumerate every
+original, check stamps and count retained bindings, while reusing only unchanged
+old originals. Changed, unknown and recently modified originals are parsed again;
+the coarse-clock window remains anchored to the first check. This bounded
+request-local optimization ends with the answer and establishes no delivery proof.
+On Linux and macOS, reuse also requires the native file object and change-time
+stamp; other platforms retain full original reconciliation.
+Processing time does not consume or reset that waiting budget. Exhaustion before
+admission refuses without input; it never certifies stale coverage.
+Inspection retains its separate short read budget.
 
 Reads from the selected remote machine show a yellow loading circle beside the
 session name only after two seconds. It remains visible while an actual read is
@@ -2524,7 +2715,83 @@ Delivery verifies the exact run, process, conversation and native input state.
 A busy Claude or Codex session can accept a message through its native queue
 when its empty composer is recognized. An unknown busy layout or a draft refuses
 with `agent busy` before submission; wait or inspect Terminal rather than typing
-through that refusal. Diagnostic screen samples keep only the latest private
+through that refusal.
+
+**Send** and Enter in Desktop Composer send to a ready agent immediately.
+When the owner host confirms a single live Codex conversation, an empty
+Desktop queue, and a working turn with no pending question or earlier input,
+a manual Send uses the ordinary native composer and Enter. Codex can read
+the follow-up when the current tool call completes. Hosts with ordered
+Codex Send also check this conversation's native queue under the input
+lock. A manual Send appends behind an already accepted native item even
+after that item has left the Desktop queue. If the queue cannot be
+verified, the message waits. The owning host checks the terminal before input. A native draft or dialog stays intact on refusal.
+For other busy live Codex, Claude, Kimi, supported OpenCode or supported DeepSeek
+conversation, or one with earlier Zerus messages
+waiting, Send saves the message and its attachments in the local queue and
+clears the editable draft. Main Activity shows each waiting message as an
+outgoing row with **Queued in Zerus**, its original local enqueue time, and
+its attachments. The agent receives no input during that save. The desktop
+checks the original run and sends messages in order. On a host with native
+Codex queue support, **Send** can hand a message to the exact working Codex
+conversation for its next turn. **Queued in Codex** confirms native acceptance.
+Activity retains the original text and files after this handoff, including
+after a restart. A native queue receipt confirms acceptance. Activity can
+match it to the native user message once the original queue item and the
+recorded turn share a verified client ID. Older accepted messages can be
+read in bounded pages from Activity. On older hosts the desktop waits for the existing guarded input
+route. After an interrupted turn, a live Codex session can receive input when
+the host confirms an empty, usable native prompt.
+For Codex, Claude and Kimi, the host checks readiness again under its native
+input lock before offering the message. A compatible terminal can accept an
+ordinary next message while Claude Code or Kimi works. The host checks the
+exact native composer, preserves earlier input and leaves the message waiting
+if the terminal holds an unsent draft.
+A compatible OpenCode service or
+DeepSeek bridge can accept an exact next-turn offer while the agent works.
+Desktop can send a new message or advance its original waiting entries and
+files as soon as that route is available. The existing native inbox keeps its
+order. Questions, approvals and active DeepSeek recovery keep their normal
+controls. Older helpers and resident bridges continue to use their previously
+supported route. A confirmed refusal before input keeps the original request
+ID in the local queue. A ready session on an older computer still uses
+ordinary Send.
+After restarting, Desktop checks saved queues in the background.
+Messages can leave the queue while another session is selected or the editor is closed. The queue holds up to 16 messages, 80 KiB of text and
+20 MiB of files per session. The queue saves its messages and files separately
+from the editable draft so an older desktop can edit that draft during rollback.
+
+The native queue shown in Activity has its own **Send now** action. It
+operates only on the native queue already shown there. A refused or unknown
+delivery pauses the Zerus queue at that message. When delivery of the first
+message is unconfirmed, later waiting rows in Activity identify that message,
+even when the agent is ready. For OpenCode, Zerus can check
+the original native message and settle the original receipt without another offer.
+For Claude, a final original receipt can settle a lost command response. Activity
+matches the original request and Claude's typed prompt ID to link the outgoing
+row and its files. A native queue hook can reuse the active prompt ID, so it
+keeps its own Activity row.
+For Kimi, the original terminal receipt proves delivery to its terminal. The
+next offer still waits for Kimi's native input acknowledgement, and Activity
+uses native history to identify the turn.
+For DeepSeek, the original request and native message ID bind the Activity row
+and files. Desktop can recover a lost acknowledgement after the same native
+host reconnects when its durable log proves the original queued or delivered
+message, including the ordered attachment hashes. If that proof is unavailable, the original remains
+unknown and later messages remain queued. A resident bridge that lacks this
+capability continues to use its existing Send route while ready.
+Check Activity or Terminal before deciding whether to remove an unknown message
+from the Zerus queue. A new run or a renamed session cannot inherit the earlier
+run's delivery.
+
+Activity shows the original outgoing message, its files, its delivery status,
+and any available recovery actions together. For a terminal route without a
+proven native request binding, **Submitted to terminal** confirms terminal
+submission, not native acceptance or a model read. Activity joins native
+history to the original only when it can verify the binding. An independently
+recorded prompt with the same text is not used to infer that binding.
+
+Diagnostic screen samples keep only the latest private
 `input_diagnostics/codex.json` or `claude.json` under the session state directory.
 Each sample is at most 16 KiB: cursor coordinates, bounded cursor-row text and
 structural metadata for at most eight nearby rows. Text from other rows and the
@@ -2560,6 +2827,25 @@ For Claude and Kimi messages ending in a literal backslash, the paste includes a
 final newline so the single Enter submits the unchanged message instead of
 activating the agent's backslash-Enter line continuation. This is verified
 against native history; no second Enter is sent as an automatic retry.
+Claude's composer rules live in `src/state/input/settle.rs`: its module
+documentation, and tests that read real captured screens
+(`tests/fixtures/claude-composer-*`). `src/state/input.rs` applies them in the
+send gate and in the read made right before the paste.
+
+The single Enter follows only a composer that shows this paste settled, with
+Claude's closing rule or `↓ N more` bar on the screen. A view with rows out of
+view never proves.
+
+Right before the paste the composer must read empty once more. When it does
+not, that frame's bounded text becomes the receipt's composer evidence.
+
+A pane too short to show the closing rule is refused by the send gate before
+any receipt or input, with "Claude's pane is too short to show its whole
+composer; nothing was sent; make the pane taller and send again". With Claude
+Code 2.1.327 that is seven rows or fewer; eight rows still send. If the pane
+shrinks after the gate, the read right before the paste refuses the message
+as delivery uncertain, with nothing pasted. If it shrinks during the settle,
+the message stays in the composer, uncertain, and Enter is not pressed.
 On Unix, a public send to an existing-ID Claude, Codex or Kimi session can apply
 one exact scheduled Settings change before its message. The same custodian keeps
 the original SID exclusion, pinned Root object and one original 25-second deadline
@@ -2926,6 +3212,10 @@ only while Terminal shows exactly that chooser, using its number key and, for
 Revise, pasting the feedback before Enter; Kimi's recorded decision, including
 the exact feedback, confirms delivery. A clipped or different chooser, or one
 already in Revise feedback mode, stays read-only with **Open Terminal**.
+Kimi Code 2.6.3 hands the agent an approved plan's ExitPlanMode result marked as
+a tool error ("ERROR: Tool execution failed." before its "Exited plan mode." text
+and the approved plan), whoever approved it, in Terminal or in Activity; plan mode
+does end, and Kimi records the decision as approved.
 
 Kimi CreateGoal approval shows the full objective and completion criterion literally,
 with Kimi's own mode choices for Always Ask or Ask When Needed. **Switch to Never
@@ -3118,8 +3408,12 @@ from the catalog Claude Code caches in the account's profile. Zerus expands a
 section only when the native picker advertises that action, selects the model
 and effort, and applies them with its session-only choice (`s`). Enter on a model
 row saves new defaults; Zerus never uses that action or the typed `/model NAME`
-and `/effort LEVEL` shortcuts for a session change. An unconfirmed selection
-closes the recognized model picker with Escape while its original input authority
+and `/effort LEVEL` shortcuts for a session change. Zerus recognizes the picker
+by its **Select model** title below Claude's panel rule and by the keys it
+presses in the legend (`s to use this session only`, `Esc to cancel`, and
+`←/→ to adjust` for effort), not by its prose, which Claude Code rewords between
+releases; the `/effort` panel shares that legend under another title. An
+unconfirmed selection closes the recognized model picker with Escape while its original input authority
 is still valid. The change is confirmed by Claude's receipt in the exact conversation transcript and by
 its effort indicator when shown. In a conversation that already has replies, Claude
 warns that the next message re-reads the full history and uses more tokens: the
@@ -3623,11 +3917,20 @@ over folder inference, so a session tree stays together. A parent whose project
 no longer exists gives the child an explicit Inbox membership. A parent in Inbox,
 without a membership or with an unresolved project choice leaves the child to
 folder inference, as does a claimed, adopted or forwarded parent. The membership
-is written like a fork's: after the child's binding is saved, retrying a busy
+is first attempted after the child's binding is saved, retrying a busy
 catalog for up to 3 seconds without holding the session state or provider
-binding locks, and only while the child's binding is still the same run and
-conversation. A child name that already has a membership keeps it. Existing
-sessions, including children placed before this rule, are never moved.
+binding locks. Creation also durably records an initial-placement intent,
+including the session ID, run and original parent link. If that first attempt
+cannot finish, this computer's catalog worker retries the pending queue in
+bounded batches. Folder inference for a new session uses the same queue.
+Only the exact unchanged creation binding can complete its intent; an ended or
+replaced run is retired. Any ID or label membership written meanwhile, including
+an explicit unassignment, wins and cancels the intent. Existing sessions,
+including children placed before this rule, are never backfilled by listing,
+adoption or the worker.
+If the intent cannot be recorded, launch continues with one warning and the
+ordinary first placement attempt. A placement queue error never stops catalog
+sync, task cutover or label refresh in the worker.
 The general **New session** action inherits the selected session's project,
 computer and matching project folder. For a linked worktree, a verified catalog
 selects the main checkout instead. Choosing another folder, project or computer
@@ -4140,6 +4443,26 @@ erasing its retained result. Missing, replaced or unverifiable receipt storage
 still refuses a fence. A fence alone never proves that an earlier worker,
 checkout or native resource has settled.
 
+On APFS, Zerus binds the worktree receipt store to its volume UUID and its
+persistent filesystem object. The old device-and-inode anchor is preserved.
+Zerus enrolls an existing store only while that old anchor still matches.
+
+If an older receipt store can no longer be verified, a new creation can stop
+before it starts. Check any destination and branch from an earlier attempt
+separately. To open a separate store for future requests, run
+
+```sh
+hgs worktrees recover-receipts --start-fresh --json
+```
+
+from a terminal on that Mac. This does not adopt, move or rewrite the original
+receipt store. Earlier results stay unconfirmed. A new **Start session** gets
+a new request ID from the Mac. For a standalone CLI creation, obtain that ID
+with `hgs worktrees issue-request --json`, then pass it to `worktrees create`
+with `--request-id UUID --receipt --json`. Keep older IDs for their original
+result only. If the separate store or its identity files become unavailable,
+Zerus keeps both receipt lanes closed until the original files are available.
+
 **Check result** observes the original clone/worktree request, reads the original
 service launch receipt, or refreshes session evidence. An unknown outcome never
 permits another creation command. After a
@@ -4477,6 +4800,14 @@ commands accept only their current canonical native parent's original-child
 proof, never renderer, manual or background requests. If the selected route
 cannot support this pipeline, removal remains available through the existing
 separately guarded folder review rather than an alternate CLI selection.
+
+When the program stop is unconfirmed, **Check again** in **Remove working
+folders** reads the recorded stop result if its exact request is still
+available. It also checks which programs and sessions currently use the
+recorded checkout on its original computer. This inspection leaves the
+folder and its cleanup records in place. A recovered stop result remains
+informational. No stop, Force, removal, Restore or consent follows from
+this check.
 
 A checkout with uncommitted or untracked files can also have such access
 denials. Its review then offers both consents (`discardable_with_process_consent`
@@ -5046,16 +5377,21 @@ input was refused before anything was offered to the terminal, which settles
 the attempt as not admitted; a new action with a new ID may send it);
 `cutting_over` (the fence, the hold or unknown bootstrap evidence; nothing was
 reserved or sent); or `uncertain` (the input may have arrived; it is never sent
-again). Repeating a request ID, a restart or `--recover-only` only reads that
-request's receipt and never submits, even when no receipt exists. Only a task
-positively without floor or attempt, whose bootstrap gate is positively open
-(a member not yet known current, or the person's hold), keeps the legacy route,
-checked again there; a task that may hold a floor or attempt is never sent
-that way.
+again). For a team's hand-out, `cutting_over` settles the effect as not
+delivered (`refused`) and frees both task and member. After the normal refusal
+backoff the service may create a new hand-out with a new effect ID; it never
+replays the old effect. No `delivery_uncertain` item is opened for this proof
+of non-delivery. Older such effects are reconciled in bounded passes, closing
+only the false item identified by the original outcome receipt. Unknown or
+uncertain effects remain occupied and their items remain open. Repeating a request ID, a restart or `--recover-only` only reads that
+request's receipt and never submits, even when no receipt exists. Managed native starts require the current causal cutover even when the older
+bootstrap would have selected a legacy route. Missing/unproven migration
+history stays a task-specific refusal; it never authorizes a legacy offer.
 
 For `unroutable`, `unverified` and `deadline`, the refusal includes a catalog
 computer label marked diagnostic beside the exact UUID when available,
-explains the offline-writer dependency, and points to
+explains that absent computers do not block reachable ones and this computer
+must finish its own automatic cutover, and points to
 `hgs task cutover --project P --json`. A catalog label grants no identity or
 route. Desktop Start shows the complete executor reason as its primary notice.
 
@@ -5065,7 +5401,8 @@ not queued feedback and is never delivered by itself, and only the receipt
 moves the task back to In progress. Feedback to a task In progress
 (`--mode send`) stays an ordinary message.
 
-When recovery cannot settle an unknown delivery, the person can use
+When recovery cannot settle an unknown delivery, the person, or an agent at
+the person's own request, can use
 `hgs task cancel-attempt REF --attempt UUID [--reason TEXT]`. This abandons
 only that exact unknown attempt, records a `Cancelled` fact and an
 `attempt_cancelled` audit entry, and releases its hold. Delivery remains
@@ -5076,6 +5413,30 @@ attempts refuse. Other unknown attempts still hold the task. A later send
 uses a new attempt, and an old request is never replayed.
 The reply contains one task row; read its audit through the bounded task
 history command.
+
+Person requests in task commands (zerus-46l1q). An agent whose own session
+holds the person's request (`person_request` in `hgs self --json`) may take the
+task actions otherwise reserved to the person: set or clear the cutover hold,
+abandon an attempt whose delivery is unknown, confirm `review-copy`, cancel a
+task it was sent, file a task for another session with `--target`, and take
+the actions an agent cannot take on a live team's task. The request is proven
+again for the command (`caller::person_request`), and each writer checks the
+same request a last time while it holds the state lock that every end of a
+person turn takes, before the command's first durable write, and holds that
+lock through its last: an answer or other input that ends the request lands
+before that check (nothing is written) or after the commit. The state lock is
+always the last lock taken, and its wait is bounded by the command's deadline:
+a busy lock is a refusal to retry, with nothing written. A send checks it under the input writer's own lock before
+anything is typed; once admitted, its outcome stands. `review-copy` checks it
+after the review and its hashing, right before its confirmation record and the
+move. Another agent, a child, a forwarded `--agent` command or a command
+outside the agent's ancestry has none. Every
+history entry the action writes keeps `actor` as that agent and adds
+`person_request` with the message's `machine`, `session`, `session_id`,
+`run_id`, `conversation_id`, `request_id` and `origin`; the cutover hold keeps
+the same field, a task filed for another session gets one `person_request`
+entry, and `review-copy`'s reply names it. Starting a plan or delivery (`start-plan`,
+`start-deliver`) stays the window's. Older readers ignore the field.
 
 The task inspector's **Saved execution** section shows the saved attempt,
 generation, requirement revisions, executor and recorded events. Submitted does
@@ -5108,6 +5469,19 @@ page, and only an empty stage has no rows. `--if-revision` with the last
 `revision` answers `{"unchanged": true, "revision": ...}` without rows when
 nothing changed, after checking that page's rows against their files.
 
+Task lists check the caller before discovering session bindings. Only session
+references in the selected rows need routing metadata; an empty or unchanged
+page, or one containing only remote references, reads no session bodies for
+routing. The caller's own record is still checked for agent proof.
+The disposable `task-routing-v1` cache keeps routing fields without command
+output and verifies the canonical binding namespaces and file versions on each
+lookup. Cold or changed metadata is refreshed in bounded slices, with a finite
+background helper when needed. While coverage is incomplete, the command
+returns `Task session routing is incomplete` and asks the caller to retry;
+unreadable canonical evidence returns an unavailable error. Neither case
+reports a referenced session as missing. This cache supplies task-list labels
+only; caller proof and task changes still verify canonical session records.
+
 `--session ID` (`launch_id:...` or `run_id:...`, with `--host` for a session on
 another computer) pages one session's view of the stage: the tasks its
 identity owns, the session of a task in progress, in review or done, or the
@@ -5121,12 +5495,27 @@ view before it never shift the page after it. The view reads two bounded
 ranges of the index (the owner's rows and the unassigned rows), never every
 row of the stage.
 
+`--query TEXT` with `--stage` and `--limit` searches literal substrings of the
+short task reference, title and full prompt, ignoring letter case. A reference
+may include the project's name (`orchard/T-xxxxxx`). Queries are at most
+1024 UTF-8 bytes and contain no control characters. The reply echoes `query`;
+`position`, `total` and every stage's `counts` describe matching tasks. Search
+combines with `--session`, and its cursors bind the query and session scope as
+well as the project and stage. The session side panel uses these pages, with
+the same stage filters and Show more controls, rather than searching only the
+loaded window. The index keeps full search text separately from the capped
+preview and applies the query before the page limit.
+With **Only this session** on, a session without a stable launch or run identity
+cannot search: no project-wide request is sent, results and counts stay empty,
+and the panel explains how to turn off the session filter explicitly.
+
 Pages come from a local index of task headers in the project's replica folder
-(`task-index-v2.sqlite3`): a disposable cache, never replicated, rebuilt
+(`task-index-v4.sqlite3`): a disposable cache, never replicated, rebuilt
 silently from the task documents when it is missing, damaged or of another
 version, and never a reason for a read to fail. An older hgs that shares the
-state folder keeps its own `task-index-v1.sqlite3`, which this one never
-opens, migrates or removes, so the two never rebuild each other's index. Each save notes the task in the
+state folder keeps its own `task-index-v1.sqlite3` or `task-index-v2.sqlite3`,
+which this one never opens, migrates or removes, so they never rebuild each
+other's index. Each save notes the task in the
 project's change journal (`changes`, a bounded hint that is only ever replaced,
 never written through), so a read decodes only changed tasks. Every task
 file's stamp (length, modification time, inode) is also checked at least every
@@ -5159,6 +5548,151 @@ legacy execution uses ordinary `hgs task report`. Cancel moves a task In
 progress to In review and pastes the cancel message without stopping the turn;
 its reason is kept as a comment and never pasted. A task this computer already
 shows In progress is not sent again.
+
+At assignment, `hgs task review-owner REF person|technical` records who is
+expected to review an ordinary project task. Put a one-line acceptance criterion
+on stdin. Set it in Backlog or To do, alongside the executor assignment.
+`person` is for a concrete decision or personal verification.
+`technical` is for the coordinator or reviewer. `review-owner REF unspecified`
+clears the assignment. The task details show the reviewer and criterion.
+
+An agent already working on an ordinary technical request can file and start
+it in one step. Give a specific, one-line criterion of at most 512 bytes
+and put the original request on stdin.
+
+```sh
+hgs task add-technical --project example --start \
+  --criterion 'The isolated CLI reopens the exact task once after restart.' <<'EOF'
+Fix and verify task reopen after an interrupted delivery.
+EOF
+```
+
+The creation records the criterion before starting the task in the calling
+agent's session. For a named card, reuse the same optional `--request-id`
+with the same title, request and criterion to check a lost reply. This takes
+the normal technical review route after the agent's report.
+
+The shared **In review** stage still includes all reports. The desktop board
+opens **Your decision**, **Technical review** and **Coordinator triage**
+directly. Counts cover the whole selected project, or the current session and
+search when those filters are on. Use **In review** for the combined queue.
+Team-routed tasks follow the team's own review policy. Older entries without
+an assignment and cancelled, conflicting or unconfirmed results remain in
+coordinator triage.
+
+For a settled ordinary report, open **Choose next reviewer** in the task
+inspector. Choose a person or technical review and enter the one-line
+criterion, or return it to coordinator triage. The corresponding CLI is
+`hgs task review-owner REF person|technical|unspecified --expect-revision R`;
+use the task's current `history_revision` from `hgs task get REF --json`.
+The change applies to that report. It leaves the task In review and does
+not change who can accept it. A concurrent edit requires a refreshed read.
+
+For automation, `hgs task list --stage review --limit N --review-lane LANE`
+reports bounded pages and counts. The lanes are `all`, `person`,
+`technical`, `triage` and `team`. The response includes scope-wide
+`review_counts` and echoes `review_lane`. Cursor scope includes the chosen
+lane, session and search.
+
+Quick review records one decision about a settled ordinary report. Read
+`review_report_id` and `history_revision` from the task. The report ID is the
+opaque ID shown on the exact report in a paged history with `--attachments
+metadata`. If the task has no exact settled report, quick review is unavailable.
+This includes ambiguous legacy results, unresolved delivery or execution, and
+competing quick review decisions. Team review continues through its own lane and
+uses its existing Team acceptance rules.
+
+`hgs task quick-review REF --json` takes one JSON object on stdin. For `op: "set"`,
+send the expected `history_revision`, `report_id`, and one `disposition`:
+
+| `kind` | Required fields |
+| --- | --- |
+| `ready` | `evidence` describing the existing verification |
+| `check` | `criterion` and one `assignee` with `machine` and `session_id` |
+| `rework` | `defect` describing the failure and expected result |
+| `parked` | `reopen_when` naming the evidence needed for reevaluation |
+
+Text fields must be nonblank and at most 1024 UTF-8 bytes. The assignee's
+identity is the computer UUID and exact `launch_id:…` or `run_id:…` session
+key, up to 200 bytes. Choose a named session verified on the computer handling
+the request. The pilot refuses peer assignees before writing. Displayed names
+are hints. The request is limited to 8192
+bytes and report IDs to 512 bytes. A decision records metadata and history; it
+does not send a task, change its stage or assign a new task executor. To
+reevaluate a parked report, explicitly set a new disposition against a fresh
+read. A later report or cycle leaves earlier decisions in history and requires
+a new decision.
+
+For `op: "accept"`, send only the same two guards and the operation. This
+accepts a current `ready` report using the existing ordinary Done transition
+when invoked by the person or the task's exact verified executor. A different
+report, stale revision, or non-ready disposition refuses. Replies echo `op`,
+`report_id`, `project_uuid`, `task_uuid` and the resulting `task`.
+
+### Verified technical completion
+
+Automatic completion is opt-in for one project on its owning computer. An
+enrolled local Codex reviewer must be independent of the exact reporter.
+A bare report, a technical review label or the ordinary Ready outcome grants
+no automatic acceptance. Person and Team reviews, historical or ambiguous
+reports, conflicting or unknown execution and parked or rework outcomes retain
+their existing routes.
+
+After an enrolled project's ordinary technical agent report settles, the
+desktop background worker places it in Review Check with an exact reviewer and
+the existing criterion. The worker sends one guarded idle-only notice to that
+reviewer. Review history shows assignment, unavailable reviewer, submitted
+notice, refusal or unknown outcome. A refusal or unknown leaves the assigned
+Check visible. Restart reads the original reservation and receipt and never
+repeats its native offer. The reviewer opens the original request and exact
+report, verifies the requested result using a retained test, installed witness
+or comparable evidence for the same scope, and records its observation and
+reproducible reference.
+
+The assigned reviewer uses the existing `hgs task quick-review REF --json`
+writer with `op: "verify"`, the current `history_revision`, exact
+`report_id`, `observation` and `evidence_reference`. The verified session
+must match the current assignment. The writer records the exact reviewed
+evidence and the automatic Done transition together. The ordinary `set` and
+`accept` requests retain their existing behavior.
+
+The person enrolls reviewers once through their own terminal or a verified
+person request addressed to an agent. In that context run
+`hgs task technical-review-policy --project PROJECT --json` with
+`{"op":"enable","reviewers":["launch_id:UUID"]}`. Use one to four exact
+local reviewer session IDs. The response records the local project, computer,
+reviewers, policy generation and authorization. Use `{"op":"status"}` for
+readback and `{"op":"disable"}` to revoke. An ordinary relayed or unrelated
+agent command cannot enroll a reviewer. A task never asks the person to run
+this command as part of ordinary completion.
+
+Enrollment may also give up to eight preexisting exact Ready decisions in
+`legacy`, with `task_uuid`, `history_revision`, `report_id`, `decision_id`
+and `reviewer_session_id` per entry. Copy IDs from ordinary paged task history
+and only include independently reviewed technical evidence produced by an
+enrolled reviewer. Enrollment validates the exact saved decision and actor.
+The admitted desktop worker rechecks the full guard at start and completes it
+with a separate legacy audit. If the report, decision or scope changed, the
+old enrollment entry cannot accept its replacement.
+
+To send a decided rework to its original executor, use `hgs task
+message-reviewed REF --mode reopen` with the usual message content,
+`--request-id`, `--expect-dispatch`, plus `--expect-history-revision` and
+`--expect-report-id`. Fresh admission checks the exact current report and its
+rework decision under the task lock. This uses the existing reopen reservation
+and delivery protocol. Check the same original request to recover a receipt.
+Its unknown outcome grants no second offer. The separate verb makes an older
+helper refuse before ordinary message dispatch.
+
+Paged Review lists support `--quick-review work|all|ready|check|rework|parked|unclassified|unresolved`.
+`work` includes checks, rework, and unclassified tasks with an exact settled
+report. `all` includes the ordinary ready, parked and unresolved groups as
+well. Team tasks remain in `--review-lane team`. Review list replies expose
+scope-wide `quick_review_counts` and echo a selected `quick_review_lane`.
+Cursors bind the selected queue, session and search. Rows show
+`quick_review_status` and, for a usable report, `review_report_id` and an
+optional current `quick_review` disposition. Legacy review-lane replies keep
+their existing fields and counts.
 
 Both report commands add the report to history. For a managed execution an
 agent uses `hgs task report-attempt REF --attempt UUID`, with the UUID supplied
@@ -5559,7 +6093,8 @@ names who set it and when (concurrent changes: the last writer wins). While on,
 no task of the project takes a new floor or a first attempt (the attempt
 writer refuses them as cutting over); it never lowers anything, and a
 task that never cut over keeps the legacy Start. Only a person sets or clears it,
-and clearing it takes `--hold off --confirm`. A hold that cannot be read is
+or an agent at the person's own request, which the hold records as
+`person_request`; clearing it takes `--hold off --confirm`. A hold that cannot be read is
 on. Times are in milliseconds.
 
 `task cutover --project P --task T --check` reads the task's writer universe
@@ -5593,67 +6128,68 @@ The check reports:
   rises, durably before the catalog publishes the change, whenever its peers
   change, including a change an older build made, which the next read
   records);
-- `closed`: the first node that keeps the fence closed, and why:
-  - `unreachable`, `unverified` (another computer answered), or `unroutable`
-    (a catalog machine that no verified route reaches);
-  - `protocol`, `task_schema` below 7, `store`, or `fence_unsupported`;
-  - `unavailable` (the node's own replica cannot be read now: its hello sends
-    an explicit unavailable part, and it stays a writer);
-  - `busy` (the catalog lock was not free within the budget), `deadline`,
-    `discovery_bound` (a node still unseen beyond 16 hops), or
-    `too_many_nodes` (more than 256 candidates, from the catalog, every
-    visited node's writers and the nodes found over peers, counted as they
-    are added). A partial universe is never certified.
+- `closed`: a global local-identity, resource, discovery or task-admission
+  refusal. Per-node `closed` fields such as `unreachable`, `unverified`,
+  `unroutable`, unsupported schema/capability or `unavailable` are retained
+  negative facts; they do not require that computer to acknowledge.
 - `universe_closed`: the first node that keeps the universe closed, alone;
 - `proof`, when the fence is proved: the common `version`, the `rounds` it
   took, every node with the store it answered from, and `admissible: true`
   once the final admission passed (C3c2).
 
 A node whose hello has no replica key, as an older build sends, shares no
-tasks, so it alone is left out. A node whose replica cannot be read sends a
-present part instead, and is never left out.
-The nodes behind it are not left out: with no other route they close the fence
-as `unroutable`. The check holds no lock across the network, creates no floor
-and no attempt, and grants nothing.
+tasks. An unreadable writer and writers behind an unavailable route remain
+listed as exact negative facts, without invented coverage. The check holds
+no lock across the network and grants no native input authority.
 
-The proof (C3c2) runs over that universe. Each round sends every node, over
-its verified route, `swarm replica-task` for the task. That request carries
-this computer's version (a canonical map: decimal peers and positive counts,
-compared as the changes they name, never as encoded bytes) and the updates the
-node lacks. The node then:
-- imports them;
-- runs the store's locked schema repair;
-- saves durably;
-- reads the task again from its files;
-- answers with that read: its version, whether its state is every change it
-  holds, its raw stored schema, whether it holds a valid floor, and the updates
-  this computer lacks.
+Current task writers use fence capability 2 and the reachable-writer causal
+cutover. Computers are optional: unreachable, unverified, unsupported or timed-out
+writers are recorded as exact `not_cut_over` node/store facts, not required
+acknowledgements. Other available current computers proceed. A bounded probe per
+route leaves the rest of the original deadline for healthy peers. Global
+resource/discovery bounds and an unreadable local identity still refuse.
 
-A node answers only from the store its fresh hello over that route showed;
-any other store closes the proof as `changed_identity`. The fence is proved
-when, in ONE round, every node answers exactly this computer's version, with
-nothing more to send. That version must hold a valid floor and a RAW stored
-schema of at least 7 (not the raised one a cut-over task reports), and this
-computer's copy must still hold it when read again afterwards. Answers for
-different versions are never combined. At most three rounds run within the
-budget. The universe is then read again and must be the same incarnation.
+Before availability changes, the common import/save boundary checks every causal
+span against the genuine historical first floor and then the immutable schema-8
+seal. The available cohort freezes exact versions, adopts one dedicated seal,
+and confirms one common version. A peer lost during prepare or confirmation is
+never counted as an adopter and does not veto the remaining cohort. Final
+admission rechecks catalog/project/store identity, own durable pin, pending
+prepare, hold, floor, seal and exact task version before any reservation.
 
-The final admission takes the catalog lock, the project lock and the store's
-admission, in that order and within the budget. Under those locks it reads
-again:
-- this computer's membership view, its store and its replica root;
-- the hold, for a task that records no attempt yet;
-- the task: holding the proven version, its floor and its raw stored schema.
+Returning updated computers automatically adopt the already admitted seal from
+a freshly verified current source. A clean prefix catches up without a person
+ceremony. Extra old-rule writes are refused directly and through relays, with
+original local files kept for review and no automatic replay. Missing, shallow,
+conflicting or damaged migration evidence holds only that task. An older build
+reads schema-8 tasks as newer/read-only; a disconnected old executable cannot be
+remotely prevented from making unknown local effects, which are never treated
+as accepted current task writes. See
+`docs/superpowers/specs/2026-11-14-reachable-task-writer-cutover.md` for the exact
+root, native custody, importer/writer census and qualification boundaries.
 
-Only then would a reservation run; the check runs none. Closed reasons add:
-`no_floor`, `schema`, `damaged`, `not_converged`, `changed_identity`,
-`membership_changed`, `changed_version`, `held`, `malformed`, `busy` and
-`deadline`. It proves the schema barrier only: not exclusive delivery, not
-consent.
+Ordinary edits and team cancellation of an unsealed task use Start's same
+discovery and admission entry, with no business write in its preparation
+callback. One original deadline reserves local settlement time before any
+remote preparation. Source lookup, mandatory original-source verification and Prepare each divide
+their bounded discovery pool fairly within that same cutoff. Slow optional
+readers cannot hide a later healthy original seal or cause a new floor to be
+minted. Already sealed tasks retain their native protocol
+validation and ordinary business rules. An older task with no floor is included in the bounded background pass; it need not be started first.
+Returning clean prefixes adopt the existing seal before any first-floor write,
+and extra old-rule writes still require review. Recovery requires a current
+native source to confirm that exact original seal; a missing or mismatched
+confirmation leaves the original held. A pending team cancellation
+recovers on its next due backoff pass once migration can finish; the person
+need not press Retry. A 60-second service pass does not bypass that backoff.
+
+The check grants no dispatch authority or attempt. Current cutover preparation
+can persist protocol custody/seal metadata; it never offers native input.
 
 A proof that passed its final admission can be kept as the task's
 certificate (C3e): `<project store>/fence/<task>.json`, inside the replica
-root, so a replaced root loses it. The record holds:
+root, so a replaced root loses it. The format-2 record holds:
+- the immutable admitted seal and exact negative `not_cut_over` facts;
 - the proven version;
 - this computer's membership view (peers, catalog machines, membership
   generation), store, root and configuration identity (the Location identity
@@ -5856,16 +6392,48 @@ hgs team template show|export|remove TEMPLATE
 hgs team template save < template.json
 hgs team template import < bundle.json
 hgs team create --template TEMPLATE < request.json
+hgs team start-planning --template TEMPLATE < request.json
 hgs team list [--limit 1..200] [--after CURSOR]
 hgs team waiting [--limit 1..200] [--after CURSOR]
 hgs team status [--team TEAM] [--bundle]
 hgs team inbox|queue|cards|journal [--team TEAM] [--limit 1..200] [--after CURSOR]
+hgs team journal [--team TEAM] [--limit 1..200] [--after CURSOR] --recorded-timings
+hgs team evidence [--team TEAM] --node N
 hgs team current
 hgs team settings|pause|resume|stop|archive|decide < request.json
 hgs team admit|route|accept|return|reassign|hold|release|cancel|reply < request.json
 hgs team pause-member|resume-member|stop-member|archive-member < request.json
+hgs team add-member|swap-member|rename-team|set-goal < request.json
 hgs team ask|verdict < request.json
 ```
+
+`evidence --node N` reads the evidence beside one task's decision: the task's
+latest report (`generation`; as `member`, the member that generation was handed
+to, which a later Reassign does not change, or `null` when that hand-out is
+gone; `commit`, `text` and the service's `notes`) and its stages, newest first,
+each with its
+`kind` and `round` from the team's pinned bundle, its stored `state` and its
+latest `verdict` (`generation`, the stage holder as `member`, `pass`, the
+findings as `text`), or `null` when there is none. At most 24 stages are
+returned; `more_stages` says whether older ones exist. `revision` is the
+team's revision in the same read as the evidence. A stage node is refused
+with `invalid_state` (its verdict is read with its task) and an unknown task
+with `not_found`. The desktop's task inspector reads it for the task it shows.
+
+The optional `journal --recorded-timings` read joins only the effect and stage
+records referenced by that page, using indexed point lookups in the same
+SQLite snapshot. Its `timings` marker gives schema 1 and the team revision of
+that read. Event membership keeps the original journal cursor; mutable outcome
+facts describe each read's revision, not historical work intervals. Reservation,
+first recorded outcome and stage creation are bookkeeping timestamps, never
+native work or test duration. No timing writer or executable provider is added.
+The desktop Timeline requests facts for its displayed event IDs with the bounded
+`--timing-seqs` option, preserving its original page and Next cursor even as
+new events arrive; it can also stay in Events only.
+Export page saves only the displayed bounded page through the native Save
+dialog; unknown computer/phase identity and incomplete-history coverage remain
+explicit in its versioned JSON. It reads no additional history and never
+reposts an unconfirmed export automatically.
 
 Every command prints one JSON object. A refusal is
 `{"ok":false,"error":{"code","message","refs"}}` with exit 1; callers match on
@@ -5875,7 +6443,31 @@ Unknown options and repeated valued options are refused ("given twice");
 a repeated switch is accepted and reads as once. `--team` takes a lowercase
 canonical UUID; a lead or a member may omit it for its own team.
 
-**Who runs a command.** `hgs team` proves its caller with one interim check.
+**Person team decisions and mutations.** Perform these in the Zerus window
+on the computer that owns the team, after native confirmation of the exact
+operation, payload, computer, configuration, store, team, revision and UUID.
+This includes owner-card Decide, Create/Start planning, settings, membership,
+dependencies, advance-base, queue/phase decisions and team task intake.
+A person's CLI command returns `person_gesture_required`, including unmarked,
+detached and remotely forwarded commands. A renderer `confirmed` flag, actor
+label or saved receipt supplies no new permission. Independently proved
+Session and Service operations retain their existing authority checks.
+
+Check reads only the exact original receipt. Missing, corrupt or foreign
+evidence never sends the operation again, adopts a new revision or restarts
+an unknown task intake. The native task original is reserved before document
+writes; its one live custodian keeps project exclusion through the team commit.
+Core layout 7 includes the cumulative native evidence and fences older writers;
+its migration preserves existing nonce, receipts and phase evidence.
+
+Ordinary commands that mutate a live team-owned task (rename, edit, stage,
+target, send and cancel) remain interim for S2b. Preview, computer
+configuration, catalog/template and legacy import/save/remove writers remain
+interim for S3. The ancestry check below is defense in depth for those paths,
+not a proof against same-user arbitrary code, detach/re-exec or redirected
+state. The parent migration remains open until these writers are covered.
+
+**Who runs other commands.** `hgs team` proves its caller with one interim check.
 With the preview on, so does an `hgs task` command that touches a team: one
 with `--team`, or one on a task whose team key guards it. Every other task
 command behaves as with the preview off. A command carrying a session's markers
@@ -5911,15 +6503,36 @@ its operation: `op`, `actor` and any other foreign field are refused.
 | `preview status`, `list` | yes | yes | yes | none |
 | `catalog ...`, `template ...` | yes | | | the catalog, template or bundle JSON |
 | `create --template` | yes | | | `project`, `name`, `goal`, `home`, `integration_branch`, `base_commit`, optional `expected_template` and `delegations` |
+| `start-planning --template` | yes | | | Same confirmed fields as `create`; a nonblank `goal` is required. Starts only the lead in Planning. |
 | `waiting` | yes | | | none |
 | `status` | yes | yes | yes | none |
 | `inbox`, `queue`, `cards`, `journal` | yes | yes | | none |
+| `evidence --node N` | yes | yes | | none |
+| `phases`, `phase --phase N` | yes | yes | | none |
+| `submit-draft-phase` | yes | yes | | `phase`, `draft` |
+| `edit-draft-phase` | yes | yes | | `phase`, `generation`, `draft` |
+| `approve-phase` | yes | | | `phase`, `generation`, `confirm_initial` for initial roster/folder confirmation |
+| `reject-phase` | yes | | | `phase`, `generation`, nonblank `comment` |
+| `undo-reject-phase` | yes | | | `phase`, `generation`, current `rejection` UUID |
+| `accept-phase` | yes | Lead policy plus delegation | | `phase`, current `publication` UUID; no task receipt |
+| `send-back-phase` | yes | Lead policy plus delegation | | `phase`, exact base `publication`, required `comment` |
+| `submit-phase-corrections` | yes | yes | | `phase`, base `publication`, `rework`, complete `draft` |
+| `edit-phase-corrections` | yes | yes | | Same plus current correction `generation` |
+| `approve-phase-corrections` | yes | | | `phase`, base `publication`, `rework`, `generation`; Auto is service-only |
+| `reject-phase-corrections` | yes | | | Same plus nonblank `comment` |
+| `undo-phase-correction-rejection` | yes | | | Same plus exact `rejection` UUID |
+| `set-phase-barrier` | yes | yes | | Exact tagged `scope`, `barrier` |
+| `pause-phase` | yes | yes | | Exact `scope`, current `pause` UUID or explicit null, bounded nonblank `reason` |
+| `resume-phase` | yes | own exact lead pause only | | Exact `scope`, current `pause` UUID; null only for an unattributed legacy pause (Person) |
+| `move-phase` | yes | yes | | Exact `scope`, exact tagged `relative_to`, `placement: before/after`; both and all crossed phases positively unstarted |
+| `set-phase-acceptance` | yes | | | Exact `scope`, `acceptance: person/lead`; positively unstarted only |
 | `current` | | yes | yes | none |
 | `settings` | yes | | | `settings`, the complete settings object |
 | `pause`, `resume` | yes | yes | | none |
 | `stop`, `archive` | yes | | | none |
-| `decide` | yes | | | `card`, `decision` |
+| Owner-card Decide | native window only | | | canonical `card`, `decision`; CLI returns `person_gesture_required` |
 | `admit`, `hold`, `release` | yes | yes | | `node` |
+| `set-deps` | yes | | | `node`, `deps` (up to 200 `{node, kind?}` entries; `hard` by default, or `soft`) |
 | `route` | yes | yes | | `node`, `role`, `pipeline`, optional `deps`, `writes`, `assignee` |
 | `accept` | yes | with the delegation | | `node` |
 | `return`, `cancel` | yes | yes | | `node`, `reason` |
@@ -5927,8 +6540,32 @@ its operation: `op`, `actor` and any other foreign field are refused.
 | `reply` | yes | with the delegation | | `item`, `text` |
 | `pause-member`, `resume-member` | yes | yes | | `member` |
 | `stop-member`, `archive-member` | yes | | | `member` |
+| `add-member` | yes | | | `role`, `agent`, optional `model`, `effort`, `account` |
+| `swap-member` | yes | | | `member`, `agent`, optional `model`, `effort`, `account` |
+| `rename-team` | yes | | | `name` |
+| `set-goal` | yes | | | `goal` |
 | `ask` | | | the attempt's holder | `node`, `generation`, `text` |
 | `verdict` | | | the stage's holder | `node`, `generation`, `pass`, `text` |
+
+Live-team edits use the same receipt and revision rules below. `add-member`
+chooses a role from the team's pinned catalog and reserves a new, never reused
+member ID. `account` is `{"mode":"freest"}` (the default) or
+`{"mode":"named","account":"example"}`. Model and effort are optional;
+empty strings use the selected account's defaults. Seat choices leave the
+pinned role and all other members unchanged. The service launches an added
+member through its ordinary launch ledger.
+
+`swap-member` requires a member already stopped by the person, with a known
+completed launch and no open tasks, unsettled attempts or unknown receipts.
+An active member is refused with `Stop the member first; open work: N`.
+Swap does not stop or archive the old session: it loses its team binding and
+stays outside the team. The new agent keeps the member ID, task history,
+owned folder and branch. The old original and receipts remain immutable; a
+new launch original verifies the same checkout before launching. There is no
+active cutover or existing-session adoption. A changed generation fences stale
+launch admission. `rename-team` changes the display name only; already reserved
+session, worktree and branch names stay. `set-goal` accepts an empty string to
+clear the goal. These four edits require a running or paused team.
 
 The envelope of every write is `request_id` (a fresh lowercase UUID), `team`
 (the team's UUID, chosen by the caller for `create`) and `expected_revision`
@@ -5943,6 +6580,161 @@ queue entry, `item` for an inbox item or a card the write opened. A write waits
 means the result is not known: repeat the same request with the same
 `request_id`, never a new one.
 
+**Planned startup.** `start-planning` is a separate person-only creation intent;
+`create` keeps its queue-team behavior and request shape. It saves the confirmed
+template and permissions, goal, not-created roster and a durable team-wide
+planning inbox notice. Only the lead's own worktree and session may start.
+Other members, the integration branch, task stages and hand-outs wait for initial
+plan approval. The lead reads its original goal through `current` and `inbox`.
+The existing guarded doorbell points to that inbox, including for DeepSeek;
+an unknown delivery is never automatically repeated.
+
+Pause stops new planning launches, standing confirmations and doorbells; it
+does not stop the lead's current native turn. Resume returns to Planning, never
+Running, and a lead cannot remove the person's pause. Stop ends the team.
+Launch refusals and unknown outcomes retain their ordinary notices and listed
+decisions, without granting task or integration authority. Initial approval
+and publication use the planned-phase operations below.
+
+**Private Teams store version allocations.** Reserve every new core layout,
+timer extension layout or writer-fence number in
+`src/teams/store/versions.rs` before implementing its migration. That registry
+is the sole source of numeric bindings; SQL creation, open/admission checks,
+planning and extension writers consume its constants. Never choose a number
+independently in a feature branch. Keep historical allocations permanently.
+
+Core marks are 0 for an uninitialized database, 1 for the refused pre-release
+layout, 2 for legacy queue storage and 3 for planning. Core 4 is the published
+native Person evidence layout (.31, PR #2451). Core 5 is publication (.161.3),
+raised only when approval saves its original requests. Core 6 remains reserved
+for rework (.161.4), and 7 for the cumulative native S2 floor (.31). Those two
+reservations implement no migration and remain refused by this build. Enabling
+a slot must update the supported ceiling, its real migration and older-store
+controls together, in the registry as well as its writers. Ordinary opens keep
+native target 4; the supported publication ceiling 5 is not an open migration.
+
+Published timer layouts occupy 8 through 12. The base-pin writer fence uses
+bit 31 in `timers_extension.version`, retaining the ordinary layout in the
+low bits; its current combined mark is `0x8000000c`. It never occupies a core
+`PRAGMA user_version` or takes the next ordinary layout number. Registry tests
+check all allocations for collisions and exercise every shipped migration
+entry point, both with and without that fence. Reserved layouts are checked
+for refusal, without pretending that their migrations already exist.
+
+Planning historically used execution schema 3, while queue-only stores used
+schema 2. The native Person engine upgrades both to core 4 on an ordinary
+open, under the writer lock. New queue and planning stores also use 4.
+Existing native identities and receipts are preserved; partial or corrupt
+native metadata is refused instead of repaired. Older engines refuse a store
+marked 4, so all Teams commands and the desktop service on that computer need
+the native-Person-capable engine thereafter.
+
+Starting another planning team never lowers an existing floor. An older
+native-4 engine refuses publication stores, including retained handles and
+final native effect admission. All Teams commands and the desktop service on
+that computer must support the stored core floor. Publication5 precedes the
+separate rework6 slice, which precedes final native7 integration; no downgrade
+or alternate floor is used.
+
+**Planned drafts and publication.** The Team tab's Layers view reads bounded
+draft phases and the live-and-archived nodes of published phases. `phases`
+pages at most 200 summaries and supplies `next_phase`, `next_node`, the
+pinned role/pipeline routes and their revision. `phase --phase N` reads one
+complete draft with its generation, revision and editability. An unavailable
+read never means an empty plan. Phase 0 remains the only intake queue.
+
+`submit-draft-phase` uses `next_phase`; new draft nodes use consecutive IDs
+from `next_node`. `edit-draft-phase` retains saved IDs and includes the
+generation that was read. Removed IDs are never reused. The complete `draft`
+has `title`, `barrier` and 1 to the configured phase cap (at most 200) `nodes`.
+Each node has `id`, `title`, `text`, nonempty `criteria`, `role`, `pipeline`,
+optional `deps`, `assignee`, `writes`, `estimate_minutes` and `kind` (`task`
+or `check`). Titles are at most 200 bytes, text 16,384 bytes, and criteria
+1 to 32 entries of at most 2,048 bytes each. The whole request keeps its
+262,144-byte bound. Runtime/task identity fields are refused. Dependencies
+must be acyclic; hard edges stay within the phase. Overlapping writes need
+an ordering dependency or a later phase's barrier. Validation allows at most
+64 million estimated byte
+comparisons over unordered task pairs, otherwise an atomic `over_cap`
+refusal asks for simpler write sets or a smaller phase. Drafts count against
+the team's planned-work cap, including pipeline stage creation. Settings
+cannot lower that cap below admitted tasks and saved drafts. Drafts create
+no task documents, live bindings,
+member launches or hand-outs. Saving preserves the shown revision; an
+unconfirmed save is checked through the existing unresolved action, never
+automatically resubmitted with a new request identity.
+
+The person approves an exact draft generation. For initial Planning, the
+confirmation also shows and authorizes the current roster and working-folder
+mode. The engine saves the reviewed input and each named-task request before
+calling its task writer; partial creation keeps the phase closed. Once every
+creation is confirmed, the phase becomes Approved. Initial member launch is
+released only after all reserved initial publications settle. Auto approval is
+the person's policy for later phases, never authority for the lead to approve
+itself or activate the initial plan.
+
+Reject requires a comment; undo names that exact current rejection. Editing a
+rejected draft creates a new generation and keeps one bounded previous draft
+for comparison. Waiting for you cards link the exact phase and generation.
+A reserved publication freezes draft editing. Unknown creation never becomes a
+successful task, and a missing task after a committed creation claim is not
+reinserted. Unreadable recovery is attempted at most three times before the
+phase stays explicitly uncertain. A stop clears unpublished task keys through
+the ordinary silent key writer and retains a final refusal or unknown outcome.
+Creation and key cleanup have separate unknown-result budgets. A late creation
+answer after Stop cannot answer cleanup, and a known pause before writing can
+resume with the original saved request. An unchanged Auto-approval failure uses
+the existing retry gate instead of appending a refusal on every service pass.
+Created task documents are retained, not deleted to roll back publication.
+
+Dependencies on unpublished draft nodes stay in a companion table tied to the
+actual draft identities. The kernel holds that missing prerequisite; publishing
+it atomically promotes the incoming edges to ordinary dependencies. Draft
+editing preserves referenced IDs and checks cycles through live, archived and
+draft nodes, without creating task identities for drafts.
+
+`phase --phase N` adds `live: {phase, revision, nodes, complete}` for a published
+phase. This is the same reader and poller, with live and archived nodes including
+stages, no state filtering, and at most 4,096 nodes. Its 7 MiB node payload
+reserves the rest of the 8 MiB command budget for the frozen draft, previous
+generation and metadata. Incomplete or unreadable scopes do not supply live
+metrics. Layers and metrics use the shared core graph and metric projections.
+
+Completion is a service-only fact from publication, live/archive, decision and
+outstanding-effect records, never from an empty queue. Hand-out admission
+rechecks this through the same scheduler kernel, so a completed earlier phase
+already blocks later work before the AwaitingAcceptance fact is recorded.
+`accept-phase` rechecks completion under the lock and moves the phase to Done.
+The exact bound lead may accept or send back only a Lead-policy phase with
+`accept_results` delegated; hard Person gates remain person-only. Send back
+retains AwaitingAcceptance while explicit correction drafts are prepared.
+Only approved, fully confirmed correction publication returns it to Approved.
+Accepted tasks, commits and every original publication/request remain intact.
+The same phase read returns an optional bounded correction episode, its exact
+base publication and nested proposal; it adds no historical selector. Earlier
+unreturned snapshots are unavailable, never substituted with current estimates.
+Barrier, pause, order, mode and acceptance policy are preserved; they are not
+correction controls. See `hgs guide team-rework` and the
+[rework interface](superpowers/specs/2026-11-16-teams-rework-s4-contract.md).
+Phase 0 remains the only intake queue. Approved-plan structural
+edits, including generic dependency/route edits, are deferred to logged plan
+changes; draft nodes remain editable.
+
+`set-deps` replaces dependencies only before the dependent task has started,
+without changing its route, holder or pipeline. The store refuses a started,
+reserved, handed-out, submitted or reported dependent, any current or historical
+attempt or effect, and an unsettled decision. These are store facts checked
+inside the writer transaction; a pending task may still depend on a started or
+done prerequisite. The queue exposes `deps_editable` from those same facts;
+an absent value keeps the UI read-only. Refusals keep their request receipt.
+It also refuses a stage, missing or repeated dependencies,
+self-dependencies and cycles (including soft edges). The graph in the Team tab
+shows one bounded queue page; dependencies outside the page stay listed on the
+card. Drag a card's output port onto another card, or select its port and then
+the target port, to add a hard dependency. Select an arrow and press Delete
+to remove it. The task detail also lists every dependency and allows editing an off-page
+endpoint by number. Edits send the revision shown and preserve other edges.
+
 Rules the store enforces beyond the table: a lead's `accept` and `reply` need
 the team's `accept_results` and `answer_members` delegations; a lead accepts
 only a report its pipeline handed to it, and a stage node is accepted or
@@ -5955,7 +6747,7 @@ puts its open work back to the lead. A task already handed out stays held
 until its observation moves; it takes no free member. A settings change
 touches only the live nodes, and only when the integration setting actually
 changed; the archive keeps the value each node ended with. The lead does not
-resume a team the person paused or a member the person stopped. `decide` takes `approve` or
+resume a team the person paused or a member the person stopped. Owner-card Decide takes `approve` or
 `reject` for the `integration` and `pipeline_acceptance` cards, `acknowledged`
 for an ordinary card without a stored list, and only a listed word for a card
 that stores its list; a wrong word is refused and nothing is written. `create` records the
@@ -5970,7 +6762,19 @@ the template as the catalog holds it.
 
 **Replies.** The read shapes are pinned in `crates/team-plan/fixtures/`:
 `cli-list.json` (`list`: `{ok, actor, rows, next}`, each row
-`{id, project, name, status, lead, home, revision, lead_session}`),
+`{id, project, name, status, lead, home, revision, lead_session, members, progress}`),
+where `progress` is a bounded list-page projection: `tasks` (non-cancelled task
+nodes, live and archived), `accepted` (live and archived accepted tasks),
+`questions` (open `question:*` member inbox items), `members` (active/paused
+members plus the lead, counted once even before launch), `phases`,
+`phases_done`, and `stuck`. Internal stage nodes count in neither task count.
+Each count stops at 1000 and has a corresponding `<field>_more` boolean; true
+means a lower bound, displayed as `1000+` without a percentage. Exactly 1000
+keeps the flag false. `stuck` means an open `launch_blocked`, `launch_uncertain`,
+`silent_lead` or `team_actor_blocked` card, or a `project_limit` service item.
+Questions, ordinary approvals, `launch_capacity` cards and delivery-uncertain
+inbox items alone do not establish Stuck. The fields arrive with the bounded
+list read, without extra per-team reads; an older CLI may omit `progress`.
 `cli-waiting.json` (`waiting`: open cards of every team, oldest first, each
 with its `team`), `cli-status.json` (`status`: `{ok, actor, team, members,
 counts, service_running, health, service_items}`; the team without its
@@ -6000,6 +6804,8 @@ carry `stop_outcome: {code, reason?}` for its current recorded stop. Codes are
 `cancelled`, `released`, `cancel_refused`, `key_cleared`, `key_clear_refused`,
 `pending` and `unchanged`; refusal reasons are data, not a code inferred from
 text. An older stop without a recorded stop identity carries no such field.
+A stage's row also carries `earlier_implementers`: the members who implemented
+any round of its target, whom the stage's Reassign and hand-out refuse.
 
 Report, inbox and waiting-card reads keep member `text` separate from the
 service's additive `notes: [{code, text?}]`. Known codes are `text_shortened`
@@ -6166,11 +6972,18 @@ folder trust prompt of a Claude, Codex or Kimi member whose worktree Zerus
 created for that team, and resumes a member whose agent exited by itself, at
 most three times an hour, in its own conversation with a brief that points it
 at `hgs team current`. Each is checked against the exact run, conversation,
-prompt and hash, reserved in the approval journal under its own categories
-(`team_folder_trust`, `team_resume`) before delivery and finished from the
-receipt; an unknown delivery is never repeated. Ordinary automatic tool
-approvals never admit these categories. Anything the service cannot confirm
-opens a `standing_confirmation` card.
+prompt and hash. The service reserves each effect in the approval journal
+before delivery and settles it from the receipt. The service never repeats
+an unknown delivery. Ordinary automatic tool approvals never admit these
+categories. Anything the service cannot confirm opens a
+`standing_confirmation` card.
+
+The approval journal uses `team_folder_trust` for a folder grant,
+`team_resume` for the restart, `team_resume_brief` for the follow-up sent to
+the resumed run, and `team_launch_brief` for the lead's initial briefing. The
+three-per-hour budget counts restart reservations. Briefs have their own
+audit records and spend none of that budget. Existing records retain their
+saved categories and delivery identities.
 
 Folder trust applies on the member's account to the team's main Git checkout
 and its subfolders, as the permission checkbox states. A Codex repository
@@ -6181,6 +6994,29 @@ reads. In **Settings > Approvals**, only a confirmed folder-trust grant says
 **Trusted for ... and its subfolders on this account**; failed, cancelled,
 unconfirmed and unknown outcomes say it was requested but not confirmed.
 Resume and other ordinary approval rows do not claim that trust grant.
+
+### Tests/Builds provider inspection and selection
+
+`hgs team validation-config --json` takes `{ "team": "UUID" }` on stdin.
+The person or exact team lead may read it. Add `override_config` (the version-1
+JSON equivalent of `.zerus/tests.toml`, or `null`) to check a candidate without
+saving or executing it. The bounded `inspection` reply includes `schema`, team,
+revision, project/home, native checkout, file/detected/none source, source digest,
+effective config digest, provider metadata, diagnostics, current saved selection
+and unsupported capabilities. Invalid project/configuration facts are explicit
+`valid: false` diagnostics, never empty successful validation.
+
+`hgs team validation-settings --json` is **person only**. It takes the normal
+`team`, `request_id`, `expected_revision` envelope and `selection` containing the
+reviewed `source_digest`, `digest` and `override_config`. The operation recomputes
+these under the writer transaction, refuses `config_changed` or `stale_revision`,
+and atomically records the selection, revision, journal and exact request receipt.
+Replay keeps the original receipt; a changed request never borrows its UUID.
+Selections live in additive `validation_settings` companion storage, leaving the
+strict legacy settings object and schema version unchanged. They grant no runner,
+mandatory validation or automatic task-dispatch authority. Ordinary settings
+writes preserve the companion choice.
+
 
 ## Machines and accounts
 
@@ -6398,27 +7234,30 @@ precedence; older authentication problems are labelled **Last reported** when
 their report is stale or offline. Viewing accounts never refreshes Claude's
 credentials on Zerus's behalf.
 
-Kimi Code's quota inspection calls the provider's endpoints with the native
-token. The Zerus test seam `HGS_TEST_KIMI_API_BASE` points a test build at a
-private stand-in only when the value is an `http` or `https` URL whose host is
-`127.0.0.1`, `::1` or `localhost` and whose port, when present, is a number in
-curl's range; the token is sent there exactly as to the provider, and curl runs
-without any config file or proxy (no `~/.curlrc`, `$CURL_HOME`, ambient proxy
-variable or `HTTP_PROXY`). A valid test value takes precedence over
-`KIMI_CODE_BASE_URL`. An empty test value is treated as unset. Any other test
-value is ignored; the `detail` names the variable, and the rule below then
-applies. The seam is read only by the
-inspection. Zerus removes it from the native children it starts for login and
-inspection, and sets it empty (which the inspection treats as unset) in account
-sessions; a launch without an account has no account environment, so it
-inherits whatever the launching environment holds. `KIMI_CODE_BASE_URL`
-keeps the Kimi CLI's own meaning: with a live token, any non-default value,
-including an empty one and a loopback address, makes the inspection send no
-request and no token, and names it in `detail`. An expiring token still runs
-the native CLI's refresh first, as before, so the person keeps that answer; the
-refresh no longer depends on the base. Unset, the value
-`https://api.kimi.com/coding/v1` and that value with a trailing slash use the
-provider as before.
+Kimi Code's account inspection reads the OAuth grant for the account's managed
+region. The official mainland pair uses `api.kimi.com` and `auth.kimi.com`. The
+official global pair uses `api.kimi.ai` and `auth.kimi.ai`, with its own credential
+file. An explicit official `KIMI_CODE_BASE_URL` selects that region when there is
+no managed provider in the account's configuration. When the provider is
+configured, endpoint overrides and its OAuth reference must agree with the
+configured region. When starting the native CLI with an explicit global API
+override, also set `KIMI_CODE_OAUTH_HOST=https://auth.kimi.ai` to select the same
+global grant. A missing regional credential means signed out for that region. Custom or conflicting endpoints, malformed managed OAuth references
+and unreadable or oversized configuration are reported without making a
+provider request. A near-expiry grant for a validated region is refreshed by
+Kimi's own native service using that region. If inspection cannot verify the
+account identity across an opaque grant rotation, a new inspection uses the
+freshly written credential.
+
+`HGS_TEST_KIMI_API_BASE` routes inspection traffic to a private stand-in only
+for an `http` or `https` URL on `127.0.0.1`, `::1` or `localhost`. An empty
+value is unset. Other invalid values are named in the inspection detail.
+Offline fixtures without a managed provider may set the native platform URL
+and the inspection URL to the same loopback origin while using a current
+synthetic credential. Inspection uses the explicit test URL for those calls.
+The test URL is cleared for account sessions and removed from native children
+started by inspection or login. Curl ignores local config files for all Kimi
+inspection calls. Loopback test calls also bypass proxies.
 
 Claude usage refreshes share a cache on the account's owning computer. Account
 views and the selected session footer normally request usage every five minutes;
@@ -6525,6 +7364,12 @@ hgs @mac account login work
 hgs @mac codex /path/to/project --new --account work
 hgs account copy native-codex --from @local --to mac --as codex-work --label Work
 ```
+
+`account ls --provider P` (P is `codex`, `claude`, `kimi`, `dsh` or `opencode`)
+lists only that provider's current and removed accounts, with the whole
+catalog's `revision`. It runs and asks no other provider: Teams' member model
+choices use it so that OpenCode's service is never contacted for them. An older
+`hgs` ignores the option and lists every account.
 
 `account ls` advertises `setup_revision: true` when terminal setup accepts an
 optional `--revision REV` on `account login`, `account install` and `account start`.
@@ -6798,7 +7643,22 @@ IDs among its own options: the value of another option, or a word after `--`,
 is no parent. A launch Zerus does not track
 (`HGS_TRACKING=0`, or a plain shell session) records no parent at all and is
 outside this rule. Hosts an older Zerus started never set `HGS_AGENT=dsh`, so
-their calls are unaffected.
+their calls do not enter this marker-specific rule.
+
+A legacy host with no matching native host record is also refused for task
+commands and sends, locally and before forwarding. A bounded same-user ancestor
+walk correlates its native PID and birth with the DeepSeek CLI module and server
+arguments; an executable name alone is insufficient. A matching PID and birth
+in an existing host record keeps the ordinary hosted proof path. This check
+neither adopts nor contacts the host. Its refusal asks the person to start a new
+host with Zerus when convenient and leaves the resident host running. A launcher
+record above that unregistered host never supplies the hosted call's identity.
+The nearest healthy PID/birth-matched host record ends this negative scan; a
+legacy host above it cannot override its own hosted proof. Node startup options
+are separated from the CLI entry, and eval/print modes never name that entry.
+An unrelated damaged record cannot conceal an observable unregistered host.
+This refusal-only scan retains bounded healthy records; ordinary positive caller
+proof still uses the existing strict record checks.
 
 The limit: one process serves all hosted sessions, so process ancestry proves
 only that a command runs under the host serving a session, not which hosted
@@ -6814,8 +7674,10 @@ host records and the process tree, never from a marker, and a check that cannot
 tell refuses. The shared `state::dsh::hosted_ancestor` also recognizes a live host by its
 own exact arguments, including the patch path under this state's `dsh/hosts`.
 Removing or editing the records does not conceal an ancestor with that shape;
-reparenting or a host with neither a record nor matching arguments remains
-outside this interim proof. Agent Teams keeps OpenCode's separate, untrusted
+reparenting or an unreadable native host identity remains outside this interim
+proof. The additional unregistered-host refusal above also recognizes an
+observable DeepSeek CLI entry with server arguments outside this state's patch
+layout. Agent Teams keeps OpenCode's separate, untrusted
 service-file refusal check.
 
 A host an older Zerus started keeps the markers it inherited and its adapter
@@ -6824,8 +7686,7 @@ until it exits on its own; it is never restarted or reloaded for this. Its
 markers stay. The adapter version is unchanged, so this Zerus keeps using such a
 host. Such a host started from a process without session markers, such as the
 desktop or a plain terminal, gives its tool calls neither markers nor
-`HGS_AGENT`: the markers cannot tell those calls from the person, and only the
-check of recorded host ancestry below refuses them.
+`HGS_AGENT`: the markers cannot tell those calls from the person, and the native host ancestry checks below refuse observable hosts.
 
 Under a recorded host, no other identity (zerus-ppd26.15). The process tree and
 the host records decide this, never a marker the caller sets. hgs reads the host
@@ -7270,10 +8131,15 @@ profile's own patch disables it:
 
 ```sh
 hgs schedules dsh/project/work            # tasks of this session as JSON
+hgs schedules --session-id ID             # follows the same session across Rename
 echo '{"request_id":"UUID","expected_run_id":"RUN","expected_conversation_id":"session-ID",
   "expected_generation":"GENERATION","action":"update","id":"schedule-ID",
   "expected":{...record from the list...},"title":"New name"}' | hgs schedules dsh/project/work --json
 ```
+
+Use `--session-id` for a saved target. When it is present, the durable ID
+selects the session on the addressed computer even if a supplied label has
+changed or been reused. A bare label selects its current holder.
 
 `action` is `delete`, `update` (the native compare-and-set; `title`, `prompt`
 and the native `change` timing object) or `history` (`limit` 1-100, optional
@@ -7517,6 +8383,60 @@ the session (`input_cleared`) and settles an unconfirmed earlier input whose
 residue it was. It is only ever the person's action: no delivery or retry uses
 it. The read is `action: "composer"`, which returns the text, `clearable` and
 the reason when it is not.
+
+**Release unconfirmed input** uses the same Terminal toolbar slot for a local
+Claude, Codex or Kimi session whose conversation identity is already known, whose native
+composer is verified empty, and whose previous input remains unconfirmed
+(zerus-iitw8.9). It requires the person's explicit **I checked Terminal: mark
+the previous input as handled** confirmation. The message may or may not have
+reached the agent. This action sends no keys, does not send or retype the message,
+and does not claim that the agent accepted it. A busy agent, copy mode, an active
+delivery proof, a changed input or terminal, and unknown native state refuse it.
+For Codex and Kimi, a positive completed native main turn can establish eligibility
+when cached hook status is stale. That older completion never confirms a later input.
+If hooks never established a conversation identity, the identity refusal stays;
+finish startup or repair the hooks in Terminal instead.
+
+The matching `hgs acknowledge-input SESSION --json` is available on Linux and
+macOS only in a verified foreground person terminal on that computer, outside
+Zerus agents. Agent descendants, hosted agent calls and unattended or remote
+CLI requests are refused. Its bounded JSON input names `request_id`, `name`,
+`expected_run_id`, `expected_conversation_id`, `original_request_id`,
+`pending_at`, `terminal_binding_id` and `expires_at` (at most six seconds ahead).
+The composer read supplies the exact original request and timestamp in
+`composer.recovery`; review that input before authorizing the command. A JSON
+role or confirmation flag grants no authority. The desktop uses its native
+frontend request authority instead of this CLI terminal path.
+
+Codex and Kimi can also repair a missed acceptance hook from bounded native
+history: the exact full submitted text must occur as a main user input after
+the pending timestamp in that same conversation. The original request, receipt
+digest and run must still match; new sends additionally bind the submitted-text
+hash in the record. This updates native acceptance only and never replays or
+rewrites the original receipt. Completion, tool activity, age, partial text,
+other conversations and absent or unreadable evidence never prove acceptance.
+Codex also requires a typed native turn start after the pending input; a delayed
+user row from an older turn and in-turn steers without this context stay unknown.
+Each Kimi send captures its already-observed native main-user turn floor, bound
+to that request. A prior submit without typed ordering leaves this context
+unknown; a later old prompt or typed hook cannot fill that gap for the new send.
+Only a strictly newer integer native prompt can repair a complete context.
+Legacy or incomplete ordering stays unknown and retains the person's recovery.
+A person-acknowledged unknown input is not cancelled. Before opening its gate,
+Zerus durably retains bounded uncertainty for that provider and conversation,
+across session renames and runs. An indistinguishable later input cannot be
+confirmed by a delayed native row, hook or Claude transcript entry. Different
+complete input can still confirm normally. Incomplete legacy uncertainty,
+unreadable evidence or overflow stays unknown; nothing expires or is replayed.
+Attachments or text outside the bounded native window remain unconfirmed.
+
+The settlement is audited as `person-acknowledged-unknown`, with the original
+request, run, conversation and terminal binding. The record keeps only its
+latest acknowledgment; exact-ID audit reads are byte bounded and never scan
+history. Native `input_seen_at`, clearing evidence and the original delivery
+receipt remain unchanged. Repeating the same acknowledgment returns its receipt
+without another effect; an interrupted reservation remains unknown and is never
+replayed. A later input has its own gate and cannot inherit the earlier release.
 
 While a send to that run from any client (another desktop, a phone, an agent
 or a task) is still in its proof window, both the read and the clear refuse, and
@@ -8059,9 +8979,9 @@ not close it, and passes it the right to come to the front.
 after 0.42.2 and nightly releases carry the same tested zip. A portable
 installation starts on the stable channel; choose Nightly to hear about nightly
 builds too. Earlier portable builds saved Nightly as their default, and that saved
-choice is kept. A zip that winget installed as `ufna.Zerus` offers its
-`winget upgrade` command on the stable channel instead of the download link;
-winget carries stable releases only. Settings → Updates reports
+choice is kept. Existing `ufna.Zerus` installations are still recognized, but
+get the same GitHub release-page guidance as other portable installations.
+Settings → Updates reports
 a stable release or nightly with a newer product version than the running app and
 links to its release page; nightlies of the same product version cannot be told
 apart. Stable 0.42.2 and earlier have no Windows build and are never reported as
@@ -8241,6 +9161,60 @@ that machine's own listing, so their `host` is the name the machine gives itself
 alias; an unreachable peer's entry names the alias. Key a peer by the alias you
 asked for, as Zerus does; the local entry's `peers` lists those aliases.
 
+<a id="bounded-ordinary-listing"></a>
+
+Ordinary listing automatically initializes its internal display cache on qualified
+Linux computers with no existing policy. No cache switch is needed for normal
+use. `hgs listing-index disable --json` remains an explicit kill switch;
+`enable --json` and `status --json` remain available for diagnostics. Existing
+disabled, malformed or unreadable policy is preserved. A coalesced background
+worker establishes coverage independently of automatic recovery policy. Ordinary
+unpaged listing retries publication races for up to two seconds, including first
+use. Each attempt observes the terminal and index again. Opening the index allows
+up to 100 ms for SQLite contention. Status distinguishes disabled,
+building, ready and unavailable. macOS/Windows activation and desktop watch
+consumption are separate follow-ups; their existing paths remain in use.
+
+When explicitly disabled or policy is unavailable, ordinary Linux `ls` accepts only a completely preflighted
+small inventory: at most 256 directory entries and 16 MiB of canonical record
+bodies, with 250-ms preflight/verification checks. Larger, changing or unsupported
+input refuses with a nonzero exit and no partial JSON. With the cache active, an
+unready or stale index at the end of the wait refuses a body, as does a corrupt
+index. Stable pages use the exact generation's native row versions, a separate
+read-only SQLite transaction and a small coverage witness outside the replaceable
+cache. A mismatched witness sends the background worker through a new census.
+The legacy JSON body
+is complete or refused (64 MiB/10-second cooperative response bound).
+
+`hgs ls --json --local --paged --page-size 64` returns at most 128 rows and a
+512-KiB response; the archive preview and first-page untracked terminals are
+additional observations under that same byte ceiling. `listing_page` contains ABI
+`session-listing-metadata-v1`, `coverage: ready`, `generation`, `complete` and
+`next_cursor`. Continue with the exact opaque `--cursor`; an expired/replaced
+cut requires a fresh first page. Parent point reads share a 512-KiB query budget.
+Known ordinary live Claude/Codex rows use their versioned public display projection
+only after the exact generation/native versions and a complete ordinary composer
+are observed. This display-only path never reconciles records or constructs native
+answer/admission proof. Private, approval, startup, unknown, Kimi and native-child
+overlays retain exact fresh canonical selection: at most 256 files for a full
+ordinary/mobile listing, or 16 for explicit pages. Both retain the shared 16-MiB
+canonical byte budget, independent 16-MiB/256-entry indirect observation budget,
+and original response deadline. First-page deferred live ownership still needs
+its original fresh canonical proof and shares the unchanged 16-file page budget.
+A native child's reply is bounded in characters and can exceed the compact
+projection's 16-KiB per-field byte limit. In that case only the internal child
+detail hint is absent, and the row requires the original canonical overlay.
+The saved reply and reply/attention identities stay intact; public rows and
+selected inspection keep their existing roster preview and status semantics.
+This does not enlarge the seed, overlay or response budgets.
+A file ceiling is not a promise that arbitrarily large or slow records fit these
+unchanged byte/time limits. A limit or late freshness failure refuses the whole
+body; no row is silently degraded or omitted. Unknown native state
+remains unknown. Display rows, stamps and tombstones grant no caller, lifecycle,
+confirmation, custody or cleanup authority. Automatic archive reconciliation
+uses bounded background candidates and fresh canonical process/run/archive
+checks; uncertain evidence retains the binding. Archive previews remain separate.
+
 A launch with `--launch-id` that no session or record of the snapshot carries, and
 whose session existed before the snapshot was taken, has ended: such launches
 appear newest first, at most 32, in `ended_launches`, as `{launch_id, name, code,
@@ -8329,8 +9303,19 @@ advance `reply_id`; a prompt queued into such a turn makes its reply the person'
 happens once no recurring job remains or while the count is unknown. DeepSeek
 sessions report the same `schedules` object from the active tasks of the native
 Schedule catalog while that optional bundle is loaded, with the earliest stored
-target as `next_at`; delivered reminders remain ordinary replies. Other
-providers report false and omit `schedules`.
+target as `next_at`; delivered reminders remain ordinary replies.
+
+A live Claude Code session with verified native loops reports
+`schedules: {count, next_at}`. `hgs inspect` also includes a bounded
+`claude_loops` list with the native job ID, `fixed` or `dynamic_wakeup` mode,
+and the native next-run time in Unix seconds when available. Zerus uses current
+Claude hooks and the owning process's durable `.claude/scheduled_tasks.json`
+entries. File-only jobs have an unknown next run until Claude reports one.
+The hook view reflects the latest native observation. An in-memory cancellation
+that emits no hook becomes visible at the next scheduler snapshot.
+The desktop lists loops in **Plan & agents**. **Stop in Terminal** opens the
+same session with the job ID and instructions to ask Claude to cancel it.
+Claude owns the scheduler and handles cancellation.
 
 ```sh
 printf '%s' '{"run_id":"…","conversation_id":"…","reply_id":"12:1787840176.5","attention_signature":null}' |
@@ -8458,6 +9443,18 @@ fresh inspection. `status: submitted` confirms native input delivery, not a mode
 reply. Saved receipts make identical requests idempotent. An uncertain result
 needs manual inspection before another request.
 
+DeepSeek sends supported raster images inline. A root conversation can also
+accept files when its resident adapter advertises native uploads. Zerus checks
+the route and converts those files to session-scoped upload receipts before
+recording a pending send. Continuable child conversations accept inline images,
+and other files are refused before a receipt or prompt is offered. DeepSeek
+send requests support up to eight attachments, 10 MiB each and 20 MiB total.
+If the upload reply is lost, a completed preparation error confirms the
+message was unsent. A lost reply after the pending send is written leaves
+delivery uncertain. The desktop's own 30-second local and 45-second remote
+deadlines can expire before it receives either result. On those timeouts it
+retains the draft as uncertain and waits for explicit review before retrying.
+
 Claude Code attaches a pasted line that is only an image path asynchronously:
 until it has read the image its composer is empty with a `Pasting…` footer, and
 an Enter then submits nothing (zerus-iitw8). For Claude the single Enter
@@ -8494,6 +9491,42 @@ of the message lets the next request through. An emptied composer
 own queue, the refusal says so. `agent_id` is supported only for
 verified DeepSeek continuable children. Questions carry request identity/hash
 through `pending_questions`; answers use the exact unchanged request.
+
+Codex can open independent interactive tasks in the same native process.
+Its own MCP create/fork results and addressed thread IDs keep those tasks
+separate from the tracked main conversation; their hooks cannot replace its
+Activity binding. Known task membership survives a main-context change in the
+same run and expires with a new run. For such a process, an ordinary send uses the running
+Codex version's exact-thread native queue, without `--resume`, after the
+existing identity and empty-composer checks. The original request is reserved
+before the one offer. A `codex_queue` receipt includes the exact native queued
+message UUID; submission still does not prove that the agent read it. A missing
+capability or uncertain result never falls back to terminal keys or replays the
+message. Pending settings, automatic continuation and terminal actions that
+cannot prove their selected task refuse before input.
+
+A legacy binding already replaced by a native task can recover only on a fresh
+prompt from the original supervised main conversation. Recovery requires its
+original held native history, first recorded start and a completed native MCP
+creation of the wrongly bound task. It saves the previous record privately and
+retains all original delivery receipts. A completion, inspection or output text
+claim alone cannot repair the binding or resend input.
+
+If an ordinary native transition has already restored that original main,
+inspection can confirm a retained historical receipt without repairing or
+rewriting it. The same held history must prove the original run's first main
+start, a completed native creation of the receipt's child before submission,
+and the exact submitted user text after a new native turn starts. The original
+process must still hold that file. A different fresh prompt cannot confirm the
+old receipt. Acceptance retains both the original receipt context and the
+current main context; it never offers the message again. Codex acceptance keeps
+its 64 KiB header, 16 MiB total tail and 16,384-row bounds. An individual Codex
+tool-output row may use the remaining aggregate tail instead of the former
+1 MiB row ceiling; malformed, clipped, changed or unseen evidence still refuses.
+The Kimi per-row bound is unchanged.
+This historical-context exception applies only to terminal receipts. A native
+queue UUID remains bound to its original recipient; a repaired binding or
+matching input in the parent cannot confirm a message queued to a child.
 
 An inspection indexes the Codex question transcript and recovers earlier
 submitted answers from this session's question receipts within one shared
@@ -9042,6 +10075,14 @@ array when no launch has ended; its newest-first, 32-entry shape is the same as
 an older peer as a reason to retain its bounded `ls --json` binding poll, and an
 explicit empty array as supported with no results.
 
+On Linux, a tracked catalog row can report `process_state: "unverified"` when
+the original launch's kernel process identities still exist and the legacy
+wall-clock readiness check disagrees. The pane can still be `runtime_state:
+"live"`. An older indexed summary may also report `unverified` while the PID
+exists and the summary lacks the original process identity needed to settle the
+disagreement. Unverified rows do not establish session readiness, terminal input,
+or permission to send, stop or recover a session.
+
 ```json
 {"op":"subscribe","topic":"activity","session":{"name":"claude/sample-project/review","run_id":"RUN","conversation_id":"CONVERSATION"},"after":123,"tail":50}
 {"op":"unsubscribe","topic":"activity","session":{"name":"claude/sample-project/review","run_id":"RUN"}}
@@ -9345,3 +10386,71 @@ clang -Wno-deprecated-declarations tests/test_macos_session_protocol.c \
 Process coverage includes exact call identity, background tasks, stale generations,
 independent output cursors, targeted stopping and offline/read-position behavior.
 Native DeepSeek tests use a local keyless model rather than paid API requests.
+
+### `hgs team base` and `hgs team advance-base`
+
+`hgs team base --team UUID --json` is an explicit person-only read on the
+team's home computer. It returns `team`, `revision`, `base_commit` and at most
+two `refs` entries (`reference`, `commit`): the direct local
+`refs/heads/main` and locally fetched `refs/remotes/origin/main` that exist.
+It performs no network operation. The desktop reads this only when the
+Advance base form opens, not in its polling loop.
+
+`hgs team advance-base --json` reads the ordinary operation envelope on stdin:
+`request_id`, `team`, `expected_revision`, and `commit` (a full lowercase Git
+commit hash). Only a person may advance a running or paused team with branch
+integration; leads, members, other sessions and the service are refused.
+The trusted local project placement and Git facts are read inside the store
+write transaction, after exact receipt replay and revision validation.
+The commit must exist, strictly descend from the current base, and be an
+ancestor of or equal to at least one of `refs/heads/main` and
+`refs/remotes/origin/main`. Neither HEAD nor a remote/network fallback is used;
+the two literal names are read in one snapshot without revision-name guessing,
+and prefix descendants or branches named like those refs are excluded.
+Refusals name the checked main refs. The revision and journal advance together,
+and the journal names the admitting ref. Ordinary `stale_revision`,
+`store_busy` and `storage_failed` receipt and retry semantics apply.
+
+No Git ref or object is written by advancing the default. The integration
+branch history and existing member branches are preserved. Each hand-out or
+reopen reservation records its own base: new prompts use the current default,
+while previous generations retain their assigned base for both prompt recovery
+and integration ancestry/admission. Queue rows add `assigned_base` (null before
+hand-out). Members start from the integration branch and merge their given
+base into their own branch. New member launches use the current default;
+existing and already-reserved launches keep their original checkout plan.
+
+The first successful advance atomically raises the private Teams compatibility
+mark, refusing older engines at store open. Narrow per-team SQLite guards also
+refuse already-open older engines' hand-out/effect and integration row writes;
+the newer engine registers their connection capability. A refusal rolls back
+the operation without partial rows (older callers may report `storage_failed`
+with the newer-writer cause). Pre-advance unpinned rows retain the original
+base through the indexed high-water, and the new engine continues to pin
+future hand-outs. Unadvanced teams and unrelated writes on existing connections
+remain outside those row guards.
+
+### Team catalog editor receipts
+
+The desktop Teams catalog edits roles, pipelines and templates from `team-plan`.
+Imports stay in the draft until Save; Revert reads the current personal catalog.
+Built-in entries are inherited, and removing an override reveals the built-in
+entry again. Existing teams keep their launch snapshots.
+
+`hgs team catalog snapshot --json` is a bounded, person-only read of the personal
+catalog, the built-ins and their merged view. Its opaque `revision` fingerprints
+the complete personal catalog and the built-in catalog of that CLI. The editor opts into guarded `catalog import`
+with `{schema:1, request_id, expected_revision, catalog}`. The editor
+limits the exact stored pretty JSON plus its final newline to 240,000 bytes;
+a successful save therefore stays within the next snapshot read bound. Legacy bare-catalog
+imports and template commands keep their existing forms. Catalog writers share
+one lock; a changed revision refuses before publication. A duplicate request
+with identical content returns its stored outcome, while different content
+under that UUID refuses.
+
+A private point journal reserves uncertainty before the catalog is published.
+`hgs team catalog receipt UUID --json` only reads that outcome: an interrupted
+save remains uncertain and is never replayed. The desktop keeps the original
+intent and offers Check result, or an explicit confirmed discard of the draft
+followed by a fresh read. No catalog action launches a team or changes a
+running team's permissions.

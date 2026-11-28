@@ -3,6 +3,8 @@ use crate::platform::ExitInfo;
 use std::time::{Duration, Instant};
 
 mod archive_source;
+#[cfg(target_os = "linux")]
+pub(super) mod native;
 
 fn required_env(name: &str) -> Result<String> {
     nonempty_env(name).ok_or_else(|| format!("missing {name} in tracked agent launch"))
@@ -91,7 +93,7 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
     // in the native resume recipe, where a later resume could replay it.
     let native_kimi = ["kimi", "kimi.exe", "kimi.cmd"].contains(&Path::new(&base[0])
         .file_name().and_then(|name| name.to_str()).unwrap_or(""));
-    let mut launch_prompt = if agent == "kimi" && native_kimi && base.len() > 1 {
+    let launch_prompt = if agent == "kimi" && native_kimi && base.len() > 1 {
         // Resolve after the account's login shell and environment assignments.
         // Probe and spawn the same absolute path, including PATH-local installs
         // and Windows npm shims. A project run_kimi.sh owns its own argv contract
@@ -195,6 +197,7 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
         let mut replaced = None;
         if expected.is_none() && record_path(&name).exists() {
             let previous = read(&name)?;
+            supervisor::check_relaunch(&previous)?;
             if replaces.as_deref().is_some_and(|run| run != string(&previous, "run_id")) {
                 return Err(format!("{name}: saved binding changed before a fresh start"));
             }
@@ -279,6 +282,7 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
         let resumed = expected.is_some();
         if let Some(expected) = expected {
             let previous = read(&name)?;
+            supervisor::check_relaunch(&previous)?;
             refuse_unsettled_clear(&previous)?;
             if string(&previous, "conversation_id") != expected
                 || string(&previous, "agent") != agent
@@ -333,6 +337,9 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
         backend::current().set_run_marker(&terminal, &token)?;
         if let Some(owner)=super::worktree_lifecycle::for_folder(std::path::Path::new(string(&record,"launch_dir"))) {
             record["worktree_owner"]=owner;
+        }
+        if infer_project {
+            placement::prepare(&mut record, &cwd);
         }
         write(&mut record)?;
         // A launch that replaces a session in the ID layout without keeping
@@ -415,10 +422,23 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
         }
         eprintln!("hgs: tracking needs trusted hooks (review /hooks if prompted)");
     }
-    let mut theme = claude_theme::Ticket::new(&agent, &session_id, &token);
+    let theme = claude_theme::Ticket::new(&agent, &session_id, &token);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if supervisor::ORIGINAL_OWNER {
+        return run_agent(supervisor::spawn_owned, first, base, name, token, theme, launch_prompt);
+    }
+    run_agent(spawn_agent, first, base, name, token, theme, launch_prompt)
+}
+
+// Static dispatch preserves the legacy spawn/wait operations when the gate is off.
+fn run_agent<C: supervisor::ChildStatus>(
+    spawn: fn(&[String], &str, &str) -> Result<supervisor::Spawned<C>>,
+    first: Vec<String>, base: Vec<String>, name: String, token: String,
+    mut theme: Option<claude_theme::Ticket>, mut launch_prompt: Option<kimi_launch::Prompt>,
+) -> Result<i32> {
     if !first.is_empty() {
         let started = Instant::now();
-        let mut spawned = spawn_agent(&first, &name, &token)?;
+        let mut spawned = spawn(&first, &name, &token)?;
         let child_id = spawned.child.id();
         let status = if let Some(ticket) = theme.as_mut() {
             claude_theme::wait(&mut spawned, ticket)?
@@ -430,7 +450,7 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
             let current =
                 read_own_run(&name, &token)?.ok_or("session changed while launching agent")?;
             !string(&current, "conversation_id").is_empty() || current.get("pausing").is_some()
-                || terminating::pending(&current)
+                || terminating::pending(&current) || supervisor::owned_pending(&current)
         };
         let fallback = nonempty_env("HGS_FALLBACK_SECS")
             .unwrap_or_else(|| "5".into())
@@ -446,23 +466,34 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
             return Ok(ExitInfo::of(status).exit_code());
         }
         eprintln!("hgs: nothing to resume — starting fresh");
-        {
+        let fallback_admitted = {
             let _guard = lock(None)?;
             let mut current =
                 read_own_run(&name, &token)?.ok_or("session changed while launching agent")?;
-            terminating::check_mutation(&current)?;
-            current["pid"] = json!(std::process::id());
-            current["process_start"] = json!(process_start(std::process::id()));
-            current["activity"] = json!("unknown");
-            current["conversation_id"] = Value::Null;
-            current["transcript"] = Value::Null;
-            current.as_object_mut().unwrap().remove("cleared_conversations");
-            current["startup_kind"] = json!("new");
-            write(&mut current)?;
+            if supervisor::owned_pending(&current) {
+                false
+            } else {
+                terminating::check_mutation(&current)?;
+                current["pid"] = json!(std::process::id());
+                current["process_start"] = json!(process_start(std::process::id()));
+                current["activity"] = json!("unknown");
+                current["conversation_id"] = Value::Null;
+                current["transcript"] = Value::Null;
+                current.as_object_mut().unwrap().remove("cleared_conversations");
+                current["startup_kind"] = json!("new");
+                write(&mut current)?;
+                true
+            }
+        };
+        if !fallback_admitted {
+            supervisor::finish(&name, &token, child_id, status)?;
+            return Ok(ExitInfo::of(status).exit_code());
         }
     }
-    let mut spawned = spawn_agent(&base, &name, &token)?;
+    let mut spawned = spawn(&base, &name, &token)?;
     let child_id = spawned.child.id();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let policy_activity = parent_link::policy_activity::start(&token, child_id);
     // The same in-memory ticket survives a definite early resume failure. Once
     // a submission is attempted, even a refusal can never authorize a replay.
     let status = if let Some(ticket) = theme.as_mut() {
@@ -470,6 +501,8 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
         } else {
             kimi_launch::wait(&mut spawned.child, &name, &token, launch_prompt.as_mut())?
         };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    drop(policy_activity);
     supervisor::finish(&name, &token, child_id, status)?;
     Ok(ExitInfo::of(status).exit_code())
 }
@@ -512,7 +545,13 @@ pub(super) fn pausable(record: &Value, resumed_idle: impl FnOnce() -> bool) -> b
             || resumed_idle())
 }
 
-fn pause_check(name: &str, snapshot: &Snapshot) -> Result<Value> {
+struct PauseTarget {
+    record: Value,
+    #[cfg(target_os = "linux")]
+    witness: Option<super::native_launch::Witness>,
+}
+
+fn pause_check(name: &str, snapshot: &Snapshot, _explicit: bool) -> Result<PauseTarget> {
     let record = read(name)?;
     terminating::check_mutation(&record)?;
     if !matches(&record, panes_of(snapshot, &record)) {
@@ -528,11 +567,26 @@ fn pause_check(name: &str, snapshot: &Snapshot) -> Result<Value> {
             "{name}: agent is busy or unconfirmed; wait for its answer before pausing"
         ));
     }
-    if !process_alive(&record) {
+    let legacy_alive = process_alive(&record);
+    #[cfg(target_os = "linux")]
+    let witness = if !legacy_alive && _explicit {
+        native::observe(&record, native::Operation::Pause)
+    } else {
+        None
+    };
+    #[cfg(target_os = "linux")]
+    let alive = legacy_alive || witness.is_some();
+    #[cfg(not(target_os = "linux"))]
+    let alive = legacy_alive;
+    if !alive {
         return Err(format!("{name}: tracked process is no longer present"));
     }
     pause_recipe(&record)?;
-    Ok(record)
+    Ok(PauseTarget {
+        record,
+        #[cfg(target_os = "linux")]
+        witness,
+    })
 }
 
 fn pause_recipe(record: &Value) -> Result<()> {
@@ -600,17 +654,29 @@ pub(super) fn unconfirmed_fresh(record: &Value) -> bool {
         })
 }
 
-fn pause_one(record: &Value, scope: Option<&session_action::Scope>) -> Result<()> {
+fn pause_one(target: &mut PauseTarget, scope: Option<&session_action::Scope>) -> Result<()> {
+    let record = &target.record;
+    #[cfg(target_os = "linux")]
+    let original = target.witness.take().map(native::Original::pin).transpose()?;
     let name = string(record, "name");
     {
         let _guard = lock(None)?;
         let current = read(name)?;
         terminating::check_mutation(&current)?;
         if let Some(scope)=scope {scope.check(&current)?;}
+        #[cfg(target_os = "linux")]
+        let alive = if let Some(original) = &original {
+            original.recheck(&current, native::Operation::Pause, Some(&record["pausing"]))?;
+            true
+        } else {
+            process_alive(&current)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let alive = process_alive(&current);
         if current["run_id"] != record["run_id"]
             || !safe_to_pause(&current)
             || !matches(&current, panes_of(&live()?, record))
-            || !process_alive(&current)
+            || !alive
         {
             return Err("session changed while pausing".into());
         }
@@ -624,6 +690,14 @@ fn pause_one(record: &Value, scope: Option<&session_action::Scope>) -> Result<()
         // Windows the pane's supervisor raises Ctrl+Break for the group it
         // shares with this agent, as spec D11 decides.
         if let Some(scope)=scope {scope.changing();}
+        #[cfg(target_os = "linux")]
+        if let Some(original) = &original {
+            original.check_terminal(crate::platform::ProcessState::Running)?;
+            original.request_exit()?;
+        } else {
+            backend::current().request_exit(string(&current, "pane"), pid as u32)?;
+        }
+        #[cfg(not(target_os = "linux"))]
         backend::current().request_exit(string(&current, "pane"), pid as u32)?;
     }
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -631,16 +705,20 @@ fn pause_one(record: &Value, scope: Option<&session_action::Scope>) -> Result<()
         let snapshot = live()?;
         // The terminal the pause checked, never another under the label.
         let panes = panes_of(&snapshot, record);
-        if panes.is_none()
+        let terminal_ended = panes.is_none()
             || panes
                 .map(|panes| {
                     panes.len() == 1 && panes[0].0 == string(record, "pane") && panes[0].1 == "1"
                 })
-                .unwrap_or(false)
-        {
+                .unwrap_or(false);
+        #[cfg(target_os = "linux")]
+        let exited = original.as_ref().map_or(Ok(true), native::Original::child_exited)?;
+        #[cfg(not(target_os = "linux"))]
+        let exited = true;
+        if terminal_ended && exited {
             break panes.is_some();
         }
-        if !matches(record, panes) {
+        if !terminal_ended && !matches(record, panes) {
             return Err("session changed while pausing".into());
         }
         if Instant::now() >= deadline {
@@ -674,7 +752,14 @@ fn pause_one(record: &Value, scope: Option<&session_action::Scope>) -> Result<()
             })
             .unwrap_or(false)
         {
-            backend::current().kill_pane(string(record, "pane"))?;
+            let kill_legacy_pane = || backend::current().kill_pane(string(record, "pane"));
+            #[cfg(target_os = "linux")]
+            match &original {
+                Some(original) => original.close_dead_pane(record),
+                None => kill_legacy_pane(),
+            }?;
+            #[cfg(not(target_os = "linux"))]
+            kill_legacy_pane()?;
         }
     }
     if let Some(scope)=scope {scope.result(name,string(record,"run_id"),string(record,"conversation_id"),None);} else {println!("hgs: paused {name}");}
@@ -685,12 +770,16 @@ pub(super) fn pause(names: &[String], dry: bool) -> Result<i32> { pause_scoped(n
 
 pub(super) fn pause_scoped(names: &[String], dry: bool, scope: Option<&session_action::Scope>) -> Result<i32> {
     let snapshot = live()?;
+    // Verified Pause requires the initiating run and conversation. An ID-only
+    // command could select a newer run after a same-session relaunch.
+    let explicit = scope.is_some() && names.len() == 1 && names != ["--all"];
     // `--all` is every session whose own terminal is live (P3b): a terminal
     // with no record is not a session to pause.
     let names: Vec<String> = if names == ["--all"] {
         // In label order, as the terminal names were.
         let mut names: Vec<String> = records()?
             .iter()
+            .filter(|record| !retired_agy::identity(record))
             .filter(|record| terminal_live(&snapshot, record).unwrap_or(true))
             .map(|record| string(record, "name").to_owned())
             .collect();
@@ -699,12 +788,13 @@ pub(super) fn pause_scoped(names: &[String], dry: bool, scope: Option<&session_a
     } else {
         names.to_vec()
     };
-    let mut saved: Vec<Value> = names
+    let mut saved: Vec<PauseTarget> = names
         .iter()
-        .map(|name| pause_check(name, &snapshot))
+        .map(|name| pause_check(name, &snapshot, explicit))
         .collect::<Result<_>>()?;
     if dry {
-        for record in &saved {
+        for target in &saved {
+            let record = &target.record;
             println!(
                 "hgs: would pause {} ({})",
                 string(record, "name"),
@@ -716,7 +806,8 @@ pub(super) fn pause_scoped(names: &[String], dry: bool, scope: Option<&session_a
     let owner = json!({"pid": std::process::id(), "start": process_start(std::process::id())});
     {
         let _guard = lock(None)?;
-        for record in &saved {
+        for target in &saved {
+            let record = &target.record;
             let current = read(string(record, "name"))?;
             terminating::check_mutation(&current)?;
             if let Some(scope)=scope {scope.check(&current)?;}
@@ -726,17 +817,26 @@ pub(super) fn pause_scoped(names: &[String], dry: bool, scope: Option<&session_a
                     string(record, "name")
                 ));
             }
+            #[cfg(target_os = "linux")]
+            if let Some(witness) = &target.witness {
+                if native::observe(&current, native::Operation::Pause).as_ref() != Some(witness) {
+                    return Err("Session changed while checking; retry pause".into());
+                }
+            }
         }
-        for record in &mut saved {
+        for target in &mut saved {
+            let record = &mut target.record;
             if let Some(scope)=scope {scope.changing();}
             record["pausing"] = owner.clone();
             write(record)?;
         }
     }
     let mut failures = Vec::new();
-    for record in &saved {
+    for target in &mut saved {
+        let result = pause_one(target, scope);
+        let record = &target.record;
         let name = string(record, "name");
-        if let Err(error) = pause_one(record, scope) {
+        if let Err(error) = result {
             failures.push(format!("{name}: {error}"));
         }
         let cleanup: Result<()> = (|| {
@@ -1061,6 +1161,12 @@ fn resume_archive(name: &str, id: &str, dry: bool, scope: Option<&session_action
     // A restore never creates the ID layout in P3a: it is written at its
     // label's path and needs a free label, whatever its archive says.
     let mut archived = archive::read_archive(name, id)?;
+    if archived["backend"] == "dsh" {
+        return dsh::retirement::restore(&archived, dry, scope);
+    }
+    if archived["backend"] == "opencode" {
+        return opencode::archives::restore(&archived, dry, scope);
+    }
     let source = archive_source::Source::capture(&archived);
     if let Some(fields) = archived.as_object_mut() {
         fields.remove("layout");
@@ -1162,7 +1268,8 @@ pub(super) fn resume_scoped(names: &[String], dry: bool, scope: Option<&session_
     let names = if names == ["--all"] {
         let mut stopped = Vec::new();
         for record in records()? {
-            if !string(&record, "conversation_id").is_empty()
+            if !retired_agy::identity(&record)
+                && !string(&record, "conversation_id").is_empty()
                 && !archive::equivalent(&record, &archived)
                 && !already_live(&record, &snapshot)?
             {
@@ -1204,7 +1311,8 @@ pub(super) fn resume_scoped(names: &[String], dry: bool, scope: Option<&session_
         // Value per prepared recipe. Conversion cannot refresh the source.
         recipes.push((name, spec, binding, new_run, source.into_fence()));
     }
-    let _guard = lock(None)?;
+    let guard = lock(None)?;
+    let mut started = None;
     for (name, spec, original_binding, new_run, source) in recipes {
         let changed = || format!("{name}: saved source changed or is unavailable; select the session again before resuming");
         let current_snapshot = live()?;
@@ -1228,12 +1336,158 @@ pub(super) fn resume_scoped(names: &[String], dry: bool, scope: Option<&session_
         if dry {
             print_resume(&spec);
         } else {
-            if let Some(scope)=scope {scope.changing();}
-            backend::current().start(&spec)?;
-            if let Some(scope)=scope {scope.result(&name,&new_run,string(&current,"conversation_id"),None);} else {println!("hgs: resuming {name}");}
+            if let Some(scope) = scope {
+                scope.changing();
+            }
+            if scope.is_some() {
+                // The terminal it creates, as its server answered the launch:
+                // what the scoped resume observes (zerus-5sl7r).
+                let launched = backend::current().start_observed(&spec)?;
+                started = Some((
+                    name,
+                    spec.name,
+                    launched,
+                    new_run,
+                    string(&current, "conversation_id").to_owned(),
+                ));
+            } else {
+                backend::current().start(&spec)?;
+                println!("hgs: resuming {name}");
+            }
         }
     }
+    // The supervisor writes its record under this same lock.
+    drop(guard);
+    if let (Some(scope), Some((name, terminal, launched, run, conversation))) = (scope, started) {
+        supervisor_started(
+            &name,
+            &terminal,
+            launched.as_ref(),
+            &run,
+            scope,
+            SUPERVISOR_START_WAIT,
+            OBSERVATION_GAP_WAIT,
+        )?;
+        scope.result(&name, &run, &conversation, None);
+    }
     Ok(0)
+}
+
+/// How long a scoped resume follows its new run before it reports, well
+/// within the 30 s the desktop gives its child (the phone and Teams give
+/// 45 s): a run still starting in a terminal positively alive by then is
+/// reported, and the caller's own wait follows it (zerus-5sl7r).
+const SUPERVISOR_START_WAIT: Duration = Duration::from_secs(10);
+/// How much longer it follows a start it saw alive while its terminal
+/// cannot be observed at the end of [`SUPERVISOR_START_WAIT`]: a short
+/// observation gap, still well within the desktop's 30 s.
+const OBSERVATION_GAP_WAIT: Duration = Duration::from_secs(8);
+/// The bound of one terminal observation within that wait.
+const TERMINAL_PROBE_WAIT: Duration = Duration::from_secs(2);
+
+/// A scoped resume (`hgs session-action`, whose receipt the desktop and the
+/// phone act on) follows the exact run it started until that run's
+/// supervisor wrote the session's record of it (zerus-5sl7r), and reports
+/// only what it observed exactly. It observes the exact terminal it created
+/// ([`backend::Launched`]: that server, that pane), never a terminal by name:
+/// - the record names the run: completed;
+/// - the server that created the pane says, twice in a row, that it has no
+///   such pane, while the record still names the stopped run it resumed (the
+///   scope's): it started nothing and left nothing, a definite failure;
+///   gone with a record that moved on otherwise: uncertain;
+/// - its command ended and its dead pane stays, or another process runs in
+///   that pane (tmux `respawn-pane`): uncertain. Alive is only the launched
+///   process itself, by its pid and kernel birth;
+/// - at the end of `wait` a terminal positively alive is a slow start (a
+///   login shell, its hooks or the state lock before the first record):
+///   completed, as an unscoped resume reports at once, and the caller's
+///   readiness wait follows the run. A start seen alive that cannot be
+///   observed then is followed for at most `gap` more, until an exact
+///   observation decides as above; one never observed exactly is uncertain.
+///
+/// A failed, refused or late observation, or an answer of another server
+/// ([`backend::TerminalState::Unknown`]), is never absence: it only keeps the
+/// wait. Each observation is bounded by [`TERMINAL_PROBE_WAIT`] and what is
+/// left of the wait. A launch whose server named no terminal is never
+/// observed: only its record can complete it.
+fn supervisor_started(
+    name: &str,
+    terminal: &str,
+    launched: Option<&backend::Launched>,
+    run: &str,
+    scope: &session_action::Scope,
+    wait: Duration,
+    gap: Duration,
+) -> Result<()> {
+    use backend::TerminalState;
+    let recorded = || read(name).is_ok_and(|record| string(&record, "run_id") == run);
+    let until = Instant::now() + wait;
+    let mut absent_before = false;
+    let mut seen_alive = false;
+    loop {
+        if recorded() {
+            return Ok(());
+        }
+        // Past `wait` only a start seen alive is still followed.
+        let end = if seen_alive { until + gap } else { until };
+        let left = end.saturating_duration_since(Instant::now());
+        let state = launched.map_or(TerminalState::Unknown, |launched| {
+            backend::current().terminal_state(
+                launched,
+                TERMINAL_PROBE_WAIT
+                    .min(left)
+                    .max(Duration::from_millis(200)),
+            )
+        });
+        // Its record may have landed during the observation.
+        if state != TerminalState::Alive && recorded() {
+            return Ok(());
+        }
+        match state {
+            TerminalState::Absent if absent_before => {
+                if read(name).is_ok_and(|record| scope.check_base(&record).is_ok()) {
+                    scope.unchanged();
+                    return Err(format!(
+                        "{name}: the resumed terminal ended before its supervisor started; nothing was resumed"
+                    ));
+                }
+                return Err(format!(
+                    "{name}: the resumed terminal ended and the session's record no longer names the run it resumed; inspect the session"
+                ));
+            }
+            TerminalState::DeadPane => {
+                return Err(format!(
+                    "{name}: the resumed terminal's command ended before its supervisor started; its dead pane {terminal} remains"
+                ));
+            }
+            TerminalState::Replaced => {
+                return Err(format!(
+                    "{name}: the resumed terminal's command ended before its supervisor started and another process runs in its pane {terminal}; inspect the session"
+                ));
+            }
+            _ => {}
+        }
+        absent_before = state == TerminalState::Absent;
+        seen_alive |= state == TerminalState::Alive;
+        // A first absence is confirmed by one more observation, even at the
+        // end: the next one returns either way.
+        let now = Instant::now();
+        if now >= until && !absent_before {
+            match state {
+                TerminalState::Alive => return Ok(()),
+                // An observation gap after a live start: follow the same
+                // launch a little longer.
+                _ if seen_alive && now < until + gap => {}
+                _ => {
+                    return Err(format!(
+                        "{name}: the resumed supervisor did not record its start within {} s and its terminal could not be observed; inspect the session",
+                        wait.as_secs()
+                    ))
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// `hgs resume <session> --fresh`: the stopped session's own launch recipe,
@@ -1475,7 +1729,7 @@ mod fresh_pause_tests {
         assert!(pausable(&record, || false));
         pause_recipe(&record).unwrap();
         assert!(record["conversation_id"].is_null());
-        let allowed = session_action::summary(&record, true, &None);
+        let allowed = session_action::summary(&record, true, &None, None);
         assert!(allowed["allowed_actions"]
             .as_array()
             .unwrap()

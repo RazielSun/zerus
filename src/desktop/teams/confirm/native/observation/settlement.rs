@@ -36,7 +36,7 @@ impl WriterPorts {
         crate::platform::private_dir(&config.state.join("teams")).unwrap();
         std::fs::write(config.state.join("teams/preview"), "on\n").unwrap();
         let mut store = Store::open(&config.state).unwrap();
-        ops::apply(
+        setup::apply_fixture(
             &mut store,
             &setup::person(),
             &setup::request(0, setup::create()),
@@ -148,6 +148,7 @@ impl Ports for WriterPorts {
             member: self.store.member(&b.team, &b.member).unwrap().unwrap(),
             binding: b.clone(),
             preview: true,
+            planning_paused: false,
         })
     }
     fn observe(&mut self, b: &Binding) -> Result<Snapshot> {
@@ -210,6 +211,32 @@ impl Ports for WriterPorts {
             &mut self.store,
         )?
         .card(r)
+    }
+    fn before_start(&mut self, plan: &Plan) {
+        if let Ok(mut native) = Native::new(
+            &self.config,
+            &plan.binding.machine,
+            &self.stop,
+            &mut self.store,
+        ) {
+            native.before_start(plan);
+        }
+    }
+    fn hook_listing(&mut self, plan: &Plan) -> Result<String> {
+        Native::new(
+            &self.config,
+            &plan.binding.machine,
+            &self.stop,
+            &mut self.store,
+        )?
+        .hook_listing(plan)
+    }
+    fn notes_owed(&mut self, b: &Binding) -> Result<Vec<Note>> {
+        Native::new(&self.config, &b.machine, &self.stop, &mut self.store)?.notes_owed(b)
+    }
+    fn note(&mut self, note: &Note) -> Result<()> {
+        let machine = self.binding.machine.clone();
+        Native::new(&self.config, &machine, &self.stop, &mut self.store)?.note(note)
     }
     fn original(&mut self, _r: &Record, check: &mut dyn FnMut(&mut Self) -> Result<()>) -> Outcome {
         if let Err(e) = check(self) {

@@ -34,11 +34,22 @@
 //! the revision the person saw. Only settled entries make room; pending and
 //! uncertain intents are never evicted, and the table refuses a new intent
 //! when every entry is unresolved.
+mod drafts;
+pub mod editing;
 pub mod input;
 pub mod intents;
+mod phase_controls;
+mod phases;
+#[cfg(test)]
+mod planning;
+mod rework;
 pub mod types;
 pub mod wire;
 
+#[cfg(test)]
+mod dependencies;
+#[cfg(test)]
+mod settings_fields;
 #[cfg(test)]
 mod tests;
 

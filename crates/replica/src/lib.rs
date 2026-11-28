@@ -2,12 +2,20 @@
 //! that imports `loro`: hgs and the mobile apps use its typed operations, so
 //! a Loro upgrade or a schema change happens here once.
 mod attachment;
+mod cutover;
+mod cutover_root;
 mod error;
 pub mod execution;
 pub mod ids;
+pub mod mobile_edit;
 mod ops;
 pub mod phone;
 mod project;
+mod proof_budget;
+pub mod quick_review;
+pub mod technical_review;
+#[cfg(any(test, feature = "test-support"))]
+pub use proof_budget::testing::{with_proof_budget_for_test, with_proof_pause_for_test};
 pub mod rank;
 mod render;
 mod schema;
@@ -16,7 +24,8 @@ mod sync;
 mod task;
 
 pub use attachment::{
-    TaskAttachment, MAX_ATTACHMENT, MAX_ATTACHMENTS, MAX_ATTACHMENT_TOTAL, TASK_SCHEMA,
+    check_attachments as validate_attachments, TaskAttachment, MAX_ATTACHMENT, MAX_ATTACHMENTS,
+    MAX_ATTACHMENT_TOTAL, TASK_SCHEMA,
 };
 
 /// The largest serialized task document the phone can assemble: one current
@@ -41,8 +50,8 @@ pub use render::{
     cancel_message, command_reference, command_word, task_dispatch_content, task_prompt, Tools,
 };
 pub use schema::{
-    Actor, LogEntry, SessionKey, Stage, Target, TaskDelivery, TaskView, TaskWorker, MAX_DOCUMENT,
-    MAX_TEXT, SCHEMA,
+    Actor, LogEntry, PersonRequestRef, ReviewAssignment, ReviewOwner, SessionKey, Stage, Target,
+    TaskDelivery, TaskView, TaskWorker, MAX_DOCUMENT, MAX_TEXT, SCHEMA,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use store::load_count_for_test;
@@ -58,4 +67,4 @@ pub use sync::{
 };
 #[cfg(not(feature = "test-without-team"))]
 pub use task::TaskTeam;
-pub use task::{NewTask, Settled, Settlement, TaskDoc};
+pub use task::{Capture, CutoverSeal, NewTask, NotCutOver, Settled, Settlement, TaskDoc};

@@ -62,7 +62,6 @@
       "last_event_at": 1793000001.0,
       "launch_id": "00000000-0000-4000-8000-000000000050",
       "model": "",
-      "model_options": [],
       "name": "claude/example/member",
       "notification_preferences": {
         "conversation_id": "conversation-claude",
@@ -87,7 +86,7 @@
       "process_work": {
         "command": "",
         "count": 0,
-        "sampled_at": 1794614695.477948,
+        "sampled_at": 1795054039.9477904,
         "started_at": null
       },
       "project": "example",
@@ -191,7 +190,6 @@
       "last_event_at": 1793000001.0,
       "launch_id": "00000000-0000-4000-8000-000000000050",
       "model": "",
-      "model_options": [],
       "name": "codex/example/member",
       "notification_preferences": {
         "conversation_id": "conversation-codex",
@@ -216,7 +214,7 @@
       "process_work": {
         "command": "",
         "count": 0,
-        "sampled_at": 1794614695.562708,
+        "sampled_at": 1795054039.993463,
         "started_at": null
       },
       "project": "example",
@@ -307,11 +305,16 @@
       "process_work": {
         "command": "",
         "count": 0,
-        "sampled_at": 1794614695.6633613,
+        "sampled_at": 1795054040.0487452,
         "started_at": null
       },
       "project": "example",
       "prompt": null,
+      "question_routing": {
+        "person_off": false,
+        "revision": 0,
+        "send_to_parent": true
+      },
       "read": null,
       "recovery_capability": "continue_message",
       "recovery_error_class": "manual",
@@ -372,7 +375,7 @@
       "effort_options": [],
       "effort_scope": "session",
       "fork_parent_id": null,
-      "fork_reason": "Saved launch arguments are unavailable",
+      "fork_reason": "Pause or close this Kimi session before forking its saved context",
       "fork_source_name": null,
       "fork_supported": false,
       "git_branch": "",
@@ -396,7 +399,6 @@
       "last_event_at": 1793000001.0,
       "launch_id": "00000000-0000-4000-8000-000000000050",
       "model": "",
-      "model_options": [],
       "name": "kimi/example/member",
       "notification_preferences": {
         "conversation_id": "conversation-kimi",
@@ -421,7 +423,7 @@
       "process_work": {
         "command": "",
         "count": 0,
-        "sampled_at": 1794614695.6503654,
+        "sampled_at": 1795054040.0394022,
         "started_at": null
       },
       "project": "example",

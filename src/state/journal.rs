@@ -8,6 +8,31 @@ use std::sync::OnceLock;
 /// Final replies are the conversation itself, not an excerpt: Activity reads
 /// them from the journal once the provider transcript window has moved on.
 pub(super) const REPLY_LIMIT: usize = 32_000;
+/// Activity bodies are separate from the short status/list preview. Larger
+/// messages carry an explicit incomplete flag; no delivery state is inferred.
+pub(super) const MESSAGE_TEXT_LIMIT: usize = 32_000;
+
+pub(super) fn activity_message_body(source: &str, text: &str, at: f64, id: &str) -> Value {
+    json!({"type":"UserMessageBody", "source":source, "agent_id":"", "at":at, "message_id":id,
+        "detail":clipped(&json!(text), MESSAGE_TEXT_LIMIT),
+        "message_text_truncated":text.chars().count() > MESSAGE_TEXT_LIMIT})
+}
+
+fn retain_message_text(data: &mut Value, event: &Value) {
+    if !["UserPromptSubmit", "UserPromptQueued", "TurnStarted"]
+        .contains(&string(event, "hook_event_name"))
+        || !string(data, "agent_id").is_empty()
+        || !string(data, "origin").is_empty()
+        || !["", "user"].contains(&string(data, "turn_origin"))
+    {
+        return;
+    }
+    let Some(text) = event["prompt"].as_str() else {
+        return;
+    };
+    data["message_text"] = json!(clipped(&json!(text), MESSAGE_TEXT_LIMIT));
+    data["message_text_truncated"] = json!(text.chars().count() > MESSAGE_TEXT_LIMIT);
+}
 /// `pending_questions_error` while the Codex question index is incomplete:
 /// the questions are unknown, not absent (zerus-a4mub.8).
 const QUESTIONS_INDEXING: &str = "Codex questions are still being indexed; refresh shortly";
@@ -193,7 +218,13 @@ pub(super) fn user_prompt(record: &Value) -> &Value {
     if record["keep_warm_quiet"].is_object() {
         return &record["keep_warm_quiet"]["prompt"];
     }
-    if system_prompt(string(record, "prompt")).is_some() { &NONE } else { &record["prompt"] }
+    if record["_listing"]["system_prompt"] == true
+        || system_prompt(string(record, "prompt")).is_some()
+    {
+        &NONE
+    } else {
+        &record["prompt"]
+    }
 }
 
 fn detail(event: &Value) -> String {
@@ -232,6 +263,68 @@ fn detail(event: &Value) -> String {
 
 pub(super) fn event_db() -> Result<Connection> {
     event_db_at(&root())
+}
+
+/// Append the notice and retain its identity in the same transaction. Ordinary
+/// Activity retention can remove a row without making its refusal publish again.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn child_policy_notice(
+    tx: &rusqlite::Transaction<'_>,
+    parent: &Value,
+    id: &str,
+    event: &Value,
+) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS child_policy_notices_v1 (id TEXT PRIMARY KEY) WITHOUT ROWID;",
+    )
+    .map_err(|error| error.to_string())?;
+    if tx
+        .execute("INSERT OR IGNORE INTO child_policy_notices_v1(id) VALUES (?1)", [id])
+        .map_err(|error| error.to_string())?
+        != 0
+    {
+        tx.execute(
+            "INSERT INTO events(name, conversation, payload) VALUES (?1, ?2, ?3)",
+            params![journal_name(parent), string(parent, "conversation_id"), event.to_string()],
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn child_policy_notice_tombstone_and_event_commit_together() {
+    let fixture = tempfile::tempdir().unwrap();
+    let parent = json!({"name":"codex/example/parent","conversation_id":"chat"});
+    let notice = json!({"type":"Notification","source":"zerus_child_policy"});
+    let open = || event_db_at(fixture.path()).unwrap();
+    let rows = |db: &Connection| {
+        db.query_row("SELECT count(*) FROM events", [], |row| row.get::<_, u64>(0)).unwrap()
+    };
+    let publish = |db: &mut Connection| -> Result<()> {
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| error.to_string())?;
+        child_policy_notice(&tx, &parent, "native-event", &notice)?;
+        tx.commit().map_err(|error| error.to_string())
+    };
+    let mut db = open();
+    db.execute_batch(
+        "CREATE TRIGGER fixture_unavailable BEFORE INSERT ON events BEGIN
+            SELECT RAISE(ABORT, 'simulated unavailable writer');
+         END;",
+    ).unwrap();
+    assert!(publish(&mut db).is_err());
+    assert_eq!(rows(&db), 0);
+    db.execute_batch("DROP TRIGGER fixture_unavailable;").unwrap();
+    publish(&mut db).unwrap();
+    drop(db);
+    let mut db = open();
+    publish(&mut db).unwrap();
+    assert_eq!(rows(&db), 1);
+    db.execute_batch("DELETE FROM events;").unwrap();
+    publish(&mut db).unwrap();
+    assert_eq!(rows(&db), 0);
 }
 
 fn event_db_at(root: &Path) -> Result<Connection> {
@@ -298,6 +391,13 @@ fn kimi_completion_logged(db: &Connection, record: &Value, id: u64) -> Result<bo
 }
 
 pub(super) fn log_event(record: &Value, event: &Value) -> Result<()> {
+    log_event_with_send(record, event, None, None, None)
+}
+
+pub(super) fn log_event_with_send(
+    record: &Value, event: &Value, claude_request: Option<&str>, kimi_request: Option<&str>,
+    codex_terminal_request: Option<&str>,
+) -> Result<()> {
     // Kimi's heartbeat and Claude's model switch change state, not Activity;
     // the model selector shows the switch.
     if ["SessionHeartbeat", "PostModelSwitch"].contains(&string(event, "hook_event_name")) {
@@ -327,9 +427,31 @@ pub(super) fn log_event(record: &Value, event: &Value) -> Result<()> {
             data["origin"] = json!("keep_warm");
         }
     }
+    retain_message_text(&mut data, event);
+    if let Some(request) = codex_terminal_request {
+        data["codex_terminal_request_id"] = json!(request);
+        data["conversation_id"] = record["conversation_id"].clone();
+    }
+    if record["agent"] == "claude" && event["hook_event_name"] == "UserPromptSubmit"
+        && string(&data, "agent_id").is_empty()
+        && string(&data, "origin").is_empty()
+        && ["", "user"].contains(&string(&data, "turn_origin"))
+        && event["session_id"] == record["conversation_id"]
+        && receipt_index::claude_prompt_uuid(string(event, "prompt_id"))
+    {
+        data["claude_prompt_id"] = event["prompt_id"].clone();
+        if let Some(request) = claude_request {
+            data["claude_outbox_request_id"] = json!(request);
+        }
+        data["conversation_id"] = record["conversation_id"].clone();
+    }
     if let Some(id) = kimi_turn_id(record, event) {
         data["kimi_turn_id"] = json!(id);
         data["kimi_conversation_id"] = record["conversation_id"].clone();
+        if let Some(request) = kimi_request {
+            data["kimi_request_id"] = json!(request);
+            data["conversation_id"] = record["conversation_id"].clone();
+        }
         if ["kimi_wire","kimi_hook"].contains(&string(event,"turn_identity_source")) {
             data["turn_identity_source"] = event["turn_identity_source"].clone();
         }
@@ -491,19 +613,33 @@ fn kimi_reply(db: &Connection, record: &Value, skip_scheduled: bool) -> Result<O
 /// A session's status. Its readers of the live pane (the effort footer and
 /// every terminal chooser) share one capture of it.
 pub(super) fn summary(record: &Value, live_pane: bool) -> Value {
-    // Every summary captures the latest reply.
-    #[cfg(test)]
-    read_order::note("reply");
-    kimi_tui_choice::observing(|| observed_summary(record, live_pane))
+    kimi_tui_choice::observing(|| observed_summary(record, live_pane, None, false))
 }
 
-fn observed_summary(record: &Value, live_pane: bool) -> Value {
+pub(super) fn archive_summary(record: &Value, name_taken: bool) -> Value {
+    kimi_tui_choice::observing(|| observed_summary(record, false, Some(name_taken), false))
+}
+
+fn observed_summary(record: &Value, live_pane: bool, archive_name_taken: Option<bool>, details: bool) -> Value {
+    if record["backend"] == "agy" && !string(record, "archive_id").is_empty() {
+        return retired_agy::row(record, None);
+    }
     let mut output = normalized_activity(record, live_pane);
     output["conversation_id"] = record["conversation_id"].clone();
     output
         .as_object_mut()
         .unwrap()
         .extend(goals::summary(record).as_object().unwrap().clone());
+    if let Some((schedules, inventory)) =
+        claude_loops::projection(record, output["process_state"] == "running", details)
+    {
+        output["schedules"] = schedules;
+        if details {
+            output["claude_loops"] = inventory;
+        }
+    }
+    #[cfg(test)]
+    read_order::note("reply");
     if let Ok(reply) = latest_reply(record, output["schedules"]["recurring"].as_u64()) {
         output
             .as_object_mut()
@@ -557,7 +693,12 @@ fn observed_summary(record: &Value, live_pane: bool) -> Value {
             .clone(),
     );
     let resumed = resume_input::summary_check(record, live_pane);
-    output.as_object_mut().unwrap().extend(session_action::summary(record,live_pane,&resumed).as_object().unwrap().clone());
+    output.as_object_mut().unwrap().extend(
+        session_action::summary(record, live_pane, &resumed, archive_name_taken)
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
     output["terminal_supported"] = json!(live_pane && string(record,"archive_id").is_empty() && process_alive(record));
     output["terminal_reason"] = json!(if output["terminal_supported"] == true { "" } else { backend::TERMINAL_NEEDS_PANE.text() });
     output["subagent_count"] = output["subagent_active_count"].clone();
@@ -592,7 +733,11 @@ fn observed_summary(record: &Value, live_pane: bool) -> Value {
             output["activity_detail"] = output["status_detail"].clone();
             output["resume_message_reason"] = json!(codex_goal_resume::WAIT);
         }
-        let fallback = if recognized.is_some() { None } else { startup_choice::current(record) };
+        let fallback = if recognized.is_some() || storage::listing_scope::public(record) {
+            None
+        } else {
+            startup_choice::current(record)
+        };
         let shown = recognized.is_some() || fallback.is_some();
         if let Some(question) = fallback {
             output["activity"] = json!("busy");
@@ -622,6 +767,11 @@ pub(super) fn notification_summary(record: &Value, live_pane: bool) -> Result<Va
 /// question, the phase the summary shows and its detail. A later recognized
 /// panel wins. Dispatch refuses each of them (`input::checked_input`).
 pub(super) fn terminal_chooser(record: &Value) -> Option<(Value, &'static str, &'static str)> {
+    // Ordinary ls already recognized this row's complete composer in its
+    // held read-only frame. Native cards/proofs require the canonical path.
+    if storage::listing_scope::public(record) {
+        return None;
+    }
     type Current = fn(&Value) -> Option<Value>;
     let choosers: [(Current, &str, &str); 13] = [
         (claude_approval::current, "approval", "Claude is waiting for your tool or safety approval"),
@@ -1006,6 +1156,21 @@ pub(super) fn inspection_with(
     } else {
         read(name)?
     };
+    if archive_id.is_some() && record["backend"] == "agy" {
+        drop(_guard);
+        return Ok(retired_agy::row(&record, Some(after.max(0) as u64)));
+    }
+    if archive_id.is_some() && record["backend"] == "dsh" {
+        drop(_guard);
+        return dsh::retirement::inspect(&record, after);
+    }
+    if archive_id.is_some() && record["backend"] == "opencode" {
+        drop(_guard);
+        return Ok(opencode::archives::inspect(&record));
+    }
+    if archive_id.is_none() {
+        input::acceptance::reconcile_locked(&mut record)?;
+    }
     let (snapshot, mut names) = live_sessions()?;
     // The session's own terminal (P3b), never another under its label.
     let panes = if archive_id.is_some() {
@@ -1063,7 +1228,7 @@ pub(super) fn inspection_with(
             output[key] = value.clone();
         }
     }
-    let summary = summary(&record, panes.is_some());
+    let summary = kimi_tui_choice::observing(|| observed_summary(&record, panes.is_some(), None, true));
     output
         .as_object_mut()
         .unwrap()
@@ -1074,6 +1239,49 @@ pub(super) fn inspection_with(
     }
     keep_warm::visible(&mut output, &record);
     output["tracked"] = json!(true);
+    // Read under the same record lock and after the same acceptance
+    // reconciliation as the ordinary input gate. A missing observation is
+    // different from a live conversation whose earlier input has cleared.
+    if archive_id.is_none()
+        && panes.is_some()
+        && output["process_state"] == "running"
+        && record["run_identity_version"] == 1
+        && AGENTS.contains(&string(&record, "agent"))
+        && !string(&record, "conversation_id").is_empty()
+        && string(&record, "expected_id").is_empty()
+        && string(&record, "error").is_empty()
+        && !pause_active(&record)
+    {
+        output["previous_message_pending"] = json!(input::previous_message_pending(&record));
+        // This owning host can return the exact pre-input refusal required
+        // by the desktop FIFO. Older inspections leave the field absent.
+        output["guarded_idle_send"] = json!(true);
+        if record["agent"] == "codex" {
+            output["codex_interrupted_outbox_supported"] = json!(true);
+            output["codex_busy_outbox_supported"] = json!(true);
+            // A multi-task pane cannot prove which thread would receive Enter.
+            // Its existing exact-thread queued route remains available.
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            { output["codex_ordered_manual_turn_send"] = json!(!codex_tasks::multiple(&record)); }
+            output["codex_manual_turn_send"] = json!(!codex_tasks::multiple(&record));
+            output["codex_idle_outbox_supported"] = json!(true);
+        }
+        if record["agent"] == "claude" {
+            output["claude_outbox_supported"] = json!(true);
+        }
+        if input::supports_native_accept(&record) {
+            output["terminal_native_accept_supported"] = json!(true);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if archive_id.is_none()
+        && panes.is_some()
+        && output["process_state"] == "exited"
+        && catalog_process_unverified(&record)
+        && input::native_readiness::witness_for_inspection(&record)
+    {
+        output["verified_previous_message_pending"] = json!(input::previous_message_pending(&record));
+    }
     if archive_id.is_some() {
         output["state"] = json!("archived");
         // The same locked predicate as Restore admission. Standing resume
@@ -1082,6 +1290,11 @@ pub(super) fn inspection_with(
         output["restore_name_busy"] = json!(lifecycle::restore_name_busy(name)?);
     }
     drop(_guard);
+    if output["previous_message_pending"] == true {
+        if let Some(submission) = input::acceptance::pending_zerus_submission(&record) {
+            output["pending_zerus_submission"] = submission;
+        }
+    }
     // Before the listed questions and the provider messages below.
     if current_read && archive_id.is_none() {
         if let Some(current) = read_marks::current_read(name, &record, summary, panes.is_some()) {
@@ -1167,9 +1380,17 @@ pub(super) fn inspection_with(
             output["kimi_turns_complete"] = json!(complete);
             messages
         })
-    } else { provider_messages::read(&record) };
+    } else { provider_messages::read_activity(&record) };
     match messages {
-        Ok(messages) => output["provider_messages"] = json!(messages),
+        Ok(messages) => {
+            // Display-only body candidates never become extra user rows in
+            // clients that consume the existing assistant-message window.
+            let (bodies, messages): (Vec<_>, Vec<_>) = messages
+                .into_iter()
+                .partition(|message| message["type"] == "UserMessageBody");
+            output["user_message_bodies"] = json!(bodies);
+            output["provider_messages"] = json!(messages);
+        }
         Err(error) => output["provider_messages_error"] = json!(error),
     }
     // Optional-question indexing must never suppress successfully read replies.
@@ -1193,6 +1414,7 @@ pub(super) fn inspection_with(
         output["prompt"] = json!("");
         output["last_message"] = json!("");
         output["provider_messages"] = json!([]);
+        output["user_message_bodies"] = json!([]);
         output["kimi_turns"] = json!([]);
         output["kimi_turns_complete"] = json!(false);
         output["cache_hint"] = Value::Null;
@@ -1331,12 +1553,15 @@ pub(super) fn journal_name(record: &Value) -> &str {
 pub(super) const REVIVED_KIMI_SETTLE_SECONDS: f64 = 60.0;
 
 pub(super) fn update_activity(record: &mut Value, event: &Value) {
+    update_activity_at(record, event, now());
+}
+
+pub(super) fn update_activity_at(record: &mut Value, event: &Value, timestamp: f64) {
     if stale_kimi_turn(record, event) { return; }
     repair_kimi_main(record);
     repair_claude_internal(record);
     let was_busy = record["activity"] == "busy";
     let kind = string(event, "hook_event_name");
-    let timestamp = now();
     record["last_event_at"] = json!(timestamp);
     let mut children = record["subagents"].as_object().cloned().unwrap_or_default();
     let root_agent = string(record, "agent") == "kimi" && string(event, "agent_id") == "main";
@@ -2291,7 +2516,7 @@ mod attention_regressions {
         });
         let shown = |phase: &str| {
             let mut output = fork::summary(&record, true);
-            for part in [session_action::summary(&record, true, &None),
+            for part in [session_action::summary(&record, true, &None, None),
                 json!({"phase":phase,"settings_apply_when":"now","effort_change_supported":true,"effort_change_reason":""})] {
                 output.as_object_mut().unwrap().extend(part.as_object().unwrap().clone());
             }
@@ -3228,5 +3453,63 @@ mod lock_regressions {
         }
         let mode = std::fs::symlink_metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "created owner-only");
+    }
+}
+
+#[cfg(test)]
+mod full_own_message {
+    use super::*;
+
+    #[test]
+    fn journal_keeps_full_body_separate_from_bounded_preview() {
+        let state = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "state::journal::full_own_message::fixture",
+                "--ignored",
+                "--test-threads=1",
+            ])
+            .env("HGS_STATE_DIR", state.path())
+            .env("TMUX_TMPDIR", state.path())
+            .env("ZERUS_FULL_OWN_FIXTURE", "1")
+            .env_remove("TMUX")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    #[ignore = "private child of journal_keeps_full_body_separate_from_bounded_preview"]
+    fn fixture() {
+        if std::env::var_os("ZERUS_FULL_OWN_FIXTURE").is_none() {
+            return;
+        }
+        std::fs::create_dir_all(root()).unwrap();
+        for agent in ["codex", "claude", "kimi"] {
+            for length in [1800, 40000] {
+                let text = "x".repeat(length) + "TRAILING TEXT";
+                let record = json!({"name":format!("{agent}/example/full"), "agent":agent, "run_id":"run", "conversation_id":"cid"});
+                let event = json!({"hook_event_name":"UserPromptSubmit", "prompt":text, "agent_id":if agent == "kimi" {"main"} else {""}});
+                log_event(&record, &event).unwrap();
+                let payload: String = event_db()
+                    .unwrap()
+                    .query_row(
+                        "SELECT payload FROM events ORDER BY seq DESC LIMIT 1",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                let saved: Value = serde_json::from_str(&payload).unwrap();
+                assert_eq!(saved["detail"], json!("x".repeat(1200) + "…"));
+                assert_eq!(saved["message_text"], json!(clipped(&json!(text), 32000)));
+                assert_eq!(saved["message_text_truncated"], json!(length > 32000));
+            }
+        }
     }
 }

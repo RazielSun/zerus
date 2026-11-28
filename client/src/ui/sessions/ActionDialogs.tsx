@@ -18,7 +18,7 @@ import { targetOf } from "../../store/actions";
 import { setSetting } from "../../store/settings";
 import { sessionForks } from "../../store/sessionForks";
 import { FORK_CHECKING, FORK_HINT } from "./fork-ui";
-import { tr } from "../../i18n";
+import { tr, trc } from "../../i18n";
 import { readCleanupOffer, waitForCleanupOffer, type CleanupProgram } from "./termination-offer";
 import { TerminationPrograms } from "./TerminationPrograms";
 import { CleanupOfferNotice } from "./CleanupOfferNotice";
@@ -74,11 +74,16 @@ export function actionEntries(s: Session, details?: Details, options: { context?
   });
   const hint = (enabled: boolean, reason?: string) => (enabled || !reason ? undefined : tr(reason));
   // The Stop's interrupt, whose outcome the composer reads (zerus-5wmh.13.4).
-  const interrupt = () => details ? perform(row, { kind: "interrupt", turn_started: details.turn_started }) : Promise.resolve(undefined);
+  const interrupt = () => m.stop.enabled && details
+    ? perform(row, { kind: "interrupt", turn_started: details.turn_started }) : Promise.resolve(undefined);
   return {
     change: {
-      label: tr(m.change.label), icon: archived || row.state !== "running" ? "play" : "pause", disabled: !m.change.enabled, hint: hint(m.change.enabled, m.change.reason),
-      action: () => { void (archived ? restoreSession(row) : change(row)); },
+      label: tr(m.change.label), icon: archived || row.state !== "running" ? "play" : "pause",
+      disabled: !m.change.enabled, hint: hint(m.change.enabled, m.change.reason),
+      action: () => {
+        if (!m.change.enabled) return;
+        void (archived ? restoreSession(row) : change(row));
+      },
     },
     stop: {
       label: tr("Stop"), icon: "circle-stop", shown: m.stop.visible, disabled: !m.stop.enabled, hint: hint(m.stop.enabled, m.stop.reason),
@@ -87,7 +92,7 @@ export function actionEntries(s: Session, details?: Details, options: { context?
     rename: { label: tr("Rename…"), icon: "pencil", disabled: !m.rename, action: () => send({ type: "open", kind: "rename", row }) },
     fork: forkEntry(s, details),
     archive: m.archive.visible
-      ? { label: tr("Move to archive"), icon: "archive", disabled: !m.archive.enabled, hint: hint(m.archive.enabled, m.archive.reason), action: () => {
+      ? { label: trc("session action", "Archive"), icon: "archive", disabled: !m.archive.enabled, hint: hint(m.archive.enabled, m.archive.reason), action: () => {
         // A parent with live child sessions confirms first and may end them too.
         const children = childOfferFor(row, "archive");
         if (children.ending.length || children.staying.length) { send({ type: "open", kind: "archive", row }); return; }
@@ -95,7 +100,7 @@ export function actionEntries(s: Session, details?: Details, options: { context?
       } }
       : undefined,
     end: {
-      label: tr(m.end.label), icon: m.end.label === "Terminate session…" ? "circle-stop" : "trash", danger: true, disabled: !m.end.enabled, hint: hint(m.end.enabled, m.end.reason),
+      label: tr(m.end.label), icon: m.end.icon, danger: true, disabled: !m.end.enabled, hint: hint(m.end.enabled, m.end.reason),
       action: () => {
         // Qt's click-time GONE pre-check first; a forget names the run and conversation in view.
         if (terminates(row, details)) { send({ type: "open", kind: "terminate", row }); return; }
@@ -114,9 +119,10 @@ export function actionEntries(s: Session, details?: Details, options: { context?
 /** Both menus share the inspected source and the one guarded Fork path. */
 export function forkEntry(s: Session, details?: Details): Item {
   const row = snapshotOf(s);
-  return { label: tr("Fork session…"), icon: "git-fork", disabled: !sessionForks.available(row, details),
+  const available = s.cmd !== "agy" && sessionForks.available(row, details);
+  return { label: tr("Fork session…"), icon: "git-fork", disabled: !available,
     hint: details ? details.fork_reason || tr(FORK_HINT) : tr(FORK_CHECKING),
-    action: () => { if (details && sessionForks.available(row, details)) send({ type: "open", kind: "fork", row, details: { ...details } }); },
+    action: () => { if (s.cmd !== "agy" && details && sessionForks.available(row, details)) send({ type: "open", kind: "fork", row, details: { ...details } }); },
   };
 }
 

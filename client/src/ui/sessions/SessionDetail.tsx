@@ -14,10 +14,11 @@ import { Icon } from "../lib/icons";
 import { ActivityView, columnStyle } from "./Activity";
 import { KeepWarmChip } from "./KeepWarmChip";
 import { ShowInListButton } from "./ShowInList";
-import { AgentBadge, MachineBadge, captionText, statusOf, folderOf } from "./SessionCard";
+import { AgentBadge, MachineBadge, captionText, openCodeAvailabilityCaption, statusOf, folderOf } from "./SessionCard";
 import { detailTab, page, selected, setDetailTab, setMenu, subagentOpen, type MenuEntry } from "../../store/ui";
 import { teams } from "../../store/teams";
 import { rowIdentity } from "../teams/session-binding";
+import { navigationTeamFor } from "../teams/lead-navigation";
 import { activity, subagentActivity } from "../../store/session";
 import { activityReadOnly, type ActivitySource } from "../../store/activitySource";
 import { archiveActivity } from "../../store/archiveActivity";
@@ -30,6 +31,7 @@ import { markEntry } from "./mark-entries";
 import { followViewedReplies } from "./viewed-reply";
 import { Composer } from "./Composer";
 import { QueuePanel } from "./QueuePanel";
+import { PendingZerusSubmission } from "./PendingZerusSubmission";
 import { HeldMessage } from "./HeldMessage";
 import { onCommand } from "../../store/shortcuts";
 import { composer } from "../../store/composer";
@@ -62,7 +64,7 @@ let reportedRemovedDetail = false;
 function headerCaption(): string {
   const s = selected();
   if (!s) return "";
-  return statusOf(s) === "offline" ? tr("Offline") : captionText(s.caption);
+  return statusOf(s) === "offline" ? tr("Offline") : openCodeAvailabilityCaption(s) ?? captionText(s.caption);
 }
 
 function EmptyDetail() {
@@ -103,7 +105,7 @@ function Header() {
   const act = createMemo(() => actionEntries(s(), details()));
   const copies = createMemo(() => copyEntries(s(), details()));
   const mark = createMemo(() => markEntry(s()));
-  const slot = () => headerClearSlot(!subagentOpen(), s().state);
+  const slot = () => headerClearSlot(!subagentOpen() && s().cmd !== "agy", s().state);
   const fresh = createMemo(() => freshActionEntry(s(), true));
   // Clear session goes through the composer's clear_context (Qt's clearContext): its dialog shows the identity it sends back.
   const clear = () => composer.view()?.clear;
@@ -195,17 +197,26 @@ createRoot(() => {
   // The inputs of terminal_status as one string: a row change that leaves them alone calls nothing.
   const inputs = createMemo(() => {
     const s = selected();
-    if (!s) return undefined;
+    if (!s || s.cmd === "agy") return undefined;
     const followed = followedFor(s.key);
     const details = detailsFor(s, !computerOffline(s.computer), followed);
     return JSON.stringify([s.key, s.name, s.runId, s.terminalConversationId ?? s.conversationId, s.cmd, s.state, s.terminalSupported, s.terminalReported, s.terminalAttachSupported,
       s.terminalAttachReported, !computerOffline(s.computer), followed.value ?? details ?? null]);
   });
-  // Another selection: input stops reaching the previous session before anything is awaited.
-  createEffect(on(() => selected()?.key, () => { terminal.leaveSession(); }, { defer: true }));
+  // A new row or known OpenCode binding withdraws old input before status I/O.
+  createEffect(on(() => {
+    const s = selected();
+    return JSON.stringify(s?.cmd === "opencode"
+      ? [s.key, s.runId, s.terminalConversationId ?? s.conversationId] : [s?.key]);
+  }, () => { terminal.leaveSession(); }, { defer: true }));
+  let terminalStatusRequest = 0;
   createEffect(on(inputs, (input) => {
+    const request = ++terminalStatusRequest;
     const s = selected();
     if (!input || !s) { setTerminalTexts(undefined); void terminal.setTarget(undefined, undefined); return; }
+    const target = { computer: s.computer, name: s.name, run_id: s.runId ?? "",
+      conversation_id: s.terminalConversationId ?? s.conversationId, machine: s.machine };
+    const provider = s.cmd === "opencode" ? "opencode" : undefined;
     const followed = followedFor(s.key);
     void bridge.terminalStatus({
       facts: { cmd: s.cmd, terminal_supported: s.terminalSupported, terminal_reported: s.terminalReported, terminal_attach_supported: s.terminalAttachSupported,
@@ -213,9 +224,9 @@ createRoot(() => {
       details: followed.value ?? detailsFor(s, !computerOffline(s.computer), followed) ?? {},
       state: s.state, online: !computerOffline(s.computer), restored_pending: false, name: s.name, machine: s.machine,
     }).then((status) => {
-      if (selected()?.key !== s.key) return;
+      if (request !== terminalStatusRequest || inputs() !== input) return;
       setTerminalTexts(status);
-      void terminal.setTarget({ computer: s.computer, name: s.name, run_id: s.runId ?? "", conversation_id: s.terminalConversationId ?? s.conversationId, machine: s.machine }, status);
+      void terminal.setTarget(target, status, provider);
     });
   }));
   // Leaving the Sessions page disconnects, and coming back does not connect (SessionsWindow.cpp:1637, QStackedWidget::currentChanged).
@@ -226,22 +237,29 @@ createRoot(() => {
  * lookup the tab uses: it pages the list and shows the tab while the scanned
  * list cannot answer, never on a session a complete list says leads no team.
  * A row whose computer's machine UUID is not known yet waits for it. */
-const teamTabShown = () => {
+const teamTab = () => {
   const row = selected();
-  if (!row || teams.available() !== true) return false;
+  const tab = { id: "team" as const, label: tr("Team"), show: false, leadNotices: 0 };
+  if (!row || teams.available() !== true) return tab;
+  const pinned = navigationTeamFor(row);
   const identity = rowIdentity(row);
-  return !!identity.machine && teams.teamOfSession(identity).state !== "none";
+  const found = pinned ? { state: "lead", team: pinned } : teams.teamOfSession(identity);
+  const summary = found.team ? teams.listed().find((team) => team.id === found.team) : undefined;
+  const board = teams.team();
+  const count = board && board.bar.id === found.team && board.revision >= (summary?.revision ?? 0)
+    ? board.bar.counts.lead_notices : summary?.lead_notices;
+  return { ...tab, show: !!pinned || (!!identity.machine && found.state !== "none"), leadNotices: count ?? 0 };
 };
 
 const tabs = () => {
   const count = processes.view()?.count ?? 0;
   const all = [
     { id: "activity" as const, label: tr("Activity"), show: true },
-    { id: "terminal" as const, label: tr("Terminal"), show: !!terminalTexts()?.supported && !subagentOpen() },
+    { id: "terminal" as const, label: tr("Terminal"), show: selected()?.cmd !== "agy" && !!terminalTexts()?.supported && !subagentOpen() },
     { id: "native" as const, label: tr("Native UI"), show: selected()?.agent === "deepseek" && !subagentOpen() },
     processesTab(flag("processes/enabled"), count),
     { id: "taskview" as const, label: tr("Task View"), show: detailTab() === "taskview" && !!selectedTask() },
-    { id: "team" as const, label: tr("Team"), show: teamTabShown() },
+    teamTab(),
   ];
   const s = selected();
   return s ? detailTabs(s.key, all) : all;
@@ -308,7 +326,11 @@ export function SessionDetail() {
             <div class="work-main">
               <div class="detail-tabs tabs" role="tablist">
                 <For each={tabs().filter((t) => t.show)}>{(t) => (
-                  <button class="tab" role="tab" data-tab={t.id} classList={{ on: detailTab() === t.id }} aria-selected={detailTab() === t.id} onClick={() => { if (t.id === "terminal") terminal.opened(); setDetailTab(t.id); }}>{t.label}</button>
+                  <button class="tab" role="tab" data-tab={t.id} classList={{ on: detailTab() === t.id }} aria-selected={detailTab() === t.id} onClick={() => { if (t.id === "terminal") terminal.opened(); setDetailTab(t.id); }}>{t.label}
+                    <Show when={t.id === "team" && "leadNotices" in t && (t.leadNotices ?? 0) > 0 ? t.leadNotices : 0}>{(count) =>
+                      <span class="tk-tabbadge" data-team-tab-notices title={tr("Unread updates from the lead")}>{Math.min(count(), 200)}{count() > 200 ? "+" : ""}</span>
+                    }</Show>
+                  </button>
                 )}</For>
                 <span class="grow" />
                 <Show when={!inspectorOpen()}><button class="icon-btn small" data-cmd="show-side-panel" aria-label={tr("Show side panel")} data-tip={inspectorHint(tr("Show tasks, plan, agents, details and worktrees"))} data-tip-pos="left" onClick={() => setInspectorOpen(true)}><Icon name="panel-right" size={15} /></button></Show>
@@ -325,7 +347,7 @@ export function SessionDetail() {
                           <p class="qcard-body">{tr("Sign in to DeepSeek to start using this session. Complete sign-in in the official DeepSeek UI, then return here.")}</p>
                           <div class="qcard-actions"><button class="btn small" onClick={() => nativeRoute(selected())()}>{tr("Sign in to DeepSeek…")}</button></div>
                         </div></div></Show>
-                        <HeldMessage /><QueuePanel /><QuestionSlot />
+                        <HeldMessage /><PendingZerusSubmission /><QueuePanel /><QuestionSlot />
                       </Show>
                       <div class="cmp-col"><Composer /></div>
                     </div>

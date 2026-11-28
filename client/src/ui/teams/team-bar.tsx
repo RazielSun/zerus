@@ -1,5 +1,6 @@
-import { For, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Show, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import { tr } from "../../i18n";
+import { openTeamCatalogFromTeam } from "./catalog-navigation";
 import { Icon } from "../lib/icons";
 import { progress, stateLabel, stateTone } from "./team-model";
 import { TeamBarActions } from "./TeamActions";
@@ -13,10 +14,14 @@ export const compactFor = (width: number): "none" | "low" | "high" => (width < 9
 
 export function TeamBar(props: {
   view: TeamView;
+  liveSessions?: number;
   busy: boolean;
   onAction: (kind: string) => void;
+  onSettings?: () => void;
+  settingsBlocked?: boolean;
   /** The strip's width (tests); the strip's own measured width otherwise. */
   width?: number;
+  drawers?: JSX.Element;
 }) {
   const counts = createMemo(() => progress(props.view));
   const [measured, setMeasured] = createSignal(0);
@@ -55,10 +60,18 @@ export function TeamBar(props: {
       </div>
       <span class="mono team-count">{counts().accepted}/{counts().total}</span>
       <span class="team-chips" data-strip-chips>
-        <span class="chip team-chip" title={tr("Active members")}><Icon name="users" size={12} />{tr("%1 active", props.view.bar.counts.members.active)}</span>
+        <span class="chip team-chip"><Icon name="users" size={12} />{tr("Active roster seats (%1)", props.view.bar.counts.members.active)}</span>
+        <Show when={props.liveSessions !== undefined}>
+          <span class="chip team-chip"><Icon name="terminal" size={12} />{tr("Live sessions shown (%1)", props.liveSessions!)}</span>
+        </Show>
         <span class="chip team-chip" title={tr("Open inbox items")}><Icon name="inbox" size={12} />{props.view.bar.counts.inbox === 1 ? tr("%n inbox item", 1) : tr("%n inbox items", props.view.bar.counts.inbox)}</span>
         <span class="chip team-chip" title={tr("Open cards")}><Icon name="layers" size={12} />{props.view.bar.counts.cards === 1 ? tr("%n card", 1) : tr("%n cards", props.view.bar.counts.cards)}</span>
       </span>
+      <button type="button" class="btn ghost small" onClick={() => openTeamCatalogFromTeam(props.view)}>{tr("Catalog")}</button>
+      <Show when={props.onSettings}><button type="button" class="btn small" data-team-settings-open
+        disabled={props.busy || props.settingsBlocked || !["running", "paused"].includes(props.view.bar.status)}
+        onClick={() => props.onSettings?.()}><Icon name="settings" size={12} />{tr("Settings")}</button></Show>
+      {props.drawers}
       <TeamBarActions view={props.view} busy={props.busy} onAction={props.onAction} />
     </header>
   );

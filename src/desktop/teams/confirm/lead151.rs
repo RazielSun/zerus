@@ -6,6 +6,7 @@ use crate::teams::ops::{
     Operation,
 };
 use serde_json::json;
+mod planning;
 
 struct World {
     h: Harness,
@@ -17,7 +18,9 @@ struct World {
 }
 impl World {
     fn new() -> Self {
-        let h = crate::desktop::teams::tests::bound151_fixture();
+        Self::from_harness(crate::desktop::teams::tests::bound151_fixture())
+    }
+    fn from_harness(h: Harness) -> Self {
         let config = crate::config::Config {
             home: h.temp.path().to_string_lossy().into(),
             dir: h.temp.path().join("config"),
@@ -69,6 +72,13 @@ impl World {
     fn restart(&mut self) {
         self.ledger = Ledger::open(self.h.temp.path()).unwrap();
     }
+    fn audit_categories(&self) -> Vec<String> {
+        let db = crate::approval_log::open(&self.h.temp.path().join("approval-audit")).unwrap();
+        let mut query = db.prepare(
+            "SELECT json_extract(question,'$.categories[0]') FROM attempts ORDER BY id"
+        ).unwrap();
+        query.query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+    }
     fn records(&self) -> u32 {
         let db = rusqlite::Connection::open_with_flags(
             self.h.temp.path().join("teams/standing-v1/journal.sqlite3"),
@@ -90,6 +100,12 @@ impl Ports for World {
             member: self.h.store.member(TEAM, "lead").unwrap().unwrap(),
             binding: self.b.clone(),
             preview: true,
+            planning_paused: self
+                .h
+                .store
+                .planning(TEAM)
+                .unwrap()
+                .is_some_and(|p| p.paused),
         })
     }
     fn observe(&mut self, _: &Binding) -> Result<Snapshot> {
@@ -112,8 +128,12 @@ impl Ports for World {
         if !self.ledger.lead_brief_needed(b)? {
             return Ok(None);
         }
-        self.ledger
-            .pending_lead_brief(b, &self.s, &self.h.store.team(TEAM).unwrap().unwrap())
+        self.ledger.pending_lead_brief(
+            b,
+            &self.s,
+            &self.h.store.team(TEAM).unwrap().unwrap(),
+            self.h.store.planning(TEAM).unwrap().as_ref(),
+        )
     }
     fn claim(&mut self, p: &Plan, epoch: &str, now: i64) -> Result<Claim> {
         self.ledger.claim(p, epoch, now)
@@ -130,7 +150,7 @@ impl Ports for World {
     }
     fn audit_begin(&mut self, p: &Plan) -> Result<Audit> {
         let mut db = crate::approval_log::open(&self.h.temp.path().join("approval-audit")).unwrap();
-        let r = crate::approval_log::begin_team(&mut db, &json!({"host":p.binding.machine,"session":p.snapshot.name,"provider":p.binding.agent,"question":p.question}), if p.kind == Kind::Brief { crate::approval_log::TeamKind::Brief } else { crate::approval_log::TeamKind::Resume }).unwrap();
+        let r = crate::approval_log::begin_team(&mut db, &json!({"host":p.binding.machine,"session":p.snapshot.name,"provider":p.binding.agent,"question":p.question}), p.audit_kind()).unwrap();
         assert_eq!(r["eligible"], true);
         Ok(Audit {
             id: r["id"].as_i64().unwrap(),
@@ -163,6 +183,25 @@ impl Ports for World {
             )
             .unwrap();
         Ok(())
+    }
+    fn before_start(&mut self, _: &Plan) {}
+    fn hook_listing(&mut self, _: &Plan) -> Result<String> {
+        Ok("Codex asks you to review hooks it lists".into())
+    }
+    fn notes_owed(&mut self, b: &Binding) -> Result<Vec<Note>> {
+        self.ledger.notes_owed(b)
+    }
+    fn note(&mut self, note: &Note) -> Result<()> {
+        self.h
+            .run(
+                &service(),
+                Operation::NoteConfirmation {
+                    member: note.member.clone(),
+                    text: note.text.clone(),
+                },
+            )
+            .unwrap();
+        self.ledger.note_done(&note.key)
     }
     fn original(
         &mut self,
@@ -214,6 +253,7 @@ fn lead_launch_brief_is_once_across_passes_restart_and_first_conversation() {
     assert_eq!(w.sends.len(), 1);
     assert!(!w.ledger.lead_brief_needed(&w.b).unwrap());
     assert_eq!(w.records(), 1, "no extra brief reservation across passes");
+    assert_eq!(w.audit_categories(), ["team_launch_brief"]);
     assert_eq!(w.h.store.queue(TEAM, 200, None).unwrap().rows, before);
     assert_eq!(w.h.store.task_observation(TEAM, node).unwrap(), observation);
 }
@@ -259,6 +299,7 @@ fn resumed_lead_gets_its_own_brief_once_without_an_extra_launch_brief() {
         3,
         "one launch brief, one resume and one resumed brief"
     );
+    assert_eq!(w.audit_categories(), ["team_launch_brief", "team_resume", "team_resume_brief"]);
 }
 #[test]
 fn unknown_lead_brief_never_replays_after_restart() {
@@ -320,7 +361,7 @@ fn the_startup_audit_is_brief_only_and_keeps_the_exact_request() {
     let mut changed = payload;
     changed["question"]["question_id"] = json!("resume:other");
     assert_eq!(
-        crate::approval_log::begin_team(&mut db, &changed, crate::approval_log::TeamKind::Brief)
+        crate::approval_log::begin_team(&mut db, &changed, crate::approval_log::TeamKind::LaunchBrief)
             .unwrap()["eligible"],
         false
     );
@@ -339,4 +380,47 @@ fn pausing_the_team_does_not_consume_its_initial_lead_brief() {
     w.pass();
     assert_eq!(w.sends.len(), 1);
     assert_eq!(w.records(), 1);
+}
+
+#[test]
+fn swap159_refuses_an_unknown_brief_and_accepts_a_completed_one() {
+    use crate::teams::ops::tests::person;
+    use zerus_team_plan::catalog::AccountChoice;
+    for unknown in [false, true] {
+        let mut w = World::new();
+        w.unknown = unknown;
+        w.pass();
+        let key = w.sends[0].key.clone();
+        let original = w.ledger.get(&key).unwrap().unwrap();
+        w.h.run(
+            &person(),
+            Operation::StopMember {
+                member: "lead".into(),
+            },
+        )
+        .unwrap();
+        let before = w.h.store.member(TEAM, "lead").unwrap();
+        let result = w.h.run(
+            &person(),
+            Operation::SwapMember {
+                member: "lead".into(),
+                agent: "claude".into(),
+                model: "".into(),
+                effort: "".into(),
+                account: AccountChoice::Freest,
+            },
+        );
+        if unknown {
+            let error = result.unwrap_err();
+            assert!(
+                error.message.contains("unknown delivery receipt"),
+                "{error:?}"
+            );
+            assert_eq!(w.h.store.member(TEAM, "lead").unwrap(), before);
+        } else {
+            assert_eq!(result.unwrap().member.as_deref(), Some("lead"));
+        }
+        assert_eq!(w.ledger.get(&key).unwrap().unwrap(), original);
+        assert_eq!(w.sends.len(), 1, "swap replayed the old first send");
+    }
 }

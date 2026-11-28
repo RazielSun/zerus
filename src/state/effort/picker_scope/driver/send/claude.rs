@@ -168,14 +168,17 @@ pub(in crate::state::effort::picker_scope::driver) fn submit(
         pid: record["pid"].as_u64(),
     };
     let terminal = backend::current();
+    // The exact bytes pasted: a composer taller than its view is proved
+    // against them (zerus-33caz).
+    let pasted = String::from_utf8(super::pasted(owner)?).map_err(|_| "Original Send text is not UTF-8")?;
     owner.release_send_root()?;
     loop {
-        let shown = settle::settle_complete(terminal, &claim, deadline)
+        let shown = settle::settle_complete(terminal, &claim, &pasted, deadline)
             .map_err(|_| "Claude's composer never settled; no Enter was pressed")?;
         owner.retake_send_root(deadline)?;
         check_marker(owner, &owner.snapshot()?.0)?;
         observe(owner, context::Kind::SendAfterPaste)?;
-        if settle::still_complete(terminal, &claim, &shown) {
+        if settle::still_complete(terminal, &claim, &pasted, &shown) {
             check_time(deadline)?;
             send_helpers::enter(owner, progress.clone())?;
             break;
@@ -183,8 +186,9 @@ pub(in crate::state::effort::picker_scope::driver) fn submit(
         owner.release_send_root()?;
     }
     owner.release_send_root()?;
-    let proof = settle::confirm(terminal, &claim, transcript, text, pasted_at, deadline)
-        .map_err(|_| "Claude recorded no submission of this message")?;
+    let (proof, witnessed) =
+        settle::confirm_witnessed(terminal, &claim, transcript, text, pasted_at, deadline)
+            .map_err(|_| "Claude recorded no submission of this message")?;
     if !proof.recorded() {
         return Err("Claude recorded no typed message or new enqueue for this send".into());
     }
@@ -194,6 +198,10 @@ pub(in crate::state::effort::picker_scope::driver) fn submit(
     retire(owner, true)?;
     with(owner, |held| {
         held.value["native"] = json!(proof.name());
+        // The exact native input this send saw (zerus-46l1q, review R3-1).
+        if !witnessed.is_null() {
+            held.value["native_input"] = witnessed;
+        }
         Ok(())
     })
 }

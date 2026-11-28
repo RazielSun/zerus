@@ -73,6 +73,52 @@ fn stdin_of(invocation: &Invocation) -> Value {
 const TEAM: &str = "00000000-0000-4000-8000-00000000beef";
 const ID: &str = "11111111-2222-4333-8444-555555555555";
 
+#[test]
+fn draft_actions_keep_the_original_revision_generation_and_node_input() {
+    let row: Value = serde_json::from_str(include_str!(
+        "../../../../../crates/team-plan/fixtures/cli-phase-draft.json"
+    ))
+    .unwrap();
+    let draft = zerus_team_plan::draft::DraftInput {
+        title: row["draft"]["phase"]["title"].as_str().unwrap().into(),
+        barrier: true,
+        nodes: serde_json::from_value(row["draft"]["nodes"].clone()).unwrap(),
+    };
+    for (action, op, generation) in [
+        (
+            TeamAction::SubmitDraftPhase {
+                phase: 1,
+                draft: draft.clone(),
+            },
+            "submit-draft-phase",
+            None,
+        ),
+        (
+            TeamAction::EditDraftPhase {
+                phase: 1,
+                generation: 7,
+                draft: draft.clone(),
+            },
+            "edit-draft-phase",
+            Some(7),
+        ),
+    ] {
+        let call = a_call(TEAM, 12, action);
+        let (invocation, id) = prepare(&call).unwrap();
+        assert_eq!(id, ID);
+        assert_eq!(invocation.args, ["team", op, "--json"]);
+        let input = stdin_of(&invocation);
+        assert_eq!(input["request_id"], ID);
+        assert_eq!(input["expected_revision"], 12);
+        assert_eq!(input["phase"], 1);
+        assert_eq!(input.get("generation").and_then(Value::as_u64), generation);
+        assert_eq!(input["draft"], serde_json::to_value(&draft).unwrap());
+        assert!(input["draft"]["nodes"][0].get("task").is_none());
+    }
+    let call = a_call(TEAM, 12, TeamAction::SubmitDraftPhase { phase: 0, draft });
+    assert!(matches!(prepare(&call), Err(TeamOutcome::Failed { .. })));
+}
+
 fn receipt() -> Value {
     json!({"ok": true, "revision": 17, "actor": {"kind": "person"}, "team": TEAM})
 }
@@ -80,6 +126,38 @@ fn receipt() -> Value {
 #[test]
 fn every_action_names_its_operation() {
     let cases: Vec<(TeamAction, &str)> = vec![
+        (
+            TeamAction::AddMember {
+                role: "developer".into(),
+                agent: "codex".into(),
+                model: "".into(),
+                effort: "".into(),
+                account: Default::default(),
+            },
+            "add-member",
+        ),
+        (
+            TeamAction::SwapMember {
+                member: "m1".into(),
+                agent: "codex".into(),
+                model: "".into(),
+                effort: "".into(),
+                account: Default::default(),
+            },
+            "swap-member",
+        ),
+        (
+            TeamAction::RenameTeam {
+                name: "New name".into(),
+            },
+            "rename-team",
+        ),
+        (
+            TeamAction::SetGoal {
+                goal: "New goal".into(),
+            },
+            "set-goal",
+        ),
         (
             TeamAction::Create {
                 template: "bugfix".into(),
@@ -142,6 +220,7 @@ fn every_action_names_its_operation() {
                 node: 2,
                 role: "developer".into(),
                 pipeline: "reviewed".into(),
+                keep_task_fields: false,
                 deps: Vec::new(),
                 writes: Vec::new(),
                 assignee: None,
@@ -191,7 +270,11 @@ fn every_action_names_its_operation() {
     ];
     // `src/teams/cli/commands.rs` at package 5's fa46dcc08, plus the four
     // member commands its fix round adds.
-    const COMMANDS: [&str; 21] = [
+    const COMMANDS: [&str; 25] = [
+        "add-member",
+        "swap-member",
+        "rename-team",
+        "set-goal",
         "settings",
         "pause",
         "resume",
@@ -442,6 +525,7 @@ fn a_request_that_cannot_be_made_never_runs() {
             node: 1,
             role: "developer".into(),
             pipeline: "reviewed".into(),
+            keep_task_fields: false,
             deps: Vec::new(),
             writes: vec!["/absolute/path".into()],
             assignee: None,
@@ -488,6 +572,7 @@ fn an_outcome_of_each_kind() {
         TeamOutcome::Failed {
             detail: "The team moved.".into(),
             code: "stale_revision".into(),
+            field: None,
             request_id: ID.into(),
         }
     );
@@ -848,6 +933,7 @@ fn a_storage_failure_is_uncertain_with_the_same_request_id() {
         TeamOutcome::Failed {
             detail: "The node is not reported.".into(),
             code: "invalid_state".into(),
+            field: None,
             request_id: ID.into(),
         }
     );
@@ -1124,6 +1210,7 @@ fn a_changed_template_is_a_refusal_the_intent_settles_never_uncertain() {
             TeamOutcome::Failed {
                 detail: "The template changed since it was shown. Review it again.".into(),
                 code: "template_changed".into(),
+                field: None,
                 request_id: ID.into(),
             },
             "exit {code}"
@@ -1167,6 +1254,7 @@ fn a_busy_store_is_a_refusal_nothing_was_written() {
         TeamOutcome::Failed {
             detail: "The team store is busy. Nothing was written; try again.".into(),
             code: "store_busy".into(),
+            field: None,
             request_id: ID.into(),
         }
     );
@@ -1277,6 +1365,7 @@ fn every_action_the_view_sends_is_still_read() {
             node: 2,
             role: "developer".into(),
             pipeline: "reviewed".into(),
+            keep_task_fields: false,
             deps: Vec::new(),
             writes: Vec::new(),
             assignee: None,
@@ -1290,22 +1379,46 @@ fn every_action_the_view_sends_is_still_read() {
 /// Every kind the core reads, as the webview must write it
 /// (`fixtures/action-kinds.json`, which the Team tab's test also reads). The
 /// match below names every variant, so a new one cannot be left out.
-#[test]
-fn the_action_kinds_are_the_shared_list() {
+fn action_kinds() -> Vec<String> {
     fn sample(action: &TeamAction) -> &'static str {
         match action {
-            TeamAction::Create { .. }
+            TeamAction::SetPhaseBarrier { .. }
+            | TeamAction::PausePhase { .. }
+            | TeamAction::ResumePhase { .. }
+            | TeamAction::MovePhase { .. }
+            | TeamAction::SetPhaseAcceptance { .. }
+            | TeamAction::SendBackPhase { .. }
+            | TeamAction::SubmitPhaseCorrections { .. }
+            | TeamAction::EditPhaseCorrections { .. }
+            | TeamAction::ApprovePhaseCorrections { .. }
+            | TeamAction::RejectPhaseCorrections { .. }
+            | TeamAction::UndoPhaseCorrectionRejection { .. }
+            | TeamAction::ApprovePhase { .. }
+            | TeamAction::RejectPhase { .. }
+            | TeamAction::UndoRejectPhase { .. }
+            | TeamAction::AcceptPhase { .. }
+            | TeamAction::Create { .. }
+            | TeamAction::StartPlanning { .. }
+            | TeamAction::SubmitDraftPhase { .. }
+            | TeamAction::EditDraftPhase { .. }
+            | TeamAction::AddMember { .. }
+            | TeamAction::SwapMember { .. }
+            | TeamAction::RenameTeam { .. }
+            | TeamAction::SetGoal { .. }
             | TeamAction::Pause {}
             | TeamAction::Resume {}
             | TeamAction::Stop {}
             | TeamAction::Archive {}
+            | TeamAction::AdvanceBase { .. }
             | TeamAction::PauseMember { .. }
             | TeamAction::ResumeMember { .. }
             | TeamAction::StopMember { .. }
             | TeamAction::ArchiveMember { .. }
+            | TeamAction::ValidationConfig { .. }
             | TeamAction::Settings { .. }
             | TeamAction::Decide { .. }
             | TeamAction::Admit { .. }
+            | TeamAction::SetDeps { .. }
             | TeamAction::Route { .. }
             | TeamAction::Accept { .. }
             | TeamAction::Return { .. }
@@ -1314,20 +1427,170 @@ fn the_action_kinds_are_the_shared_list() {
             | TeamAction::Release { .. }
             | TeamAction::Cancel { .. }
             | TeamAction::Reply { .. }
-            | TeamAction::Ask { .. } => "",
+            | TeamAction::Ask { .. }
+            | TeamAction::AskLead { .. }
+            | TeamAction::LeaveLeadNote { .. }
+            | TeamAction::ReadLeadNotice { .. } => "",
         }
     }
     let member = || "m1".to_owned();
+    let scope = || zerus_team_plan::phase_control::PhaseControlScope::Draft {
+        phase: 1,
+        generation: 1,
+    };
     let samples = vec![
+        TeamAction::SetPhaseBarrier {
+            scope: scope(),
+            barrier: true,
+        },
+        TeamAction::PausePhase {
+            scope: scope(),
+            pause: None,
+            reason: "Review".into(),
+        },
+        TeamAction::ResumePhase {
+            scope: scope(),
+            pause: None,
+        },
+        TeamAction::MovePhase {
+            scope: scope(),
+            relative_to: zerus_team_plan::phase_control::PhaseControlScope::Draft {
+                phase: 3,
+                generation: 1,
+            },
+            placement: zerus_team_plan::phase_control::PhasePlacement::Before,
+        },
+        TeamAction::SetPhaseAcceptance {
+            scope: scope(),
+            acceptance: zerus_team_plan::Acceptance::Person,
+        },
+        TeamAction::SendBackPhase {
+            phase: 1,
+            publication: TEAM.into(),
+            comment: "Revise".into(),
+        },
+        TeamAction::SubmitPhaseCorrections {
+            phase: 1,
+            publication: TEAM.into(),
+            rework: TEAM.into(),
+            draft: zerus_team_plan::draft::DraftInput {
+                title: String::new(),
+                barrier: false,
+                nodes: vec![],
+            },
+        },
+        TeamAction::EditPhaseCorrections {
+            phase: 1,
+            publication: TEAM.into(),
+            rework: TEAM.into(),
+            generation: 1,
+            draft: zerus_team_plan::draft::DraftInput {
+                title: String::new(),
+                barrier: false,
+                nodes: vec![],
+            },
+        },
+        TeamAction::ApprovePhaseCorrections {
+            phase: 1,
+            publication: TEAM.into(),
+            rework: TEAM.into(),
+            generation: 1,
+        },
+        TeamAction::RejectPhaseCorrections {
+            phase: 1,
+            publication: TEAM.into(),
+            rework: TEAM.into(),
+            generation: 1,
+            comment: "Revise".into(),
+        },
+        TeamAction::UndoPhaseCorrectionRejection {
+            phase: 1,
+            publication: TEAM.into(),
+            rework: TEAM.into(),
+            generation: 1,
+            rejection: TEAM.into(),
+        },
+        TeamAction::ApprovePhase {
+            phase: 1,
+            generation: 1,
+            confirm_initial: true,
+        },
+        TeamAction::RejectPhase {
+            phase: 1,
+            generation: 1,
+            comment: "Revise".into(),
+        },
+        TeamAction::UndoRejectPhase {
+            phase: 1,
+            generation: 1,
+            rejection: TEAM.into(),
+        },
+        TeamAction::AcceptPhase {
+            phase: 1,
+            publication: TEAM.into(),
+        },
+        serde_json::from_value::<TeamAction>({
+            let mut value = serde_json::to_value(create(None, Integration::Branch).action).unwrap();
+            value["kind"] = "start_planning".into();
+            value
+        })
+        .unwrap(),
+        TeamAction::SubmitDraftPhase {
+            phase: 1,
+            draft: zerus_team_plan::draft::DraftInput {
+                title: String::new(),
+                barrier: false,
+                nodes: Vec::new(),
+            },
+        },
+        TeamAction::EditDraftPhase {
+            phase: 1,
+            generation: 1,
+            draft: zerus_team_plan::draft::DraftInput {
+                title: String::new(),
+                barrier: false,
+                nodes: Vec::new(),
+            },
+        },
+        TeamAction::AddMember {
+            role: "developer".into(),
+            agent: "claude".into(),
+            model: String::new(),
+            effort: String::new(),
+            account: Default::default(),
+        },
+        TeamAction::SwapMember {
+            member: member(),
+            agent: "codex".into(),
+            model: String::new(),
+            effort: String::new(),
+            account: Default::default(),
+        },
+        TeamAction::RenameTeam {
+            name: "Team".into(),
+        },
+        TeamAction::SetGoal {
+            goal: String::new(),
+        },
         create(None, Integration::Branch).action,
         TeamAction::Pause {},
         TeamAction::Resume {},
         TeamAction::Stop {},
         TeamAction::Archive {},
+        TeamAction::AdvanceBase {
+            commit: "0123456789abcdef0123456789abcdef01234567".into(),
+        },
         TeamAction::PauseMember { member: member() },
         TeamAction::ResumeMember { member: member() },
         TeamAction::StopMember { member: member() },
         TeamAction::ArchiveMember { member: member() },
+        TeamAction::ValidationConfig {
+            selection: zerus_team_plan::validation::Selection {
+                source_digest: "a".repeat(64),
+                digest: "b".repeat(64),
+                override_config: None,
+            },
+        },
         TeamAction::Settings {
             settings: Default::default(),
         },
@@ -1336,10 +1599,15 @@ fn the_action_kinds_are_the_shared_list() {
             decision: "approve".into(),
         },
         TeamAction::Admit { node: 1 },
+        TeamAction::SetDeps {
+            node: 1,
+            deps: Vec::new(),
+        },
         TeamAction::Route {
             node: 1,
             role: "r".into(),
             pipeline: "p".into(),
+            keep_task_fields: false,
             deps: Vec::new(),
             writes: Vec::new(),
             assignee: None,
@@ -1369,6 +1637,13 @@ fn the_action_kinds_are_the_shared_list() {
             generation: 1,
             text: "t".into(),
         },
+        TeamAction::AskLead {
+            text: "Question".into(),
+        },
+        TeamAction::LeaveLeadNote {
+            text: "Note".into(),
+        },
+        TeamAction::ReadLeadNotice { card: 1 },
     ];
     let mut kinds: Vec<String> = samples
         .iter()
@@ -1381,7 +1656,177 @@ fn the_action_kinds_are_the_shared_list() {
         })
         .collect();
     kinds.sort();
+    kinds
+}
+
+#[test]
+#[ignore = "writes the shared action-kind fixture using the typed serializer"]
+fn regenerate_action_kinds() {
+    std::fs::write(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/teams/fixtures/action-kinds.json"),
+        serde_json::to_string_pretty(&action_kinds()).unwrap() + "\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_action_kinds_are_the_shared_list() {
+    let kinds = action_kinds();
     let shared: Vec<String> =
         serde_json::from_str(include_str!("../fixtures/action-kinds.json")).unwrap();
     assert_eq!(kinds, shared);
+}
+
+#[test]
+fn advance_base_requires_confirmation_and_keeps_revision_and_identity() {
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let mut call = a_call(
+        TEAM,
+        7,
+        TeamAction::AdvanceBase {
+            commit: commit.into(),
+        },
+    );
+    let TeamOutcome::Confirm { confirmation } = prepare(&call).unwrap_err() else {
+        panic!("confirmation required")
+    };
+    assert_eq!(confirmation.name, "teamAdvanceBaseConfirm");
+    assert!(confirmation.text.contains(commit));
+    call.confirmed = true;
+    let (invocation, _) = prepare(&call).unwrap();
+    assert_eq!(invocation.args, ["team", "advance-base", "--json"]);
+    let input = stdin_of(&invocation);
+    assert_eq!(input["commit"], commit);
+    assert_eq!(input["request_id"], call.request_id);
+    assert_eq!(input["expected_revision"], 7);
+    assert!(input.get("base_revision").is_none());
+    for invalid in ["HEAD", "main", "0123456", "--all"] {
+        call.action = TeamAction::AdvanceBase {
+            commit: invalid.into(),
+        };
+        assert!(prepare(&call).is_err());
+    }
+}
+
+/// Every confirmation the core asks for, with the call it was asked for
+/// (`fixtures/confirmations.json`, which the window's dialog test reads to
+/// check that its localized words are the core's in English). zerus-63rru.197.
+fn confirmations() -> Vec<Value> {
+    let samples = [
+        TeamAction::AdvanceBase {
+            commit: "0123456789abcdef0123456789abcdef01234567".into(),
+        },
+        TeamAction::SwapMember {
+            member: "m2".into(),
+            agent: "codex".into(),
+            model: "".into(),
+            effort: "".into(),
+            account: Default::default(),
+        },
+        TeamAction::Stop {},
+        TeamAction::Archive {},
+        TeamAction::StopMember {
+            member: "m2".into(),
+        },
+        TeamAction::ArchiveMember {
+            member: "m2".into(),
+        },
+        TeamAction::Cancel {
+            node: 7,
+            reason: "No longer needed".into(),
+        },
+    ];
+    let mut rows = Vec::new();
+    for team_name in ["Fixes", ""] {
+        for action in &samples {
+            let mut call = a_call(TEAM, 7, action.clone());
+            call.team_name = team_name.into();
+            let asked = action
+                .confirmation(&call.team_name)
+                .expect("a destructive action asks first");
+            rows.push(json!({ "call": call, "confirmation": asked }));
+        }
+    }
+    rows
+}
+
+#[test]
+#[ignore = "writes the shared confirmation fixture from the core's own confirmations"]
+fn regenerate_confirmations() {
+    std::fs::write(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/teams/fixtures/confirmations.json"),
+        serde_json::to_string_pretty(&confirmations()).unwrap() + "\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_confirmations_are_the_shared_fixture() {
+    let shared: Vec<Value> =
+        serde_json::from_str(include_str!("../fixtures/confirmations.json")).unwrap();
+    assert_eq!(confirmations(), shared);
+}
+
+/// zerus-63rru.197 (C1, A3): each one-way step says so before it is sent,
+/// and Stop names the step that can be undone.
+#[test]
+fn one_way_confirmations_say_they_cannot_be_undone() {
+    let text = |action: TeamAction| action.confirmation("Fixes").unwrap().text;
+    let stop = text(TeamAction::Stop {});
+    assert!(
+        stop.contains("A stopped team cannot be started again"),
+        "{stop}"
+    );
+    assert!(stop.contains("Pause"), "{stop}");
+    let archive = text(TeamAction::Archive {});
+    assert!(archive.contains("cannot be undone"), "{archive}");
+    assert!(!archive.contains("leaves the list of teams"), "{archive}");
+    let remove = text(TeamAction::ArchiveMember {
+        member: "m2".into(),
+    });
+    assert!(remove.contains("cannot be undone"), "{remove}");
+}
+
+/// zerus-3u5yu (6, mutant rs5 of the #2527 review): a window Route that keeps
+/// the task's fields names none of them itself; the service binds them.
+#[test]
+fn a_route_that_keeps_the_task_fields_names_none_of_them() {
+    let route = |deps: Vec<zerus_team_plan::model::Dep>,
+                 writes: Vec<String>,
+                 assignee: Option<String>| TeamAction::Route {
+        node: 2,
+        role: "developer".into(),
+        pipeline: "reviewed".into(),
+        keep_task_fields: true,
+        deps,
+        writes,
+        assignee,
+    };
+    assert_eq!(route(Vec::new(), Vec::new(), None).check(), Ok(()));
+    let refusal = Err(
+        "A placement edit cannot also change the task's dependencies, write paths or assignee."
+            .to_owned(),
+    );
+    assert_eq!(
+        route(
+            vec![zerus_team_plan::model::Dep {
+                node: 1,
+                kind: zerus_team_plan::model::DepKind::Soft
+            }],
+            Vec::new(),
+            None
+        )
+        .check(),
+        refusal
+    );
+    assert_eq!(
+        route(Vec::new(), vec!["src/example.rs".into()], None).check(),
+        refusal
+    );
+    assert_eq!(
+        route(Vec::new(), Vec::new(), Some("m1".into())).check(),
+        refusal
+    );
 }

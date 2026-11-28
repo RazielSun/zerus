@@ -36,10 +36,21 @@
 //! entry point.
 pub mod action;
 pub mod catalog;
+pub mod catalog_edit;
+pub mod drawers;
+pub mod estimate_comparison;
+pub mod estimate_projection;
+pub mod evidence;
 pub mod model;
+pub mod observed_timing;
 pub mod poller;
+pub mod profile_export;
+pub mod providers;
 pub mod read;
+pub mod recorded_timings;
 mod refusal;
+pub mod settings;
+pub mod timeline;
 pub mod tolerant;
 pub mod view;
 

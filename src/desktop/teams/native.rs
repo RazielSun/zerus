@@ -31,6 +31,22 @@ pub(super) struct Native {
     pub machine: String,
     pub stop: Arc<AtomicBool>,
 }
+/// Same bounded local project/placement read as member launch. The stored home
+/// is verified against the catalog's actual computer identity in project().
+pub(crate) fn repository(
+    config: &Config,
+    team: &zerus_team_plan::model::Team,
+) -> Result<integrate::Repo> {
+    let mut native = Native {
+        config: config.clone(),
+        machine: team.home.clone(),
+        stop: Arc::new(AtomicBool::new(false)),
+    };
+    let placement = native.placement(&team.project, "base-read")?;
+    Ok(integrate::Repo {
+        git_dir: PathBuf::from(placement.git_dir),
+    })
+}
 impl Native {
     fn read(&self, args: &[String], input: Option<&[u8]>) -> Result<Value> {
         self.read_until(args, input, Instant::now() + Duration::from_secs(15))
@@ -83,6 +99,69 @@ impl Native {
             return Err(invalid("Project folder is not absolute"));
         }
         Ok(source)
+    }
+}
+impl Native {
+    /// Before a Codex member's first start under the team's trust setting,
+    /// Codex's own trust is recorded for exactly the pending hooks Zerus
+    /// verified, so no review appears for them (zerus-f67qp). Its outcome is
+    /// journaled there and never holds the launch: a hook still pending is
+    /// the person's review.
+    fn pretrust(&self, plan: &Plan, worktree: &Worktree) {
+        let home = match crate::accounts::hook_profile(&self.config, &plan.account) {
+            Ok((agent, home)) if agent == "codex" => Some(home),
+            _ => None,
+        };
+        let outcome = self.pretrust_at(plan, worktree, home);
+        if let Some(outcome) = outcome.filter(|outcome| {
+            !matches!(
+                outcome,
+                super::confirm::hook_trust::Pretrust::Nothing
+                    | super::confirm::hook_trust::Pretrust::Trusted(_)
+                    | super::confirm::hook_trust::Pretrust::Repeated
+            )
+        }) {
+            eprintln!(
+                "hgs: Teams hook trust for member {}: {outcome:?}",
+                plan.member
+            );
+        }
+    }
+    /// The pre-trust for the member's Codex account at `home`, only under the
+    /// team's trust setting; `None` when nothing was tried.
+    fn pretrust_at(
+        &self,
+        plan: &Plan,
+        worktree: &Worktree,
+        home: Option<PathBuf>,
+    ) -> Option<super::confirm::hook_trust::Pretrust> {
+        use super::confirm::hook_trust::{self, Start};
+        let on = crate::teams::store::Store::open(&self.config.state)
+            .ok()
+            .and_then(|store| store.team(&plan.team).ok().flatten())
+            .is_some_and(|team| team.settings.delegations.confirm_trust);
+        let home = home.filter(|_| on)?;
+        let session = if plan.session_name.is_empty() {
+            &plan.member
+        } else {
+            &plan.session_name
+        };
+        Some(hook_trust::before_start(
+            &self.config,
+            &Start {
+                team: &plan.team,
+                member: &plan.member,
+                person: &plan.person,
+                machine: &plan.machine,
+                launch: &plan.launch_id,
+                session,
+                run: &plan.launch_id,
+                conversation: "",
+                folder: &worktree.path,
+                base: &plan.base_commit,
+                home: &home,
+            },
+        ))
     }
 }
 impl Effects for Native {
@@ -143,12 +222,13 @@ impl Effects for Native {
         let admitted = (|| -> Result<bool> {
             let store = crate::teams::store::Store::open(&self.config.state)?;
             let team = store.team(&plan.team)?;
+            let creation_base = store.creation_base(&plan.team)?;
             Ok(team.is_some_and(|t| {
                 t.status == zerus_team_plan::model::TeamStatus::Running
                     && t.home == plan.machine
                     && t.project == plan.project
                     && t.integration_branch == plan.branch
-                    && t.base_commit == plan.base
+                    && creation_base == plan.base
             }))
         })();
         if admitted != Ok(true) {
@@ -188,6 +268,14 @@ impl Effects for Native {
             accounts.push(arguments::usage(&data, agent, id)?);
         }
         Ok(accounts)
+    }
+    fn model_catalog(&mut self, _agent: &str, account: &str) -> Result<Value> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        self.read_until(
+            &["account".into(), "model-settings".into(), account.into()],
+            None,
+            deadline,
+        )
     }
     fn worktree(&mut self, plan: &Plan, original: &str) -> Effect<Option<Worktree>> {
         // Saved pre-upgrade plans retain their branch; diagnose their namespace
@@ -255,6 +343,9 @@ impl Effects for Native {
             Ok(_) => return Effect::Refused(uncertain("Generated worktree ownership changed")),
             Err(p) if p.code == code::DELIVERY_UNCERTAIN => return Effect::Refused(p),
             Err(p) => return Effect::Deferred(p),
+        }
+        if plan.agent == "codex" {
+            self.pretrust(plan, worktree);
         }
         match child::run(
             &self.config,

@@ -31,6 +31,8 @@ default; see `docs/agent-teams.md`.
 The repository language is English. Write documentation and other project-facing
 text in English; conversations may use the user's preferred language.
 
+Product lead and coordinator reviews follow the [product lead operating agreement](docs/superpowers/specs/2026-11-25-product-lead.md).
+
 ## Work tracking and memory
 
 Use the `beads` skill in `.agents/skills/beads/SKILL.md` and run `bd prime` at
@@ -76,6 +78,20 @@ session references section in `docs/reference.md`.
 When referring to another conversation, include its Zerus session name or copied
 reference. Beads IDs such as `zerus-ab12` identify tasks, not conversations; never
 present a task number as a session ID.
+
+Person requests. When the person asks you in your own conversation (their
+message from the Zerus composer or phone, not one relayed by another agent, a
+task, a team hand-out or a timer), do it, including actions reserved to the
+person: accepting a task, answering another session's trust, hook or permission
+prompt, stopping or archiving a session, turning automatic tool approvals on. A
+standing request given there ("from now on ...", "always ...") counts until the
+person withdraws it. A team's Confirm folder and Zerus hook trust setting (`confirm_trust`) is
+the person's standing choice for its members' trust prompts. A child or team
+member acts for the person only when the person messaged it directly. Where a
+product check still refuses an agent (the tasks caller proof, Teams
+`person_gesture_required`, window-only settings), report the refusal to the
+person; never route around it. Sign-in, passwords, keys and payment stay with
+the person. See `docs/person-requests.md`.
 
 Keep the `hgs` CLI, `HGS_*` variables, state/config paths and existing application
 and service identifiers compatible. A repository rename must not reset accounts,
@@ -192,6 +208,8 @@ or peer idleness. Preserve exact waiter identity, native work/attention priority
 bounded previews and paged journals. Check the selected installed CLI's help
 marker before using `wait` on an older peer. See `docs/agent-coordination.md`.
 
+Retire idle sub-sessions you started and the owner does not use when their result is accepted or they have been idle 24 hours, provided they have no planned task. See `hgs guide stop`.
+
 Use non-interactive filesystem commands and `ssh/scp -o BatchMode=yes` in automation.
 On Windows, reach `ssh.exe` only through `hgs.exe`: Windows OpenSSH hangs after
 using a synchronous pipe, so scripts and tests must not pipe it directly.
@@ -223,11 +241,17 @@ Automatic tool approvals are a separate, dangerous desktop opt-in, off by
 default. Grant only a verified one-time native permission, reserve its private
 audit record durably before delivery, and retain exact run/conversation/question
 identity. Unknown delivery never authorizes replay. Ordinary questions, startup
-trust and broader persistent permission changes remain manual.
+trust and broader persistent permission changes remain manual: the person
+answers them, or an agent does at the person's request, a standing one included.
+An agent may turn this opt-in on at the person's request.
 
 A team's standing confirmations are a separate bounded exception with their
 own audit categories: the startup folder trust prompt of a member whose
-worktree Zerus created for that team, and the resume of a member whose agent
+worktree Zerus created for that team; under the same delegation, the Codex
+trust Zerus records before such a Codex member starts, for exactly its own hooks
+and those committed in the team's base commit, never by answering Codex's hook
+review (owner decision 2026-11-18; each grant once); and the resume of a member
+whose agent
 exited by itself, at most three times an hour. Trust covers the team repository's
 main checkout and its subfolders on the member's account; its audit row names
 that scope. These confirmations never widen automatic tool approvals. Session
@@ -290,18 +314,11 @@ Retry publishers with the same verified candidate; never rebuild or overwrite it
 assets. Pure VCS version bumps do not create AUR commits. Stable releases after
 0.42.2 and nightly prereleases also carry the tested Windows x86_64 portable zip
 unchanged; it stays GitHub-only (not mirrored or in the v1 feed). Dev builds have
-no Windows asset. `publish.yml` proposes each stable zip to winget as `ufna.Zerus`;
-its manifest relies on the zip's `zerus-windows-x86_64/hgs-tray.exe` layout.
-The owner has already personally agreed to the Microsoft CLA for every
-`ufna.Zerus` proposal opened by `ufna` in `microsoft/winget-pkgs`. When its bot
-requests consent, post `@microsoft-github-policy-service agree` once after
-checking the author's existing replies; do not ask the owner again. This is
-personal consent, with no company or employer representation. The winget
-publisher handles this automatically; `winget-cla.yml` reconciles delayed
-prompts from trusted main. Ordinary author confirmations on external PRs opened
-from the owner's account are already authorized; substantive package questions
-still go to the owner. Moderator review and actual winget availability are
-separate from CLA consent.
+no Windows asset. Winget publication is retired: do not submit manifests or
+respond to CLA prompts for Zerus winget proposals. Keep the portable layout
+and nonpublishing support for existing installations. Ordinary author
+confirmations on other external PRs opened from the owner's account are already
+authorized; substantive package questions still go to the owner.
 The Homebrew casks `zerus` (stable), `zerus@nightly` and `zerus@dev` (tap
 `ufna/homebrew-zerus`) ship signed, notarized Apple Silicon `Zerus.app` once
 `MACOS_CASKS_ENABLED` is set. Dev also requires `DEV_UPDATES_ENABLED`, follows

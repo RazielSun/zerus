@@ -8,18 +8,42 @@ import kotlin.math.abs
 data class OutgoingMessage(val requestId: String, val target: Target, val text: String,
     val attachments: List<Attachment>, val createdAt: Double, val status: String = "sending",
     val submittedAt: Double = 0.0, val submittedText: String = "", val error: String = "",
-    val deliveryDismissed: Boolean = false, val sendIntent: SendIntent? = null, val sendReceiptProof: SendReceiptProof? = null, val sendCorrelation: SendCorrelation? = null, val coverage: OutgoingCoverage? = null) {
-    fun recover() = if (status == "sending") copy(status = "uncertain", error = "Delivery was interrupted. Check its receipt before sending again.", deliveryDismissed = false) else this
-    fun belongsTo(current: Target): Boolean = target == current || target.resolvesTo(current)
+    val deliveryDismissed: Boolean = false, val sendIntent: SendIntent? = null, val sendReceiptProof: SendReceiptProof? = null, val sendCorrelation: SendCorrelation? = null, val coverage: OutgoingCoverage? = null,
+    val nativeSendIntent: NativeSendIntent? = null, val nativeSendProof: NativeSendProof? = null) {
+    fun recover() = if (status == "sending" || nativeSendIntent!=null && status in setOf("submitted","recorded") && !NativeSendOutcome.confirmed(this)) copy(status = "uncertain", error = "Delivery was interrupted. Check its receipt before sending again.", deliveryDismissed = false) else this
+    fun belongsTo(current: Target): Boolean {
+        val needsProof = target.sessionId.isBlank() && current.sessionId.isNotBlank()
+        val candidate = if (needsProof) target.copy(sessionId = current.sessionId) else target
+        if (!candidate.sameDurableIdentity(current) && !candidate.resolvesTo(current)) return false
+        if (!needsProof) return true
+
+        // Only the original retained intent can bind a legacy row to a UUID.
+        // Keep the saved row and wire intent intact across Rename and first input.
+        val id = if (nativeSendIntent != null) {
+            if (hasOriginalSendIdentity) return false
+            nativeSendIntent.boundSessionId(this)
+        } else {
+            originalSendIntent()?.let { SendReceiptRecovery.boundSessionId(this, it) }
+        }
+        return id == current.sessionId
+    }
     val blocksSending get() = status == "sending" || status == "uncertain" && !deliveryDismissed
 }
 
 /** Only the initial blank conversation can acquire an identity under the same verified run. */
-fun Target.resolvesTo(current: Target): Boolean = agentId.isBlank() && current.agentId.isBlank() && archiveId.isBlank() && current.archiveId.isBlank() && conversation.isBlank() && current.conversation.isNotBlank() &&
-    connectionId == current.connectionId && computerId == current.computerId && session == current.session && run == current.run
+fun Target.resolvesTo(current: Target): Boolean =
+    agentId.isBlank() && current.agentId.isBlank() && archiveId.isBlank() && current.archiveId.isBlank() &&
+        run.isNotBlank() && conversation.isBlank() && current.conversation.isNotBlank() &&
+        copy(conversation = current.conversation).sameDurableIdentity(current)
 
 /** The entire draft -> immutable outbox -> empty composer transition is one encrypted commit. */
 data class MessageState(val drafts: List<Draft> = emptyList(), val outgoing: List<OutgoingMessage> = emptyList(), val pickerDraft: Draft? = null, val pickerId: String = "", val contextOperations: List<ContextOperation> = emptyList(), val sessionActions: List<SessionAction> = emptyList(), val conversationIndex: List<IndexedConversation> = emptyList(), val terminalBuffers:List<TerminalBuffer> = emptyList(), val machineAliases:List<MachineAlias> = emptyList(), val machineColors:List<MachineColorOverride> = emptyList(), val speechAppliedIds:List<String> = emptyList()) {
+    internal fun hasPendingSessionAction(target: Target) =
+        sessionActions.any { it.blocksSending && it.target.sameDurableIdentity(target) }
+
+    internal fun hasPendingAttachmentSelection(target: Target) =
+        pickerDraft?.target?.sameDurableIdentity(target) == true
+
     fun action(action: SessionAction): MessageState {
         val next = sessionActions.filterNot { it.requestId == action.requestId } + action
         // Only confirmed scheduled apply children enter the terminal retention pool.
@@ -33,22 +57,25 @@ data class MessageState(val drafts: List<Draft> = emptyList(), val outgoing: Lis
         val next = contextOperations.filterNot { it.requestId == operation.requestId } + operation
         return copy(contextOperations = next.filter { it.blocksSending } + next.filterNot { it.blocksSending }.takeLast(50))
     }
-    fun enqueue(draft: Draft, requestId: String, at: Double, sendIntent: SendIntent? = null): MessageState {
-        require(draft.target.archiveId.isBlank()) { "Archived conversations are read-only." }
+    fun enqueue(draft: Draft, requestId: String, at: Double, sendIntent: SendIntent? = null,
+        nativeSendIntent: NativeSendIntent? = null, currentTarget: Target = draft.target): MessageState {
+        require(draft.target.sameDurableIdentity(currentTarget)) { "The selected conversation changed. The original draft remains saved." }
+        require(currentTarget.archiveId.isBlank()) { "Archived conversations are read-only." }
         require(draft.detachedId.isBlank() && draft.questionId.isBlank() && draft.status == "editing") { "Review this draft before sending." }
         require(draft.text.isNotBlank() || draft.attachments.isNotEmpty()) { "Write a message or attach a file." }
         require(draft.text.toByteArray(Charsets.UTF_8).size <= 65_536) { "Messages can contain at most 64 KiB of text." }
-        require(sessionActions.none { it.target == draft.target && it.blocksSending }) { "Resolve the pending session action first." }
-        require(contextOperations.none { ContextPolicies.sameSessionRun(it.target, draft.target) && it.blocksSending }) { "Check the pending context command before sending." }
-        require(outgoing.none { it.belongsTo(draft.target) && it.blocksSending }) { "Check the previous delivery before sending again." }
-        require(pickerDraft?.target != draft.target) { "Wait for the selected files to finish importing." }
+        require(!hasPendingSessionAction(currentTarget)) { "Resolve the pending session action first." }
+        require(contextOperations.none { ContextPolicies.sameSessionRun(it.target, currentTarget) && it.blocksSending }) { "Check the pending context command before sending." }
+        require(outgoing.none { it.belongsTo(currentTarget) && it.blocksSending }) { "Check the previous delivery before sending again." }
+        require(!hasPendingAttachmentSelection(currentTarget)) { "Wait for the selected files to finish importing." }
         require(outgoing.none { it.requestId == requestId }) { "This request already exists." }
         val current = drafts.find { it.key == draft.key }
         require(current == null || current.revision == draft.revision) { "The draft changed. Review it before sending." }
         AttachmentPolicy.selection(draft.attachments)
-        val message = OutgoingMessage(requestId, draft.target, draft.text, draft.attachments.toList(), at, sendIntent=sendIntent)
+        val message = OutgoingMessage(requestId, currentTarget, draft.text, draft.attachments.toList(), at, sendIntent=sendIntent, nativeSendIntent=nativeSendIntent)
         require(sendIntent==null || SendReceiptRecovery.matches(message,sendIntent)) { "The saved message intent changed before transport." }
-        val cleared = draft.copy(text = "", attachments = emptyList(), revision = UUID.randomUUID().toString(), generation = UUID.randomUUID().toString(), updatedAt = (at * 1000).toLong())
+        require(nativeSendIntent==null || sendIntent==null && nativeSendIntent.matches(message)) { "The saved message intent changed before transport." }
+        val cleared = draft.copy(target = currentTarget, text = "", attachments = emptyList(), revision = UUID.randomUUID().toString(), generation = UUID.randomUUID().toString(), updatedAt = (at * 1000).toLong())
         return copy(drafts = drafts.filterNot { it.key == draft.key } + cleared, outgoing = outgoing + message)
     }
     fun resolveConversation(from: Target, to: Target): MessageState {
@@ -71,9 +98,10 @@ data class MessageState(val drafts: List<Draft> = emptyList(), val outgoing: Lis
 }
 
 object MessageCodec {
-    fun target(value: JSONObject) = Target(value.getString("computer"), value.getString("session"), value.getString("run"), value.getString("conversation"), value.getString("connection"), value.string("archive"), value.string("agent"), value.string("parent_conversation"))
+    fun target(value: JSONObject) = Target(value.getString("computer"), value.getString("session"), value.getString("run"), value.getString("conversation"), value.getString("connection"), value.string("archive"), value.string("agent"), value.string("parent_conversation"), value.string("session_id"))
     fun targetJson(target: Target) = JSONObject().put("connection", target.connectionId).put("computer", target.computerId)
         .put("session", target.session).put("run", target.run).put("conversation", target.conversation).also {
+            if (target.sessionId.isNotBlank()) it.put("session_id", target.sessionId)
             if (target.archiveId.isNotBlank()) it.put("archive", target.archiveId)
             if (target.agentId.isNotBlank()) it.put("agent",target.agentId).put("parent_conversation",target.parentConversation)
         }
@@ -89,7 +117,9 @@ object MessageCodec {
         if(value.has("send_intent")) SendIntent.decode(value.getJSONObject("send_intent")) else null,
         if(value.has("send_receipt_proof")) SendReceiptProof.decode(value.getJSONObject("send_receipt_proof")) else null,
         if(value.has("send_correlation")) SendCorrelation(value.getJSONObject("send_correlation").toString()) else null,
-        if(value.has("coverage")) OutgoingCoverage.decode(value.getJSONObject("coverage")) else null).recover()
+        if(value.has("coverage")) OutgoingCoverage.decode(value.getJSONObject("coverage")) else null,
+        if(value.has("native_send_intent")) NativeSendIntent.decode(value.getJSONObject("native_send_intent")) else null,
+        if(value.has("native_send_proof")) NativeSendProof(value.getString("native_send_proof")) else null).recover()
     fun outgoingJson(message: OutgoingMessage) = targetJson(message.target).put("request", message.requestId).put("text", message.text)
         .put("attachments", JSONArray(message.attachments.map(Attachment::toJson))).put("created", message.createdAt).put("status", message.status)
         .put("submitted", message.submittedAt).put("submitted_text", message.submittedText).put("error", message.error)
@@ -98,6 +128,8 @@ object MessageCodec {
             message.sendReceiptProof?.let { value.put("send_receipt_proof",it.json()) }
             message.sendCorrelation?.let { value.put("send_correlation",it.json()) }
             message.coverage?.let { value.put("coverage",it.json()) }
+            message.nativeSendIntent?.let { value.put("native_send_intent",it.json()) }
+            message.nativeSendProof?.let { value.put("native_send_proof",it.canonical) }
         }
     private fun contextOperation(value: JSONObject): ContextOperation {
         val operation = value.getString("operation")
@@ -141,10 +173,10 @@ object ConversationMerge {
             // Exact receipt-backed read evidence reconciles its own request.
             // OpenCode dates queued prompts by delivery, outside the time window.
             // Text/time matching below is only presentation deduplication.
-            val confirmed=message.status in listOf("submitted","recorded")
+            val confirmed=message.status in listOf("submitted","recorded") && (message.nativeSendIntent==null || NativeSendOutcome.confirmed(message))
             fun named(source: String) = result.indices.firstOrNull { index -> index !in used && result[index].role == "You" &&
                 result[index].source == source && result[index].requestId.isNotBlank() && result[index].requestId == message.requestId }
-            var match = named("hgs_delivery") ?: named("opencode_native")
+            var match = if(message.nativeSendIntent!=null && !confirmed) null else named("hgs_delivery") ?: named("opencode_native")
             val nativeId=SendReceiptRecovery.exactNativeId(message)
             if(match==null && nativeId.isNotEmpty()) match=result.indices.singleOrNull { index -> index !in used && result[index].role=="You" &&
                 result[index].inheritedFrom.isEmpty() && result[index].source==message.originalSendIntent()?.value()?.string("provider")+"_native" && result[index].nativeMessageId==nativeId }

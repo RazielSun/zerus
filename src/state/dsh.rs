@@ -5,6 +5,8 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
 use std::process::{Command, Stdio};
+#[cfg(not(unix))]
+use std::time::Instant;
 // The native host's socket and start (see `rpc` and `ensure_host`).
 #[cfg(unix)]
 use std::{
@@ -19,8 +21,12 @@ pub(in crate::state) mod host_identity;
 #[cfg(unix)]
 mod shell_identity;
 pub(crate) mod witness;
+mod outbox;
+pub(super) use outbox::{send_when_idle, status as outbox_status, valid_message_id as outbox_message_id};
 mod answer;
 pub(in crate::state) mod dispatch_lock;
+pub(in crate::state) mod retirement;
+pub(in crate::state) mod native_archives;
 #[cfg(all(test, unix))]
 pub(super) use host_identity::record_running_for_test;
 #[cfg(all(test, unix))]
@@ -50,6 +56,8 @@ pub(crate) enum HostCheck {
     Outside,
     /// A recorded host is an ancestor.
     Under,
+    /// A native DeepSeek host is above the caller without its native record.
+    Unregistered,
     /// The ancestry or a record could not be verified: refused like `Under`,
     /// with the sentence that names the path and how to clear it.
     Unverified(String),
@@ -60,6 +68,9 @@ pub(crate) enum HostCheck {
 pub(crate) fn host_check() -> HostCheck {
     #[cfg(unix)]
     {
+        if !matches!(host_identity::unregistered::ancestor(), Ok(false)) {
+            return HostCheck::Unregistered;
+        }
         let found: std::result::Result<Option<Host>, Refusal> = hosted_ancestor();
         match found {
             Ok(None) => HostCheck::Outside,
@@ -83,10 +94,13 @@ impl HostCheck {
             HostCheck::Under => Some(host_identity::recorded::UNDER_HOST.to_owned()),
             #[cfg(not(unix))]
             HostCheck::Under => None,
+            HostCheck::Unregistered => Some(UNREGISTERED_HOST.to_owned()),
             HostCheck::Unverified(sentence) => Some(sentence),
         }
     }
 }
+
+pub(crate) const UNREGISTERED_HOST: &str = "This command runs under an unregistered DeepSeek agent host and cannot prove its own session. A hosted tool call never acts as the person or as its launching session. Start a new host with Zerus when convenient; this resident host has been left running.";
 
 /// The sentence that refuses this command as an agent session and as the
 /// person, or `None` outside every recorded host.
@@ -390,7 +404,7 @@ fn lifecycle_state(answer: &Value) -> Result<bool> {
 /// The process serving a connected host socket, as the kernel recorded it,
 /// and only when it runs as this user.
 #[cfg(target_os = "linux")]
-fn host_peer(stream: &UnixStream) -> Option<u32> {
+pub(super) fn host_peer(stream: &UnixStream) -> Option<u32> {
     use std::os::fd::AsRawFd;
     let mut credentials: libc::ucred = unsafe { std::mem::zeroed() };
     let mut size = std::mem::size_of_val(&credentials) as libc::socklen_t;
@@ -411,7 +425,7 @@ fn host_peer(stream: &UnixStream) -> Option<u32> {
     .then_some(credentials.pid as u32)
 }
 #[cfg(target_os = "macos")]
-fn host_peer(stream: &UnixStream) -> Option<u32> {
+pub(super) fn host_peer(stream: &UnixStream) -> Option<u32> {
     use std::os::fd::AsRawFd;
     let (mut uid, mut gid): (libc::uid_t, libc::gid_t) = (0, 0);
     // SAFETY: a connected Unix socket and two writable identifiers.
@@ -466,6 +480,9 @@ const HOST_UNAVAILABLE: &str = "DeepSeek host is unavailable; resume the session
 /// end handler, so a request cut short never runs: a definite refusal
 /// (zerus-1wchz, pinned by `the_bridge_runs_only_a_newline_terminated_request`).
 const INCOMPLETE: &str = "The DeepSeek host never received a complete request";
+const PREPARE_FILES_RPC: &str = "prepare-files";
+const FILE_PREPARATION_UNCONFIRMED: &str =
+    "DeepSeek did not confirm attachment preparation. No message was sent.";
 #[cfg(unix)]
 fn rpc(record: &Value, method: &str, params: Value) -> Result<Value> {
     rpc_within(record, method, params, Duration::from_secs(35))
@@ -507,14 +524,32 @@ fn exchange(
         writeln!(socket, "{}", json!({"method":method,"params":params}))
     })()
     .map_err(|e| format!("{INCOMPLETE}: {e}"))?;
+    // Losing the reply to an upload does not lose the reply to a prompt.
+    // This call cannot offer a message, and runs before the pending receipt.
+    let unreadable_reply = |detail: String| {
+        if method == PREPARE_FILES_RPC {
+            FILE_PREPARATION_UNCONFIRMED.to_owned()
+        } else {
+            detail
+        }
+    };
     let mut response = String::new();
     BufReader::new(socket.take(32 * 1024 * 1024))
         .read_line(&mut response)
-        .map_err(|e| format!("Native request delivery uncertain: {e}"))?;
+        .map_err(|e| unreadable_reply(format!("Native request delivery uncertain: {e}")))?;
     let response: Value = serde_json::from_str(&response)
-        .map_err(|e| format!("Invalid native response; delivery uncertain: {e}"))?;
+        .map_err(|e| unreadable_reply(format!("Invalid native response; delivery uncertain: {e}")))?;
     if response["ok"] != true {
-        return Err(string(&response, "error").into());
+        let reason = string(&response, "error");
+        if method == PREPARE_FILES_RPC {
+            // An upload service's own uncertainty must not look like a lost
+            // message acknowledgement to older composers reading stderr.
+            if reason.is_empty() || reason.to_ascii_lowercase().contains("delivery uncertain") {
+                return Err(FILE_PREPARATION_UNCONFIRMED.into());
+            }
+            return Err(format!("DeepSeek attachment preparation failed. No message was sent. {reason}"));
+        }
+        return Err(reason.into());
     }
     Ok(response["value"].clone())
 }
@@ -933,6 +968,17 @@ fn new_binding(name: &str, cwd: &Path, launch_id: Option<&str>) -> Value {
         "created":now(),"launch_id":launch_id,"paused":false})
 }
 
+// A launch or explicit restore owns the checkout verified for this run.
+// An archive may carry an earlier nonce even after the checkout was recreated.
+fn capture_worktree(record: &mut Value, cwd: &Path) {
+    if let Some(owner) = worktree_lifecycle::for_folder(cwd) {
+        record["worktree_owner"] = owner;
+        record["launch_dir"] = json!(cwd);
+    } else {
+        record.as_object_mut().unwrap().remove("worktree_owner");
+    }
+}
+
 /// A new session's binding exactly as `launch` builds and saves it, with no
 /// host started or asked: the Teams caller proof's tests take their binding
 /// from this component (zerus-63rru.28).
@@ -980,6 +1026,7 @@ pub(crate) fn launch(
         if record != observed {
             return Err("DeepSeek binding changed before launch; refresh and retry".into());
         }
+        if retirement::ready(&mut record)? { return Ok(()); }
         let mut expected = record.clone();
         ensure_host(&record)?;
         create_session_with(&mut record, |record| {
@@ -1008,9 +1055,11 @@ pub(crate) fn launch(
     let config = crate::config::Config::load().map_err(|e| e.message)?;
     let defaults = crate::accounts::launch_selection(&config, "dsh").map_err(|e| e.message)?;
     let mut record = new_binding(name, &cwd, launch_id);
+    capture_worktree(&mut record, &cwd);
     if let Some(parent) = parent {
         record["parent"] = parent;
     }
+    placement::prepare(&mut record, &cwd);
     ensure_host(&record)?;
     let (generation, mode) = create_session(&mut record)?;
     if let Some((model, effort)) = defaults {
@@ -1065,6 +1114,102 @@ pub(crate) fn snapshots() -> Result<Vec<Value>> {
         out.push(value);
     }
     Ok(out)
+}
+
+/// Compact caller-supplied rows, one host reply per bounded page. Never inventory bindings.
+pub(in crate::state) fn listing_records(
+    records: &[Value],
+    deadline: Instant,
+) -> Result<Vec<Value>> {
+    if records.is_empty() {
+        return Ok(Vec::new());
+    }
+    let preferences = notifications::load();
+    let mut hosts = BTreeMap::new();
+    let mut rows = Vec::new();
+    let mut bytes = 0;
+    for record in records {
+        let key = string(record, "agent_home").to_owned();
+        if !hosts.contains_key(&key) {
+            if hosts.len() >= 32 {
+                return Err("Native listing host budget exceeded".into());
+            }
+            hosts.insert(
+                key.clone(),
+                listing_rpc(record, "list", json!({}), deadline).unwrap_or(Value::Null),
+            );
+        }
+        let list = &hosts[&key];
+        let mut row = snapshot_with(record, list, &mut |method, params| {
+            listing_rpc(record, method, params, deadline)
+        });
+        notifications::enrich(
+            &mut row,
+            preferences.as_ref(),
+            journal::journal_name(record),
+        );
+        bytes += serde_json::to_vec(&row)
+            .map_err(|error| error.to_string())?
+            .len();
+        if bytes > 512 << 10 {
+            return Err("Native listing response budget exceeded; use a smaller page".into());
+        }
+        rows.push(row);
+    }
+    Ok(rows)
+}
+#[cfg(unix)]
+fn listing_rpc(record: &Value, method: &str, params: Value, deadline: Instant) -> Result<Value> {
+    use std::io::{Read, Write};
+    let remaining = || {
+        deadline
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+            .ok_or("Native listing deadline exceeded")
+    };
+    let mut socket =
+        crate::platform::connect_unix(&host_dir(record).join("host.sock"), remaining()?)
+            .map_err(|_| HOST_UNAVAILABLE)?;
+    let request = format!("{}\n", json!({"method":method,"params":params}));
+    let mut rest = request.as_bytes();
+    while !rest.is_empty() {
+        socket
+            .set_write_timeout(Some(remaining()?))
+            .map_err(|error| error.to_string())?;
+        let n = socket.write(rest).map_err(|error| error.to_string())?;
+        if n == 0 {
+            return Err("Native listing request ended".into());
+        }
+        rest = &rest[n..];
+    }
+    let mut response = Vec::new();
+    let mut chunk = [0; 4096];
+    loop {
+        socket
+            .set_read_timeout(Some(remaining()?))
+            .map_err(|error| error.to_string())?;
+        let count = socket.read(&mut chunk).map_err(|error| error.to_string())?;
+        if count == 0 {
+            return Err("Native listing response ended".into());
+        }
+        response.extend_from_slice(&chunk[..count]);
+        if response.len() > 2 << 20 {
+            return Err("Native listing response exceeds its bound".into());
+        }
+        if let Some(end) = response.iter().position(|byte| *byte == b'\n') {
+            remaining()?;
+            let reply: Value =
+                serde_json::from_slice(&response[..end]).map_err(|error| error.to_string())?;
+            if reply["ok"] != true {
+                return Err("Native listing unavailable".into());
+            }
+            return Ok(reply["value"].clone());
+        }
+    }
+}
+#[cfg(not(unix))]
+fn listing_rpc(_: &Value, _: &str, _: Value, _: Instant) -> Result<Value> {
+    Err(UNSUPPORTED.into())
 }
 
 /// The same listing projection, without opening every saved DeepSeek binding.
@@ -1521,8 +1666,16 @@ fn native_events(records: &Value) -> Vec<Value> {
         if typ == "AgentMessage" {
             last_answer = Some(events.len());
         }
-        events.push(json!({"type":typ,"agent_id":"","seq":e["seq"].as_i64().unwrap_or(0)+1,"at":e["time"].as_f64().unwrap_or(0.0)/1000.0,
-            "detail":detail,"tool":tool,"source":"dsh_native","message_id":data["message"]["id"]}));
+        let mut event = json!({"type":typ,"agent_id":"","seq":e["seq"].as_i64().unwrap_or(0)+1,"at":e["time"].as_f64().unwrap_or(0.0)/1000.0,
+            "detail":detail,"tool":tool,"source":"dsh_native","message_id":data["message"]["id"]});
+        if kind == "user/message" && data["source"]["kind"] == "user"
+            && session_id::canonical(string(&data["source"], "rpcId"))
+            && outbox_message_id(string(data, "id"))
+        {
+            event["dsh_request_id"] = data["source"]["rpcId"].clone();
+            event["dsh_message_id"] = data["id"].clone();
+        }
+        events.push(event);
     }
     events
 }
@@ -1626,17 +1779,17 @@ pub(super) fn fork(
     scope: Option<&session_action::Scope>,
 ) -> Result<String> {
     let (_session, mut record) = dispatch_lock::acquire(name)?;
-    let expected = record.clone();
-    let _guard = lock(Some(&root().join("dsh/bindings.lock")))?;
-    if binding(name)? != expected {
-        return Err("DeepSeek binding changed before fork".into());
-    }
     if let Some(scope) = scope { scope.check(&record)?; }
     if expected_run.is_some_and(|id| id != string(&record, "run_id"))
         || expected_conversation.is_some_and(|id| id != string(&record, "conversation_id"))
     {
         return Err("source session changed; refresh before forking".into());
     }
+    if dry && retirement::pending(&record) { return Err(retirement::RESTORE_PENDING.into()); }
+    retirement::ready(&mut record)?;
+    let expected = record.clone();
+    let _guard = lock(Some(&root().join("dsh/bindings.lock")))?;
+    if binding(name)? != expected { return Err("DeepSeek binding changed before fork".into()); }
     // An archived session's name is free for a new one, as for other agents.
     let mut occupied: std::collections::BTreeSet<String> = binding_records().iter()
         .chain(records()?.iter())
@@ -1793,25 +1946,32 @@ fn schedule_item(entry: &Value) -> Value {
 
 /// Official DeepSeek Schedule tasks of one exact session: list them, or with
 /// `--json` delete, edit (native compare-and-set) or read delivery history.
-fn schedules(name: &str, record: &Value, args: &[String]) -> Result<Value> {
-    if record["permissions_pending"] == true && args.iter().any(|arg| arg == "--json") {
-        return Err("Resume this DeepSeek session to finish permission setup before managing its schedules".into());
-    }
+fn schedules(record: &Value, args: &[String]) -> Result<Value> {
+    let request = if args.iter().any(|arg| arg == "--json") {
+        if record["permissions_pending"] == true {
+            return Err("Resume this DeepSeek session to finish permission setup before managing its schedules".into());
+        }
+        let request = checked_request(record)?;
+        if !["delete", "update", "history"].contains(&string(&request, "action")) {
+            return Err("Choose delete, update or history".into());
+        }
+        Some(request)
+    } else {
+        None
+    };
     let ping = rpc(record, "ping", json!({}))?;
     if !supports(&ping, "schedules") { return Err(OLDER_ADAPTER.into()); }
-    let identity = json!({"name":name,"run_id":record["run_id"],"conversation_id":record["conversation_id"]});
+    let identity = json!({"name":record["name"],"run_id":record["run_id"],"conversation_id":record["conversation_id"]});
     let unavailable = "Native Schedule is not enabled for this DeepSeek profile; enable Automation tasks in Native UI Plugins";
-    if !args.iter().any(|arg| arg == "--json") {
+    let Some(request) = request else {
         let listed = rpc(record, "schedules", json!({"sessionId":record["conversation_id"],"action":"list"}))?;
         if listed["available"] != true { return Err(unavailable.into()); }
         let mut output = identity;
         output["generation"] = listed["generation"].clone();
         output["items"] = json!(listed["items"].as_array().into_iter().flatten().map(schedule_item).collect::<Vec<_>>());
         return Ok(output);
-    }
-    let request = checked_request(record)?;
+    };
     let action = string(&request, "action");
-    if !["delete", "update", "history"].contains(&action) { return Err("Choose delete, update or history".into()); }
     if request["expected_generation"] != ping["generation"] { return Err("DeepSeek host changed; refresh schedules".into()); }
     let mut params = json!({"sessionId":record["conversation_id"],"action":action,"generation":ping["generation"],"id":request["id"]});
     for (from, to) in [("expected", "expected"), ("title", "title"), ("prompt", "prompt"), ("change", "change"), ("limit", "limit"), ("before", "before")] {
@@ -1845,8 +2005,7 @@ pub(crate) fn inspect_processes(name: &str) -> Result<Value> {
     inspect_with_processes(name, None, true, false)
 }
 /// `hgs inspect NAME` options: the subagent, whether to list processes and whether to name the current read.
-/// Native DeepSeek has no archives, so `--archive` is refused rather than answered with the live session
-/// (zerus-a4mub.33), as reference details refuse it.
+/// Archived reads select the saved archive before provider dispatch.
 fn inspect_options(args: &[String]) -> Result<(Option<&str>, bool, bool)> {
     if args.iter().any(|arg| arg == "--archive") {
         return Err("DeepSeek archives are unavailable".into());
@@ -1945,6 +2104,10 @@ fn inspect_record(name: &str, record: &Value, agent_id: Option<&str>, include_pr
     let mut events = native_events(&inspected["page"]["records"]);
     let process_snapshot=if include_processes { processes::dsh_snapshot(&record,&inspected) } else { Value::Null };
     for event in &mut events {
+        if agent_id.is_none() && event["dsh_request_id"].is_string() {
+            event["conversation_id"] = record["conversation_id"].clone();
+            event["run_id"] = record["run_id"].clone();
+        }
         let source=inspected["page"]["records"].as_array().into_iter().flatten().map(|v|&v["event"]).find(|e|e["seq"]==event["seq"]);
         if let Some(source)=source {
             let call=source["data"].get("callId").or_else(||source["data"]["message"].get("toolCallId"));
@@ -1975,19 +2138,38 @@ fn inspect_record(name: &str, record: &Value, agent_id: Option<&str>, include_pr
     result["history_truncated"] = inspected["page"]["hasMore"].clone();
     result["host_generation"] = inspected["generation"].clone();
     let ping=rpc("ping",json!({})).unwrap_or(Value::Null);
+    if agent_id.is_none() && ping["outboxSend"] == true && ping["generation"] == inspected["generation"]
+        && !string(&ping, "generation").is_empty()
+    {
+        result["guarded_idle_send"] = json!(true);
+        result["dsh_outbox_supported"] = json!(true);
+        result["dsh_outbox_ready"] = json!(inspected["outboxReady"] == true);
+        if ping["outboxQueueSend"] == true {
+            result["dsh_busy_outbox_supported"] = json!(true);
+            result["dsh_busy_outbox_ready"] = json!(inspected["outboxQueueReady"] == true);
+        }
+    }
     result["terminal_supported"]=json!(false);
     result["terminal_reason"]=json!(backend::DEEPSEEK_TERMINAL.text());
-    result["allowed_actions"]=if agent_id.is_none() && ping["sessionActions"]==true && ping["generation"]==inspected["generation"] {
+    let restoring = retirement::pending(&record);
+    result["allowed_actions"]=if !restoring && agent_id.is_none() && ping["sessionActions"]==true && ping["generation"]==inspected["generation"] {
         inspected["lifecycleActions"].clone()
     } else {json!([])};
-    result["action_reasons"]=json!({"archive":"Native DeepSeek has no archive lifecycle API","fork":"Native DeepSeek has no fork lifecycle API",
-        "terminate":"Use Pause for this native DeepSeek session","restore":"Native DeepSeek has no archive lifecycle API",
+    result["action_reasons"]=json!({"archive":"Archive requires a confirmed stopped DeepSeek session","fork":"Native DeepSeek has no fork lifecycle API",
+        "terminate":"Requires a supported resident adapter and its owned handle",
         "pause":"Requires a supported resident adapter and its owned handle","resume":"Requires a supported resident adapter and a stopped session",
         "rename":"Requires the supported resident scoped adapter","forget":"Requires a supported resident adapter and its owned handle"});
+    if let Some(actions) = result["allowed_actions"].as_array_mut() {
+        if inspected["live"] == false && actions.iter().any(|action| action == "resume") {
+            actions.extend([json!("archive"), json!("terminate")]);
+        } else if inspected["live"] == true && actions.iter().any(|action| action == "forget") {
+            actions.push(json!("terminate"));
+        }
+    }
     let fork_reason = if agent_id.is_some() { "Fork the parent DeepSeek session" } else { fork_reason(&record, &ping, &inspected) };
-    result["fork_supported"] = json!(fork_reason.is_empty());
-    result["fork_reason"] = json!(fork_reason);
-    if fork_reason.is_empty() {
+    result["fork_supported"] = json!(!restoring && fork_reason.is_empty());
+    result["fork_reason"] = json!(if restoring { retirement::RESTORE_PENDING } else { fork_reason });
+    if !restoring && fork_reason.is_empty() {
         if let Some(actions) = result["allowed_actions"].as_array_mut() { actions.push(json!("fork")); }
         result["action_reasons"].as_object_mut().unwrap().remove("fork");
     } else {
@@ -2066,7 +2248,14 @@ fn inspect_record(name: &str, record: &Value, agent_id: Option<&str>, include_pr
     if agent_id.is_none() && record.get("account_defaults").is_some() {
         result["account_defaults"] = record["account_defaults"].clone();
     }
-    if agent_id.is_none() { notifications::enrich(&mut result, notifications::load().as_ref(), journal::journal_name(&record)); }
+    if agent_id.is_none() {
+        notifications::enrich(
+            &mut result,
+            notifications::load().as_ref(),
+            journal::journal_name(&record),
+        );
+        question_routing::enrich(&mut result, question_routing::load().as_ref());
+    }
     if let Some(current) = read.and_then(|read| current_read_of(name, &record, read, &inspected)) {
         result["current_read"] = current;
     }
@@ -2127,7 +2316,7 @@ fn question_cards(record: &Value, inspected: &Value) -> Vec<Value> {
         })).collect::<Vec<_>>();
         let hash=format!("{:x}",Sha256::digest(json!([inspected["generation"],q]).to_string().as_bytes()));
         json!({"question_id":q["id"],"question_hash":hash,"tool_call_id":q["id"],"run_id":record["run_id"],"conversation_id":record["conversation_id"],
-            "agent_id":"main","source":"dsh_native","approval":q["approval"]==true,"can_answer":true,"answer_transport":"native_dsh","questions":items})
+            "agent_id":"main","source":"dsh_native","blocking":q["blocking"]==true && q["approval"]==false,"approval":q["approval"]==true,"can_answer":true,"answer_transport":"native_dsh","questions":items})
     }).collect()
 }
 
@@ -2200,27 +2389,31 @@ fn interrupt_refusal(error: String) -> String {
     }
 }
 
-/// The native content of a message request: its text, interleaved with its
-/// image attachments and their references, in order.
+/// Text, inline images and files in composer order. Native file receipts are
+/// prepared separately for the exact destination before offering the prompt.
 fn message_content(request: &Value) -> Result<Vec<Value>> {
     let text = string(request, "text");
     if text.len() > 65536 {
         return Err("Message exceeds 64 KiB".into());
     }
-    let files = request["attachments"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
+    let files = match &request["attachments"] {
+        Value::Null => &[][..],
+        Value::Array(files) if files.len() <= 8 => files,
+        Value::Array(_) => return Err("At most 8 attachments are allowed".into()),
+        _ => return Err("Invalid attachments".into()),
+    };
+    if files.iter().any(|file| {
+        !file["name"].as_str().is_some_and(|name| name.len() <= 1024)
+            || !file["mime"].as_str().is_some_and(|mime| !mime.is_empty() && mime.len() <= 255)
+            || !(file["reference"].is_null() || file["reference"].is_string())
+    }) {
+        return Err("Invalid DeepSeek attachment metadata".into());
+    }
     let references = files
         .iter()
         .map(|f| string(f, "reference"))
         .collect::<Vec<_>>();
     attachments::validate_references(&references)?;
-    for file in &files {
-        if !["image/png", "image/jpeg", "image/webp", "image/gif"].contains(&string(file, "mime")) {
-            return Err("This DeepSeek composer supports image attachments; use the native UI for other files".into());
-        }
-    }
     let mut content = Vec::new();
     for part in attachments::ordered_parts(text, &references) {
         match part {
@@ -2234,7 +2427,11 @@ fn message_content(request: &Value) -> Result<Vec<Value>> {
                 if !references[index].is_empty() && !text.contains(references[index]) {
                     content.push(json!({"type":"text","text":references[index]}));
                 }
-                content.push(json!({"type":"image","mediaType":file["mime"],"data":file["data_base64"],"name":file["name"]}));
+                if ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(&string(file, "mime")) {
+                    content.push(json!({"type":"image","mediaType":file["mime"],"data":file["data_base64"],"name":file["name"]}));
+                } else {
+                    content.push(json!({"type":"file","data":file["data_base64"],"name":file["name"]}));
+                }
             }
         }
     }
@@ -2242,6 +2439,41 @@ fn message_content(request: &Value) -> Result<Vec<Value>> {
         return Err("Message is empty".into());
     }
     Ok(content)
+}
+
+fn has_file_parts(content: &[Value]) -> bool {
+    content.iter().any(|part| part["type"] == "file")
+}
+
+fn prepare_files(
+    record: &Value,
+    capabilities: &Value,
+    content: &mut [Value],
+    prepare: impl FnOnce(Value) -> Result<Value>,
+) -> Result<Option<Value>> {
+    let parts: Vec<_> = content.iter_mut().filter(|part| part["type"] == "file").collect();
+    if parts.is_empty() {
+        return Ok(None);
+    }
+    let generation = &capabilities["generation"];
+    if capabilities["fileAttachments"]["root"] != true || string(capabilities, "generation").is_empty() {
+        return Err("This DeepSeek host does not support file attachments through Zerus".into());
+    }
+    let files: Vec<_> = parts.iter().map(|part| json!({"data":part["data"],"name":part["name"]})).collect();
+    let answer = prepare(json!({"sessionId":record["conversation_id"],"generation":generation,"files":files}))?;
+    let receipts = answer["receipts"].as_array().filter(|receipts| receipts.len() == parts.len())
+        .ok_or("DeepSeek file preparation did not confirm every attachment")?;
+    if answer["generation"] != *generation || answer["sessionId"] != record["conversation_id"]
+        || receipts.iter().enumerate().any(|(index, receipt)| {
+            !receipt.as_str().is_some_and(session_id::canonical) || receipts[..index].contains(receipt)
+        })
+    {
+        return Err("DeepSeek file preparation did not match this conversation".into());
+    }
+    for (part, receipt) in parts.into_iter().zip(receipts) {
+        *part = json!({"type":"file","receiptId":receipt});
+    }
+    Ok(Some(generation.clone()))
 }
 fn checked_request(record: &Value) -> Result<Value> {
     let mut bytes = Vec::new();
@@ -2269,11 +2501,18 @@ pub(super) fn session_action(
     new_name: Option<&str>,
     scope: &session_action::Scope,
 ) -> Result<()> {
+    if matches!(action, "archive" | "terminate") {
+        return retirement::dispatch(action, &[name.to_owned()], Some(scope)).map(|_| ());
+    }
     if !["pause", "resume", "rename", "forget"].contains(&action) {
         return Err("This native DeepSeek adapter has no archive lifecycle API".into());
     }
     let (_session, mut record) = dispatch_lock::acquire(name)?;
     scope.check(&record)?;
+    if retirement::ready(&mut record)? && action == "resume" {
+        scope.result_record(&record);
+        return Ok(());
+    }
     let expected = record.clone();
     if let Some(new) = new_name {
         let old: Vec<_> = name.split('/').collect();
@@ -2306,21 +2545,10 @@ pub(super) fn session_action(
             PROVIDER.prepare_label(&record, new_name.unwrap())
         })?;
     }
-    let ping = rpc(&record, "ping", json!({}))?;
-    if ping["sessionActions"] != true {
-        return Err(
-            "The resident DeepSeek adapter lacks scoped lifecycle; it was left running".into(),
-        );
-    }
-    let inspected = rpc(
-        &record,
-        "inspect",
-        json!({"sessionId":record["conversation_id"],"includeProcesses":false}),
-    )?;
-    if ping["generation"] != inspected["generation"]
-        || !inspected["lifecycleActions"]
-            .as_array()
-            .is_some_and(|values| values.iter().any(|value| value == action))
+    let inspected = supported_lifecycle_view(&record)?;
+    if !inspected["lifecycleActions"]
+        .as_array()
+        .is_some_and(|values| values.iter().any(|value| value == action))
     {
         return Err("This action is unavailable for the exact native DeepSeek handle".into());
     }
@@ -2330,26 +2558,19 @@ pub(super) fn session_action(
         "dsh",
     )
     .map_err(|e| e.message)?;
-    scope.changing();
-    let answer = rpc(
+    native_lifecycle_action(
         &record,
-        "session-action",
-        json!({"sessionId":record["conversation_id"],"generation":inspected["generation"],
-        "action":action,"title":new_name.map(|name|name.rsplit('/').next().unwrap()),"permissionMode":mode}),
-    )?;
-    if answer["sessionId"] != record["conversation_id"] || answer["action"] != action {
-        return Err("DeepSeek lifecycle acknowledgement did not match".into());
-    }
-    if answer["generation"] != inspected["generation"] {
-        return Err("DeepSeek host changed during lifecycle handoff".into());
-    }
-    if answer["status"] == "failed" {
-        scope.unchanged();
-        return Err(string(&answer, "error").into());
-    }
-    if answer["status"] != "completed" {
-        return Err("DeepSeek lifecycle handoff was not confirmed".into());
-    }
+        action,
+        &inspected,
+        json!({"title":new_name.map(|name|name.rsplit('/').next().unwrap()),"permissionMode":mode}),
+        Some(scope),
+    )
+    .map_err(|error| {
+        if error.definite {
+            scope.unchanged();
+        }
+        error.message
+    })?;
     dispatch_lock::transaction(name, &expected, || {
         if action == "rename" && new_name != Some(name) && exists(new_name.unwrap()) {
             return Err("The destination session already exists".into());
@@ -2390,14 +2611,75 @@ pub(super) fn session_action(
     })
 }
 
+fn supported_lifecycle_view(record: &Value) -> Result<Value> {
+    let ping = rpc(record, "ping", json!({}))?;
+    if ping["sessionActions"] != true || string(&ping, "generation").is_empty() {
+        return Err("The resident DeepSeek adapter lacks scoped lifecycle; it was left running".into());
+    }
+    let inspected = rpc(
+        record,
+        "inspect",
+        json!({"sessionId":record["conversation_id"],"includeProcesses":false}),
+    )?;
+    if ping["generation"] != inspected["generation"] {
+        return Err("DeepSeek host changed before lifecycle handoff".into());
+    }
+    Ok(inspected)
+}
+
+struct NativeLifecycleError {
+    message: String,
+    definite: bool,
+}
+
+fn native_lifecycle_action(
+    record: &Value,
+    action: &str,
+    inspected: &Value,
+    mut params: Value,
+    scope: Option<&session_action::Scope>,
+) -> std::result::Result<(), NativeLifecycleError> {
+    params["sessionId"] = record["conversation_id"].clone();
+    params["generation"] = inspected["generation"].clone();
+    params["action"] = json!(action);
+    if let Some(scope) = scope {
+        scope.changing();
+    }
+    let answer = rpc(record, "session-action", params).map_err(|message| {
+        let definite = message == HOST_UNAVAILABLE || message.starts_with(INCOMPLETE);
+        NativeLifecycleError { message, definite }
+    })?;
+    let uncertain = |message: &str| NativeLifecycleError { message: message.into(), definite: false };
+    if answer["sessionId"] != record["conversation_id"] || answer["action"] != action {
+        return Err(uncertain("DeepSeek lifecycle acknowledgement did not match"));
+    }
+    if answer["generation"] != inspected["generation"] {
+        return Err(uncertain("DeepSeek host changed during lifecycle handoff"));
+    }
+    match answer["status"].as_str() {
+        Some("completed") => Ok(()),
+        Some("failed") => Err(NativeLifecycleError { message: string(&answer, "error").into(), definite: true }),
+        _ => Err(uncertain("DeepSeek lifecycle handoff was not confirmed")),
+    }
+}
+
 pub(crate) fn dispatch(command: &str, args: &[String]) -> Result<i32> {
+    if matches!(command, "archive" | "terminate") {
+        return retirement::dispatch(command, args, None);
+    }
     let name = args.first().ok_or("Choose a DeepSeek session")?;
-    let (_session, mut record) = if !["inspect", "exists", "schedules"].contains(&command) {
+    let (session, mut record) = if !["inspect", "exists", "schedules"].contains(&command) {
         let (guard, record) = dispatch_lock::acquire(name)?;
         (Some(guard), record)
     } else {
         (None, binding(name)?)
     };
+    if session.is_some() {
+        if args.iter().any(|arg| arg == "--dry-run") && retirement::pending(&record) {
+            return Err(retirement::RESTORE_PENDING.into());
+        }
+        if retirement::ready(&mut record)? && command == "resume" { return Ok(0); }
+    }
     let mut expected = record.clone();
     match command {
         "inspect" => {
@@ -2421,7 +2703,6 @@ pub(crate) fn dispatch(command: &str, args: &[String]) -> Result<i32> {
             if command == "send" {
                 let agent_id = string(&request, "agent_id");
                 let text = string(&request, "text");
-                let content = message_content(&request)?;
                 let receipt_path = root()
                     .join("dsh/receipts")
                     .join(format!("{}.json", string(&request, "request_id")));
@@ -2447,7 +2728,11 @@ pub(crate) fn dispatch(command: &str, args: &[String]) -> Result<i32> {
                     }
                     return Err("Delivery uncertain: this message may already be in DeepSeek. Check Activity before sending it again".into());
                 }
+                let mut content = message_content(&request)?;
                 if !agent_id.is_empty() {
+                    if has_file_parts(&content) {
+                        return Err("DeepSeek child conversations support image attachments only".into());
+                    }
                     let child = inspect(name, Some(agent_id))?;
                     if child["send_supported"] != true {
                         return Err("This child cannot accept messages; it must be continuable with a live parent".into());
@@ -2466,8 +2751,15 @@ pub(crate) fn dispatch(command: &str, args: &[String]) -> Result<i32> {
                         "Sign in to DeepSeek in the native UI before sending a message".into(),
                     );
                 }
+                let staged = attachments::prepare_native(&request)?;
+                let file_generation = prepare_files(&record, &readiness, &mut content, |params| {
+                    rpc(&record, PREPARE_FILES_RPC, params)
+                })?;
+                // The Teams actor checked idle for this lead. Queue at the
+                // native turn boundary if a new turn started since that read.
+                let mode = if request["only_when_idle"] == true { "queue" } else { "steer" };
                 receipt["digest"] = json!(digest);
-                receipt["attachments"] = attachments::stage_native(&request)?;
+                receipt["attachments"] = staged.keep();
                 receipt["text"] = json!(text);
                 receipt["submitted_text"] = json!(text);
                 receipt["submitted_at"] = json!(now());
@@ -2480,11 +2772,11 @@ pub(crate) fn dispatch(command: &str, args: &[String]) -> Result<i32> {
                 }
                 receipt_index::persist(&receipt_path, &receipt)?;
                 if agent_id.is_empty() {
-                    rpc(
-                        &record,
-                        "send",
-                        json!({"sessionId":record["conversation_id"],"requestId":request["request_id"],"content":content,"mode":"steer","expectedCompactionId":request["expected_compaction_id"]}),
-                    )?;
+                    let mut params = json!({"sessionId":record["conversation_id"],"requestId":request["request_id"],"content":content,"mode":mode,"expectedCompactionId":request["expected_compaction_id"]});
+                    if let Some(generation) = file_generation {
+                        params["generation"] = generation;
+                    }
+                    rpc(&record, "send", params)?;
                 } else {
                     rpc(
                         &record,
@@ -2601,7 +2893,7 @@ pub(crate) fn dispatch(command: &str, args: &[String]) -> Result<i32> {
             dispatch_lock::transaction(name, &expected, || remove(&record))?;
         }
         "exists" => return Ok(0),
-        "schedules" => println!("{}", schedules(name, &record, &args[1..])?),
+        "schedules" => println!("{}", schedules(&record, &args[1..])?),
         _ => {
             return Err(format!(
                 "{command} is not supported for native DeepSeek sessions yet"
@@ -3261,6 +3553,38 @@ mod question_identity_tests {
 #[cfg(test)]
 mod notification_tests {
     use super::*;
+    #[test]
+    fn only_positive_ordinary_host_proof_marks_a_question_as_blocking() {
+        let record = json!({"run_id":"run","conversation_id":"session-A"});
+        let q = json!({"id":"native-call","approval":false,"blocking":true,"questions":[{
+            "id":"choice","question":"Pick one","options":[{"label":"First"}]}]});
+        let card = |q: &Value| {
+            question_cards(
+                &record,
+                &json!({"generation":"host","pendingQuestions":[q]}),
+            )
+            .remove(0)
+        };
+        let original = card(&q);
+        assert_eq!(original["blocking"], true);
+        for (key, value) in [
+            ("blocking", Value::Null),
+            ("blocking", json!(false)),
+            ("blocking", json!("true")),
+            ("approval", json!(true)),
+            ("approval", Value::Null),
+        ] {
+            let mut changed = q.clone();
+            changed[key] = value;
+            let card = card(&changed);
+            assert_eq!(card["blocking"], false, "{key}");
+            assert_eq!(
+                card["can_answer"], true,
+                "manual availability stays independent"
+            );
+            assert_ne!(card["question_hash"], original["question_hash"]);
+        }
+    }
     #[test]
     fn notification_baseline_observes_only_inspect_and_list_with_matching_generation() {
         let record = json!({"name":"dsh/test/session","backend":"dsh","conversation_id":"session-A","run_id":"run-A"});

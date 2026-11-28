@@ -64,7 +64,7 @@ fn read(
             reason: "damaged",
         }));
     };
-    if task.execution_managed() {
+    if task.execution_managed() || task.cutover_seal()?.is_some() {
         return Ok(Ok(Mode::Managed));
     }
     Ok(match gate {
@@ -88,7 +88,10 @@ pub(crate) fn admit<R>(
 ) -> Result<Admission<R>> {
     match expected {
         None => admit_attempt(config, net, project, uuid, deadline, reserve),
-        Some(mode) => admit_matching(config, net, project, uuid, deadline, Some(mode), reserve),
+        Some(mode) => admit_matching(
+            config, net, project, uuid, deadline, AttemptKind::Start(mode),
+            |admitted, task, _| reserve(admitted, task),
+        ),
     }
 }
 

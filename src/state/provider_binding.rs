@@ -21,6 +21,12 @@ impl Provider {
     pub(super) fn native_caller(self, native: &str, home: &Path) -> Result<Option<Value>> {
         native_identity::find(self, native, home)
     }
+    /// A lifecycle writer already holding this provider's binding lock can
+    /// require complete, bounded identity coverage without changing indexes.
+    pub(super) fn native_identity_locked(self, native: &str, home: &Path) -> Result<Option<Value>> {
+        native_identity::read_locked(self, native, home)
+    }
+
     pub(super) fn named(name: &str) -> Option<Self> {
         match name.split('/').next() {
             Some("dsh") => Some(Self::DeepSeek),
@@ -240,7 +246,9 @@ impl Provider {
         let references = worktree_references::Scope::publishing(record)?;
         let before = native_identity::before_write(self);
         if let Some(references) = &references { references.verify()?; }
-        atomic(&path, &record.to_string())?;
+        super::listing_metadata::write_at(&root(), &path, record, |publication| {
+            storage::atomic_observed(&path, &record.to_string(), publication)
+        })?;
         if let Some(references) = &references { references.verify()?; }
         // A write the index could not record stays unaccounted: the next
         // lookup sees an unaccounted change instead of a clean ledger

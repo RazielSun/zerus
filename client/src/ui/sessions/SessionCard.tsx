@@ -2,9 +2,11 @@ import { TeamStrip } from "./TeamStrip";
 import type { TeamSummary } from "../../store/teams";
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { steadyTitle } from "../lib/steady-title";
+import { FavoriteMark } from "./FavoriteMark";
 import { tr, trNoop } from "../../i18n";
 import { AGENT_LABEL, Icon } from "../lib/icons";
-import { computerFresh, computerOffline } from "../../store/catalog";
+import { terminal } from "../../store/terminal";
+import { catalog, computerFresh, computerOffline } from "../../store/catalog";
 import { quietAttention, visibleUnreadReply } from "../../store/attention";
 import { optionalQuestionCount, optionalQuestionCountText } from "./optional-questions";
 import { now } from "../../store/ui";
@@ -40,11 +42,22 @@ function elapsed(s: Session): number | undefined {
 const CAPTIONS = new Set<string>([
   trNoop("Agent exited"), trNoop("Archived"), trNoop("Background"), trNoop("Compacting"), trNoop("Connecting"), trNoop("Error"),
   trNoop("Interrupted"), trNoop("Model unavailable"), trNoop("Needs approval"), trNoop("Needs attention"), trNoop("Needs input"),
-  trNoop("Not tracked"), trNoop("Paused"), trNoop("Provider error"), trNoop("Ready"), trNoop("Retrying"), trNoop("Scheduled"),
+  trNoop("Not tracked"), trNoop("Paused"), trNoop("Provider error"), trNoop("Ready"), trNoop("Request blocked by provider"), trNoop("Retrying"), trNoop("Scheduled"),
+  trNoop("Session availability unverified"),
   trNoop("Sign in"), trNoop("Sign in required"), trNoop("Starting"), trNoop("Status unknown"), trNoop("Waiting for a task"), trNoop("Stopped"),
   trNoop("Using a tool"), trNoop("Waiting for acceptance"), trNoop("Waiting for result"), trNoop("Waiting to retry"), trNoop("Warming cache"), trNoop("Working"),
 ]);
 export const captionText = (caption: string) => (CAPTIONS.has(caption) ? tr(caption) : caption);
+
+/** The provider's idle availability and this window's own attach are separate
+ * from active work. An unavailable/offline row has no current client claim. */
+export function openCodeAvailabilityCaption(s: Session): string | undefined {
+  if (s.cmd !== "opencode" || s.state !== "running" || s.status !== "ready" || s.activity !== "idle"
+    || s.phase !== "idle" || !s.terminalAttachSupported || !s.runId || !s.conversationId
+    || s.draft || s.unread || s.reviewLater || computerOffline(s.computer)) return;
+  return terminal.openCodeAttached(s.computer, s.runId, s.conversationId)
+    ? tr("Terminal attached") : tr("Available conversation");
+}
 
 /** The Qt caption (SessionPresentation::status) with the Working clock, as Qt shows it. */
 /**
@@ -54,9 +67,10 @@ export const captionText = (caption: string) => (CAPTIONS.has(caption) ? tr(capt
  */
 export function statusCaption(s: Session, seconds = true): string {
   if (statusOf(s) === "offline") return tr("Offline");
+  if (verifiedRunningAfterRefusal(s)) return tr("Session running");
   if (s.status === "ready" && s.draft) return tr("Draft");
   const worked = elapsed(s);
-  if (worked === undefined) return captionText(s.caption);
+  if (worked === undefined) return openCodeAvailabilityCaption(s) ?? captionText(s.caption);
   const h = Math.floor(worked / 3600), m = Math.floor((worked % 3600) / 60), sec = worked % 60;
   return `${captionText(s.caption)} (${h ? `${h}h ${m}m` : seconds ? `${m}m ${String(sec).padStart(2, "0")}s` : `${m}m`})`;
 }
@@ -75,10 +89,15 @@ export type BadgeKind =
 
 export function badgeKind(s: Session): BadgeKind {
   const status = statusOf(s);
+  if (verifiedRunningAfterRefusal(s)) return "neutral";
   if (status === "attention") return quietAttention(s) ? "muted-attention" : "attention";
   // A supervised child's error is its parent's to handle: gray, like its other requests (zerus-rxz9k).
   if (status === "error" && s.quiet && !s.muted) return "muted-attention";
-  if (status === "error" || status === "working" || status === "background") return status;
+  if (status === "error") return status;
+  // The person's Mark needs attention is part of Qt's Attention role
+  // (SessionsWindowRows.cpp:181): ahead of work, grey only when muted, like the edge.
+  if (s.reviewLater) return s.muted ? "muted-attention" : "attention";
+  if (status === "working" || status === "background") return status;
   if (s.draft && status !== "offline") return "draft";
   if (visibleUnreadReply(s, computerFresh(s.computer))) return quietAttention(s) ? "muted-unread" : "unread";
   if (status === "scheduled" || status === "waiting" || status === "paused") return status;
@@ -88,7 +107,7 @@ export function badgeKind(s: Session): BadgeKind {
 // Edge mark: attention/error > draft > unread; muted rows turn it grey.
 export function emphasis(s: Session): string | undefined {
   const status = statusOf(s);
-  if (quietAttention(s) && !(s.quiet && !s.muted && s.reviewLater) && (status === "attention" || visibleUnreadReply(s, computerFresh(s.computer)))) return "muted";
+  if (quietAttention(s) && !(s.quiet && !s.muted && s.reviewLater) && (status === "attention" || s.reviewLater || visibleUnreadReply(s, computerFresh(s.computer)))) return "muted";
   if (status === "attention" || s.reviewLater) return "attention";
   if (status === "error") return s.quiet && !s.muted ? "muted" : "error";
   if (s.draft) return "draft";
@@ -125,6 +144,7 @@ const PROVIDER_GLYPH: Record<AgentKind, string> = {
   claude: Array.from({ length: 8 }, (_, i) => `<path transform="rotate(${i * 45} 6 6)" d="M6 8V11"/>`).join(""),
   kimi: `<path d="M3 2V10M3 6L9 2M3 6L9 10"/>`,
   opencode: `<path d="M4 3L1 6L4 9M8 3L11 6L8 9"/>`,
+  agy: `<path d="M1.5 9l3-4.5a1.8 1.8 0 0 1 3 0L10.5 9"/>`,
   codex: `<path d="M2 3L5 6L2 9M7 9H10"/>`,
   deepseek: `<path d="M2 3L5 6L2 9M7 9H10"/>`,
   sh: `<path d="M2 3L5 6L2 9M7 9H10"/>`,
@@ -224,13 +244,26 @@ export function TeamToggle(props: { team: Team; onToggle?: () => void }) {
   );
 }
 
-/** A child shown away from its parent: the parent's name, opening it when listed. */
-export function FromParent(props: { parent: { name: string; key?: string }; onOpen?: (key: string) => void }) {
-  const short = () => props.parent.name.split("/").pop() || props.parent.name;
+type ParentBadge = { name: string; key?: string };
+
+function parentBadgeName(parent: ParentBadge) {
+  const listed = parent.key ? catalog.rows[parent.key] : undefined;
+  return listed?.title || parent.name.split("/").pop() || parent.name;
+}
+
+export function parentBadgeText(parent: ParentBadge, live: boolean) {
+  return tr(live ? "Supervised by %1" : "from %1", parentBadgeName(parent));
+}
+
+/** Name the identified parent, with its recorded label when it is no longer listed. */
+function FromParent(props: { parent: ParentBadge; live: boolean; compact?: boolean; onOpen?: (key: string) => void }) {
+  const label = () => parentBadgeText(props.parent, props.live);
+  // Reserve the compact badge's visible space for the name.
+  const content = () => props.compact ? parentBadgeName(props.parent) : label();
   return (
-    <Show when={props.parent.key} fallback={<span class="sc-from" title={tr("Started by %1\nThat session is not listed.", props.parent.name)}>{tr("from %1", short())}</span>}>
-      {(key) => <button class="sc-from link" title={tr("Started by %1\nClick to open it.", props.parent.name)}
-        onClick={(e) => { e.stopPropagation(); props.onOpen?.(key()); }} onDblClick={(e) => e.stopPropagation()}>{tr("from %1", short())}</button>}
+    <Show when={props.parent.key} fallback={<span class="sc-from" title={label()}>{content()}</span>}>
+      {(key) => <button type="button" class="sc-from link" title={label()} aria-label={label()}
+        onClick={(e) => { e.stopPropagation(); props.onOpen?.(key()); }} onDblClick={(e) => e.stopPropagation()}>{content()}</button>}
     </Show>
   );
 }
@@ -390,19 +423,59 @@ function OptionalQuestionsChip(props: { session: Session }) {
   </Show>;
 }
 
+export function refusalCaption(s: Session): string {
+  if (statusOf(s) === "offline" || s.state !== "running") return "";
+  if (s.providerRefusal === "earlier") return tr("Earlier request refused");
+  return s.providerRefusal === "current" ? tr("Request blocked by provider") : "";
+}
+
+const verifiedRunningAfterRefusal = (s: Session) =>
+  s.providerRefusal === "current" && s.state === "running" && s.processState === "running" && statusOf(s) !== "offline";
+
+function RequestRefusal(props: { session: Session; onOpenActivity?: () => void }) {
+  const label = () => refusalCaption(props.session);
+  return <Show when={label()}>
+    <button type="button" class="sc-refusal" classList={{ current: props.session.providerRefusal === "current" && !quietAttention(props.session) }}
+      aria-label={tr("%1. Open Activity", label())} title={tr("%1. Open Activity", label())}
+      onClick={(e) => { e.stopPropagation(); props.onOpenActivity?.(); }} onDblClick={(e) => e.stopPropagation()}>
+      <Icon name="triangle-alert" size={12} /><span class="ell">{label()}</span>
+    </button>
+  </Show>;
+}
+
+function RowDensityButton(props: { expanded: boolean; onToggle: () => void; description?: string }) {
+  const label = () => props.expanded ? tr("Collapse session row") : tr("Expand session row");
+  const title = steadyTitle(() => [label(), props.description].filter(Boolean).join("\n"));
+  return <button type="button" class="cc-expand" aria-label={label()} aria-expanded={props.expanded}
+    aria-description={props.description} title={title.title()} onPointerEnter={title.enter} onPointerLeave={title.leave}
+    onPointerDown={(e) => e.stopPropagation()} onDblClick={(e) => e.stopPropagation()}
+    onClick={(e) => {
+      e.stopPropagation();
+      const button = e.currentTarget;
+      const row = button.closest(".rowhit");
+      const focused = document.activeElement === button;
+      props.onToggle();
+      if (focused) queueMicrotask(() => row?.querySelector<HTMLButtonElement>(".cc-expand")?.focus());
+    }}>
+    <Icon name={props.expanded ? "compact-row" : "expand-row"} size={16} />
+  </button>;
+}
+
 export function SessionCard(props: {
   session: Session;
   agentTeamRole?: string;
   agentTeamName?: string;
   agentTeamSummary?: TeamSummary;
-  agentTeamCollapsed?: boolean;
   selected: boolean;
   expandable: boolean;
   expanded: boolean;
   onToggleChildren: () => void;
+  onCompact?: () => void;
+  onOpenActivity?: () => void;
   team?: Team;
   onToggleTeam?: () => void;
-  fromParent?: { name: string; key?: string };
+  onOpenTeam?: () => void;
+  fromParent?: ParentBadge;
   onOpenParent?: (key: string) => void;
 }) {
   const s = () => props.session;
@@ -413,8 +486,9 @@ export function SessionCard(props: {
       <div class="sc-l1">
         {/* Supervision and Mute are independent: the arrow before the name,
             the crossed bell right after it (owner, 2026-11-08). */}
-        <Show when={s().parent?.state === "live"}><SupervisedMark session={s()} /></Show>
+        <Show when={s().parent?.state === "live" && !props.fromParent}><SupervisedMark session={s()} /></Show>
         <span class="sc-title ell" style={titleReserve(s().title, 72)} title={s().name}>{s().title}</span>
+        <FavoriteMark session={s()} />
         <Show when={s().muted}><Icon name="mute" size={14} class="sc-mute" /></Show>
         <StatusBadge kind={kind()} caption={statusCaption(s())} />
         <Show when={visibleUnreadReply(s(), computerFresh(s().computer)) && (s().status === "working" || s().status === "attention" || s().draft)}>
@@ -422,6 +496,7 @@ export function SessionCard(props: {
         </Show>
         <OptionalQuestionsChip session={s()} />
         <span class="grow" />
+        <Show when={props.onCompact}><RowDensityButton expanded onToggle={() => props.onCompact?.()} /></Show>
       </div>
       <div class="sc-l2">
         <Icon name={s().branch ? "git-branch" : "folder"} size={14} class="sc-meta-ico" />
@@ -433,9 +508,10 @@ export function SessionCard(props: {
       <div class="sc-l3">
         <Show when={props.agentTeamName}>{(name) => <span class="sc-team-role">{tr("Team: %1", name())}</span>}</Show>
         <Show when={props.agentTeamRole}>{(role) => <span class="sc-team-role">{role()}</span>}</Show>
-        <Show when={props.fromParent}>{(parent) => <FromParent parent={parent()} onOpen={props.onOpenParent} />}</Show>
+        <Show when={props.fromParent}>{(parent) => <FromParent parent={parent()} live={s().parent?.state === "live"} onOpen={props.onOpenParent} />}</Show>
         <Show when={s().reviewLater}><Icon name="attention" size={14} class="sc-review" /></Show>
-        <span class="ell">{detailText(s())}</span>
+        <RequestRefusal session={s()} onOpenActivity={props.onOpenActivity} />
+        <Show when={s().providerRefusal !== "current" || !refusalCaption(s())}><span class="ell">{detailText(s())}</span></Show>
       </div>
       <div class="sc-foot">
         <span class="sc-model ell">{s().model}</span>
@@ -447,7 +523,7 @@ export function SessionCard(props: {
         </Show>
         <Show when={props.team}>{(team) => <TeamToggle team={team()} onToggle={props.onToggleTeam} />}</Show>
       </div>
-      <Show when={props.agentTeamSummary}>{(team) => <TeamStrip team={team()} expanded={!(props.agentTeamCollapsed ?? props.team?.collapsed)} onToggle={props.onToggleTeam} />}</Show>
+      <Show when={props.agentTeamSummary}>{(team) => <TeamStrip team={team()} onOpen={() => props.onOpenTeam?.()} />}</Show>
     </div>
   );
 }
@@ -575,7 +651,7 @@ function CompactTeam(props: { team: Team; onToggle?: () => void }) {
  * row draws as an icon only. The session's name follows a title that differs.
  */
 export function compactDescription(s: Session): string {
-  return [s.title, s.name !== s.title ? s.name : "", statusCaption(s, false), AGENT_LABEL[s.agent]].filter(Boolean).join("\n");
+  return [s.title, s.name !== s.title ? s.name : "", statusCaption(s, false), refusalCaption(s), AGENT_LABEL[s.agent]].filter(Boolean).join("\n");
 }
 
 /** The ended parent container's tooltip (zerus-sa9qn.17): what it is and what it is not. */
@@ -611,11 +687,11 @@ export function ContainerCard(props: { container: Container; selected: boolean; 
   );
 }
 
-export function CompactCard(props: { session: Session; agentTeamRole?: string; agentTeamName?: string; agentTeamSummary?: TeamSummary; agentTeamCollapsed?: boolean; selected: boolean; onExpand: () => void; team?: Team; onToggleTeam?: () => void }) {
+export function CompactCard(props: { session: Session; agentTeamRole?: string; agentTeamName?: string; agentTeamSummary?: TeamSummary; selected: boolean; onExpand: () => void; team?: Team; onToggleTeam?: () => void; onOpenTeam?: () => void;
+  fromParent?: ParentBadge; onOpenParent?: (key: string) => void; onOpenActivity?: () => void }) {
   const s = () => props.session;
   // Tooltips hold still under the pointer (zerus-5ryrx).
   const described = steadyTitle(() => compactDescription(s()));
-  const expand = steadyTitle(() => `${tr("Expand session row")}\n${compactDescription(s())}`);
   return (
     <div class="scard compact" classList={{ "agent-team-lead": !!props.agentTeamSummary, selected: props.selected, two: !!props.team }} data-emphasis={emphasis(s())}
       aria-description={tr("Collapsed session row. Press Right to expand.")}>
@@ -624,18 +700,18 @@ export function CompactCard(props: { session: Session; agentTeamRole?: string; a
       <Show when={sessionMark(s())}>{(m) => <span class="cc-mark" title={markTooltip(s(), m())}><AccountMarkCircle mark={m()} size={14} /></span>}</Show>
       <Show when={s().parent?.state === "live"}><SupervisedMark session={s()} /></Show>
       <span class="sc-title ell" style={titleReserve(s().title, 60)} title={described.title()} onPointerEnter={described.enter} onPointerLeave={described.leave}>{s().title}</span>
+      <FavoriteMark session={s()} />
       <Show when={s().muted}><Icon name="mute" size={14} class="sc-mute" /></Show>
       <Show when={props.agentTeamName}>{(name) => <span class="sc-team-role">{tr("Team: %1", name())}</span>}</Show>
         <Show when={props.agentTeamRole}>{(role) => <span class="sc-team-role">{role()}</span>}</Show>
       <StatusBadge kind={badgeKind(s())} caption={statusCaption(s())} />
       <OptionalQuestionsChip session={s()} />
-      <button class="cc-expand" title={expand.title()} onPointerEnter={expand.enter} onPointerLeave={expand.leave} aria-description={compactDescription(s())}
-        onClick={(e) => { e.stopPropagation(); props.onExpand(); }} onDblClick={(e) => e.stopPropagation()}>
-        <Icon name="expand-row" size={16} />
-      </button>
+      <Show when={props.fromParent}>{(parent) => <FromParent parent={parent()} compact live={s().parent?.state === "live"} onOpen={props.onOpenParent} />}</Show>
+      <RequestRefusal session={s()} onOpenActivity={props.onOpenActivity} />
+      <RowDensityButton expanded={false} onToggle={props.onExpand} description={compactDescription(s())} />
       </div>
       <Show when={props.team}>{(team) => <CompactTeam team={team()} onToggle={props.onToggleTeam} />}</Show>
-      <Show when={props.agentTeamSummary}>{(team) => <TeamStrip team={team()} expanded={!(props.agentTeamCollapsed ?? props.team?.collapsed)} onToggle={props.onToggleTeam} />}</Show>
+      <Show when={props.agentTeamSummary}>{(team) => <TeamStrip team={team()} onOpen={() => props.onOpenTeam?.()} />}</Show>
     </div>
   );
 }

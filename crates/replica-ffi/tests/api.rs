@@ -1,6 +1,6 @@
 //! The binding surface, called from Rust as the apps call it.
 use zerus_replica_ffi::{
-    ReplicaError, TaskPosition, TaskSettings, TaskStage, TaskStore, TaskTarget,
+    DamagedTask, ReplicaError, TaskPosition, TaskSettings, TaskStage, TaskStore, TaskTarget,
 };
 
 /// A task sent, reported and accepted into Done, as only hgs records a send.
@@ -219,6 +219,51 @@ fn a_held_project_answers_busy_instead_of_waiting() {
 }
 
 #[test]
+fn exchange_reports_a_received_task_refusal_with_its_identity_and_reason() {
+    let (a, b, c) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let computer = store(&a);
+    let task = computer
+        .add(
+            "Add rate limiting".into(),
+            TaskStage::Todo,
+            TaskTarget::AnySession,
+            TaskPosition::End,
+        )
+        .unwrap();
+    let same_project = store(&b).exchange();
+    let answer = computer
+        .answer_exchange(same_project.next_request().unwrap().unwrap())
+        .unwrap();
+    let other_project = TaskStore::new(
+        c.path().display().to_string(),
+        "project-2".into(),
+        "meadow".into(),
+    );
+    let before = other_project.live_digest().unwrap();
+    let exchange = other_project.clone().exchange();
+    exchange.next_request().unwrap().unwrap();
+    let progress = exchange.accept(answer).unwrap();
+
+    assert_eq!(progress.changed, 0);
+    assert_eq!(
+        progress.refused_here,
+        [DamagedTask {
+            uuid: task.uuid,
+            error: "the task belongs to another project".into(),
+        }]
+    );
+    assert!(progress.refused_there.is_empty());
+    assert!(progress.unsent.is_empty());
+    assert_eq!(progress.digest, computer.live_digest().unwrap());
+    assert_eq!(other_project.live_digest().unwrap(), before);
+    assert!(other_project.list().unwrap().tasks.is_empty());
+}
+
+#[test]
 fn two_stores_exchange_through_json() {
     let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (computer, phone) = (store(&a), store(&b));
@@ -372,10 +417,11 @@ fn a_floored_task_is_read_only_in_the_apps() {
     assert!(task.writable);
     {
         let hgs = ProjectStore::open(root.path(), "project-1").unwrap();
-        let mut doc = hgs.load(&task.uuid).unwrap();
-        assert!(doc.floor().unwrap());
+        let mut native = hgs
+            .admit_until(std::time::Instant::now() + std::time::Duration::from_secs(1))
+            .unwrap();
+        let doc = native.write_first_floor(&task.uuid).unwrap();
         assert_eq!(doc.stage().unwrap(), Stage::Todo);
-        hgs.save(&mut doc).unwrap();
     }
     let floored = apps.get(task.uuid.clone()).unwrap();
     assert!(!floored.writable);

@@ -3964,8 +3964,20 @@ class RequestedConversation(Harness):
 @unittest.skipIf(LEGACY_STATE, "archive records are supported by the native lifecycle model")
 class Archive(Harness):
     def rows(self, name=None):
-        rows = json.loads(self.hgs("ls", "--local", "--json"))["sessions"]
-        return [row for row in rows if name is None or row["name"] == name]
+        # Lifecycle controls assert ready archive projections. Cold/incomplete
+        # coverage is exercised separately in test_archive_pages; the native
+        # metadata worker never starts an agent or changes the selected source.
+        if not LEGACY_STATE:
+            self.hgs("__state", "archive-catalog-worker")
+        pages = []
+        def ready():
+            page = json.loads(self.hgs("ls", "--local", "--json"))
+            if page.get("archive_page", {}).get("catalog_complete") is False:
+                return False
+            pages.append(page)
+            return True
+        self.wait(ready)
+        return [row for row in pages[0]["sessions"] if name is None or row["name"] == name]
 
     def archived(self, name=None):
         return [row for row in self.rows(name) if row.get("state") == "archived"]
@@ -5048,8 +5060,11 @@ class Migration(Harness):
         name = self.start("codex")
         data = json.loads(settings.read_text())
         self.assertEqual(data["custom"], {"keep": True})
-        self.assertEqual(data["hooks"]["SessionStart"], [trusted_group])
-        self.assertEqual(data["hooks"]["Stop"], [custom_group, trusted_group])
+        # Refresh only the owned hook timeout; preserve its command and the
+        # personal hook group, as the maintained installer does on every OS.
+        refreshed_group = {"hooks": [dict(trusted_group["hooks"][0], timeout=15)]}
+        self.assertEqual(data["hooks"]["SessionStart"], [refreshed_group])
+        self.assertEqual(data["hooks"]["Stop"], [custom_group, refreshed_group])
         self.hgs("pause", name)
         self.resume(name)
         launches = [json.loads(line)["argv"] for line in (self.root / "argv.jsonl").read_text().splitlines()]

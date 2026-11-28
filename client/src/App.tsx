@@ -33,6 +33,7 @@ import { SessionUsageStrip } from "./ui/components/SessionUsageStrip";
 import type { BridgeMode } from "./bridge";
 import { installUiLanguage, tr, uiLanguage } from "./i18n";
 import { teams } from "./store/teams";
+import { watchTeamNavigation } from "./ui/teams/lead-navigation";
 import { lazyView } from "./ui/lazy-view";
 import { LazyBoundary } from "./ui/lazy-boundary";
 const ParentDialogs = lazyView(() => import("./ui/sessions/ParentDialogs"), (m) => m.ParentDialogs);
@@ -62,9 +63,14 @@ const GoToDialog = lazy(() => import("./ui/sessions/GoToDialog").then((m) => ({ 
 const ShortcutHelpDialog = lazy(() => import("./ui/sessions/ShortcutHelpDialog").then((m) => ({ default: m.ShortcutHelpDialog })));
 const PerfHost = lazy(() => import("./ui/PerfHost").then((m) => ({ default: m.PerfHost })));
 // New team loads the first time it opens; its catalog read happens then.
+const CatalogPage = lazy(() => import("./ui/teams/CatalogPage").then((m) => ({ default: m.CatalogPage })));
 const NewTeamDialog = lazy(() => import("./ui/teams/NewTeam").then((m) => ({ default: m.NewTeamDialog })));
 // Waiting for you loads the first time its rail entry opens.
 const WaitingScreen = lazy(() => import("./ui/screens/Waiting").then((m) => ({ default: m.WaitingScreen })));
+// The Teams list with each row's menu (Open, Settings, Pause/Stop, Archive).
+const TeamsScreen = lazy(() => import("./ui/teams/TeamRowMenu").then((m) => ({ default: m.TeamsListPage })));
+// A team opened by its ID, without its lead's session (zerus-63rru.198).
+const TeamPage = lazy(() => import("./ui/teams/TeamPage").then((m) => ({ default: m.TeamPage })));
 
 function LoginItemButton() {
   return (
@@ -107,6 +113,7 @@ function zoom(scale: number) {
 }
 
 export function App(props: { mode: () => BridgeMode | "starting" }) {
+  watchTeamNavigation();
   createEffect(() => { if (props.mode() === "tauri") void showQtUpgradeNotice(); });
   installUiLanguage();
   createEffect(() => { document.documentElement.lang = uiLanguage(); });
@@ -164,6 +171,9 @@ export function App(props: { mode: () => BridgeMode | "starting" }) {
           <Match when={page() === "accounts"}><Suspense><AccountsScreen /></Suspense></Match>
           <Match when={page() === "projects"}><Suspense><ProjectsScreen /></Suspense></Match>
           <Match when={page() === "waiting"}><Suspense><WaitingScreen /></Suspense></Match>
+          <Match when={page() === "team-catalog"}><Suspense><CatalogPage /></Suspense></Match>
+          <Match when={page() === "teams"}><Suspense><TeamsScreen /></Suspense></Match>
+          <Match when={page() === "team"}><Suspense><TeamPage /></Suspense></Match>
           <Match when={page() === "settings"}><Suspense><SettingsScreen /></Suspense></Match>
         </Switch>
       </main>

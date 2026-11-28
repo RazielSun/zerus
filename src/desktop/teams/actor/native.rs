@@ -9,6 +9,9 @@ mod tasks;
 #[allow(unused_imports)]
 pub(super) use tasks::{clear_request, stage_arguments, stage_request, task_reply};
 mod admission;
+mod fresh;
+#[cfg(test)]
+mod fresh_fixture;
 mod cancels;
 use super::*;
 use crate::{
@@ -100,6 +103,12 @@ impl Native {
                 return Err(problem("The member has another active task"));
             }
         }
+        // Native terminal reads cannot run inside the final spawn admission.
+        // The child still checks the native gate again before offering input.
+        let first = match member {
+            Some(member) => self.first_witness(team, member)?,
+            None => None,
+        };
         let args = task_arguments(task, action);
         let input = task_request(team, node, member, id);
         #[cfg(test)]
@@ -115,7 +124,7 @@ impl Native {
             Instant::now() + Duration::from_secs(30),
             &self.stop,
             || {
-                self.admit(team, node, member, id, decision)
+                self.admit(team, node, member, id, decision, first.as_ref())
                     .inspect_err(|e| {
                         if e.code == crate::teams::store::actor_reads::ADMISSION_BUSY {
                             retry = Some(e.clone());
@@ -213,6 +222,14 @@ impl Ports for Native {
     ) -> Result<()> {
         state.terminal(self, store, now)
     }
+    fn planned_task(
+        &mut self,
+        team: &Team,
+        request: &crate::teams::store::publication::PlannedTaskRequest,
+        clear: bool,
+    ) -> Result<super::ports::TaskReply> {
+        self.planned_task_child(team, request, clear)
+    }
     fn stage(
         &mut self,
         team: &Team,
@@ -248,6 +265,19 @@ impl Ports for Native {
     fn observe(&mut self, _: &mut Store, task: &TaskRef) -> Result<()> {
         crate::teams::tasks::observe(&self.config.state, task)
     }
+    fn timing_supported(&self) -> bool {
+        true
+    }
+    fn observe_timing(
+        &mut self,
+        _: &mut Store,
+        task: &TaskRef,
+        epoch: &str,
+        generation: Option<String>,
+        offset: Option<u64>,
+    ) -> Result<Option<crate::teams::tasks::timing::TimingRead>> {
+        crate::teams::tasks::timing::observe(&self.config.state, task, epoch, generation, offset)
+    }
     fn report(&mut self, task: &TaskRef) -> Result<Option<String>> {
         crate::teams::tasks::report(&self.config.state, task)
     }
@@ -275,10 +305,65 @@ impl Ports for Native {
         if session.machine != self.machine {
             return Ok(ports::Availability::Busy);
         }
-        match super::availability::availability(&self.config, &self.epoch, &team.id, m, true)? {
+        match super::availability::with_first(&self.config, &self.epoch, &team.id, m, true,
+            |row| self.first_on(m, row).is_some())? {
             ports::Availability::Free if !self.unoccupied(m)? => Ok(ports::Availability::Busy),
             answer => Ok(answer),
         }
+    }
+    fn held_availability(
+        &mut self,
+        store: &mut Store,
+        team: &Team,
+        member: &Member,
+        effect: &crate::teams::store::EffectIntent,
+        confirmation: Option<&ops::ProviderConfirmation>,
+        now: i64,
+    ) -> Result<(ports::Availability, Option<String>)> {
+        if !member
+            .session
+            .as_ref()
+            .is_some_and(|session| session.machine == self.machine)
+        {
+            return Ok((ports::Availability::Busy, None));
+        }
+        let mut stopped = None;
+        let answer = super::availability::held(
+            &self.config,
+            &self.epoch,
+            &team.id,
+            member,
+            |record, failure| {
+                match crate::teams::ops::apply_provider_stop(
+                    store,
+                    team,
+                    effect,
+                    ops::ProviderStopProof {
+                        member,
+                        record,
+                        stop: failure,
+                        confirmation,
+                    },
+                    now,
+                ) {
+                    Ok(_) => {
+                        stopped = Some(super::provider_binding_stamp(
+                            &record.launch_id,
+                            &record.session_id,
+                            &record.run_id,
+                            &record.conversation_id,
+                        ));
+                    }
+                    Err(e)
+                        if e.code == crate::teams::ops::PROVIDER_STOP_CHANGED
+                            || e.code == zerus_team_plan::problem::code::STALE_REVISION => {}
+                    Err(e) => return Err(e),
+                }
+                Ok(())
+            },
+            |row| self.first_on(member, row).is_some(),
+        )?;
+        Ok((answer, stopped))
     }
     fn repository(&mut self, team: &Team) -> Result<String> {
         self.work_repository(team)
@@ -319,6 +404,14 @@ impl Ports for Native {
             Ok(Ended::NotStarted) if member.agent == "dsh" => ports::DeliveryResult::NotStarted {
                 reason: "The hosted delivery child did not start".into(),
             },
+            // Admission proved that no child started. A fresh member's
+            // first-send gate keeps that proof pending under its named wait;
+            // a final or unknown child result never enters this branch.
+            Ok(Ended::NotStarted) if matches!(self.availability(team, member),
+                Ok(ports::Availability::Unreadable(ports::Fact::FirstMessage))) =>
+                ports::DeliveryResult::NotStarted {
+                    reason: "The member is waiting for its first-message readiness".into(),
+                },
             Ok(ended) if member.agent == "dsh" => {
                 let confirmed = match &ended {
                     Ended::Exited { code: 0, output } => serde_json::from_slice::<Value>(output).is_ok_and(|v|

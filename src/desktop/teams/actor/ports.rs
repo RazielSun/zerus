@@ -73,6 +73,14 @@ pub(in crate::desktop::teams) trait Ports {
     ) -> Result<()> {
         Ok(())
     }
+    fn planned_task(
+        &mut self,
+        _team: &Team,
+        _request: &crate::teams::store::publication::PlannedTaskRequest,
+        _clear: bool,
+    ) -> Result<TaskReply> {
+        Err(unavailable())
+    }
     fn stage(
         &mut self,
         _team: &Team,
@@ -101,6 +109,22 @@ pub(in crate::desktop::teams) trait Ports {
     ) -> Result<zerus_replica::Changes>;
     /// The trusted adapter reads under the project lock and records the fact.
     fn observe(&mut self, store: &mut Store, task: &TaskRef) -> Result<()>;
+    fn timing_supported(&self) -> bool {
+        false
+    }
+    /// Default adapters retain their ordinary observation behavior. Only the
+    /// native task-document reader returns a held, source-proven snapshot.
+    fn observe_timing(
+        &mut self,
+        store: &mut Store,
+        task: &TaskRef,
+        _epoch: &str,
+        _generation: Option<String>,
+        _offset: Option<u64>,
+    ) -> Result<Option<crate::teams::tasks::timing::TimingRead>> {
+        self.observe(store, task)?;
+        Ok(None)
+    }
     /// Both a current native fleet row and the session's task index must agree.
     fn free(&mut self, team: &Team, member: &Member) -> Result<bool>;
     /// The same answer as [`Ports::free`] from the same read, and when the
@@ -112,6 +136,17 @@ pub(in crate::desktop::teams) trait Ports {
         } else {
             Availability::Busy
         })
+    }
+    fn held_availability(
+        &mut self,
+        _store: &mut Store,
+        team: &Team,
+        member: &Member,
+        _effect: &crate::teams::store::EffectIntent,
+        _confirmation: Option<&crate::teams::ops::ProviderConfirmation>,
+        _now: i64,
+    ) -> Result<(Availability, Option<String>)> {
+        Ok((self.availability(team, member)?, None))
     }
     /// A stamp of what the member's current fleet row says, by the values
     /// the actor reads (`fleet::stamp`), or None when it has no row now
@@ -179,6 +214,8 @@ pub(in crate::desktop::teams) enum Availability {
 /// while it is otherwise free, or why its binding names no current run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::desktop::teams) enum Fact {
+    /// A bound launch has not yet passed its native first-send gate.
+    FirstMessage,
     /// `process_work.count`: the process table could not be verified.
     Background,
     /// `subagent_active_count`: no hook event has reported it yet.
@@ -192,6 +229,8 @@ pub(in crate::desktop::teams) enum Fact {
     NoHandle,
     /// No live or saved session carries its handle.
     Gone,
+    /// Its durable archive has no matching catalog identity.
+    Archive,
     /// Its session names another launch, agent or folder.
     Changed,
     /// The person started its session fresh.

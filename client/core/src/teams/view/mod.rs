@@ -10,9 +10,16 @@
 //! queue as the board's groups in [`board`]) and the open owner cards
 //! ([`waiting`]).
 pub mod board;
+mod editing;
+pub mod graph;
+pub use editing::MemberRole;
 pub mod list;
+pub mod phase_metrics;
+pub mod phases;
+pub mod planning;
 
 pub use board::team;
+pub(super) use list::card_item;
 pub use list::{list, waiting};
 
 use serde::Serialize;
@@ -99,6 +106,8 @@ pub struct ServiceNote {
     pub code: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parameters: Vec<String>,
 }
 
 /// A row's `notes`: entries with a short lower-case code, at most
@@ -123,7 +132,35 @@ pub(crate) fn service_notes(row: &Value) -> Vec<ServiceNote> {
             .and_then(Value::as_str)
             .map(|text| cut(text, NOTE_TEXT_CHARS))
             .filter(|text| !text.is_empty());
-        kept.push(ServiceNote { code, text });
+        let values = array(entry, "parameters");
+        let formatted_note = (code.starts_with("provider_stop_")
+            && (3..=4).contains(&values.len()))
+            || (code == "lead_member_added" && values.len() == 3);
+        let parameters = if formatted_note {
+            values
+                .iter()
+                .map(|value| {
+                    value
+                        .as_str()
+                        .filter(|value| {
+                            !value.is_empty()
+                                && value.len() <= 64
+                                && value
+                                    .bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                        })
+                        .map(str::to_owned)
+                })
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        kept.push(ServiceNote {
+            code,
+            text,
+            parameters,
+        });
     }
     kept
 }
@@ -267,6 +304,8 @@ pub struct TeamSummary {
     /// Bounded list projection; absent from an older CLI.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<TeamProgress>,
+    #[serde(skip_serializing_if = "lead_notices_empty")]
+    pub lead_notices: u64,
 }
 
 /// The list's capped counts. A `*_more` flag denotes a lower bound.
@@ -387,6 +426,12 @@ pub struct MemberCard {
     /// The person stopped it: the store refuses a second Stop (absent on an
     /// older hgs's row: false).
     pub person_stopped: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_choice: Option<zerus_team_plan::catalog::AccountChoice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_work: Option<u64>,
 }
 
 /// The member counts of `team status`'s `counts.members`.
@@ -419,6 +464,12 @@ pub struct TeamCounts {
     pub inbox: u64,
     /// The person's open cards.
     pub cards: u64,
+    #[serde(skip_serializing_if = "lead_notices_empty")]
+    pub lead_notices: u64,
+}
+
+fn lead_notices_empty(count: &u64) -> bool {
+    *count == 0
 }
 
 /// One stage of a card: the review or test node its pipeline created.
@@ -433,6 +484,10 @@ pub struct StageCard {
     pub state: String,
     /// The member the stage is assigned to: who does the stage.
     pub assignee: String,
+    /// A verified delivered holder already present in the CLI row. Omitted
+    /// for older replies, no holder, or an invalid/unbounded member name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub holder: Option<String>,
     /// The member who implemented the task the stage checks (the plan's
     /// binding decision). Never the stage's own worker.
     pub implementer: String,
@@ -465,7 +520,23 @@ pub(crate) fn task_ref(node: &Value) -> Option<TaskRefView> {
 /// its stages. A card is never a stage node of another card.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct QueueCard {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assigned_base: Option<String>,
+    /// Store-owned pre-start predicate; an older read grants no edit affordance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deps_editable: Option<bool>,
     pub node: u64,
+    /// Dependency facts are kept even when the other endpoint is off-page.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deps: Vec<zerus_team_plan::model::Dep>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<u32>,
+    /// The longest dependency path within this bounded queue page; absent
+    /// at layer zero, preserving older empty-edge view shapes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layer: Option<u32>,
     pub title: String,
     pub state: String,
     pub task: Option<TaskRefView>,
@@ -473,6 +544,19 @@ pub struct QueueCard {
     pub pipeline: String,
     pub assignee: String,
     pub implementer: String,
+    /// For a stage card, the members who implemented any round of its
+    /// target, whom the stage's Reassign refuses (zerus-3u5yu). Empty, and
+    /// omitted, for any other card and for older replies.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub earlier_implementers: Vec<String>,
+    /// Files or folders the task may change, as the store keeps them; empty,
+    /// and omitted, when it names none (zerus-63rru.199 B3).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub writes: Vec<String>,
+    /// The row's dependencies or write paths could not all be read, so the
+    /// window never sends a placement that would replace them (B3).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fields_incomplete: bool,
     /// The task's board rank: the queue's order.
     pub rank: String,
     pub round: u64,
@@ -499,6 +583,8 @@ pub struct QueueCard {
     /// operation's own predicate); false when nothing is pending, and when an
     /// older hgs does not say.
     pub pending_replaceable: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub provider_policy_stopped: bool,
     /// What a stopped or archived team's stop did to this node, as a
     /// stable code plus the store's refusal reason as data (zerus-63rru.52
     /// round 2); absent for a live team's rows.
@@ -533,13 +619,39 @@ pub struct TeamBar {
     pub base_commit: String,
     pub revision: u64,
     pub counts: TeamCounts,
+    /// The computer the team lives on, from its status; omitted when the
+    /// reply names none (zerus-63rru.199 C10).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub home: String,
+}
+
+/// A role and pipeline from this team's pinned bundle.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RoutingPipeline {
+    pub id: String,
+    pub name: String,
+    pub role: String,
 }
 
 /// `hgs team status` and `hgs team queue` for the Team tab.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct TeamView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planning: Option<planning::PlanningState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<phases::PhasePane>,
     pub bar: TeamBar,
+    /// Complete settings for editing; absent if this version cannot read every field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<zerus_team_plan::Settings>,
     pub members: Vec<MemberCard>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub member_roles: Vec<MemberRole>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub routing_pipelines: Vec<RoutingPipeline>,
+    /// Complete bounded goal for editing; the bar keeps its display preview.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edit_goal: Option<String>,
     pub groups: Vec<BoardGroup>,
     /// Cards or stages over a bound were left out.
     pub truncated: bool,
@@ -559,6 +671,8 @@ pub struct TeamView {
 /// here: the desktop's session attention data already carries it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct WaitingItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
     /// Team and card sequence, for the decision that answers it.
     pub id: String,
     pub team: String,
@@ -584,6 +698,16 @@ pub struct WaitingItem {
     /// older store has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parameters: Option<CardParameters>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase_reference: Option<PhaseReference>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PhaseReference {
+    pub phase: u32,
+    pub generation: u64,
+    pub purpose: String,
 }
 
 /// A card row's parameters, kept in one of the three states the window must

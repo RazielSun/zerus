@@ -1,5 +1,14 @@
 # Zerus iOS
 
+Main Claude, Codex and Kimi sends opt into `send_outcome` only when the relay and
+computer advertise both outcome operations. The encrypted outbox saves the exact
+bounded original binding before the first POST, including the digest of text and
+attachment bytes. A matching closed `native_input_lock` negative becomes **Not
+sent**; Review prepares an editable draft whose next explicit send gets a new
+UUID. Missing, legacy, malformed or foreign proof stays unknown with the original
+UUID. Recovery uses a fresh read UUID and never reposts the message. The existing
+Not sent actions and translations are reused.
+
 Native Swift and SwiftUI companion for the Zerus gateway protocol in
 [the mobile architecture](../../docs/mobile-architecture.md). It targets full
 feature parity with the [Android client](../android/README.md) and keeps the same
@@ -119,11 +128,11 @@ and keeps no cookies or cached responses.
 
 ## Build and test
 
-Requires Xcode 26 or later, and Rust 1.99.1 with the Apple targets for the
+Requires Xcode 26 or later, and Rust 1.100.1 with the Apple targets for the
 project task replica, which ZerusKit links:
 
 ```sh
-rustup toolchain install 1.99.1 --profile minimal \
+rustup toolchain install 1.100.1 --profile minimal \
   --target aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin
 mobile/ios/scripts/build-replica.sh             # once, and after the replica's crates change
 cd mobile/ios/ZerusKit && swift test          # core tests on the Mac

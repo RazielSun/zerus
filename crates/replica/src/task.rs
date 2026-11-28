@@ -10,8 +10,8 @@ use crate::execution::{
     MAX_ATTEMPTS, MAX_ATTEMPT_EVENTS,
 };
 use crate::schema::{
-    check_text, Actor, LogEntry, SessionKey, Stage, Target, TaskView, TaskWorker, MAX_DOCUMENT,
-    SCHEMA,
+    check_text, Actor, LogEntry, ReviewAssignment, SessionKey, Stage, Target, TaskView, TaskWorker,
+    MAX_DOCUMENT, SCHEMA,
 };
 use crate::{ids, rank, Error, Result};
 use loro::{ContainerTrait, ExportMode, LoroDoc, LoroMap, LoroValue, UpdateOptions, VersionVector};
@@ -20,6 +20,10 @@ use sha2::{Digest, Sha256};
 #[path = "task_attempts.rs"]
 mod attempts;
 pub use attempts::{Settled, Settlement};
+
+#[path = "task_cutover.rs"]
+mod cutover;
+pub use cutover::{Capture, CutoverSeal, NotCutOver};
 
 #[cfg(test)]
 #[path = "task_team_tests.rs"]
@@ -33,11 +37,30 @@ mod team_finish_tests;
 #[path = "task_team_handover_tests.rs"]
 mod team_handover_tests;
 
+#[cfg(test)]
+#[path = "task_ui_fixture_tests.rs"]
+mod ui_fixture_tests;
+
 #[cfg(not(feature = "test-without-team"))]
 #[path = "task_team.rs"]
 mod team;
 #[cfg(not(feature = "test-without-team"))]
 pub use team::TaskTeam;
+
+pub(crate) fn cutover_schema() -> i64 {
+    cutover::SCHEMA
+}
+
+// Older readers know only the queued task-wide assignment. Keeping the
+// report-specific decision under a separate key prevents them from reusing it.
+const QUEUED_REVIEW: &str = "review_assignment";
+const REPORTED_REVIEW: &str = "report_review_assignment";
+
+#[derive(PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+struct ReportReviewAssignment {
+    report: String,
+    assignment: Option<ReviewAssignment>,
+}
 
 pub struct NewTask<'a> {
     pub project: &'a str,
@@ -61,6 +84,13 @@ pub struct TaskDoc {
     pub(crate) needs_fold: bool,
     /// The stage when the store last read or wrote the task.
     pub(crate) saved_stage: Option<Stage>,
+    /// In-process creation witness. Importing bytes never manufactures it.
+    pub(crate) created_here: bool,
+    /// The person's message this process's writes carry out, recorded with
+    /// each history entry it appends (zerus-46l1q). Never stored by itself.
+    request: Option<crate::PersonRequestRef>,
+    /// A phone cache can project state, never mutate a sealed native task.
+    pub(crate) projection_only: bool,
 }
 
 fn string(map: &LoroMap, key: &str) -> Option<String> {
@@ -224,6 +254,9 @@ impl TaskDoc {
             saved_len: 0,
             needs_fold: false,
             saved_stage: None,
+            created_here: true,
+            request: None,
+            projection_only: false,
         };
         this.log("created", &task.author, task.now, "", None)?;
         this.doc.commit();
@@ -246,6 +279,9 @@ impl TaskDoc {
             saved_len: 0,
             needs_fold: false,
             saved_stage: None,
+            created_here: false,
+            request: None,
+            projection_only: false,
         })
     }
 
@@ -256,8 +292,58 @@ impl TaskDoc {
     /// Imports another replica's changes, restoring the execution schema when
     /// a merged lower value replaced it.
     pub fn import(&mut self, bytes: &[u8]) -> Result<()> {
-        self.doc.import(bytes)?;
+        self.apply_checked(bytes)?;
         self.repair_schema()?;
+        Ok(())
+    }
+
+    pub(crate) fn apply_checked(&mut self, bytes: &[u8]) -> Result<()> {
+        let doc = self.doc.fork();
+        if doc.import(bytes)?.pending.is_some() {
+            return Err(Error::new(
+                "the task update has incomplete causal history; the saved copy is kept",
+            ));
+        }
+        let candidate = Self {
+            uuid: self.uuid.clone(),
+            doc,
+            saved: self.saved.clone(),
+            saved_len: self.saved_len,
+            needs_fold: self.needs_fold,
+            saved_stage: self.saved_stage,
+            created_here: false,
+            request: None,
+            projection_only: self.projection_only,
+        };
+        if string(&candidate.meta(), "uuid") != Some(self.uuid.clone())
+            || string(&candidate.meta(), "project") != string(&self.meta(), "project")
+        {
+            return Err(Error::new(
+                "the update changes the original task or project identity",
+            ));
+        }
+        // Legacy unrooted DTOs still decode/merge for projection. They cannot
+        // construct store authority: every authoritative save/import calls
+        // validate_cutover_history and the native pin gate independently.
+        // Never skip a malformed, replaced or newly received actual root.
+        if !self.projection_only
+            && (self.meta().get("floor").is_some()
+                || self.meta().get("cutover").is_some()
+                || candidate.meta().get("floor").is_some()
+                || candidate.meta().get("cutover").is_some())
+        {
+            candidate.validate_cutover_history()?;
+        }
+        if self
+            .cutover_seal()?
+            .is_some_and(|seal| candidate.cutover_seal().ok().flatten().as_ref() != Some(&seal))
+        {
+            return Err(Error::new(
+                "an incoming update cannot replace the original task seal",
+            ));
+        }
+        self.doc = candidate.doc;
+        self.created_here = false;
         Ok(())
     }
 
@@ -357,11 +443,14 @@ impl TaskDoc {
         Ok(self.doc.export(ExportMode::updates_in_range(spans))?)
     }
 
-    /// Applies stored updates; false when they cannot be applied completely.
-    pub(crate) fn import_block(&mut self, bytes: &[u8]) -> bool {
-        self.doc
-            .import(bytes)
-            .is_ok_and(|status| status.pending.is_none())
+    /// Applies stored updates. Invalid/incomplete bytes retain the existing
+    /// fold/recovery behavior; temporary proof exhaustion is never corruption.
+    pub(crate) fn import_block(&mut self, bytes: &[u8]) -> Result<bool> {
+        match self.apply_checked(bytes) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == crate::ErrorKind::Busy => Err(error),
+            Err(_) => Ok(false),
+        }
     }
 
     fn meta(&self) -> LoroMap {
@@ -435,7 +524,9 @@ impl TaskDoc {
     /// upgrade by an older replica won the merged `meta.schema` value.
     pub fn schema(&self) -> i64 {
         let stored = self.stored_schema();
-        if self.execution_managed() {
+        if self.meta().get("cutover").is_some() {
+            stored.max(TASK_SCHEMA)
+        } else if self.execution_managed() {
             stored.max(execution::EXECUTION_TASK_SCHEMA)
         } else {
             stored
@@ -603,7 +694,7 @@ impl TaskDoc {
     pub fn view_with_history_ids(&self) -> Result<(TaskView, Vec<String>)> {
         let meta = self.meta();
         let fields = self.fields();
-        let writable = self.schema() <= TASK_SCHEMA;
+        let writable = !self.projection_only && self.schema() <= TASK_SCHEMA;
         let mut log = Vec::new();
         let list = self.doc.get_list("log");
         for index in 0..list.len() {
@@ -649,6 +740,10 @@ impl TaskDoc {
                     considered: integer(&entry, "considered").and_then(|n| u64::try_from(n).ok()),
                     reviews: string(&entry, "reviews"),
                     of: string(&entry, "of"),
+                    quick_review: decode(&entry, "quick_review").ok(),
+                    technical_review: decode(&entry, "technical_review").ok(),
+                    person_request: string(&entry, "person_request")
+                        .and_then(|raw| serde_json::from_str(&raw).ok()),
                 },
             ));
         }
@@ -750,48 +845,70 @@ impl TaskDoc {
             Err(_) if !writable => None,
             Err(error) => return Err(error),
         };
-        Ok((
-            TaskView {
-                uuid: self.uuid.clone(),
-                id: self.id(),
-                project: string(&meta, "project").unwrap_or_default(),
-                schema: self.schema(),
-                writable,
-                created_at: integer(&meta, "created_at").unwrap_or(0),
-                // Documents written before this field existed report their creation.
-                stage_at: integer(&fields, "stage_at")
-                    .or_else(|| integer(&meta, "created_at"))
-                    .unwrap_or(0),
-                author,
-                stage,
-                target,
-                #[cfg(not(feature = "test-without-team"))]
-                team: self.team()?,
-                #[cfg(not(feature = "test-without-team"))]
-                team_invalid: self.team_invalid(),
-                rank: self.rank(),
-                session,
-                worker: match string(&fields, "worker")
-                    .map(|raw| serde_json::from_str(&raw))
-                    .transpose()
-                {
-                    Err(_) if !writable => None,
-                    worker => worker?,
-                },
-                summary: string(&fields, "summary").unwrap_or_default(),
-                cancelled_at: integer(&fields, "cancelled_at"),
-                cancel_reason: string(&fields, "cancel_reason").unwrap_or_default(),
-                title: self.title(),
-                text: self.doc.get_text("text").to_string(),
-                attachments,
-                log,
-                execution,
+        #[cfg(not(feature = "test-without-team"))]
+        let (team, team_invalid) = (self.team()?, self.team_invalid());
+        #[cfg(not(feature = "test-without-team"))]
+        let assignment = if team.is_none() && !team_invalid {
+            self.review_assignment()
+        } else {
+            None
+        };
+        #[cfg(feature = "test-without-team")]
+        let assignment = self.review_assignment();
+        let mut view = TaskView {
+            uuid: self.uuid.clone(),
+            id: self.id(),
+            project: string(&meta, "project").unwrap_or_default(),
+            schema: self.schema(),
+            writable,
+            created_at: integer(&meta, "created_at").unwrap_or(0),
+            // Documents written before this field existed report their creation.
+            stage_at: integer(&fields, "stage_at")
+                .or_else(|| integer(&meta, "created_at"))
+                .unwrap_or(0),
+            author,
+            stage,
+            target,
+            #[cfg(not(feature = "test-without-team"))]
+            team,
+            #[cfg(not(feature = "test-without-team"))]
+            team_invalid,
+            rank: self.rank(),
+            session,
+            worker: match string(&fields, "worker")
+                .map(|raw| serde_json::from_str(&raw))
+                .transpose()
+            {
+                Err(_) if !writable => None,
+                worker => worker?,
             },
-            ids,
-        ))
+            summary: string(&fields, "summary").unwrap_or_default(),
+            review_assignment: None,
+            review_report_id: None,
+            quick_review_status: None,
+            quick_review_assignee_name: None,
+            quick_review: None,
+            cancelled_at: integer(&fields, "cancelled_at"),
+            cancel_reason: string(&fields, "cancel_reason").unwrap_or_default(),
+            title: self.title(),
+            text: self.doc.get_text("text").to_string(),
+            attachments,
+            log,
+            execution,
+        };
+        view.review_assignment = match self.report_review_assignment() {
+            Some(decision)
+                if view.review_report().and_then(|at| ids.get(at)) == Some(&decision.report) =>
+            {
+                decision.assignment
+            }
+            _ => assignment,
+        };
+        crate::quick_review::project(&mut view, &ids);
+        Ok((view, ids))
     }
 
-    fn log(
+    pub(crate) fn log(
         &self,
         kind: &str,
         actor: &Actor,
@@ -810,14 +927,44 @@ impl TaskDoc {
         if let Some(session) = session {
             entry.insert("session", serde_json::to_string(session)?)?;
         }
+        if let Some(request) = &self.request {
+            entry.insert("person_request", serde_json::to_string(request)?)?;
+        }
         Ok(entry)
+    }
+
+    /// Records `request` with every history entry this document appends from
+    /// now on: an agent carries out the person's own message (zerus-46l1q).
+    /// The caller proved the request; this records evidence only.
+    pub fn at_request(&mut self, request: Option<crate::PersonRequestRef>) {
+        self.request = request;
+    }
+
+    /// The person's message this document's new entries carry out.
+    pub fn request(&self) -> Option<&crate::PersonRequestRef> {
+        self.request.as_ref()
+    }
+
+    /// One history entry saying what an agent did at the person's request,
+    /// for an action whose own entries were written before the request was
+    /// recorded (a new task's creation).
+    pub fn record_at_request(&mut self, actor: &Actor, text: &str, now: i64) -> Result<()> {
+        self.writable()?;
+        if self.request.is_none() {
+            return Err(Error::new("no person request to record"));
+        }
+        crate::schema::check_text(text, "text")?;
+        self.log("person_request", actor, now, text, None)?;
+        self.commit()
     }
 
     /// Commits a change. A task that records attempts keeps the execution
     /// schema in every commit: a lower value an older replica's concurrent
     /// upgrade left in the merge is raised again here, never lowered.
     fn commit(&self) -> Result<()> {
-        if self.execution_managed() {
+        if self.meta().get("cutover").is_some() {
+            self.upgrade_schema(TASK_SCHEMA)?;
+        } else if self.execution_managed() {
             self.upgrade_schema(execution::EXECUTION_TASK_SCHEMA)?;
         }
         self.doc.commit();
@@ -827,7 +974,8 @@ impl TaskDoc {
     /// Whether the stored schema is below the execution schema its attempts
     /// need: a lower upgrade by an older replica won the merge.
     pub fn needs_schema_repair(&self) -> bool {
-        self.execution_managed() && self.stored_schema() < execution::EXECUTION_TASK_SCHEMA
+        (self.meta().get("cutover").is_some() && self.stored_schema() < TASK_SCHEMA)
+            || (self.execution_managed() && self.stored_schema() < execution::EXECUTION_TASK_SCHEMA)
     }
 
     /// Raises the stored schema of a task with attempts to the execution
@@ -874,6 +1022,9 @@ impl TaskDoc {
     }
 
     pub(crate) fn writable(&self) -> Result<()> {
+        if self.projection_only {
+            return Err(Error::new("This sealed task is read-only on the phone; use its computer to change or start it"));
+        }
         if self.schema() > TASK_SCHEMA {
             return Err(Error::new("Update Zerus to edit this task"));
         }
@@ -1062,6 +1213,153 @@ impl TaskDoc {
         self.log("stage", actor, now, to.as_str(), None)?;
         self.commit()?;
         Ok(())
+    }
+
+    pub(crate) fn record_technical_review(
+        &mut self,
+        audit: &crate::technical_review::Audit,
+        reviewer: &SessionKey,
+        message: &str,
+        done: bool,
+        now: i64,
+    ) -> Result<()> {
+        self.writable()?;
+        if self.stage()? != Stage::Review {
+            return Err(Error::new("The technical report is no longer in review."));
+        }
+        // The actor is the evidence reviewer. The typed audit distinguishes
+        // an original verdict from policy actions that cite a saved verdict.
+        let actor = Actor::Agent(reviewer.clone());
+        let entry = self.log("technical_review", &actor, now, message, None)?;
+        entry.insert("technical_review", serde_json::to_string(audit)?)?;
+        if done {
+            self.fields().insert("stage", Stage::Done.as_str())?;
+            self.fields().insert("stage_at", now)?;
+            self.log("stage", &actor, now, "done", None)?;
+        }
+        self.commit()
+    }
+
+    fn review_assignment(&self) -> Option<ReviewAssignment> {
+        decode::<ReviewAssignment>(&self.fields(), QUEUED_REVIEW)
+            .ok()
+            .filter(|value| value.check().is_ok())
+    }
+
+    fn report_review_assignment(&self) -> Option<ReportReviewAssignment> {
+        decode::<ReportReviewAssignment>(&self.fields(), REPORTED_REVIEW)
+            .ok()
+            .filter(|value| {
+                value
+                    .assignment
+                    .as_ref()
+                    .is_none_or(|assignment| assignment.check().is_ok())
+            })
+    }
+
+    pub fn set_review_assignment(
+        &mut self,
+        assignment: Option<&ReviewAssignment>,
+        actor: &Actor,
+        now: i64,
+    ) -> Result<()> {
+        self.require(
+            &[Stage::Backlog, Stage::Todo],
+            "the review assignment can be changed only in Backlog or To do",
+        )?;
+        #[cfg(not(feature = "test-without-team"))]
+        if self.team()?.is_some() || self.team_invalid() {
+            return Err(Error::new("use the team's review policy for a team task"));
+        }
+        let fields = self.fields();
+        if let Some(assignment) = assignment {
+            assignment.check()?;
+        }
+        if self.review_assignment().as_ref() == assignment
+            && (assignment.is_some() || fields.get(QUEUED_REVIEW).is_none())
+            && fields.get(REPORTED_REVIEW).is_none()
+        {
+            return Ok(());
+        }
+        if let Some(assignment) = assignment {
+            fields.insert(QUEUED_REVIEW, serde_json::to_string(assignment)?)?;
+        } else {
+            fields.delete(QUEUED_REVIEW)?;
+        }
+        if fields.get(REPORTED_REVIEW).is_some() {
+            fields.delete(REPORTED_REVIEW)?;
+        }
+        self.log_review_assignment(assignment, actor, now)
+    }
+
+    /// Metadata only, pinned to the current reported task under the project lock.
+    pub fn classify_review(
+        &mut self,
+        revision: &str,
+        assignment: Option<&ReviewAssignment>,
+        actor: &Actor,
+        now: i64,
+    ) -> Result<()> {
+        if self.revision() != revision {
+            return Err(Error::new(
+                "The task changed. Refresh before choosing a reviewer.",
+            ));
+        }
+        let (view, log_ids) = self.view_with_history_ids()?;
+        let report = view
+            .review_report()
+            .and_then(|at| log_ids.get(at))
+            .ok_or_else(|| Error::new("Only a settled ordinary task report can be classified."))?;
+        if let Some(assignment) = assignment {
+            assignment.check()?;
+        }
+        let decision = ReportReviewAssignment {
+            report: report.clone(),
+            assignment: assignment.cloned(),
+        };
+        let fields = self.fields();
+        let has_queued = fields.get(QUEUED_REVIEW).is_some();
+        if !has_queued && self.report_review_assignment().as_ref() == Some(&decision) {
+            return Ok(());
+        }
+        // This explicit decision supersedes the pre-work hint. An older
+        // reader must not present that hint as the reviewer of this result.
+        if has_queued {
+            fields.delete(QUEUED_REVIEW)?;
+        }
+        fields.insert(REPORTED_REVIEW, serde_json::to_string(&decision)?)?;
+        self.log_review_assignment(assignment, actor, now)
+    }
+
+    pub(crate) fn record_quick_review(
+        &self,
+        decision: &crate::quick_review::Decision,
+        actor: &Actor,
+        now: i64,
+    ) -> Result<()> {
+        let entry = self.log(
+            "quick_review",
+            actor,
+            now,
+            &Self::quick_review_log(decision),
+            None,
+        )?;
+        entry.insert("quick_review", serde_json::to_string(decision)?)?;
+        self.commit()
+    }
+
+    fn log_review_assignment(
+        &self,
+        assignment: Option<&ReviewAssignment>,
+        actor: &Actor,
+        now: i64,
+    ) -> Result<()> {
+        let label = assignment.map_or_else(
+            || "unspecified".into(),
+            |assignment| format!("{}: {}", assignment.owner.as_str(), assignment.criterion),
+        );
+        self.log("review_assignment", actor, now, &label, None)?;
+        self.commit()
     }
 
     pub fn set_target(&mut self, target: &Target, actor: &Actor, now: i64) -> Result<()> {
@@ -1760,7 +2058,14 @@ mod tests {
             .set_title("Rate limiting", &Actor::Person, 30)
             .unwrap();
         let mut merged = TaskDoc::from_bytes(&task.snapshot().unwrap()).unwrap();
-        assert!(merged.import_block(&stale.export_since_vv(&merged.current_vv()).unwrap()));
+        let old = stale.export_since_vv(&merged.current_vv()).unwrap();
+        assert!(
+            !merged.import_block(&old).unwrap(),
+            "a live import must refuse the pre-floor branch"
+        );
+        // Decode a literal older importer's result to retain the raw-schema
+        // reader control; this does not qualify it for a current store save.
+        merged.import_unrepaired_for_test(&old);
         assert_eq!(
             merged.schema(),
             execution::EXECUTION_TASK_SCHEMA,
@@ -1899,6 +2204,57 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn a_request_marks_only_the_entries_written_after_it_and_survives_a_reload() {
+        let request = crate::PersonRequestRef {
+            machine: "m1".into(),
+            session: "codex/api".into(),
+            session_id: "launch_id:api".into(),
+            run_id: "run-1".into(),
+            conversation_id: "conversation-1".into(),
+            request_id: "44444444-4444-4444-8444-444444444444".into(),
+            origin: "desktop".into(),
+        };
+        let agent = Actor::Agent(api());
+        let mut task = task(Stage::Todo);
+        // Nothing to record without a request.
+        assert!(task.record_at_request(&agent, "Filed", 2).is_err());
+        task.comment("before", &agent, 2).unwrap();
+        task.at_request(Some(request.clone()));
+        task.record_at_request(&agent, "Filed for another session", 3)
+            .unwrap();
+        task.comment("during", &agent, 4).unwrap();
+        task.at_request(None);
+        task.comment("after", &agent, 5).unwrap();
+        let reloaded = TaskDoc::from_bytes(&task.snapshot().unwrap()).unwrap();
+        let marked: Vec<_> = reloaded
+            .view()
+            .unwrap()
+            .log
+            .into_iter()
+            .filter(|e| e.at >= 2)
+            .map(|e| (e.kind, e.text, e.person_request.is_some()))
+            .collect();
+        assert_eq!(
+            marked,
+            [
+                ("comment".into(), "before".into(), false),
+                (
+                    "person_request".into(),
+                    "Filed for another session".into(),
+                    true
+                ),
+                ("comment".into(), "during".into(), true),
+                ("comment".into(), "after".into(), false),
+            ]
+        );
+        // An older reader's entry without the field, and a newer one with it,
+        // decode alike; the field is optional evidence.
+        let entry: LogEntry =
+            serde_json::from_str(r#"{"kind":"comment","actor":{"kind":"person"},"at":1}"#).unwrap();
+        assert_eq!(entry.person_request, None);
+    }
+
     fn api() -> SessionKey {
         SessionKey {
             machine: "m1".into(),
@@ -1976,7 +2332,9 @@ mod tests {
             } else {
                 (cancelling, reviving)
             };
-            assert!(first.import_block(&second.export_since_vv(&first.current_vv()).unwrap()));
+            assert!(first
+                .import_block(&second.export_since_vv(&first.current_vv()).unwrap())
+                .unwrap());
             let view = first.view().unwrap();
             assert!(
                 matches!(view.stage, Stage::Todo | Stage::Review),
@@ -2003,7 +2361,9 @@ mod tests {
         let mut two = TaskDoc::from_bytes(&marked).unwrap();
         one.set_stage(Stage::Todo, &Actor::Person, 4).unwrap();
         two.set_stage(Stage::Todo, &Actor::Person, 5).unwrap();
-        assert!(one.import_block(&two.export_since_vv(&one.current_vv()).unwrap()));
+        assert!(one
+            .import_block(&two.export_since_vv(&one.current_vv()).unwrap())
+            .unwrap());
         let view = one.view().unwrap();
         assert_eq!(view.stage, Stage::Todo);
         assert_eq!(view.cancelled_at, None);
@@ -3258,6 +3618,7 @@ mod tests {
             let mut base = task(Stage::Todo);
             base.record_send(&worker(), "request-1", &Actor::Person, 10)
                 .unwrap();
+            base.floor().unwrap();
             let bytes = base.snapshot().unwrap();
             let mut one = TaskDoc::from_bytes(&bytes).unwrap();
             let mut two = TaskDoc::from_bytes(&bytes).unwrap();

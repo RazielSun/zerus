@@ -19,6 +19,10 @@ impl Runtime {
             return self.prepare(store, effects, team, member, parent, now);
         };
         self.selected = Some((team.id.clone(), member.id.clone()));
+        if row.member_generation.unwrap_or(0) != member.launch.as_ref().map_or(0, |l| l.generation)
+        {
+            return self.edited_member(team, member, &row, now);
+        }
         if member.state == MemberState::Paused {
             if self.owns(&row) {
                 self.admitted = None;
@@ -104,6 +108,7 @@ impl Runtime {
         now: i64,
     ) -> Result<bool> {
         let mut row = Row::new(team, &member.id, &self.epoch, State::Retry);
+        row.member_generation = member.launch.as_ref().map(|l| l.generation);
         if !self.reserve_row(store, team, &row, now)? {
             return Ok(false);
         }
@@ -128,20 +133,41 @@ impl Runtime {
                 }
             }
             let slug = self.ledger().team_slug(team)?;
-            let placement = super::super::ledger::names::placement(
-                effects.placement(&team.project, &row.original)?,
-                &slug,
-                &member.id,
-            )?;
-            effects.member_branch_available(&placement)?;
+            let placement = if let Some(reuse) = &row.reuse {
+                reuse.placement.clone()
+            } else {
+                let placement = super::super::ledger::names::placement(
+                    effects.placement(&team.project, &row.original)?,
+                    &slug,
+                    &member.id,
+                )?;
+                effects.member_branch_available(&placement)?;
+                placement
+            };
             row.placement = Some(placement.clone());
-            let (choice, model, effort) = role(team, member)?;
+            let (choice, model, effort) = if let Some(launch) = &member.launch {
+                (
+                    &launch.account,
+                    launch.model.as_str(),
+                    launch.effort.as_str(),
+                )
+            } else {
+                role(team, member)?
+            };
             let accounts = self.cached_accounts(effects, &member.agent)?;
             if accounts.len() > 200 {
                 return Err(invalid("Account read exceeds its bound"));
             }
             let taken = taken(store, self.ledger(), &team.id)?;
             let account = pick_account(&member.agent, choice, &accounts, &taken)?;
+            // The planner chose the account: a model or effort override must
+            // be one that account lists (#2533 review), or the launch is
+            // refused with its reason instead of started with a model the
+            // account does not know.
+            if !model.is_empty() && OFFERED_AGENTS.contains(&member.agent.as_str()) {
+                let settings = effects.model_catalog(&member.agent, &account)?;
+                offered(&member.agent, &account, model, effort, &settings)?;
+            }
             Ok(Plan {
                 id: uuid::Uuid::new_v4().to_string(),
                 team: team.id.clone(),
@@ -158,16 +184,29 @@ impl Runtime {
                 placement,
                 parent,
                 launch_id: row.original.clone(),
-                session_name: super::super::ledger::names::session(&slug, team, member),
+                session_name: {
+                    let name = super::super::ledger::names::session(&slug, team, member);
+                    match row.member_generation.filter(|g| *g > 0) {
+                        Some(g) => format!("{name}-r{g}"),
+                        None => name,
+                    }
+                },
+                member_generation: row.member_generation,
             })
         })();
         match selection {
             Ok(plan) => {
                 self.close_stale(store, team, row, now)?;
                 row.plan = Some(plan);
-                row.state = State::WorktreeIntent;
+                row.state = if row.reuse.is_some() {
+                    State::WorktreeVerify
+                } else {
+                    State::WorktreeIntent
+                };
                 self.save(row, now)?;
-                self.admitted = Some((row.team.clone(), row.original.clone()));
+                if row.reuse.is_none() {
+                    self.admitted = Some((row.team.clone(), row.original.clone()));
+                }
                 Ok(true)
             }
             Err(p) => {
@@ -176,6 +215,61 @@ impl Runtime {
             }
         }
     }
+}
+/// The agents whose launch model is checked against the account's own list.
+/// DeepSeek refuses a model override at launch, and OpenCode keeps its own
+/// service catalog, which this path never asks.
+const OFFERED_AGENTS: [&str; 3] = ["claude", "codex", "kimi"];
+
+/// The plan's model and effort, checked again against the launch account's
+/// own list right before the launch (bounded: one `account model-settings`
+/// read). A plan without a model override, or for an agent whose model is
+/// not checked, needs no read.
+pub(super) fn still_offered(effects: &mut impl Effects, plan: &Plan) -> Result<()> {
+    if plan.model.is_empty() || !OFFERED_AGENTS.contains(&plan.agent.as_str()) {
+        return Ok(());
+    }
+    let settings = effects.model_catalog(&plan.agent, &plan.account)?;
+    offered(
+        &plan.agent,
+        &plan.account,
+        &plan.model,
+        &plan.effort,
+        &settings,
+    )
+}
+/// Whether `account`'s model list (`hgs account model-settings`) offers the
+/// launch's `model` and, when set, its `effort`. A refusal names both and
+/// what to choose instead.
+pub(super) fn offered(
+    agent: &str,
+    account: &str,
+    model: &str,
+    effort: &str,
+    settings: &serde_json::Value,
+) -> Result<()> {
+    if settings["account_id"] != account || settings["provider"] != agent {
+        return Err(invalid("Account model list identity changed"));
+    }
+    let models = settings["models"]
+        .as_array()
+        .ok_or_else(|| invalid("Account model list unavailable"))?;
+    let Some(chosen) = models.iter().take(256).find(|entry| entry["id"] == model) else {
+        return Err(invalid(&format!(
+            "Account {account:?} does not offer model {model:?}. Choose one of its models, the account's defaults, or an account that offers it."
+        )));
+    };
+    let listed = || {
+        chosen["effort_options"]
+            .as_array()
+            .is_some_and(|options| options.iter().take(64).any(|option| option == effort))
+    };
+    if !effort.is_empty() && !(settings["effort_supported"] == true && listed()) {
+        return Err(invalid(&format!(
+            "Model {model:?} on account {account:?} does not offer effort {effort:?}. Choose one of its efforts or the default effort."
+        )));
+    }
+    Ok(())
 }
 fn role<'a>(team: &'a Team, member: &Member) -> Result<(&'a AccountChoice, &'a str, &'a str)> {
     if member.id == team.lead {

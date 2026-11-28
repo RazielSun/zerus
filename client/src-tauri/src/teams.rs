@@ -14,21 +14,22 @@
 //! An action carries the request id the person's action made once
 //! ([`TeamCall`]). The intent table remembers each id: a second call while it
 //! is pending sends nothing, a settled intent returns its recorded outcome,
-//! and an uncertain one is only sent again by the person's explicit
-//! `team_action_again`.
+//! and an uncertain owner-card decision is checked by its original receipt
+//! only. Other interim actions retain their explicit `team_action_again`.
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
 use tauri::State;
 use zerus_client_core::actions::{Exit, Invocation};
 use zerus_client_core::run_limited;
-use zerus_client_core::teams::action::{
-    run_action, Admission, Intents, Pending, TeamCall, TeamOutcome,
-};
+use zerus_client_core::teams::action::{Admission, Intents, Pending, TeamCall, TeamOutcome};
 use zerus_client_core::teams::read::valid_team;
 use zerus_client_core::teams::{TeamsFollow, TeamsPoller};
 
 use crate::commands::AppState;
+
+pub mod observed;
+mod settings;
 
 /// The one Teams reader of this computer and the intents whose actions it
 /// sent.
@@ -36,11 +37,18 @@ use crate::commands::AppState;
 pub struct Teams {
     poller: Mutex<Option<TeamsPoller>>,
     intents: Mutex<Intents>,
+    decisions: std::sync::Arc<crate::desktop_service::team_person::Decisions>,
+    actions: std::sync::Arc<crate::desktop_service::team_person_actions::Actions>,
 }
 
 impl Teams {
     pub fn new() -> Self {
         Self::default()
+    }
+    pub(crate) fn native_actions(
+        &self,
+    ) -> std::sync::Arc<crate::desktop_service::team_person_actions::Actions> {
+        self.actions.clone()
     }
 
     fn poller(&self) -> MutexGuard<'_, Option<TeamsPoller>> {
@@ -150,30 +158,68 @@ pub fn teams_page(
     }
 }
 
-/// Runs one team action through `hgs team <op> --json`: exactly once, off the
-/// main thread, with the request id the person's action made. The followed
-/// view is read again after it.
+/// Selects the optional phase pane on the existing watched-team reader.
+/// Its epoch lets the window refuse a late pane from an earlier selection.
 #[tauri::command]
-pub async fn team_action(teams: State<'_, Teams>, call: TeamCall) -> Result<TeamOutcome, String> {
-    let admission = teams.intents().admit(&call);
-    run(teams, admission, call).await
+pub fn teams_phases(
+    teams: State<'_, Teams>,
+    team: String,
+    phase: Option<u32>,
+    enabled: bool,
+    expected_epoch: Option<u64>,
+) -> Result<u64, String> {
+    if !valid_team(&team) {
+        return Err("Not a team id.".into());
+    }
+    teams
+        .poller()
+        .as_ref()
+        .and_then(|poller| poller.phases(&team, phase, enabled, expected_epoch))
+        .ok_or_else(|| "This team is not followed.".into())
 }
 
-/// Sends an uncertain intent again because the person asked to check it: the
-/// same request id and content, which the store answers from its record.
+/// Runs one action off the main thread with its original request ID. Owner
+/// cards use native confirmation and admission; interim actions use the CLI.
+/// The followed view is read again after it.
+#[tauri::command]
+pub async fn team_action(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    teams: State<'_, Teams>,
+    call: Value,
+) -> Result<TeamOutcome, String> {
+    let call = match settings::checked_call(call) {
+        Ok(call) => call,
+        Err(outcome) => return Ok(outcome),
+    };
+    let admission = teams.intents().admit(&call);
+    run(app, state.desktop_service(), teams, admission, call, false).await
+}
+
+/// Checks an uncertain owner-card decision read-only. Other interim actions
+/// keep their existing same-request CLI recovery path.
 #[tauri::command]
 pub async fn team_action_again(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
     teams: State<'_, Teams>,
-    call: TeamCall,
+    call: Value,
 ) -> Result<TeamOutcome, String> {
+    let call = match settings::checked_call(call) {
+        Ok(call) => call,
+        Err(outcome) => return Ok(outcome),
+    };
     let admission = teams.intents().admit_again(&call);
-    run(teams, admission, call).await
+    run(app, state.desktop_service(), teams, admission, call, true).await
 }
 
 async fn run(
+    app: tauri::AppHandle,
+    service: Option<std::sync::Arc<crate::desktop_service::Service>>,
     teams: State<'_, Teams>,
     admission: Admission,
     call: TeamCall,
+    check_only: bool,
 ) -> Result<TeamOutcome, String> {
     match admission {
         Admission::InFlight => Ok(TeamOutcome::Pending {
@@ -185,18 +231,33 @@ async fn run(
             // panicking or failed worker: an unknown outcome, never a stray
             // Pending entry.
             let pending = Pending::new(&teams.intents, &call);
-            let hgs = zerus_client_core::default_hgs();
             let sent = call.clone();
-            let outcome =
-                match tauri::async_runtime::spawn_blocking(move || run_action(&hgs, &sent)).await {
-                    Ok(outcome) => outcome,
-                    Err(error) => TeamOutcome::Uncertain {
-                        detail: format!(
-                            "The action's worker failed: {error}. Read the team before checking it."
-                        ),
-                        request_id: call.request_id.clone(),
-                    },
-                };
+            let actions = teams.actions.clone();
+            let decisions = teams.decisions.clone();
+            let outcome = match tauri::async_runtime::spawn_blocking(move || {
+                if matches!(
+                    sent.action,
+                    zerus_client_core::teams::action::TeamAction::Decide { .. }
+                ) {
+                    crate::desktop_service::team_person::run(
+                        app, service, decisions, sent, check_only,
+                    )
+                } else {
+                    crate::desktop_service::team_person_actions::run(
+                        app, service, actions, sent, check_only,
+                    )
+                }
+            })
+            .await
+            {
+                Ok(outcome) => outcome,
+                Err(error) => TeamOutcome::Uncertain {
+                    detail: format!(
+                        "The action's worker failed: {error}. Read the team before checking it."
+                    ),
+                    request_id: call.request_id.clone(),
+                },
+            };
             let recorded = pending.settle(outcome);
             teams.refresh();
             Ok(recorded)
@@ -209,6 +270,8 @@ async fn run(
 #[tauri::command]
 pub fn team_intent_dismiss(teams: State<'_, Teams>, call: TeamCall) -> Result<(), String> {
     if teams.intents().dismiss(&call) {
+        teams.decisions.dismiss(&call.request_id);
+        teams.actions.dismiss(&call.request_id);
         Ok(())
     } else {
         Err("Only an uncertain action can be dismissed.".into())
@@ -249,9 +312,56 @@ pub async fn teams_template_save(template: Value) -> Result<Value, String> {
     zerus_client_core::teams::catalog::saved_receipt(&reply, &sent)
 }
 
-/// A project folder's checkout facts (`hgs git-status --path PATH --json`):
-/// its branch and head commit, or the reason it is not a repository. This
-/// reply has no `ok` field of its own, so only its object shape is checked.
+/// One on-demand, bounded read of this team's current base and local main refs.
+#[tauri::command]
+pub async fn teams_base(team: String) -> Result<Value, String> {
+    if !valid_team(&team) {
+        return Err("Not a team id.".into());
+    }
+    let reply = read_team_json(&["team", "base", "--team", &team, "--json"], None).await?;
+    base_shape(reply, &team)
+}
+
+fn base_shape(reply: Value, team: &str) -> Result<Value, String> {
+    if reply.get("ok").and_then(Value::as_bool) != Some(true)
+        || reply.get("team").and_then(Value::as_str) != Some(team)
+        || reply.get("revision").and_then(Value::as_u64).is_none()
+        || reply.get("base_commit").and_then(Value::as_str).is_none()
+        || !reply
+            .get("refs")
+            .and_then(Value::as_array)
+            .is_some_and(|refs| {
+                !refs.is_empty()
+                    && refs.len() <= 2
+                    && refs.iter().all(|r| {
+                        r.get("commit").and_then(Value::as_str).is_some()
+                            && matches!(
+                                r.get("reference").and_then(Value::as_str),
+                                Some("refs/heads/main" | "refs/remotes/origin/main")
+                            )
+                    })
+            })
+    {
+        return Err("The team base answer is invalid.".into());
+    }
+    Ok(reply)
+}
+
+/// The evidence beside one task's decision (zerus-5gcbh): the task's latest
+/// report and its stages' latest verdicts, one bounded read of `hgs team
+/// evidence --team ID --node N`, validated and projected by the core. The team
+/// and task are checked before any child runs.
+#[tauri::command]
+pub async fn teams_task_evidence(team: String, node: u64) -> Result<Value, String> {
+    use zerus_client_core::teams::evidence;
+    let args = evidence::args(&team, node).map_err(|error| error.to_string())?;
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let reply = read_team_json(&words, None).await?;
+    let projected = evidence::project(&reply, &team, node).map_err(|error| error.to_string())?;
+    serde_json::to_value(projected).map_err(|error| error.to_string())
+}
+
+/// A project folder's existing checkout facts through the bounded CLI read.
 #[tauri::command]
 pub async fn teams_project(path: String) -> Result<Value, String> {
     if path.len() > PATH_INPUT_MAX {
@@ -386,6 +496,26 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// Handwritten wire-shape controls; operation rows are tested in hgs.
+    #[test]
+    fn handwritten_base_reply_is_bounded_and_scoped_to_the_selected_team() {
+        let team = "00000000-0000-4000-8000-000000000165";
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let reply = json!({"ok":true,"team":team,"revision":7,"base_commit":commit,
+            "refs":[{"reference":"refs/heads/main","commit":commit}]});
+        assert!(base_shape(reply.clone(), team).is_ok());
+        assert!(base_shape(reply.clone(), "other").is_err());
+        for refs in [
+            json!([]),
+            json!([{}, {}, {}]),
+            json!([{"reference":"HEAD","commit":commit}]),
+        ] {
+            let mut invalid = reply.clone();
+            invalid["refs"] = refs;
+            assert!(base_shape(invalid, team).is_err());
+        }
+    }
+
     #[test]
     fn a_structured_refusal_is_decoded_on_a_nonzero_exit() {
         let refusal = json!({"ok": false, "error": {"code": "permission_denied", "message": "Only the person may save a template."}});
@@ -485,6 +615,18 @@ mod tests {
         assert!(preview_shape(&json!({"ok": true, "preview": "off"}), true).is_err());
         assert!(preview_shape(&json!({"ok": true}), false).is_err());
         assert!(preview_shape(&json!({}), true).is_err());
+    }
+
+    #[test]
+    fn a_task_evidence_read_names_one_task_before_a_child_runs() {
+        let refused = |team: &str, node: u64| {
+            tauri::async_runtime::block_on(teams_task_evidence(team.into(), node)).unwrap_err()
+        };
+        assert_eq!(refused("--other", 1), "Not a team id.");
+        assert_eq!(
+            refused("00000000-0000-4000-8000-00000000beef", 0),
+            "Not a task number."
+        );
     }
 
     #[test]

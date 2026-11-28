@@ -56,11 +56,18 @@ pub struct Page<T> {
 /// (none otherwise).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QueueRow {
+    pub assigned_base: Option<String>,
+    /// Store-owned pre-start/attempt/effect predicate, from this page's snapshot.
+    pub deps_editable: bool,
     pub node: zerus_team_plan::model::Node,
     pub holder: Option<String>,
     pub pending: Option<String>,
     pub pending_replaceable: bool,
+    pub provider_policy_stopped: bool,
     pub unstaffed: Option<String>,
+    /// For a stage, the members who implemented any round of its target, whom
+    /// its Reassign refuses (zerus-3u5yu); empty for any other row.
+    pub earlier_implementers: Vec<String>,
     /// The stop facts the store keeps for the node (zerus-63rru.52): the
     /// newest recorded cancel, the key clear, and whether a cancel is still
     /// pending. None until the page's query fills them.
@@ -95,8 +102,7 @@ pub struct InboxItem {
     pub generation: u32,
     pub actor: Value,
     pub text: String,
-    /// The service's statements about the quoted report, apart from its text.
-    /// Every other item has none, and so does a row from before notes.
+    /// Service statements beside an inbox item. Rows from before notes have none.
     #[serde(default)]
     pub notes: Vec<ReportNote>,
     pub state: String,

@@ -271,6 +271,7 @@ public enum SessionActionPolicies {
             copy.status = "completed"
             copy.error = confirmed ? "" : "Session created; project assignment was not confirmed. Review Projects. This launch will not be repeated."
             copy.resultTarget = action.target.with(session: created.string("name"), run: created.string("run_id"), conversation: created.string("conversation_id"))
+            copy.resultTarget?.sessionId = created.string("session_id").nonEmpty
             return copy
         }
         guard receipt.string("state") == "completed", let native, native.string("request_id") == action.requestId, native.string("name") == action.target.session,
@@ -297,6 +298,14 @@ public enum SessionActionPolicies {
         if let value = native.object("result_target"), !value.string("name").isEmpty, !value.string("run_id").isEmpty {
             result = action.target.with(session: value.string("name"), run: value.string("run_id"), conversation: value.string("conversation_id"),
                                         archiveId: value.string("archive_id"))
+            if action.operation == "fork" {
+                result?.sessionId = value.string("session_id").nonEmpty
+            } else if let id = value.string("session_id").nonEmpty {
+                guard action.target.sessionId == nil || action.target.durableSessionID == id else {
+                    return uncertain("The native result did not confirm this exact session identity.")
+                }
+                result?.sessionId = id
+            }
         }
         copy.status = action.operation == "settings" ? status : "completed"
         copy.error = ""
@@ -711,7 +720,7 @@ public enum SessionActionsMenu {
             archived || !facts.target.agentId.isEmpty ? [] : [readItem(facts)],
             [SessionMenuItem(SessionNotificationPreferences.operation,SessionNotificationPreferences.label(SessionNotificationPreferences.parse(facts.row,facts.target)),
                 reason:notificationReason(facts),hint:"Applies to this conversation on all devices.")],
-            // The person's per-child question route switch (zerus-sa9qn.33): live Claude children only.
+            // The person's per-child question route switch (zerus-sa9qn.33): qualified children only.
             SessionQuestionRouting.applies(facts.target,facts.row) ? [SessionMenuItem(SessionQuestionRouting.operation,SessionQuestionRouting.label(facts.row),
                 reason:questionRoutingReason(facts),hint:SessionQuestionRouting.hint)] : [],
             lifecycle,

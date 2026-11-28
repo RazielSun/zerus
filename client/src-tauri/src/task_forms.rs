@@ -56,6 +56,8 @@ struct Slot {
     error: String,
     /// The queue chosen in this submit, when the New task form names one.
     team: Option<String>,
+    /// The role and pipeline chosen for that queue (zerus-63rru.199 B4).
+    route: Route,
     /// A card created for a team whose queue did not take it: the task, the
     /// team and the team's reason, for this submit's answer only.
     not_queued: Option<Value>,
@@ -158,6 +160,7 @@ fn opened(
         unsaved: false,
         error: loaded.storage_error.unwrap_or_default(),
         team: None,
+        route: Route::default(),
         not_queued: None,
     };
     if blocked {
@@ -311,6 +314,69 @@ struct Request {
     /// The queue the card is reserved for (`task add --team`), when chosen.
     #[serde(default)]
     team: Option<String>,
+    /// The role and pipeline chosen for that queue; absent is the template's
+    /// default, and an older reservation names neither (zerus-63rru.199 B4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pipeline: Option<String>,
+}
+/// A new team card's role and pipeline, as the New task form chose them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Route {
+    role: Option<String>,
+    pipeline: Option<String>,
+}
+fn route_word(word: &Option<String>) -> bool {
+    word.as_deref().is_none_or(|word| {
+        !word.trim().is_empty() && word.len() <= 200 && !word.chars().any(char::is_control)
+    })
+}
+/// The route a submit names: only for a team's new card, and a reserved card
+/// keeps the route it was reserved with, as it keeps its team.
+fn route_choice(slot: &mut Slot, route: Route) -> Result<(), String> {
+    if !route_word(&route.role) || !route_word(&route.pipeline) {
+        return Err("Not a role or pipeline. Nothing was sent.".into());
+    }
+    if route != Route::default() && slot.team.is_none() {
+        return Err("A role or pipeline needs a team. Nothing was sent.".into());
+    }
+    if slot.stored.form_state.contains_key("request") {
+        let reserved = request(slot)?.1;
+        let reserved = Route {
+            role: reserved.role,
+            pipeline: reserved.pipeline,
+        };
+        if route != Route::default() && route != reserved {
+            return Err("The reserved card keeps its role and pipeline. Nothing was sent.".into());
+        }
+        slot.route = reserved;
+    } else {
+        slot.route = route;
+    }
+    Ok(())
+}
+/// The native draft of a team's new card: the older NewTask exactly when no
+/// role or pipeline was chosen (zerus-63rru.199 B4).
+fn new_task_draft(
+    request: &Request,
+) -> Result<zerus_client_core::desktop::team_person_actions::TaskDraft, String> {
+    use zerus_client_core::desktop::team_person_actions as wire;
+    let team = request
+        .team
+        .as_ref()
+        .ok_or("The reserved team is unavailable.")?;
+    Ok(wire::TaskDraft {
+        request_id: request.request_id.clone(),
+        team: team.clone(),
+        action: wire::Action::NewTask {
+            project: request.project.clone(),
+            title: request.title.clone(),
+            backlog: request.stage == "backlog",
+            role: request.role.clone(),
+            pipeline: request.pipeline.clone(),
+        },
+    })
 }
 fn request(slot: &Slot) -> Result<(Value, Request), String> {
     let raw = slot
@@ -336,6 +402,9 @@ fn request(slot: &Slot) -> Result<(Value, Request), String> {
             .as_deref()
             .is_some_and(|team| !uuid::Uuid::parse_str(team).is_ok())
         || (parsed.team.is_some() && parsed.session != "any")
+        || !route_word(&parsed.role)
+        || !route_word(&parsed.pipeline)
+        || (parsed.team.is_none() && (parsed.role.is_some() || parsed.pipeline.is_some()))
     {
         return Err("The reserved card is invalid. Nothing was sent.".into());
     }
@@ -398,20 +467,30 @@ fn not_queued(reply: &serde_json::Map<String, Value>, task: &str, team: &str) ->
         .unwrap_or_default();
     Some(json!({"task": task, "team": team, "code": code, "reason": reason}))
 }
-fn submitted(
+fn submitted_native(
     slot: &mut Slot,
     store: &DraftStore,
     recover: bool,
     backlog: bool,
     target: TaskTarget,
-    read: impl Fn(&str, &str) -> Result<Value, String>,
-    run: impl Fn(&TaskCall) -> Result<serde_json::Map<String, Value>, String>,
+    io: (
+        impl Fn(&str, &str) -> Result<Value, String>,
+        impl Fn(&TaskCall) -> Result<serde_json::Map<String, Value>, String>,
+    ),
+    mut native: impl FnMut(
+        &mut Slot,
+        &DraftStore,
+        bool,
+        &Request,
+    ) -> Result<serde_json::Map<String, Value>, String>,
 ) -> Result<(bool, Option<String>), String> {
+    let (read, run) = io;
     if slot.blocked {
         return Err(zerus_client_core::drafts::NOT_RESTORED.into());
     }
     slot.not_queued = None;
     let team = slot.team.clone();
+    let route = slot.route.clone();
     let wanted = if slot.kind == Kind::NewCard && slot.stored.form_state.contains_key("request") {
         request(slot)?.1.title
     } else {
@@ -467,35 +546,46 @@ fn submitted(
             }
             slot.stored.form_state.insert("schema".into(), json!(1));
             slot.stored.form_state.insert("request".into(),json!({"project":slot.project,"title":wanted,"request_id":uuid::Uuid::new_v4().to_string(),"stage":if backlog {"backlog"} else {"todo"},"session":if target.session.is_empty(){"any"}else{&target.session},"host":target.host,"session_id":target.session_id,"team":team}));
+            if let Some(request) = slot
+                .stored
+                .form_state
+                .get_mut("request")
+                .and_then(Value::as_object_mut)
+            {
+                if let Some(role) = &route.role {
+                    request.insert("role".into(), json!(role));
+                }
+                if let Some(pipeline) = &route.pipeline {
+                    request.insert("pipeline".into(), json!(pipeline));
+                }
+            }
             checkpoint(slot, store)?;
         } else if !recover {
             return Err("Creation was interrupted. Press Enter to recover this same card.".into());
         }
         let (_, intent) = request(slot)?;
-        let target = TaskTarget {
-            host: intent.host,
-            session: if intent.session == "any" {
-                String::new()
-            } else {
-                intent.session
-            },
-            session_id: intent.session_id,
-            mode: String::new(),
+        let result = if intent.team.is_some() {
+            native(slot, store, recover, &intent)
+        } else {
+            let target = TaskTarget {
+                host: intent.host.clone(),
+                session: if intent.session == "any" {
+                    String::new()
+                } else {
+                    intent.session.clone()
+                },
+                session_id: intent.session_id.clone(),
+                mode: String::new(),
+            };
+            run(&TaskCall::add_named(
+                &intent.project,
+                &intent.title,
+                &intent.request_id,
+                &target,
+                intent.stage == "backlog",
+            ))
         };
-        let add = |target: TaskTarget| {
-            if let Some(team) = &intent.team {
-                TaskCall::add_team_named(&intent.project, &intent.title, &intent.request_id, team)
-            } else {
-                TaskCall::add_named(
-                    &intent.project,
-                    &intent.title,
-                    &intent.request_id,
-                    &target,
-                    intent.stage == "backlog",
-                )
-            }
-        };
-        run(&add(target)).and_then(|reply| {
+        result.and_then(|reply| {
             let task = tasks_write::created(&reply, &intent.request_id)?;
             if task["project"].as_str() != Some(&slot.project) {
                 return Err(
@@ -512,7 +602,8 @@ fn submitted(
         Ok(v) => v,
         Err(error) => {
             slot.stored.sending = false;
-            slot.stored.uncertain = true;
+            slot.stored.uncertain =
+                slot.kind == Kind::Title || slot.stored.form_state.contains_key("request");
             checkpoint(slot, store)?;
             return Err(error);
         }
@@ -523,11 +614,108 @@ fn submitted(
     slot.stored.sending = false;
     slot.stored.uncertain = false;
     slot.stored.form_state.remove("request");
+    slot.stored.form_state.remove("team_native_original");
     slot.stored.form_state.remove("initialized");
     checkpoint(slot, store)?;
     slot.rev += 1;
     slot.error.clear();
     Ok((true, created))
+}
+
+fn submit_team_native(
+    app: &tauri::AppHandle,
+    service: Option<std::sync::Arc<crate::desktop_service::Service>>,
+    actions: &crate::desktop_service::team_person_actions::Actions,
+    slot: &mut Slot,
+    store: &DraftStore,
+    recover: bool,
+    request: &Request,
+) -> Result<serde_json::Map<String, Value>, String> {
+    use zerus_client_core::desktop::team_person_actions as wire;
+    let draft = new_task_draft(request)?;
+    let original = slot
+        .stored
+        .form_state
+        .get("team_native_original")
+        .map(|value| {
+            serde_json::from_value::<wire::TaskOriginal>(value.clone()).map_err(|_| {
+                "The original native task evidence is unavailable. Nothing was replayed."
+            })
+        })
+        .transpose()?;
+    let had_original = original.is_some();
+    match crate::desktop_service::team_person_actions::run_task(
+        app,
+        service,
+        actions,
+        &draft,
+        original,
+        recover,
+        |original| {
+            slot.stored.form_state.insert(
+                "team_native_original".into(),
+                serde_json::to_value(original).map_err(|e| e.to_string())?,
+            );
+            slot.stored.sending = true;
+            checkpoint(slot, store)
+        },
+    ) {
+        Ok(reply) => Ok(reply),
+        Err(error) => {
+            if error.closed_without_task
+                || (!error.uncertain
+                    && !had_original
+                    && !slot.stored.form_state.contains_key("team_native_original"))
+            {
+                // Proven not sent: preserve the title draft, but a later
+                // submit must be a new native review with a new UUID.
+                slot.stored.form_state.remove("request");
+                slot.stored.form_state.remove("team_native_original");
+                slot.stored.sending = false;
+                slot.stored.uncertain = false;
+                checkpoint(slot, store)?;
+            }
+            Err(error.message)
+        }
+    }
+}
+
+/// Existing form tests model native responses explicitly. The callback is
+/// inert test data and creates no native permit or canonical Team/Task row.
+#[cfg(test)]
+fn submitted(
+    slot: &mut Slot,
+    store: &DraftStore,
+    recover: bool,
+    backlog: bool,
+    target: TaskTarget,
+    read: impl Fn(&str, &str) -> Result<Value, String>,
+    run: impl Fn(&TaskCall) -> Result<serde_json::Map<String, Value>, String>,
+) -> Result<(bool, Option<String>), String> {
+    submitted_native(
+        slot,
+        store,
+        recover,
+        backlog,
+        target,
+        (read, &run),
+        |slot, _, recover, request| {
+            if recover && !slot.stored.form_state.contains_key("team_native_original") {
+                return Err(
+                    "The original native task evidence is unavailable. Nothing was replayed."
+                        .into(),
+                );
+            }
+            // Compatibility DTO models retain their existing response generator;
+            // production never invokes this legacy team-task command.
+            run(&TaskCall::add_team_named(
+                &request.project,
+                &request.title,
+                &request.request_id,
+                request.team.as_deref().unwrap(),
+            ))
+        },
+    )
 }
 /// The New task form's submit, as the webview sends it: strict, so a field
 /// this version does not know is refused, never left out of what is sent.
@@ -544,6 +732,11 @@ pub struct Submit {
     session_id: Option<String>,
     /// A queue chosen in the New task form (`task add --team`).
     team: Option<String>,
+    /// The role and pipeline chosen for that queue (zerus-63rru.199 B4).
+    #[serde(default)]
+    team_role: Option<String>,
+    #[serde(default)]
+    team_pipeline: Option<String>,
 }
 #[tauri::command]
 pub async fn task_form_submit(
@@ -551,6 +744,8 @@ pub async fn task_form_submit(
     writes: State<'_, TaskWrites>,
     composers: State<'_, Composers>,
     app: State<'_, crate::commands::AppState>,
+    teams: State<'_, crate::teams::Teams>,
+    window: tauri::AppHandle,
     input: Submit,
 ) -> Result<Value, String> {
     let Submit {
@@ -563,6 +758,8 @@ pub async fn task_form_submit(
         catalog_key,
         session_id,
         team,
+        team_role,
+        team_pipeline,
     } = input;
     if crate::actions::blocked() {
         return Err(crate::screens::REPLAY_NEEDS_HGS.into());
@@ -572,6 +769,8 @@ pub async fn task_form_submit(
     let permit = editor.lane.begin()?;
     let composers = composers.inner().clone();
     let pump = app.pump();
+    let service = app.desktop_service();
+    let native_actions = teams.native_actions();
     tauri::async_runtime::spawn_blocking(move || {
         let (_write, _permit) = (write, permit);
         let mut guard = crate::composer::lock(&editor.slot);
@@ -588,6 +787,13 @@ pub async fn task_form_submit(
             return Err("A queued card names no session. Nothing was sent.".into());
         }
         destination(slot, team.clone())?;
+        route_choice(
+            slot,
+            Route {
+                role: team_role,
+                pipeline: team_pipeline,
+            },
+        )?;
         let assignment = if kind == Kind::NewCard
             && !slot.stored.form_state.contains_key("request")
             && team.is_none()
@@ -620,14 +826,26 @@ pub async fn task_form_submit(
         } else {
             TaskTarget::default()
         };
-        let result = submitted(
+        let result = submitted_native(
             slot,
             &composers.0.store,
             recover,
             backlog,
             assignment,
-            document,
-            |call| tasks_write::run(&zerus_client_core::default_hgs(), call),
+            (document, |call: &TaskCall| {
+                tasks_write::run(&zerus_client_core::default_hgs(), call)
+            }),
+            |slot, store, recover, request| {
+                submit_team_native(
+                    &window,
+                    service.clone(),
+                    &native_actions,
+                    slot,
+                    store,
+                    recover,
+                    request,
+                )
+            },
         );
         let (saved, created) = match result {
             Ok(value) => value,
@@ -637,7 +855,7 @@ pub async fn task_form_submit(
                 } else if slot.kind == Kind::NewCard
                     && slot.stored.form_state.contains_key("request")
                 {
-                    format!("{error}\nPress Enter to retry with the same card identity.")
+                    format!("{error}\nPress Enter to check the original card result.")
                 } else {
                     error
                 };
@@ -711,6 +929,51 @@ mod tests {
             },
         )
         .unwrap();
+    }
+    /// Literal legacy draft request data, saved by the real DraftStore. It
+    /// predates native custody and must never grant a new authority-bearing call.
+    #[test]
+    fn legacy_team_form_recovery_does_not_call_the_cli_writer() {
+        let root = crate::composer::tests::dir("task-native-legacy-recovery");
+        let store = crate::composer::tests::drafts(&root);
+        let forms = TaskForms::default();
+        let mut slot = opened(
+            &forms,
+            &store,
+            Kind::NewCard,
+            "example".into(),
+            String::new(),
+            |_, _| panic!(),
+        )
+        .unwrap();
+        slot.stored.form_state.insert("request".into(),json!({"project":"example","title":"Legacy queued card","request_id":ID,"stage":"todo","session":"any","host":"","session_id":"","team":"33333333-3333-4333-8333-333333333333"}));
+        checkpoint(&mut slot, &store).unwrap();
+        destination(&mut slot, None).unwrap();
+        let calls = std::cell::Cell::new(0);
+        let result = submitted(
+            &mut slot,
+            &store,
+            true,
+            false,
+            TaskTarget::default(),
+            |_, _| panic!(),
+            |_| {
+                calls.set(calls.get() + 1);
+                Ok(json!({"task":{"uuid":ID,"project":"example"}})
+                    .as_object()
+                    .unwrap()
+                    .clone())
+            },
+        );
+        assert!(
+            result.is_err(),
+            "a legacy draft has no native original to recover"
+        );
+        assert_eq!(
+            calls.get(),
+            0,
+            "legacy recovery must read no new CLI writer"
+        );
     }
     #[test]
     fn title_restore_empty_draft_cursor_and_unknown_fields_survive_reopening() {
@@ -964,19 +1227,15 @@ mod tests {
             false,
             TaskTarget::default(),
             |_, _| panic!(),
-            |again| {
-                assert_eq!(again, &call, "recovery sends the same reserved card");
-                let id = again.args[again
-                    .args
-                    .iter()
-                    .position(|arg| arg == "--request-id")
-                    .unwrap()
-                    + 1]
-                .clone();
-                Ok(json!({"task":{"uuid":id,"project":"example","stage":"todo","title":"Queued card"}}).as_object().unwrap().clone())
-            },
+            |_| panic!("legacy team recovery never repeats the CLI writer"),
         );
-        assert!(result.unwrap().0);
+        assert!(result.is_err());
+        // This is a separate legacy non-team compatibility case; it must not
+        // adopt or overwrite the refused team's saved original.
+        restored.stored.form_state.remove("request");
+        restored.stored.sending = false;
+        restored.stored.uncertain = false;
+        checkpoint(&mut restored, &store).unwrap();
         // An older reserved draft without a team recovers to any session.
         let mut older = open();
         edit(&mut older, "Older card");
@@ -1242,6 +1501,48 @@ mod tests {
         let mut later = sent;
         later["queue_position"] = json!("top");
         assert!(serde_json::from_value::<Submit>(later).is_err());
+    }
+
+    /// zerus-63rru.199 (B4): a team's new card may carry the chosen role and
+    /// pipeline; the native draft sends them, and one without them is the
+    /// older NewTask exactly.
+    #[test]
+    fn a_routed_team_card_sends_its_role_and_pipeline_in_the_native_draft() {
+        let sent = json!({"kind": "new_card", "handle": 1, "rev": 2, "recover": false, "backlog": false,
+            "target": null, "catalog_key": null, "session_id": null, "team": "33333333-3333-4333-8333-333333333333",
+            "team_role": "developer", "team_pipeline": "reviewed"});
+        let submit = serde_json::from_value::<Submit>(sent).unwrap();
+        assert_eq!(submit.team_role.as_deref(), Some("developer"));
+        assert_eq!(submit.team_pipeline.as_deref(), Some("reviewed"));
+        let request = |role: Option<&str>, pipeline: Option<&str>| Request {
+            project: "example".into(),
+            title: "Trim long labels".into(),
+            request_id: "11111111-1111-4111-8111-111111111111".into(),
+            stage: "todo".into(),
+            session: "any".into(),
+            host: String::new(),
+            session_id: String::new(),
+            team: Some("33333333-3333-4333-8333-333333333333".into()),
+            role: role.map(str::to_owned),
+            pipeline: pipeline.map(str::to_owned),
+        };
+        use zerus_client_core::desktop::team_person_actions as wire;
+        let routed = new_task_draft(&request(Some("developer"), Some("reviewed"))).unwrap();
+        assert_eq!(
+            routed.action,
+            wire::Action::NewTask {
+                project: "example".into(),
+                title: "Trim long labels".into(),
+                backlog: false,
+                role: Some("developer".into()),
+                pipeline: Some("reviewed".into()),
+            }
+        );
+        let plain = new_task_draft(&request(None, None)).unwrap();
+        assert_eq!(
+            serde_json::to_value(&plain.action).unwrap(),
+            json!({"kind": "new_task", "project": "example", "title": "Trim long labels", "backlog": false})
+        );
     }
     /// zerus-63rru.19: a storage failure of the team store keeps its code on
     /// the notice, so the form does not call the queue's answer a refusal.

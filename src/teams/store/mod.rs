@@ -9,19 +9,41 @@ mod cross;
 mod guards;
 pub(crate) use guards::Guard;
 mod decision_state;
-mod holder;
+pub(crate) mod dependency_edit;
 mod disposition;
+pub(crate) mod drafts;
+pub(crate) mod editing;
+pub(crate) mod evidence;
+mod holder;
+pub(crate) mod layout;
+pub(crate) mod phase_controls;
+mod phase_read;
+pub(crate) mod phase_snapshot;
+pub(crate) mod planning;
+pub(crate) mod publication;
+pub(crate) mod rework;
 pub(crate) use holder::{hand_back_return, holder_of, return_without_holder, NOT_RECEIVED};
+pub(crate) mod member_readability;
 mod member_sessions;
+mod native_floor;
+mod native_person;
+pub(in crate::teams) mod non_delivery;
+pub(crate) mod person_contact;
+pub(crate) mod observed_timing;
+pub(crate) mod person_actions;
 pub use decision_state::DecisionState;
+pub(crate) mod bases;
 pub(crate) mod pages;
 mod progress;
+mod recorded_timings;
 mod records;
-pub(crate) use progress::{TeamProgress, STUCK_KINDS};
+pub(crate) use progress::{TeamProgress, STUCK_SERVICE_KINDS};
+mod roster;
 pub(crate) mod rows;
 mod stage;
 pub(crate) mod timers;
 pub(crate) mod unstaffed;
+pub(crate) mod versions;
 pub use records::*;
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -33,7 +55,12 @@ use std::{
 use zerus_team_plan::{model::*, problem::code, Problem};
 
 pub(crate) const OPEN_EFFECT_STATES: &str = "('reserved','submitted','uncertain','cutting_over')";
-pub(crate) const SCHEMA_VERSION: u32 = 2;
+// Cumulative native admission preserves the original layout-four nonce and
+// receipts while installing every publication/rework prerequisite at seven.
+pub(crate) const LEGACY_QUEUE_LAYOUT: u32 = versions::CORE_LEGACY;
+pub(crate) const LEGACY_PLANNING_LAYOUT: u32 = versions::CORE_PLANNING;
+pub(crate) const NATIVE_PERSON_LAYOUT: u32 = versions::CORE_NATIVE_PERSON;
+pub(crate) const SCHEMA_VERSION: u32 = versions::CORE_CURRENT;
 
 pub type Result<T> = std::result::Result<T, Problem>;
 
@@ -113,6 +140,9 @@ impl Store {
     }
     pub(crate) fn active(&self) -> Result<()> {
         if super::enabled(&self.state) {
+            if let Some(db) = &self.db {
+                execution_fence(db)?;
+            }
             Ok(())
         } else {
             Err(Problem::new(code::TEAMS_INACTIVE, "Teams preview is off."))
@@ -282,11 +312,14 @@ fn connect_mode(path: &Path, create: bool, migrate: bool) -> Result<Connection> 
     .map_err(storage)?;
     #[cfg(unix)]
     crate::sqlite_file::bind_private(&db, path, identity).map_err(storage)?;
+    bases::register_writer(&db)?;
     db.busy_timeout(Duration::from_secs(8)).map_err(storage)?;
     if migrate {
         initialize(&mut db)?;
-        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")
-            .map_err(storage)?;
+        db.execute_batch(
+            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
+        )
+        .map_err(storage)?;
     }
     Ok(db)
 }
@@ -295,7 +328,7 @@ fn initialize(db: &mut Connection) -> Result<()> {
     let version: u32 = db
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(storage)?;
-    if version == 1 {
+    if version == versions::RETIRED_PREVIEW {
         return Err(Problem::new(
             code::INVALID_STATE,
             "Version-1 Teams store belongs to an unsupported pre-release build.",
@@ -307,7 +340,8 @@ fn initialize(db: &mut Connection) -> Result<()> {
             "store schema is newer than this version of Zerus",
         ));
     }
-    if version == SCHEMA_VERSION {
+    if version == versions::CORE_NATIVE_FLOOR {
+        native_floor::validate(db)?;
         return schema_extensions(db);
     }
     let tx = db
@@ -317,25 +351,41 @@ fn initialize(db: &mut Connection) -> Result<()> {
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(storage)?;
     let sql = match current {
-        0 => Some(include_str!("schema.sql")),
-        1 => {
+        versions::UNINITIALIZED => Some(include_str!("schema.sql")),
+        versions::RETIRED_PREVIEW => {
             return Err(Problem::new(
                 code::INVALID_STATE,
                 "Version-1 Teams store belongs to an unsupported pre-release build.",
             ))
         }
-        SCHEMA_VERSION => None,
+        LEGACY_QUEUE_LAYOUT | LEGACY_PLANNING_LAYOUT => None,
+        native if layout::native(native) => None,
         _ => return Err(Problem::new(code::INVALID_STATE, "store schema changed")),
     };
     if let Some(sql) = sql {
         tx.execute_batch(
-            &sql.replace("__OPEN_EFFECT_STATES__", OPEN_EFFECT_STATES)
-                .replace("__DECISION_PENDING__", DecisionState::Pending.as_str())
-                .replace("__DECISION_SETTLED__", DecisionState::Settled.as_str()),
+            &sql.replace(
+                "__CORE_LEGACY_VERSION__",
+                &versions::CORE_LEGACY.to_string(),
+            )
+            .replace("__OPEN_EFFECT_STATES__", OPEN_EFFECT_STATES)
+            .replace("__DECISION_PENDING__", DecisionState::Pending.as_str())
+            .replace("__DECISION_SETTLED__", DecisionState::Settled.as_str()),
         )
         .map_err(storage)?;
     }
-    schema_extensions(&tx)?;
+    if current == versions::CORE_NATIVE_FLOOR {
+        // Another current opener won the writer. A current but damaged leaf
+        // cannot be mistaken for an unmigrated legacy store.
+        native_floor::validate(&tx)?;
+    } else {
+        if layout::native(current) {
+            native_person::validate(&tx)?;
+        }
+        native_floor::legacy(&tx, current)?;
+        schema_extensions(&tx)?;
+        native_floor::migrate(&tx)?;
+    }
     tx.commit().map_err(storage)
 }
 
@@ -371,11 +421,49 @@ fn schema_extensions(db: &Connection) -> Result<()> {
     timers::after_fence()?;
     notes_schema(db)?;
     common_schema(db)?;
-    handles_schema(db)?;
+    member_binding_schema(db)?;
     key_clear_schema(db)?;
     card_parameters(db)?;
+    drafts::extend(db)?;
+    planning::extend(db)?;
+    publication::extend(db)?;
+    rework::validate(db)?;
+    phase_controls::extend(db)?;
     read_indexes(db)?;
+    person_contact::extend(db)?;
     timers::extend(db)
+}
+
+/// Recheck under every writer lock before execution or native receipt replay.
+/// The combined layout fences both pre-planning and pre-native engines.
+pub(crate) fn execution_fence(db: &Connection) -> Result<()> {
+    let version: u32 = db
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(storage)?;
+    if version > SCHEMA_VERSION {
+        return Err(Problem::new(
+            code::INVALID_STATE,
+            "store schema is newer than this version of Zerus",
+        ));
+    }
+    if version == versions::CORE_NATIVE_FLOOR {
+        native_floor::validate(db)?;
+    }
+    Ok(())
+}
+
+/// Raise the private execution floor without lowering an already-published
+/// store when another team starts planning. Called under the operation lock.
+pub(crate) fn raise_execution_floor(db: &Connection, floor: u32) -> Result<()> {
+    execution_fence(db)?;
+    let current: u32 = db
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(storage)?;
+    if current < floor {
+        db.pragma_update(None, "user_version", floor)
+            .map_err(storage)?;
+    }
+    Ok(())
 }
 
 /// The notes columns beside the member's own words (zerus-63rru.69). They are
@@ -490,24 +578,31 @@ fn parameters_present(db: &Connection) -> Result<bool> {
 }
 
 /// The common batches: only `CREATE ... IF NOT EXISTS` statements.
-const COMMON_SCHEMA: [&str; 3] = [
+const COMMON_SCHEMA: [&str; 6] = [
     include_str!("pipeline-schema.sql"),
     include_str!("observation-schema.sql"),
+    include_str!("validation-settings.sql"),
     include_str!("read-indexes.sql"),
+    include_str!("base-schema.sql"),
+    include_str!("non-delivery-schema.sql"),
 ];
 /// The closed-key sweep's finished marker (zerus-63rru.32 round 2). Applied
 /// once per store, when the table is absent, so the ordinary open performs
 /// no schema write.
 const KEY_CLEAR_SCHEMA: &str = include_str!("key-clear-schema.sql");
-/// The member handles' table and the triggers that end a handle with its
-/// membership (zerus-63rru.53). Like the common batches it moves no version
-/// or mark, but its trigger bodies hold statements of their own, so its
-/// objects are named here for the presence check.
-const HANDLES_SCHEMA: &str = include_str!("handles-schema.sql");
-const HANDLE_OBJECTS: [(&str, &str); 3] = [
+/// Member-binding facts and the versioned triggers that invalidate them.
+/// These additive batches move no version or mark. A trigger body can hold
+/// statements of its own, so the presence check uses explicit object names.
+const MEMBER_BINDING_SCHEMA: [&str; 2] = [
+    include_str!("handles-schema.sql"),
+    include_str!("member-readability.sql"),
+];
+const MEMBER_BINDING_OBJECTS: [(&str, &str); 5] = [
     ("table", "member_handles"),
     ("trigger", "member_handles_terminal_v1"),
     ("trigger", "member_handles_removed_v1"),
+    ("table", "team_member_readability"),
+    ("trigger", "team_member_readability_binding_v1"),
 ];
 
 /// The objects a batch of `CREATE ... IF NOT EXISTS` statements creates.
@@ -581,9 +676,6 @@ fn common_schema(db: &Connection) -> Result<()> {
     result
 }
 
-/// Creates the member handles' objects on a store that lacks one, as the
-/// common batches are created: under the write lock, after the mark is read
-/// again under it. An ordinary open finds all three and takes no lock.
 fn key_clear_schema(db: &Connection) -> Result<()> {
     let present: bool = db
         .query_row(
@@ -614,9 +706,12 @@ fn key_clear_schema(db: &Connection) -> Result<()> {
     db.execute_batch(end).map_err(begin_error)?;
     result
 }
-fn handles_schema(db: &Connection) -> Result<()> {
+
+/// Installs missing member-binding objects together under the writer fence.
+/// A store with all named objects skips the migration.
+fn member_binding_schema(db: &Connection) -> Result<()> {
     let mut complete = true;
-    for (kind, name) in HANDLE_OBJECTS {
+    for (kind, name) in MEMBER_BINDING_OBJECTS {
         complete &= db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type=?1 AND name=?2)",
@@ -632,15 +727,19 @@ fn handles_schema(db: &Connection) -> Result<()> {
     db.execute_batch(if own {
         "BEGIN IMMEDIATE;"
     } else {
-        "SAVEPOINT handles_schema;"
+        "SAVEPOINT member_binding_schema;"
     })
     .map_err(begin_error)?;
-    let result = timers::fence(db).and_then(|()| db.execute_batch(HANDLES_SCHEMA).map_err(storage));
+    let result = timers::fence(db).and_then(|()| {
+        MEMBER_BINDING_SCHEMA
+            .iter()
+            .try_for_each(|sql| db.execute_batch(sql).map_err(storage))
+    });
     let end = match (&result, own) {
         (Ok(()), true) => "COMMIT;",
-        (Ok(()), false) => "RELEASE handles_schema;",
+        (Ok(()), false) => "RELEASE member_binding_schema;",
         (Err(_), true) => "ROLLBACK;",
-        (Err(_), false) => "ROLLBACK TO handles_schema; RELEASE handles_schema;",
+        (Err(_), false) => "ROLLBACK TO member_binding_schema; RELEASE member_binding_schema;",
     };
     db.execute_batch(end).map_err(storage)?;
     result

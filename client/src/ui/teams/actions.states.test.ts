@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { barActions, memberActions, taskButtons, type TaskButton } from "./actions";
+import { barActions, memberActions, taskButtons, type TaskButton, WINDOW_ONLY_MEMBER_ACTIONS } from "./actions";
 import { teamView } from "./fixtures";
 import actionKinds from "../../../core/src/teams/fixtures/action-kinds.json";
 import type { MemberView, TaskView, TeamView } from "./types";
@@ -36,8 +36,10 @@ function expectedTask(team: string, state: string, admitted: boolean, held: bool
 
 describe("the actions the Team tab offers", () => {
   it("the team bar: by the team's status", () => {
+    // This status-only projection has no planning details. Stop stays available;
+    // the writer-derived planning tests cover known pause and unknown state.
     const expected: Record<string, string[]> = {
-      draft: [], planning: [], running: ["pause", "stop"], paused: ["resume", "stop"],
+      draft: [], planning: ["stop"], running: ["pause", "stop"], paused: ["resume", "stop"],
       finished: ["archive"], stopped: ["archive"], archived: [],
     };
     for (const status of TEAM_STATES) expect(barActions(view(status)).map((action) => action.id), status).toEqual(expected[status]);
@@ -66,9 +68,11 @@ describe("the actions the Team tab offers", () => {
     for (const team of TEAM_STATES) for (const state of MEMBER_STATES) for (const session of [false, true]) for (const lead of [false, true]) {
       const value = member({ state, lead, session: session ? teamView.members[1].session : null });
       const expected = !ACTIVE.has(team) ? [] : [
+        ...(state === "not_created" ? ["launch_again"] : []),
         ...(state === "active" ? ["pause_member"] : []),
         ...(state === "paused" && session ? ["resume_member"] : []),
         ...(state === "active" || state === "paused" ? ["stop_member"] : []),
+        ...(state !== "removed" ? ["swap_member"] : []),
         ...(state !== "removed" && !lead ? ["archive_member"] : []),
       ];
       expect(memberActions(value, team).map((action) => action.id), JSON.stringify({ team, state, session, lead })).toEqual(expected);
@@ -76,7 +80,7 @@ describe("the actions the Team tab offers", () => {
   });
 });
 
-it("every action the Team tab offers is a kind the core reads (fixtures/action-kinds.json)", () => {
+it("every action the Team tab sends is a kind the core reads (fixtures/action-kinds.json)", () => {
   const offered = new Set<string>();
   for (const status of TEAM_STATES) {
     for (const action of barActions({ ...teamView, bar: { ...teamView.bar, status } } as TeamView)) offered.add(action.id);
@@ -88,7 +92,10 @@ it("every action the Team tab offers is a kind the core reads (fixtures/action-k
     }
   }
   expect(offered.size).toBeGreaterThan(10);
-  for (const kind of offered) expect(actionKinds, kind).toContain(kind);
+  // A window-only action is handled by the Team tab and is never a core kind,
+  // so it cannot reach the core by mistake (zerus-63rru.197 A3).
+  expect([...WINDOW_ONLY_MEMBER_ACTIONS].every((kind) => offered.has(kind) && !actionKinds.includes(kind))).toBe(true);
+  for (const kind of offered) if (!WINDOW_ONLY_MEMBER_ACTIONS.has(kind)) expect(actionKinds, kind).toContain(kind);
 });
 
 // zerus-63rru.29: the rows now carry what the store's three refusals depend on,
@@ -155,4 +162,10 @@ describe("a pending decision that can be replaced", () => {
     expect(looks(taskButtons(task({ holder: null, pending_decision: "return", pending_replaceable: true }), "running")).return)
       .toBe("blocked: Nobody holds this task's attempt, so there is nobody to return it to.");
   });
+});
+
+it("keeps Accept and Cancel available while a policy-stopped result stays fenced", () => {
+  const stopped = card({ state: "reported", admitted: true, held: true, holder: "m3", provider_policy_stopped: true });
+  expect(taskButtons(stopped, "running").map((button) => button.id)).toEqual(["accept", "cancel"]);
+  expect(taskButtons({ ...stopped, state: "pending" }, "running").map((button) => button.id)).toEqual(["cancel"]);
 });

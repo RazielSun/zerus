@@ -65,7 +65,14 @@ impl Runtime {
             .as_ref()
             .ok_or_else(|| invalid("Launch plan is missing"))?;
         match effects.verify_worktree(plan) {
-            Ok(tree) if !tree.path.is_empty() && !tree.ownership_nonce.is_empty() => {
+            Ok(tree)
+                if !tree.path.is_empty()
+                    && !tree.ownership_nonce.is_empty()
+                    && row
+                        .reuse
+                        .as_ref()
+                        .is_none_or(|reuse| reuse.worktree == tree) =>
+            {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 self.ledger
                     .as_mut()
@@ -100,6 +107,15 @@ impl Runtime {
             .as_ref()
             .ok_or_else(|| invalid("Launch plan is missing"))?;
         if let Err(problem) = effects.hosted_ready(plan, false) {
+            self.block(row, problem, now)?;
+            return Ok(true);
+        }
+        // The model was checked when the account was chosen, before the
+        // worktree; the account's list may have changed since (#2533 delta
+        // review). Read it again at the last step and refuse with the same
+        // reason: the row waits on its card, with no retry loop and no
+        // launch with the account's defaults instead.
+        if let Err(problem) = super::member::still_offered(effects, plan) {
             self.block(row, problem, now)?;
             return Ok(true);
         }

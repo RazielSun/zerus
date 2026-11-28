@@ -9,9 +9,9 @@ import { createVirtualizer } from "@tanstack/solid-virtual";
 import { Icon } from "../lib/icons";
 import { tr, trNoop } from "../../i18n";
 import { listRows, membersByGroup, rowHeight, shownSummary, machineChoices, projectChoices, filterCounts as counts, pickerCounts, type Container, type Row } from "./model";
-import {
+import { parentBadgeText,
   SessionCard, ChildCard, CompactCard, ContainerCard, teamSummary, AgentBadge, StatusBadge, badgeKind, statusCaption, stripCaption,
-  emphasis, childStatus, captionText, gitTooltip, paletteIndex, folderOf, ProviderGlyph,
+  emphasis, childStatus, captionText, openCodeAvailabilityCaption, refusalCaption, gitTooltip, paletteIndex, folderOf, ProviderGlyph,
 } from "./SessionCard";
 import { agentKind, catalog, computerFresh, computerOffline } from "../../store/catalog";
 import { servicePausedEmpty } from "../components/DesktopServiceStatus";
@@ -49,13 +49,16 @@ import { filterAccounts, selectedFilterAccounts, chooseFilterAccounts, toggleFil
 import { loadMarkCatalogs } from "../../store/accounts";
 import { clearFolderScope } from "../../store/folderFilter";
 import { compactNewChildren } from "../../store/childRowsWatch";
-import { setTeamCollapsed, teamCollapsed } from "../../store/teamCollapse";
+import { setTeamCollapsed } from "../../store/teamCollapse";
+import { favorite, favoriteIdentity, setFavorite } from "../../store/favorites";
+import { FavoriteMark } from "./FavoriteMark";
 import { leaf, native } from "./paths";
 import { appendAccountChoices, bindingState, type AccountChoice } from "./scope-filters";
 import type { ClearControl, SessionRef } from "../../types";
 import { motionReduced } from "../motion";
 import { composer } from "../../store/composer";
 import { composerClearControl } from "../../bridge";
+import { flag } from "../../store/settings";
 import { bulkSelect, clearMulti, multiCount, rangeStep, setAnchor, type RangeKey, dragItem, setDragItem, drop, setDrop, endDrag, placement, applyDrop, SESSION_MIME, type DragItem, type Drop } from "./organize";
 import { POINTER_DRAG, pointerDrag } from "../lib/pointerDrag";
 import { listReveal, setListReveal, listRevealPulse, setListRevealPulse, listRevealNotice, setListRevealNotice } from "../../store/listReveal";
@@ -191,7 +194,7 @@ function clearReadFor(s: Session) {
     if (!catalog.rows[s.key] || !online) {
       clearRead = { id, checking: false };
     } else {
-      const session: SessionRef = { computer: s.computer, key: s.catalogKey, name: s.name, archive_id: s.archiveId ?? null, session_id: s.sessionId ?? null };
+      const session: SessionRef = { computer: s.computer, key: s.catalogKey, name: s.name, archive_id: s.archiveId ?? null, session_id: s.sessionId ?? null, run_id: s.runId ?? "", conversation_id: s.conversationId ?? "" };
       const read = clearRead;
       read.pending = composerClearControl(session).then((control) => {
         read.checking = false;
@@ -225,7 +228,7 @@ function clearEntry(s: Session, prepared?: ClearRead): MenuEntry {
       if (catalog.rows[s.key]?.state !== s.state) { notify("error", tr(STATE_CHANGED), true); return; }
       if (selected) { composer.openClear(); return; }
       if (!read?.control?.enabled || clearRead?.id !== read.id) return;
-      const session: SessionRef = { computer: s.computer, key: s.catalogKey, name: s.name, archive_id: s.archiveId ?? null, session_id: s.sessionId ?? null };
+      const session: SessionRef = { computer: s.computer, key: s.catalogKey, name: s.name, archive_id: s.archiveId ?? null, session_id: s.sessionId ?? null, run_id: s.runId ?? "", conversation_id: s.conversationId ?? "" };
       const control = read.control;
       setSelectedKey(s.key);
       setSubagentOpen(undefined);
@@ -242,8 +245,14 @@ export function sessionMenu(s: Session, inspected?: import("../../types").Detail
   const cp = copyEntries(s, details);
   const mute = muteEntry(s), mark = markEntry(s), fresh = freshActionEntry(s);
   const archived = s.state === "archived";
+  const favoriteKey = favoriteIdentity(s), wasFavorite = favorite(s);
   return [
     ...(archived ? [] : [...(mark ? [mark] : []), ...(mute ? [mute] : []), { separator: true } as const]),
+    ...(archived ? [] : [{ label: wasFavorite ? tr("Remove from favorites") : tr("Add to favorites"), icon: "star", disabled: !favoriteKey,
+      action: () => {
+        const current = catalog.rows[s.key];
+        if (favoriteKey && favoriteIdentity(current) === favoriteKey) setFavorite(current, !wasFavorite);
+      } }]),
     { label: compactRows[s.key] ? tr("Expand session row") : tr("Compact session row"), icon: compactRows[s.key] ? "expand-row" : "compact-row", action: () => setRowCompact(s.key, !compactRows[s.key]) },
     { separator: true },
     ...(archived ? [] : [sessionTerminalEntry(s, details)]),
@@ -254,6 +263,7 @@ export function sessionMenu(s: Session, inspected?: import("../../types").Detail
     act.rename,
     moveEntry(s),
     { separator: true },
+    ...(act.archive ? [act.archive] : []),
     act.end,
   ];
 }
@@ -358,6 +368,12 @@ function selectSession(key: string, e?: MouseEvent) {
   if (peek()) setPeek(false);
 }
 
+
+/** The lead strip opens its existing session directly on the Team tab. */
+export function openSessionTeam(key: string) {
+  selectSession(key);
+  setDetailTab("team");
+}
 
 type ScopeChoice = { id: string; label: string; count: number; provider?: string; bindings?: string[] };
 type ScopeLabel = "machines" | "projects" | "accounts";
@@ -643,13 +659,16 @@ export function SessionList() {
 
   // Hover expand: opens after 150 ms of rest on the strip; closes once the
   // pointer has been outside for 350 ms. Menus and an active search keep it open.
+  // Only with workspace/expandSessionsOnHover on; turning it off during the
+  // delay cancels the open (Qt's SessionPanelDock::setHoverExpands).
   let enterTimer: number | undefined, leaveTimer: number | undefined;
   let hoverOpened = false;
+  const hoverExpands = () => flag("workspace/expandSessionsOnHover");
   const keepOpen = () => !!menu() || searchFocused() || search().length > 0 || datePanelOpen();
   const onStripEnter = () => {
     clearTimeout(leaveTimer);
-    if (!stripMode() || peek()) return;
-    enterTimer = window.setTimeout(() => { if (stripMode() && !peek()) { hoverOpened = true; setPeek(true); } }, 150);
+    if (!stripMode() || peek() || !hoverExpands()) return;
+    enterTimer = window.setTimeout(() => { if (stripMode() && !peek() && hoverExpands()) { hoverOpened = true; setPeek(true); } }, 150);
   };
   const onSectionEnter = () => clearTimeout(leaveTimer);
   const onSectionLeave = () => {
@@ -929,8 +948,10 @@ export function sessionRowName(row: Row | undefined): string | undefined {
   if (row.type === "container") return [row.container.title, row.container.state === "archived" ? tr("Archived") : tr("Ended"), row.container.machine,
     row.team ? tr(row.team.collapsed ? "%1 child sessions, collapsed" : "%1 child sessions, expanded", row.team.total) : ""].filter(Boolean).join(", ");
   const s = row.session;
-  const state = computerOffline(s.computer) ? tr("Offline") : s.status === "ready" && s.draft ? tr("Draft") : captionText(s.caption);
-  return [s.title, row.agentTeamName ? tr("Team: %1", row.agentTeamName) : "", row.agentTeamRole, state, folderOf(s) || s.project, s.machine,
+  const state = s.providerRefusal === "current" ? statusCaption(s, false)
+    : computerOffline(s.computer) ? tr("Offline") : s.status === "ready" && s.draft ? tr("Draft") : openCodeAvailabilityCaption(s) ?? captionText(s.caption);
+  const refusal = refusalCaption(s);
+  return [s.title, row.agentTeamName ? tr("Team: %1", row.agentTeamName) : "", row.agentTeamRole, state, refusal === state ? "" : refusal, folderOf(s) || s.project, s.machine,
     row.team ? tr(row.team.collapsed ? "%1 child sessions, collapsed" : "%1 child sessions, expanded", row.team.total) : "",
     s.subagents?.length ? tr("Subagents: %1", s.subagents.length) : ""].filter(Boolean).join(", ");
 }
@@ -938,7 +959,8 @@ export function sessionRowName(row: Row | undefined): string | undefined {
 function cardDescription(row: Row | undefined): string | undefined {
   if (row?.type !== "card") return undefined;
   const parts: string[] = [];
-  if (row.depth && row.parentKey) parts.push(tr("Child of %1, level %2", catalog.rows[row.parentKey]?.title ?? "", row.depth + 1));
+  if (row.fromParent) parts.push(parentBadgeText(row.fromParent, row.session.parent?.state === "live"));
+  else if (row.depth && row.parentKey) parts.push(tr("Child of %1, level %2", catalog.rows[row.parentKey]?.title ?? "", row.depth + 1));
   if (row.team) {
     parts.push(row.team.collapsed ? tr("%1 child sessions, collapsed", row.team.total) : tr("%1 child sessions, expanded", row.team.total));
     parts.push(...teamSummary(row.team));
@@ -950,6 +972,7 @@ function cardDescription(row: Row | undefined): string | undefined {
 function ListRow(props: { id: string; list: RowSource }) {
   const row = () => props.list.byId().get(props.id);
   const top = () => props.list.startOf().get(props.id) ?? 0;
+  const openActivity = () => { setSelectedKey(props.id); setSubagentOpen(undefined); showLatestActivity(); };
   const pulse = () => listRevealPulse()?.row === props.id ? listRevealPulse() : undefined;
   return (
     <div class="vrow" data-type={row()?.type} data-key={props.id} style={{ transform: `translateY(${top()}px)`, height: `${props.list.heightOf(props.id)}px` }}
@@ -980,7 +1003,7 @@ function ListRow(props: { id: string; list: RowSource }) {
             onClick={() => { const key = v().container.key; if (key && catalog.rows[key]) setSelectedKey(key); }}
             onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setMenu({ x: e.clientX, y: e.clientY, items: containerMenu(v().container), sessionKey: v().id }); }}>
             <ContainerCard container={v().container} selected={!!v().container.key && selectedKey() === v().container.key}
-              team={v().team} onToggleTeam={() => setTeamCollapsed(v().id.slice("container:".length), !teamCollapsed(v().id.slice("container:".length)))} />
+              team={v().team} onToggleTeam={() => setTeamCollapsed(v().id.slice("container:".length), !v().team!.collapsed)} />
           </div>
           </>
         )}
@@ -998,11 +1021,12 @@ function ListRow(props: { id: string; list: RowSource }) {
             onMouseDown={(e) => { if (e.shiftKey) e.preventDefault(); }} onClick={(e) => selectSession(v().session.key, e)}
             onContextMenu={(e) => sessionContextMenu(e, v().session)}
             onDblClick={(e) => { if (!e.ctrlKey && !e.metaKey && !e.shiftKey) setRowCompact(v().session.key, !compactRows[v().session.key]); }}>
-            <Show when={!v().compactRow} fallback={<CompactCard agentTeamCollapsed={v().agentTeamCollapsed} agentTeamSummary={v().agentTeamSummary} agentTeamName={v().agentTeamName} agentTeamRole={v().agentTeamRole} session={v().session} selected={selectedKey() === v().session.key || !!multi[v().session.key]} onExpand={() => setRowCompact(v().session.key, false)}
-              team={v().team} onToggleTeam={() => setTeamCollapsed(v().session.key, !teamCollapsed(v().session.key))} />}>
-              <SessionCard agentTeamCollapsed={v().agentTeamCollapsed} agentTeamSummary={v().agentTeamSummary} agentTeamName={v().agentTeamName} agentTeamRole={v().agentTeamRole} session={v().session} selected={(selectedKey() === v().session.key && !subagentOpen()) || !!multi[v().session.key]} expandable={v().expandable}
+            <Show when={!v().compactRow} fallback={<CompactCard onOpenActivity={openActivity} onOpenTeam={() => openSessionTeam(v().session.key)} agentTeamSummary={v().agentTeamSummary} agentTeamName={v().agentTeamName} agentTeamRole={v().agentTeamRole} session={v().session} selected={selectedKey() === v().session.key || !!multi[v().session.key]} onExpand={() => setRowCompact(v().session.key, false)}
+              team={v().team} onToggleTeam={() => setTeamCollapsed(v().session.key, !v().team!.collapsed)}
+              fromParent={v().fromParent} onOpenParent={(key) => { setSelectedKey(key); setRevealing(key); }} />}>
+              <SessionCard onOpenActivity={openActivity} onCompact={() => setRowCompact(v().session.key, true)} onOpenTeam={() => openSessionTeam(v().session.key)} agentTeamSummary={v().agentTeamSummary} agentTeamName={v().agentTeamName} agentTeamRole={v().agentTeamRole} session={v().session} selected={(selectedKey() === v().session.key && !subagentOpen()) || !!multi[v().session.key]} expandable={v().expandable}
                 expanded={!!expandedChildren[v().session.key]} onToggleChildren={() => setExpandedChildren(v().session.key, !expandedChildren[v().session.key])}
-                team={v().team} onToggleTeam={() => setTeamCollapsed(v().session.key, !teamCollapsed(v().session.key))}
+                team={v().team} onToggleTeam={() => setTeamCollapsed(v().session.key, !v().team!.collapsed)}
                 fromParent={v().fromParent} onOpenParent={(key) => { setSelectedKey(key); setRevealing(key); }} />
             </Show>
           </div>
@@ -1160,6 +1184,7 @@ function StripTile(props: { row: Extract<Row, { type: "card" }> }) {
             <Show when={visibleUnreadReply(s(), computerFresh(s().computer)) && (s().status === "working" || s().status === "attention" || s().draft)}><i class="st-unread" classList={{ muted: !!s().muted }} /></Show>
           </span>
           <Show when={s().muted}><Icon name="mute" size={14} class="st-mute" /></Show>
+          <FavoriteMark session={s()} />
           <span class="st-provider">
             <AgentBadge agent={s().agent} narrow />
             <Show when={optionalCount()}><i class="st-question" classList={{ muted: !!s().muted }}>?</i></Show>

@@ -8,7 +8,7 @@ import { agentTeamParents, agentTeamSession, orderTeamSessions, type AgentTeamMe
 export type Row =
   /** `project` is the project's id; `name` and the colour come from the organization's header. */
   | { type: "header"; id: string; project: string; name: string; color: string | null; palette: number; collapsed: boolean; total: number; attention: number; unread: number; working: number }
-  | { type: "card"; id: string; session: Session; expandable: boolean; expanded: boolean; compactRow: boolean; agentTeamRole?: string; agentTeamName?: string; agentTeamSummary?: TeamSummary; agentTeamCollapsed?: boolean;
+  | { type: "card"; id: string; session: Session; expandable: boolean; expanded: boolean; compactRow: boolean; agentTeamRole?: string; agentTeamName?: string; agentTeamSummary?: TeamSummary;
       /** Nesting under parent sessions (zerus-sa9qn.2): 0 at top level. */
       depth?: number;
       /** The nested card's parent row key and whether it is its parent's last shown child. */
@@ -75,8 +75,14 @@ export interface ListInput {
   childDraft?: (parent: Session, child: Subagent) => boolean;
   /** The listed row key of a session's parent session, when the catalog has it. */
   parentKey?: (s: Session) => string | undefined;
+  /** The actual project placement, even when a team is shown together elsewhere. */
+  projectOf?: (key: string) => string | undefined;
   /** A parent whose child sessions are collapsed. */
   teamCollapsed?: (key: string) => boolean;
+  /** An explicit own expansion that can open a retained ancestor's branch. */
+  teamExpanded?: (key: string) => boolean;
+  /** Favorites bypass ancestor collapse, then use their own child toggle, after every ordinary filter. */
+  favorite?: (s: Session) => boolean;
   /**
    * Keep an ended parent as a container of its listed children (zerus-sa9qn.17):
    * the live list only. Archive rows never use it.
@@ -178,7 +184,15 @@ export function groupRows(input: ListInput): Row[] {
   const teamParents = agentTeamParents(input.agentTeams ?? new Map());
   const parentKey = teamParents.size ? (s: Session) => teamParents.get(s.key) ?? input.parentKey?.(s) : input.parentKey;
   const out: Row[] = [];
-  const card = (s: Session, extra: Partial<Extract<Row, { type: "card" }>> = {}) => {
+  const fromParent = (s: Session, nestedUnder?: string) => {
+    if (!s.parent) return {};
+    const key = input.parentKey?.(s);
+    const project = input.projectOf?.(s.key);
+    const parentProject = key ? input.projectOf?.(key) : undefined;
+    return !nestedUnder || (project && parentProject && project !== parentProject)
+      ? { fromParent: { name: s.parent.name, key } } : {};
+  };
+  const card = (s: Session, extra: Partial<Extract<Row, { type: "card" }>> = {}, collapsed = !!input.teamCollapsed?.(s.key)) => {
       const current = currentChildren(s, input.online(s));
       const roster = input.children === false ? [] : (input.roster?.(s) ?? s.subagents ?? []);
       const kids = roster.filter((child) =>
@@ -190,19 +204,21 @@ export function groupRows(input: ListInput): Row[] {
       // One counter and one toggle for a parent's subagents and child
       // sessions (owner, 2026-11-07, zerus-sa9qn.16): the toggle shows or
       // hides both, and is remembered across relaunches (zerus-sa9qn.15).
-      const team = withSubagents(extra.team, kids, !!input.teamCollapsed?.(s.key));
+      const team = withSubagents(extra.team, kids, collapsed);
       const expanded = kids.length > 0 && !team?.collapsed;
       const changed = kids.length !== roster.length || kids.some((child, index) => child !== roster[index]);
       const member = input.agentTeams?.get(s.key);
       const presentation = agentTeamSession(s, member, input.online(s));
       const shown = changed ? { ...presentation, subagents: kids } : presentation;
-      out.push({ type: "card", id: s.key, session: shown, expandable: false, expanded, compactRow: input.compact(s.key), agentTeamRole: member?.role, agentTeamName: member?.lead ? member.name : undefined, agentTeamSummary: member?.lead && member.summary?.progress ? member.summary : undefined, agentTeamCollapsed: member?.lead ? !!input.teamCollapsed?.(s.key) : undefined, ...extra, team });
+      const row: Extract<Row, { type: "card" }> = { type: "card", id: s.key, session: shown, expandable: false, expanded, compactRow: input.compact(s.key), agentTeamRole: member?.role, agentTeamName: member?.lead ? member.name : undefined, agentTeamSummary: member?.lead && member.summary?.progress ? member.summary : undefined, ...extra, team };
+      out.push(row);
       if (expanded) kids.forEach((child, i) => out.push({ type: "child", id: `${s.key}/${child.id}`, parent: shown, child, first: i === 0, last: i === kids.length - 1 }));
+      return row;
   };
   // One project group's visible cards in rank order, child sessions nested
   // under a parent shown in the same list. Nesting never hides a row: a loop
   // or a parent elsewhere leaves the card at top level.
-  const ordinaryCards = (listed: readonly Session[], project = "", all: readonly Session[] = listed) => {
+  const ordinaryCards = (listed: readonly Session[], project = "", all: readonly Session[] = listed, favoritesOnly = false) => {
     const resolved = input.containers ? withContainers(listed, all, { ...input, parentKey }) : undefined;
     const list = resolved?.ordered ?? listed;
     const containers = resolved?.containers;
@@ -216,8 +232,8 @@ export function groupRows(input: ListInput): Row[] {
     }
     if (!parentOf.size) {
       for (const s of list) {
-        const from = s.parent && parentKey ? parentKey(s) : undefined;
-        card(s, s.parent ? { fromParent: { name: s.parent.name, key: from } } : {});
+        if (favoritesOnly && !input.favorite?.(s)) continue;
+        card(s, fromParent(s));
       }
       return;
     }
@@ -278,25 +294,53 @@ export function groupRows(input: ListInput): Row[] {
       sum.needsYou += (!s.muted && (asks ? !s.quiet : !s.quiet && needsAttention(s, up)) ? 1 : 0) + (below?.needsYou ?? 0);
       teams.set(parent, sum);
     }
+    // Retain only favorite paths through collapsed ancestors, in one reverse
+    // pass. Counts still cover the ordinary filtered hierarchy above.
+    const retained = new Set<string>();
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const { s, parent } = nodes[i];
+      if (input.favorite?.(s) || retained.has(s.key)) {
+        retained.add(s.key);
+        if (parent) retained.add(parent);
+      }
+    }
     const hidden = new Set<string>();
+    // A connector ends at the last *shown* sibling, even when later siblings
+    // stayed collapsed. The previous sibling's row is still local to this pass.
+    const lastShown = new Map<string, Extract<Row, { type: "card" | "container" }>>();
+    const connect = (row: Extract<Row, { type: "card" | "container" }>, parent?: string) => {
+      if (!parent) return;
+      const previous = lastShown.get(parent);
+      if (previous) previous.lastChild = false;
+      row.lastChild = true;
+      lastShown.set(parent, row);
+    };
     for (const { s, depth, parent, last } of nodes) {
-      // Hidden with a collapsed parent; never promoted to top level.
-      if (parent && hidden.has(parent)) { hidden.add(s.key); continue; }
-      const counts = teams.get(s.key);
-      const collapsed = !!counts && !!input.teamCollapsed?.(s.key);
-      if (collapsed) hidden.add(s.key);
-      const from = !parent && s.parent ? { fromParent: { name: s.parent.name, key: parentKey?.(s) } } : {};
-      const container = containers?.get(s.key);
-      if (container) {
-        out.push({ type: "container", id: `container:${s.key}`, project, container, depth, parentKey: parent,
-                   lastChild: parent ? last : undefined, team: counts && { ...counts, collapsed }, ...from });
+      const onlyFavorites = parent ? hidden.has(parent) : favoritesOnly;
+      const isFavorite = !!input.favorite?.(s);
+      if (onlyFavorites && !retained.has(s.key)) {
+        hidden.add(s.key);
         continue;
       }
-      card(s, { depth, parentKey: parent, lastChild: parent ? last : undefined, team: counts && { ...counts, collapsed }, ...from });
+      const counts = teams.get(s.key);
+      // Retained context starts shut, but its own explicit expansion works
+      // independently of the ancestor/project that hid the surrounding rows.
+      const collapsed = !!input.teamCollapsed?.(s.key)
+        || onlyFavorites && !isFavorite && !input.teamExpanded?.(s.key);
+      if (collapsed) hidden.add(s.key);
+      const from = fromParent(s, parent);
+      const container = containers?.get(s.key);
+      if (container) {
+        const row: Extract<Row, { type: "container" }> = { type: "container", id: `container:${s.key}`, project, container, depth, parentKey: parent,
+                   lastChild: parent ? last : undefined, team: counts && { ...counts, collapsed }, ...from };
+        out.push(row); connect(row, parent);
+        continue;
+      }
+      connect(card(s, { depth, parentKey: parent, lastChild: parent ? last : undefined, team: counts && { ...counts, collapsed }, ...from }, collapsed), parent);
     }
   };
-  const cards = (listed: readonly Session[], project = "", all: readonly Session[] = listed) =>
-    ordinaryCards(orderTeamSessions(listed, input.agentTeams), project, all);
+  const cards = (listed: readonly Session[], project = "", all: readonly Session[] = listed, favoritesOnly = false) =>
+    ordinaryCards(orderTeamSessions(listed, input.agentTeams), project, all, favoritesOnly);
   const wanted = (id: string) => !input.projects.length || input.projects.includes(id);
   const headers = input.grouping.loaded ? input.grouping.headers : [];
   if (headers.length <= 1) {
@@ -322,7 +366,7 @@ export function groupRows(input: ListInput): Row[] {
     }
     out.push({ type: "header", id: `h:${h.id}`, project: h.id, name: h.name, color: h.color, palette: h.palette,
                collapsed: h.collapsed, total: list.length, attention, unread, working });
-    if (!h.collapsed) cards(list, h.id, all);
+    cards(list, h.id, all, h.collapsed);
   }
   return out;
 }

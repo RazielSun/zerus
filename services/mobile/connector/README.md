@@ -149,13 +149,25 @@ archives and report `mobile_archive.available=false`. The runtime vectors
 compare both heartbeats with Python: `heartbeat-legacy.json` and the paged
 `heartbeat-snapshot` of `projections.jsonl`.
 
+Encrypted computer packets keep the existing 1 MiB plaintext limit. After all
+scope and task advertisements are encoded, a validated paged-archive preview
+may retain a shorter prefix of recent archives to fit that packet. Its
+`mobile_archive.loaded` and `partial` describe the prefix actually sent;
+`available` and `total` stay unchanged. Archive browsing still uses the same
+checked `archive_list` pages, even when no preview row fits. Current session
+rows, their order and facts, and project/account/capability catalogs stay exact.
+An already fitting packet is byte-for-byte unchanged. Unknown preview metadata,
+ambiguous archive identities, legacy unpaged archives, or a packet whose current
+rows and required metadata alone exceed the limit still refuse as before.
+This preview budget is not a paged transport for an oversized current inventory.
+
 ## Build and test
 
 ```sh
 cd services/mobile/connector
-cargo +1.99.1 fmt --check
-cargo +1.99.1 clippy --locked --all-targets -- -D warnings
-cargo +1.99.1 test --locked
+cargo +1.100.1 fmt --check
+cargo +1.100.1 clippy --locked --all-targets -- -D warnings
+cargo +1.100.1 test --locked
 ```
 
 The unit and integration tests replay the golden vectors in
@@ -171,13 +183,13 @@ same state directory; it needs two variables, and fails without them when
 | Variable | Meaning |
 |---|---|
 | `ZERUS_CONNECTOR_TEST_PYTHON` | A Python 3.11+ interpreter with aiohttp, for example the venv of `pip install ./services/mobile`. The tests add `services/mobile` to its `PYTHONPATH`. |
-| `ZERUS_CONNECTOR_TEST_HGS` | A built `hgs`, such as `target/debug/hgs` after `cargo +1.99.1 build --locked --bin hgs`. |
+| `ZERUS_CONNECTOR_TEST_HGS` | A built `hgs`, such as `target/debug/hgs` after `cargo +1.100.1 build --locked --bin hgs`. |
 
 The black-box suites (`services/mobile/tests/BLACKBOX.md`) run against a
 build with the test seams:
 
 ```sh
-cargo +1.99.1 build --locked --features test-hooks
+cargo +1.100.1 build --locked --features test-hooks
 ZERUS_CONNECTOR_COMMAND=$PWD/target/debug/zerus-mobile-connector \
   python -m unittest discover -s ../tests -p 'test_bb_*.py' -v
 ```
@@ -514,8 +526,8 @@ are refused after duplicate lookup and before any native call.
 Native Windows validation (no skips count as qualification):
 
 ```sh
-cargo +1.99.1 test --locked --manifest-path services/mobile/connector/Cargo.toml --test windows_gateway
-cargo +1.99.1 clippy --locked --manifest-path services/mobile/connector/Cargo.toml --all-targets -- -D warnings
+cargo +1.100.1 test --locked --manifest-path services/mobile/connector/Cargo.toml --test windows_gateway
+cargo +1.100.1 clippy --locked --manifest-path services/mobile/connector/Cargo.toml --all-targets -- -D warnings
 ```
 
 `tests/windows_scope.rs` runs policy and durable refusal controls on Unix; it

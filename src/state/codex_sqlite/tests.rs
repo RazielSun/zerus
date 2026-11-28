@@ -230,13 +230,23 @@ fn writer_process() {
             fs::write(home.join("done"), "").unwrap();
         }
     }
-    if case == "busy" {
+    if case == "busy" || case == "changing" {
         let mut actions = fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(home.join("actions.jsonl"))
             .unwrap();
         for index in 0..200 {
+            if case == "changing" {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !home.join("go").exists() && !home.join("stop").exists() {
+                    assert!(
+                        Instant::now() < deadline,
+                        "controlled writer was not released"
+                    );
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
             if home.join("stop").exists() {
                 break;
             }
@@ -254,7 +264,26 @@ fn writer_process() {
                 json!({"action": index, "stamps": stamps(&home)})
             )
             .unwrap();
-            std::thread::sleep(Duration::from_millis(20));
+            if case == "busy" {
+                // A real writer remains admitted, with a stable committed
+                // view. Continuous changes have their own refusal witness.
+                db.execute_batch("BEGIN IMMEDIATE").unwrap();
+                writeln!(
+                    actions,
+                    "{}",
+                    json!({"action":"writer_held","stamps":stamps(&home)})
+                )
+                .unwrap();
+                fs::write(home.join("busy-held"), "").unwrap();
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !home.join("stop").exists() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                db.execute_batch("ROLLBACK").unwrap();
+                break;
+            }
+            fs::remove_file(home.join("go")).unwrap();
+            fs::write(home.join("done"), "").unwrap();
         }
     }
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -369,6 +398,14 @@ fn busy_writer() {
         return;
     }
     let mut writer = start("busy");
+    let deadline = until();
+    while !writer.home.join("busy-held").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "writer did not hold its transaction"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
     let directories = directories();
     let paths = rollout_paths(&writer.home, &[CHILD_ID.into()], until()).unwrap();
     assert_eq!(
@@ -398,6 +435,54 @@ fn busy_writer() {
     println!("before={}", writer.ready["stamps"]);
     println!("after={after}");
     println!("writer_actions={}", actions.len());
+    assert_removed(&directories);
+    writer.finish();
+}
+
+#[test]
+fn a_changing_writer_is_refused_without_native_side_effects() {
+    isolated("changing_writer");
+}
+
+#[test]
+#[ignore = "process-isolated private state fixture"]
+fn changing_writer() {
+    if std::env::var("ZERUS_CODEX_SQLITE_FIXTURE").as_deref() != Ok("1") {
+        return;
+    }
+    let mut writer = start("changing");
+    let home = writer.home.clone();
+    let directories = directories();
+    let changes = Rc::new(std::cell::Cell::new(0));
+    let observed = changes.clone();
+    AFTER_READ.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            let _ = fs::remove_file(home.join("done"));
+            writer_changes(&home);
+            observed.set(observed.get() + 1);
+        }));
+    });
+    let error = rollout_paths(&writer.home, &[CHILD_ID.into()], until()).unwrap_err();
+    AFTER_READ.with(|hook| {
+        hook.borrow_mut().take();
+    });
+    assert_eq!(error, "Codex catalog changed during every snapshot attempt");
+    assert_eq!(
+        changes.get(),
+        3,
+        "every bounded attempt sees a real native commit"
+    );
+    let actions: Vec<Value> = fs::read_to_string(writer.home.join("actions.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(actions.len(), 3, "only the three controlled commits ran");
+    assert_eq!(
+        stamps(&writer.home),
+        actions.last().unwrap()["stamps"],
+        "refusal preserves main, WAL and SHM after the original writer's last commit"
+    );
     assert_removed(&directories);
     writer.finish();
 }
@@ -888,6 +973,29 @@ fn large_wal_deadline() {
     if std::env::var("ZERUS_CODEX_SQLITE_FIXTURE").as_deref() != Ok("1") {
         return;
     }
+    let directory = large_wal_fixture();
+    let home = directory.path();
+    let start = Instant::now();
+    let error =
+        rollout_paths(home, &[CHILD_ID.into()], start + Duration::from_millis(50)).unwrap_err();
+    let elapsed = start.elapsed();
+    println!(
+        "large_wal_frames_checked={}",
+        WAL_PROGRESS.with(|work| work.get().0)
+    );
+    println!(
+        "large_wal_deadline_elapsed_ms={}",
+        elapsed.as_secs_f64() * 1000.0
+    );
+    assert!(error.contains("deadline"), "{error}");
+    // The 50 ms owner deadline above must expire, but scheduler pauses also
+    // count toward elapsed wall time (155+ ms under local CPU contention).
+    // Keep a coarse watchdog; the deadline error, not throughput, is the contract.
+    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+}
+
+// Both controls use native SQLite writes to generate the same valid 30 MiB WAL.
+fn large_wal_fixture() -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path();
     let database = home.join("state_5.sqlite");
@@ -914,17 +1022,70 @@ fn large_wal_deadline() {
     }
     let wal = fs::read(&wal_path).unwrap();
     assert!(wal.len() > 30 * 1024 * 1024 && wal.len() <= MAX_SOURCE as usize);
+    let page = u32::from_be_bytes(wal[8..12].try_into().unwrap()) as usize;
+    println!(
+        "large_wal_bytes={} frames={}",
+        wal.len(),
+        (wal.len() - 32) / (page + 24)
+    );
     drop(db);
     fs::write(&database, main).unwrap();
     fs::write(&wal_path, wal).unwrap();
-    let start = Instant::now();
-    let error =
-        rollout_paths(home, &[CHILD_ID.into()], start + Duration::from_millis(50)).unwrap_err();
-    let elapsed = start.elapsed();
-    println!(
-        "large_wal_deadline_elapsed_ms={}",
-        elapsed.as_secs_f64() * 1000.0
+    directory
+}
+
+#[test]
+fn a_large_wal_stops_at_the_next_expired_validation_checkpoint() {
+    isolated("large_wal_progress_deadline");
+}
+
+#[test]
+#[ignore = "process-isolated private state fixture"]
+fn large_wal_progress_deadline() {
+    if std::env::var("ZERUS_CODEX_SQLITE_FIXTURE").as_deref() != Ok("1") {
+        return;
+    }
+    let directory = large_wal_fixture();
+    WAL_PROGRESS.with(|work| work.set((0, Some(1))));
+    // Raw source copying has a generous real deadline. The test-only hook
+    // expires the local validation deadline after exactly one valid frame.
+    let result = rollout_paths(
+        directory.path(),
+        &[CHILD_ID.into()],
+        Instant::now() + Duration::from_secs(60),
     );
+    let checked = WAL_PROGRESS.with(|work| work.replace((0, None)).0);
+    let error = result.unwrap_err();
     assert!(error.contains("deadline"), "{error}");
-    assert!(elapsed < Duration::from_millis(150), "{elapsed:?}");
+    println!("wal_frames_checked_before_refusal={checked}");
+    assert_eq!(checked, 1, "WAL validation continued after its deadline");
+}
+
+#[test]
+fn manual_send_distinguishes_empty_pending_and_unreadable_queue_state() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path();
+    let db = home.join("queue_1.sqlite");
+    let wal = home.join("queue_1.sqlite-wal");
+    let read = || has_queued_input(home, CHILD_ID, until());
+    assert_eq!(read(), Ok(false));
+    std::fs::write(&wal, b"orphan").unwrap();
+    assert!(read().is_err());
+    std::fs::remove_file(wal).unwrap();
+    std::fs::write(&db, b"broken").unwrap();
+    assert!(read().is_err());
+    std::fs::remove_file(&db).unwrap();
+    let writer = Connection::open(&db).unwrap();
+    writer.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE unrelated (id TEXT)").unwrap();
+    drop(writer);
+    assert!(read().is_err());
+    let writer = Connection::open(&db).unwrap();
+    writer.execute_batch("CREATE TABLE queued_items(id TEXT PRIMARY KEY,thread_id TEXT,queue_order INTEGER)").unwrap();
+    writer.execute("INSERT INTO queued_items VALUES(?1,?2,0)", [OTHER_ID,OTHER_ID]).unwrap();
+    drop(writer);
+    assert_eq!(read(), Ok(false));
+    let writer = Connection::open(&db).unwrap();
+    writer.execute("INSERT INTO queued_items VALUES(?1,?2,0)", [CHILD_ID,CHILD_ID]).unwrap();
+    drop(writer);
+    assert_eq!(read(), Ok(true));
 }

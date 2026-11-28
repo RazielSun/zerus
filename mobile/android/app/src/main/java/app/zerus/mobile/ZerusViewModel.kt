@@ -91,6 +91,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         else -> ""
     }
     internal val speechNavigation get() = navigationId
+    internal val terminalNavigation get() = navigationId
     internal fun voiceHostReason(target: Target): String = when {
         demo -> "Connect a computer to send voice messages."
         connections.none { it.id == target.connectionId } -> "The voice workspace is disconnected."
@@ -172,7 +173,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
     var projectWarnings by mutableStateOf<List<String>>(emptyList()); private set
     // The phone's task replicas and their sync (TaskSync.kt); tasks have no screen yet.
     private val taskReplicas by lazy { TaskReplicas(java.io.File(getApplication<Application>().noBackupFilesDir, "task-replicas-v1")) }
-    private val taskSync by lazy { TaskSync({ api }, taskReplicas) }
+    private val taskSync by lazy { TaskSync({ api }, taskReplicas, mediaUnavailable = getApplication<Application>().getString(R.string.task_media_exchange_update), heldSend = getApplication<Application>().getString(R.string.task_send_unknown_hold), capabilities = { machineFeatures }) }
     private var taskDigests: Map<ProjectKey, Map<String, String>> = emptyMap()
     private var taskDigestsAt = 0L
     private var taskSyncRunning = false
@@ -267,7 +268,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
     val compactContinuationActive get() = continuation?.draft?.target == selected?.target && continuation != null
     fun contextOperation(target: Target) = contextOperations.lastOrNull { ContextPolicies.sameSessionRun(it.target, target) && it.blocksSending }
         ?: contextOperations.lastOrNull { ContextPolicies.sameSessionRun(it.target, target) }
-    fun contextBlocked(target: Target) = sessionActions.any { it.target == target && it.blocksSending } || clearExpectation?.let { ContextPolicies.sameSessionRun(it.target, target) } == true || contextOperations.any { ContextPolicies.sameSessionRun(it.target, target) && it.blocksSending }
+    fun contextBlocked(target: Target) = messageState.hasPendingSessionAction(target) || clearExpectation?.let { ContextPolicies.sameSessionRun(it.target, target) } == true || contextOperations.any { ContextPolicies.sameSessionRun(it.target, target) && it.blocksSending }
     // BEGIN QUESTION_AVAILABILITY_PROBE definitions
     private fun questionVerificationProbe(writer: QuestionUiProbe.VerificationWriter) {
         if (!QuestionUiProbe.enabled) return
@@ -283,7 +284,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             val verified = activityVerified
             val preview = demo
             val blocked = contextBlocked(target)
-            val actionBlocked = sessionActions.any { it.target == target && it.blocksSending }
+            val actionBlocked = messageState.hasPendingSessionAction(target)
             val clearBlocked = clearExpectation?.let { ContextPolicies.sameSessionRun(it.target, target) } == true
             val operationBlocked = contextOperations.any { ContextPolicies.sameSessionRun(it.target, target) && it.blocksSending }
             QuestionUiProbe.Availability(verified, preview, online, blocked, actionBlocked, clearBlocked,
@@ -968,6 +969,140 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         AttachmentIdentity.access(relayOperations[target.connectionId], machineOperations[MachineKey(target.connectionId, target.computerId)],
             machines.find { it.connectionId == target.connectionId && it.id == target.computerId }?.online)
     }
+    private val taskEditor by lazy {
+        TaskEditorModel(getApplication(), viewModelScope, { api }, taskReplicas, store.taskEditDrafts, attachmentStore, ::refreshEditedTask)
+    }
+    private val taskContent by lazy {
+        TaskContentModel({ getApplication<Application>().getString(it) }, viewModelScope, taskReplicas, store.taskContentDrafts,
+            read = { java.util.Base64.getDecoder().decode(attachmentStore.readForWire(it).getString("data_base64")) },
+            remove = { id, protected -> attachmentStore.remove(id, protected); Unit }, upload = ::taskContentUpload,
+            changed = { context, _ ->
+                if (tasksKey == context.key) refreshTasks()
+                launchProjectSync(context.key)
+            })
+    }
+    internal val taskContentState get() = taskContent.state
+    internal fun closeTaskContent() = taskContent.dismiss()
+    internal fun changeTaskContent(token: String, change: (TaskEditForm) -> TaskEditForm) = taskContent.change(token, change)
+    internal fun removeTaskContentFile(token: String, id: String) = taskContent.removeFile(token, id)
+    internal fun saveTaskContent(token: String) = taskContent.save(token)
+    internal fun discardTaskContent(token: String) = taskContent.discard(token)
+    internal fun taskContentPicker(token: String, ready: (TaskContentPicker) -> Unit) = taskContent.picker(token, ready)
+    internal fun taskContentPicked(ticket: TaskContentPicker, uris: List<Uri>) {
+        val imports = uris.map { uri ->
+            val importer: suspend (List<Attachment>) -> Attachment = { current -> attachmentStore.importDocument(uri, current) }
+            importer
+        }
+        taskContent.picked(ticket, imports)
+    }
+    private fun taskContentUpload(context: TaskEditContext, target: TaskTarget) =
+        TaskContentCapabilities.upload(context, target, connections, machines, machineFeatures)
+    private fun taskContentContext(key: ProjectKey, target: TaskTarget): TaskEditContext? {
+        val connection = connections.singleOrNull { it.id == key.connectionId } ?: return null
+        val bound = (target as? TaskTarget.Session)?.session?.machine
+        val computer = machines.singleOrNull { it.connectionId == key.connectionId &&
+            (if (bound != null) it.machineId == bound else it.id == tasksChosen?.computerId) } ?: return null
+        return TaskEditContext(connection, key, taskProjectName(key), computer, machineFeatures.toMap())
+    }
+    internal fun openTaskContent(key: ProjectKey, task: TaskInfo) {
+        if (tasksKey != key || !task.writable || task.schema > 2 || task.stage !in setOf(TaskStage.TODO, TaskStage.BACKLOG)) return
+        val context = taskContentContext(key, task.target) ?: run { taskNotice = getApplication<Application>().getString(R.string.task_edit_unavailable); return }
+        taskContent.open(context, TaskContentDraft.existing(key, context.computer.id, context.computer.machineId, task))
+    }
+    internal fun newTaskContent() {
+        val key = tasksKey ?: return
+        val chosen = tasksChosen
+        TasksPresentation.addReason(chosen).takeIf { it.isNotEmpty() }?.let { taskNotice = it; return }
+        val target = TaskTarget.Session(SessionRef(chosen!!.machineId, chosen.name, chosen.sessionId))
+        val context = taskContentContext(key, target) ?: return
+        if (!taskContentUpload(context, target)) { taskNotice = getApplication<Application>().getString(R.string.task_content_upload); return }
+        taskContent.open(context, TaskContentDraft.new(key, context.computer.id, context.computer.machineId,
+            if (taskTab == TaskTab.BACKLOG) TaskStage.BACKLOG else TaskStage.TODO, target))
+    }
+    internal fun taskContentTargetLabel(state: TaskContentState): String {
+        val target = state.draft?.form?.let { it.target ?: it.originalTarget } as? TaskTarget.Session
+            ?: return getApplication<Application>().getString(R.string.task_edit_any)
+        return TasksPresentation.resolve(target.session, machines, state.context.key.connectionId, projectSessions(state.context.key))
+            ?.target?.session ?: target.session.session
+    }
+    internal fun chooseTaskContentSession(token: String, session: Session) {
+        val state = taskContent.state?.takeIf { it.token == token } ?: return
+        if (session !in taskEditorSessions(state.context.key)) return
+        val machine = machines.singleOrNull { it.connectionId == state.context.key.connectionId && it.id == session.target.computerId } ?: return
+        changeTaskContent(token) { it.copy(target = TaskTarget.Session(SessionRef(machine.machineId, session.target.session, taskSessionIdentity(session)))) }
+    }
+    internal suspend fun taskCommentFiles(key: ProjectKey, uuid: String, entry: String) = withContext(Dispatchers.IO) {
+        require(entry.isNotEmpty())
+        taskReplicas.store(key, taskProjectName(key)).use { it.media(uuid, entry) }
+    }
+    /** Completion reads the exact edited host despite an unchanged heartbeat; it never repeats the edit. */
+    private fun refreshEditedTask(context: TaskEditContext, task: String, token: String) {
+        val job = viewModelScope.launch {
+            try {
+                taskSync.exchangeNow(context.connection, context.key, context.projectName, context.computer.id, fetch = listOf(task))
+            } catch (error: CancellationException) { throw error }
+            catch (_: Exception) {
+                val shown = taskEditor.state
+                if (shown?.token == token && shown.context.key == context.key && shown.task.uuid == task)
+                    taskEditor.reportError(shown.token, getApplication<Application>().getString(R.string.task_edit_refresh_failed))
+            }
+            if (tasksKey == context.key) refreshTasks()
+        }
+        projectSyncs += job
+        job.invokeOnCompletion { projectSyncs -= job }
+    }
+    internal val taskEditorState get() = taskEditor.state
+    internal fun closeTaskEditor() = taskEditor.dismiss()
+    internal fun changeTaskEditor(token: String, change: (TaskEditForm) -> TaskEditForm) = taskEditor.change(token, change)
+    internal fun saveTaskEditor(token: String) = taskEditor.save(token)
+    internal fun discardTaskEditor(token: String) = taskEditor.discard(token)
+    internal fun taskEditorPicker(token: String, comment: Boolean, ready: (TaskEditorPicker) -> Unit) = taskEditor.picker(token, comment, ready)
+    internal fun taskEditorPicked(ticket: TaskEditorPicker, uris: List<Uri>) = taskEditor.picked(ticket, uris)
+    internal fun taskEditorSessions(key: ProjectKey) = projectSessions(key).filter { session ->
+        val machine = machines.singleOrNull { it.connectionId == key.connectionId && it.id == session.target.computerId }
+        machine?.machineId?.isNotEmpty() == true && taskSessionIdentity(session).isNotEmpty()
+    }
+    private fun taskSessionIdentity(session: Session) = TasksPresentation.nativeIdentity(session)
+
+    internal fun chooseTaskEditorAny(token: String) = changeTaskEditor(token) { it.copy(target = TaskTarget.AnySession) }
+    internal fun chooseTaskEditorSession(token: String, session: Session) {
+        val state = taskEditor.state?.takeIf { it.token == token } ?: return
+        if (session !in taskEditorSessions(state.context.key)) return
+        val machine = machines.singleOrNull { it.connectionId == state.context.key.connectionId && it.id == session.target.computerId } ?: return
+        val identity = taskSessionIdentity(session).takeIf { it.isNotEmpty() } ?: return
+        changeTaskEditor(token) { it.copy(target = TaskTarget.Session(SessionRef(machine.machineId, session.target.session, identity))) }
+    }
+    internal fun moveTaskEditorTop(token: String) {
+        val state = taskEditor.state?.takeIf { it.token == token } ?: return
+        try {
+            val rank = TaskEditOrdering.top(state.context.key, tasksKey, state.task.uuid,
+                taskListing.filter { it.stage == TaskStage.TODO }.map { it.uuid to it.rank }) ?: return
+            changeTaskEditor(token) { it.copy(rank = rank) }
+        } catch (error: Exception) { taskEditor.reportError(token, error.message.orEmpty()) }
+    }
+    internal fun openTaskEditor(key: ProjectKey, task: TaskInfo) {
+        if (task.schema != 8L || tasksKey != key) return
+        val connection = connections.singleOrNull { it.id == key.connectionId } ?: return
+        val targetMachine = (task.target as? TaskTarget.Session)?.session?.machine
+        val bound = if (task.stage in setOf(TaskStage.TODO, TaskStage.BACKLOG)) targetMachine else task.session?.machine ?: targetMachine
+        val computer = if (bound != null) machines.singleOrNull { it.connectionId == key.connectionId && it.machineId == bound }
+            else machines.singleOrNull { it.connectionId == key.connectionId && it.id == tasksChosen?.computerId }
+        if (computer == null) { taskNotice = getApplication<Application>().getString(R.string.task_edit_unavailable); return }
+        taskEditor.open(TaskEditContext(connection, key, taskProjectName(key), computer, machineFeatures.toMap()), task)
+    }
+    internal fun previewTaskDraftMedia(file: Attachment) = attachments.open(null,
+        DisplayedAttachment(file.name, file.mime, file.bytes, localId = file.id, sha256 = file.sha256))
+    internal fun taskMediaKey(key: ProjectKey, task: String, file: app.zerus.mobile.replica.TaskMediaInfo, entry: String? = null) =
+        org.json.JSONArray(listOf(key.connectionId, key.swarmId, key.id, task, entry.orEmpty(), file.token)).toString()
+    internal fun taskMediaState(key: ProjectKey, task: String, file: app.zerus.mobile.replica.TaskMediaInfo, entry: String? = null) = attachments.taskState(taskMediaKey(key, task, file, entry))
+    internal fun previewTaskMedia(key: ProjectKey, task: String, file: app.zerus.mobile.replica.TaskMediaInfo, entry: String? = null) {
+        val name = taskProjectName(key)
+        attachments.openTask(taskMediaKey(key, task, file, entry), file) {
+            withContext(Dispatchers.IO) { taskReplicas.store(key, name).use { store ->
+                TaskMediaSelection(task, entry, file.token).read(store)
+            } }
+        }
+    }
     internal val computerFiles = ComputerFiles(application, api, viewModelScope,
         { id -> connections.find { it.id == id } }) { target ->
         ComputerFileProtocol.access(relayOperations[target.connectionId], machineOperations[MachineKey(target.connectionId, target.computerId)],
@@ -1219,7 +1354,6 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
                 val tracked = QuestionTracking.remember(messageState, frame.target, frame.questions)
                 if (tracked != messageState) editState { state -> QuestionTracking.remember(state, frame.target, frame.questions) }
                 observeContext(frame)
-                observeScheduledSettings(frame)
                 restoreHistory(frame.target)
                 val window=historyWindows[frame.target.key]
                 if(window?.atHead==true && !olderLoading && frame.observedAt>0 && frame.observedAt!=lastHistoryObservation) {
@@ -1298,10 +1432,10 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         val raw=frame?.raw ?: return "No fresh settings inspection."
         val age=android.os.SystemClock.elapsedRealtimeNanos()-frame.settingsInspectionStartNanos
         if(frame.settingsInspectionStartNanos<=0 || age !in 0..10_000_000_000L) return "No fresh settings inspection."
-        if(retry!=null && (retry.original!=authorized || retry.target!=target || args.opt("model")!=retry.model || args.opt("effort")!=retry.effort || args.opt("expected_pending_id")!=retry.pendingId)) return "The authorized settings identity changed."
+        if(retry!=null && (retry.original!=authorized || !retry.target.sameDurableIdentity(target) || args.opt("model")!=retry.model || args.opt("effort")!=retry.effort || args.opt("expected_pending_id")!=retry.pendingId)) return "The authorized settings identity changed."
         if(frame.target != target || target.agentId.isNotBlank() || target.archiveId.isNotBlank() || authorized.operation != "settings" || authorized.status != "scheduled" || (authorized.applyAttemptId.isNotBlank() && retry==null) ||
-            authorized.target.connectionId != target.connectionId || authorized.target.computerId != target.computerId || authorized.target.session != target.session || authorized.target.conversation != target.conversation ||
-            raw.string("name") != target.session || raw.string("run_id") != target.run || raw.string("conversation_id") != target.conversation ||
+            !authorized.target.sameLiveSession(target) ||
+            !ScheduledSettingsRoute.matchesInspection(target,raw) ||
             raw.string("pending_settings_id") != authorized.pendingId || args.string("expected_pending_id") != authorized.pendingId || raw.string("settings_apply_when") != "now" || raw.string("phase") != "idle" || raw.string("activity") != "idle") return "The authorized settings identity changed."
         if("settings" !in relayOperations[target.connectionId].orEmpty() || "settings" !in machineOperations[MachineKey(target.connectionId,target.computerId)].orEmpty() || contextBlocked(target) || target.key in preparingTargets || outgoing.any { it.belongsTo(target) && it.blocksSending }) return "Resolve pending delivery first."
         return SessionActionPolicies.inspectReason(target,"settings",args,raw)
@@ -1310,37 +1444,39 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         val authorized=messageState.sessionActions.filter { it.operation == "settings" && it.status == "scheduled" && (it.applyAttemptId.isBlank() || scheduledSettingsRetry.tracks(it)) && it.pendingId.isNotBlank() &&
             runCatching { JSONObject(it.arguments).string("expected_pending_id").isBlank() }.getOrDefault(false) }
         if(authorized.isEmpty()) return
-        val candidates=mutableListOf<Triple<Connection,SessionAction,Target>>()
+        val candidates=mutableListOf<Pair<Connection,ScheduledSettingsRoute>>()
         for(connection in connections.filter { c -> authorized.any { it.target.connectionId==c.id } }) {
             val computers=runCatching { api.computers(connection).optJSONArray("computers")?.objects().orEmpty() }.getOrNull() ?: continue
             for(intent in authorized.filter { it.target.connectionId==connection.id }) {
-                val computer=computers.find { it.string("id")==intent.target.computerId && it.optBoolean("online") } ?: continue
-                val row=computer.optJSONObject("snapshot")?.optJSONArray("sessions")?.objects().orEmpty().find { it.string("name")==intent.target.session && it.string("conversation_id")==intent.target.conversation && it.string("archive_id").isBlank() } ?: continue
-                if(intent.applyAttemptId.isBlank() && (row.string("activity")!="idle" || row.string("phase")!="idle")) continue
-                if(intent.applyAttemptId.isNotBlank() && row.string("run_id")!=intent.target.run) continue
-                candidates+=Triple(connection,intent,intent.target.copy(run=row.string("run_id")))
+                val liveRoute=ScheduledSettingsRoute.find(intent,connection.id,computers) ?: continue
+                candidates+=connection to liveRoute
             }
         }
-        val chosen=scheduledReadScheduler.choose(candidates.map { it.third },android.os.SystemClock.elapsedRealtime())
+        val chosen=scheduledReadScheduler.choose(candidates.map { it.second.target },android.os.SystemClock.elapsedRealtime())
         for(target in chosen) {
-            val (connection,intent,_)=candidates.first { it.third==target }
+            val scoped=candidates.filter { it.second.target==target }
+            val (connection,route)=scoped.first()
+            val intent=route.intent
             val frame=runCatching { inspectOnce(connection,target).await() }
             scheduledReadScheduler.result(target,android.os.SystemClock.elapsedRealtime(),frame.isSuccess)
             val inspected=frame.getOrNull() ?: continue
+            if (!route.admits(inspected.target,inspected.raw)) continue
             if(inspected.raw.string("pending_settings_id")!=intent.pendingId) {
-                editState { state -> state.sessionActions.find { it.requestId==intent.requestId && it.applyAttemptId.isBlank() }?.let { state.action(it.copy(status="cancelled",error="Native pending settings changed; the old intent was not applied.")) } ?: state }
+                editState { state -> state.sessionActions.find { it==intent && it.applyAttemptId.isBlank() }?.let { state.action(it.copy(status="cancelled",error="Native pending settings changed; the old intent was not applied.")) } ?: state }
             }
-            observeScheduledSettings(inspected)
+            observeScheduledSettings(inspected,scoped.map { it.second })
         }
     }
-    private fun observeScheduledSettings(frame: Frame) {
+    private fun observeScheduledSettings(frame: Frame, routes: List<ScheduledSettingsRoute>) {
         val raw=frame.raw;val pending=raw.string("pending_settings_id")
         if(pending.isBlank() || frame.settingsInspectionStartNanos<=0) return
         val online=connections.any { it.id==frame.target.connectionId } && machines.any { it.connectionId==frame.target.connectionId && it.id==frame.target.computerId && it.online }
-        val authorized=messageState.sessionActions.lastOrNull { action -> action.operation == "settings" && action.status == "scheduled" && action.pendingId == pending &&
+        val admitted=routes.filter { it.admits(frame.target,raw) }.mapTo(mutableSetOf()) { it.intent }
+        val authorized=messageState.sessionActions.lastOrNull { action -> action in admitted &&
+            action.operation == "settings" && action.status == "scheduled" && action.pendingId == pending &&
             (action.applyAttemptId.isBlank() || scheduledSettingsRetry.tracks(action)) &&
             runCatching { JSONObject(action.arguments).string("expected_pending_id").isBlank() }.getOrDefault(false) &&
-            action.target.connectionId == frame.target.connectionId && action.target.computerId == frame.target.computerId && action.target.session == frame.target.session && action.target.conversation == frame.target.conversation } ?: return
+            action.target.sameLiveSession(frame.target) } ?: return
         val retry=if(authorized.applyAttemptId.isBlank()) null else {
             val child=messageState.sessionActions.find { it.requestId==authorized.applyAttemptId } ?: return
             scheduledSettingsRetry.inspect(authorized,child,frame.target,raw,frame.settingsInspectionStartNanos,android.os.SystemClock.elapsedRealtimeNanos(),true,online) ?: return
@@ -2622,7 +2758,9 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             }
             refreshReadAttention();adoptSharedReads()
             val index=withContext(Dispatchers.Default) { ConversationIndex.capture(preparedSessions,newMachines) }
-            if(connections == originalConnections) editState { state -> state.copy(conversationIndex=index) }
+            if(connections == originalConnections) editState { state -> SessionIdentityRebind.state(state.copy(conversationIndex=index), preparedSessions) }
+            if(connections == originalConnections && readTrackingReady) readWriter?.edit { state -> SessionIdentityRebind.readState(state, preparedSessions) }
+            if(connections == originalConnections) historyCache.migrate(preparedSessions)
             watchHistoryHeads()
             selectedProject?.let { chosen -> selectedProject = projects.find { it.key == chosen.key } ?: chosen }
             sessionProjectScope?.let { chosen -> sessionProjectScope = projects.find { it.key == chosen.key } ?: chosen }
@@ -2703,6 +2841,8 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
     var tasksKey by mutableStateOf<ProjectKey?>(null); private set
     var tasksChosen by mutableStateOf<ChosenSession?>(null); private set
     var taskListing by mutableStateOf<List<TaskInfo>>(emptyList()); private set
+    /** The selected project's retained local listing failed its latest refresh. Never native freshness. */
+    var taskExecutionStale by mutableStateOf(false); private set
     var taskTab by mutableStateOf(TaskTab.TODO)
     var tasksOnlyThisSession by mutableStateOf(false); private set
     /** The snackbar's next message on the Tasks screen. */
@@ -2725,6 +2865,16 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
     fun taskProject(session: Session) = session.projectKey?.takeIf { key -> projects.any { it.key == key && it.catalogued } }
     fun projectSessions(key: ProjectKey) = sessions.filter { it.projectKey == key && it.target.archiveId.isBlank() && it.target.agentId.isBlank() }
     fun taskChips(key: ProjectKey) = TasksPresentation.chips(projectSessions(key), machines)
+    fun taskCurrentSession(ref: SessionRef): String? {
+        val key = tasksKey ?: return null
+        return TasksPresentation.resolve(ref, machines, key.connectionId, projectSessions(key))?.target?.session
+    }
+    fun displayedTaskChosen(): ChosenSession? {
+        val chosen = tasksChosen ?: return null
+        return chosen.copy(name = taskCurrentSession(SessionRef(chosen.machineId, chosen.name, chosen.sessionId)) ?: chosen.name)
+    }
+    fun taskSessionLabel(task: TaskInfo) = TasksPresentation.sessionLabel(task, displayedTaskChosen(), ::taskCurrentSession)
+
     /** An operation counts when both the relay and the computer offer it. */
     private fun taskOperations(machine: Machine) =
         machineOperations[MachineKey(machine.connectionId, machine.id)].orEmpty() intersect relayOperations[machine.connectionId].orEmpty()
@@ -2736,7 +2886,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
     fun sendRoute(task: TaskInfo): RouteState {
         val key = tasksKey ?: return RouteState.Blocked("No project")
         if (taskBusy) return RouteState.Blocked("Another task action is running")
-        if (task.uuid in heldSends) return RouteState.Blocked("It may have been sent already; its stage arrives with the next sync")
+        if (task.uuid in heldSends) return RouteState.Blocked(getApplication<Application>().getString(R.string.task_send_unknown_hold))
         return TasksPresentation.route(task, tasksChosen, machines, key.connectionId, ::taskOperations, projectSessions(key))
     }
     fun cancelRoute(task: TaskInfo): RouteState {
@@ -2748,7 +2898,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
     fun openTasks(session: Session) {
         val key = taskProject(session) ?: return
         val machine = machines.firstOrNull { it.connectionId == session.target.connectionId && it.id == session.target.computerId }
-        showTasks(key, ChosenSession(session.target.session, session.target.computerId, machine?.machineId.orEmpty()))
+        showTasks(key, ChosenSession(session.target.session, session.target.computerId, machine?.machineId.orEmpty(), taskSessionIdentity(session)))
     }
     /** Another session for Tasks only, keeping the tab; one of another project shows that project's tasks. */
     fun chooseTaskSession(key: ProjectKey, chosen: ChosenSession) {
@@ -2761,13 +2911,13 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         loadDone(more = false)
     }
     private fun showTasks(key: ProjectKey, chosen: ChosenSession, selectDefault: Boolean = true) {
-        tasksKey = key; tasksChosen = chosen; taskListing = emptyList(); doneRows = emptyList(); doneNext = null
+        tasksKey = key; tasksChosen = chosen; taskListing = emptyList(); taskExecutionStale = false; doneRows = emptyList(); doneNext = null
         doneTotal = 0; doneRecent = 0; doneExpanded = false; doneError = ""; doneLoaded = false; taskNotice = null
         refreshTasks(selectDefault)
         loadDone(more = false)
         launchProjectSync(key)
     }
-    fun closeTasks() { tasksKey = null; taskNotice = null }
+    fun closeTasks() { tasksKey = null; taskNotice = null; taskExecutionStale = false }
     /** Done lists from a computer each time it is opened, so tasks accepted since show. */
     fun selectTaskTab(tab: TaskTab) {
         taskTab = tab
@@ -2788,10 +2938,12 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
                 catch (e: Exception) { failure = e.message.orEmpty(); if (attempt == 0) delay(500) }
             }
             val listing = read ?: run {
+                if (tasksKey == key) taskExecutionStale = true
                 if (tasksKey == key && (selectDefault || taskListing.isEmpty())) taskNotice = failure.ifBlank { "The tasks could not be read." }
                 return@launch
             }
             if (tasksKey != key) return@launch
+            taskExecutionStale = false
             taskListing = listing.tasks
             reviewCounts = reviewCounts + (key to listing.tasks.count { it.stage == TaskStage.REVIEW })
             if (selectDefault) taskTab = TasksPresentation.defaultTab(TasksPresentation.counts(listing.tasks, tasksChosen, tasksOnlyThisSession))
@@ -2837,7 +2989,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         val chosen = tasksChosen
         TasksPresentation.addReason(chosen).takeIf { it.isNotEmpty() }?.let { taskNotice = it; return }
         val stage = if (taskTab == TaskTab.BACKLOG) TaskStage.BACKLOG else TaskStage.TODO
-        val target = TaskTarget.Session(SessionRef(chosen!!.machineId, chosen.name))
+        val target = TaskTarget.Session(SessionRef(chosen!!.machineId, chosen.name, chosen.sessionId))
         editTasks { it.add(text, stage, target, TaskPosition.End) }
     }
     private fun computerName(key: ProjectKey, computerId: String) =
@@ -2902,7 +3054,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 taskNotice = when (val outcome = taskSync.send(connection, key, taskProjectName(key), route.computerId, task.uuid, route.session,
-                    computerName(key, route.computerId))) {
+                    computerName(key, route.computerId), sessionId = route.sessionId)) {
                     TaskOutcome.Done -> "Sent to ${route.session}"
                     is TaskOutcome.Refused -> outcome.reason
                     is TaskOutcome.Uncertain -> "It may have been sent: ${outcome.reason}"
@@ -2951,10 +3103,10 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         // The first page may already hold older tasks; showing them needs no read.
         if (more && (!doneExpanded && doneRows.size > doneRecent || doneNext == null)) { doneExpanded = true; return }
         doneExpanded = more || keepExpanded && doneExpanded
-        val chosen = tasksChosen
+        val chosen = displayedTaskChosen()
         val session = if (!tasksOnlyThisSession) null else {
             TasksPresentation.addReason(chosen).takeIf { it.isNotEmpty() }?.let { doneError = it; return }
-            SessionRef(chosen!!.machineId, chosen.name)
+            SessionRef(chosen!!.machineId, chosen.name, chosen.sessionId)
         }
         val machine = doneComputer(key) ?: run { doneError = "No computer of this project lists Done tasks now"; return }
         val connection = connections.find { it.id == key.connectionId } ?: return
@@ -2981,8 +3133,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 taskSync.exchangeNow(connection, key, taskProjectName(key), machine.id, fetch = listOf(row.uuid))
                 val task = withContext(Dispatchers.IO) { taskReplicas.store(key, taskProjectName(key)).use { it.get(row.uuid) } }
-                refreshTasks()
-                opened(task)
+                if (tasksKey == key) { refreshTasks(); opened(task) }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { taskNotice = e.message.orEmpty().ifBlank { "The task could not be opened." } }
             finally { taskBusy = false }
@@ -3348,7 +3499,8 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             preparingTargets-=target.key
         }
     }
-    fun sendingBlocked(target: Target) = speech.recording || contextBlocked(target) || target.key in preparingTargets || outgoing.any { it.belongsTo(target) && it.blocksSending } || pickerDraft?.target == target
+    internal fun hasPendingAttachmentSelection(target: Target) = messageState.hasPendingAttachmentSelection(target)
+    fun sendingBlocked(target: Target) = speech.recording || contextBlocked(target) || target.key in preparingTargets || outgoing.any { it.belongsTo(target) && it.blocksSending } || hasPendingAttachmentSelection(target)
     fun sendMessage(target: Target, expectedDraft: Draft? = null, expectedCompactionId: String = "", allowColdCache: Boolean = false) =
         sendMessageInternal(target, expectedDraft, expectedCompactionId, allowColdCache, "")
     private fun sendMessageInternal(target: Target, expectedDraft: Draft?, expectedCompactionId: String, allowColdCache: Boolean, continuationId: String) = viewModelScope.launch {
@@ -3364,26 +3516,45 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         if (intent != null) continuationEnqueuing = intent.requestId
         val id = UUID.randomUUID().toString(); val at = System.currentTimeMillis() / 1000.0
         preparingTargets += target.key; deliveryFlights += id
-        val frozen=if(original.attachments.isEmpty()) captureSendIntent(target,id,original.text,expectedCompactionId.takeIf { it.isNotBlank() }) else null
-        val written = try { durable({ state -> state.enqueue(original, id, at, frozen) }, { state, committed -> MessageChanges.enqueueAcknowledged(state, original, committed, id) }) }
+        var preparedPayload:JSONObject?=null
+        var nativeIntent:NativeSendIntent?=null
+        if(nativeOutcomeSupported(target) && target.agentId.isEmpty() && target.archiveId.isEmpty() && sessions.singleOrNull { it.target==target }?.agent in setOf("claude","codex","kimi")) {
+            try {
+                val payload=target.json().put("request_id",id).put("text",original.text).put("attachments",attachmentStore.payload(original.attachments))
+                if(expectedCompactionId.isNotEmpty()) payload.put("expected_compaction_id",expectedCompactionId)
+                val row=OutgoingMessage(id,target,original.text,original.attachments,at)
+                nativeIntent=captureNativeSendIntent(row,payload)
+                if(nativeIntent!=null) preparedPayload=payload
+            } catch(e:Exception) {
+                error=SendSettlement.localReason(e) ?: "The saved message was not sent. Review it before trying again."
+                deliveryFlights-=id;preparingTargets-=target.key;continuationEnqueuing="";cancelCompactContinuation();return@launch
+            }
+        }
+        val frozen=if(nativeIntent==null && original.attachments.isEmpty()) captureSendIntent(target,id,original.text,expectedCompactionId.takeIf { it.isNotBlank() }) else null
+        val written = try {
+            durable(
+                { state -> state.enqueue(original, id, at, frozen, nativeIntent, currentTarget = target) },
+                { state, committed -> MessageChanges.enqueueAcknowledged(state, original, committed, id) })
+        }
         catch (e: Exception) { error = "Could not save the outgoing message. It was not sent. Your composition is preserved."; deliveryFlights -= id; syncOutgoing(); preparingTargets -= target.key; continuationEnqueuing = ""; cancelCompactContinuation(); return@launch }
         preparingTargets -= target.key
         val message = written.outgoing.first { it.requestId == id }
         lastOwnSend = target to id
         val send = OutgoingSend(SendAttempt(),
             submit = { evidence ->
-                val files = attachmentStore.payload(message.attachments)
+                val files = if(preparedPayload==null) attachmentStore.payload(message.attachments) else JSONArray()
                 check(fresh(target) && connections.any { it.id == connection.id }) { "The session changed before transport. Review the saved message." }
                 if (intent != null) {
                     val cleared = written.drafts.first { it.key == original.key }
                     check(continuation?.requestId == intent.requestId && intent.permitsTransport(selected?.target, navigationId, android.os.SystemClock.elapsedRealtime(), cleared, draft(target)) &&
                         ContextPolicies.compactStatus(messageState.contextOperations.first { it.requestId == intent.requestId }, activity!!) == "completed") { "Compact continuation was canceled. The captured message was not sent and remains recoverable." }
                 }
-                val payload = message.sendIntent?.let { saved -> saved.value()?.getJSONObject("payload") ?: throw IllegalStateException("The saved message details are unavailable. Review this message.") }
+                val payload = preparedPayload ?: message.sendIntent?.let { saved -> saved.value()?.getJSONObject("payload") ?: throw IllegalStateException("The saved message details are unavailable. Review this message.") }
                     ?: target.json().put("request_id", id).put("text", message.text).put("attachments", files).also {
                         if (expectedCompactionId.isNotBlank()) it.put("expected_compaction_id", expectedCompactionId)
                     }
-                submitOutgoing(api, connection, target, payload, id, evidence)
+                check(message.nativeSendIntent==null || message.nativeSendIntent.matches(message)) { "The saved message details are unavailable. Review this message." }
+                submitOutgoing(api, connection, target, payload, id, evidence, message.nativeSendIntent)
             },
             await = { initial -> api.await(connection, initial) },
             settle = { receipt -> settleOutgoing(message, receipt) },
@@ -3394,14 +3565,37 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             release = { api.releaseReservedOutgoing(connection, id) })
         try { send.run() } finally { if (intent != null) { continuationEnqueuing = ""; continuation = null }; deliveryFlights -= id; syncOutgoing() }
     }
+    private fun nativeOutcomeSupported(target:Target)=NativeSendOutcome.supported(relayOperations[target.connectionId],machineOperations[MachineKey(target.connectionId,target.computerId)])
+    private fun captureNativeSendIntent(row:OutgoingMessage,payload:JSONObject):NativeSendIntent? {
+        val target=row.target
+        if(!fresh(target)) return null
+        val connection=connections.singleOrNull { it.id==target.connectionId } ?: return null
+        val machine=SendReceiptRecovery.machine(machines,target) ?: return null
+        val source=sessions.singleOrNull { it.target==target } ?: return null
+        val encoding=SendReceiptRecovery.encoding(connection.protocolVersion,machine.route) ?: return null
+        return NativeSendOutcome.freeze(row,payload,source.agent,machine.machineId,source.raw.string("session_id"),encoding)
+    }
     private fun captureSendIntent(target:Target,id:String,text:String,compactionId:String?=null):SendIntent? {
         val connection=connections.singleOrNull { it.id==target.connectionId } ?: return null
         val machine=SendReceiptRecovery.machine(machines,target) ?: return null
-        val source=sessions.singleOrNull { it.target.connectionId==target.connectionId && it.target.computerId==target.computerId && it.target.run==target.run && it.target.agentId.isEmpty() && it.target.archiveId.isEmpty() } ?: return null
+        val conversation = if (target.agentId.isEmpty()) target.conversation else target.parentConversation
+        val source = sessions.singleOrNull {
+            val owner = it.target
+            owner.connectionId == target.connectionId && owner.computerId == target.computerId &&
+                owner.session == target.session && owner.run == target.run && owner.conversation == conversation &&
+                owner.agentId.isEmpty() && owner.archiveId.isEmpty() &&
+                (target.sessionId.isBlank() || owner.sessionId == target.sessionId)
+        } ?: return null
         val encoding=SendReceiptRecovery.encoding(connection.protocolVersion,machine.route) ?: return null
         return SendReceiptRecovery.freeze(target,id,text,source.agent,machine.machineId,source.raw.string("session_id"),encoding,compactionId)
     }
     private suspend fun settleOutgoing(message: OutgoingMessage, receipt: JSONObject, deadlineMs:Long?=null) {
+        if(message.nativeSendIntent!=null) {
+            try { durable({ NativeSendOutcome.settleReceipt(it,message,receipt,deadlineMs ?: Long.MAX_VALUE,SendReceiptRecovery.nowMs()) }) }
+            catch(_:Exception) { error="Could not save the delivery result. Check its receipt; the outgoing message remains recoverable." }
+            if(selected?.target?.let(message::belongsTo)==true) refreshActivity()
+            return
+        }
         val result = receipt.optJSONObject("result"); val state = receipt.string("state")
         val proof=if(result!=null) message.originalSendIntent()?.let { SendReceiptRecovery.acknowledgement(it,result) } else null
         val strict=message.hasOriginalSendIdentity && SendReceiptRecovery.supported(relayOperations[message.target.connectionId],machineOperations[MachineKey(message.target.connectionId,message.target.computerId)])
@@ -3415,18 +3609,34 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         } }) } catch (_: Exception) { error = "Could not save the delivery result. Check its receipt; the outgoing message remains recoverable."; return }
         if (selected?.target?.let(message::belongsTo) == true) refreshActivity()
     }
-    fun checkOutgoing(message: OutgoingMessage, automatic: Boolean = false) = viewModelScope.launch {
-        val connection = connections.find { it.id == message.target.connectionId } ?: return@launch
+    private val terminalReview by lazy {
+        TerminalDeliveryReview(
+            currentGeneration = { navigationId },
+            selectedTarget = { selected?.target },
+            terminalVisible = { terminalVisible },
+            outgoing = { outgoing },
+            checkDelivery = { message -> performCheck(message, automatic = false) })
+    }
+    fun checkOutgoing(message: OutgoingMessage, automatic: Boolean = false, terminalScope: Boolean = false, terminalGeneration: Long = 0L) = viewModelScope.launch {
+        if (terminalScope) { terminalReview.check(message, terminalGeneration); return@launch }
+        performCheck(message, automatic)
+    }
+    private suspend fun performCheck(message: OutgoingMessage, automatic: Boolean) {
+        val connection = connections.find { it.id == message.target.connectionId } ?: return
         val flight = "outgoing:${message.requestId}"
-        if (flight in receiptFlights || message.status == "sending") return@launch
+        if (flight in receiptFlights || message.status == "sending") return
         receiptFlights += flight
         try {
             val supported=SendReceiptRecovery.supported(relayOperations[message.target.connectionId],machineOperations[MachineKey(message.target.connectionId,message.target.computerId)])
-            val intent=if(!supported) null else if(message.hasOriginalSendIdentity) message.originalSendIntent() else captureSendIntent(message.target,message.requestId,message.text)
-            when(val checked=api.checkDelivery(connection,message,intent)) {
+            val intent=if(message.nativeSendIntent!=null || !supported) null else if(message.hasOriginalSendIdentity) message.originalSendIntent() else captureSendIntent(message.target,message.requestId,message.text)
+            when(val checked=api.checkDelivery(connection,message,intent,nativeOutcomeSupported=nativeOutcomeSupported(message.target))) {
                 is SendReceiptCheck.Original -> settleOutgoing(message,checked.receipt,checked.deadlineMs)
                 is SendReceiptCheck.Native -> {
                     durable({ current -> SendReceiptRecovery.settle(current,message,checked.intent,checked.proof,checked.deadlineMs,SendReceiptRecovery.nowMs()) })
+                    if(selected?.target?.let(message::belongsTo)==true) refreshActivity()
+                }
+                is SendReceiptCheck.Outcome -> {
+                    durable({ NativeSendOutcome.settle(it,message,checked.proof,checked.deadlineMs,SendReceiptRecovery.nowMs()) })
                     if(selected?.target?.let(message::belongsTo)==true) refreshActivity()
                 }
                 SendReceiptCheck.Unconfirmed -> if(!automatic) error="Delivery is still unconfirmed. The original message remains saved."
@@ -3528,7 +3738,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         return (refs(messageState) + persistence?.durableState?.let(::refs).orEmpty()).map { it.id }.toSet() + speech.protectedAudioIds()
     }
     fun removeAttachment(target: Target, id: String) = viewModelScope.launch {
-        if (speech.recording || target.archiveId.isNotBlank() || pickerDraft?.target == target) return@launch
+        if (speech.recording || target.archiveId.isNotBlank() || hasPendingAttachmentSelection(target)) return@launch
         if (continuation?.draft?.target == target) cancelCompactContinuation()
         val current = draft(target); if (current.status != "editing") return@launch
         try {

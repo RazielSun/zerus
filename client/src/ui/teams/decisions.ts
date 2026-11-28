@@ -23,15 +23,24 @@ export interface WaitingDecision {
 export const KNOWN_KINDS = [
   "note", "integration", "pipeline_acceptance", "launch_blocked", "launch_uncertain", "launch_capacity",
   "standing_confirmation", "team_actor_blocked", "report_waiting", "silent_lead", "late_session",
-  "rejected_merge",
+  "rejected_merge", "phase_review", "phase_acceptance",
 ] as const;
 
 /** The card's kind in words, keyed by the exact kind the store sends. A kind
  * not in the table shows a neutral label with its plain kind, never another
  * kind's text. */
+export function isLeadNotice(kind: string): boolean {
+  return kind === "lead_reply_to_person" || kind === "lead_note_ack";
+}
+
 export function waitingKindLabel(item: Pick<WaitingItem, "kind">): string {
   switch (item.kind) {
+    case "phase_review": return tr("Phase review");
+    case "phase_acceptance": return tr("Phase acceptance");
     case "note": return tr("Note");
+    case "person_note_to_lead": return tr("Note for the lead");
+    case "lead_reply_to_person": return tr("Lead’s reply");
+    case "lead_note_ack": return tr("Acknowledged by the lead");
     case "integration": return tr("Integration");
     case "pipeline_acceptance": return tr("Work acceptance");
     case "launch_blocked": return tr("Member not started");
@@ -47,6 +56,35 @@ export function waitingKindLabel(item: Pick<WaitingItem, "kind">): string {
   }
 }
 
+function isProviderStopNote(note: ServiceNote): boolean {
+  return note.code.startsWith("provider_stop_") && [3, 4].includes(note.parameters?.length ?? 0);
+}
+
+export function providerStopNote(note: ServiceNote): string | undefined {
+  const parameters = note.parameters;
+  if (!parameters || !isProviderStopNote(note)) return undefined;
+  let reason: string;
+  switch (note.code) {
+    case "provider_stop_quota": reason = tr("hit its usage limit"); break;
+    case "provider_stop_session_limit": reason = tr("hit its provider session limit"); break;
+    case "provider_stop_authentication": reason = tr("could not authenticate with its provider"); break;
+    case "provider_stop_provider_policy": reason = tr("was stopped by its provider's policy"); break;
+    case "provider_stop_context_limit": reason = tr("hit its context limit"); break;
+    case "provider_stop_model_unavailable": reason = tr("could not use its selected model"); break;
+    case "provider_stop_provider": reason = tr("stopped after a provider error"); break;
+    default: return undefined;
+  }
+  const [member, agent, task, stage] = parameters;
+  if (note.code === "provider_stop_provider_policy") {
+    return stage
+      ? tr("Member %1 (%2) %3 during stage #%4 for task #%5. The review result is missing. The earlier report is preserved. Keep the refused attempt stopped.", member, agent, reason, stage, task)
+      : tr("Member %1 (%2) %3 while holding task #%4. The task is back with the lead. Keep the refused attempt stopped.", member, agent, reason, task);
+  }
+  return stage
+    ? tr("Member %1 (%2) %3 during stage #%4 for task #%5. The review returned to the lead. Review the changes or choose the next action.", member, agent, reason, stage, task)
+    : tr("Member %1 (%2) %3 while holding task #%4. The task is back with the lead.", member, agent, reason, task);
+}
+
 /** The service's own sentence for one note beside a quoted report. Known
  * codes keep their reviewed words; an unknown code shows its own text, or the
  * code itself, never another note's sentence. */
@@ -54,7 +92,14 @@ export function waitingNote(note: ServiceNote): string {
   switch (note.code) {
     case "text_shortened": return tr("The report text was shortened.");
     case "worktree_dirty": return tr("The member's worktree had uncommitted changes.");
-    default: return note.text && note.text.length > 0 ? note.text : note.code;
+    case "lead_member_added": {
+      const values = note.parameters;
+      if (values?.length === 3) {
+        return tr("The lead added member %1 (%2) to staff the %3 role.", values[0], values[1], values[2]);
+      }
+      return note.text || note.code;
+    }
+    default: return providerStopNote(note) ?? (note.text || note.code);
   }
 }
 
@@ -95,14 +140,39 @@ function cardParameters(raw: WaitingItem["parameters"]): ParsedParameters {
  * legitimately carries none (F5). */
 const NAMES_A_MEMBER = new Set(["launch_blocked", "launch_uncertain", "standing_confirmation"]);
 
+type CardCopy = Pick<WaitingItem, "kind" | "parameters" | "text">;
+
+function olderDeepSeekMember(item: CardCopy, parameters = cardParameters(item.parameters)): string | undefined {
+  if (item.kind !== "launch_blocked" || parameters.state === "invalid") return undefined;
+  const values = parameters.state === "valid" ? parameters.values : undefined;
+  const member = values?.get("member");
+  if (member && /^(lead|m[1-9][0-9]{0,9})$/.test(member) && values?.get("code") === "invalid_state"
+    && values.get("reason") === "older_deepseek_host") return member;
+
+  // Existing cards carry the older writer's fixed diagnostic around a host path.
+  const legacy = /^Member (lead|m[1-9][0-9]{0,9}): invalid_state\. The DeepSeek host that serves .+ lacks the caller, task-input or lifecycle capabilities required by Agent Teams\. They become available after its next own start, which Zerus never forces\./.exec(item.text);
+  if (legacy && (!values?.size || (member === legacy[1] && values.get("code") === "invalid_state"))) return legacy[1];
+  return undefined;
+}
+
+export function waitingText(item: CardCopy): string {
+  const member = olderDeepSeekMember(item);
+  if (!member) return item.text;
+  return member === "lead"
+    ? tr("Stop idle DeepSeek sessions or restart the host yourself, then stop this team and create a new one once the host is back, since Zerus will not retry this start.")
+    : tr("Stop idle DeepSeek sessions or restart the host yourself, then remove this member and add a replacement once the host is back, since Zerus will not retry this start.");
+}
+
 /** One sentence that says what a card of this kind is about. The kinds whose
  * writer sends bounded parameters substitute them (zerus-63rru.34); an
  * invalid parameter, an absent one on a card that names a member, or a kind
  * this version does not describe keeps the stored sentence itself, never a
  * generic description. The capacity notice is team-wide: the budget marker is
  * not a member (F5). */
-export function waitingKindSentence(item: Pick<WaitingItem, "kind" | "parameters" | "text">): string {
+export function waitingKindSentence(item: CardCopy): string {
   const parameters = cardParameters(item.parameters);
+  const deepSeek = olderDeepSeekMember(item, parameters);
+  if (deepSeek) return tr("Member %1 needs a DeepSeek host with Agent Teams support.", deepSeek);
   if (parameters.state === "invalid") return item.text;
   if (parameters.state === "absent" && NAMES_A_MEMBER.has(item.kind)) return item.text;
   // The ledger's internal markers (@budget, @branch) are not member names:
@@ -110,6 +180,8 @@ export function waitingKindSentence(item: Pick<WaitingItem, "kind" | "parameters
   const written = parameters.state === "valid" ? parameters.values.get("member") : undefined;
   const member = written !== undefined && !written.startsWith("@") ? written : undefined;
   switch (item.kind) {
+    case "phase_review": return tr("A planned phase needs your approval or a rejection comment.");
+    case "phase_acceptance": return tr("A completed planned phase waits for your acceptance.");
     case "note": return tr("A note that the lead, the service or you left for the person.");
     case "integration": return tr("The lead accepted a result; merging it into the integration branch waits for your approval.");
     case "pipeline_acceptance": return tr("A task's pipeline finished and asks you to accept its work.");
@@ -129,7 +201,7 @@ export function waitingKindSentence(item: Pick<WaitingItem, "kind" | "parameters
     case "report_waiting": return tr("A member's report has waited for the lead's decision longer than the team allows.");
     case "silent_lead": return tr("The lead has not worked for a while although items wait in its inbox.");
     case "late_session": return tr("A member's session started after the team stopped or the member was removed; Zerus does not stop it.");
-    case "rejected_merge": return tr("The rejection did not undo the merge; only a revert on the integration branch removes it.");
+    case "rejected_merge": return tr("The rejection did not undo the merge, and Zerus cannot revert it: ask the lead, which has the same item in its inbox, or revert the merge on the integration branch yourself, then acknowledge this card.");
     default: return item.text;
   }
 }
@@ -138,6 +210,8 @@ export function waitingKindSentence(item: Pick<WaitingItem, "kind" | "parameters
  * the table gets a neutral icon of its own. */
 export function waitingKindIcon(kind: string): string {
   switch (kind) {
+    case "phase_review": return "layers";
+    case "phase_acceptance": return "check-check";
     case "note": return "message-square";
     case "integration": return "git-merge";
     case "pipeline_acceptance": return "check";
@@ -168,13 +242,19 @@ const DECISION_WORDS: Record<string, { text: () => string; danger?: boolean }> =
  * nothing else (zerus-63rru.29: every opener states the decisions something
  * reads, and the store refuses one the card does not list). No decision comes
  * from the card's kind; a token this version has no words for is not offered;
- * a row without a list (an older hgs) takes acknowledged alone. */
-export function waitingDecisions(item: Pick<WaitingItem, "kind" | "decisions">): WaitingDecision[] {
+ * a row without a list (an older hgs) takes acknowledged alone. A phase card's
+ * acknowledgement only closes the reminder, and no later card repeats it for
+ * the same draft (ops phase_review.rs), so it reads Hide card (zerus-63rru.197 C5). */
+export function waitingDecisions(item: Pick<WaitingItem, "kind" | "decisions" | "phase_reference">): WaitingDecision[] {
   return (item.decisions ?? ["acknowledged"]).flatMap((token) => {
     const words = Object.hasOwn(DECISION_WORDS, token) ? DECISION_WORDS[token] : undefined;
-    return words ? [{ decision: token, text: words.text(), ...(words.danger ? { danger: true } : {}) }] : [];
+    const text = token === "acknowledged" && item.phase_reference ? tr("Hide card") : words?.text();
+    return words ? [{ decision: token, text: text!, ...(words.danger ? { danger: true } : {}) }] : [];
   });
 }
+
+/** What hiding a phase card leaves undecided, said beside its buttons. */
+export const PHASE_CARD_HIDE = () => tr("Hiding the card does not decide the phase; it keeps waiting in Layers.");
 
 /** The card's age in words, from its creation time. */
 export function waitingAge(created_ms: number, now_ms: number): string {

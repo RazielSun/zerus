@@ -18,6 +18,7 @@ mod maintenance;
 pub(super) mod native;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod native_work;
+mod non_delivery;
 mod observe;
 mod ports;
 mod presence;
@@ -27,10 +28,15 @@ pub(crate) use presence::presence;
 mod reply;
 mod reports;
 mod retry;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) use retry::provider_binding_stamp;
 mod schedule;
 mod tasks;
+mod publication;
+mod rework;
 mod project_limit;
 mod terminal;
+mod timing;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
@@ -59,6 +65,7 @@ pub(super) struct Runtime {
     maintenance: Option<crate::teams::store::Cursor>,
     maintenance_team: Option<(String, String)>,
     row_failure: bool,
+    provider_stops: BTreeMap<(String, String), String>,
     hints: BTreeMap<String, observe::Hint>,
     cancel_after: String,
     /// The orphan pass's cursor over the service items.
@@ -79,6 +86,7 @@ impl Runtime {
             maintenance: None,
             maintenance_team: None,
             row_failure: false,
+            provider_stops: BTreeMap::new(),
             hints: BTreeMap::new(),
             cancel_after: String::new(),
             items_after: Default::default(),
@@ -107,6 +115,24 @@ impl Runtime {
         if team.home != self.machine {
             return Ok(());
         }
+        self.non_deliveries(store, &team, now)?;
+        let planning_pass = team.status == TeamStatus::Planning;
+        if !matches!(team.status, TeamStatus::Running | TeamStatus::Paused) {
+            self.publications(store, ports, &team, now)?;
+        }
+        let Some(team) = store.team(id)? else {
+            return Ok(());
+        };
+        if team.status == TeamStatus::Planning {
+            // Planning has no task/reopen/stage/integration work. Its durable
+            // goal uses the existing lead inbox and witnessed doorbell route.
+            self.observe(store, ports, &team, now, safety)?;
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if store.planning(id)?.is_some_and(|p| !p.paused) {
+                self.team_entry(store, ports, &team, now)?;
+            }
+            return Ok(());
+        }
         if !matches!(team.status, TeamStatus::Running | TeamStatus::Paused) {
             let settled = self.terminal_deliveries(store, &team, now);
             self.for_row(|_| settled)?;
@@ -120,6 +146,9 @@ impl Runtime {
         self.reports(store, ports, &team, now)?;
         if ports.stopped() {
             return Ok(());
+        }
+        if !planning_pass {
+            self.publications(store, ports, &team, now)?;
         }
         self.stage_tasks(store, ports, &team, now)?;
         if store
@@ -141,6 +170,7 @@ impl Runtime {
             // A paused team hands nothing out, so it needs no member now.
             self.unreadable_members(store, &team, &schedule::Needs::default(), now)?;
         }
+        self.phase_completion(store, &team, now)?;
         self.cleanup_metadata(store, &team, now)?;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
@@ -159,6 +189,7 @@ impl Runtime {
         now: i64,
         safety: bool,
     ) -> Result<()> {
+        self.provider_stops.clear();
         self.prepare(teams)?;
         let mut fault = None;
         for team in teams {

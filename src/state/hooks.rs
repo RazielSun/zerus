@@ -497,6 +497,9 @@ pub(super) fn resolved_target(path: &Path) -> Result<PathBuf> {
     Ok(resolved)
 }
 
+/// Allow scheduling/journal contention without losing native hook acceptance.
+const HOOK_TIMEOUT: u64 = 15;
+
 /// The hook entry hgs adds to a JSON hook configuration (Claude Code's
 /// `settings.json`, Codex's `hooks.json`) for each event without one.
 ///
@@ -527,7 +530,7 @@ impl Entry {
 
     /// A matcher group holding this entry, as hgs writes it for one event.
     fn group(&self) -> Value {
-        let mut hook = json!({"type": "command", "command": self.command, "timeout": 5});
+        let mut hook = json!({"type": "command", "command": self.command, "timeout": HOOK_TIMEOUT});
         if let Some(args) = &self.args {
             hook["args"] = json!(args);
         }
@@ -631,8 +634,93 @@ fn marker_line(text: &str, marker: &str, crlf: bool) -> Option<(usize, usize)> {
     None
 }
 
+/// Replace only parsed old timeout values, leaving all other bytes intact.
+fn upgraded_timeouts(original: &str, mut spans: Vec<std::ops::Range<usize>>) -> Option<String> {
+    if spans.is_empty() {
+        return None;
+    }
+    spans.sort_unstable_by_key(|span| span.start);
+    let mut content = original.to_owned();
+    for span in spans.into_iter().rev() {
+        content.replace_range(span, &HOOK_TIMEOUT.to_string());
+    }
+    Some(content)
+}
+
+/// JSON refresh must not reformat personal/foreign entries just to raise an
+/// owned tracking timeout. RawValue borrows each value from this input, so its
+/// byte range names precisely the old integer, not its containing hook/group.
+fn upgraded_json_timeouts(original: &str, windows: bool) -> Option<String> {
+    use serde_json::value::RawValue;
+    type Object<'a> = std::collections::BTreeMap<String, &'a RawValue>;
+    let document: Object<'_> = serde_json::from_str(original).ok()?;
+    let hooks: Object<'_> = serde_json::from_str(document.get("hooks")?.get()).ok()?;
+    let mut spans = Vec::new();
+    for groups in hooks.values() {
+        let Ok(groups) = serde_json::from_str::<Vec<&RawValue>>(groups.get()) else {
+            continue;
+        };
+        for group in groups {
+            let Ok(group) = serde_json::from_str::<Object<'_>>(group.get()) else {
+                continue;
+            };
+            let Some(entries) = group.get("hooks") else {
+                continue;
+            };
+            let Ok(entries) = serde_json::from_str::<Vec<&RawValue>>(entries.get()) else {
+                continue;
+            };
+            for raw in entries {
+                let hook: Value = serde_json::from_str(raw.get()).ok()?;
+                if hook["type"] != "command" || Entry::owned(&hook, windows).is_none() {
+                    continue;
+                }
+                let fields: Object<'_> = serde_json::from_str(raw.get()).ok()?;
+                if let Some(timeout) = fields.get("timeout").filter(|timeout| timeout.get() == "5")
+                {
+                    let start = timeout.get().as_ptr() as usize - original.as_ptr() as usize;
+                    spans.push(start..start + timeout.get().len());
+                }
+            }
+        }
+    }
+    upgraded_timeouts(original, spans)
+}
+
+/// TOML spans retain comments, line endings and personal settings even when a
+/// complete managed block or a legacy registration needs its timeout raised.
+fn upgraded_kimi_timeouts(original: &str, path: &Path) -> Result<Option<String>> {
+    let document = toml_edit::Document::parse(original)
+        .map_err(|e| format!("cannot merge tracking hooks into {}: {e}", path.display()))?;
+    let mut spans = Vec::new();
+    if let Some(tables) = document
+        .get("hooks")
+        .and_then(toml_edit::Item::as_array_of_tables)
+    {
+        for table in tables {
+            if !table
+                .get("command")
+                .and_then(toml_edit::Item::as_str)
+                .is_some_and(owns_hook)
+            {
+                continue;
+            }
+            if let Some(timeout) = table
+                .get("timeout")
+                .filter(|timeout| timeout.as_integer() == Some(5))
+            {
+                if let Some(span) = timeout.span() {
+                    spans.push(span);
+                }
+            }
+        }
+    }
+    Ok(upgraded_timeouts(original, spans))
+}
+
 /// The Kimi `config.toml` text `original` with hgs's block of hooks, or `None`
-/// when its block already has every event: then its bytes are kept. A block
+/// when its block already has every event and no old own timeout remains.
+/// Timeout-only upgrades keep every other byte. A block
 /// that misses events is written again, with the hgs command it holds when it
 /// holds one and else the command `fresh` gives.
 fn merge_kimi(
@@ -641,6 +729,8 @@ fn merge_kimi(
     crlf: bool,
     fresh: &mut dyn FnMut() -> Result<String>,
 ) -> Result<Option<String>> {
+    let upgraded = upgraded_kimi_timeouts(original, path)?;
+    let original = upgraded.as_deref().unwrap_or(original);
     let mut command = None;
     let mut content_without = original.to_owned();
     if let Some((start, begin)) = marker_line(original, KIMI_BEGIN, crlf) {
@@ -697,7 +787,7 @@ fn merge_kimi(
                 original
                     .parse::<toml_edit::DocumentMut>()
                     .map_err(|e| e.to_string())?;
-                return Ok(None);
+                return Ok(upgraded);
             }
         }
         content_without = format!("{}{}", &original[..start], &rest[finish + end..]);
@@ -705,7 +795,7 @@ fn merge_kimi(
     let document = original.parse::<toml_edit::DocumentMut>()
         .map_err(|e| format!("cannot merge tracking hooks into {}: {e}", path.display()))?;
     if kimi_complete(&document) {
-        return Ok(None);
+        return Ok(upgraded);
     }
     let command = match command {
         Some(command) => command,
@@ -714,7 +804,7 @@ fn merge_kimi(
     let mut block = format!("{KIMI_BEGIN}\n");
     for event in events("kimi") {
         block.push_str(&format!(
-            "[[hooks]]\nevent = {}\ncommand = {}\ntimeout = 5\n",
+            "[[hooks]]\nevent = {}\ncommand = {}\ntimeout = {HOOK_TIMEOUT}\n",
             json!(event),
             json!(command)
         ));
@@ -743,8 +833,9 @@ fn kimi_complete(document: &toml_edit::DocumentMut) -> bool {
 }
 
 /// The JSON hook configuration text `original` of `agent` with an hgs entry
-/// for each of its events, or `None` when every event has one: then nothing
-/// is written. New events repeat the hgs entry already there, exactly;
+/// for each of its events, or `None` when every event has one and no old own
+/// timeout remains. Timeout-only upgrades keep every other byte. New events
+/// repeat the hgs entry already there, exactly;
 /// only without one is `fresh` asked for the entry to write. An event of
 /// `versioned_events` without an entry asks `version` for the agent's version
 /// and is added only when that version has it.
@@ -768,6 +859,8 @@ fn merge_json_mode(
     version: &mut dyn FnMut() -> Option<Version>,
     channels: bool,
 ) -> Result<Option<String>> {
+    let upgraded = upgraded_json_timeouts(original, windows);
+    let original = upgraded.as_deref().unwrap_or(original);
     let mut document: Value = if original.trim().is_empty() {
         json!({})
     } else {
@@ -914,7 +1007,7 @@ fn merge_json_mode(
         }
     }
     if !changed {
-        return Ok(None);
+        return Ok(upgraded);
     }
     Ok(Some(format!(
         "{}\n",
@@ -1045,7 +1138,19 @@ pub(super) fn claude_version(program: &str) -> Option<(u64, u64, u64)> {
 /// Install hgs's tracking hooks into the configuration of `agent`, whose
 /// executable is `program` (spec D12 on Windows).
 pub(super) fn install_hooks(agent: &str, program: &str) -> Result<()> {
-    let path = hook_config(agent)?;
+    install_hooks_at(hook_config(agent)?, agent, program)
+}
+
+/// Brings this installation's hook entries in a Codex account at `home` up to
+/// date, as a session start does, so that a Teams pre-trust records Codex's
+/// trust for the very entries the start finds (zerus-f67qp). `program` is the
+/// agent executable whose version decides versioned events.
+#[cfg(unix)]
+pub(crate) fn install_codex_hooks(home: &Path, program: &str) -> Result<()> {
+    install_hooks_at(resolved_target(&home.join("hooks.json"))?, "codex", program)
+}
+
+fn install_hooks_at(path: PathBuf, agent: &str, program: &str) -> Result<()> {
     let lock_path = path.with_file_name(format!(
         "{}.hgs.lock",
         path.file_name().unwrap().to_string_lossy()
@@ -1163,6 +1268,27 @@ pub(super) fn health_version(path: &Path, program: &str) -> Option<(u64, u64, u6
     let bytes = super::hook_health::read_bounded(&seen_version(path), 4096).ok()??;
     let value: Value = serde_json::from_slice(&bytes).ok()?;
     (value["executable"] == identity).then(|| version::version_in(value["version"].as_str()?))?
+}
+
+/// The hook entry this installation writes into a Codex account's `hooks.json`
+/// for each of its events: the command line, its timeout and the events, as
+/// `install_hooks` writes them. A Teams standing confirmation of Codex's hook
+/// review compares each pending entry with it (zerus-f67qp).
+#[cfg(unix)]
+pub(crate) fn codex_hook_definition() -> Result<(String, u64, Vec<&'static str>)> {
+    let executable = runner_executable()?;
+    Ok((
+        fresh_command(&executable)?,
+        HOOK_TIMEOUT,
+        health_events("codex"),
+    ))
+}
+
+/// The matcher group this installation writes into a Codex `hooks.json` for
+/// each event, exactly: the whole definition Codex hashes, no field more.
+#[cfg(unix)]
+pub(crate) fn codex_hook_group() -> Result<Value> {
+    Ok(Entry::shell(fresh_command(&runner_executable()?)?).group())
 }
 
 pub(super) fn health_events(agent: &str) -> Vec<&'static str> {
@@ -1724,7 +1850,7 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
     } else {
         own.map(|record| hook_caller::admit(&record).map(|caller| (record, caller))).transpose()?
     };
-    let Some((mut record, _caller)) = admitted else {
+    let Some((mut record, caller)) = admitted else {
         return Ok(0);
     };
     if !matches(&record, panes_of(&panes, &record)) {
@@ -1733,6 +1859,12 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
     if !terminating::completion_hook(&record, kind) {
         eprintln!("hgs is terminating this session; no new work or binding was admitted");
         return Ok(2);
+    }
+    if codex_tasks::recover_main(&mut record, &event)? {
+        write(&mut record)?;
+        // Only exact accepted text in the held original native transcript can
+        // credit the old request; this different fresh prompt cannot do so.
+        input::acceptance::reconcile_locked(&mut record)?;
     }
     if let Some(scoped) = external_agents::route(&mut record, &event) {
         if scoped["hgs_retired_external_hook"] == true { return Ok(0); }
@@ -1806,6 +1938,7 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
         }
         if sid != string(&record, "conversation_id") {
             clear_context::observe_start(&mut record, &event);
+            codex_tasks::main_changed(&mut record, sid);
             for key in [
                 "clear_context_request",
                 "compact_context_request",
@@ -1873,11 +2006,46 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
     }
     super::hook_health::observe(&mut record, &event);
     telemetry::observe(&mut record, &event);
+    if caller.foreground_claude() {
+        claude_loops::observe(&mut record, &event);
+    }
     tasks::observe(&mut record, &event);
     processes::observe(&mut record, &event);
     keep_warm::observe(&mut record, &mut event, now());
+    let main_codex = external_agents::main_codex_hook(&record);
+    if main_codex && codex_tasks::observe(&mut record, &event) {
+        // A newly created task can emit its own SessionStart immediately.
+        // Do not let a busy activity journal lose the main/task distinction.
+        write(&mut record)?;
+    }
+    let seen_before = record["input_seen_at"].clone();
+    let person_before = person_turn::before(&record);
+    let acceptance_allowed = input::acceptance::allows_hook(&record, &event);
     journal::update_activity(&mut record, &event);
+    if !acceptance_allowed {
+        record["input_seen_at"] = seen_before.clone();
+    }
+    // The person turn starts only at the native prompt that accepted the
+    // person's marked message, and any other prompt ends it (zerus-46l1q).
+    person_turn::observe(&mut record, &event, &person_before);
     keep_warm::settle(&mut record, &event, now());
+    // Native acceptance is gate evidence, not a by-product of Activity or
+    // analytics. Persist it after the existing caller/conversation checks and
+    // keep-warm classification, before a busy journal can exhaust the hook's
+    // native timeout. A later journal failure must not lose this acceptance.
+    let first_context = input::acceptance::first_native_context(&mut record, &event);
+    let kimi_request = if record["input_seen_at"] != seen_before {
+        input::acceptance::record_native_context(&mut record, &event)
+    } else {
+        None
+    };
+    let claude_outbox_request = input::acceptance::claim_claude_outbox_hook(&mut record, &event, &seen_before);
+    let codex_terminal_request = main_codex
+        .then(|| input::acceptance::codex_terminal_prompt(&record, &event, &seen_before))
+        .flatten();
+    if record["input_seen_at"] != seen_before || first_context || claude_outbox_request.is_some() {
+        write(&mut record)?;
+    }
     if resumed_clear_end {
         // The real main hook ended this requested clear, not its supervised
         // process. Keep the exact deferred-start fence, never fabricate Ready.
@@ -1898,7 +2066,8 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
             journal::log_event(&record, &clear)?;
         }
     }
-    journal::log_event(&record, &event)?;
+    journal::log_event_with_send(&record, &event, claude_outbox_request.as_deref(), kimi_request.as_deref(),
+        codex_terminal_request.as_deref())?;
     if clear_boundary && successor.is_none() {
         if let Some(mut clear) = clear_context::event(&record) {
             clear["hook_event_name"] = json!("SessionCleared");
@@ -1925,6 +2094,188 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tracking_timeout_new_writes_are_fifteen_seconds_in_every_hook_form() {
+        for (agent, windows, entry) in [
+            ("claude", false, Entry::shell(UNIX.into())),
+            ("codex", false, Entry::shell(UNIX.into())),
+            (
+                "claude",
+                true,
+                forms::claude_entry(STABLE, CLAUDE_EXEC_FORM, false).unwrap(),
+            ),
+            ("claude", true, Entry::shell(SHELL.into())),
+            ("codex", true, forms::codex_entry(STABLE).unwrap()),
+        ] {
+            let (written, _) =
+                versioned_merge("", agent, windows, entry, Some(CLAUDE_ANSWER_CHANNEL));
+            let written = written.unwrap();
+            for event in events(agent) {
+                let hooks = journal_entries(&written, event);
+                assert_eq!(hooks.len(), 1, "{agent}/{windows}/{event}");
+                assert_eq!(hooks[0]["timeout"], 15, "{agent}/{windows}/{event}");
+            }
+            for group in channel_groups(&written) {
+                assert_eq!(group["hooks"][0]["timeout"], 86_400);
+            }
+        }
+        for crlf in [false, true] {
+            let written = kimi_merge("default_model = \"synthetic\"\n", crlf, UNIX).unwrap();
+            let document = written.parse::<toml_edit::DocumentMut>().unwrap();
+            let hooks = document["hooks"].as_array_of_tables().unwrap();
+            assert_eq!(hooks.len(), events("kimi").len());
+            for hook in hooks {
+                assert_eq!(hook["timeout"].as_integer(), Some(15));
+            }
+        }
+    }
+
+    #[test]
+    fn tracking_timeout_json_refresh_upgrades_own_five_but_keeps_other_entries() {
+        for (agent, windows, entry) in [
+            ("claude", false, Entry::shell(UNIX.into())),
+            ("codex", false, Entry::shell(UNIX.into())),
+            (
+                "claude",
+                true,
+                forms::claude_entry(STABLE, CLAUDE_EXEC_FORM, false).unwrap(),
+            ),
+            ("codex", true, forms::codex_entry(STABLE).unwrap()),
+            (
+                "claude",
+                false,
+                Entry::shell("python3 /synthetic/hgs_state.py hook".into()),
+            ),
+        ] {
+            // Product-written rows, with explicit old-version/custom-timeout
+            // metadata seams. Foreign commands below are deliberate controls.
+            let written = json_merge("", agent, windows, entry).unwrap();
+            let mut old: Value = serde_json::from_str(&written).unwrap();
+            for event in events(agent) {
+                old["hooks"][event][0]["hooks"][0]["timeout"] = json!(5);
+            }
+            old["hooks"]["Stop"][0]["hooks"][0]["timeout"] = json!(6);
+            old["hooks"]["Stop"][0]["hooks"][0]["statusMessage"] = json!("person's setting");
+            let personal = old["hooks"]["Stop"][0]["hooks"][0].clone();
+            let foreign =
+                json!({"type":"command","command":"/synthetic/other __state hook","timeout":5});
+            let look_alike = json!({"type":"command","command":"/synthetic/hgs-wrapper __state hook","timeout":5});
+            let exec_look_alike = json!({"type":"command","command":"C:/synthetic/hgs-wrapper.exe","args":HOOK_ARGS,"timeout":5});
+            old["hooks"]["Stop"][0]["hooks"]
+                .as_array_mut()
+                .unwrap()
+                .extend([foreign.clone(), look_alike.clone(), exec_look_alike.clone()]);
+            let foreign_bytes = r#"{ "command" : "/synthetic/other __state hook", "timeout" : 5, "type" : "command" }"#;
+            let original = old.to_string().replace(&foreign.to_string(), foreign_bytes);
+            let refreshed =
+                json_reuse(&original, agent, windows).expect("old owned timeouts need refresh");
+            assert!(refreshed.contains(foreign_bytes));
+            for event in events(agent) {
+                assert_eq!(
+                    hook_entries(&refreshed, event)[0]["timeout"],
+                    if event == "Stop" { 6 } else { 15 }
+                );
+            }
+            assert_eq!(
+                hook_entries(&refreshed, "Stop"),
+                [personal, foreign, look_alike, exec_look_alike]
+            );
+            assert_eq!(json_reuse(&refreshed, agent, windows), None);
+        }
+    }
+
+    #[test]
+    fn tracking_timeout_json_keeps_person_timeouts_and_the_answer_channel_byte_stable() {
+        for timeout in [
+            json!(6),
+            json!(30),
+            json!(0),
+            json!(null),
+            json!("5"),
+            json!(5.0),
+        ] {
+            let (written, _) = versioned_merge(
+                "",
+                "claude",
+                false,
+                Entry::shell(UNIX.into()),
+                Some(CLAUDE_ANSWER_CHANNEL),
+            );
+            let written = written.unwrap();
+            let channels = channel_groups(&written);
+            let mut custom: Value = serde_json::from_str(&written).unwrap();
+            for event in events("claude").into_iter().chain(["PostModelSwitch"]) {
+                custom["hooks"][event][0]["hooks"][0]["timeout"] = timeout.clone();
+            }
+            let original = format!("{}\n", serde_json::to_string_pretty(&custom).unwrap());
+            let (refreshed, _) = versioned_merge(
+                &original,
+                "claude",
+                false,
+                Entry::shell("unused".into()),
+                Some(CLAUDE_ANSWER_CHANNEL),
+            );
+            assert_eq!(refreshed, None, "person timeout {timeout}");
+            assert_eq!(channel_groups(&original), channels);
+        }
+        // Preserve the answer channel even if a person independently changed it
+        // to five seconds; it is not a tracking hook to migrate.
+        let (written, _) = versioned_merge(
+            "",
+            "claude",
+            false,
+            Entry::shell(UNIX.into()),
+            Some(CLAUDE_ANSWER_CHANNEL),
+        );
+        let written = written.unwrap();
+        let original = written.replace("86400", "5");
+        assert_eq!(
+            versioned_merge(
+                &original,
+                "claude",
+                false,
+                Entry::shell("unused".into()),
+                Some(CLAUDE_ANSWER_CHANNEL)
+            )
+            .0,
+            None
+        );
+    }
+
+    #[test]
+    fn tracking_timeout_kimi_refresh_changes_only_old_owned_values_and_keeps_bytes() {
+        let seed = kimi_merge(
+            "# Personal settings\ndefault_model = \"synthetic\"\n",
+            false,
+            UNIX,
+        )
+        .unwrap();
+        // Product-written rows with explicit historical/custom timeout metadata.
+        let old = seed.replace("timeout = 15", "timeout = 5");
+        let old = old.replacen("timeout = 5", "timeout  =  5 # keep comment", 1);
+        let stop = format!("event = \"Stop\"\ncommand = {}\ntimeout = 5", json!(UNIX));
+        let custom = old.replace(&stop, &stop.replace("timeout = 5", "timeout = 6"));
+        let foreign = "\n# Personal hooks stay byte-identical\n[[hooks]]\nevent = 'Stop'\ncommand = '/synthetic/other __state hook'\ntimeout = 5\n[[hooks]]\nevent = 'Stop'\ncommand = '/synthetic/hgs-wrapper __state hook'\ntimeout = 5\n";
+        let expected = custom
+            .replace("timeout = 5", "timeout = 15")
+            .replace("timeout  =  5 #", "timeout  =  15 #");
+        for (crlf, newline) in [(false, "\n"), (true, "\r\n"), (false, "\r\n")] {
+            let original = format!("{custom}{foreign}").replace('\n', newline);
+            let expected = format!("{expected}{foreign}").replace('\n', newline);
+            let refreshed =
+                kimi_merge(&original, crlf, "unused").expect("old owned timeouts need refresh");
+            assert_eq!(refreshed, expected);
+            assert_eq!(kimi_merge(&refreshed, crlf, "unused"), None);
+        }
+        let custom = seed
+            .replace("timeout = 15", "timeout = 6")
+            .replace("timeout = 5", "timeout = 6");
+        assert_eq!(
+            kimi_merge(&format!("{custom}{foreign}"), false, "unused"),
+            None
+        );
+    }
+
+    #[test]
     fn hint_output_format_comes_from_the_decided_record_not_the_environment() {
         assert_eq!(format_agent("kimi", Some("claude".into())), "kimi");
         assert_eq!(format_agent("", Some("kimi".into())), "kimi");
@@ -1941,7 +2292,8 @@ mod tests {
         assert!(!health.to_string().contains("secret"));assert!(!health.to_string().contains("apiKey"));
         let merged=merge_json(&original,Path::new("/config"),"claude",false,&mut ||panic!("must retain legacy command"),&mut ||Some((2,1,296))).unwrap().unwrap();
         let doc:Value=serde_json::from_str(&merged).unwrap();
-        assert_eq!(doc["hooks"]["Stop"][0]["hooks"],json!([personal,legacy]));
+        let mut expected_legacy = legacy; expected_legacy["timeout"] = json!(15);
+        assert_eq!(doc["hooks"]["Stop"][0]["hooks"],json!([personal,expected_legacy]));
         assert_eq!(health_document(&merged,&path(),"claude",Some((2,1,296))).unwrap()["state"],"configured");
         assert!(merge_json(&merged,Path::new("/config"),"claude",false,&mut ||panic!(),&mut ||Some((2,1,296))).unwrap().is_none());
     }
@@ -2045,7 +2397,7 @@ mod tests {
                 .any(|entry| owns_hook(string(entry, "command")));
             if !installed {
                 entries.push(
-                    json!({"hooks": [{"type": "command", "command": command, "timeout": 5}]}),
+                    json!({"hooks": [{"type": "command", "command": command, "timeout": HOOK_TIMEOUT}]}),
                 );
                 changed = true;
             }
@@ -2096,7 +2448,7 @@ mod tests {
         let mut block = begin.to_owned();
         for event in events("kimi") {
             block.push_str(&format!(
-                "[[hooks]]\nevent = {}\ncommand = {}\ntimeout = 5\n",
+                "[[hooks]]\nevent = {}\ncommand = {}\ntimeout = {HOOK_TIMEOUT}\n",
                 json!(event),
                 json!(command)
             ));
@@ -2717,8 +3069,18 @@ mod tests {
     #[test]
     fn complete_legacy_kimi_hooks_do_not_receive_another_managed_block() {
         let original = legacy_kimi_document();
-        assert_eq!(merge_kimi(&original, &path(), false, &mut || panic!("existing hooks are complete")).unwrap(), None);
-        let conditional = original.replace("event = \"TurnStarted\"", "event = \"TurnStarted\"\nmatcher = \"restricted-origin\"");
+        let upgraded = merge_kimi(&original, &path(), false, &mut || {
+            panic!("existing hooks are complete")
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(upgraded, original.replace("timeout = 5", "timeout = 15"));
+        assert!(!upgraded.contains(KIMI_BEGIN));
+        assert_eq!(kimi_merge(&upgraded, false, "unused"), None);
+        let conditional = original.replace(
+            "event = \"TurnStarted\"",
+            "event = \"TurnStarted\"\nmatcher = \"restricted-origin\"",
+        );
         assert!(kimi_merge(&conditional, false, UNIX).is_some());
     }
 
@@ -2728,15 +3090,16 @@ mod tests {
         let block = reference_kimi("", UNIX).unwrap().unwrap();
         let duplicate = format!("{original}{block}");
         let merged = kimi_merge(&duplicate, false, UNIX).unwrap();
-        assert_eq!(merged, format!("{original}\n\n"));
+        let upgraded = original.replace("timeout = 5", "timeout = 15");
+        assert_eq!(merged, format!("{upgraded}\n\n"));
         let health = health_document(&merged, &path(), "kimi", Some((2, 3, 1))).unwrap();
         assert_eq!(health["duplicate_events"], json!([]));
         assert!(merged.contains("# Personal memory hook"));
         assert_eq!(kimi_merge(&merged, false, UNIX), None);
         // A personal entry or different callback parameters forbid block removal.
-        for protected in [block.replace("timeout = 5", "timeout = 6"),
+        for protected in [block.replace("timeout = 15", "timeout = 6"),
             block.replace(KIMI_END, &format!("[[hooks]]\nevent = \"Stop\"\ncommand = \"personal-hook\"\n{KIMI_END}"))] {
-            assert_eq!(kimi_merge(&format!("{original}{protected}"), false, UNIX), None);
+            assert_eq!(kimi_merge(&format!("{original}{protected}"), false, UNIX), Some(format!("{upgraded}{protected}")));
         }
     }
 
@@ -2874,7 +3237,7 @@ mod tests {
             assert_eq!(
                 hook_entries(&settings, event),
                 [json!({"type": "command", "command": exec.command,
-                    "args": ["__state", "hook"], "timeout": 5})],
+                    "args": ["__state", "hook"], "timeout": HOOK_TIMEOUT})],
                 "{event}"
             );
         }
@@ -2882,7 +3245,7 @@ mod tests {
         let stop = "    \"Stop\": [\n      {\n        \"hooks\": [\n          {\n            \
             \"args\": [\n              \"__state\",\n              \"hook\"\n            ],\n            \
             \"command\": \"C:/Profiles/Иван Петров/.local/bin/hgs.exe\",\n            \
-            \"timeout\": 5,\n            \"type\": \"command\"\n          }\n        ]\n      }\n    ],\n";
+            \"timeout\": 15,\n            \"type\": \"command\"\n          }\n        ]\n      }\n    ],\n";
         assert!(settings.contains(stop), "{settings}");
         assert_eq!(json_reuse(&settings, "claude", true), None);
         // A missing event gets the same exec form, never a new decision.
@@ -2903,7 +3266,7 @@ mod tests {
         let merged = json_reuse(&document.to_string(), "claude", true).unwrap();
         assert_eq!(
             hook_entries(&merged, "Notification"),
-            [json!({"type": "command", "command": SHELL, "timeout": 5})]
+            [json!({"type": "command", "command": SHELL, "timeout": HOOK_TIMEOUT})]
         );
         // Unix never reads an exec form as an hgs hook.
         assert_eq!(
@@ -2931,7 +3294,7 @@ mod tests {
                 hook_entries(&hooks, event),
                 [
                     json!({"type": "command", "command": SHELL, "commandWindows": POWERSHELL,
-                    "timeout": 5})
+                    "timeout": HOOK_TIMEOUT})
                 ]
             );
         }
@@ -3065,7 +3428,7 @@ mod tests {
         for event in events("claude").into_iter().chain(["PostModelSwitch"]) {
             assert_eq!(
                 journal_entries(&fresh, event),
-                [json!({"type": "command", "command": UNIX, "timeout": 5})]
+                [json!({"type": "command", "command": UNIX, "timeout": HOOK_TIMEOUT})]
             );
         }
         // The user's own PostModelSwitch hook stays, beside hgs's.
@@ -3155,7 +3518,7 @@ mod tests {
         );
         // The journaling entry keeps its own group and short timeout.
         assert!(hook_entries(&merged, "PermissionRequest")
-            .contains(&json!({"type": "command", "command": UNIX, "timeout": 5})));
+            .contains(&json!({"type": "command", "command": UNIX, "timeout": HOOK_TIMEOUT})));
         assert_eq!(versioned_merge(&merged, "claude", false, unix.clone(), None), (None, 0));
         // Claude's exec form derives the channel's arguments.
         let exec = forms::claude_entry(STABLE, CLAUDE_EXEC_FORM, false).unwrap();
@@ -3185,7 +3548,7 @@ mod tests {
             assert_eq!(channel_groups(&merged), std::slice::from_ref(&channel));
             // The journaling entry keeps its own group and short timeout.
             assert!(hook_entries(&merged, "PermissionRequest").contains(&json!({"type": "command",
-                "command": exec.command, "args": ["__state", "hook"], "timeout": 5})));
+                "command": exec.command, "args": ["__state", "hook"], "timeout": HOOK_TIMEOUT})));
             assert_eq!(versioned_merge(&merged, "claude", true, exec.clone(), None), (None, 0));
             // An older version loses it before it starts.
             let (pruned, _) = versioned_prune(&merged, "claude", true, Some((2, 1, 295)));
@@ -3491,5 +3854,45 @@ mod tests {
         fs::remove_file(&claude).unwrap();
         assert_eq!(launch().registered_version(&program), None);
         assert_eq!(asked(), 4);
+    }
+
+    /// Each event's matcher group the Codex writer puts in an account's
+    /// `hooks.json`, new or refreshed from an older timeout, is exactly the
+    /// group a Teams hook trust compares, every field Codex hashes
+    /// (zerus-f67qp).
+    #[cfg(unix)]
+    #[test]
+    fn codex_writer_groups_are_the_group_teams_hook_trust_compares() {
+        let executable = runner_executable().unwrap();
+        let installed = Installed {
+            program: "codex",
+            agent: "codex",
+            version: std::cell::OnceCell::new(),
+            seen: PathBuf::from("/unused"),
+        };
+        let group = codex_hook_group().unwrap();
+        let (_, _, events) = codex_hook_definition().unwrap();
+        let older = json!({"hooks": events.iter().map(|event| (event.to_string(),
+            json!([{"hooks":[{"type":"command","command":fresh_command(&executable).unwrap(),"timeout":5}]}])))
+            .collect::<serde_json::Map<_, _>>()})
+        .to_string();
+        let _own = OwnProgram::for_config(Some(&executable), &path());
+        for original in [String::new(), older] {
+            let merged = merge_json(
+                &original,
+                &path(),
+                "codex",
+                false,
+                &mut || fresh_entry("codex", &executable, &installed),
+                &mut || None,
+            )
+            .unwrap()
+            .unwrap();
+            let written: Value = serde_json::from_str(&merged).unwrap();
+            assert_eq!(written["hooks"].as_object().unwrap().len(), events.len());
+            for event in &events {
+                assert_eq!(written["hooks"][event], json!([group.clone()]), "{event}");
+            }
+        }
     }
 }

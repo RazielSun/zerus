@@ -291,7 +291,7 @@ fn contains(text: &str, words: &[&str]) -> bool {
 fn status_code(text: &str, codes: &[&str]) -> bool {
     text.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| codes.contains(&word))
 }
-fn class(error: &Value) -> &'static str {
+pub(super) fn class(error: &Value) -> &'static str {
     if let Some(kind) = provider_errors::native_kind(error) {
         return if kind == "session_limit" { "session_limit" } else { "manual" };
     }
@@ -441,6 +441,14 @@ pub(in crate::state) fn input_cancellation(record: &Value) -> Result<Option<(gua
 fn active(job: &Value) -> bool {
     ["waiting", "dispatching", "retrying"].contains(&string(job, "state"))
 }
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn same_active_failure(record: &Value, job: &Value) -> bool {
+    active(job)
+        && job["identity"][0] == record["run_id"]
+        && job["identity"][1] == record["conversation_id"]
+        && same_failure(job, record)
+}
+
 /// Whether an automatic recovery episode owns this session's next input.
 pub(super) fn job_active(record: &Value) -> bool {
     active(&load_job(&owner(record)))
@@ -997,12 +1005,34 @@ fn worker() -> Result<i32> {
     let mut keep_warm_at: Option<std::time::Instant> = None;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let (mut process_index_work, mut process_index_at) = (None, std::time::Instant::now());
+    #[cfg(not(target_os = "linux"))]
+    let mut listing_work = None;
+    let mut listing_at = std::time::Instant::now();
     loop {
         if replaced() || owner.yields() {
             return Ok(0);
         }
         if let Err(e) = tick() {
             eprintln!("hgs recovery: {e}");
+        }
+        if std::time::Instant::now() >= listing_at {
+            #[cfg(target_os = "linux")]
+            {
+                super::listing_metadata::worker::request(&root());
+                listing_at = std::time::Instant::now() + Duration::from_secs(2);
+            }
+            #[cfg(not(target_os = "linux"))]
+            match super::listing_metadata::background_at(&root(), &mut listing_work) {
+                Ok(step) => {
+                    debug_assert!(step.entries <= 256 && step.bytes <= 16 << 20 && step.rows <= 128);
+                    listing_at = std::time::Instant::now()
+                        + Duration::from_secs(if step.done && step.complete { 60 } else { 2 });
+                }
+                Err(error) => {
+                    eprintln!("hgs advisory listing metadata: {error}");
+                    listing_at = std::time::Instant::now() + Duration::from_secs(15);
+                }
+            }
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if std::time::Instant::now() >= process_index_at {

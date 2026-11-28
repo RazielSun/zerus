@@ -49,6 +49,14 @@ pub(super) fn reply(ctx: &mut Context<'_>) -> Result<()> {
     }
     timers::mark_answer(ctx, *item)
 }
+
+pub(super) fn close_stale_reopen_notices(ctx: &mut Context<'_>) -> Result<()> {
+    if store::non_delivery::close_stale_reopen_notices(ctx.db, &ctx.team.id)? == 0 {
+        return Err(invalid("No stale reopen notices to close."));
+    }
+    Ok(())
+}
+
 pub(super) fn open_card(ctx: &mut Context<'_>) -> Result<()> {
     let Operation::OpenCard {
         kind,
@@ -60,7 +68,10 @@ pub(super) fn open_card(ctx: &mut Context<'_>) -> Result<()> {
     else {
         unreachable!()
     };
-    ctx.active()?;
+    if kind == store::person_contact::NOTE {
+        return person_contact::open_note(ctx, text, *node, decisions.as_deref(), parameters.as_deref());
+    }
+    planning::ordinary_card(ctx, *node)?;
     if matches!(kind.as_str(), "integration" | "pipeline_acceptance") {
         return Err(invalid(
             "Acceptance cards are opened by their pipeline or decision.",
@@ -171,7 +182,7 @@ fn write_card(
     reason(kind)?;
     text(kind, 128)?;
     reason(body)?;
-    let listed = if decisions.is_empty() {
+    let listed = if decisions.is_empty() && !store::person_contact::passive(kind) {
         None
     } else {
         Some(encode(&decisions)?)
@@ -222,7 +233,7 @@ pub(super) fn decide_card(ctx: &mut Context<'_>) -> Result<()> {
     } else if kind == "pipeline_acceptance" {
         pipeline::decide_card(ctx, node.ok_or_else(missing)?, decision)?
     } else {
-        ctx.active()?;
+        planning::ordinary_card(ctx, node)?;
         false
     };
     if stale {
@@ -290,15 +301,24 @@ pub(super) fn close_card(ctx: &mut Context<'_>) -> Result<()> {
     let Operation::CloseCard { card, reason: why } = ctx.op else {
         unreachable!()
     };
-    ctx.active()?;
+    planning::ordinary_card(ctx, None)?;
     reason(why)?;
-    let changed = ctx.db.execute("UPDATE cards SET state='closed',decision='stale',decided_actor=?3 WHERE team=?1 AND seq=?2 AND state='open' AND kind NOT IN ('integration','pipeline_acceptance') AND actor=?3",params![ctx.team.id,card,encode(ctx.actor)?]).map_err(storage)?;
-    if changed != 1 {
+    if !close_owned_card(ctx, *card, None)? {
         return Err(invalid(
             "Only an open ordinary card opened by this service can be closed.",
         ));
     }
     Ok(())
+}
+
+pub(super) fn close_owned_card(ctx: &Context<'_>, card: u64, kind: Option<&str>) -> Result<bool> {
+    let changed = ctx.db.execute(
+        "UPDATE cards SET state='closed',decision='stale',decided_actor=?3
+         WHERE team=?1 AND seq=?2 AND state='open' AND kind NOT IN ('integration','pipeline_acceptance')
+         AND actor=?3 AND (?4 IS NULL OR kind=?4)",
+        params![ctx.team.id, card, encode(ctx.actor)?, kind],
+    ).map_err(storage)?;
+    Ok(changed == 1)
 }
 
 fn unavailable_card(ctx: &Context<'_>, card: u64) -> Result<Problem> {

@@ -22,12 +22,12 @@ use std::path::Path;
 use std::time::Duration;
 use zerus_replica::{ids, Inventory, TaskFile};
 
-/// v2 (ROWS 5): rows carry their owner session for session-filtered pages
-/// (zerus-cg5h.26). A new file, not a new version of v1: an older hgs keeps
+/// v4 (ROWS 7): indexed Review queue alongside full search text.
+/// A new file, not a new version of v3: an older hgs keeps
 /// rebuilding any index not of its own schema, so sharing one file would make
 /// an old and a new binary rebuild it in turn. Each keeps its own; this code
-/// never opens, migrates or removes task-index-v1.sqlite3.
-const FILE: &str = "task-index-v2.sqlite3";
+/// never opens, migrates or removes the older index files.
+pub(super) const FILE: &str = "task-index-v4.sqlite3";
 /// 2: the histories of recently read tasks as well (slice B). 3: rows and
 /// history headers carry the task's execution (zerus-cg5h.4), so rows cached
 /// without it are built again rather than mixed with rows that have it.
@@ -35,16 +35,19 @@ const FILE: &str = "task-index-v2.sqlite3";
 /// 5: rows carry their owner session and whether they are unassigned, and
 /// each loaded task's inventory version and whether it is Done; the meta
 /// holds the project document's version (zerus-cg5h.26, zerus-cg5h.21).
-const ROWS: i64 = 5;
+/// 6: normalized full task text, title and short reference for search.
+/// 7: the effective Review queue, derived from the canonical report and its assignment.
+/// 8: report-bound quick review status.
+const ROWS: i64 = 8;
 /// The index's version: its rows' shape and the replica's mark format, since
 /// a row remembers whether its task loaded, which the mark decides. An index
 /// made under another mark rule (before the seal, for one) is built again.
 const SCHEMA: i64 = ROWS * 1000 + zerus_replica::MARK_FORMAT;
 /// The rule rows are read under, kept in meta: "repaired-1" reads a task as
 /// the store's inventory does, repairing a lowered execution schema first
-/// (zerus-cg5h.21). Rows of an index without it are read again once; the
-/// row shape is unchanged, so this needs no other index file.
-const DERIVED: &str = "repaired-1";
+/// (zerus-cg5h.21). Review assignment is optional projected data, so older
+/// cached headers are refreshed without changing the SQLite schema.
+const DERIVED: &str = "repaired-4-quick-review";
 /// The histories kept: the most recently read tasks.
 const HISTORIES: i64 = 16;
 /// The one-task history cache this index replaces.
@@ -189,7 +192,9 @@ fn stamped(dir: &Path, uuid: &str, now: i64) -> (String, bool) {
     let (snapshot, a) = stamp_at(&tasks.join(format!("{uuid}.loro")), now);
     let (updates, b) = stamp_at(&tasks.join(format!("{uuid}.updates")), now);
     let (mark, c) = link_stamp_at(&tasks.join(format!("{uuid}.managed")), now);
-    (format!("{snapshot}|{updates}|{mark}"), a && b && c)
+    let (cutover, d) = link_stamp_at(&tasks.join(format!("{uuid}.cutover")), now);
+    let (prepare, e) = link_stamp_at(&tasks.join(format!("{uuid}.prepare")), now);
+    (format!("{snapshot}|{updates}|{mark}|{cutover}|{prepare}"), a && b && c && d && e)
 }
 
 fn files(dir: &Path, uuid: &str) -> String {
@@ -201,7 +206,7 @@ fn files(dir: &Path, uuid: &str) -> String {
 /// missing without a lookup. A file written after the listing is found by a
 /// later check.
 fn listed(dir: &Path) -> Outcome<BTreeMap<String, String>> {
-    let mut parts: BTreeMap<String, [String; 3]> = BTreeMap::new();
+    let mut parts: BTreeMap<String, [String; 5]> = BTreeMap::new();
     for entry in fs::read_dir(dir.join("tasks"))? {
         let entry = entry?;
         let name = entry.file_name();
@@ -213,10 +218,12 @@ fn listed(dir: &Path) -> Outcome<BTreeMap<String, String>> {
             TaskFile::Snapshot => 0,
             TaskFile::Updates => 1,
             TaskFile::Mark => 2,
+            TaskFile::Cutover => 3,
+            TaskFile::Prepare => 4,
         };
-        parts.entry(uuid.to_owned()).or_insert_with(|| [MISSING.into(), MISSING.into(), MISSING.into()])[slot] = stamp;
+        parts.entry(uuid.to_owned()).or_insert_with(|| std::array::from_fn(|_|MISSING.into()))[slot] = stamp;
     }
-    Ok(parts.into_iter().map(|(uuid, [snapshot, updates, mark])| (uuid, format!("{snapshot}|{updates}|{mark}"))).collect())
+    Ok(parts.into_iter().map(|(uuid, [snapshot, updates, mark, cutover, prepare])| (uuid, format!("{snapshot}|{updates}|{mark}|{cutover}|{prepare}"))).collect())
 }
 
 /// A listed task file's metadata as `stamped` reads it: the mark's own
@@ -225,11 +232,11 @@ fn listed(dir: &Path) -> Outcome<BTreeMap<String, String>> {
 /// elsewhere the listing's own metadata may lag a write, so it is not used.
 fn listed_metadata(entry: &fs::DirEntry, file: TaskFile) -> std::io::Result<fs::Metadata> {
     #[cfg(unix)]
-    if file == TaskFile::Mark || entry.file_type().is_ok_and(|t| !t.is_symlink()) {
+    if matches!(file,TaskFile::Mark|TaskFile::Cutover|TaskFile::Prepare) || entry.file_type().is_ok_and(|t| !t.is_symlink()) {
         return entry.metadata();
     }
     match file {
-        TaskFile::Mark => fs::symlink_metadata(entry.path()),
+        TaskFile::Mark|TaskFile::Cutover|TaskFile::Prepare => fs::symlink_metadata(entry.path()),
         _ => fs::metadata(entry.path()),
     }
 }
@@ -298,11 +305,16 @@ fn cached_row(raw: &str, listed: &Listed, stage: Stage) -> Outcome<Value> {
 
 /// What the index keeps of one task.
 enum Derived {
+    /// A retryable read, never a cache row or an absent/damaged task.
+    Busy,
     Row {
         stage: &'static str,
         rank: String,
         id: String,
         row: String,
+        search: String,
+        review: Option<&'static str>,
+        quick_review: Option<&'static str>,
         sends: Vec<i64>,
         held: Option<Held>,
     },
@@ -364,6 +376,7 @@ fn derive_from(loaded: zerus_replica::Result<TaskDoc>) -> Derived {
     let damaged = |error: String, held| Derived::Damaged(cut(&error, ERROR_BYTES).to_owned(), held);
     let task = match loaded {
         Ok(task) => task,
+        Err(error) if error.kind() == zerus_replica::ErrorKind::Busy => return Derived::Busy,
         Err(error) => return damaged(error.to_string(), None),
     };
     let held = held(&task);
@@ -379,11 +392,16 @@ fn derive_from(loaded: zerus_replica::Result<TaskDoc>) -> Derived {
         .filter(|e| e.kind == "sent" && matches!(e.actor, Actor::Agent(_)))
         .map(|e| e.at)
         .collect();
+    let review = view.review_lane();
+    let quick_review = view.quick_review_status.map(|status| status.as_str());
     match row(view, task.revision()) {
         Ok(row) => Derived::Row {
             stage,
             rank,
             id,
+            search: search_text(&row),
+            review,
+            quick_review,
             row: capped(row).to_string(),
             sends,
             held,
@@ -447,18 +465,187 @@ pub(super) struct Page {
 #[derive(Clone, Debug)]
 pub(super) struct Scope {
     owner: String,
+    query: Option<String>,
+    review: Option<ReviewLane>,
+    quick_review: Option<QuickReviewLane>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReviewLane {
+    All,
+    Person,
+    Technical,
+    Triage,
+    Team,
+}
+
+impl ReviewLane {
+    const GROUPS: [Self; 4] = [Self::Person, Self::Technical, Self::Triage, Self::Team];
+
+    pub(super) fn parse(value: &str) -> Result<Self> {
+        [Self::All, Self::Person, Self::Technical, Self::Triage, Self::Team]
+            .into_iter()
+            .find(|lane| lane.as_str() == value)
+            .ok_or_else(|| fail("Unknown review queue."))
+    }
+
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Person => "person",
+            Self::Technical => "technical",
+            Self::Triage => "triage",
+            Self::Team => "team",
+        }
+    }
+
+    fn predicate(self) -> &'static str {
+        match self {
+            Self::All => "",
+            Self::Person => "review='person' AND ",
+            Self::Technical => "review='technical' AND ",
+            Self::Triage => "review='triage' AND ",
+            Self::Team => "review='team' AND ",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum QuickReviewLane {
+    All, Work, Ready, Check, Rework, Parked, Unclassified, Unresolved,
+}
+
+impl QuickReviewLane {
+    const GROUPS: [Self; 6] = [
+        Self::Ready, Self::Check, Self::Rework, Self::Parked, Self::Unclassified, Self::Unresolved,
+    ];
+
+    pub(super) fn parse(value: &str) -> Result<Self> {
+        [Self::All, Self::Work].into_iter().chain(Self::GROUPS)
+            .find(|lane| lane.as_str() == value)
+            .ok_or_else(|| fail("Unknown quick review queue."))
+    }
+
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Work => "work",
+            Self::Ready => "ready",
+            Self::Check => "check",
+            Self::Rework => "rework",
+            Self::Parked => "parked",
+            Self::Unclassified => "unclassified",
+            Self::Unresolved => "unresolved",
+        }
+    }
+
+    fn predicate(self) -> &'static str {
+        match self {
+            Self::All => "quick_review!='team' AND ",
+            Self::Work => "quick_review IN ('check','rework','unclassified') AND ",
+            Self::Ready => "quick_review='ready' AND ",
+            Self::Check => "quick_review='check' AND ",
+            Self::Rework => "quick_review='rework' AND ",
+            Self::Parked => "quick_review='parked' AND ",
+            Self::Unclassified => "quick_review='unclassified' AND ",
+            Self::Unresolved => "quick_review='unresolved' AND ",
+        }
+    }
 }
 
 impl Scope {
     pub(super) fn new(machine: &str, session_id: &str) -> Self {
-        Self { owner: owner_key(machine, session_id) }
+        Self {
+            owner: owner_key(machine, session_id),
+            query: None,
+            review: None,
+            quick_review: None,
+        }
+    }
+
+    /// A literal, Unicode case-insensitive query, optionally within a session.
+    /// A qualified task reference uses this project's catalog name.
+    pub(super) fn searched(owner: Option<Self>, query: &str, project_name: &str) -> Self {
+        let query = query.trim().to_lowercase();
+        let prefix = format!("{}/", project_name.to_lowercase());
+        let query = query
+            .strip_prefix(&prefix)
+            .filter(|q| q.starts_with("t-"))
+            .unwrap_or(&query)
+            .to_owned();
+        Self {
+            owner: owner.map_or_else(String::new, |s| s.owner),
+            query: Some(query),
+            review: None,
+            quick_review: None,
+        }
+    }
+
+    pub(super) fn review(scope: Option<Self>, lane: ReviewLane) -> Self {
+        let mut scope = scope.unwrap_or_else(Self::project);
+        scope.review = Some(lane);
+        scope
+    }
+
+    pub(super) fn project() -> Self {
+        Self { owner: String::new(), query: None, review: None, quick_review: None }
+    }
+
+    pub(super) fn quick_review(scope: Option<Self>, lane: QuickReviewLane) -> Self {
+        let mut scope = scope.unwrap_or_else(Self::project);
+        scope.quick_review = Some(lane);
+        scope
+    }
+
+    pub(super) fn quick_review_lane(&self) -> Option<QuickReviewLane> {
+        self.quick_review
+    }
+
+    pub(super) fn review_lane(&self) -> Option<ReviewLane> {
+        self.review
+    }
+
+    pub(super) fn review_revision(&self, revision: &str) -> String {
+        format!("{:x}", Sha256::digest(self.cursor_project(revision)))
+    }
+
+    /// Search cursors cannot be reused for another query or session scope.
+    pub(super) fn cursor_project(&self, project: &str) -> String {
+        if let Some(lane) = self.quick_review {
+            return format!("{project}\nquick-review\n{}\n{}\n{}", lane.as_str(), self.owner, self.query.as_deref().unwrap_or(""));
+        }
+        if let Some(lane) = self.review {
+            return format!("{project}\nreview\n{}\n{}\n{}", lane.as_str(), self.owner, self.query.as_deref().unwrap_or(""));
+        }
+        match &self.query {
+            Some(query) => format!("{project}\nsearch\n{}\n{query}", self.owner),
+            None => project.to_owned(),
+        }
     }
 
     /// Whether `row` (a listed task) belongs to this session's view.
     pub(super) fn includes(&self, row: &Value) -> bool {
         let (owner, unassigned) = owner_of_value(row);
-        unassigned || owner.as_deref() == Some(self.owner.as_str())
+        (self.owner.is_empty() || unassigned || owner.as_deref() == Some(self.owner.as_str()))
+            && self
+                .query
+                .as_ref()
+                .is_none_or(|query| search_text(row).contains(query))
     }
+}
+
+fn scoped_predicate(part: &Part, scope: &Scope) -> String {
+    let search = if scope.query.is_some() { "instr(search, ?6)>0 AND " } else { "" };
+    let review = scope.review.map_or("", ReviewLane::predicate);
+    let quick_review = scope.quick_review.map_or("", QuickReviewLane::predicate);
+    format!("{}{search}{review}{quick_review}", part.predicate())
+}
+
+fn search_text(row: &Value) -> String {
+    ["id", "title", "text"]
+        .map(|key| row[key].as_str().unwrap_or(""))
+        .join("\n")
+        .to_lowercase()
 }
 
 fn owner_key(machine: &str, session_id: &str) -> String {
@@ -615,11 +802,11 @@ fn connect(dir: &Path) -> Outcome<Connection> {
         "SELECT count(*) FROM sqlite_schema WHERE name IN
             ('meta', 'tasks', 'sends', 'tasks_order', 'tasks_short', 'tasks_checked', 'tasks_untrusted',
              'sends_at', 'sends_uuid', 'histories', 'entries', 'entries_place', 'entries_id',
-             'tasks_owner', 'tasks_unassigned', 'tasks_held')",
+             'tasks_owner', 'tasks_unassigned', 'tasks_held', 'tasks_review', 'tasks_quick_review')",
         [],
         |r| r.get(0),
     )?;
-    if version != SCHEMA || objects != 16 {
+    if version != SCHEMA || objects != 18 {
         // The one-task history cache before this index; nothing has it open
         // while the project lock is held.
         for suffix in ["", "-journal", "-wal", "-shm"] {
@@ -633,10 +820,12 @@ fn connect(dir: &Path) -> Outcome<Connection> {
             CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE tasks(uuid TEXT NOT NULL UNIQUE, files TEXT NOT NULL, stage TEXT, rank TEXT,
                 short_id TEXT, row TEXT, error TEXT, checked INTEGER NOT NULL, trusted INTEGER NOT NULL,
-                owner TEXT, unassigned INTEGER NOT NULL DEFAULT 0, version TEXT, done INTEGER, repaired INTEGER);
+                owner TEXT, unassigned INTEGER NOT NULL DEFAULT 0, version TEXT, done INTEGER, repaired INTEGER, search TEXT, review TEXT, quick_review TEXT);
             CREATE INDEX tasks_order ON tasks(stage, rank, uuid);
             CREATE INDEX tasks_owner ON tasks(owner, stage, rank, uuid);
             CREATE INDEX tasks_unassigned ON tasks(stage, rank, uuid) WHERE unassigned = 1;
+            CREATE INDEX tasks_review ON tasks(review, rank, uuid) WHERE stage='review';
+            CREATE INDEX tasks_quick_review ON tasks(quick_review, rank, uuid) WHERE stage='review';
             CREATE INDEX tasks_held ON tasks(done, uuid) WHERE version IS NOT NULL;
             CREATE INDEX tasks_short ON tasks(short_id);
             CREATE INDEX tasks_checked ON tasks(checked);
@@ -712,6 +901,60 @@ impl<'a> Index<'a> {
             .db
             .query_row("SELECT value FROM meta WHERE key=?1", [key], |r| r.get(0))
             .optional()?)
+    }
+
+    /// A disposable round-robin hint. The SQL range reads at most 32 rows,
+    /// including damaged rows, and advances even when none is a candidate.
+    /// The native worker must re-read and prove the actual document/root.
+    pub(super) fn cutover_candidate(&mut self) -> Outcome<Option<String>> {
+        let after = self
+            .meta("cutover_cursor")?
+            .filter(|id| ids::is_uuid(id))
+            .unwrap_or_default();
+        let rows: Vec<(String, Option<String>, Option<String>, String)> = {
+            let mut query = self.db.prepare(
+                "SELECT uuid,row,error,files FROM tasks WHERE uuid>?1 ORDER BY uuid LIMIT 32",
+            )?;
+            let rows = query.query_map([after], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let candidate = rows.iter().find_map(|(uuid, row, error, files)| {
+            if !ids::is_uuid(uuid) {
+                return None;
+            }
+            // A pin-before-save or confirmed-save-before-cleanup cut can
+            // leave a damaged/ready row with an exact pending original.
+            if files
+                .split('|')
+                .nth(4)
+                .is_some_and(|stamp| stamp != MISSING)
+            {
+                return Some(uuid.clone());
+            }
+            if error.is_some() {
+                return None;
+            }
+            let value: Value = serde_json::from_str(row.as_deref()?).ok()?;
+            value["schema"]
+                .as_i64()
+                .is_some_and(|schema| (1..zerus_replica::TASK_SCHEMA).contains(&schema))
+                .then(|| uuid.clone())
+        });
+        let next = candidate
+            .as_ref()
+            .or_else(|| rows.last().map(|(uuid, _, _, _)| uuid));
+        if let Some(next) = next {
+            self.db.execute(
+                "INSERT OR REPLACE INTO meta VALUES('cutover_cursor',?1)",
+                [next],
+            )?;
+        } else {
+            self.db
+                .execute("DELETE FROM meta WHERE key='cutover_cursor'", [])?;
+        }
+        Ok(candidate)
     }
 
     /// The index's place in the journal, the task folder's stamp and the
@@ -941,7 +1184,7 @@ impl<'a> Index<'a> {
                     let (stamps, now) = match known {
                         Some(known) => (
                             known.stamps.get(uuid).cloned(),
-                            known.listed.get(uuid).cloned().unwrap_or_else(|| format!("{MISSING}|{MISSING}|{MISSING}")),
+                            known.listed.get(uuid).cloned().unwrap_or_else(|| [MISSING;5].join("|")),
                         ),
                         None => (self.stored(uuid)?.map(|s| s.0), stamped(&dir, uuid, read_at).0),
                     };
@@ -954,6 +1197,7 @@ impl<'a> Index<'a> {
                 // A repair saves the task: its row keeps the stamps taken
                 // with that read, and a task whose files are gone has none.
                 let (derived, (now, trusted)) = derive(self.store, uuid, || stamped(&dir, uuid, read_at));
+                if matches!(derived, Derived::Busy) { return Err(Failure::Other); }
                 let derived = (!gone(&now)).then_some(derived);
                 // Read again to the same row: only its stamps and time change.
                 let same = match (&derived, &stored) {
@@ -990,6 +1234,7 @@ impl<'a> Index<'a> {
                 tx.execute("DELETE FROM entries WHERE uuid=?1", [uuid])?;
                 match derived {
                     None => (),
+                    Some(Derived::Busy) => return Err(Failure::Other),
                     Some(Derived::Damaged(error, held)) => {
                         let (version, done) = held.map(|h| (h.version, h.done)).unzip();
                         tx.execute(
@@ -998,14 +1243,24 @@ impl<'a> Index<'a> {
                             params![uuid, files, error, checked, trusted, version, done, epoch],
                         )?;
                     }
-                    Some(Derived::Row { stage, rank, id, row, sends, held }) => {
+                    Some(Derived::Row {
+                        stage,
+                        rank,
+                        id,
+                        row,
+                        search,
+                        review,
+                        quick_review,
+                        sends,
+                        held,
+                    }) => {
                         let (owner, unassigned) = owner_of(&row);
                         let (version, done) = held.map(|h| (h.version, h.done)).unzip();
                         tx.execute(
                             "INSERT INTO tasks(uuid, files, stage, rank, short_id, row, checked, trusted, owner, unassigned,
-                                version, done, repaired)
-                             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-                            params![uuid, files, stage, rank, id, row, checked, trusted, owner, unassigned, version, done, epoch],
+                                version, done, repaired, search, review, quick_review)
+                             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                            params![uuid, files, stage, rank, id, row, checked, trusted, owner, unassigned, version, done, epoch, search, review, quick_review],
                         )?;
                         for at in sends {
                             tx.execute("INSERT INTO sends VALUES(?1, ?2)", params![uuid, at])?;
@@ -1263,15 +1518,24 @@ impl<'a> Index<'a> {
     fn parts(filter: Option<&Scope>) -> Vec<Part<'_>> {
         match filter {
             None => vec![Part::All],
-            Some(scope) => vec![Part::Owner(&scope.owner), Part::Unassigned],
+            Some(scope) if !scope.owner.is_empty() => {
+                vec![Part::Owner(&scope.owner), Part::Unassigned]
+            }
+            Some(_) => vec![Part::All],
         }
     }
 
     fn rows_in(&self, stage: Stage, limit: usize, from: &Anchor, filter: Option<&Scope>) -> Outcome<Vec<Listed>> {
-        let Some(_) = filter else { return self.rows(stage, limit, from) };
+        let Some(scope) = filter else { return self.rows(stage, limit, from) };
         let mut rows = Vec::new();
         for part in Self::parts(filter) {
-            rows.extend(self.rows_of(stage, limit, from, &part)?);
+            rows.extend(self.rows_of(
+                stage,
+                limit,
+                from,
+                &part,
+                scope,
+            )?);
         }
         rows.sort_by(|a, b| (a.1.as_str(), a.0.as_str()).cmp(&(b.1.as_str(), b.0.as_str())));
         rows.dedup_by(|a, b| a.0 == b.0);
@@ -1286,8 +1550,16 @@ impl<'a> Index<'a> {
         Ok(rows)
     }
 
-    fn rows_of(&self, stage: Stage, limit: usize, from: &Anchor, part: &Part) -> Outcome<Vec<Listed>> {
-        let predicate = part.predicate();
+    fn rows_of(
+        &self,
+        stage: Stage,
+        limit: usize,
+        from: &Anchor,
+        part: &Part,
+        filter: &Scope,
+    ) -> Outcome<Vec<Listed>> {
+        let search = filter.query.as_deref();
+        let predicate = scoped_predicate(part, filter);
         let columns = "SELECT uuid, rank, files, row, checked, trusted, short_id FROM tasks";
         let (sql, rank, uuid) = match from {
             Anchor::Start => (format!("{columns} WHERE {predicate}stage=?1 AND (rank, uuid) > (?2, ?3) ORDER BY rank, uuid LIMIT ?4"), "", ""),
@@ -1297,8 +1569,25 @@ impl<'a> Index<'a> {
         };
         let mut query = self.db.prepare_cached(&sql)?;
         let map = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?));
-        let mut rows = match part {
-            Part::Owner(owner) => query.query_map(params![stage.as_str(), rank, uuid, limit as i64, owner], map)?,
+        let mut rows = match (part, search) {
+            (_, Some(search)) => query.query_map(
+                params![
+                    stage.as_str(),
+                    rank,
+                    uuid,
+                    limit as i64,
+                    match part {
+                        Part::Owner(owner) => owner,
+                        _ => "",
+                    },
+                    search
+                ],
+                map,
+            )?,
+            (Part::Owner(owner), None) => query.query_map(
+                params![stage.as_str(), rank, uuid, limit as i64, owner],
+                map,
+            )?,
             _ => query.query_map(params![stage.as_str(), rank, uuid, limit as i64], map)?,
         }
         .collect::<rusqlite::Result<Vec<Listed>>>()?;
@@ -1331,15 +1620,39 @@ impl<'a> Index<'a> {
     }
 
     fn exists_in(&self, stage: Stage, rank: &str, uuid: &str, after: bool, filter: Option<&Scope>) -> Outcome<bool> {
-        if filter.is_none() {
+        let Some(scope) = filter else {
             return self.exists(stage, rank, uuid, after);
-        }
+        };
         let side = if after { ">" } else { "<" };
         for part in Self::parts(filter) {
-            let sql = format!("SELECT EXISTS(SELECT 1 FROM tasks WHERE {}stage=?1 AND (rank, uuid) {side} (?2, ?3))", part.predicate());
-            let found: bool = match part {
-                Part::Owner(owner) => self.db.query_row(&sql, params![stage.as_str(), rank, uuid, 0, owner], |r| r.get(0))?,
-                _ => self.db.query_row(&sql, params![stage.as_str(), rank, uuid], |r| r.get(0))?,
+            let search = scope.query.as_deref();
+            let predicate = scoped_predicate(&part, scope);
+            let sql = format!("SELECT EXISTS(SELECT 1 FROM tasks WHERE {predicate}stage=?1 AND (rank, uuid) {side} (?2, ?3))");
+            let found: bool = match (&part, search) {
+                (_, Some(search)) => self.db.query_row(
+                    &sql,
+                    params![
+                        stage.as_str(),
+                        rank,
+                        uuid,
+                        0,
+                        match &part {
+                            Part::Owner(owner) => owner,
+                            _ => "",
+                        },
+                        search
+                    ],
+                    |r| r.get(0),
+                )?,
+                (Part::Owner(owner), None) => {
+                    self.db
+                        .query_row(&sql, params![stage.as_str(), rank, uuid, 0, owner], |r| {
+                            r.get(0)
+                        })?
+                }
+                _ => self
+                    .db
+                    .query_row(&sql, params![stage.as_str(), rank, uuid], |r| r.get(0))?,
             };
             if found {
                 return Ok(true);
@@ -1349,15 +1662,41 @@ impl<'a> Index<'a> {
     }
 
     fn before_in(&self, stage: Stage, rank: &str, uuid: &str, filter: Option<&Scope>) -> Outcome<usize> {
-        if filter.is_none() {
+        let Some(scope) = filter else {
             return self.before(stage, rank, uuid);
-        }
+        };
         let mut total = 0;
         for part in Self::parts(filter) {
-            let sql = format!("SELECT count(*) FROM tasks WHERE {}stage=?1 AND (rank, uuid) < (?2, ?3)", part.predicate());
-            let count: i64 = match part {
-                Part::Owner(owner) => self.db.query_row(&sql, params![stage.as_str(), rank, uuid, 0, owner], |r| r.get(0))?,
-                _ => self.db.query_row(&sql, params![stage.as_str(), rank, uuid], |r| r.get(0))?,
+            let search = scope.query.as_deref();
+            let predicate = scoped_predicate(&part, scope);
+            let sql = format!(
+                "SELECT count(*) FROM tasks WHERE {predicate}stage=?1 AND (rank, uuid) < (?2, ?3)"
+            );
+            let count: i64 = match (&part, search) {
+                (_, Some(search)) => self.db.query_row(
+                    &sql,
+                    params![
+                        stage.as_str(),
+                        rank,
+                        uuid,
+                        0,
+                        match &part {
+                            Part::Owner(owner) => owner,
+                            _ => "",
+                        },
+                        search
+                    ],
+                    |r| r.get(0),
+                )?,
+                (Part::Owner(owner), None) => {
+                    self.db
+                        .query_row(&sql, params![stage.as_str(), rank, uuid, 0, owner], |r| {
+                            r.get(0)
+                        })?
+                }
+                _ => self
+                    .db
+                    .query_row(&sql, params![stage.as_str(), rank, uuid], |r| r.get(0))?,
             };
             total += count as usize;
         }
@@ -1383,14 +1722,17 @@ impl<'a> Index<'a> {
     }
 
     fn finish(&self, stage: Stage, rows: Vec<Listed>, filter: Option<&Scope>) -> Outcome<Page> {
-        let project = self.store.project_id();
+        let project = filter.map_or_else(
+            || self.store.project_id().to_owned(),
+            |s| s.cursor_project(self.store.project_id()),
+        );
         let (mut next, mut previous, mut position) = (None, None, 0);
         if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
             if self.exists_in(stage, &last.1, &last.0, true, filter)? {
-                next = Some(cursor(project, stage, &last.1, &last.0));
+                next = Some(cursor(&project, stage, &last.1, &last.0));
             }
             if self.exists_in(stage, &first.1, &first.0, false, filter)? {
-                previous = Some(cursor(project, stage, &first.1, &first.0));
+                previous = Some(cursor(&project, stage, &first.1, &first.0));
             }
             position = self.before_in(stage, &first.1, &first.0, filter)?;
         }
@@ -1404,6 +1746,17 @@ impl<'a> Index<'a> {
     /// `counts`, of one session's view when `filter` is set.
     pub(super) fn counts_in(&self, filter: Option<&Scope>) -> Outcome<BTreeMap<String, usize>> {
         let Some(scope) = filter else { return self.counts() };
+        if let Some(search) = &scope.query {
+            let mut query = self.db.prepare_cached(
+                "SELECT stage, count(*) FROM tasks WHERE stage IS NOT NULL
+                AND instr(search, ?1)>0 AND (?2='' OR owner=?2 OR unassigned=1) GROUP BY stage",
+            )?;
+            let rows = query.query_map(params![search, scope.owner], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, usize>(1)?))
+            })?;
+            return Ok(rows.collect::<rusqlite::Result<_>>()?);
+        }
+        if scope.owner.is_empty() { return self.counts(); }
         let mut counts = BTreeMap::new();
         for (sql, owner) in [
             ("SELECT stage, count(*) FROM tasks WHERE owner=?1 AND stage IS NOT NULL GROUP BY stage", Some(scope.owner.as_str())),
@@ -1420,6 +1773,43 @@ impl<'a> Index<'a> {
             }
         }
         Ok(counts)
+    }
+
+    /// Count the entire matching review scope, independent of the selected queue or page.
+    pub(super) fn review_counts(&self, scope: &Scope) -> Outcome<BTreeMap<String, usize>> {
+        let mut totals = ReviewLane::GROUPS
+            .into_iter()
+            .map(|lane| (lane.as_str().to_owned(), 0))
+            .collect::<BTreeMap<_, _>>();
+        let mut query = self.db.prepare_cached(
+            "SELECT review, count(*) FROM tasks WHERE stage='review'
+                AND (?1='' OR owner=?1) AND (?2 IS NULL OR instr(search, ?2)>0)
+                GROUP BY review",
+        )?;
+        for count in query.query_map(params![scope.owner, scope.query], |r| Ok((r.get::<_, String>(0)?, r.get::<_, usize>(1)?)))? {
+            let (lane, count) = count?;
+            *totals.get_mut(&lane).ok_or(Failure::Damaged)? = count;
+        }
+        Ok(totals)
+    }
+
+    pub(super) fn quick_review_counts(&self, scope: &Scope) -> Outcome<BTreeMap<String, usize>> {
+        let mut totals = QuickReviewLane::GROUPS.into_iter()
+            .map(|lane| (lane.as_str().to_owned(), 0))
+            .chain([("team".into(), 0)])
+            .collect::<BTreeMap<_, _>>();
+        let mut query = self.db.prepare_cached(
+            "SELECT quick_review, count(*) FROM tasks WHERE stage='review'
+                AND (?1='' OR owner=?1) AND (?2 IS NULL OR instr(search, ?2)>0)
+                GROUP BY quick_review",
+        )?;
+        for count in query.query_map(params![scope.owner, scope.query], |r| Ok((r.get::<_, String>(0)?, r.get::<_, usize>(1)?)))? {
+            let (lane, count) = count?;
+            *totals.get_mut(&lane).ok_or(Failure::Damaged)? = count;
+        }
+        totals.insert("all".into(), totals.values().sum::<usize>() - totals["team"]);
+        totals.insert("work".into(), totals["check"] + totals["rework"] + totals["unclassified"]);
+        Ok(totals)
     }
 
     /// The number of loadable tasks in each stage, by stage name.

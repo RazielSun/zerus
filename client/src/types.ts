@@ -36,6 +36,17 @@ export interface KeepWarmState {
   cache_expires_at?: number | null;
 }
 
+export interface NativeReadiness {
+  version: 1;
+  session_id: string;
+  run_id: string;
+  conversation_id: string;
+  send?: boolean;
+  pause?: boolean;
+  terminate?: boolean;
+  stop?: boolean;
+}
+
 export interface ViewRow {
   conversation_state?: string;
   /** This device's retained pre-cutover queue, not host acknowledgement. */
@@ -50,11 +61,14 @@ export interface ViewRow {
    * where it keys the drafts.
    */
   session_id?: string;
+  native_readiness?: NativeReadiness;
   title?: string;
   agent?: string;
   status?: string;
   caption?: string;
   phase?: string | null;
+  provider_refusal?: "current" | "earlier";
+  provider_refusal_at?: number;
   /** `approval` or `question` while the session asks for one. */
   attention?: string | boolean | null;
   unread?: boolean;
@@ -104,6 +118,7 @@ export interface ViewRow {
   state?: string;
   tracked?: boolean;
   resumable?: boolean;
+  startup_retry_available?: boolean;
   activity?: string;
   process_state?: string;
   /** `process_work.count`, -1 when unknown. */
@@ -123,6 +138,7 @@ export interface ViewRow {
   /** The operations the computer reports as allowed; null when it reports none. */
   allowed_actions?: string[] | null;
   action_reasons?: Record<string, string>;
+  restore_pending?: boolean;
   /** The raw working directory (`folder` is the name people know the checkout by). */
   cwd?: string;
   /** Recorded listing binding; never inferred from a default account. */
@@ -395,9 +411,21 @@ export const isEmptyBatch = (b: Batch) =>
 /** One Activity event as `inspect` returns it; unknown fields are kept. */
 export interface ActivityEvent {
   seq?: number;
+  claude_prompt_id?: string;
+  claude_outbox_request_id?: string;
+  claude_outbox?: boolean;
+  claude_queued_outbox?: boolean;
+  codex_terminal?: boolean;
+  codex_terminal_request_id?: string;
+  dsh_outbox?: boolean;
+  dsh_request_id?: string;
+  dsh_message_id?: string;
   type?: string;
   source?: string;
   detail?: string;
+  /** Activity-only body; detail remains the bounded list/journal preview. */
+  message_text?: string;
+  message_text_truncated?: boolean;
   at?: number;
   tool?: string;
   agent_id?: string;
@@ -408,8 +436,16 @@ export interface ActivityEvent {
   sender?: string;
   activity_key?: string;
   message_id?: string;
+  /** Host-authored policy refusal observed in a verified local child. */
+  child_policy_advisory?: {
+    scope: "session";
+    child: { name: string; session_id: string; run_id: string; conversation_id: string };
+    event: { kind: "provider_policy"; source: string; event_id: string; turn_id: string; at: number };
+  };
   /** OpenCode's inbox: a waiting message is `queued`, and after Stop it stays `not_delivered` until it is sent or removed. */
   delivery_state?: string;
+  /** Creation time of an exact current OpenCode inbox entry. */
+  queued_at?: number;
   attachments?: EventAttachment[];
   voice?: Record<string, unknown>;
   /** Codex's question replies of a user event, parsed in Rust (R7's annotate_replies). */
@@ -427,6 +463,7 @@ export type Action =
   | { kind: "fork"; tag: string; archive_id: string | null }
   | { kind: "settings"; model: string; effort: string; expected_pending_id?: string; without_terminal: boolean }
   | { kind: "interrupt"; turn_started: number }
+  | { kind: "compact_context" }
   | { kind: "mark_read"; reply_id: string | null; attention_signature: string | null }
   | { kind: "pause" }
   | { kind: "resume" }
@@ -462,10 +499,13 @@ export interface Details {
   run_id: string;
   conversation_id: string;
   auth_required: boolean;
+  startup_retry_available?: boolean;
   expected_id: string;
   resume_message_can_send: boolean;
   fork_supported?: boolean;
   fork_reason?: string;
+  compact_context_supported?: boolean;
+  compact_context_reason?: string;
   /** The conversation a fork came from; `null` when this is no fork, absent from an older hgs. */
   fork_parent_id?: string | null;
   allowed_actions: string[] | null;
@@ -800,6 +840,7 @@ export interface CreationCard {
   show_pending: boolean; launch_dispatched: boolean; stop_requested: boolean; worktree_receipts: boolean;
   /** Metadata-only stop: the original UUID and its unknown past remain retained. */
   worktree_fenced?: boolean;
+  worktree_refusal_id?: string;
   worktree_pending?: boolean;
   can_resume: boolean; can_edit: boolean;
   /** The exact bound session's full name, empty until bound or on an older host. */
@@ -905,6 +946,44 @@ export type InboxRemoveReply = { outcome: "removed" | "changed" | "busy" } | { o
 
 /** A held message: the request of its local row, its exact text and its file names. */
 export interface HeldMessageView { request_id: string; text: string; attachments: string[] }
+export interface WaitingMessage {
+  request_id: string;
+  /** Original route, retained while another run or conversation is selected. */
+  run_id?: string;
+  conversation_id?: string;
+  /** Unix seconds from the original desktop enqueue. */
+  queued_at?: number;
+  preview: string;
+  /** Metadata only. Waiting file bytes never leave the native outbox. */
+  attachments?: Pick<AttachmentView, "name" | "mime" | "reference" | "bytes">[];
+  state: "waiting" | "reserved" | "unknown" | "failed";
+  target_changed?: boolean;
+  can_check_terminal?: boolean;
+  can_check_delivery?: boolean;
+  delivery_in_composer?: boolean;
+}
+/** Native snapshot for explicit Skip only; never a retry or offer permit. */
+export interface SkipWaiting {
+  handle: number;
+  key: string;
+  target: Target;
+  selection_epoch: number;
+  route_revision: number;
+  queue_revision: number;
+  queue: [string, WaitingMessage["state"]][];
+}
+export type WaitingRemovalIntent = { kind: "skip_unknown"; binding: SkipWaiting; restore?: boolean };
+export type DeliveryObservation = "accepted" | "no_input" | "unresolved";
+export interface TerminalOutboxReceipt {
+  request_id: string;
+  run_id: string;
+  conversation_id: string;
+  queued_at?: number | null;
+  preview: string;
+  attachments: EventAttachment[];
+  delivery_in_composer?: boolean;
+}
+
 export interface ComposerView {
   handle: number; key: string; subagent?: { agent_id: string; send_supported: boolean; hint: string } | null; loaded: boolean; rev: number; text_epoch: number; text: string; position: number; anchor: number;
   attachments: AttachmentView[]; removed: string | null; attaching: boolean; sending: boolean; recording?: boolean; waiting: string | null; uncertain: boolean;
@@ -912,7 +991,17 @@ export interface ComposerView {
   delivery_pending?: boolean;
   /** Advisory only: matching text in loaded history is never receipt evidence. */
   history_text_match?: boolean;
-  status: string; status_error: boolean; can_send: boolean; send_label: Text; available: boolean; unavailable_reason: string; block_reason: string | null;
+  status: string; status_error: boolean; compaction_notice_id?: string; can_send: boolean; send_label: Text; available: boolean; unavailable_reason: string; block_reason: string | null;
+  /** Observed earlier-input guard for this exact conversation, when supported. */
+  previous_message_pending?: boolean;
+  /** A definite refusal is waiting for a fresh release of this exact target. */
+  earlier_input_held?: boolean;
+  offers_outbox?: boolean;
+  offers_native_queue?: boolean;
+  ordinary_send_block?: string;
+  waiting_in_zerus?: WaitingMessage[];
+  skip_waiting?: SkipWaiting;
+  terminal_only_outbox?: TerminalOutboxReceipt[];
   attachments_available: boolean; attachments_reason: string; session_status: string; session_status_error: boolean; session_blocks_input: boolean;
   /** The open session's last read failed (Qt's m_inspectError). */
   inspect_error: boolean;
@@ -964,15 +1053,17 @@ export interface StartOption { choice: StartChoice; label: Text; enabled: boolea
 export interface StartQuestion { title: Text; text: Text; informative: Text; options: StartOption[] }
 export type SendReply =
   | { kind: "sending" } | { kind: "busy" } | { kind: "blocked"; reason: string } | { kind: "notice"; text: string; error: boolean }
+  | { kind: "accepted"; view: ComposerView; waiting: boolean }
   | { kind: "cold"; token: number; prompt: ColdPrompt } | { kind: "clear_context"; token: number } | { kind: "start"; token: number; question: StartQuestion };
 export type Answer = { kind: "cold"; action: ColdAction } | { kind: "start"; choice: StartChoice } | { kind: "cancel" };
 /** Where Inspect on a failed local row leads. */
-export type Inspect = { kind: "native_ui" } | { kind: "terminal" } | { kind: "refresh"; notice: string };
+export type Inspect = { kind: "native_ui" } | { kind: "terminal" } | { kind: "refresh"; notice: string }
+  | { kind: "activity"; run_id: string; conversation_id: string };
 /** One exact native child; sends still name the parent run and conversation. */
 export interface SubagentRef { agent_id: string; parent_conversation_id: string }
 /** The session or child a composer belongs to (src-tauri `SessionRef`): `key` is the parent catalog key. */
 /** `session_id`: the row's durable ID, which keys its drafts (src-tauri `session_draft_key`). */
-export interface SessionRef { computer: ComputerId; key: string; name: string; archive_id: string | null; subagent?: SubagentRef; session_id?: string | null }
+export interface SessionRef { computer: ComputerId; key: string; name: string; archive_id: string | null; subagent?: SubagentRef; session_id?: string | null; run_id?: string; conversation_id?: string }
 /** The detail tab that shows, for the composer's inspect retry (Qt's poll interval). */
 export type ComposerTab = "activity" | "terminal" | "native" | "processes";
 /** A file of an Activity message, as the journal lists it. */

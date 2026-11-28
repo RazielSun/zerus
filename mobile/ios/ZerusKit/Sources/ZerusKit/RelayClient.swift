@@ -200,7 +200,8 @@ public struct RelayClient: Sendable {
 
     public func sendReceipt(_ connection: Connection, message: OutgoingMessage, intent: SendIntent) async throws -> SendReceiptProof? {
         try Task.checkCancellation()
-        guard connection.id == message.target.connectionId, SendReceiptRecovery.matches(message, intent) else { return nil }
+        guard connection.id == message.target.connectionId, message.originalSendIntent() == intent,
+              SendReceiptRecovery.matches(message, intent) else { return nil }
         let id = UUID().uuidString.lowercased()
         let payload = try SendReceiptRecovery.request(id, intent)
         let initial = try await submit(connection, target: message.target, operation: SendReceiptRecovery.operation, payload: payload, id: id)
@@ -210,7 +211,9 @@ public struct RelayClient: Sendable {
     }
 
     /// One campaign, including the original journal read, fallback and durable settlement.
-    public func checkDelivery(_ connection: Connection, message: OutgoingMessage, intent: SendIntent?, limit: Duration = .seconds(45)) async throws -> SendReceiptCheck {
+    public func checkDelivery(_ connection: Connection, message: OutgoingMessage, intent: SendIntent?, limit: Duration = .seconds(45),
+                              nativeOutcomeSupported: Bool = false, currentTarget: Target? = nil) async throws -> SendReceiptCheck {
+        if let currentTarget, !message.belongs(to: currentTarget) { return .unconfirmed }
         guard limit > .zero, limit <= .seconds(45) else { throw ZerusError.invalid("Invalid receipt deadline.") }
         let parts = limit.components
         let deadline = SendReceiptRecovery.now + Double(parts.seconds) + Double(parts.attoseconds) / 1e18
@@ -219,13 +222,26 @@ public struct RelayClient: Sendable {
             do { original = try await self.waitForReceipt(connection, initial: try await self.receipt(connection, id: message.requestId)) }
             catch is CancellationError { throw CancellationError() }
             catch { original = nil }
+            if let saved = message.nativeSendIntent {
+                guard saved.matches(message) else { return .unconfirmed }
+                if let original, let proof = NativeSendOutcome.fromReceipt(message.requestId, intent: saved, receipt: original) {
+                    return .outcome(proof, deadline: deadline)
+                }
+                guard nativeOutcomeSupported, SendReceiptRecovery.now < deadline else { return .unconfirmed }
+                let id = UUID().uuidString.lowercased()
+                let payload = try NativeSendOutcome.request(id, intent: saved)
+                let initial = try await self.submit(connection, target: message.target, operation: NativeSendOutcome.read, payload: payload, id: id)
+                let receipt = try await self.waitForReceipt(connection, initial: initial, pollDelay: .milliseconds(100))
+                guard let proof = NativeSendOutcome.fromReceipt(id, intent: saved, receipt: receipt, lookup: true), SendReceiptRecovery.now < deadline else { return .unconfirmed }
+                return .outcome(proof, deadline: deadline)
+            }
             if let original, original.string("state") == "failed" { return .original(original, deadline: deadline) }
             if let original, original.string("state") == "completed", let result = original.object("result"), ["submitted", "queued"].contains(result.string("status")) {
                 if !message.hasOriginalSendIdentity { return .original(original, deadline: deadline) }
                 if let saved = message.originalSendIntent(), let proof = SendReceiptRecovery.acknowledgement(saved, result) { return .native(saved, proof, deadline: deadline) }
             }
             try Task.checkCancellation()
-            guard let intent, (!message.hasOriginalSendIdentity || message.originalSendIntent() == intent), SendReceiptRecovery.matches(message, intent), SendReceiptRecovery.now < deadline else { return .unconfirmed }
+            guard let intent, message.originalSendIntent() == intent, SendReceiptRecovery.now < deadline else { return .unconfirmed }
             let proof: SendReceiptProof?
             do { proof = try await self.sendReceipt(connection, message: message, intent: intent) }
             catch is CancellationError { throw CancellationError() }
@@ -279,6 +295,9 @@ public struct RelayClient: Sendable {
             }
         } else if !activity.string("agent_id").isEmpty {
             throw ZerusError.mismatch("Computer returned a child conversation for the parent.")
+        } else if target.archiveId.isEmpty, target.sessionId != nil,
+                  target.durableSessionID != activity.string("session_id") {
+            throw ZerusError.mismatch("Computer returned a different session identity.")
         }
         if !target.archiveId.isEmpty {
             guard activity.string("archive_id") == target.archiveId, activity.string("name") == target.session else {

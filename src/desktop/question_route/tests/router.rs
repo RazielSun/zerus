@@ -63,7 +63,8 @@ fn inspect(cards: Vec<Value>) -> Value {
         "conversation_id": "conversation-1", "pending_questions": cards})
 }
 fn reference_of(edge: &route::Edge) -> Value {
-    json!({"schema": 1, "uri": REFERENCE, "name": edge.name, "machine_id": MACHINE,
+    let uri = REFERENCE.replace("claude%2Fproject%2Fchild", &edge.name.replace('/', "%2F"));
+    json!({"schema": 1, "uri": uri, "name": edge.name, "machine_id": MACHINE,
         "host": "box", "run_id": edge.run_id, "conversation_id": edge.conversation_id,
         "archive_id": "", "agent_id": ""})
 }
@@ -981,7 +982,7 @@ fn exact_previous_store_upgrade_adds_only_the_route_leaf() {
     );
     // This leaf's table, then the later switch leaf's two (schema 37), the
     // latch leaf's two (schema 39) and the retention counter (schema 40).
-    assert_eq!(tables(&store.db), before + 1 + 2 + 2 + 1 + 1);
+    assert_eq!(tables(&store.db), before + 1 + 2 + 2 + 1 + 1 + 1);
     assert!(ledger::reserved(&store.db, 8).unwrap().is_empty());
 }
 
@@ -1084,6 +1085,9 @@ fn the_actor_admits_a_route_only_with_its_own_reservation() {
         (receipt.binding.kind, receipt.phase),
         (wire::Kind::RouteQuestion, wire::Phase::Queued)
     );
+    // A route is never the person's own message: it writes no person mark
+    // (zerus-46l1q).
+    assert_eq!(crate::desktop::person_mark::count(&f.store.db), 0);
     // The same request is never admitted again.
     let routed = f
         .send
@@ -1453,7 +1457,7 @@ fn exact_previous_store_upgrade_adds_only_the_switch_leaf_switched_on() {
     );
     // This leaf's two tables, then the later latch leaf's two (schema 39)
     // and the retention counter (schema 40).
-    assert_eq!(tables(&store.db), before + 2 + 2 + 1 + 1);
+    assert_eq!(tables(&store.db), before + 2 + 2 + 1 + 1 + 1);
     assert!(
         super::super::policy::enabled(&store.db).unwrap(),
         "on by default"
@@ -1762,10 +1766,11 @@ fn exact_previous_store_upgrade_adds_only_the_activity_indexes() {
     );
     // The two partial indexes, then the later latch leaf's two tables, its
     // receipt index and their two primary key indexes (schema 39), then the
-    // retention counter and the settled index (schema 40).
+    // retention counter and the settled index (schema 40), then the person
+    // mark table, its primary key and time indexes (schema 43).
     assert_eq!(
         objects(&store.db),
-        (tables + 2 + 1 + 1, indexes + 2 + 3 + 1 + 1)
+        (tables + 2 + 1 + 1 + 1, indexes + 2 + 3 + 1 + 1 + 2)
     );
     // The route settled before the upgrade is indexed and shown.
     let reply = super::super::activity_request(
@@ -2011,7 +2016,7 @@ fn exact_previous_store_upgrade_adds_only_the_latch_leaf() {
         crate::desktop::store::SCHEMA
     );
     // This leaf's two tables, then the retention counter (schema 40).
-    assert_eq!(tables(&store.db), before + 2 + 1 + 1);
+    assert_eq!(tables(&store.db), before + 2 + 1 + 1 + 1);
     assert!(!super::super::latch::latched(&store.db, CHILD_ID).unwrap());
 }
 
@@ -2785,8 +2790,12 @@ fn exact_previous_store_upgrade_adds_only_the_retention_leaf() {
             .unwrap(),
         crate::desktop::store::SCHEMA
     );
-    // The counter table and the settled index.
-    assert_eq!(objects(&store.db), (tables + 1 + 1, indexes + 1 + 1));
+    // The counter table and the settled index, then the person mark table,
+    // its primary key and time indexes (schema 43).
+    assert_eq!(
+        objects(&store.db),
+        (tables + 1 + 1 + 1, indexes + 1 + 1 + 2)
+    );
     assert_eq!(ledger::count(&store.db).unwrap(), 2);
     let runs: i64 = store
         .db
@@ -3202,5 +3211,127 @@ fn a_verified_v2_statement_for_an_absent_child_fences_its_latch_before_restore()
             (false, i64::from(existing)),
             "the refused decision changes neither value nor revision"
         );
+    }
+}
+
+#[test]
+fn a_qualified_provider_question_uses_the_existing_route_ledger_and_never_replays_after_restart() {
+    for agent in ["kimi", "dsh", "opencode"] {
+        let mut f = Fixture::new();
+        let mut row = child_row();
+        row["name"] = json!(format!("{agent}/project/child"));
+        row["cmd"] = json!(agent);
+        let mut question = card("native-question-1");
+        question["source"] = json!(if agent == "kimi" {
+            "kimi_wire"
+        } else if agent == "dsh" {
+            "dsh_native"
+        } else {
+            "opencode_native"
+        });
+        question["answer_transport"] = json!(if agent == "kimi" {
+            "kimi_tui"
+        } else if agent == "dsh" {
+            "native_dsh"
+        } else {
+            "native_opencode"
+        });
+        question["blocking"] = json!(true);
+        if agent == "opencode" {
+            question["question_id"] = json!("frm_question");
+            question["kind"] = json!("opencode_form");
+            question["status"] = json!("pending");
+            question["native_question"] = json!({"message_id":"msg_question","tool_call_id":"call_question"});
+        }
+        let mut inspected = inspect(vec![question]);
+        inspected["name"] = row["name"].clone();
+        inspected["agent"] = json!(agent);
+        f.reply(vec![inspected]);
+        f.snapshot(vec![row.clone(), parent_row()]);
+        f.until("submitted", |f| f.states() == ["submitted"]);
+        assert_eq!((f.reads(), f.sent()), (2, 1));
+        let sent = f.sent.lock().unwrap();
+        let text = sent[0].1["text"].as_str().unwrap();
+        assert!(
+            text.contains(&format!("{agent}%2Fproject%2Fchild")),
+            "{text}"
+        );
+        assert!(text.contains(if agent == "opencode" { "frm_question" } else { "native-question-1" }), "{text}");
+        drop(sent);
+        f.restart();
+        f.snapshot(vec![row, parent_row()]);
+        f.settle();
+        assert_eq!(f.sent(), 1);
+        assert_eq!(f.states(), ["submitted"]);
+    }
+}
+
+#[test]
+fn kimi_person_only_cards_and_unqualified_transports_never_reserve_or_send() {
+    for (key, value) in [
+        ("source", json!("kimi_tool_approval")),
+        ("source", json!("kimi_plan_review")),
+        ("source", json!("kimi_cache_hint")),
+        ("source", json!("kimi_folder_trust")),
+        ("source", json!("hook")),
+        ("approval", json!(true)),
+        ("approval_choices", json!(true)),
+        ("optional", json!(true)),
+        ("answer_transport", json!("unqualified")),
+        ("blocking", json!(false)),
+        ("blocking", Value::Null),
+    ] {
+        let mut f = Fixture::new();
+        let mut row = child_row();
+        row["name"] = json!("kimi/project/child");
+        row["cmd"] = json!("kimi");
+        let mut question = card("native-question-1");
+        question["source"] = json!("kimi_wire");
+        question["answer_transport"] = json!("kimi_tui");
+        question["blocking"] = json!(true);
+        question[key] = value;
+        let mut inspected = inspect(vec![question]);
+        inspected["name"] = row["name"].clone();
+        inspected["agent"] = json!("kimi");
+        f.reply(vec![inspected]);
+        f.snapshot(vec![row, parent_row()]);
+        f.settle();
+        assert!(f.routes().is_empty(), "{key}");
+        assert_eq!(f.sent(), 0, "{key}");
+    }
+}
+
+#[test]
+fn opencode_unverified_forms_and_permissions_never_reserve_or_send() {
+    for (key, value) in [
+        ("native_question", Value::Null),
+        ("kind", json!("opencode_permission")),
+        ("blocking", json!(false)),
+        ("blocking", Value::Null),
+        ("approval", json!(true)),
+        ("approval_choices", json!(true)),
+        ("status", json!("answered")),
+        ("answer_transport", json!("unknown")),
+    ] {
+        let mut f = Fixture::new();
+        let mut row = child_row();
+        row["name"] = json!("opencode/project/child");
+        row["cmd"] = json!("opencode");
+        let mut question = card("frm_question");
+        question["source"] = json!("opencode_native");
+        question["kind"] = json!("opencode_form");
+        question["status"] = json!("pending");
+        question["answer_transport"] = json!("native_opencode");
+        question["blocking"] = json!(true);
+        question["native_question"] = json!({"message_id":"msg_question","tool_call_id":"call_question"});
+        question[key] = value;
+        let mut inspected = inspect(vec![question]);
+        inspected["name"] = row["name"].clone();
+        inspected["agent"] = json!("opencode");
+        f.reply(vec![inspected]);
+        f.snapshot(vec![row, parent_row()]);
+        f.settle();
+        assert!(f.routes().is_empty(), "{key}");
+        assert_eq!(f.sent(), 0, "{key}");
     }
 }

@@ -211,6 +211,17 @@ impl Runtime {
             ports::DeliveryResult::NotStarted { reason } => {
                 d.command = true;
                 d.not_started = true;
+                // A first-send gate is a waiting member, not a failed child.
+                // Classify only this proven non-start; unknown results retain
+                // their original no-replay path. Start the named wait in this
+                // pass, even when the hand-out was reserved after selection.
+                if matches!(ports.availability(team, assignment.1),
+                    Ok(Availability::Unreadable(Fact::FirstMessage))) {
+                    self.put(&team.id, key, &d)?;
+                    boundary("not_started");
+                    self.recovered(store, team, key, now)?;
+                    return self.first_message_wait(store, team, assignment.1, d.node, now);
+                }
                 d.nonstarts = d.nonstarts.saturating_add(1);
                 if d.nonstarts >= 5 {
                     // Five non-starts reach the retry table's fifteen-minute
@@ -462,11 +473,9 @@ impl Runtime {
             // the terminal gate (zerus-63rru.79) nor of the project's own
             // limit (zerus-63rru.23).
             let refused = match &d.outcome {
-                Some(HandoutOutcome::Refused { reason })
-                    if !d.waiting
-                        && !d.project
-                        && store.effect_reserved(&team.id, &d.id)? =>
-                {
+                Some(
+                    HandoutOutcome::Refused { reason } | HandoutOutcome::CuttingOver { reason },
+                ) if !d.waiting && !d.project && store.effect_reserved(&team.id, &d.id)? => {
                     Some(reason)
                 }
                 _ => None,
@@ -487,13 +496,7 @@ impl Runtime {
             // A refusal of the terminal gate is not a failed hand-out: the
             // member's terminal is not free (zerus-63rru.79).
             if d.waiting {
-                self.terminal_refused(
-                    &team.id,
-                    &d.member,
-                    d.stamp.clone(),
-                    d.dialog.clone(),
-                    now,
-                )?;
+                self.terminal_refused(&team.id, &d.member, d.stamp.clone(), d.dialog.clone(), now)?;
             }
             // A refusal of the project's own limit is not a failed hand-out:
             // it is a fact about the team (zerus-63rru.23).
@@ -510,7 +513,10 @@ impl Runtime {
                     d.outcome,
                     Some(HandoutOutcome::Submitted { .. } | HandoutOutcome::Refused { .. })
                 )
-                && self.ledger.get(&team.id, super::project_limit::KEY)?.is_some()
+                && self
+                    .ledger
+                    .get(&team.id, super::project_limit::KEY)?
+                    .is_some()
             {
                 // The probe's own answer, and the project admitted: only a
                 // submitted delivery or the command's own refusal with

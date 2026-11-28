@@ -5,6 +5,7 @@ import { Icon } from "../lib/icons";
 import { memberActions, taskButtons, type TaskButton } from "./actions";
 import { barActions } from "./actions";
 import type { MemberView, TaskView, TeamView } from "./types";
+import type { MemberSession } from "./member-session";
 
 // The Team tab's action buttons. They only name the operation and call the view's
 // one action callback; the store sends it and the core decides the outcome.
@@ -12,6 +13,9 @@ import type { MemberView, TaskView, TeamView } from "./types";
 export function TeamBarActions(props: { view: TeamView; busy: boolean; onAction: (kind: string) => void }) {
   return (
     <span class="team-bar-actions" data-strip-actions>
+      <Show when={["running", "paused"].includes(props.view.bar.status) && props.view.bar.integration_branch}>
+        <button type="button" class="btn small" disabled={props.busy} data-advance-base data-strip-action="advance_base" onClick={() => props.onAction("advance_base")}>{tr("Advance base…")}</button>
+      </Show>
       <For each={barActions(props.view)}>
         {(action) => (
           <button type="button" class="btn small" classList={{ danger: action.danger }} disabled={props.busy || action.disabled}
@@ -30,9 +34,14 @@ export function TaskActions(props: {
   busy: boolean;
   onAction: (kind: string) => void;
   onReason: (button: TaskButton) => void;
+  /** Why Accept and Return wait: the evidence beside them is of another revision. */
+  evidenceUpdating?: string;
 }) {
   // A task with no action has no row: neither its divider nor an empty line.
-  const buttons = () => taskButtons(props.card, props.teamStatus);
+  const buttons = () => {
+    const shown = taskButtons(props.card, props.teamStatus), waiting = props.evidenceUpdating;
+    return waiting ? shown.map((button) => (button.id === "accept" || button.id === "return") && !button.blocked ? { ...button, blocked: waiting } : button) : shown;
+  };
   /** Why a shown decision is disabled, each reason once. */
   const why = () => [...new Set(buttons().flatMap((button) => button.blocked ? [button.blocked] : []))];
   /** What an open decision does now, each line once. */
@@ -55,11 +64,11 @@ export function TaskActions(props: {
 }
 
 /** A member's operations in its card. */
-export function MemberActions(props: { member: MemberView; teamStatus: string; busy: boolean; onAction: (kind: string, member: string) => void; onDetails?: () => void; detailsOpen?: boolean }) {
+export function MemberActions(props: { member: MemberView; teamStatus: string; busy: boolean; onAction: (kind: string, member: string) => void; onDetails?: () => void; detailsOpen?: boolean; session?: MemberSession; onOpenSession?: () => void }) {
   let items: MenuEntry[] | undefined;
   onCleanup(() => { if (items && menu()?.items === items) setMenu(undefined); });
   return (
-    <Show when={memberActions(props.member, props.teamStatus).length || props.onDetails}>
+    <Show when={memberActions(props.member, props.teamStatus).length || props.onDetails || props.session}>
       <span class="team-member-actions" data-member-actions>
         <button type="button" class="icon-btn small team-member-more" aria-label={tr("Member actions")} title={tr("Member actions")} aria-haspopup="menu" disabled={props.busy}
           onClick={(event) => {
@@ -67,9 +76,13 @@ export function MemberActions(props: { member: MemberView; teamStatus: string; b
             items = [
               // An item like its neighbours, with its icon; it says Hide while the details are open.
               ...(props.onDetails ? [{ label: props.detailsOpen ? tr("Hide member details") : tr("Member details"), icon: "info", action: () => { trigger.focus(); props.onDetails?.(); } }] : []),
+              // The member's own session, by its bound machine and launch; a reason when it cannot be opened.
+              ...(props.session ? [{ label: tr("Open session"), icon: "external-link", disabled: !props.session.row, hint: props.session.reason,
+                action: () => { if (props.session?.row) props.onOpenSession?.(); } }] : []),
               ...memberActions(props.member, props.teamStatus).map((action) => ({
-              label: action.text, icon: action.id.startsWith("pause") ? "pause" : action.id.startsWith("resume") ? "play" : action.id.startsWith("stop") ? "square" : "trash",
-              danger: action.danger, disabled: props.busy || action.disabled, hint: action.reason,
+              label: action.text, icon: action.id.startsWith("pause") ? "pause" : action.id.startsWith("resume") ? "play" : action.id.startsWith("stop") ? "square" : action.id === "swap_member" ? "refresh-cw" : action.id === "launch_again" ? "rotate-ccw" : "trash",
+              // A closed item says why under it, not only in its hover title (G9).
+              danger: action.danger, disabled: props.busy || action.disabled, hint: action.reason, note: action.disabled ? action.reason : undefined,
               action: () => { if (props.busy || action.disabled) return; trigger.focus(); props.onAction(action.id, memberId); },
             }))];
             setMenu({ x: box.right - 200, y: box.bottom + 4, items });

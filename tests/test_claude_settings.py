@@ -4,6 +4,7 @@
 The fake mirrors Claude Code 2.1.296: /model opens a picker whose Enter saves a
 new default and whose `s` key applies the selection to this session only. Each
 applied choice writes Claude's receipt to the conversation transcript.
+ClaudeSettings327 repeats every case with the picker text of Claude Code 2.1.327.
 """
 import json
 import os
@@ -35,14 +36,27 @@ current = 0; effort = 'medium'; text = ''; stage = ''; selected = 0; level = 1; 
 def show():
     rule = '─' * 100
     if stage == 'picker':
-        screen = '\x1b[2J\x1b[8;1H' + '▔' * 100 + '\r\n   Select model\r\n   Switch between Claude models. Your pick becomes the default for new sessions.\r\n\r\n'
+        # Claude Code 2.1.327 rewords the subtitle and Enter's action and moves
+        # the arrows' hint from the effort line into the legend.
+        layout_327 = (root / 'layout-2.1.327').exists()
+        session_only = not (root / 'no-session-only').exists()
+        subtitle = ('Your pick is the default for new sessions. For other models, use --model.' if layout_327
+                    else 'Switch between Claude models. Your pick becomes the default for new sessions.')
+        screen = '\x1b[2J\x1b[8;1H' + '▔' * 100 + '\r\n   Select model\r\n   ' + subtitle + '\r\n\r\n'
         for i, (label, description, _) in enumerate(ROWS):
             mark = label + (' ✔' if i == current else '')
-            screen += ('   ❯ ' if i == selected else '     ') + str(i + 1) + '. ' + mark.ljust(25) + description + '\r\n'
+            number = str(i + 1) + '.'
+            if (root / 'padded-model-list').exists():
+                number = number.ljust(3)
+            screen += ('   ❯ ' if i == selected else '     ') + number + ' ' + mark.ljust(25) + description + '\r\n'
         name = LEVELS[level]
-        screen += '\r\n   ' + GLYPHS[name] + ' ' + ('xHigh' if name == 'xhigh' else name.title()) + ' effort ←/→ to adjust\r\n\r\n'
-        screen += '   Enter to set as default'
-        if not (root / 'no-session-only').exists(): screen += ' · s to use this session only'
+        screen += '\r\n   ' + GLYPHS[name] + ' ' + ('xHigh' if name == 'xhigh' else name.title()) + ' effort'
+        screen += '\r\n\r\n' if layout_327 else ' ←/→ to adjust\r\n\r\n'
+        if layout_327:
+            screen += '   ←/→ to adjust · ' + ('s to use this session only · ' if session_only else '') + 'Enter to save'
+        else:
+            screen += '   Enter to set as default'
+            if session_only: screen += ' · s to use this session only'
         screen += ' · Esc to cancel'
     elif stage == 'dialog':
         hook = dialog == 'hook'
@@ -65,7 +79,7 @@ def commit():
     name = ROWS[current][2] or 'Default'
     receipt('Set model to `' + name + '` for this session only' + (' with `' + effort + '` effort' if changed else ''))
 def key(value):
-    global text, stage, selected, level, dialog
+    global text, stage, selected, level, dialog, effort
     if stage == 'picker':
         if value == b'\x1b[B': selected = (selected + 1) % len(ROWS)
         elif value == b'\x1b[A': selected = (selected - 1) % len(ROWS)
@@ -81,6 +95,9 @@ def key(value):
         if value == b'\r' and dialog == 'cache': (root / 'dialog').unlink(); commit()
         elif value == b'\x1b': stage = 'picker'
     elif value == b'\r' and text == '/model':
+        if (root / 'padded-model-list').exists() and len(ROWS) == 4:
+            ROWS.insert(2, ('Fable 5.2', 'For your toughest challenges', 'Fable 5.2'))
+            effort = 'xhigh'
         stage = 'picker'; text = ''; selected = current; level = LEVELS.index(effort)
     elif value[:1] != b'\x1b' and value != b'\r':
         text += value.decode('utf8', 'replace')
@@ -226,6 +243,7 @@ class ClaudeSettings(unittest.TestCase):
     def test_model_missing_from_the_picker_cancels_without_applying(self):
         error = self.settings(self.payload('claude-fable-5-1', 'high'), success=False)
         self.assertIn('not offered', error)
+        self.assertIn('Visible labels:', error)
         received = self.received()
         self.assertTrue(received.startswith(b'/model\r'))
         self.assertTrue(received.endswith(b'\x1b'))
@@ -319,6 +337,52 @@ class ClaudeSettings(unittest.TestCase):
         self.assertEqual(self.received(), b'')
         info = self.inspect()
         self.assertEqual((info['pending_model'], info['pending_effort']), ('claude-haiku-5-5', 'xhigh'))
+
+    def test_pending_choice_types_nothing_into_a_pane_too_short_for_the_composer(self):
+        # zerus-szz00: a choice saved while Claude works applies before the
+        # next message. In a pane whose last row is Claude's prompt, with its
+        # closing rule cut off, the send gate refuses before any settings key.
+        self.record.update(activity='busy', phase='working'); self.write_record()
+        self.settings(self.payload('claude-haiku-5-5', 'xhigh'))
+        self.record = json.loads(self.record_path.read_text())
+        self.record.update(activity='idle', phase='idle'); self.write_record()
+        indicator = '◐ medium · /effort'
+        (self.root / 'screen').write_text('\x1b[2J\x1b[28;1H' + ' ' * (99 - len(indicator)) + indicator
+                                          + '\r\n' + '─' * 100 + '\r\n❯ ')
+        os.kill(self.record['pid'], signal.SIGUSR1)
+        self.wait_for(lambda: self.tmux('capture-pane', '-p', '-t', self.pane).rstrip('\n').split('\n')[-1].strip() == '❯')
+        message = dict(request_id=str(uuid.uuid4()), expected_run_id=self.run_id,
+                       expected_conversation_id=self.conversation_id, text='continue')
+        result = subprocess.run([str(test_input.HGS), 'send', self.name, '--json'], env=self.env,
+                                input=json.dumps(message), text=True, capture_output=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Claude's pane is too short to show its whole composer; nothing was sent", result.stderr)
+        self.assertEqual(self.received(), b'')
+        info = self.inspect()
+        self.assertEqual((info['pending_model'], info['pending_effort']), ('claude-haiku-5-5', 'xhigh'))
+        self.assertDefaultsUntouched()
+
+
+class ClaudeSettings327(ClaudeSettings):
+    """The same contract against the reworded picker of Claude Code 2.1.327."""
+
+    def setUp(self):
+        super().setUp()
+        (self.root / 'layout-2.1.327').write_text('')
+
+    def test_padded_picker_walks_to_fable_and_applies_medium_with_s(self):
+        (self.root / 'padded-model-list').touch()
+        catalog = self.home / 'cache/model-catalog/org-0123456789ab-cc.json'
+        data = json.loads(catalog.read_text())
+        models = data['catalog']['config']['models']
+        models.append(dict(models[0], id='claude-fable-5-2', name='Fable 5.2', short_name='Fable'))
+        catalog.write_text(json.dumps(data))
+        result = self.settings(self.payload('claude-fable-5-2', 'medium'))
+        self.assertEqual(result['status'], 'applied')
+        self.assertEqual(self.received(), b'/model\r' + b'\x1b[B' * 2 + b'\x1b[D' * 2 + b's')
+        info = self.inspect()
+        self.assertEqual((info['model'], info['effort']), ('claude-fable-5-2', 'medium'))
+        self.assertDefaultsUntouched()
 
 
 if __name__ == '__main__':

@@ -13,6 +13,9 @@ use zerus_team_plan::{
 };
 const MACHINE: &str = "00000000-0000-4000-8000-0000000000aa";
 const EPOCH: &str = "00000000-0000-4000-8000-000000000001";
+mod planning;
+#[cfg(unix)]
+mod deepseek_cards;
 
 struct FakeEffects {
     events: Vec<String>,
@@ -35,7 +38,13 @@ struct FakeEffects {
     verify_uncertain: bool,
     launch_verification_unavailable: bool,
     hosted_refusal: Option<bool>,
+    #[cfg(unix)]
+    older_deepseek_host: bool,
     placement_override: Option<Placement>,
+    /// Each account's `account model-settings` reply; an account without one
+    /// lists the models these fixtures launch with.
+    catalogs: BTreeMap<String, serde_json::Value>,
+    catalog_reads: Vec<String>,
 }
 impl Default for FakeEffects {
     fn default() -> Self {
@@ -59,7 +68,11 @@ impl Default for FakeEffects {
             verify_uncertain: false,
             launch_verification_unavailable: false,
             hosted_refusal: None,
+            #[cfg(unix)]
+            older_deepseek_host: false,
             placement_override: None,
+            catalogs: BTreeMap::new(),
+            catalog_reads: Vec::new(),
         }
     }
 }
@@ -75,7 +88,12 @@ fn account(id: &str) -> AccountUsage {
     }
 }
 impl Effects for FakeEffects {
-    fn hosted_ready(&mut self, _: &Plan, bound: bool) -> Result<()> {
+    fn hosted_ready(&mut self, plan: &Plan, bound: bool) -> Result<()> {
+        #[cfg(unix)]
+        if self.older_deepseek_host && plan.agent == "dsh" {
+            return Err(crate::teams::hosted::older("/work/example/.dsh"));
+        }
+        let _ = plan;
         if self.hosted_refusal == Some(bound) {
             return Err(invalid("The resident host cannot serve a team member"));
         }
@@ -112,6 +130,13 @@ impl Effects for FakeEffects {
         self.events.push("branch".into());
         self.exists = true;
         Effect::Submitted(())
+    }
+    fn model_catalog(&mut self, agent: &str, account: &str) -> Result<serde_json::Value> {
+        self.catalog_reads.push(account.into());
+        Ok(self.catalogs.get(account).cloned().unwrap_or_else(|| {
+            serde_json::json!({"account_id": account, "provider": agent, "revision": "r1", "effort_supported": true,
+                "models": (["seat-model", "example-model", "model"].map(|id| serde_json::json!({"id": id, "label": id, "effort_options": ["low", "high", "1x"]})))})
+        }))
     }
     fn accounts(&mut self, _: &str) -> Result<Vec<AccountUsage>> {
         self.account_reads += 1;
@@ -161,7 +186,7 @@ impl Effects for FakeEffects {
             account: plan.account.clone(),
             worktree: tree.clone(),
             parent: None,
-            name: format!("claude/example/{}", plan.member),
+            name: format!("{}/example/{}", plan.agent, plan.member),
             session_id: uuid::Uuid::new_v4().to_string(),
             run_id: uuid::Uuid::new_v4().to_string(),
             conversation_id: if self.empty_conversation {
@@ -234,6 +259,39 @@ fn row(h: &Harness, member: &str) -> super::ledger::Row {
         .get(ops::tests::TEAM, member)
         .unwrap()
         .unwrap()
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn launch_codex_reviewer(
+    h: &mut Harness,
+    member: &str,
+) -> (zerus_team_plan::model::Member, ObservedSession) {
+    let mut account = account("review-account");
+    account.agent = "codex".into();
+    let mut effects = FakeEffects {
+        accounts: vec![account],
+        ..Default::default()
+    };
+    let mut runtime = runtime(h);
+    until(&mut runtime, h, &mut effects, |h, _| {
+        h.store
+            .member(ops::tests::TEAM, member)
+            .unwrap()
+            .unwrap()
+            .state
+            == MemberState::Active
+    });
+    assert_eq!(effects.plans.len(), 1);
+    let plan = &effects.plans[0];
+    assert_eq!(plan.member, member);
+    assert_eq!(plan.role, "reviewer");
+    assert_eq!(plan.agent, "codex");
+    assert_eq!(plan.model, "seat-model");
+    assert_eq!(plan.effort, "high");
+    assert_eq!(plan.account, "review-account");
+    assert!(plan.parent.is_some());
+    let bound = h.store.member(ops::tests::TEAM, member).unwrap().unwrap();
+    (bound, row(h, member).observed.unwrap())
 }
 
 #[test]
@@ -776,6 +834,9 @@ impl Effects for LockingEffects {
     }
     fn accounts(&mut self, a: &str) -> Result<Vec<AccountUsage>> {
         self.inner.accounts(a)
+    }
+    fn model_catalog(&mut self, agent: &str, account: &str) -> Result<serde_json::Value> {
+        self.inner.model_catalog(agent, account)
     }
     fn worktree(&mut self, p: &Plan, o: &str) -> Effect<Option<Worktree>> {
         let result = self.inner.worktree(p, o);
@@ -3122,4 +3183,106 @@ pub(super) fn bound151_fixture() -> Harness {
         State::Bound | State::ParentIntent | State::Done
     ));
     h
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn bound161_fixture() -> Harness {
+    planning::bound()
+}
+
+#[path = "edit_tests.rs"]
+mod edits159;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn bound159_fixture() -> Harness {
+    edits159::started().0
+}
+
+#[test]
+fn launch_card_writers_establish_list_stuck_for_blocked_and_uncertain_launches() {
+    let stuck = |h: &Harness| {
+        let rows = h.store.teams(1, None).unwrap().rows;
+        h.store.team_progress(&rows).unwrap()[ops::tests::TEAM].stuck
+    };
+    let open = |h: &Harness| {
+        cards(h)
+            .into_iter()
+            .filter(|c| c.state == "open")
+            .map(|c| c.kind)
+            .collect::<Vec<_>>()
+    };
+    let mut h = Harness::new();
+    assert!(!stuck(&h));
+    let mut e = FakeEffects {
+        unknown: true,
+        ..Default::default()
+    };
+    let mut r = runtime(&h);
+    advance(&mut r, &mut h, &mut e, 20);
+    for _ in 0..5 {
+        r.tick(&mut h.store, &mut e, ops::tests::TEAM, 301_234)
+            .unwrap();
+    }
+    assert_eq!(open(&h), ["launch_uncertain"]);
+    assert!(stuck(&h));
+    let mut h = Harness::new();
+    let mut e = FakeEffects {
+        exists: true,
+        ..Default::default()
+    };
+    let mut r = runtime(&h);
+    until(&mut r, &mut h, &mut e, |_, e| !e.plans.is_empty());
+    e.read_error = true;
+    for now in [1234, 61_234, 181_234] {
+        r.tick(&mut h.store, &mut e, ops::tests::TEAM, now).unwrap();
+    }
+    assert_eq!(open(&h), ["launch_blocked"]);
+    assert!(stuck(&h));
+}
+
+/// Adopted from the independent review of #2558 (member-retry-fixture.rs):
+/// the Retry that Launch again leads to (zerus-63rru.197 A3) starts the exact
+/// unstarted seat once, refuses a second decision of the closed card and
+/// never launches again across a worker restart.
+#[test]
+fn reviewer_retry_launches_the_exact_unstarted_seat_once() {
+    let mut h = Harness::new();
+    let mut effects = FakeEffects {
+        exists: true,
+        account_error: true,
+        ..Default::default()
+    };
+    let mut active = runtime(&h);
+    advance(&mut active, &mut h, &mut effects, 20);
+    let before = h.store.member(ops::tests::TEAM, "lead").unwrap().unwrap();
+    assert!(before.session.is_none());
+    assert!(effects.events.iter().all(|event| event != "launch:lead"));
+    let card = &cards(&h)[0];
+    assert_eq!(card.kind, "launch_blocked");
+    assert_eq!(card.decisions, ["retry", "acknowledged"]);
+    let retry = || ops::Operation::DecideCard {
+        card: card.seq,
+        decision: "retry".into(),
+    };
+    h.run(&ops::tests::person(), retry()).unwrap();
+    let duplicate = h.run(&ops::tests::person(), retry());
+    assert!(duplicate.is_err(), "a new request must not decide the closed card again");
+    effects.account_error = false;
+    active.begin_pass();
+    advance(&mut active, &mut h, &mut effects, 60);
+    let lead = h.store.member(ops::tests::TEAM, "lead").unwrap().unwrap();
+    assert!(lead.session.is_some());
+    let launches = |effects: &FakeEffects| {
+        effects.events.iter().filter(|event| event.as_str() == "launch:lead").count()
+    };
+    assert_eq!(launches(&effects), 1);
+    drop(active);
+    let mut restarted = runtime(&h);
+    advance(&mut restarted, &mut h, &mut effects, 30);
+    assert_eq!(launches(&effects), 1);
+    assert_eq!(
+        h.store.member(ops::tests::TEAM, "lead").unwrap().unwrap().session,
+        lead.session
+    );
+    println!("The real card decision and launch worker bound the previously unstarted lead once. The duplicate decision refused and restart kept the original session.");
 }

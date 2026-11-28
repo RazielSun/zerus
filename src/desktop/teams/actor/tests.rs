@@ -74,8 +74,11 @@ use crate::teams::{ops::tests::*, store::Store};
 use zerus_team_plan::model::*;
 mod cancel;
 mod core;
+#[cfg(unix)]
+mod fresh_members;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod native;
+mod publication;
 #[test]
 fn disabled_actor_does_not_create_any_store() {
     let temp = tempfile::tempdir().unwrap();
@@ -181,6 +184,8 @@ mod real_rows;
 mod removed_handout;
 mod retry_cards;
 mod project_limits;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod provider_stop;
 mod unstaffed;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -218,3 +223,6 @@ mod unreadable_stop;
 mod cancel_progress;
 mod closed_keys;
 mod seats102;
+
+#[cfg(unix)]
+mod legacy_cancel;

@@ -166,7 +166,12 @@ pub(super) fn check_capacity(ctx: &Context<'_>, admitted: bool) -> Result<()> {
     } else {
         100
     };
-    if ctx.count(admitted)? >= limit {
+    let used = if admitted {
+        ctx.task_capacity_used()?
+    } else {
+        ctx.count(false)?
+    };
+    if used >= limit {
         return Err(over(if admitted {
             "Admitted task cap reached."
         } else {
@@ -181,6 +186,9 @@ pub(super) fn admit(ctx: &mut Context<'_>) -> Result<()> {
     };
     ctx.active()?;
     let n = ctx.live_node(*node)?;
+    if n.source == NodeSource::Planned {
+        return Err(invalid("Approved plan changes require a logged plan edit."));
+    }
     if n.admitted {
         return Err(invalid("Task is already admitted."));
     }
@@ -206,8 +214,12 @@ pub(super) fn route(ctx: &mut Context<'_>) -> Result<()> {
         unreachable!()
     };
     ctx.active()?;
+    provider_stop::no_replay(ctx.db, &ctx.team.id, *node)?;
     ctx.undecided(*node)?;
     let mut n = ctx.live_node(*node)?;
+    if n.source == NodeSource::Planned {
+        return Err(invalid("Approved plan changes require a logged plan edit."));
+    }
     // Route places a task for the lead; a stage's role is its pipeline's
     // and its member is chosen by the hand-out (zerus-63rru.84). Whatever
     // its state, the stage's own paths are Reassign and the person's
@@ -267,12 +279,8 @@ fn validate_deps(ctx: &Context<'_>, node: u32, deps: &[Dep]) -> Result<()> {
         {
             return Err(invalid("Missing, repeated or self dependency."));
         }
-        let cycle:bool=ctx.db.query_row("WITH RECURSIVE ancestors(id) AS (SELECT dependency FROM dependencies WHERE team=?1 AND node=?2 UNION SELECT d.dependency FROM dependencies d JOIN ancestors a ON d.node=a.id WHERE d.team=?1) SELECT EXISTS(SELECT 1 FROM ancestors WHERE id=?3)",params![ctx.team.id,d.node,node],|r|r.get(0)).map_err(storage)?;
-        if cycle {
-            return Err(Problem::new(code::DEPENDENCY_CYCLE, "Dependency cycle."));
-        }
     }
-    Ok(())
+    dependency_graph::check(ctx, node, deps)
 }
 /// An explicit hold belongs to who set it, the person or the lead: no
 /// decision, settlement, outcome or hand-back clears it, and the node still
@@ -301,6 +309,7 @@ pub(super) fn release(ctx: &mut Context<'_>) -> Result<()> {
         unreachable!()
     };
     ctx.active()?;
+    provider_stop::no_replay(ctx.db, &ctx.team.id, *node)?;
     ctx.undecided(*node)?;
     ctx.live_node(*node)?;
     let owner = rows::hold_owner(ctx.db, &ctx.team.id, *node)?;

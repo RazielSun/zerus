@@ -22,11 +22,15 @@ pub(super) fn ring(
     seen: Option<&Presence>,
     now: i64,
 ) -> Result<Option<Rung>> {
-    ledger.interrupted(&team.id)?;
+    ledger.interrupted(&team.id, epoch)?;
     let (Some(p), Some(session)) = (seen.filter(|p| p.idle()), lead.session.as_ref()) else {
         return Ok(None);
     };
-    if team.status != TeamStatus::Running || lead.state != MemberState::Active {
+    if !(team.status == TeamStatus::Running
+        || (team.status == TeamStatus::Planning
+            && store.planning(&team.id)?.is_some_and(|p| !p.paused)))
+        || lead.state != MemberState::Active
+    {
         return Ok(None);
     }
     let Some(view) = store.inbox_view(&team.id)? else {
@@ -40,8 +44,15 @@ pub(super) fn ring(
         conversation: &p.conversation,
     };
     let interval = i64::from(team.settings.timers.inbox_interval_seconds) * 1000;
-    let Some(reserved) = ledger.reserve(&binding, view.newest, view.open, interval, epoch, now)?
-    else {
+    let Some(reserved) = ledger.reserve(
+        &binding,
+        view.newest_ordinary,
+        view.open,
+        view.newest_person_message,
+        interval,
+        epoch,
+        now,
+    )? else {
         return Ok(None);
     };
     let ring = Ring {
@@ -51,12 +62,14 @@ pub(super) fn ring(
             member: lead.id.clone(),
             session: session.clone(),
             after: reserved.after,
+            person_range: reserved.person_range,
         }),
         agent: lead.agent.clone(),
         name: p.name.clone(),
         run: p.run.clone(),
         conversation: p.conversation.clone(),
         text: text(view.open, &team.id),
+        only_when_idle: reserved.person_range.is_some(),
     };
     let rung = effects.ring(store, &ring);
     ledger.settle(&reserved.id, &rung)?;

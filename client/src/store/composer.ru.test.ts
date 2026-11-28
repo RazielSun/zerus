@@ -11,7 +11,10 @@ vi.mock("../i18n", async (original) => {
 const { statusLine, DRAFTS_NOT_RECORDED } = await import("./composer");
 
 const RUST = import.meta.glob("../../core/src/drafts.rs", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
-const view = (status: string) => ({ status, status_error: true, session_status: "", session_status_error: false, unavailable_reason: "", waiting: null }) as unknown as ComposerView;
+const view = (status: string) => ({
+  status, status_error: true, session_status: "", session_status_error: false,
+  unavailable_reason: "", waiting: null, text: "", attachments: [],
+}) as unknown as ComposerView;
 
 describe("the draft store's refused-save error", () => {
   it("is the core constant, word for word", () => {
@@ -23,4 +26,9 @@ describe("the draft store's refused-save error", () => {
     expect(statusLine(view(DRAFTS_NOT_RECORDED), undefined, false).text).toContain("Повторить попытку");
     expect(statusLine(view("Could not save the draft: disk full"), undefined, false)).toEqual({ text: "Could not save the draft: disk full", error: true });
   });
+});
+
+it("shows the native Codex queue acknowledgement in Russian", () => {
+  const accepted = { ...view("Queued in Codex"), status_error: false };
+  expect(statusLine(accepted, undefined, false)).toEqual({ text: "В очереди Codex", error: false });
 });

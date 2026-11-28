@@ -19,7 +19,7 @@ pub(crate) fn native_doorbell_for_test(config: &crate::config::Config, gate: cra
     let machine = text("machine");
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut native = native::Native { config, machine:&machine, stop:&stop };
-    let ring = Ring { id:text("request_id"), gate, agent:"dsh".into(), name:text("name"), run:text("run_id"), conversation:text("conversation_id"), text:text("text") };
+    let ring = Ring { only_when_idle:false, id:text("request_id"), gate, agent:"dsh".into(), name:text("name"), run:text("run_id"), conversation:text("conversation_id"), text:text("text") };
     let store = crate::teams::store::Store::open(&config.state).unwrap();
     let program = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/hgs");
     assert!(program.exists(), "Build the private worktree's hgs before the reviewed doorbell test");
@@ -76,7 +76,11 @@ impl Timers {
         now: i64,
     ) -> Result<()> {
         store.refresh()?;
-        let team = store.team(id)?.filter(|t| t.status == TeamStatus::Running);
+        let planning = store.planning(id)?;
+        let team = store.team(id)?.filter(|t| {
+            t.status == TeamStatus::Running
+                || (t.status == TeamStatus::Planning && planning.is_some_and(|p| !p.paused))
+        });
         let Some(team) = team else {
             // A pause or a stop restarts every count the service keeps.
             self.memory.forget(id);
@@ -97,7 +101,9 @@ impl Timers {
         }
         self.memory.members(&team.id, &seen, now);
         let quiet = self.memory.lead(&team.id, lead.as_ref(), now);
-        fire::step(store, &mut self.memory, &team, quiet, now)?;
+        if team.status == TeamStatus::Running {
+            fire::step(store, &mut self.memory, &team, quiet, now)?;
+        }
         let Some(member) = roster.iter().find(|m| m.id == team.lead) else {
             return Ok(());
         };

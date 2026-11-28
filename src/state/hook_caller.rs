@@ -108,14 +108,16 @@ fn admit_with(record: &Value, alive: fn(&Value) -> bool) -> Result<Caller> {
             && old_start
             && record.get("run_identity_version").is_none();
         match dsh::host_check() {
-            dsh::HostCheck::Under => {
-                return Err(refused("a resident DeepSeek host owns this process tree"))
+            dsh::HostCheck::Under | dsh::HostCheck::Unregistered => {
+                return Err(refused("a resident DeepSeek host owns this process tree"));
             }
             dsh::HostCheck::Unverified(reason) if !legacy => return Err(refused(&reason)),
             _ => {}
         }
         if legacy {
-            eprintln!("hgs: legacy Claude hook record has no PID/start pin; retaining existing hook behavior without caller proof");
+            eprintln!(
+                "hgs: legacy Claude hook record has no PID/start pin; retaining existing hook behavior without caller proof"
+            );
             return Ok(Caller {
                 authority: Authority::Legacy,
             });
@@ -195,6 +197,15 @@ pub(super) fn background(pid: u32) -> Result<Caller> {
 }
 
 impl Caller {
+    /// A continued background job may legitimately report to its owning
+    /// window, while its scheduler belongs to a different native process.
+    pub(super) fn foreground_claude(&self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        { matches!(self.authority, Authority::Native { background: false, .. }) }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        { true }
+    }
+
     pub(super) fn bind_owner(&mut self, record: &Value) -> Result<()> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Authority::Native {

@@ -4,6 +4,8 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 
+pub(super) mod listing_scope;
+
 // Read-only selected-slot source fences for saved Resume, Start fresh and terminal Fork.
 pub(super) mod selected_source;
 #[cfg(test)]
@@ -40,6 +42,11 @@ pub(super) fn private_dir(path: &Path) -> Result<()> {
 
 pub(super) fn absolute_root() -> Result<PathBuf> {
     private_dir(&root())?;
+    existing_absolute_root()
+}
+
+/// Canonical state location for reads that must not create a withdrawn root.
+pub(super) fn existing_absolute_root() -> Result<PathBuf> {
     crate::platform::canonical(root()).map_err(|e| e.to_string())
 }
 
@@ -91,6 +98,14 @@ fn refuse_picker_io() -> Result<()> {
 }
 
 pub(super) fn atomic(path: &Path, contents: &str) -> Result<()> {
+    atomic_observed(path, contents, None)
+}
+
+pub(super) fn atomic_observed(
+    path: &Path,
+    contents: &str,
+    mut publication: Option<&mut super::listing_metadata::Publication>,
+) -> Result<()> {
     refuse_picker_io()?;
     let parent = path.parent().ok_or("cannot write file without parent")?;
     cut_write()?;
@@ -102,8 +117,19 @@ pub(super) fn atomic(path: &Path, contents: &str) -> Result<()> {
     temp.write_all(contents.as_bytes())
         .map_err(|e| e.to_string())?;
     temp.as_file().sync_all().map_err(|e| e.to_string())?;
-    crate::platform::persist(temp, path).map_err(|e| e.to_string())?;
-    crate::platform::sync_dir(parent).map_err(|e| e.to_string())
+    if let Some(p) = publication.as_deref_mut() {
+        p.staged(temp.as_file());
+    }
+    let file = crate::platform::persist(temp, path).map_err(|e| e.to_string())?;
+    if let Some(p) = publication {
+        crate::platform::sync_dir(parent).map_err(|e| e.to_string())?;
+        p.published(file);
+        Ok(())
+    } else {
+        // Keep the original non-observed descriptor lifetime and I/O sequence.
+        drop(file);
+        crate::platform::sync_dir(parent).map_err(|e| e.to_string())
+    }
 }
 
 pub(super) type Guard = crate::platform::FileLock;
@@ -114,10 +140,18 @@ pub(super) fn lock(path: Option<&Path>) -> Result<Guard> {
     let path = path.unwrap_or(&default);
     private_dir(path.parent().ok_or("invalid lock path")?)?;
     let file = lock_file(path)?;
-    let guard = Guard::exclusive(file).map_err(|e| e.to_string())?;
+    let guard = if let Some(deadline) = listing_scope::deadline() {
+        lock_open_until(file, deadline)?.ok_or_else(listing_scope::refuse)?
+    } else {
+        Guard::exclusive(file).map_err(|error| error.to_string())?
+    };
     if path == default {
+        if listing_scope::active() {
+            worktree_lock::listing_ready()?;
+        }
         rename::recover_locked()?;
         rename::sync_legacy_locked()?;
+        listing_scope::check()?;
         worktree_lock::recover_locked();
     }
     Ok(guard)
@@ -140,7 +174,7 @@ pub(super) fn existing_lock_until(path: &Path, deadline: std::time::Instant) -> 
     lock_open_until(parent.existing_private_lock(name)?, deadline)
 }
 
-fn lock_open_until(file: fs::File, deadline: std::time::Instant) -> Result<Option<Guard>> {
+pub(super) fn lock_open_until(file: fs::File, deadline: std::time::Instant) -> Result<Option<Guard>> {
     loop {
         match file.try_lock_exclusive() {
             Ok(()) => return Ok(Some(Guard::held(file))),
@@ -155,9 +189,15 @@ fn lock_open_until(file: fs::File, deadline: std::time::Instant) -> Result<Optio
 /// lifecycle cleanup. Never turn a busy writer into an unbounded archive exit.
 pub(super) fn writer_until(deadline: std::time::Instant) -> Result<Option<Guard>> {
     private_dir(&root())?;
-    let Some(guard) = lock_until(&root().join(".lock"), deadline)? else { return Ok(None); };
+    let Some(guard) = lock_until(&root().join(".lock"), deadline)? else {
+        return Ok(None);
+    };
+    if listing_scope::active() {
+        worktree_lock::listing_ready()?;
+    }
     rename::recover_locked()?;
     rename::sync_legacy_locked()?;
+    listing_scope::check()?;
     worktree_lock::recover_locked();
     Ok(Some(guard))
 }
@@ -251,6 +291,9 @@ pub(crate) fn is_id_layout_record(record: &Value, id: &str) -> bool {
 ///   reach a session whose label has no first holder.
 pub(super) fn record_path(name: &str) -> PathBuf {
     if let Some(path) = selected_id_path(name) {
+        return path;
+    }
+    if let Some(path) = listing_scope::route(name) {
         return path;
     }
     let label = label_record_path(name);
@@ -359,7 +402,7 @@ pub(super) fn read_selected_metadata(name: &str) -> Result<Value> {
     read_metadata_at(&record_path(name), name)
 }
 
-fn read_metadata_at(path: &Path, name: &str) -> Result<Value> {
+pub(super) fn read_metadata_at(path: &Path, name: &str) -> Result<Value> {
     let bytes = record_bytes(path, Some(ID_RECORD_BYTES)).map_err(|e| not_found(name, e))?;
     let record = verify_metadata_at(path, name, &bytes)?;
     session_id::verify(&record)?;
@@ -369,13 +412,19 @@ fn read_metadata_at(path: &Path, name: &str) -> Result<Value> {
 /// Structural proof for bytes retained by recovery's original read. Selection
 /// is checked by public metadata readers; it never leaks into a different
 /// historical transaction through ambient caller state.
+pub(super) fn binding_agent(record: &Value) -> bool {
+    let agent = string(record, "agent");
+    AGENTS.contains(&agent)
+        || retired_agy::identity(record)
+}
+
 pub(super) fn verify_metadata_at(path: &Path, name: &str, bytes: &[u8]) -> Result<Value> {
     let record: Value =
         serde_json::from_slice(bytes).map_err(|e| format!("{name}: invalid saved binding: {e}"))?;
     if !record.is_object()
         || record["version"] != 1
         || string(&record, "name") != name
-        || !AGENTS.contains(&string(&record, "agent"))
+        || !binding_agent(&record)
     {
         return Err(format!("{name}: invalid saved binding"));
     }
@@ -402,6 +451,9 @@ fn in_sessions(path: &Path) -> bool {
 /// regular file and stops at its bound (#1437 review): a lock-free scan must
 /// not hang on what it finds there.
 fn record_bytes(path: &Path, limit: Option<u64>) -> io::Result<Vec<u8>> {
+    if let Some(result) = listing_scope::read(path) {
+        return result;
+    }
     let retiring = limit.is_some();
     let Some(limit) = limit.or(in_sessions(path).then_some(ID_RECORD_BYTES)) else {
         return fs::read(path);
@@ -479,13 +531,13 @@ fn read_at(path: &Path, name: &str, limit: Option<u64>) -> Result<Value> {
 }
 
 /// The record in `bytes`, read from `path` as `name`, verified.
-fn verify_at(path: &Path, name: &str, bytes: &[u8]) -> Result<Value> {
+pub(super) fn verify_at(path: &Path, name: &str, bytes: &[u8]) -> Result<Value> {
     let mut record: Value = serde_json::from_slice(bytes)
         .map_err(|e| format!("{name}: invalid saved binding: {e}"))?;
     if !record.is_object()
         || record["version"] != 1
         || string(&record, "name") != name
-        || !AGENTS.contains(&string(&record, "agent"))
+        || !binding_agent(&record)
     {
         return Err(format!("{name}: invalid saved binding"));
     }
@@ -670,16 +722,34 @@ pub(super) fn publish_new_id(_writer: &Guard, record: &mut Value) -> Result<()> 
     }
     #[cfg(all(test, unix))]
     if let Some(hook) = BEFORE_NEW_ID.with(|hook| hook.borrow_mut().take()) {hook();}
-    state.verify()?; directory.verify()?; label_directory.verify()?;
-    if crate::platform::canonical(root()).map_err(|e| e.to_string())? != state.path {
-        return Err("The selected state root changed before ID publication".into());
-    }
-    if let Some(protection) = &protection {protection.verify()?;}
-    #[cfg(unix)]
-    if let Some(input) = &fresh_input {input.verify()?;}
-    cut_write()?;
-    directory.write_new(&format!("{id}.json"),bytes.as_bytes())?;
-    crate::platform::sync_dir(&directory.path).map_err(|e| e.to_string())?;
+    super::listing_metadata::write_at(
+        &state.path,
+        &directory.path.join(format!("{id}.json")),
+        &published,
+        |publication| {
+            state.verify()?;
+            directory.verify()?;
+            label_directory.verify()?;
+            if crate::platform::canonical(root()).map_err(|e| e.to_string())? != state.path {
+                return Err("The selected state root changed before ID publication".into());
+            }
+            if let Some(protection) = &protection {
+                protection.verify()?;
+            }
+            #[cfg(unix)]
+            if let Some(input) = &fresh_input {
+                input.verify()?;
+            }
+            cut_write()?;
+            super::listing_metadata::Publication::write_new(
+                publication,
+                &directory,
+                &format!("{id}.json"),
+                bytes.as_bytes(),
+            )?;
+            crate::platform::sync_dir(&directory.path).map_err(|e| e.to_string())
+        },
+    )?;
     state.verify()?; directory.verify()?; label_directory.verify()?;
     if crate::platform::canonical(root()).map_err(|e| e.to_string())? != state.path {
         return Err("The selected state root changed after ID publication".into());
@@ -698,10 +768,14 @@ pub(super) fn atomic_record(path: &Path, record: &mut Value) -> Result<()> {
     processes::compact(record);
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     super::process_index_writer::write_at(&root(), path, record, |record| {
-        atomic(path, &format!("{record}\n"))
+        super::listing_metadata::write_at(&root(), path, record, |publication| {
+            atomic_observed(path, &format!("{record}\n"), publication)
+        })
     })?;
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    atomic(path, &format!("{record}\n"))?;
+    super::listing_metadata::write_at(&root(), path, record, |publication| {
+        atomic_observed(path, &format!("{record}\n"), publication)
+    })?;
     super::archive_references::note(path, record);
     Ok(())
 }
@@ -777,6 +851,9 @@ fn is_record_path(path: &Path) -> bool {
 }
 
 pub(super) fn records() -> Result<Vec<Value>> {
+    if listing_scope::active() {
+        return Err(listing_scope::refuse());
+    }
     if !root().exists() {
         return Ok(Vec::new());
     }
@@ -1003,16 +1080,35 @@ pub(super) fn runner_executable() -> Result<String> {
 
 #[cfg(unix)]
 pub(super) fn runner_executable() -> Result<String> {
-    if let Some(executable) = nonempty_env("HGS_EXECUTABLE") {
+    runner_executable_from(nonempty_env("HGS_EXECUTABLE"), std::env::current_exe())
+}
+
+/// [`runner_executable`] from an explicit `HGS_EXECUTABLE` and this process's
+/// own image. Only an existing executable file is ever named (zerus-5sl7r):
+/// an image without one, such as the desktop service's pinned memfd copy
+/// (`/memfd:… (deleted)`) or an installed file replaced since this process
+/// started (`… (deleted)`), would put a name no terminal can run into its
+/// command, so the launch is refused before anything starts.
+#[cfg(unix)]
+fn runner_executable_from(
+    explicit: Option<String>,
+    current: std::io::Result<PathBuf>,
+) -> Result<String> {
+    if let Some(executable) = explicit {
         let path = Path::new(&executable);
         if path.is_absolute() && crate::platform::executable(path) {
             return Ok(executable);
         }
     }
-    Ok(std::env::current_exe()
-        .map_err(|error| error.to_string())?
-        .to_string_lossy()
-        .into_owned())
+    let current = current.map_err(|error| error.to_string())?;
+    if !current.is_absolute() || !crate::platform::executable(&current) {
+        return Err(format!(
+            "This hgs runs from an image with no installed file ({}); nothing was started. \
+             Set HGS_EXECUTABLE to the installed hgs",
+            current.display()
+        ));
+    }
+    Ok(current.to_string_lossy().into_owned())
 }
 
 /// The pane command of a tracked session started from its saved `record`
@@ -1135,6 +1231,62 @@ mod agent_hint_tests {
             #[cfg(windows)]
             assert_eq!(&command[..3], &["/stable/hgs", "--run", "0"]);
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod runner_executable_tests {
+    use super::*;
+
+    /// zerus-5sl7r: a session-resume child of the desktop service runs the
+    /// service's pinned memfd copy, whose `/proc/self/exe` names no file.
+    /// Its terminal command must never carry that name: without an explicit
+    /// installed path the launch is refused before it starts; with one, that
+    /// path is named.
+    #[test]
+    fn an_image_without_an_installed_file_is_never_named_to_a_terminal() {
+        let dir = tempfile::tempdir().unwrap();
+        let installed = dir.path().join("hgs");
+        std::fs::write(&installed, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(
+            &installed,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let replaced = format!("{} (deleted)", installed.display());
+        for pathless in [
+            "/memfd:zerus-helper-image (deleted)",
+            &replaced,
+            "relative/hgs",
+        ] {
+            let refused = runner_executable_from(None, Ok(PathBuf::from(pathless))).unwrap_err();
+            assert!(refused.contains("nothing was started"), "{refused}");
+            assert!(refused.contains(pathless), "{refused}");
+            // An unusable explicit name does not rescue it either.
+            for explicit in ["", "relative/hgs", "/nonexistent/hgs"] {
+                assert!(
+                    runner_executable_from(Some(explicit.into()), Ok(PathBuf::from(pathless)))
+                        .is_err()
+                );
+            }
+            // The service names the pin's installed source: that is used.
+            assert_eq!(
+                runner_executable_from(
+                    Some(installed.display().to_string()),
+                    Ok(PathBuf::from(pathless))
+                ),
+                Ok(installed.display().to_string())
+            );
+        }
+        // An ordinary installed image keeps today's answer.
+        assert_eq!(
+            runner_executable_from(None, Ok(installed.clone())),
+            Ok(installed.display().to_string())
+        );
+        let plain = dir.path().join("plain");
+        std::fs::write(&plain, "data").unwrap();
+        assert!(runner_executable_from(None, Ok(plain)).is_err());
+        assert!(runner_executable_from(None, Err(std::io::ErrorKind::NotFound.into())).is_err());
     }
 }
 

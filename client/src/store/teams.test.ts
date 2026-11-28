@@ -1,3 +1,4 @@
+import observedPhaseView from "../../core/src/teams/fixtures/observed-phase-view.json";
 import { describe, expect, it } from "vitest";
 import { createTeams, newRequestId, type TeamCall, type TeamCatalogTemplate, type TeamFollow, type TeamOutcome, type TeamsTransport, type TeamView } from "./teams";
 import { catalog, teamView, TEAM_ID } from "../ui/teams/fixtures";
@@ -184,4 +185,120 @@ describe("the Teams store", () => {
     for (let n = 0; n < 128; n++) expect(teams.teamOfSession({ ...identity, launchId: `00000000-0000-4000-9000-${String(n).padStart(12, "0")}` })).toEqual({ state: "none" });
     expect(teams.listPages()).toHaveLength(1);
   });
+});
+
+// Product-written list pages, including the final empty EOF page. Their Rust
+// producer pins the wire cursors and core views in teams_screen.rs.
+import screenFixture from "../ui/screens/fixtures/teams-screen.json";
+import type { TeamList } from "./teams";
+const screenPages = screenFixture.pages as unknown as TeamList[];
+
+it("keeps one selected browser page beyond the lookup cache and ignores a late prior page", async () => {
+  const { transport, calls } = fake(), teams = createTeams(transport);
+  const apply = (page: TeamList) => teams.apply([entry("list", "list", page)]);
+  apply(screenPages[0]);
+  for (const page of screenPages.slice(1)) { await teams.page("list", page.after!); apply(page); }
+  expect(teams.listPages()).toHaveLength(5);
+  expect(teams.listPage()).toEqual(screenPages.at(-1));
+  await teams.firstListPage();
+  apply(screenPages[0]); apply(screenPages[6]);
+  expect(calls.pages.at(-1)).toEqual(["list", null]);
+  expect(teams.listPage()).toEqual(screenPages[0]);
+  expect(teams.list()).toEqual(screenPages[0]);
+});
+
+it("releases an interrupted lookup request when the browser resets its cursor", async () => {
+  const { transport, calls } = fake(), teams = createTeams(transport);
+  teams.apply([entry("list", "list", screenPages[0])]);
+  const ref = screenPages[1].teams[0].lead_session!;
+  const identity = { machine: ref.machine, launchId: ref.session_id.slice("launch_id:".length), runId: null };
+  expect(teams.teamOfSession(identity)).toMatchObject({ state: "unknown" });
+  expect(calls.pages.at(-1)).toEqual(["list", screenPages[0].next]);
+  await teams.firstListPage();
+  teams.apply([entry("list", "list", screenPages[0])]);
+  calls.pages.length = 0;
+  teams.teamOfSession(identity);
+  expect(calls.pages).toEqual([["list", screenPages[0].next]]);
+});
+
+it("restores the selected list cursor after a transport refusal", async () => {
+  const { transport, calls } = fake(), teams = createTeams(transport);
+  teams.apply([entry("list", "list", screenPages[0])]);
+  transport.page = async () => { throw new Error("private fixture refusal"); };
+  await expect(teams.page("list", screenPages[0].next)).rejects.toThrow("private fixture refusal");
+  transport.page = async (key, cursor) => { calls.pages.push([key, cursor]); };
+  await teams.firstListPage(); expect(calls.pages).toEqual([]);
+  teams.apply([entry("list", "list", screenPages[0])]);
+  expect(teams.listPage()).toEqual(screenPages[0]);
+});
+
+it("restores a retained browser page after the native reader has ended", async () => {
+  const { transport, calls } = fake(), teams = createTeams(transport);
+  teams.apply([entry("list", "list", screenPages[0])]);
+  await teams.page("list", screenPages[1].after!);
+  teams.apply([entry("list", "list", screenPages[1])]);
+  teams.apply([entry("list", "ended", {})]);
+  calls.pages.length = 0;
+  await teams.firstListPage();
+  expect(calls.pages).toEqual([["list", null]]);
+});
+
+it("drops an observed page from the actual team batch when the core retires it", async () => {
+  const { transport } = fake(); const store = createTeams(transport);
+  await store.openTeam(TEAM_ID);
+  const view = structuredClone(teamView);
+  const producer = (await import("../../core/src/teams/fixtures/observed-pane.json")).default;
+  view.plan = { epoch: 1, list: null, draft: null, selected: 0, list_failure: null, draft_failure: null, observed: producer as unknown as import("./observed-timing").ObservedPane };
+  store.apply([entry(`team:${TEAM_ID}`, "team", view)]); expect(store.team()?.plan?.observed).toBeDefined();
+  store.apply([entry(`team:${TEAM_ID}`, "team", { ...view, plan: { ...view.plan, observed: undefined } })]);
+  expect(store.team()?.plan?.observed).toBeUndefined();
+});
+
+// Product Root -> Core/Batch fixture, synthetic failed transport response.
+it("a failed team read clears observation eligibility while retaining the shown team", async () => {
+  const { transport } = fake();
+  const teams = createTeams(transport);
+  const view = structuredClone(observedPhaseView) as unknown as TeamView;
+  await teams.openTeam(view.bar.id);
+  teams.apply([entry(`team:${view.bar.id}`, "team", view)]);
+  expect(teams.team()?.plan?.observed).not.toBeNull();
+  teams.apply([entry(`team:${view.bar.id}`, "failed", { code: "storage_error", message: "Selected source unavailable" })]);
+  expect(teams.team()?.bar.id).toBe(view.bar.id);
+  expect(teams.team()?.plan?.observed).toBeNull();
+  expect(teams.failure()?.message).toBe("Selected source unavailable");
+});
+
+it("borrows a bounded Team view without publishing or keeping it as the selected Team", async () => {
+  const { transport, calls } = fake();
+  const teams = createTeams(transport);
+  const snapshot = teams.readTeamSnapshot(TEAM_ID);
+  expect(calls.follow.at(-1)).toEqual({ list: true, waiting: true, team: TEAM_ID });
+  teams.apply([entry("team:" + TEAM_ID, "team", teamView)]);
+  expect(await snapshot).toMatchObject({ bar: { id: TEAM_ID }, revision: teamView.revision });
+  expect(teams.team()).toBeUndefined();
+  expect(teams.followed()).toBeUndefined();
+  expect(calls.follow.at(-1)).toEqual({ list: true, waiting: true, team: null });
+});
+
+
+it("keeps a failed Team page visible but borrows only a fresh exact revision", async () => {
+  const { transport, calls } = fake();
+  const teams = createTeams(transport);
+  const key = `team:${TEAM_ID}`, before = { ...teamView, revision: 9 };
+  await teams.openTeam(TEAM_ID);
+  teams.apply([entry(key, "team", before)]);
+  teams.apply([entry(key, "failed", { code: "storage_error", message: "Selected source unavailable" })]);
+  expect(teams.team()?.revision).toBe(9);
+  expect(teams.currentTeam()).toBeUndefined();
+
+  let complete = false;
+  const refresh = teams.readTeamSnapshot(TEAM_ID, 10).then(view => { complete = true; return view; });
+  expect(calls.follow.filter(follow => follow.team === TEAM_ID)).toHaveLength(2);
+  teams.apply([entry(key, "team", before)]);
+  await Promise.resolve();
+  expect(complete).toBe(false);
+  teams.apply([entry(key, "team", { ...before, revision: 10 })]);
+  expect(await refresh).toMatchObject({ revision: 10 });
+  expect(teams.currentTeam()?.revision).toBe(10);
+  expect(teams.readFailureFor(key)).toBeNull();
 });

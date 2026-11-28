@@ -28,16 +28,40 @@ const MESSAGE_CHARS: usize = 2000;
 /// One read of the team store.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TeamRead {
+    Observed {
+        team: String,
+        phase: u32,
+        node: Option<u32>,
+        window_ms: u64,
+        after: Option<String>,
+    },
+    Phases {
+        team: String,
+        after: Option<String>,
+    },
+    Draft {
+        team: String,
+        phase: u32,
+    },
     /// `team list`: the teams of this computer, newest first.
-    List { after: Option<String> },
+    List {
+        after: Option<String>,
+    },
     /// `team status --team ID`: one team, its members and its counts, without
     /// its bundle.
-    Status { team: String },
+    Status {
+        team: String,
+    },
     /// `team queue --team ID`: one page of the team's queue and plan nodes.
-    Queue { team: String, after: Option<String> },
+    Queue {
+        team: String,
+        after: Option<String>,
+    },
     /// `team waiting`: one page of the open owner cards of every team of this
     /// computer, oldest first.
-    Waiting { after: Option<String> },
+    Waiting {
+        after: Option<String>,
+    },
 }
 
 impl TeamRead {
@@ -48,13 +72,20 @@ impl TeamRead {
             Self::Status { .. } => "status",
             Self::Queue { .. } => "queue",
             Self::Waiting { .. } => "waiting",
+            Self::Phases { .. } => "phases",
+            Self::Draft { .. } => "phase",
+            Self::Observed { .. } => "observed",
         }
     }
 
     /// The team the read is about, if it is about one.
     pub fn team(&self) -> Option<&str> {
         match self {
-            Self::Status { team } | Self::Queue { team, .. } => Some(team),
+            Self::Status { team }
+            | Self::Queue { team, .. }
+            | Self::Phases { team, .. }
+            | Self::Draft { team, .. }
+            | Self::Observed { team, .. } => Some(team),
             Self::List { .. } | Self::Waiting { .. } => None,
         }
     }
@@ -62,10 +93,12 @@ impl TeamRead {
     /// The page cursor the read carries, if any.
     pub fn after(&self) -> Option<&str> {
         match self {
-            Self::List { after } | Self::Waiting { after } | Self::Queue { after, .. } => {
-                after.as_deref()
-            }
-            Self::Status { .. } => None,
+            Self::List { after }
+            | Self::Waiting { after }
+            | Self::Queue { after, .. }
+            | Self::Phases { after, .. }
+            | Self::Observed { after, .. } => after.as_deref(),
+            Self::Status { .. } | Self::Draft { .. } => None,
         }
     }
 
@@ -74,19 +107,57 @@ impl TeamRead {
     pub fn args(&self) -> Result<Vec<String>, TeamError> {
         let mut args = vec!["team".to_owned(), self.op().to_owned()];
         match self {
+            Self::Observed {
+                team,
+                phase,
+                node,
+                window_ms,
+                after,
+            } => {
+                if !valid_team(team)
+                    || !(1..=super::observed_timing::MAX_WINDOW_MS).contains(window_ms)
+                {
+                    return Err(TeamError::Failed {
+                        message: "Not an observation scope.".into(),
+                    });
+                }
+                args.extend([
+                    "--team".into(),
+                    team.clone(),
+                    "--phase".into(),
+                    phase.to_string(),
+                    "--window-ms".into(),
+                    window_ms.to_string(),
+                    "--limit".into(),
+                    PAGE.to_string(),
+                ]);
+                if let Some(node) = node {
+                    args.extend(["--node".into(), node.to_string()]);
+                }
+                push_after_bounded(
+                    &mut args,
+                    after.as_deref(),
+                    super::observed_timing::MAX_CURSOR_BYTES,
+                )?;
+            }
             Self::List { after } => {
                 args.extend(["--limit".to_owned(), PAGE.to_string()]);
                 push_after(&mut args, after.as_deref())?;
             }
-            Self::Status { team } => {
+            Self::Status { team } | Self::Draft { team, .. } => {
                 if !valid_team(team) {
                     return Err(TeamError::Failed {
                         message: "Not a team id.".into(),
                     });
                 }
                 args.extend(["--team".to_owned(), team.clone()]);
+                if let Self::Draft { phase, .. } = self {
+                    args.extend(["--phase".to_owned(), phase.to_string()]);
+                } else {
+                    args.push("--bundle".to_owned());
+                }
             }
-            Self::Queue { team, after } => {
+            Self::Queue { team, after } | Self::Phases { team, after } => {
                 if !valid_team(team) {
                     return Err(TeamError::Failed {
                         message: "Not a team id.".into(),
@@ -107,11 +178,18 @@ impl TeamRead {
 }
 
 fn push_after(args: &mut Vec<String>, after: Option<&str>) -> Result<(), TeamError> {
+    push_after_bounded(args, after, CURSOR_BYTES)
+}
+fn push_after_bounded(
+    args: &mut Vec<String>,
+    after: Option<&str>,
+    bound: usize,
+) -> Result<(), TeamError> {
     let Some(after) = after else {
         return Ok(());
     };
     if after.is_empty()
-        || after.len() > CURSOR_BYTES
+        || after.len() > bound
         || after.starts_with('-')
         || after.chars().any(|c| c.is_control() || c.is_whitespace())
     {
@@ -202,7 +280,7 @@ fn names_a_refusal(stdout: &[u8]) -> bool {
 }
 
 /// The standard output of a read, or why it gave none.
-fn output(exit: Exit) -> Result<Vec<u8>, TeamError> {
+pub(crate) fn output(exit: Exit) -> Result<Vec<u8>, TeamError> {
     match exit {
         Exit::Code {
             code: 0, stdout, ..
@@ -268,6 +346,11 @@ fn rows<'a>(value: &'a Value, read: &TeamRead) -> Result<&'a [Value], TeamError>
 /// Checks a reply: its exit, then the shape the read relies on.
 pub fn decode(read: &TeamRead, exit: Exit) -> Result<Value, TeamError> {
     let stdout = output(exit)?;
+    if matches!(read, TeamRead::Observed { .. })
+        && stdout.len() > super::observed_timing::MAX_PAGE_BYTES
+    {
+        return Err(invalid("The observation reply exceeds its bound."));
+    }
     let value: Value =
         serde_json::from_slice(&stdout).map_err(|error| invalid(error.to_string()))?;
     if !value.is_object() {
@@ -291,6 +374,28 @@ pub fn decode(read: &TeamRead, exit: Exit) -> Result<Value, TeamError> {
         return Err(invalid("team reply gives no actor"));
     }
     match read {
+        TeamRead::Observed {
+            team,
+            phase,
+            node,
+            window_ms,
+            ..
+        } => {
+            super::observed_timing::decode(&value, team, *phase, *node, *window_ms)
+                .map_err(invalid)?;
+        }
+        TeamRead::Phases { team, .. } => {
+            if value.get("team").and_then(Value::as_str) != Some(team) {
+                return Err(invalid("phase list gives another team"));
+            }
+            super::view::phases::list(&value).map_err(invalid)?;
+        }
+        TeamRead::Draft { team, phase } => {
+            if value.get("team").and_then(Value::as_str) != Some(team) {
+                return Err(invalid("phase draft gives another team"));
+            }
+            super::view::phases::draft(&value, *phase).map_err(invalid)?;
+        }
         TeamRead::Status { team } => {
             let fits = value
                 .get("team")
@@ -387,7 +492,7 @@ mod tests {
     fn each_read_names_its_flags_and_one_page() {
         assert_eq!(
             TeamRead::Status { team: TEAM.into() }.args().unwrap(),
-            ["team", "status", "--team", TEAM, "--json"]
+            ["team", "status", "--team", TEAM, "--bundle", "--json"]
         );
         assert_eq!(
             TeamRead::Queue {

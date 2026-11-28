@@ -10,12 +10,13 @@ const f = vi.hoisted(() => ({
   choose: (_row: unknown) => {}, lookup: vi.fn(), close: vi.fn(), open: vi.fn(), run: vi.fn(), check: vi.fn(), dismiss: vi.fn(), clear: vi.fn(), probe: vi.fn(), hidden: vi.fn(),
   setBinding: (_value: TeamOfSession) => {}, setTeam: (_value: TeamView | undefined) => {}, setFailure: (_value: TeamFailure | null) => {}, setUnresolved: (_value: UnresolvedCall[]) => {},
 }));
-vi.mock("../../store/ui", async () => {
+vi.mock("../../store/ui", async (original) => {
   const { createSignal } = await import("solid-js");
   const [row, choose] = createSignal<ReturnType<typeof f.selected>>(); f.selected = row; f.choose = choose as typeof f.choose;
-  return { selected: row, page: () => "sessions", detailTab: () => "team", setPage: vi.fn(), setMenu: vi.fn(), menu: () => undefined };
+  return { ...await original<typeof import("../../store/ui")>(), selected: row, page: () => "sessions", detailTab: () => "team", setPage: vi.fn(), setMenu: vi.fn(), menu: () => undefined };
 });
-vi.mock("../../store/catalog", () => ({ agentKind: (agent: string) => agent }));
+vi.mock("../../store/taskNavigation", () => ({ openTask: vi.fn() }));
+vi.mock("../../store/catalog", () => ({ agentKind: (agent: string) => agent, catalog: { rows: {}, computers: {}, order: [] }, orderedRows: () => [], computerOffline: () => false }));
 vi.mock("../../store/machines", () => ({ machineCards: { workstation: { machine_id: "machine-1" } } }));
 vi.mock("../../store/teams", async () => {
   const { createSignal } = await import("solid-js");
@@ -23,13 +24,14 @@ vi.mock("../../store/teams", async () => {
   const [team, setTeam] = createSignal<TeamView>(); const [failure, setFailure] = createSignal<TeamFailure | null>(null); const [unresolved, setUnresolved] = createSignal<UnresolvedCall[]>([]);
   Object.assign(f, { setBinding, setTeam, setFailure, setUnresolved });
   return { newRequestId: () => "request-1", teams: {
-    probe: f.probe, hidden: f.hidden, teamOfSession: (identity: unknown) => { f.lookup(identity); return binding(); },
+    available: () => true, probe: f.probe, hidden: f.hidden, teamOfSession: (identity: unknown) => { f.lookup(identity); return binding(); },
     team, failure, failureFor: (source: string) => failure()?.source === source ? failure() : null, readFailureFor: (key: string) => failure()?.key === key ? failure() : null, unresolved,
     closeTeam: async () => { f.close(); setTeam(undefined); }, openTeam: async (id: string) => { f.open(id); },
     run: f.run, check: f.check, dismiss: f.dismiss, clearFailure: f.clear, busy: () => false, page: vi.fn(), confirmation: () => null, cancelConfirmation: vi.fn(),
   } };
 });
 vi.mock("../sessions/SessionCard", () => ({ AgentTile: () => null }));
+vi.mock("../../store/teamTaskIntake", () => ({ canDropTeamTask: () => false, requestTeamTask: vi.fn(), teamTaskBlocked: () => undefined, teamTaskDragOver: vi.fn(), teamTaskDrop: vi.fn() }));
 import { TeamTab } from "./TeamTab";
 let dispose: (() => void) | undefined;
 afterEach(() => { dispose?.(); dispose = undefined; f.choose(undefined); f.setBinding({ state: "unknown" }); f.setTeam(undefined); f.setFailure(null); f.setUnresolved([]); document.body.replaceChildren(); vi.clearAllMocks(); });
@@ -70,7 +72,10 @@ it("renders the asking view's failed outcome verbatim and fences late reasons fr
   host.querySelector<HTMLButtonElement>('[data-strip-action="pause"]')!.click();
   const source = f.run.mock.calls.at(-1)![1] as string;
   f.setFailure({ key: "action", code: "refused", message: "This member cannot be paused now.", source });
-  expect(host.querySelector("[data-team-action-failure]")?.textContent).toBe("This member cannot be paused now.");
+  expect(host.querySelector("[data-team-action-failure-message]")?.textContent).toBe("This member cannot be paused now.");
+  // zerus-uiy9p G10: Dismiss clears the asking view's own reason.
+  host.querySelector<HTMLButtonElement>("[data-team-action-failure-dismiss]")!.click();
+  expect(f.clear).toHaveBeenLastCalledWith(source);
   select("b"); expect(host.textContent).not.toContain("This member cannot be paused now.");
   f.setFailure({ key: "action", code: "refused", message: "Late refusal from a", source });
   expect(host.textContent).not.toContain("Late refusal from a");

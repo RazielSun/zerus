@@ -20,6 +20,10 @@ pub(super) use guarded::{
 };
 
 fn remove(path: &Path) -> Result<()> {
+    super::listing_metadata::remove_at(&root(), path, || remove_inner(path))
+}
+
+fn remove_inner(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Ok(()) => crate::platform::sync_dir(path.parent().ok_or("invalid state path")?)
             .map_err(|e| e.to_string()),
@@ -29,11 +33,18 @@ fn remove(path: &Path) -> Result<()> {
 }
 
 fn load(path: &Path) -> Result<Value> {
+    if let Some(bytes) = storage::listing_scope::read(path) {
+        return serde_json::from_slice(&bytes.map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string());
+    }
     serde_json::from_str(&fs::read_to_string(path).map_err(|e| e.to_string())?)
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn json_files(directory: &Path) -> Result<Vec<PathBuf>> {
+    if let Some(paths) = storage::listing_scope::paths(directory) {
+        return paths;
+    }
     if !directory.exists() {
         return Ok(Vec::new());
     }
@@ -125,6 +136,12 @@ pub(super) fn dispatch_scoped(args: &[String], dry: bool, scope: Option<&session
         let mut record = archive::read_archive(old, id)?;
         terminating::check_mutation(&record)?;
         if let Some(scope)=scope {scope.check(&record)?;}
+        if record["backend"] == "opencode" {
+            return Err("Restore the OpenCode conversation before renaming it".into());
+        }
+        if record["backend"] == "dsh" && dsh::retirement::restore_source_held(&record)? {
+            return Err(dsh::retirement::RESTORE_PENDING.into());
+        }
         if old != new && !dry {
             anchor(&mut record);
             record["name"] = json!(new);
@@ -133,7 +150,11 @@ pub(super) fn dispatch_scoped(args: &[String], dry: bool, scope: Option<&session
                 record.as_object_mut().unwrap().remove(key);
             }
             if let Some(scope)=scope {scope.changing();}
-            atomic_record(&archive::path(id)?, &mut record)?;
+            if record["backend"] == "dsh" {
+                dsh::native_archives::update_name(&record)?;
+            } else {
+                atomic_record(&archive::path(id)?, &mut record)?;
+            }
         }
         if let Some(scope)=scope {scope.result(new,string(&record,"run_id"),string(&record,"conversation_id"),Some(id));}
     } else {
@@ -416,6 +437,26 @@ pub(super) fn mirror_legacy(record: &Value) -> Result<()> {
     atomic_record(&path, &mut shadow)
 }
 
+/// A retained shadow can outlive its target. Under the writer lock, prove
+/// absence with bounded metadata reads when there is no terminal ID layout.
+/// A present or unreadable location still needs the ordinary resolver.
+fn absent_legacy_target(name: &str) -> bool {
+    let missing = |path: &Path| {
+        fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    };
+    let legacy = legacy_record_path(name);
+    let root = root();
+    if !missing(&root.join("sessions")) || !missing(&legacy) {
+        return false;
+    }
+    let bindings = root.join("bindings");
+    match fs::symlink_metadata(&bindings) {
+        Ok(directory) if directory.is_dir() => missing(&bindings.join(legacy.file_name().unwrap())),
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+        _ => false,
+    }
+}
+
 pub(super) fn sync_legacy_locked() -> Result<()> {
     for route in json_files(&root().join("name_routes"))? {
         let route = load(&route)?;
@@ -429,7 +470,10 @@ pub(super) fn sync_legacy_locked() -> Result<()> {
             return Err("invalid legacy rename shadow identity".into());
         }
         let name = string(&shadow, "rename_target");
-        if name.is_empty() || !record_path(name).exists() {
+        if name.is_empty()
+            || (storage::listing_scope::active() && absent_legacy_target(name))
+            || !record_path(name).exists()
+        {
             continue;
         }
         let mut record = read(name)?;

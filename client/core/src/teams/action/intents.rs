@@ -77,6 +77,7 @@ fn refused(request_id: &str, code: &str, detail: &str) -> Admission {
     Admission::Refused(TeamOutcome::Failed {
         detail: detail.to_owned(),
         code: code.to_owned(),
+        field: None,
         request_id: request_id.to_owned(),
     })
 }
@@ -391,12 +392,7 @@ mod tests {
         let mut intents = Intents::default();
         intents.admit(&call(ID));
         let confirmation = TeamOutcome::Confirm {
-            confirmation: crate::teams::action::Confirmation {
-                name: "teamStopConfirm".into(),
-                title: "Stop team?".into(),
-                text: "Stop it?".into(),
-                action: "Stop team".into(),
-            },
+            confirmation: TeamAction::Stop {}.confirmation("Orchard").unwrap(),
         };
         assert_eq!(
             intents.settle(&call(ID), confirmation.clone()),

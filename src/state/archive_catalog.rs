@@ -79,13 +79,36 @@ fn decode(q: &Query) -> Result<Cursor> {
     }
     Ok(c)
 }
-fn stamp(path: &Path) -> Result<String> {
+pub(super) fn stamp(path: &Path) -> Result<String> {
     let m = fs::metadata(path).map_err(|e| e.to_string())?;
     Ok(format!(
         "{}:{:?}",
         m.len(),
         m.modified().map_err(|e| e.to_string())?
     ))
+}
+pub(super) fn search_text(record: &Value) -> String {
+    [
+        "name",
+        "archive_id",
+        "agent",
+        "conversation_id",
+        "run_id",
+        "cwd",
+        "launch_dir",
+        "title",
+    ]
+    .iter()
+    .map(|key| {
+        if *key == "title" {
+            string(record, key).chars().take(1024).collect::<String>()
+        } else {
+            string(record, key).to_owned()
+        }
+    })
+    .collect::<Vec<_>>()
+    .join(" ")
+    .to_lowercase()
 }
 fn sql<T>(r: rusqlite::Result<T>) -> Result<T> {
     r.map_err(|e| format!("archive metadata index: {e}"))
@@ -94,179 +117,161 @@ fn sql<T>(r: rusqlite::Result<T>) -> Result<T> {
 #[cfg(all(test, unix))]
 std::thread_local! {
     pub(super) static BEFORE_METADATA_READ: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    static AFTER_PAGE_COUNT: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
 }
 
-pub(super) fn catalog() -> Result<Connection> {
-    private_dir(&root())?;
-    let mut db = sql(Connection::open(root().join("archive-catalog-v1.sqlite3")))?;
-    sql(db.execute_batch("CREATE TABLE IF NOT EXISTS catalog_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS archive_rows(id TEXT PRIMARY KEY,name TEXT NOT NULL,run TEXT NOT NULL,conversation TEXT NOT NULL,at REAL NOT NULL,search TEXT NOT NULL,stamp TEXT NOT NULL,seen TEXT NOT NULL);
-        CREATE INDEX IF NOT EXISTS archive_by_date ON archive_rows(at DESC,id DESC);
-        CREATE INDEX IF NOT EXISTS archive_identity ON archive_rows(name,run,conversation);"))?;
-    let reference_schema = archive_references::schema(&db)?;
-    sql(db.execute(
-        "INSERT OR IGNORE INTO catalog_meta VALUES('id',?)",
-        [uuid::Uuid::new_v4().to_string()],
-    ))?;
-    let directory = root().join("archives");
-    let current = if directory.exists() {
-        stamp(&directory)?
+mod refresh;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) use refresh::team_worker;
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) use refresh::team_worker_with_budget;
+pub(crate) const INCOMPLETE: &str = refresh::INCOMPLETE;
+pub(super) fn incomplete(error: &str) -> bool {
+    error.starts_with(INCOMPLETE) || error.starts_with("archive metadata index:")
+}
+
+/// One pinned SQLite read view for an identity lookup batch. Exact positives
+/// require native bodies; the first negative verifies complete compact coverage.
+/// Callers hold the state writer lock and reuse that proof for later lookups.
+pub(super) struct Catalog {
+    db: Connection,
+    directory: String,
+    complete: std::cell::Cell<bool>,
+}
+impl std::ops::Deref for Catalog {
+    type Target = Connection;
+    fn deref(&self) -> &Self::Target {
+        &self.db
+    }
+}
+impl Drop for Catalog {
+    fn drop(&mut self) {
+        let _ = self.db.execute_batch("ROLLBACK");
+    }
+}
+fn pin(db: Connection) -> Result<Catalog> {
+    pin_transaction(db, false)
+}
+fn pin_transaction(db: Connection, writing: bool) -> Result<Catalog> {
+    sql(db.execute_batch(if writing {
+        "BEGIN IMMEDIATE"
     } else {
-        "absent".into()
-    };
-    let prior: String = sql(db.query_row(
-        "SELECT COALESCE((SELECT value FROM catalog_meta WHERE key='stamp'),'')",
-        [],
-        |r| r.get(0),
-    ))?;
-    // Older executables update only the search stamp. Keep our reconciliation
-    // stamp separate so their refresh cannot hide owed reference maintenance.
-    let references: String = sql(db.query_row(
-        "SELECT COALESCE((SELECT value FROM catalog_meta WHERE key='archive_references_stamp'),'')",
-        [],
-        |r| r.get(0),
-    ))?;
-    if current == prior && current == references && reference_schema {
-        return Ok(db);
+        "BEGIN DEFERRED"
+    }))?;
+    if !refresh::ready(&db)? {
+        return Err(refresh::INCOMPLETE.into());
     }
-    let tx = sql(db.transaction())?;
-    let generation = uuid::Uuid::new_v4().to_string();
-    if directory.exists() {
-        for entry in fs::read_dir(&directory).map_err(|e| e.to_string())? {
-            let entry = entry.map_err(|e| e.to_string())?;
-            if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
-                continue;
-            }
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
-            let id = path.file_stem().and_then(|e| e.to_str()).unwrap_or("");
-            if uuid::Uuid::parse_str(id).is_err() {
-                continue;
-            }
-            // Restore coverage is independent of the search reader's label/ID
-            // selection and omission policy. Never rebuild it in cleanup.
-            if !archive_references::current(&tx,&path,id) {
-                let _=archive_references::reconcile(&tx,&path);
-            }
-            sql(tx.execute("UPDATE archive_references SET seen=? WHERE id=?",params![generation,id]))?;
-            let file_stamp = stamp(&path)?;
-            let unchanged = sql(tx.execute(
-                "UPDATE archive_rows SET seen=? WHERE id=? AND stamp=?",
-                params![generation, id, file_stamp],
-            ))? > 0;
-            if unchanged {
-                continue;
-            }
-            #[cfg(all(test, unix))]
-            BEFORE_METADATA_READ.with(|slot| {
-                if let Some(hook) = slot.take() {
-                    hook(&path);
-                }
-            });
-            let loaded = (|| -> Result<Value> {
-                let value = archive_references::read_metadata(&path)?;
-                archive::read_archive(string(&value, "name"), id)
-            })();
-            let record = match loaded {
-                Ok(r) => r,
-                Err(e) => {
-                    eprintln!("hgs: archive {id} omitted from catalog: {e}");
-                    continue;
-                }
-            };
-            let at = record["archived_at"]
-                .as_f64()
-                .filter(|n| n.is_finite() && *n >= 0.0 && *n < MAX_DATE as f64)
-                .unwrap_or(0.0);
-            let search = [
-                "name",
-                "archive_id",
-                "agent",
-                "conversation_id",
-                "run_id",
-                "cwd",
-                "launch_dir",
-                "title",
-            ]
-            .iter()
-            .map(|k| {
-                if *k == "title" {
-                    string(&record, k).chars().take(1024).collect::<String>()
-                } else {
-                    string(&record, k).to_owned()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase();
-            sql(tx.execute(
-                "INSERT OR REPLACE INTO archive_rows VALUES(?,?,?,?,?,?,?,?)",
-                params![
-                    id,
-                    string(&record, "name"),
-                    string(&record, "run_id"),
-                    string(&record, "conversation_id"),
-                    at,
-                    search,
-                    file_stamp,
-                    generation
-                ],
-            ))?;
-        }
+    Ok(Catalog {
+        db,
+        directory: refresh::directory()?,
+        complete: std::cell::Cell::new(false),
+    })
+}
+pub(super) fn catalog() -> Result<Catalog> {
+    let result = refresh::catalog().and_then(pin);
+    if result.is_err() {
+        refresh::request();
     }
-    sql(tx.execute("DELETE FROM archive_rows WHERE seen!=?", [&generation]))?;
-    sql(tx.execute("DELETE FROM archive_references WHERE seen!=?",[&generation]))?;
-    sql(tx.execute("DELETE FROM archive_reference_paths WHERE id NOT IN (SELECT id FROM archive_references)", []))?;
-    // Commit migration completeness with the rows, so an interrupted first
-    // reconciliation cannot leave an initialized-but-empty reference cache.
-    sql(tx.execute("INSERT OR REPLACE INTO catalog_meta VALUES('archive_references_v1','1')",[]))?;
-    sql(tx.execute(
-        "INSERT OR REPLACE INTO catalog_meta VALUES('archive_references_stamp',?)",
-        [&current],
-    ))?;
-    sql(tx.execute(
-        "INSERT OR REPLACE INTO catalog_meta VALUES('stamp',?)",
-        [current],
-    ))?;
-    sql(tx.commit())?;
-    Ok(db)
+    result
 }
-pub(super) fn contains(db: &Connection, record: &Value) -> Result<bool> {
-    sql(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM archive_rows WHERE name=? AND run=? AND conversation=?)",
-        params![
-            string(record, "name"),
-            string(record, "run_id"),
-            string(record, "conversation_id")
-        ],
-        |r| r.get(0),
-    ))
+pub(super) fn writer_catalog() -> Result<Catalog> {
+    // Acquire SQLite's writer exclusion before publishing the native file,
+    // so a concurrent worker cannot invalidate this transaction's snapshot.
+    refresh::writer_catalog().and_then(|db| pin_transaction(db, true))
 }
-/// Notification admission must neither rebuild the catalog nor reconcile an
-/// archive. A stale/missing index is unknown until the next ordinary listing.
+pub(super) fn published(db: Catalog, path: &Path) {
+    if refresh::published(&db, path, db.complete.get()).is_err() {
+        refresh::request();
+    }
+}
+pub(super) fn before_removal(path: &Path) -> Option<Catalog> {
+    if path.parent() != Some(root().join("archives").as_path())
+        || !fs::symlink_metadata(path).ok()?.is_file()
+    {
+        return None;
+    }
+    let db = writer_catalog().ok()?;
+    if refresh::proof(&db).ok()? != db.directory {
+        return None;
+    }
+    db.complete.set(true);
+    Some(db)
+}
+pub(super) fn removed(db: Catalog, path: &Path) {
+    if refresh::removed(&db, path).is_err() {
+        refresh::request();
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod teams;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) use teams::{find_run, member_archive_pending, with_member_archive_probe};
+
+fn current_proof(db: &Catalog) -> Result<()> {
+    if refresh::directory()? != db.directory {
+        return Err(refresh::INCOMPLETE.into());
+    }
+    Ok(())
+}
+pub(super) fn worker() -> Result<i32> {
+    refresh::worker()
+}
+pub(super) fn contains(db: &Catalog, record: &Value) -> Result<bool> {
+    find(db, record).map(|id| id.is_some())
+}
+/// Notification admission neither rebuilds nor schedules archive maintenance.
+/// A missing or incomplete compact proof remains unknown.
 pub(super) fn contains_existing(record: &Value) -> Result<bool> {
-    let directory = root().join("archives");
-    if !directory.exists() { return Ok(false); }
-    let db = sql(Connection::open_with_flags(root().join("archive-catalog-v1.sqlite3"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY))?;
-    let prior: String = sql(db.query_row("SELECT COALESCE((SELECT value FROM catalog_meta WHERE key='stamp'),'')", [], |row| row.get(0)))?;
-    if prior != stamp(&directory)? { return Err("Archive catalog changed; refresh the session list before changing notifications".into()); }
-    contains(&db, record)
+    if refresh::directory()? == "absent" {
+        return Ok(false);
+    }
+    contains(&pin(refresh::existing()?)?, record)
 }
-pub(super) fn find(db: &Connection, record: &Value) -> Result<Option<String>> {
+pub(super) fn find(db: &Catalog, record: &Value) -> Result<Option<String>> {
+    current_proof(db)?;
     use rusqlite::OptionalExtension;
-    sql(db.query_row("SELECT id FROM archive_rows WHERE name=? AND run=? AND conversation=? ORDER BY id LIMIT 1",params![string(record,"name"),string(record,"run_id"),string(record,"conversation_id")],|r|r.get(0)).optional())
+    let id:Option<String>=sql(db.query_row("SELECT substr(id,1,65) FROM archive_identities WHERE valid=1 AND name=? AND run=? AND conversation=? ORDER BY id LIMIT 1",params![string(record,"name"),string(record,"run_id"),string(record,"conversation_id")],|r|r.get(0)).optional())?;
+    if let Some(id) = id {
+        // A selected positive has an exact native witness even when unrelated
+        // archive metadata is unavailable. The cache alone grants nothing.
+        let archived = archive::read_archive(string(record, "name"), &id)?;
+        if !archive::equivalent(record, std::slice::from_ref(&archived)) {
+            return Err("Archive identity changed; retain the saved binding for review".into());
+        }
+        return Ok(Some(id));
+    }
+    if !db.complete.get() {
+        let directory = refresh::proof(db)?;
+        if directory != db.directory {
+            return Err(refresh::INCOMPLETE.into());
+        }
+        db.complete.set(true);
+    }
+    Ok(None)
 }
 /// Cheap invalidation for a bounded legacy preview; no archive file is opened.
 pub(crate) fn revision() -> Result<String> {
-    let dir = root().join("archives");
-    Ok(query_hash(&if dir.exists() {
-        stamp(&dir)?
-    } else {
-        "absent".into()
-    }))
+    let directory = refresh::directory()?;
+    let publication = root().join("archive-catalog-v1.sqlite3");
+    let published = match fs::symlink_metadata(&publication) {
+        Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => stamp(&publication)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        _ => return Err(INCOMPLETE.into()),
+    };
+    let mut revision = format!("{directory}\n{published}");
+    for (provider, store) in native_stores() {
+        if let Some(stamp) = store.revision()? {
+            if provider == "dsh_archive" {
+                revision.push_str(&format!("\n{stamp}"));
+            } else {
+                revision.push_str(&format!("\n{provider}\n{stamp}"));
+            }
+        }
+    }
+    Ok(query_hash(&revision))
 }
+
 pub(crate) fn read_query() -> Result<Value> {
     use std::io::Read;
     let mut bytes = Vec::new();
@@ -303,13 +308,11 @@ pub(crate) fn lookup(value: &Value) -> Result<Value> { lookup_scoped(value,false
 pub(crate) fn lookup_scoped(value: &Value, windows_mobile: bool) -> Result<Value> {
     let (name, id) = validate_lookup(value)?;
     let _guard = lock(None)?;
-    let path = archive::path(id)?;
-    if !fs::symlink_metadata(&path)
-        .map_err(|e| e.to_string())?
-        .file_type()
-        .is_file()
-    {
-        return Err("archive record is not a regular file".into());
+    if native_archive_store::named(name).is_none() {
+        let path = archive::path(id)?;
+        if !fs::symlink_metadata(&path).map_err(|e| e.to_string())?.file_type().is_file() {
+            return Err("archive record is not a regular file".into());
+        }
     }
     let record = archive::read_archive(name, id)?;
     let mut result=json!({"version":1,"name":name,"archive_id":id,
@@ -403,6 +406,12 @@ fn bounded_window(db: &Connection, q: &Query, cursor: Option<&Cursor>, b: Bounds
     let newer = cursor.is_some_and(|c| c.newer);
     let point = cursor.map(|c| (c.at, c.id.clone()));
     let (total, total_capped) = bounded_count(db, q, &needle, None, b)?;
+    #[cfg(all(test, unix))]
+    AFTER_PAGE_COUNT.with(|slot| {
+        if let Some(hook) = slot.take() {
+            hook();
+        }
+    });
     let (clause, order) = match (point.is_some(), newer) {
         (false, _) => ("1", "at DESC,id DESC"),
         (true, true) => ("(at>?3 OR (at=?3 AND id>?4))", "at ASC,id ASC"),
@@ -496,13 +505,24 @@ const SUMMARY_PAGE_BYTES: usize = 250_000;
 const SINGLE_SUMMARY_BYTES: usize = 768 * 1024;
 
 /// The page's bounded session summaries: read after the catalog lock is released.
-fn sessions_of(rows: &[Listed], records: &[Value], marks: Option<&Value>) -> Result<Vec<Value>> {
+fn sessions_of(
+    rows: &[Listed],
+    records: &[Value],
+    marks: Option<&Value>,
+    name_taken: Option<&dyn Fn(&str) -> bool>,
+) -> Result<Vec<Value>> {
     let preferences = notifications::load();
     let mut summaries = Vec::new();
     for ((id, name, at), record) in rows.iter().zip(records) {
         let parts: Vec<_> = name.splitn(3, '/').collect();
-        let mut row = journal::summary(record, false);
-        row.as_object_mut().ok_or("invalid archive summary")?.extend(json!({"name":name,"cmd":record["agent"],"project":parts.get(1),"tag":parts.get(2),"attached":0,"clients":[],"created":record["created"],"state":"archived","resumable":!string(record,"conversation_id").is_empty(),"archive_id":id,"archived_at":at}).as_object().unwrap().clone());
+        let mut row = match name_taken {
+            Some(taken) => journal::archive_summary(record, taken(name)),
+            None => journal::summary(record, false),
+        };
+        row.as_object_mut().ok_or("invalid archive summary")?.extend(json!({"name":name,"cmd":record["agent"],"project":parts.get(1),"tag":parts.get(2),"attached":0,"clients":[],"created":record["created"],"state":"archived","archive_id":id,"archived_at":at}).as_object().unwrap().clone());
+        if record["backend"] != "agy" {
+            row["resumable"] = json!(!string(record, "conversation_id").is_empty());
+        }
         if let Some(title) = record["title"].as_str() {
             row["title"] = json!(title.chars().take(1024).collect::<String>());
         }
@@ -536,26 +556,82 @@ fn sessions_of(rows: &[Listed], records: &[Value], marks: Option<&Value>) -> Res
 /// One archive page; `bounded` (zerus-080n8) caps its counts and scans, and
 /// without it the page is exactly what older clients read.
 pub(crate) fn page_with(value: &Value, bounded: bool) -> Result<Value> {
-    page_with_bounds(value, bounded.then_some(BOUNDS), None)
+    page_with_bounds(value, bounded.then_some(BOUNDS), None, None, true)
 }
 
 /// Plain `ls` retains a recent archive window. Even its count reads only one
 /// row past that window; older rows are reached through the ordinary cursor.
-pub(super) fn preview(marks: &Value) -> Result<Value> {
-    let mut page = page_with_bounds(&json!({}), Some(Bounds { count: 50, examine: 51 }), Some(marks))?;
+pub(super) fn preview(marks: &Value, name_taken: Option<&dyn Fn(&str) -> bool>) -> Result<Value> {
+    let mut page = match page_with_bounds(
+        &json!({}),
+        Some(Bounds {
+            count: 50,
+            examine: 51,
+        }),
+        Some(marks),
+        name_taken,
+        true,
+    ) {
+        Ok(page) => page,
+        Err(error) => {
+            json!({"version":1,"sessions":[],"next_cursor":"","previous_cursor":"","position":0,"total":0,
+            "total_capped":true,"position_capped":true,"partial":true,"searched":0,"catalog_complete":false,"error":error,
+            "from":0,"until":MAX_DATE,"query":""})
+        }
+    };
     page["command"] = json!(["archives", "--json", "--bounded"]);
     Ok(page)
 }
 
-fn page_with_bounds(value: &Value, bounds: Option<Bounds>, marks: Option<&Value>) -> Result<Value> {
+fn native_stores() -> [(&'static str, native_archive_store::Store); 3] {
+    [
+        ("dsh_archive", dsh::native_archives::STORE),
+        ("opencode_archive", opencode::archives::STORE),
+        ("agy_archive", native_archive_store::RETIRED_AGY),
+    ]
+}
+
+/// One pinned view joins the bounded catalog pages without changing any
+/// legacy tables or mixing native providers into Windows mobile requests.
+fn attach_native(db: &Connection, mut catalog: String) -> Result<String> {
+    let mut select = String::from("SELECT id, name, at, search FROM main.archive_rows");
+    let mut changed = false;
+    for (alias, store) in native_stores() {
+        if let Some(id) = store.attach(db, alias)? {
+            select.push_str(&format!(" UNION ALL SELECT id, name, at, search FROM {alias}.archive_rows"));
+            catalog = if alias == "dsh_archive" && db.path().is_none_or(str::is_empty) {
+                id
+            } else {
+                query_hash(&format!("{catalog}\n{id}"))
+            };
+            changed = true;
+        }
+    }
+    if changed {
+        sql(db.execute_batch(&format!("CREATE TEMP VIEW archive_rows AS {select}")))?;
+    }
+    Ok(catalog)
+}
+
+fn page_with_bounds(
+    value: &Value,
+    bounds: Option<Bounds>,
+    marks: Option<&Value>,
+    name_taken: Option<&dyn Fn(&str) -> bool>,
+    include_native: bool,
+) -> Result<Value> {
     let q = validate(value)?;
     let _guard = lock(None)?;
     let db = catalog()?;
+    let search_complete = refresh::search_complete(&db)?;
     let catalog: String = sql(db.query_row(
         "SELECT value FROM catalog_meta WHERE key='id'",
         [],
         |r| r.get(0),
     ))?;
+    let catalog = if include_native {
+        attach_native(&db, catalog)?
+    } else { catalog };
     let cursor = if q.cursor.is_empty() {
         None
     } else {
@@ -572,12 +648,18 @@ fn page_with_bounds(value: &Value, bounds: Option<Bounds>, marks: Option<&Value>
         // zerus-m0boz: the byte limit keeps the rows nearest the cursor, the
         // newest going Older and the oldest going Newer, so the next page in
         // the same direction goes on from the last one sent.
-        let nearest: Vec<Listed> = if newer { w.rows.iter().rev().cloned().collect() } else { w.rows.clone() };
+        let nearest: Vec<Listed> = if newer {
+            w.rows.iter().rev().cloned().collect()
+        } else {
+            w.rows.clone()
+        };
         let records = records_of(&nearest, q.limit)?;
+        drop(db);
         drop(_guard); // Journal summaries never block live hooks or lifecycle writers.
-        let mut sessions = sessions_of(&nearest, &records, marks)?;
+        let mut sessions = sessions_of(&nearest, &records, marks, name_taken)?;
         let encode = |at: f64, id: &str, newer: bool| encode_cursor(&q, &catalog, at, id, newer);
-        let (mut next, mut previous, mut position) = (w.next.clone(), w.previous.clone(), w.position);
+        let (mut next, mut previous, mut position) =
+            (w.next.clone(), w.previous.clone(), w.position);
         if !sessions.is_empty() && sessions.len() < nearest.len() {
             let (id, _, at) = &nearest[sessions.len() - 1];
             if newer {
@@ -591,11 +673,20 @@ fn page_with_bounds(value: &Value, bounds: Option<Bounds>, marks: Option<&Value>
         if newer {
             sessions.reverse();
         }
-        let next = next.map(|(at, id)| encode(at, &id, false)).transpose()?.unwrap_or_default();
-        let previous = previous.as_ref().map(|(at, id)| encode(*at, id, true)).transpose()?.unwrap_or_default();
-        return Ok(json!({"version":1,"sessions":sessions,"next_cursor":next,"previous_cursor":previous,"position":position,"total":w.total,
-            "total_capped":w.total_capped,"position_capped":w.position_capped,"partial":w.partial,"searched":w.searched,
-            "from":q.from,"until":q.until,"query":q.query}));
+        let next = next
+            .map(|(at, id)| encode(at, &id, false))
+            .transpose()?
+            .unwrap_or_default();
+        let previous = previous
+            .as_ref()
+            .map(|(at, id)| encode(*at, id, true))
+            .transpose()?
+            .unwrap_or_default();
+        return Ok(
+            json!({"version":1,"sessions":sessions,"next_cursor":next,"previous_cursor":previous,"position":position,"total":w.total,
+            "total_capped":w.total_capped || !search_complete,"position_capped":w.position_capped || !search_complete,"partial":w.partial || !search_complete,"searched":w.searched,
+            "from":q.from,"until":q.until,"query":q.query}),
+        );
     }
     let at = cursor.as_ref().map_or(MAX_DATE as f64, |c| c.at);
     let id = cursor.as_ref().map_or("", |c| c.id.as_str());
@@ -605,6 +696,12 @@ fn page_with_bounds(value: &Value, bounds: Option<Bounds>, marks: Option<&Value>
         params![q.from, q.until, needle],
         |r| r.get(0),
     ))?;
+    #[cfg(all(test, unix))]
+    AFTER_PAGE_COUNT.with(|slot| {
+        if let Some(hook) = slot.take() {
+            hook();
+        }
+    });
     let newer = cursor.as_ref().is_some_and(|c| c.newer);
     let mut stmt=sql(db.prepare(if newer {
         "SELECT id,name,at FROM archive_rows WHERE at>=? AND at<? AND instr(search,?)>0 AND (at>? OR (at=? AND id>?)) ORDER BY at ASC,id ASC LIMIT ?"
@@ -623,6 +720,7 @@ fn page_with_bounds(value: &Value, bounds: Option<Bounds>, marks: Option<&Value>
     let mut rows = rows
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|e| e.to_string())?;
+    drop(stmt);
     if newer {
         rows.reverse();
     }
@@ -633,8 +731,9 @@ fn page_with_bounds(value: &Value, bounds: Option<Bounds>, marks: Option<&Value>
         total
     };
     let records = records_of(&rows, q.limit)?;
+    drop(db);
     drop(_guard); // Journal summaries never block live hooks or lifecycle writers.
-    let sessions = sessions_of(&rows, &records, marks)?;
+    let sessions = sessions_of(&rows, &records, marks, name_taken)?;
     let encode = |at: f64, id: &str, newer: bool| -> Result<String> {
         Ok(URL_SAFE_NO_PAD.encode(
             serde_json::to_vec(&Cursor {
@@ -667,9 +766,14 @@ fn page_with_bounds(value: &Value, bounds: Option<Bounds>, marks: Option<&Value>
     } else {
         String::new()
     };
-    Ok(
-        json!({"version":1,"sessions":sessions,"next_cursor":next,"previous_cursor":previous,"position":position,"total":total,"from":q.from,"until":q.until,"query":q.query}),
-    )
+    let mut result = json!({"version":1,"sessions":sessions,"next_cursor":next,"previous_cursor":previous,"position":position,"total":total,"from":q.from,"until":q.until,"query":q.query});
+    if !search_complete {
+        result["total_capped"] = json!(true);
+        result["position_capped"] = json!(true);
+        result["partial"] = json!(true);
+        result["catalog_complete"] = json!(false);
+    }
+    Ok(result)
 }
 
 fn supported_provider(provider: &Value) -> bool {
@@ -679,13 +783,20 @@ fn supported_provider(provider: &Value) -> bool {
 /// before indexing/counting. Keep its bounded totals and cursors unchanged.
 /// Refuse an inconsistent page instead of guessing a filtered total.
 pub(crate) fn page_scoped(value: &Value, windows_mobile: bool) -> Result<Value> {
-    let result=page(value)?;
+    let result = if windows_mobile {
+        page_with_bounds(value, None, None, None, false)?
+    } else {
+        page(value)?
+    };
     if windows_mobile && !result["sessions"].as_array().is_some_and(|rows|
         rows.iter().all(|row|supported_provider(&row["cmd"]))) {
         return Err("archive provider scope is unavailable".into());
     }
     Ok(result)
 }
+
+#[cfg(all(test, unix))]
+mod refresh_tests;
 
 #[cfg(test)]
 mod tests {
