@@ -1047,7 +1047,7 @@ class LiveListingIndex(test_pause.Harness):
         self.wait(lambda:json.loads(self.hgs('listing-index','status','--json'))['state']=='ready')
         errors=[];stop=threading.Event();started=threading.Event();writes=[]
         reader_ready=threading.Event();final_waiting=threading.Event()
-        advance=threading.Event();finished=threading.Event();deadline=0
+        advance=threading.Event();finished=threading.Event();deadline=0;final_completion=[]
         def writer():
             try:
                 for n in range(4):
@@ -1062,6 +1062,8 @@ class LiveListingIndex(test_pause.Harness):
                             raise TimeoutError('final writer handoff exceeded the original deadline')
                     if stop.is_set():return
                     self.send_event(owners[13],'UserPromptSubmit',prompt=f'Private mixed writer {n}')
+                    completed_at=time.monotonic()
+                    if n==3:final_completion.append(completed_at)
                     writes.append(n);started.set()
                     if n<2 and stop.wait(1.5):return
             except Exception as error:errors.append(repr(error));started.set()
@@ -1103,6 +1105,9 @@ class LiveListingIndex(test_pause.Harness):
             self.assertTrue(finished.wait(max(0,deadline-time.monotonic())),
                             'the fourth original write exceeded the original deadline')
             self.assertFalse(errors,errors);self.assertEqual(writes,[0,1,2,3])
+            self.assertEqual(len(final_completion),1)
+            self.assertLessEqual(final_completion[0],deadline,
+                                 'the fourth hook completed after the original deadline')
         finally:
             stop.set();reader_ready.set();advance.set();thread.join(10)
             print(json.dumps(dict(control='root-mix94-held-final-write',writes=writes,attempts=attempts)),flush=True)
