@@ -283,6 +283,24 @@ fn keyed(session: &SessionRef, part: &str) -> String {
     )
 }
 
+fn durable_session_id(session: &SessionRef) -> Option<&str> {
+    session
+        .session_id
+        .as_deref()
+        .filter(|id| !session.archived() && zerus_client_core::creation::canonical_uuid(id))
+}
+
+fn same_session(old: &SessionRef, current: &SessionRef) -> bool {
+    if old.computer != current.computer || old.subagent != current.subagent {
+        return false;
+    }
+    match (durable_session_id(old), durable_session_id(current)) {
+        (Some(old), Some(current)) => old == current,
+        (None, None) => old.key == current.key,
+        _ => false,
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct AttachmentView {
     pub name: String,
@@ -710,6 +728,10 @@ pub(crate) struct Hub {
     /// oldest go first.
     opened: HashMap<(String, String), String>,
     opened_order: VecDeque<(String, String)>,
+    /// The durable owner of each recently used label. A different session
+    /// reusing that label cannot inherit the old session's legacy fallback.
+    labels: HashMap<(String, String), String>,
+    label_order: VecDeque<(String, String)>,
     /// Resume-then-send: one at a time across all sessions (Qt's `m_startSend`).
     pub(crate) start: Option<(send::Pending, StartSend)>,
     /// Compact-to-send, by draft key (Qt's `m_compacts`).
@@ -759,6 +781,22 @@ impl Hub {
         while self.opened_order.len() > OPENED {
             if let Some(oldest) = self.opened_order.pop_front() {
                 self.opened.remove(&oldest);
+            }
+        }
+    }
+
+    fn remember_label(&mut self, session: &SessionRef) {
+        let Some(id) = durable_session_id(session) else { return };
+        let entry = (session.computer.clone(), session.name.clone());
+        if self.labels.get(&entry).is_some_and(|known| known != id) {
+            return;
+        }
+        self.label_order.retain(|known| known != &entry);
+        self.label_order.push_back(entry.clone());
+        self.labels.insert(entry, id.to_owned());
+        while self.label_order.len() > OPENED {
+            if let Some(oldest) = self.label_order.pop_front() {
+                self.labels.remove(&oldest);
             }
         }
     }
@@ -933,21 +971,22 @@ impl Composers {
         };
         let key = session_draft_key(&session);
         let legacy = legacy_draft_key(&session);
+        let label_conflict = durable_session_id(&session).is_some_and(|id| {
+            hub.labels
+                .get(&(session.computer.clone(), session.name.clone()))
+                .is_some_and(|known| known != id)
+        });
         let child_open = session.subagent.is_some();
         let renamed = hub
             .open
             .as_ref()
-            .filter(|old| {
-                old.computer == session.computer
-                    && old.key == session.key
-                    && old.subagent == session.subagent
-            })
+            .filter(|old| same_session(old, &session))
             .and_then(|_| hub.open_key.clone())
             .filter(|old| old != &key)
             // The name key's draft, still held, moves like a rename.
             .or_else(|| {
                 legacy.clone().filter(|old| {
-                    hub.composers
+                    !label_conflict && hub.composers
                         .get(old)
                         .is_some_and(|c| c.loaded && (c.has_content() || c.checkpoint.is_some()))
                 })
@@ -966,6 +1005,7 @@ impl Composers {
             };
         }
         hub.remember((session.computer.clone(), session.key.clone()), &key);
+        hub.remember_label(&session);
         // A start reopened under its new run's catalog key: its continuation
         // follows (the webview hands the selection to the new run).
         if let Some((pending, _)) = hub.start.as_mut().filter(|(p, _)| p.key == key) {
@@ -985,7 +1025,7 @@ impl Composers {
         }
         if let Some(old) = legacy
             .as_ref()
-            .filter(|old| !hub.composers.contains_key(&key) && !hub.composers.contains_key(*old))
+            .filter(|old| !label_conflict && !hub.composers.contains_key(&key) && !hub.composers.contains_key(*old))
         {
             self.adopt(old, &key, &name);
         }
@@ -2759,6 +2799,39 @@ pub(crate) mod tests {
             read_draft(&saved, "studio\nclaude/sample-project/renamed").draft,
             StoredDraft::default()
         );
+    }
+
+    #[test]
+    fn a_reused_label_cannot_inherit_the_original_sessions_draft_or_rows() {
+        let root = dir("label-reuse");
+        let store = drafts(&root);
+        let (c, _) = hub_on(&store);
+        c.open(Some(with_id()));
+        let view = until(&c, |v| v.loaded);
+        c.edit(view.handle, 1, view.text_epoch, "original draft".into(), 0, 0);
+        c.flush();
+        store.flush();
+        let mut renamed = with_id();
+        renamed.name = "claude/sample-project/renamed".into();
+        c.open(Some(renamed.clone()));
+        let view = until(&c, |v| v.loaded && v.text == "original draft");
+        assert_eq!(view.key, ID_KEY);
+        store.save_durable(KEY, stored("legacy old-label draft"), |_| {});
+        store.flush();
+
+        let replacement = SessionRef {
+            session_id: Some("11111111-2222-4333-8444-555555555555".into()),
+            ..session()
+        };
+        c.open(Some(replacement));
+        let view = until(&c, |v| v.loaded);
+        assert_eq!(view.text, "", "a reused label gets no old draft or local rows");
+        assert_eq!(view.local.len(), 0);
+        store.flush();
+        assert_eq!(read_draft(&root.join("drafts"), KEY).draft.draft.text, "legacy old-label draft");
+        c.open(Some(renamed));
+        let original = until(&c, |v| v.loaded && v.key == ID_KEY);
+        assert_eq!(original.text, "original draft");
     }
 
     /// A downgrade to a GUI that reads only name keys (simulated by a run
