@@ -323,9 +323,16 @@ impl<N: Native + 'static> Connector<N> {
         if request.get("operation").and_then(Value::as_str) == Some("inspect")
             && validate::valid_session(request.get("session")).is_some()
         {
-            let route = request
-                .get("payload")
-                .and_then(|payload| self.listed_inspection(selection.as_ref()?, payload));
+            let payload = request.get("payload");
+            if payload.is_some_and(|payload| self.ambiguous_inspection(payload)) {
+                return receipt(
+                    "failed",
+                    Value::Null,
+                    Some("native live inspection has conflicting session bindings"),
+                );
+            }
+            let route =
+                payload.and_then(|payload| self.listed_inspection(selection.as_ref()?, payload));
             if let Some((selected, machine)) = route {
                 // The journal fingerprint was already claimed from the
                 // original request. Only this native read uses the new label.

@@ -603,7 +603,7 @@ async fn live_inspection_follows_a_renamed_id_and_replays_only_the_original_resu
         .native
         .answers
         .borrow_mut()
-        .insert(argv(&routed), Ok(current));
+        .insert(argv(&routed), Ok(current.clone()));
     let id = uuid::Uuid::new_v4().to_string();
     let Outcome::Finished(routed_read) =
         Connector::<Scripted>::guarded(MACHINE.into(), connector.execute(request(&id)))
@@ -625,8 +625,36 @@ async fn live_inspection_follows_a_renamed_id_and_replays_only_the_original_resu
         );
     }
 
-    connector.flags.set(Flags::default());
     let legacy = ["inspect", SESSION];
+    let mut collision = occupied.clone();
+    collision["run_id"] = json!(RUN);
+    collision["conversation_id"] = json!(CONVERSATION);
+    connector.native.answers.borrow_mut().extend([
+        (
+            argv(&["ls", "--json", "--local"]),
+            Ok(json!({"host":"fixture","sessions":[current, collision]})),
+        ),
+        (argv(&legacy), Ok(collision)),
+    ]);
+    connector.snapshot().await.unwrap();
+    connector.native.calls.borrow_mut().clear();
+    let id = uuid::Uuid::new_v4().to_string();
+    let Outcome::Finished(ambiguous) = connector.execute(request(&id)).await.unwrap() else {
+        panic!("expected a definite refusal for the ambiguous run");
+    };
+    assert_eq!(ambiguous["state"], "failed", "{ambiguous}");
+    assert!(ambiguous["result"].is_null());
+    assert!(connector.native.calls.borrow().is_empty());
+
+    connector.flags.set(Flags::default());
+    let id = uuid::Uuid::new_v4().to_string();
+    let Outcome::Finished(old_host) = connector.execute(request(&id)).await.unwrap() else {
+        panic!("expected the downlevel inspection to use the original label");
+    };
+    assert_eq!(old_host["state"], "completed", "{old_host}");
+    assert_eq!(old_host["result"]["session_id"], replacement);
+    assert_eq!(connector.native.calls.borrow()[0].argv, argv(&legacy));
+
     connector
         .native
         .answers

@@ -132,6 +132,7 @@ pub struct State {
     /// The listed session ID of each live run in the latest listing
     /// (`session_selector::index`).
     pub session_ids: HashMap<String, String>,
+    ambiguous_session_runs: HashSet<String>,
     inspection_labels: HashMap<String, InspectionLabel>,
 }
 
@@ -371,19 +372,7 @@ impl<N: Native + 'static> Connector<N> {
         payload: Option<&Value>,
     ) -> Option<crate::session_selector::Selection> {
         let payload = payload?;
-        if payload.get("archive_id").is_some() || session.is_empty() {
-            return None;
-        }
-        let flags = self.flags.get();
-        let through_peer = self.peer || LOCAL_MACHINE.try_with(|_| ()).is_ok();
-        if !flags.session_labels
-            || !flags.session_selector
-            || (through_peer && !flags.peer_session_id)
-            || self.gateway_flags.as_ref().is_some_and(|f| {
-                let f = f.get();
-                !f.session_labels || !f.peer_session_id
-            })
-        {
+        if payload.get("archive_id").is_some() || session.is_empty() || !self.labels_supported() {
             return None;
         }
         let run = payload
@@ -405,6 +394,33 @@ impl<N: Native + 'static> Connector<N> {
         })
     }
 
+    fn labels_supported(&self) -> bool {
+        let flags = self.flags.get();
+        let through_peer = self.peer || LOCAL_MACHINE.try_with(|_| ()).is_ok();
+        flags.session_labels
+            && flags.session_selector
+            && (!through_peer || flags.peer_session_id)
+            && self.gateway_flags.as_ref().is_none_or(|f| {
+                let f = f.get();
+                f.session_labels && f.peer_session_id
+            })
+    }
+
+    fn live_inspection_scope(payload: &Value) -> Option<(&str, &str)> {
+        if payload.get("archive_id").is_some() || payload.get("agent_id").is_some() {
+            return None;
+        }
+        let run = payload["expected_run_id"].as_str()?;
+        let conversation = payload["expected_conversation_id"].as_str()?;
+        (!run.is_empty() && !conversation.is_empty()).then_some((run, conversation))
+    }
+
+    pub(crate) fn ambiguous_inspection(&self, payload: &Value) -> bool {
+        self.labels_supported()
+            && Self::live_inspection_scope(payload)
+                .is_some_and(|(run, _)| self.state.borrow().ambiguous_session_runs.contains(run))
+    }
+
     /// A top-level scoped inspection may follow the listed label of the
     /// already selected session. Child, archive and unscoped reads keep their
     /// existing routing and admission.
@@ -413,14 +429,7 @@ impl<N: Native + 'static> Connector<N> {
         selected: &crate::session_selector::Selection,
         payload: &Value,
     ) -> Option<(crate::session_selector::Selection, String)> {
-        if payload.get("archive_id").is_some() || payload.get("agent_id").is_some() {
-            return None;
-        }
-        let run = payload["expected_run_id"].as_str()?;
-        let conversation = payload["expected_conversation_id"].as_str()?;
-        if run.is_empty() || conversation.is_empty() {
-            return None;
-        }
+        let (run, conversation) = Self::live_inspection_scope(payload)?;
         let machine = self
             .native_machine()
             .filter(|id| crate::session_selector::canonical(id))?;
@@ -666,8 +675,10 @@ impl<N: Native + 'static> Connector<N> {
                 .filter_map(|row| row.get("name").and_then(Value::as_str))
                 .map(str::to_owned)
                 .collect();
-            state.session_ids =
+            let index =
                 crate::session_selector::index(sessions.iter().filter_map(Value::as_object));
+            state.session_ids = index.ids;
+            state.ambiguous_session_runs = index.ambiguous;
             state.inspection_labels = sessions
                 .iter()
                 .filter_map(Value::as_object)
