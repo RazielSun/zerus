@@ -389,7 +389,6 @@ fn a_voice_draft_under_the_name_key_moves_to_the_session_id_key() {
     assert_eq!(here.session_label, "claude/p/fix");
 }
 
-
 #[test]
 fn a_voice_driver_never_adopts_a_legacy_draft_for_a_different_current_id() {
     let folder = Folder(std::env::temp_dir().join(format!(
