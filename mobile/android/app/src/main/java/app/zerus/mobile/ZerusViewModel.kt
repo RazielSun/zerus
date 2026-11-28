@@ -268,7 +268,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
     val compactContinuationActive get() = continuation?.draft?.target == selected?.target && continuation != null
     fun contextOperation(target: Target) = contextOperations.lastOrNull { ContextPolicies.sameSessionRun(it.target, target) && it.blocksSending }
         ?: contextOperations.lastOrNull { ContextPolicies.sameSessionRun(it.target, target) }
-    fun contextBlocked(target: Target) = sessionActions.any { it.target == target && it.blocksSending } || clearExpectation?.let { ContextPolicies.sameSessionRun(it.target, target) } == true || contextOperations.any { ContextPolicies.sameSessionRun(it.target, target) && it.blocksSending }
+    fun contextBlocked(target: Target) = messageState.hasPendingSessionAction(target) || clearExpectation?.let { ContextPolicies.sameSessionRun(it.target, target) } == true || contextOperations.any { ContextPolicies.sameSessionRun(it.target, target) && it.blocksSending }
     // BEGIN QUESTION_AVAILABILITY_PROBE definitions
     private fun questionVerificationProbe(writer: QuestionUiProbe.VerificationWriter) {
         if (!QuestionUiProbe.enabled) return
@@ -284,7 +284,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             val verified = activityVerified
             val preview = demo
             val blocked = contextBlocked(target)
-            val actionBlocked = sessionActions.any { it.target == target && it.blocksSending }
+            val actionBlocked = messageState.hasPendingSessionAction(target)
             val clearBlocked = clearExpectation?.let { ContextPolicies.sameSessionRun(it.target, target) } == true
             val operationBlocked = contextOperations.any { ContextPolicies.sameSessionRun(it.target, target) && it.blocksSending }
             QuestionUiProbe.Availability(verified, preview, online, blocked, actionBlocked, clearBlocked,
@@ -1354,7 +1354,6 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
                 val tracked = QuestionTracking.remember(messageState, frame.target, frame.questions)
                 if (tracked != messageState) editState { state -> QuestionTracking.remember(state, frame.target, frame.questions) }
                 observeContext(frame)
-                observeScheduledSettings(frame)
                 restoreHistory(frame.target)
                 val window=historyWindows[frame.target.key]
                 if(window?.atHead==true && !olderLoading && frame.observedAt>0 && frame.observedAt!=lastHistoryObservation) {
@@ -1433,10 +1432,10 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         val raw=frame?.raw ?: return "No fresh settings inspection."
         val age=android.os.SystemClock.elapsedRealtimeNanos()-frame.settingsInspectionStartNanos
         if(frame.settingsInspectionStartNanos<=0 || age !in 0..10_000_000_000L) return "No fresh settings inspection."
-        if(retry!=null && (retry.original!=authorized || retry.target!=target || args.opt("model")!=retry.model || args.opt("effort")!=retry.effort || args.opt("expected_pending_id")!=retry.pendingId)) return "The authorized settings identity changed."
+        if(retry!=null && (retry.original!=authorized || !retry.target.sameDurableIdentity(target) || args.opt("model")!=retry.model || args.opt("effort")!=retry.effort || args.opt("expected_pending_id")!=retry.pendingId)) return "The authorized settings identity changed."
         if(frame.target != target || target.agentId.isNotBlank() || target.archiveId.isNotBlank() || authorized.operation != "settings" || authorized.status != "scheduled" || (authorized.applyAttemptId.isNotBlank() && retry==null) ||
-            authorized.target.connectionId != target.connectionId || authorized.target.computerId != target.computerId || authorized.target.session != target.session || authorized.target.conversation != target.conversation ||
-            raw.string("name") != target.session || raw.string("run_id") != target.run || raw.string("conversation_id") != target.conversation ||
+            !authorized.target.sameLiveSession(target) ||
+            !ScheduledSettingsRoute.matchesInspection(target,raw) ||
             raw.string("pending_settings_id") != authorized.pendingId || args.string("expected_pending_id") != authorized.pendingId || raw.string("settings_apply_when") != "now" || raw.string("phase") != "idle" || raw.string("activity") != "idle") return "The authorized settings identity changed."
         if("settings" !in relayOperations[target.connectionId].orEmpty() || "settings" !in machineOperations[MachineKey(target.connectionId,target.computerId)].orEmpty() || contextBlocked(target) || target.key in preparingTargets || outgoing.any { it.belongsTo(target) && it.blocksSending }) return "Resolve pending delivery first."
         return SessionActionPolicies.inspectReason(target,"settings",args,raw)
@@ -1445,37 +1444,39 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         val authorized=messageState.sessionActions.filter { it.operation == "settings" && it.status == "scheduled" && (it.applyAttemptId.isBlank() || scheduledSettingsRetry.tracks(it)) && it.pendingId.isNotBlank() &&
             runCatching { JSONObject(it.arguments).string("expected_pending_id").isBlank() }.getOrDefault(false) }
         if(authorized.isEmpty()) return
-        val candidates=mutableListOf<Triple<Connection,SessionAction,Target>>()
+        val candidates=mutableListOf<Pair<Connection,ScheduledSettingsRoute>>()
         for(connection in connections.filter { c -> authorized.any { it.target.connectionId==c.id } }) {
             val computers=runCatching { api.computers(connection).optJSONArray("computers")?.objects().orEmpty() }.getOrNull() ?: continue
             for(intent in authorized.filter { it.target.connectionId==connection.id }) {
-                val computer=computers.find { it.string("id")==intent.target.computerId && it.optBoolean("online") } ?: continue
-                val row=computer.optJSONObject("snapshot")?.optJSONArray("sessions")?.objects().orEmpty().find { it.string("name")==intent.target.session && it.string("conversation_id")==intent.target.conversation && it.string("archive_id").isBlank() } ?: continue
-                if(intent.applyAttemptId.isBlank() && (row.string("activity")!="idle" || row.string("phase")!="idle")) continue
-                if(intent.applyAttemptId.isNotBlank() && row.string("run_id")!=intent.target.run) continue
-                candidates+=Triple(connection,intent,intent.target.copy(run=row.string("run_id")))
+                val liveRoute=ScheduledSettingsRoute.find(intent,connection.id,computers) ?: continue
+                candidates+=connection to liveRoute
             }
         }
-        val chosen=scheduledReadScheduler.choose(candidates.map { it.third },android.os.SystemClock.elapsedRealtime())
+        val chosen=scheduledReadScheduler.choose(candidates.map { it.second.target },android.os.SystemClock.elapsedRealtime())
         for(target in chosen) {
-            val (connection,intent,_)=candidates.first { it.third==target }
+            val scoped=candidates.filter { it.second.target==target }
+            val (connection,route)=scoped.first()
+            val intent=route.intent
             val frame=runCatching { inspectOnce(connection,target).await() }
             scheduledReadScheduler.result(target,android.os.SystemClock.elapsedRealtime(),frame.isSuccess)
             val inspected=frame.getOrNull() ?: continue
+            if (!route.admits(inspected.target,inspected.raw)) continue
             if(inspected.raw.string("pending_settings_id")!=intent.pendingId) {
-                editState { state -> state.sessionActions.find { it.requestId==intent.requestId && it.applyAttemptId.isBlank() }?.let { state.action(it.copy(status="cancelled",error="Native pending settings changed; the old intent was not applied.")) } ?: state }
+                editState { state -> state.sessionActions.find { it==intent && it.applyAttemptId.isBlank() }?.let { state.action(it.copy(status="cancelled",error="Native pending settings changed; the old intent was not applied.")) } ?: state }
             }
-            observeScheduledSettings(inspected)
+            observeScheduledSettings(inspected,scoped.map { it.second })
         }
     }
-    private fun observeScheduledSettings(frame: Frame) {
+    private fun observeScheduledSettings(frame: Frame, routes: List<ScheduledSettingsRoute>) {
         val raw=frame.raw;val pending=raw.string("pending_settings_id")
         if(pending.isBlank() || frame.settingsInspectionStartNanos<=0) return
         val online=connections.any { it.id==frame.target.connectionId } && machines.any { it.connectionId==frame.target.connectionId && it.id==frame.target.computerId && it.online }
-        val authorized=messageState.sessionActions.lastOrNull { action -> action.operation == "settings" && action.status == "scheduled" && action.pendingId == pending &&
+        val admitted=routes.filter { it.admits(frame.target,raw) }.mapTo(mutableSetOf()) { it.intent }
+        val authorized=messageState.sessionActions.lastOrNull { action -> action in admitted &&
+            action.operation == "settings" && action.status == "scheduled" && action.pendingId == pending &&
             (action.applyAttemptId.isBlank() || scheduledSettingsRetry.tracks(action)) &&
             runCatching { JSONObject(action.arguments).string("expected_pending_id").isBlank() }.getOrDefault(false) &&
-            action.target.connectionId == frame.target.connectionId && action.target.computerId == frame.target.computerId && action.target.session == frame.target.session && action.target.conversation == frame.target.conversation } ?: return
+            action.target.sameLiveSession(frame.target) } ?: return
         val retry=if(authorized.applyAttemptId.isBlank()) null else {
             val child=messageState.sessionActions.find { it.requestId==authorized.applyAttemptId } ?: return
             scheduledSettingsRetry.inspect(authorized,child,frame.target,raw,frame.settingsInspectionStartNanos,android.os.SystemClock.elapsedRealtimeNanos(),true,online) ?: return
@@ -2757,7 +2758,9 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             }
             refreshReadAttention();adoptSharedReads()
             val index=withContext(Dispatchers.Default) { ConversationIndex.capture(preparedSessions,newMachines) }
-            if(connections == originalConnections) editState { state -> state.copy(conversationIndex=index) }
+            if(connections == originalConnections) editState { state -> SessionIdentityRebind.state(state.copy(conversationIndex=index), preparedSessions) }
+            if(connections == originalConnections && readTrackingReady) readWriter?.edit { state -> SessionIdentityRebind.readState(state, preparedSessions) }
+            if(connections == originalConnections) historyCache.migrate(preparedSessions)
             watchHistoryHeads()
             selectedProject?.let { chosen -> selectedProject = projects.find { it.key == chosen.key } ?: chosen }
             sessionProjectScope?.let { chosen -> sessionProjectScope = projects.find { it.key == chosen.key } ?: chosen }
@@ -3496,7 +3499,8 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             preparingTargets-=target.key
         }
     }
-    fun sendingBlocked(target: Target) = speech.recording || contextBlocked(target) || target.key in preparingTargets || outgoing.any { it.belongsTo(target) && it.blocksSending } || pickerDraft?.target == target
+    internal fun hasPendingAttachmentSelection(target: Target) = messageState.hasPendingAttachmentSelection(target)
+    fun sendingBlocked(target: Target) = speech.recording || contextBlocked(target) || target.key in preparingTargets || outgoing.any { it.belongsTo(target) && it.blocksSending } || hasPendingAttachmentSelection(target)
     fun sendMessage(target: Target, expectedDraft: Draft? = null, expectedCompactionId: String = "", allowColdCache: Boolean = false) =
         sendMessageInternal(target, expectedDraft, expectedCompactionId, allowColdCache, "")
     private fun sendMessageInternal(target: Target, expectedDraft: Draft?, expectedCompactionId: String, allowColdCache: Boolean, continuationId: String) = viewModelScope.launch {
@@ -3527,7 +3531,11 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         val frozen=if(nativeIntent==null && original.attachments.isEmpty()) captureSendIntent(target,id,original.text,expectedCompactionId.takeIf { it.isNotBlank() }) else null
-        val written = try { durable({ state -> state.enqueue(original, id, at, frozen, nativeIntent) }, { state, committed -> MessageChanges.enqueueAcknowledged(state, original, committed, id) }) }
+        val written = try {
+            durable(
+                { state -> state.enqueue(original, id, at, frozen, nativeIntent, currentTarget = target) },
+                { state, committed -> MessageChanges.enqueueAcknowledged(state, original, committed, id) })
+        }
         catch (e: Exception) { error = "Could not save the outgoing message. It was not sent. Your composition is preserved."; deliveryFlights -= id; syncOutgoing(); preparingTargets -= target.key; continuationEnqueuing = ""; cancelCompactContinuation(); return@launch }
         preparingTargets -= target.key
         val message = written.outgoing.first { it.requestId == id }
@@ -3570,7 +3578,14 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
     private fun captureSendIntent(target:Target,id:String,text:String,compactionId:String?=null):SendIntent? {
         val connection=connections.singleOrNull { it.id==target.connectionId } ?: return null
         val machine=SendReceiptRecovery.machine(machines,target) ?: return null
-        val source=sessions.singleOrNull { it.target.connectionId==target.connectionId && it.target.computerId==target.computerId && it.target.run==target.run && it.target.agentId.isEmpty() && it.target.archiveId.isEmpty() } ?: return null
+        val conversation = if (target.agentId.isEmpty()) target.conversation else target.parentConversation
+        val source = sessions.singleOrNull {
+            val owner = it.target
+            owner.connectionId == target.connectionId && owner.computerId == target.computerId &&
+                owner.session == target.session && owner.run == target.run && owner.conversation == conversation &&
+                owner.agentId.isEmpty() && owner.archiveId.isEmpty() &&
+                (target.sessionId.isBlank() || owner.sessionId == target.sessionId)
+        } ?: return null
         val encoding=SendReceiptRecovery.encoding(connection.protocolVersion,machine.route) ?: return null
         return SendReceiptRecovery.freeze(target,id,text,source.agent,machine.machineId,source.raw.string("session_id"),encoding,compactionId)
     }
@@ -3723,7 +3738,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         return (refs(messageState) + persistence?.durableState?.let(::refs).orEmpty()).map { it.id }.toSet() + speech.protectedAudioIds()
     }
     fun removeAttachment(target: Target, id: String) = viewModelScope.launch {
-        if (speech.recording || target.archiveId.isNotBlank() || pickerDraft?.target == target) return@launch
+        if (speech.recording || target.archiveId.isNotBlank() || hasPendingAttachmentSelection(target)) return@launch
         if (continuation?.draft?.target == target) cancelCompactContinuation()
         val current = draft(target); if (current.status != "editing") return@launch
         try {

@@ -2,7 +2,7 @@
 # Disposable Windows runner only. The tests use private pipes and registry keys.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-export RUSTUP_TOOLCHAIN=1.99.1
+export RUSTUP_TOOLCHAIN=1.100.1
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target/client-native}"
 on_exit() {
     status=$?

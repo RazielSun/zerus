@@ -915,8 +915,9 @@ parents. New DeepSeek and OpenCode bindings record the proven launcher directly,
 before native creation; they never trust an inherited `HGS_PARENT` value.
 DeepSeek and OpenCode agents cannot prove process ownership from their shared
 host. They can explicitly claim a parent identity: `adopt` may also name
-`parent` with an exact `session_id`, `run_id` and `conversation_id` (optional
-name hint). The parent must freshly match a live session on this computer;
+`parent` with an exact `session_id`, `run_id` and `conversation_id`. The
+optional name is a label and may be stale after Rename. The parent must
+freshly match a live session on this computer;
 the recorded source is `claimed`, distinct from process-proven `adopt`.
 The same choice is accepted by new `hgs claude/codex/kimi/dsh/opencode` launches
 as `--parent JSON`, for example `--parent "$(hgs self --json | jq -c .parent_identity)"`.
@@ -8130,10 +8131,15 @@ profile's own patch disables it:
 
 ```sh
 hgs schedules dsh/project/work            # tasks of this session as JSON
+hgs schedules --session-id ID             # follows the same session across Rename
 echo '{"request_id":"UUID","expected_run_id":"RUN","expected_conversation_id":"session-ID",
   "expected_generation":"GENERATION","action":"update","id":"schedule-ID",
   "expected":{...record from the list...},"title":"New name"}' | hgs schedules dsh/project/work --json
 ```
+
+Use `--session-id` for a saved target. When it is present, the durable ID
+selects the session on the addressed computer even if a supplied label has
+changed or been reused. A bare label selects its current holder.
 
 `action` is `delete`, `update` (the native compare-and-set; `title`, `prompt`
 and the native `change` timing object) or `history` (`limit` 1-100, optional
@@ -9297,8 +9303,19 @@ advance `reply_id`; a prompt queued into such a turn makes its reply the person'
 happens once no recurring job remains or while the count is unknown. DeepSeek
 sessions report the same `schedules` object from the active tasks of the native
 Schedule catalog while that optional bundle is loaded, with the earliest stored
-target as `next_at`; delivered reminders remain ordinary replies. Other
-providers report false and omit `schedules`.
+target as `next_at`; delivered reminders remain ordinary replies.
+
+A live Claude Code session with verified native loops reports
+`schedules: {count, next_at}`. `hgs inspect` also includes a bounded
+`claude_loops` list with the native job ID, `fixed` or `dynamic_wakeup` mode,
+and the native next-run time in Unix seconds when available. Zerus uses current
+Claude hooks and the owning process's durable `.claude/scheduled_tasks.json`
+entries. File-only jobs have an unknown next run until Claude reports one.
+The hook view reflects the latest native observation. An in-memory cancellation
+that emits no hook becomes visible at the next scheduler snapshot.
+The desktop lists loops in **Plan & agents**. **Stop in Terminal** opens the
+same session with the job ID and instructions to ask Claude to cancel it.
+Claude owns the scheduler and handles cancellation.
 
 ```sh
 printf '%s' '{"run_id":"…","conversation_id":"…","reply_id":"12:1787840176.5","attention_signature":null}' |

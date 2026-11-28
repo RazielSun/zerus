@@ -290,6 +290,41 @@ class TeamsContract(ClassFixture):
         self.assertEqual((parent.get('parent') or {}).get('name'), fx.sessions['lead']['name'],
                          'the member is linked to its lead (manual link written after binding)')
 
+        # The tool shell keeps its launch environment across both Renames.
+        member = fx.sessions['m1']
+        original_name = member['name']
+        original = fx.inspect('m1')
+        pid = fx.process('m1')
+        identity = {key: original[key] for key in ('session_id', 'run_id', 'conversation_id', 'launch_id')}
+
+        def rename_member(name):
+            fx.wait('member ready before Rename', lambda: fx.inspect('m1').get('activity') == 'idle',
+                    fixture.BOUND['turn'], 2)
+            reply = fx.json('session-action', member['name'], '--session-id', identity['session_id'], '--json',
+                            stdin=json.dumps(dict(request_id=str(uuid.uuid4()), action='rename', new_name=name,
+                                                  expected_run_id=identity['run_id'],
+                                                  expected_conversation_id=identity['conversation_id'])))
+            self.assertEqual(reply.get('status'), 'completed', reply)
+            member['name'] = name
+            renamed = fx.inspect('m1')
+            self.assertEqual(renamed.get('name'), name)
+            self.assertEqual({key: renamed[key] for key in identity}, identity)
+            self.assertEqual(fx.process('m1'), pid, 'Rename preserves the original native process')
+
+        for number in (1, 2):
+            rename_member(original_name + f'-renamed-{number}')
+            step = f'renamed-member-{number}'
+            out = fx.root / 'out' / f'{step}.json'
+            temp = out.with_suffix('.tmp')
+            fx.script(step, f'"$H" team current --json >{shlex.quote(str(temp))} 2>&1\n'
+                            f'mv {shlex.quote(str(temp))} {shlex.quote(str(out))}\n')
+            fx.send('m1', f'ZT-RUN {step}')
+            current = fx.wait('renamed member proved its identity in its own shell',
+                              lambda: out.is_file() and json.loads(out.read_text()), fixture.BOUND['turn'], 2)
+            fx.evidence.write(f'{step}.json', current)
+            self.assertEqual(current.get('actor'), dict(kind='session', member='m1', person='local', team=fx.team))
+        rename_member(original_name)
+
     def pinned_form(self, prompt):
         """Which acknowledgement form a delivered prompt pins: report-attempt exactly once
         and begin-attempt at most once (src/tasks/controls.rs pin_dispatch); anything else

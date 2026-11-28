@@ -170,6 +170,8 @@
       "session_id": "launch_id:00000000-0000-4000-8000-000000000002"
     },
     "summary": "Ready for review",
+    "review_report_id": "cid:22@9:Map",
+    "quick_review_status": "unclassified",
     "cancelled_at": null,
     "cancel_reason": "",
     "title": "Check team intake",

@@ -56,8 +56,77 @@ fn present(c: &Composers, fake: &Fake, target: &SessionRef, agent: &str) -> Comp
     row.phase = Some("tool".into());
     drop(row);
     c.open(Some(target.clone()));
-    c.observe(&state(details(target, agent, true, Some(true))));
+    let mut observed = state(details(target, agent, true, Some(true)));
+    if target.computer.is_empty() {
+        observed.activity[0].computer = zerus_client_core::ComputerId::local();
+    }
+    c.observe(&observed);
     until(c, |view| view.loaded && view.offers_outbox)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn observe_unresolved(c: &Composers, fake: &Fake, held: &ComposerView) {
+    lock(&fake.row).catalog_source = Some(("original".into(), 1, 1));
+    let request = held.waiting_in_zerus[0].request_id.clone();
+    assert_eq!(
+        c.check_delivery(held.handle, &request, |_, _, _, _| None),
+        DeliveryObservation::Unresolved
+    );
+    assert!(c.lock().composers[&held.key].delivery_check.is_some());
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn restore_refused_unless_save_is_successful(
+    c: &Composers,
+    held: &ComposerView,
+    original: &str,
+    expected_text: &str,
+) {
+    use sha2::{Digest, Sha256};
+    let folder = format!("{:x}", Sha256::digest(held.key.as_bytes()));
+    let paths = [
+        c.0.store.root().join(&folder).join("draft.json"),
+        c.0.store.root().join("outbox").join(&folder).join("queue.json"),
+    ];
+    let snapshot = || {
+        paths
+            .iter()
+            .map(|path| {
+                (
+                    std::fs::read(path).unwrap(),
+                    std::fs::metadata(path).unwrap().modified().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = snapshot();
+    for (saving, failed) in [(true, false), (false, true)] {
+        {
+            let mut hub = c.lock();
+            let composer = hub.composers.get_mut(&held.key).unwrap();
+            composer.saving = saving;
+            composer.save_failed = failed;
+        }
+        let binding = c.skip_waiting_binding(&c.lock()).unwrap();
+        let (tx, rx) = oneshot::channel();
+        c.remove_waiting_intent(
+            held.handle,
+            original,
+            Some(WaitingRemovalIntent::SkipUnknown { binding, restore: true }),
+            tx,
+        );
+        assert_eq!(rx.blocking_recv().unwrap().unwrap_err(), BUSY);
+        c.0.store.flush();
+        assert_eq!(snapshot(), before);
+        let unchanged = c.current().unwrap();
+        assert_eq!(unchanged.text, expected_text);
+        assert_eq!(unchanged.waiting_in_zerus[0].request_id, original);
+        assert_eq!(unchanged.waiting_in_zerus.len(), 2);
+    }
+    let mut hub = c.lock();
+    let composer = hub.composers.get_mut(&held.key).unwrap();
+    composer.saving = false;
+    composer.save_failed = false;
 }
 
 fn enqueue(c: &Composers, text: &str) -> ComposerView {
@@ -269,7 +338,7 @@ fn skipping_unknown_head_preserves_followers_without_reoffering_original() {
     let revision_before = c.lock().composers[&held.key].outbox_revision;
     let (tx, rx) = oneshot::channel();
     c.remove_waiting_intent(held.handle, &original,
-        Some(WaitingRemovalIntent::SkipUnknown { binding }), tx);
+        Some(WaitingRemovalIntent::SkipUnknown { binding, restore: false }), tx);
     assert!(rx.blocking_recv().unwrap().is_err());
     store.flush();
     assert_eq!(c.lock().composers[&held.key].outbox, waiting);
@@ -295,7 +364,7 @@ fn skipping_unknown_head_preserves_followers_without_reoffering_original() {
     let binding = c.skip_waiting_binding(&c.lock()).unwrap();
     let (tx, rx) = oneshot::channel();
     c.remove_waiting_intent(held.handle, &original,
-        Some(WaitingRemovalIntent::SkipUnknown { binding }), tx);
+        Some(WaitingRemovalIntent::SkipUnknown { binding, restore: false }), tx);
     let removed = rx.blocking_recv().unwrap().unwrap();
     assert_eq!(removed.waiting_in_zerus.len(), 1);
     assert_eq!(removed.waiting_in_zerus[0].request_id, follower);
@@ -315,6 +384,210 @@ fn skipping_unknown_head_preserves_followers_without_reoffering_original() {
     let calls = lock(&fake.calls);
     assert_eq!(calls.iter().map(|call| call.2.as_str()).collect::<Vec<_>>(), vec![original.as_str(), follower.as_str()]);
     assert_eq!(c.current().unwrap().text, "Editable next draft");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn skip_and_restore_appends_the_original_without_reusing_its_request_or_sending() {
+    let root = dir("skip-restore-draft");
+    let store = drafts(&root);
+    let (c, fake) = send_hub_with(&store, std::sync::Arc::new(|job| job()));
+    let target = SessionRef { computer: String::new(), ..target_session("claude") };
+    present(&c, &fake, &target, "claude");
+    let mut inspected = details(&target, "claude", true, Some(false));
+    inspected["terminal_native_accept_supported"] = json!(true);
+    let mut observation = state(inspected);
+    observation.activity[0].computer = zerus_client_core::ComputerId::local();
+    c.observe(&observation);
+    *lock(&fake.outcome) = Box::new(|_, _| Outcome::Uncertain {
+        detail: "The original acknowledgement was lost".into(),
+    });
+    let original_path = root.join("original.txt");
+    std::fs::write(&original_path, b"original file").unwrap();
+    let initial = c.current().unwrap();
+    c.attach_paths(initial.handle, vec![original_path], Default::default());
+    let attached = until(&c, |view| view.attachments.len() == 1);
+    let original_text = format!("Original request {}", attached.attachments[0].reference);
+    let before = until(&c, |view| view.offers_native_queue && view.can_send);
+    c.send_message(before.handle, before.rev + 1, before.text_epoch, original_text, 0, 0);
+    let held = until(&c, |view| view.waiting_in_zerus.first().is_some_and(|row| row.state == State::Unknown));
+    let original = held.waiting_in_zerus[0].request_id.clone();
+    let later = enqueue(&c, "Later queued message");
+    let follower = later.waiting_in_zerus[1].request_id.clone();
+    let existing_path = root.join("existing.txt");
+    std::fs::write(&existing_path, b"existing file").unwrap();
+    c.attach_paths(later.handle, vec![existing_path], Default::default());
+    let existing = until(&c, |view| view.attachments.len() == 1);
+    let existing_text = format!("Keep current {}", existing.attachments[0].reference);
+    c.edit(
+        existing.handle,
+        existing.rev + 1,
+        existing.text_epoch,
+        existing_text.clone(),
+        0,
+        0,
+    );
+    store.flush();
+    observe_unresolved(&c, &fake, &held);
+    restore_refused_unless_save_is_successful(&c, &held, &original, &existing_text);
+    let binding = c.skip_waiting_binding(&c.lock()).unwrap();
+    let (tx, rx) = oneshot::channel();
+    c.remove_waiting_intent(held.handle, &original,
+        Some(WaitingRemovalIntent::SkipUnknown { binding, restore: true }), tx);
+    let restored = rx.blocking_recv().unwrap().unwrap();
+    assert_eq!(
+        restored.text,
+        "Keep current [File #1]\n\nOriginal request [File #2]"
+    );
+    assert_eq!(restored.attachments.len(), 2);
+    assert_eq!(restored.attachments[0].bytes, 13);
+    assert_eq!(restored.attachments[1].bytes, 13);
+    assert_eq!(restored.waiting_in_zerus.len(), 1);
+    assert_eq!(restored.waiting_in_zerus[0].request_id, follower);
+    assert_eq!(lock(&fake.calls).len(), 1);
+    store.flush();
+    let saved = zerus_client_core::drafts::read_draft(store.root(), &restored.key);
+    assert_eq!(saved.draft.draft.text, restored.text);
+    assert_eq!(saved.draft.draft.attachments.len(), 2);
+    assert_eq!(saved.draft.outbox.len(), 1);
+    assert_eq!(saved.draft.outbox[0].request_id, follower);
+
+    let sent = enqueue(&c, &restored.text);
+    let replacement = sent.waiting_in_zerus[1].request_id.clone();
+    assert_ne!(replacement, original);
+    assert_ne!(replacement, follower);
+    assert_eq!(sent.waiting_in_zerus[1].attachments.len(), 2);
+    assert_eq!(lock(&fake.calls).len(), 1);
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn restore_without_native_delivery_checks_is_explicitly_refused() {
+    let root = dir("skip-restore-unsupported");
+    let store = drafts(&root);
+    let (c, fake) = send_hub_with(&store, std::sync::Arc::new(|job| job()));
+    let target = target_session("claude");
+    present(&c, &fake, &target, "claude");
+    let mut inspected = details(&target, "claude", true, Some(false));
+    inspected["terminal_native_accept_supported"] = json!(true);
+    c.observe(&state(inspected));
+    *lock(&fake.outcome) = Box::new(|_, _| Outcome::Uncertain {
+        detail: "The original acknowledgement was lost".into(),
+    });
+    let before = until(&c, |view| view.offers_native_queue);
+    c.send_message(before.handle, before.rev + 1, before.text_epoch, "Original".into(), 0, 0);
+    let held = until(&c, |view| view.waiting_in_zerus.first().is_some_and(|row| row.state == State::Unknown));
+    let original = held.waiting_in_zerus[0].request_id.clone();
+    enqueue(&c, "Follower");
+    let binding = c.skip_waiting_binding(&c.lock()).unwrap();
+    let (tx, rx) = oneshot::channel();
+    c.remove_waiting_intent(
+        held.handle,
+        &original,
+        Some(WaitingRemovalIntent::SkipUnknown { binding, restore: true }),
+        tx,
+    );
+    assert_eq!(rx.blocking_recv().unwrap().unwrap_err(), RESTORE_UNAVAILABLE);
+    assert_eq!(c.current().unwrap().waiting_in_zerus.len(), 2);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn skip_and_restore_rejects_an_oversized_combined_manifest_without_changes() {
+    let root = dir("skip-restore-oversized-draft");
+    let store = drafts(&root);
+    let (c, fake) = send_hub_with(&store, std::sync::Arc::new(|job| job()));
+    let target = SessionRef { computer: String::new(), ..target_session("claude") };
+    present(&c, &fake, &target, "claude");
+    let mut inspected = details(&target, "claude", true, Some(false));
+    inspected["terminal_native_accept_supported"] = json!(true);
+    let mut observation = state(inspected);
+    observation.activity[0].computer = zerus_client_core::ComputerId::local();
+    c.observe(&observation);
+    *lock(&fake.outcome) = Box::new(|_, _| Outcome::Uncertain {
+        detail: "The original acknowledgement was lost".into(),
+    });
+    let before = until(&c, |view| view.offers_native_queue);
+    c.send_message(
+        before.handle,
+        before.rev + 1,
+        before.text_epoch,
+        "o".repeat(40 * 1024),
+        0,
+        0,
+    );
+    let held = until(&c, |view| {
+        view.waiting_in_zerus.first().is_some_and(|row| row.state == State::Unknown)
+    });
+    let original = held.waiting_in_zerus[0].request_id.clone();
+    let later = enqueue(&c, "Later queued message");
+    let follower = later.waiting_in_zerus[1].request_id.clone();
+    let current = c.current().unwrap();
+    let current_text = "d".repeat(1000 * 1024);
+    c.edit(
+        current.handle,
+        current.rev + 1,
+        current.text_epoch,
+        current_text.clone(),
+        0,
+        0,
+    );
+    store.flush();
+    use sha2::{Digest, Sha256};
+    let folder = format!("{:x}", Sha256::digest(held.key.as_bytes()));
+    let paths = [
+        store.root().join(&folder).join("draft.json"),
+        store.root().join("outbox").join(&folder).join("queue.json"),
+    ];
+    let snapshot = || {
+        paths
+            .iter()
+            .map(|path| {
+                (
+                    std::fs::read(path).unwrap(),
+                    std::fs::metadata(path).unwrap().modified().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let files_before = snapshot();
+    let binding = c.skip_waiting_binding(&c.lock()).unwrap();
+    let (tx, rx) = oneshot::channel();
+    c.remove_waiting_intent(
+        held.handle,
+        &original,
+        Some(WaitingRemovalIntent::SkipUnknown { binding, restore: true }),
+        tx,
+    );
+    let error = rx.blocking_recv().unwrap().unwrap_err();
+    assert_eq!(error, BUSY, "Restore did not require a native Check");
+    store.flush();
+    assert_eq!(snapshot(), files_before, "Restore without Check changed stored data");
+
+    observe_unresolved(&c, &fake, &held);
+    let binding = c.skip_waiting_binding(&c.lock()).unwrap();
+    let (tx, rx) = oneshot::channel();
+    c.remove_waiting_intent(
+        held.handle,
+        &original,
+        Some(WaitingRemovalIntent::SkipUnknown { binding, restore: true }),
+        tx,
+    );
+    let error = rx.blocking_recv().unwrap().unwrap_err();
+    assert!(error.contains("1 MiB") && error.contains("original"), "{error}");
+    store.flush();
+    assert_eq!(snapshot(), files_before, "a refused Restore changed stored data");
+    let unchanged = c.current().unwrap();
+    assert_eq!(unchanged.text, current_text);
+    assert_eq!(unchanged.waiting_in_zerus.len(), 2);
+    assert_eq!(unchanged.waiting_in_zerus[0].request_id, original);
+    assert_eq!(unchanged.waiting_in_zerus[1].request_id, follower);
+    let saved = zerus_client_core::drafts::read_draft(store.root(), &held.key);
+    assert!(saved.storage_error.is_none());
+    assert_eq!(saved.draft.draft.text, current_text);
+    assert_eq!(saved.draft.outbox.len(), 2);
+    assert_eq!(saved.draft.outbox[0].request_id, original);
+    assert_eq!(saved.draft.outbox[1].request_id, follower);
 }
 
 #[test]
@@ -1879,16 +2152,45 @@ fn check_delivery_observes_only_the_exact_unknown_claude_head() {
         assert_eq!(*lock(&reads), index + 1);
         assert!(lock(&fake.calls).is_empty());
         assert_eq!(schedule(), schedule_before);
+        assert_eq!(
+            c.lock().composers[&held.key].delivery_check.as_ref().map(|check| check.observation),
+            Some(expected)
+        );
         let after = zerus_client_core::drafts::read_draft(store.root(), &held.key).draft;
         assert_eq!(after.outbox, before.outbox);
         assert_eq!(after.draft, before.draft);
     }
-    *lock(&response) = positive;
+    *lock(&response) = positive.clone();
     change_route.store(true, std::sync::atomic::Ordering::Relaxed);
     assert_eq!(c.check_delivery(held.handle, &head_id, &reader), DeliveryObservation::Unresolved);
     assert_eq!(*lock(&reads), 5);
     assert!(lock(&fake.calls).is_empty());
     assert_eq!(schedule(), schedule_before);
+    assert!(c.lock().composers[&held.key].delivery_check.is_none());
+
+    lock(&fake.row).catalog_source = Some(("original".into(), 1, 1));
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let stale = c.clone();
+    let stale_head = head_id.clone();
+    let stale_thread = std::thread::spawn(move || {
+        stale.check_delivery(held.handle, &stale_head, move |_, _, _, _| {
+            started_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            None
+        })
+    });
+    started_rx.recv().unwrap();
+    assert_eq!(
+        c.check_delivery(held.handle, &head_id, |_, _, _, _| Some(positive)),
+        DeliveryObservation::Accepted
+    );
+    release_tx.send(()).unwrap();
+    assert_eq!(stale_thread.join().unwrap(), DeliveryObservation::Unresolved);
+    assert_eq!(
+        c.lock().composers[&held.key].delivery_check.as_ref().map(|check| check.observation),
+        Some(DeliveryObservation::Accepted)
+    );
 }
 
 #[test]
