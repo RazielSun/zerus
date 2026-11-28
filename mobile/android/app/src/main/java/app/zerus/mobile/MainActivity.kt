@@ -1483,6 +1483,7 @@ private data class ReadViewport(val ids:Set<String>,val first:Pair<String,Int>?,
     val canSend = (editor.text.isNotBlank() || draft.attachments.isNotEmpty()) && (draft.attachments.isEmpty() || model.attachmentReason(target).isBlank()) && !model.sendingBlocked(target) && !model.contextBlocked(target) &&
         draft.status == "editing" && !model.demo && online && target.run.isNotBlank() && model.storageReady && blockReason.isBlank()
     val previous = model.outgoing.lastOrNull { it.belongsTo(target) && it.blocksSending }
+    val pendingSelection = model.hasPendingAttachmentSelection(target)
     val sendReason = when {
         recording -> "Stop recording before sending a message. Your typed draft is kept."
         model.demo -> "Pair to send a message."
@@ -1494,7 +1495,7 @@ private data class ReadViewport(val ids:Set<String>,val first:Pair<String,Int>?,
         !online || target.run.isBlank() -> "Refresh to verify the session before sending."
         previous?.status == "uncertain" -> "Delivery unknown. Check the previous message before sending again."
         previous?.status == "sending" -> "Sending your previous message. You can write the next message."
-        model.pickerDraft?.target == target -> "Wait for file selection and importing to finish."
+        pendingSelection -> "Wait for file selection and importing to finish."
         model.contextBlocked(target) -> "Check the pending session command before sending."
         model.sendingBlocked(target) -> "Preparing your message. You can write the next message."
         else -> ""
@@ -1522,7 +1523,7 @@ private data class ReadViewport(val ids:Set<String>,val first:Pair<String,Int>?,
                     Icon(Icons.Default.AttachFile, null, Modifier.size(16.dp), tint = Muted)
                     Text(attachment.name, Modifier.widthIn(max = 150.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
                     IconButton(onClick = { model.removeAttachment(target, attachment.id) },
-                    enabled = !recording && model.pickerDraft?.target != target && draft.status == "editing", modifier = Modifier.size(24.dp)) {
+                    enabled = !recording && !pendingSelection && draft.status == "editing", modifier = Modifier.size(24.dp)) {
                     Icon(Icons.Default.Close, "Remove " + attachment.name, Modifier.size(16.dp))
                     }
                 }
@@ -1549,7 +1550,7 @@ private data class ReadViewport(val ids:Set<String>,val first:Pair<String,Int>?,
                     Icon(Icons.Default.AttachFile, "Attach files", Modifier.size(24.dp).rotate(45f), tint = Muted)
                 }
             }, action = {
-                if (recording || (editor.text.isEmpty() && draft.attachments.isEmpty() && model.pickerDraft?.target != target)) {
+                if (recording || (editor.text.isEmpty() && draft.attachments.isEmpty() && !pendingSelection)) {
                     SpeechComposerButton(model, target) {
                         if (model.draft(target).text != editor.text.toString()) model.edit(target, editor.text.toString())
                     }

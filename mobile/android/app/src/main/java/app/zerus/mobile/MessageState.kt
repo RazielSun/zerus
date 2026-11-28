@@ -38,6 +38,12 @@ fun Target.resolvesTo(current: Target): Boolean =
 
 /** The entire draft -> immutable outbox -> empty composer transition is one encrypted commit. */
 data class MessageState(val drafts: List<Draft> = emptyList(), val outgoing: List<OutgoingMessage> = emptyList(), val pickerDraft: Draft? = null, val pickerId: String = "", val contextOperations: List<ContextOperation> = emptyList(), val sessionActions: List<SessionAction> = emptyList(), val conversationIndex: List<IndexedConversation> = emptyList(), val terminalBuffers:List<TerminalBuffer> = emptyList(), val machineAliases:List<MachineAlias> = emptyList(), val machineColors:List<MachineColorOverride> = emptyList(), val speechAppliedIds:List<String> = emptyList()) {
+    internal fun hasPendingSessionAction(target: Target) =
+        sessionActions.any { it.blocksSending && it.target.sameDurableIdentity(target) }
+
+    internal fun hasPendingAttachmentSelection(target: Target) =
+        pickerDraft?.target?.sameDurableIdentity(target) == true
+
     fun action(action: SessionAction): MessageState {
         val next = sessionActions.filterNot { it.requestId == action.requestId } + action
         // Only confirmed scheduled apply children enter the terminal retention pool.
@@ -58,10 +64,10 @@ data class MessageState(val drafts: List<Draft> = emptyList(), val outgoing: Lis
         require(draft.detachedId.isBlank() && draft.questionId.isBlank() && draft.status == "editing") { "Review this draft before sending." }
         require(draft.text.isNotBlank() || draft.attachments.isNotEmpty()) { "Write a message or attach a file." }
         require(draft.text.toByteArray(Charsets.UTF_8).size <= 65_536) { "Messages can contain at most 64 KiB of text." }
-        require(sessionActions.none { it.target == currentTarget && it.blocksSending }) { "Resolve the pending session action first." }
+        require(!hasPendingSessionAction(currentTarget)) { "Resolve the pending session action first." }
         require(contextOperations.none { ContextPolicies.sameSessionRun(it.target, currentTarget) && it.blocksSending }) { "Check the pending context command before sending." }
         require(outgoing.none { it.belongsTo(currentTarget) && it.blocksSending }) { "Check the previous delivery before sending again." }
-        require(pickerDraft?.target != currentTarget) { "Wait for the selected files to finish importing." }
+        require(!hasPendingAttachmentSelection(currentTarget)) { "Wait for the selected files to finish importing." }
         require(outgoing.none { it.requestId == requestId }) { "This request already exists." }
         val current = drafts.find { it.key == draft.key }
         require(current == null || current.revision == draft.revision) { "The draft changed. Review it before sending." }

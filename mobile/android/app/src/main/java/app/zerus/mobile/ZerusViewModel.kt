@@ -268,7 +268,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
     val compactContinuationActive get() = continuation?.draft?.target == selected?.target && continuation != null
     fun contextOperation(target: Target) = contextOperations.lastOrNull { ContextPolicies.sameSessionRun(it.target, target) && it.blocksSending }
         ?: contextOperations.lastOrNull { ContextPolicies.sameSessionRun(it.target, target) }
-    fun contextBlocked(target: Target) = sessionActions.any { it.target == target && it.blocksSending } || clearExpectation?.let { ContextPolicies.sameSessionRun(it.target, target) } == true || contextOperations.any { ContextPolicies.sameSessionRun(it.target, target) && it.blocksSending }
+    fun contextBlocked(target: Target) = messageState.hasPendingSessionAction(target) || clearExpectation?.let { ContextPolicies.sameSessionRun(it.target, target) } == true || contextOperations.any { ContextPolicies.sameSessionRun(it.target, target) && it.blocksSending }
     // BEGIN QUESTION_AVAILABILITY_PROBE definitions
     private fun questionVerificationProbe(writer: QuestionUiProbe.VerificationWriter) {
         if (!QuestionUiProbe.enabled) return
@@ -284,7 +284,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             val verified = activityVerified
             val preview = demo
             val blocked = contextBlocked(target)
-            val actionBlocked = sessionActions.any { it.target == target && it.blocksSending }
+            val actionBlocked = messageState.hasPendingSessionAction(target)
             val clearBlocked = clearExpectation?.let { ContextPolicies.sameSessionRun(it.target, target) } == true
             val operationBlocked = contextOperations.any { ContextPolicies.sameSessionRun(it.target, target) && it.blocksSending }
             QuestionUiProbe.Availability(verified, preview, online, blocked, actionBlocked, clearBlocked,
@@ -3498,7 +3498,8 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             preparingTargets-=target.key
         }
     }
-    fun sendingBlocked(target: Target) = speech.recording || contextBlocked(target) || target.key in preparingTargets || outgoing.any { it.belongsTo(target) && it.blocksSending } || pickerDraft?.target == target
+    internal fun hasPendingAttachmentSelection(target: Target) = messageState.hasPendingAttachmentSelection(target)
+    fun sendingBlocked(target: Target) = speech.recording || contextBlocked(target) || target.key in preparingTargets || outgoing.any { it.belongsTo(target) && it.blocksSending } || hasPendingAttachmentSelection(target)
     fun sendMessage(target: Target, expectedDraft: Draft? = null, expectedCompactionId: String = "", allowColdCache: Boolean = false) =
         sendMessageInternal(target, expectedDraft, expectedCompactionId, allowColdCache, "")
     private fun sendMessageInternal(target: Target, expectedDraft: Draft?, expectedCompactionId: String, allowColdCache: Boolean, continuationId: String) = viewModelScope.launch {
@@ -3736,7 +3737,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         return (refs(messageState) + persistence?.durableState?.let(::refs).orEmpty()).map { it.id }.toSet() + speech.protectedAudioIds()
     }
     fun removeAttachment(target: Target, id: String) = viewModelScope.launch {
-        if (speech.recording || target.archiveId.isNotBlank() || pickerDraft?.target == target) return@launch
+        if (speech.recording || target.archiveId.isNotBlank() || hasPendingAttachmentSelection(target)) return@launch
         if (continuation?.draft?.target == target) cancelCompactContinuation()
         val current = draft(target); if (current.status != "editing") return@launch
         try {
