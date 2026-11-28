@@ -391,11 +391,12 @@ fn kimi_completion_logged(db: &Connection, record: &Value, id: u64) -> Result<bo
 }
 
 pub(super) fn log_event(record: &Value, event: &Value) -> Result<()> {
-    log_event_with_send(record, event, None, None)
+    log_event_with_send(record, event, None, None, None)
 }
 
 pub(super) fn log_event_with_send(
     record: &Value, event: &Value, claude_request: Option<&str>, kimi_request: Option<&str>,
+    codex_terminal_request: Option<&str>,
 ) -> Result<()> {
     // Kimi's heartbeat and Claude's model switch change state, not Activity;
     // the model selector shows the switch.
@@ -427,6 +428,10 @@ pub(super) fn log_event_with_send(
         }
     }
     retain_message_text(&mut data, event);
+    if let Some(request) = codex_terminal_request {
+        data["codex_terminal_request_id"] = json!(request);
+        data["conversation_id"] = record["conversation_id"].clone();
+    }
     if record["agent"] == "claude" && event["hook_event_name"] == "UserPromptSubmit"
         && string(&data, "agent_id").is_empty()
         && string(&data, "origin").is_empty()

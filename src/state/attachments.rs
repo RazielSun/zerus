@@ -194,6 +194,12 @@ fn projected_page(record:&Value,agent:&str,cursor:&str,limit:usize)->Result<(Val
         }
         let mut message = json!({"type":"UserPromptSubmit","source":"hgs_delivery","message_id":receipt["request_id"],"agent_id":"",
             "at":receipt.get("submitted_at").unwrap_or(&receipt["at"]),"detail":message_text(&receipt),"submitted_text":receipt["submitted_text"],"attachments":public_files(&receipt)});
+        if record["agent"] == "codex" && agent.is_empty() && receipt["transport"] == "terminal" {
+            message["codex_terminal"] = json!(true);
+            message["run_id"] = receipt["run_id"].clone();
+            message["conversation_id"] = receipt.get("resolved_conversation_id")
+                .unwrap_or(&receipt["conversation_id"]).clone();
+        }
         if record["agent"] == "codex" && receipt["codex_outbox"] == true && receipt["transport"] == "codex_queue" {
             message["codex_outbox"] = json!(true);
         }

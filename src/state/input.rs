@@ -2961,8 +2961,16 @@ fn submit_core(
         if request.only_when_idle && !mode.idle_input_ready(&read(name)?) {
             return Err("The agent began work before the team reminder could be submitted.".into());
         }
+        let codex_activity = matches!(origin, Origin::Person)
+            .then(|| acceptance::codex_terminal::BeforeEnter::capture(&record))
+            .flatten();
+        let enter_clock = std::time::Instant::now();
+        let enter_at = now();
         terminal.send(pane, &[backend::Key::Named("Enter")])?;
         if !native {
+            if let Some(turn) = codex_activity.and_then(|witness| witness.turn_after(enter_at, enter_clock)) {
+                receipt["codex_terminal_turn_id"] = turn;
+            }
             receipt["status"] = json!("submitted");
             receipt_index::persist(&receipt_path, &receipt)?;
         }
