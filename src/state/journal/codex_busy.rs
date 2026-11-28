@@ -96,7 +96,10 @@ pub(in crate::state) fn record_match(
         ],
     )
     .map_err(|error| error.to_string())?;
-    let _ = db.execute("DELETE FROM codex_busy_activity WHERE seq<=?1", [seq - 50000]);
+    let _ = db.execute(
+        "DELETE FROM codex_busy_activity WHERE seq<=?1",
+        [seq - 50000],
+    );
     Ok(())
 }
 
