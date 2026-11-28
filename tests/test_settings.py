@@ -347,8 +347,9 @@ class SessionSettings(test_effort.EffortTransport):
         reason="Wait until the agent's question is answered"
         info=self.inspect();self.assertEqual((info['phase'],info['pending_questions'][0]['source']),('input','kimi_cache_hint'))
         self.assertTrue(info['settings_change_supported']);self.assertEqual(info['settings_apply_when'],'ready')
-        for action in ('fork','effort_change'):
-            self.assertEqual((info[action+'_supported'],info[action+'_reason']),(False,reason),action)
+        self.assertEqual((info['fork_supported'],info['fork_reason']),
+                         (False,'Pause or close this Kimi session before forking its saved context'))
+        self.assertEqual((info['effort_change_supported'],info['effort_change_reason']),(False,reason))
         p=self.payload('max');p['model']='kimi-code/k4'
         result=self.settings(p)
         self.assertEqual((result['status'],result['apply_when'],result['pending_settings_id']),('scheduled','ready',p['request_id']))
@@ -364,8 +365,10 @@ class SessionSettings(test_effort.EffortTransport):
         # Answered: Kimi's prompt returns, and the pending change applies.
         (self.root/'set-kimi').touch();redraw('K3 thinking: high')
         info=self.inspect();self.assertEqual(info['settings_apply_when'],'now')
-        for action in ('fork','effort_change'):
-            self.assertEqual((info[action+'_supported'],info[action+'_reason']),(True,''),action)
+        # Answering the chooser does not release the live Kimi instance lock.
+        self.assertEqual((info['fork_supported'],info['fork_reason']),
+                         (False,'Pause or close this Kimi session before forking its saved context'))
+        self.assertEqual((info['effort_change_supported'],info['effort_change_reason']),(True,''))
         apply=self.payload('max');apply.update(model='kimi-code/k4',expected_pending_id=p['request_id'])
         self.assertEqual(self.settings(apply)['status'],'applied')
         self.assertEqual(self.received(),b'/model\r\x1b[B\x1b[C\x1bs')

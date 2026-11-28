@@ -2929,7 +2929,14 @@ else:
             output
         }
         fn tmux(args: &[&str]) -> std::process::Output {
-            Command::new("tmux").args(args).output().unwrap()
+            // Direct fixture observations use the parent's private server;
+            // the CLI still uses the separate fault-injecting tmux shim.
+            Command::new(std::env::var_os(TMUX_PROGRAM).expect("set by the parent"))
+                .arg("-S")
+                .arg(std::env::var_os(SOCKET).expect("set by the parent"))
+                .args(args)
+                .output()
+                .unwrap()
         }
         /// The session's current record, wherever its layout keeps it.
         fn record_of(state: &Path, name: &str) -> Value {

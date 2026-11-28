@@ -2012,7 +2012,8 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
     tasks::observe(&mut record, &event);
     processes::observe(&mut record, &event);
     keep_warm::observe(&mut record, &mut event, now());
-    if external_agents::main_codex_hook(&record) && codex_tasks::observe(&mut record, &event) {
+    let main_codex = external_agents::main_codex_hook(&record);
+    if main_codex && codex_tasks::observe(&mut record, &event) {
         // A newly created task can emit its own SessionStart immediately.
         // Do not let a busy activity journal lose the main/task distinction.
         write(&mut record)?;
@@ -2039,6 +2040,9 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
         None
     };
     let claude_outbox_request = input::acceptance::claim_claude_outbox_hook(&mut record, &event, &seen_before);
+    let codex_terminal_request = main_codex
+        .then(|| input::acceptance::codex_terminal_prompt(&record, &event, &seen_before))
+        .flatten();
     if record["input_seen_at"] != seen_before || first_context || claude_outbox_request.is_some() {
         write(&mut record)?;
     }
@@ -2062,7 +2066,8 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
             journal::log_event(&record, &clear)?;
         }
     }
-    journal::log_event_with_send(&record, &event, claude_outbox_request.as_deref(), kimi_request.as_deref())?;
+    journal::log_event_with_send(&record, &event, claude_outbox_request.as_deref(), kimi_request.as_deref(),
+        codex_terminal_request.as_deref())?;
     if clear_boundary && successor.is_none() {
         if let Some(mut clear) = clear_context::event(&record) {
             clear["hook_event_name"] = json!("SessionCleared");
