@@ -14,11 +14,17 @@ data class NativeSendIntent(val canonical: String, val bindingSha256: String, va
         require(compactionId==null || compactionId.isEmpty() || NativeSendOutcome.uuid(compactionId))
         v
     }.getOrNull()
-    fun matches(row: OutgoingMessage): Boolean {
-        val v=value() ?: return false;val t=row.target
-        return t.agentId.isEmpty() && t.archiveId.isEmpty() && rowSha256==OutboxRetention.binding(row) &&
-            v.string("message_request_id")==row.requestId && v.string("computer_id")==t.computerId && v.string("session")==t.session &&
-            v.string("run_id")==t.run && v.string("conversation_id")==t.conversation
+    fun matches(row: OutgoingMessage): Boolean = boundSessionId(row) != null
+    internal fun boundSessionId(row: OutgoingMessage): String? {
+        val binding = value() ?: return null
+        val target = row.target
+        return binding.string("session_id").takeIf { id ->
+            (target.sessionId.isBlank() || target.sessionId == id) &&
+                target.agentId.isEmpty() && target.archiveId.isEmpty() && rowSha256 == OutboxRetention.binding(row) &&
+                binding.string("message_request_id") == row.requestId &&
+                binding.string("computer_id") == target.computerId && binding.string("session") == target.session &&
+                binding.string("run_id") == target.run && binding.string("conversation_id") == target.conversation
+        }
     }
     companion object {
         fun decode(v:JSONObject)=NativeSendIntent(v.getString("canonical"),v.getString("binding_sha256"),v.getString("row_sha256"),if(v.has("compaction_id")) v.getString("compaction_id") else null)

@@ -2,6 +2,7 @@ package app.zerus.mobile
 
 import org.junit.Assert.*
 import org.junit.Test
+import org.json.JSONArray
 import org.json.JSONObject
 
 class SessionIdentityRebindTest {
@@ -102,26 +103,53 @@ class SessionIdentityRebindTest {
         assertEquals("saved text", found!!.text)
     }
 
-    @Test fun legacyUncertainSendStillBelongsToAfterTheCatalogGainsAUuid() {
-        val legacy = OutgoingMessage("request", Target("computer", "name", "run", "conversation", "workspace"), "text", emptyList(), 100.0, status = "uncertain")
+    @Test fun legacyUncertainSendNeedsItsRetainedProofAfterTheCatalogGainsAUuid() {
+        val legacy = OutgoingMessage("11111111-1111-4111-8111-111111111111",
+            Target("computer", "name", "run", "conversation", "workspace"), "text", emptyList(), 100.0, status = "uncertain")
         val bound = Target("computer", "name", "run", "conversation", "workspace", sessionId = "33333333-3333-4333-8333-333333333333")
-        assertTrue(legacy.belongsTo(bound))
-        assertTrue(legacy.blocksSending)
-        // A different session (different run or different proven ID) does not belong.
-        assertFalse(legacy.belongsTo(bound.copy(run = "other-run")))
-        assertFalse(legacy.belongsTo(bound.copy(session = "other-name")))
+        val intent = SendReceiptRecovery.freeze(legacy.target, legacy.requestId, legacy.text,
+            "codex", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", bound.sessionId, "compact")!!
+        val proved = legacy.copy(sendIntent = intent)
+        assertTrue(legacy.belongsTo(legacy.target))
+        assertTrue(proved.belongsTo(bound.copy(session = "renamed")))
+        assertTrue(proved.blocksSending)
+        assertFalse(legacy.belongsTo(bound))
+        assertFalse(proved.belongsTo(bound.copy(run = "other-run")))
+        assertFalse(proved.belongsTo(bound.copy(sessionId = "44444444-4444-4444-8444-444444444444")))
+        assertFalse(proved.copy(text = "changed after capture").belongsTo(bound))
+    }
+
+    @Test fun firstConversationCannotResolveToAConflictingOrUnprovedUuid() {
+        val initial = Target("computer", "name", "run", "", "workspace", sessionId = "33333333-3333-4333-8333-333333333333")
+        val started = initial.copy(session = "renamed", conversation = "started")
+        val replacement = started.copy(session = initial.session, sessionId = "44444444-4444-4444-8444-444444444444")
+        assertFalse(initial.resolvesTo(replacement))
+        assertFalse(initial.copy(sessionId = "").resolvesTo(replacement))
+        assertTrue(initial.resolvesTo(started))
     }
 
     @Test fun enqueueBindsTheOutgoingRowToTheVerifiedCurrentTarget() {
         val staleDraft = Draft(Target("computer", "old-label", "run", "conversation", "workspace", sessionId = "33333333-3333-4333-8333-333333333333"), "text")
         val current = staleDraft.target.copy(session = "new-label")
-        // The ViewModel rebinds the draft to the current target before enqueueing a new Send.
-        val bound = staleDraft.copy(target = current)
-        val state = MessageState(drafts = listOf(staleDraft)).enqueue(bound, "request", 100.0)
-        val message = state.outgoing.single()
+        val request = "11111111-1111-4111-8111-111111111111"
+        val machine = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        val proposed = OutgoingMessage(request, current, staleDraft.text, staleDraft.attachments, 100.0)
+        val payload = current.json().put("request_id", request).put("text", staleDraft.text).put("attachments", JSONArray())
+        val intent = NativeSendOutcome.freeze(proposed, payload, "codex", machine, current.sessionId, "compact")!!
+        val saved = MessageState(drafts = listOf(staleDraft))
+        val committed = saved.enqueue(staleDraft, request, 100.0, nativeSendIntent = intent, currentTarget = current)
+        val message = committed.outgoing.single()
         assertEquals(current, message.target)
-        assertEquals("new-label", message.target.session)
-        assertEquals("33333333-3333-4333-8333-333333333333", message.target.sessionId)
+        assertEquals(current, committed.drafts.single().target)
+        assertEquals("", committed.drafts.single().text)
+        assertEquals(intent, message.nativeSendIntent)
+        assertTrue(intent.matches(message))
+        val replacement = current.copy(sessionId = "44444444-4444-4444-8444-444444444444")
+        assertNull(NativeSendOutcome.freeze(proposed, payload, "codex", machine, replacement.sessionId, "compact"))
+        assertThrows(IllegalArgumentException::class.java) {
+            saved.enqueue(staleDraft, request, 100.0, nativeSendIntent = intent, currentTarget = replacement)
+        }
+        assertEquals(staleDraft, saved.drafts.single())
     }
 
     @Test fun reusedOldNameGetsNothing() {
