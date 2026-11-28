@@ -149,16 +149,12 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
     // A PowerShell interpreter is not an agent version witness. Keep the
     // project script's unknown-version behavior, as for Unix launchers; it is
     // never run again here merely to probe its version.
-    let hook_program = match &gateway {
-        Some(launch) => &launch.program,
-        None => crate::project_launcher::script(&base).unwrap_or(&base[0]),
-    };
-    // Older native releases lack the subprocess credential scrub or can
-    // apply a project setting outside the explicit setting-sources list.
-    if experimental && hooks::claude_version(hook_program).is_none_or(|version| version < (2, 1, 332)) {
-        return Err("Update Claude Code before starting an OmniRoute test session".into());
+    if let Some(launch) = &gateway {
+        hooks::install_gateway_claude_hooks(launch.version_command().map_err(|error| error.message)?)?;
+    } else {
+        let hook_program = crate::project_launcher::script(&base).unwrap_or(&base[0]);
+        hooks::install_hooks(&agent, hook_program)?;
     }
-    hooks::install_hooks(&agent, hook_program)?;
     let requested = nonempty_env("HGS_REQUESTED_ID");
     let expected = nonempty_env("HGS_EXPECTED_ID");
     let fresh = nonempty_env("HGS_FRESH").as_deref() == Some("1");
