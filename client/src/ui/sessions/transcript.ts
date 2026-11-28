@@ -1301,10 +1301,11 @@ export function createTranscriptProjection() {
         ...queued.map(row => [`local-${row.request_id}`, row.queued_at ?? 0] as const),
         ...local.filter(row => row.source !== "hgs_voice").map(row => [`local-${row.id}`, row.submitted_at] as const),
       ]);
-      const grouped = groupCodexBusyActivity(items, verified, summary, scope, discarded);
-      if (!active.size && !positions.size) return grouped;
-      const times = new Map(verified.map(event => [event.activity_display_key as string || eventKey(event), eventAt(event)]));
-      return placeOriginals(positions, grouped, active, discarded, conflicts, times);
+      const placed = active.size || positions.size
+        ? placeOriginals(positions, items, active, discarded, conflicts,
+          new Map(verified.map(event => [event.activity_display_key as string || eventKey(event), eventAt(event)])))
+        : items;
+      return groupCodexBusyActivity(placed, verified, summary, scope, discarded);
     },
   };
 }
