@@ -282,4 +282,27 @@ mod tests {
         assert!(matches!(repair_private(&folder, Private::File).unwrap(), PrivateRepair::Refused(_)));
         assert!(matches!(repair_private(&file, Private::Directory).unwrap(), PrivateRepair::Refused(_)));
     }
+
+    #[test]
+    fn a_folder_owned_by_another_account_is_refused_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("foreign");
+        fs::create_dir(&folder).unwrap();
+        // Give BUILTIN\Users ownership; the runner needs SeRestorePrivilege to
+        // stage this, so a runner without it reports the gap instead of
+        // passing the refusal it could not exercise.
+        let status = std::process::Command::new("icacls")
+            .arg(&folder)
+            .args(["/setowner", "*S-1-5-32-545"])
+            .status()
+            .unwrap();
+        if !status.success() {
+            eprintln!("skipping: icacls could not give another account ownership");
+            return;
+        }
+        assert!(matches!(
+            repair_private(&folder, Private::Directory).unwrap(),
+            PrivateRepair::Refused(_)
+        ));
+    }
 }

@@ -1040,6 +1040,24 @@ mod guarded_chain_tests {
         let _ = platform::repair_private(&layout.images, platform::Private::Directory);
         assert!(private_chain(&layout.images).is_ok());
     }
+
+    /// A folder on a second drive inherits Authenticated Users Modify; the
+    /// repair removes it in place and publishes the binding below.
+    #[test]
+    fn the_install_repairs_an_images_folder_that_inherited_a_second_drive_modify_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let local = home.join(".local");
+        std::fs::create_dir_all(&local).unwrap();
+        let user = format!("{}\\{}", std::env::var("USERDOMAIN").unwrap(), std::env::var("USERNAME").unwrap());
+        icacls(&home, &["/inheritance:r", "/grant:r", &format!("{user}:(OI)(CI)F")]);
+        icacls(&local, &["/grant", "*S-1-5-11:(OI)(CI)M"]);
+        let layout = Layout::new(&home.to_string_lossy(), &home.join("config"));
+        std::fs::create_dir_all(&layout.images).unwrap();
+        assert!(private_chain(&layout.images).is_err(), "the images folder inherited the modify grant");
+        let _ = platform::repair_private(&layout.images, platform::Private::Directory);
+        assert!(private_chain(&layout.images).is_ok());
+    }
 }
 
 #[cfg(test)]
