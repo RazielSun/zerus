@@ -55,6 +55,20 @@ def without_reviewed_20261122_image(source):
     return source.replace(reviewed, reviewed.replace(', "20261122.23.1"', ''), 1)
 
 
+def without_reviewed_expat_security_update(source):
+    """Reverse only USN-9196-1's exact libexpat1 pin before older projections."""
+    reviewed = '    "libexpat1": "2.6.1-2ubuntu0.7",\n'
+    assert source.count(reviewed) == 1
+    return source.replace(reviewed, reviewed.replace("2.6.1-2ubuntu0.7", "2.6.1-2ubuntu0.6"), 1)
+
+
+def without_reviewed_libxi_security_update(source):
+    """Reverse only USN-9213-1's exact libxi6 pin before older projections."""
+    reviewed = '    "libxi6": "2:1.8.1-1ubuntu0.1",\n'
+    assert source.count(reviewed) == 1
+    return source.replace(reviewed, reviewed.replace("2:1.8.1-1ubuntu0.1", "2:1.8.1-1build1"), 1)
+
+
 def without_pinned_emulator_provisioning(source):
     """Reverse the exact reviewed provisioning delta without changing any driver oracle."""
     raw = EMULATOR_PROVISIONING_PATCH.read_bytes()
@@ -1334,6 +1348,8 @@ class ApprovalHarnessTests(unittest.TestCase):
 
     def test_android_focus_diagnostics_project_to_exact_reviewed_driver_and_unchanged_ui(self):
         source = (ROOT / "scripts/ci/android-project-ui.py").read_text()
+        source = without_reviewed_libxi_security_update(source)
+        source = without_reviewed_expat_security_update(source)
         original = without_pinned_emulator_provisioning(without_reviewed_20261122_image(source))
         self.assertEqual(hashlib.sha256(without_android_focus_diagnostics(without_native_tool_preparation(without_reviewed_hosted_image_update(original))).encode()).hexdigest(),
                          "49c3814a3ef8cdb7be01e3a4792a6f5045559fb7c89db87fd53784feb4e76450")
@@ -1376,7 +1392,9 @@ class ApprovalHarnessTests(unittest.TestCase):
                 without_reviewed_20261122_image(source.replace(line, replacement))
 
     def test_emulator_provisioning_projection_refuses_changed_missing_or_duplicate_hunks(self):
-        source = without_reviewed_20261122_image((ROOT / "scripts/ci/android-project-ui.py").read_text())
+        source = without_reviewed_libxi_security_update((ROOT / "scripts/ci/android-project-ui.py").read_text())
+        source = without_reviewed_expat_security_update(source)
+        source = without_reviewed_20261122_image(source)
         without_pinned_emulator_provisioning(source)
         hunks = re.split(r"(?m)^@@[^\n]*\n", EMULATOR_PROVISIONING_PATCH.read_text())[1:]
         for index, hunk in enumerate(hunks):
@@ -1386,6 +1404,24 @@ class ApprovalHarnessTests(unittest.TestCase):
             for altered in ("", new + new, changed):
                 with self.subTest(hunk=index, altered=altered[:80]), self.assertRaises(AssertionError):
                     without_pinned_emulator_provisioning(source.replace(new, altered, 1))
+
+    def test_expat_security_projection_refuses_changed_missing_or_duplicate_version(self):
+        source = (ROOT / "scripts/ci/android-project-ui.py").read_text()
+        reviewed = '    "libexpat1": "2.6.1-2ubuntu0.7",\n'
+        original = without_reviewed_expat_security_update(source)
+        self.assertIn('    "libexpat1": "2.6.1-2ubuntu0.6",\n', original)
+        for replacement in (reviewed.replace("2.6.1-2ubuntu0.7", "2.6.1-2ubuntu0.8"), "", reviewed * 2):
+            with self.subTest(replacement=replacement), self.assertRaises(AssertionError):
+                without_reviewed_expat_security_update(source.replace(reviewed, replacement))
+
+    def test_libxi_security_projection_refuses_changed_missing_or_duplicate_version(self):
+        source = (ROOT / "scripts/ci/android-project-ui.py").read_text()
+        reviewed = '    "libxi6": "2:1.8.1-1ubuntu0.1",\n'
+        original = without_reviewed_libxi_security_update(source)
+        self.assertIn('    "libxi6": "2:1.8.1-1build1",\n', original)
+        for replacement in (reviewed.replace("2:1.8.1-1ubuntu0.1", "2:1.8.1-1ubuntu0.2"), "", reviewed * 2):
+            with self.subTest(replacement=replacement), self.assertRaises(AssertionError):
+                without_reviewed_libxi_security_update(source.replace(reviewed, replacement))
 
     def test_android_focus_capture_has_one_owned_filtered_read_and_no_new_clock(self):
         calls = []

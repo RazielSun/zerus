@@ -169,10 +169,10 @@
     },
     "libexpat1": {
       "architecture": "amd64",
-      "archive_bytes": 98940,
-      "archive_sha256": "494b8e672f722130c6bca6a7bc4cc31a43ca891a31d60d868bfdd699a3c20b13",
-      "archive_url": "https://archive.ubuntu.com/ubuntu/pool/main/e/expat/libexpat1_2.6.1-2ubuntu0.6_amd64.deb",
-      "version": "2.6.1-2ubuntu0.6"
+      "archive_bytes": 102592,
+      "archive_sha256": "780696796d079bd43f559938eb85e57ce2c220f837f363973a250fdebaaac1e0",
+      "archive_url": "https://archive.ubuntu.com/ubuntu/pool/main/e/expat/libexpat1_2.6.1-2ubuntu0.7_amd64.deb",
+      "version": "2.6.1-2ubuntu0.7"
     },
     "libnspr4": {
       "architecture": "amd64",
@@ -211,10 +211,10 @@
     },
     "libxi6": {
       "architecture": "amd64",
-      "archive_bytes": 32404,
-      "archive_sha256": "0ea7acb5e8a8ce4d6653b30e03a319bfe136db7bfb5ee7cad34c2aa1272ea8d9",
-      "archive_url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxi/libxi6_1.8.1-1build1_amd64.deb",
-      "version": "2:1.8.1-1build1"
+      "archive_bytes": 33200,
+      "archive_sha256": "6838f80980571efd51abd1a7b0f84c5d466c7a57b32bc98dd4b1801b2c358173",
+      "archive_url": "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxi/libxi6_1.8.1-1ubuntu0.1_amd64.deb",
+      "version": "2:1.8.1-1ubuntu0.1"
     },
     "libxkbfile1": {
       "architecture": "amd64",
