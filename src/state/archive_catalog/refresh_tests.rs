@@ -50,6 +50,12 @@ controls! {
     search_omission_never_hides_a_native_archive_identity => "shadow",
     a_late_worker_never_recreates_a_removed_state_root => "removed-root",
     a_page_keeps_one_cache_revision_while_a_worker_commits => "page-snapshot",
+    a_configured_root_alias_reads_the_same_ready_catalog => "root-alias-read",
+    a_configured_root_alias_allows_the_original_catalog_worker => "root-alias-worker",
+    a_root_replaced_between_open_checks_refuses_the_catalog => "root-swap-open",
+    a_catalog_symlink_below_the_selected_root_stays_refused => "root-child-catalog",
+    an_archive_symlink_below_the_selected_root_stays_refused => "root-child-archives",
+    a_worker_symlink_below_the_selected_root_stays_refused => "root-child-worker",
 }
 
 fn work() -> (usize, usize) {
@@ -106,7 +112,91 @@ fn isolated_catalog_probe() {
         originals.push((path, bytes));
     }
     reset_work();
-    if case == "cold" {
+    if case == "root-alias-read" || case == "root-alias-worker" {
+        let expected = if case == "root-alias-read" {
+            drop(reconciled());
+            Some(page_with(&json!({"limit":1}), true).unwrap())
+        } else {
+            None
+        };
+        let original_root = crate::platform::canonical(root()).unwrap();
+        let alias = original_root.with_extension("selected-alias");
+        std::os::unix::fs::symlink(&original_root, &alias).unwrap();
+        std::env::set_var("HGS_STATE_DIR", &alias);
+        if case == "root-alias-worker" {
+            drop(reconciled());
+        }
+        let actual = page_with(&json!({"limit":1}), true).unwrap();
+        assert_eq!(actual["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(actual["total"], 8);
+        if let Some(expected) = expected {
+            assert_eq!(
+                actual, expected,
+                "the configured alias changed the ready page"
+            );
+        }
+        drop(writer_catalog().unwrap());
+        assert!(alias.is_symlink());
+        assert_eq!(fs::canonicalize(alias).unwrap(), original_root);
+    } else if case == "root-swap-open" {
+        drop(reconciled());
+        let database = root().join("archive-catalog-v1.sqlite3");
+        let bytes = fs::read(&database).unwrap();
+        fn replace_root() {
+            let selected = root();
+            let retained = selected.with_extension("retained-original");
+            fs::rename(&selected, &retained).unwrap();
+            private_dir(&selected).unwrap();
+            fs::copy(
+                retained.join("archive-catalog-v1.sqlite3"),
+                selected.join("archive-catalog-v1.sqlite3"),
+            )
+            .unwrap();
+        }
+        refresh::BEFORE_SQLITE_OPEN.with(|slot| slot.set(Some(replace_root)));
+        let error = refresh::existing().err();
+        let replacement = fs::read(&database).unwrap();
+        fs::remove_dir_all(root()).unwrap();
+        fs::rename(root().with_extension("retained-original"), root()).unwrap();
+        assert_eq!(
+            fs::read(&database).unwrap(),
+            bytes,
+            "the original catalog changed"
+        );
+        assert_eq!(replacement, bytes, "the replacement catalog changed");
+        assert!(
+            error
+                .as_deref()
+                .is_some_and(|error| error.contains("State root changed")),
+            "changed root was admitted: {error:?}"
+        );
+    } else if case.starts_with("root-child-") {
+        drop(reconciled());
+        let selected = root();
+        let alias = selected.with_extension("selected-alias");
+        std::os::unix::fs::symlink(&selected, &alias).unwrap();
+        let child = match case.as_str() {
+            "root-child-catalog" => "archive-catalog-v1.sqlite3",
+            "root-child-archives" => "archives",
+            "root-child-worker" => "archive-catalog-v2",
+            _ => unreachable!(),
+        };
+        let path = selected.join(child);
+        let retained = selected.join(format!("retained-{child}"));
+        fs::rename(&path, &retained).unwrap();
+        std::os::unix::fs::symlink(&retained, &path).unwrap();
+        std::env::set_var("HGS_STATE_DIR", &alias);
+        let refused = if case == "root-child-worker" {
+            worker().is_err()
+        } else {
+            catalog().is_err()
+        };
+        let linked = path.is_symlink();
+        fs::remove_file(&path).unwrap();
+        fs::rename(&retained, &path).unwrap();
+        assert!(refused, "a descendant symlink was followed: {case}");
+        assert!(linked, "a descendant symlink was removed: {case}");
+    } else if case == "cold" {
         let result = catalog();
         assert_eq!(
             work(),

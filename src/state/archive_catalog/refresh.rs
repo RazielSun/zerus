@@ -1,5 +1,6 @@
 //! Disposable archive catalog maintenance. Native JSON is read only for new,
 //! changed or damaged cache rows; requests never perform a bootstrap walk.
+use super::super::repositories::directory::Directory;
 use super::*;
 use fs2::FileExt;
 use rusqlite::{OpenFlags, OptionalExtension};
@@ -16,9 +17,49 @@ const CACHE_BYTES: usize = 32 << 20;
 const TEXT: usize = storage::ID_RECORD_BYTES as usize;
 const BATCH: usize = 64;
 const SLICE: Duration = Duration::from_millis(25);
+const ROOT_CHANGED: &str = "State root changed; archive metadata was not admitted";
+
+struct RootPin {
+    selected: PathBuf,
+    directory: Directory,
+    identity: (u64, u64),
+}
+impl RootPin {
+    fn capture() -> Result<Self> {
+        // Admit only the configured root alias. Descendants still use their
+        // original no-follow checks; verification never adopts another root.
+        let selected = root();
+        let canonical = crate::platform::canonical(&selected).map_err(fail)?;
+        let directory = Directory::open(&canonical).map_err(fail)?;
+        let identity = directory.object().map_err(fail)?;
+        let pin = Self {
+            selected,
+            directory,
+            identity,
+        };
+        pin.verify()?;
+        Ok(pin)
+    }
+
+    fn verify(&self) -> Result<()> {
+        if self.directory.verify().is_err()
+            || self.directory.object().ok() != Some(self.identity)
+            || crate::platform::canonical(&self.selected).ok().as_ref()
+                != Some(&self.directory.path)
+        {
+            return Err(ROOT_CHANGED.into());
+        }
+        Ok(())
+    }
+}
 
 mod writer;
 pub(super) use writer::{catalog as writer_catalog, published, removed};
+
+#[cfg(all(test, unix))]
+std::thread_local! {
+    pub(super) static BEFORE_SQLITE_OPEN: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
+}
 
 fn fail(error: impl std::fmt::Display) -> String {
     format!("{INCOMPLETE}: {error}")
@@ -62,7 +103,12 @@ fn schema(db: &Connection) -> Result<()> {
     Ok(())
 }
 fn open(writable: bool, until: Instant) -> Result<Connection> {
-    let path = root().join(DATABASE);
+    open_in(RootPin::capture()?, writable, until)
+}
+
+fn open_in(state: RootPin, writable: bool, until: Instant) -> Result<Connection> {
+    state.verify()?;
+    let path = state.directory.path.join(DATABASE);
     match fs::symlink_metadata(&path) {
         Err(error) if writable && error.kind() == io::ErrorKind::NotFound => {
             let mut options = fs::OpenOptions::new();
@@ -88,12 +134,29 @@ fn open(writable: bool, until: Instant) -> Result<Connection> {
     } else {
         OpenFlags::SQLITE_OPEN_READ_ONLY
     };
-    let db = sql(Connection::open_with_flags(
+    state.verify()?;
+    #[cfg(all(test, unix))]
+    BEFORE_SQLITE_OPEN.with(|slot| {
+        if let Some(hook) = slot.take() {
+            hook();
+        }
+    });
+    let opened = Connection::open_with_flags(
         path,
         access | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    ))?;
+    );
+    state.verify()?;
+    let db = sql(opened)?;
     sql(db.busy_timeout(Duration::ZERO))?;
-    db.progress_handler(1000, Some(move || Instant::now() >= until));
+    db.progress_handler(
+        1000,
+        Some(move || {
+            // The existing deadline callback retains the original root handle for
+            // the connection's lifetime without adding per-query filesystem work.
+            let _retained_root = &state;
+            Instant::now() >= until
+        }),
+    );
     if writable {
         schema(&db)?;
     }
@@ -198,11 +261,17 @@ fn request_worker(team: bool) {
         let raw = match labels::read_file(&path, 4096) {
             Ok(raw) => raw,
             // Recover an oversized regular reservation without reading it.
-            Err(_) if team && fs::symlink_metadata(&path)
-                .is_ok_and(|meta| meta.is_file() && meta.len() > 4096) => None,
+            Err(_)
+                if team
+                    && fs::symlink_metadata(&path)
+                        .is_ok_and(|meta| meta.is_file() && meta.len() > 4096) =>
+            {
+                None
+            }
             Err(error) => return Err(fail(error)),
         };
-        let at = raw.as_deref()
+        let at = raw
+            .as_deref()
             .and_then(|raw| serde_json::from_slice::<Value>(raw).ok())
             .and_then(|row| row["at"].as_f64());
         // A malformed or future-dated reservation admits one replacement
@@ -255,8 +324,7 @@ fn launch_worker(team: bool) -> Result<()> {
 fn spawn_worker(args: &[&str], #[cfg(test)] test: &str) -> Result<()> {
     use std::process::{Command, Stdio};
     let mut command = Command::new(std::env::current_exe().map_err(fail)?);
-    for (key, _) in
-        std::env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("HGS_"))
+    for (key, _) in std::env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("HGS_"))
     {
         command.env_remove(key);
     }
@@ -435,8 +503,7 @@ fn native_identity(db: &Connection, id: &str) -> Result<(String, bool, bool)> {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn has_identity(db: &Connection, id: &str, stamp: &str) -> bool {
-    native_identity(db, id)
-        .is_ok_and(|(indexed, sound, valid)| indexed == stamp && sound && valid)
+    native_identity(db, id).is_ok_and(|(indexed, sound, valid)| indexed == stamp && sound && valid)
 }
 
 #[derive(Clone)]
@@ -636,11 +703,7 @@ pub(super) struct Builder {
 }
 impl Builder {
     pub(super) fn new(until: Instant) -> Result<Self> {
-        let metadata = fs::symlink_metadata(root()).map_err(fail)?;
-        if !metadata.is_dir() || metadata.file_type().is_symlink() {
-            return Err(INCOMPLETE.into());
-        }
-        let db = open(true, until)?;
+        let db = open_in(RootPin::capture()?, true, until)?;
         let data_version = sql(db.query_row("PRAGMA data_version", [], |row| row.get(0)))?;
         Ok(Self {
             db,
