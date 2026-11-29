@@ -3,6 +3,8 @@
 use super::*;
 use std::io::{BufRead, BufReader};
 
+mod codex_wrapper;
+
 #[derive(Clone, Copy)]
 struct Caller {
     pid: u32,
@@ -132,9 +134,15 @@ pub(super) fn main_start(record: &Value, event: &Value) -> bool {
     }
     event_provider.is_none_or(|provider| provider == agent)
         && caller(record).is_some_and(|source| {
+            let root = record["pid"]
+                .as_u64()
+                .and_then(|pid| u32::try_from(pid).ok());
             source.provider == agent
                 && !source.headless
-                && record["pid"].as_u64() == Some(u64::from(source.pid))
+                && root.is_some_and(|root| {
+                    root == source.pid
+                        || (source.provider == "codex" && codex_wrapper::owns(root, source.pid))
+                })
                 && process_alive(record)
         })
 }
