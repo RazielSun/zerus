@@ -18,6 +18,8 @@ use std::{
 
 #[cfg(unix)]
 pub(in crate::state) mod host_identity;
+#[cfg(target_os = "linux")]
+mod pid_namespace;
 #[cfg(unix)]
 mod shell_identity;
 pub(crate) mod witness;
@@ -39,7 +41,7 @@ pub(crate) use host_identity::recorded::reads as recorded_host_reads;
 pub(crate) use host_identity::recorded::named_in as named_host_folder;
 /// The shared check (zerus-ppd26.15): Agent Teams' caller proof calls it too.
 #[cfg(unix)]
-pub(crate) use host_identity::recorded::{hosted_ancestor, Host, Refusal, ANCESTRY_STEPS};
+pub(crate) use host_identity::recorded::{hosted_ancestor, Refusal, ANCESTRY_STEPS};
 #[cfg(unix)]
 pub(crate) use host_identity::recorded::{for_home as recorded_hosts_for_home, Named as NamedHost};
 
@@ -58,9 +60,41 @@ pub(crate) enum HostCheck {
     Under,
     /// A native DeepSeek host is above the caller without its native record.
     Unregistered,
+    /// The native ancestry probe could not establish the caller's scope.
+    UnverifiedAncestry(String),
+    /// PID 1 bounds the verified local prefix. The caller above it is unknown.
+    NamespaceBoundary(PidNamespace),
     /// The ancestry or a record could not be verified: refused like `Under`,
     /// with the sentence that names the path and how to clear it.
     Unverified(String),
+}
+
+/// The kernel PID namespace object, read through procfs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PidNamespace(u64, u64);
+
+impl PidNamespace {
+    pub(super) fn contains(self, _pid: u32) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            pid_namespace::process(_pid) == Some(self)
+        }
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+}
+
+pub(crate) const NAMESPACE_REFUSAL: &str = "This command runs inside a separate process namespace (for example an agent's sandbox), so a DeepSeek agent host outside it cannot be seen; hgs commands that need the caller proof must run outside that sandbox, or with the agent's private process namespace turned off.";
+
+pub(crate) fn claims_deepseek() -> bool {
+    session_graph::hosted_agent_call()
+        || std::env::var_os("HGS_DSH_CALL_TOKEN").is_some()
+        || std::env::var("HGS_SESSION").is_ok_and(|name| {
+            matches!(
+                provider_binding::Provider::named(&name),
+                Some(provider_binding::Provider::DeepSeek)
+            )
+        })
 }
 
 /// The check for this process. DeepSeek hosts never run on Windows, so no
@@ -68,15 +102,7 @@ pub(crate) enum HostCheck {
 pub(crate) fn host_check() -> HostCheck {
     #[cfg(unix)]
     {
-        if !matches!(host_identity::unregistered::ancestor(), Ok(false)) {
-            return HostCheck::Unregistered;
-        }
-        let found: std::result::Result<Option<Host>, Refusal> = hosted_ancestor();
-        match found {
-            Ok(None) => HostCheck::Outside,
-            Ok(Some(_)) => HostCheck::Under,
-            Err(refusal) => HostCheck::Unverified(refusal.sentence()),
-        }
+        host_identity::unregistered::check()
     }
     #[cfg(not(unix))]
     {
@@ -85,6 +111,16 @@ pub(crate) fn host_check() -> HostCheck {
 }
 
 impl HostCheck {
+    /// The refusal that applies before any hosted caller proof or input routing.
+    pub(crate) fn ancestry_refusal(&self) -> Option<&str> {
+        match self {
+            Self::Unregistered => Some(UNREGISTERED_HOST),
+            Self::UnverifiedAncestry(reason) => Some(reason),
+            Self::NamespaceBoundary(_) => Some(NAMESPACE_REFUSAL),
+            _ => None,
+        }
+    }
+
     /// The sentence that refuses the command, or `None` outside every
     /// recorded host.
     pub(crate) fn sentence(self) -> Option<String> {
@@ -95,7 +131,10 @@ impl HostCheck {
             #[cfg(not(unix))]
             HostCheck::Under => None,
             HostCheck::Unregistered => Some(UNREGISTERED_HOST.to_owned()),
-            HostCheck::Unverified(sentence) => Some(sentence),
+            HostCheck::NamespaceBoundary(_) => Some(NAMESPACE_REFUSAL.into()),
+            HostCheck::UnverifiedAncestry(sentence) | HostCheck::Unverified(sentence) => {
+                Some(sentence)
+            }
         }
     }
 }
