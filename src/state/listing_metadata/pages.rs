@@ -150,6 +150,32 @@ pub(super) struct Reader(
     std::cell::Cell<usize>,
     Option<coverage::CanonicalWrites>,
 );
+
+#[cfg(test)]
+fn pause_reader(root: &Path, point: &str) {
+    if std::env::var("ZERUS_LISTING_PAUSE_POINT").as_deref() != Ok(point) {
+        return;
+    }
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static CLOSED: AtomicBool = AtomicBool::new(false);
+    static REOPENED: AtomicBool = AtomicBool::new(false);
+    let entered = match point {
+        "closed" => &CLOSED,
+        "reopened" => &REOPENED,
+        _ => unreachable!(),
+    };
+    if entered.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::fs::write(root.join(format!("reader-{point}")), []).unwrap();
+    let release = root.join(format!("worker-{point}"));
+    let until = Instant::now() + Duration::from_secs(15);
+    while !release.exists() {
+        assert!(Instant::now() < until, "reader pause {point} timed out");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 impl Reader {
     pub fn verify_source(&self, source: &str, stamp: &str) -> anyhow::Result<()> {
         let key = Key(source.into());
@@ -182,15 +208,23 @@ impl Reader {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
             let current = Store::read_index(&self.0.root.path, self.0.index)?;
+            #[cfg(test)]
+            pause_reader(&self.0.root.path, "reopened");
             let (epoch, generation, writes, ready): (String, i64, i64, bool) =
                 current.db.query_row(
                     "SELECT epoch,generation,writes,ready FROM meta WHERE id=1",
                     [],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )?;
-            Ok(ready
+            let fresh = ready
                 && pinned == (epoch, generation, writes)
-                && current.active_cut()?.is_some_and(|cut| current.covers(&cut)))
+                && current
+                    .active_cut()?
+                    .is_some_and(|cut| current.covers(&cut));
+            drop(current);
+            #[cfg(test)]
+            pause_reader(&self.0.root.path, "closed");
+            Ok(fresh)
         };
         page.fresh &= check().unwrap_or(false);
         Ok(page)

@@ -47,6 +47,48 @@ it("keeps Claude's queued file receipt across reload without matching equal nati
   expect(settled[1].outbox).toBeUndefined();
 });
 
+it("only binds a queued Claude receipt to one exact scoped request and keeps ambiguous originals", () => {
+  const request = "78456006-9c7c-4ee9-bab7-893489a3a29a";
+  const prompt = "a9970498-1588-4794-8cc6-d45bd6c33d22";
+  const scope = { run_id: "run-1", conversation_id: "conversation-1" };
+  const file = { request_id: request, index: 0, name: "image.png", mime: "image/png", bytes: 68, reference: "[Image #1]" };
+  const body = "Review [Image #1]";
+  const raw = 'Review [Image #1] (Inspect the attached image at "/fixture/attachments/message-A1/01-image.png")';
+  const receipt: ActivityEvent = { ...scope, type: "UserPromptSubmit", source: "hgs_delivery", at: 10,
+    detail: body, submitted_text: raw, message_id: request, attachments: [file],
+    claude_outbox: true, claude_queued_outbox: true };
+  const hook: ActivityEvent = { ...scope, type: "UserPromptSubmit", seq: 4, detail: raw, at: 11,
+    claude_prompt_id: prompt, claude_outbox_request_id: request };
+  const summary = { ...scope, attachment_messages: [receipt] };
+  const original = local("sent", false, { ...scope, id: request, source: "zerus_claude_outbox", text: body,
+    message_id: null, submitted_text: raw, attachments: [file], submitted_at: 10 });
+  const known = createTranscriptProjection().build([hook], summary, [original]);
+  expect(known).toMatchObject([{ id: `local-${request}`, kind: "user", body, receipt: "Sent",
+    attachments: [{ request_id: request, index: 0 }] }]);
+
+  const unbound = { ...hook, claude_outbox_request_id: undefined };
+  const foreign = { ...hook, run_id: "another-run" };
+  const otherConversation = { ...hook, conversation_id: "another-chat" };
+  const unrelated = { ...hook, source: "opencode_native" };
+  for (const event of [unbound, foreign, otherConversation, unrelated]) {
+    const reopened = buildTranscript([event], summary);
+    expect(reopened).toMatchObject([
+      { body, receipt: "Submitted to terminal", attachments: [{ request_id: request, index: 0 }] },
+      { id: "s4", body: raw },
+    ]);
+  }
+  const competing = { ...hook, seq: 5, at: 12 };
+  expect(buildTranscript([hook, competing], summary)).toMatchObject([
+    { body, receipt: "Submitted to terminal", attachments: [{ request_id: request, index: 0 }] },
+    { id: "s4", body: raw }, { id: "s5", body: raw },
+  ]);
+  const terminalOnly = [{ ...scope, request_id: request, queued_at: 10, preview: body, attachments: [file] }];
+  expect(createTranscriptProjection().build([hook, competing], summary, [], [], [], { terminalOnly })).toMatchObject([
+    { id: `local-${request}`, body, receipt: "Submitted to terminal", attachments: [{ request_id: request, index: 0 }] },
+    { id: "s4", body: raw }, { id: "s5", body: raw },
+  ]);
+});
+
 it("displays a typed child policy advisory as a system notice", () => {
   const child = "codex/example/child";
   const notice: ActivityEvent = {
