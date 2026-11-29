@@ -13,6 +13,16 @@ fn index_metadata(dir: &Directory) -> anyhow::Result<Option<(crate::platform::Fi
     checked(dir.private_file_metadata("index.sqlite3"))
 }
 
+#[cfg(windows)]
+pub(super) fn verification_index_metadata(
+    dir: &Directory,
+) -> anyhow::Result<crate::platform::FileIdentity> {
+    let Some(file) = checked(dir.read_private_optional("index.sqlite3"))? else {
+        return Err(index_pending());
+    };
+    Ok(crate::platform::FileIdentity::of(&file)?)
+}
+
 fn index_pending() -> anyhow::Error {
     PublicationPending("The session listing index is still being built. Try again shortly.").into()
 }
@@ -281,10 +291,7 @@ impl Store {
         #[cfg(unix)]
         let at = index_metadata(&self.dir)?.ok_or_else(index_pending)?.0;
         #[cfg(windows)]
-        let at = {
-            let current = checked(self.dir.read_private("index.sqlite3"))?;
-            crate::platform::FileIdentity::of(&current)?
-        };
+        let at = verification_index_metadata(&self.dir)?;
         anyhow::ensure!(
             self.object()? == (at.device, at.inode),
             "Display index namespace changed"

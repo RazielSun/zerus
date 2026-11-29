@@ -356,11 +356,22 @@ fn manual_opt_in_cannot_qualify_a_native_feed_or_namespace_durability() {
 #[test]
 fn verification_rechecks_the_fresh_named_private_file() {
     let root = fixture();
-    let store = Store::open(root.path()).unwrap();
-    let index = root.path().join("listing-metadata/index.sqlite3");
-    let alias = root.path().join("listing-metadata/linked.sqlite3");
+    let root = Directory::open(&crate::platform::canonical(root.path()).unwrap()).unwrap();
+    let cache = root.child("listing-metadata").unwrap();
+    cache
+        .write_new("index.sqlite3", b"verification fixture")
+        .unwrap();
+    let index = cache.path.join("index.sqlite3");
+    let alias = cache.path.join("linked.sqlite3");
+    let before = store::verification_index_metadata(&cache).unwrap();
     fs::hard_link(&index, &alias).unwrap();
-    assert!(store.verify().is_err());
+    assert!(store::verification_index_metadata(&cache).is_err());
     fs::remove_file(alias).unwrap();
-    store.verify().unwrap();
+    assert_eq!(store::verification_index_metadata(&cache).unwrap(), before);
+    fs::remove_file(index).unwrap();
+    assert!(
+        store::verification_index_metadata(&cache)
+            .unwrap_err()
+            .is::<PublicationPending>()
+    );
 }
