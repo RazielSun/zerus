@@ -48,6 +48,50 @@ fn record(birth: Option<&str>) -> Vec<Recorded> {
         record: "/fixture/host.identity.json".into(),
     }]
 }
+
+#[test]
+fn incomplete_process_ancestry_is_not_evidence_of_an_outside_caller() {
+    use recorded::Inspection;
+
+    let chain = chain();
+    let inspect = |top, pid| {
+        if pid == 1 {
+            return Ok(top);
+        }
+        chain
+            .iter()
+            .find(|process| process.pid == pid)
+            .map(|process| Inspection::Own(process.identity.clone()))
+            .ok_or(())
+    };
+    let read = |pid| (pid == 20).then(|| args("/fixture/node_modules/@deepseek-ai/dsh/lib/bin.js"));
+
+    assert_eq!(
+        ancestor_with(
+            10,
+            &[],
+            |pid| {
+                inspect(
+                    Inspection::Own(Process {
+                        parent: 0,
+                        birth: Some("namespace-init".into()),
+                    }),
+                    pid,
+                )
+            },
+            read,
+        ),
+        Err(Refusal::IsolatedPidNamespace),
+    );
+    let outside = |pid| inspect(Inspection::Foreign, pid);
+    assert_eq!(ancestor_with(10, &[], outside, read), Ok(true));
+    assert_eq!(
+        ancestor_with(10, &record(Some("native-host")), outside, read),
+        Ok(false),
+    );
+    assert_eq!(ancestor_with(10, &[], outside, |_| None), Ok(false));
+}
+
 #[test]
 fn native_pid_birth_must_match_a_record_and_never_adopts_a_stale_pid() {
     let chain = chain();

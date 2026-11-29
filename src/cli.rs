@@ -1052,8 +1052,7 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
     // proof (for example an older host's inherited markers), partial markers,
     // or no markers would reach a live target without a sender. Refuse it
     // here, before any reference hop or `@host` forwarding (zerus-ppd26.22).
-    // Only a host actually found refuses: an unverifiable check, such as a
-    // sandboxed agent's sender-less send, keeps working as before.
+    // Incomplete native ancestry also refuses before the destination is routed.
     if matches!(routed, Some("send" | "send-now"))
         || first.is_some_and(|value| value == "delivery") && then.is_some_and(|value| value == "outbox-offer")
     {
@@ -2176,8 +2175,8 @@ fn check_send_caller() -> Result<()> {
             .iter()
             .all(|name| env::var(name).is_ok_and(|value| !value.is_empty()));
     let check = crate::state::dsh::host_check();
-    if check == crate::state::dsh::HostCheck::Unregistered {
-        return Err(Error::new(1, crate::state::dsh::UNREGISTERED_HOST));
+    if let Some(reason) = check.ancestry_refusal() {
+        return Err(Error::new(1, reason));
     }
     if check == crate::state::dsh::HostCheck::Under
         && state::session_graph::send_origin().is_none()
@@ -2275,8 +2274,8 @@ fn person_only_forwarding(command: &str, args: &[String]) -> Result<()> {
     else {
         return Ok(());
     };
-    if state::dsh::host_check() == state::dsh::HostCheck::Unregistered {
-        return Err(Error::new(1, state::dsh::UNREGISTERED_HOST));
+    if let Some(reason) = state::dsh::host_check().ancestry_refusal() {
+        return Err(Error::new(1, reason));
     }
     if !agent_caller() {
         // A peer loses readable local ancestry as well as session markers.

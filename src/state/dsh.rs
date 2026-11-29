@@ -58,6 +58,8 @@ pub(crate) enum HostCheck {
     Under,
     /// A native DeepSeek host is above the caller without its native record.
     Unregistered,
+    /// The native ancestry probe could not establish the caller's scope.
+    UnverifiedAncestry(String),
     /// The ancestry or a record could not be verified: refused like `Under`,
     /// with the sentence that names the path and how to clear it.
     Unverified(String),
@@ -68,8 +70,10 @@ pub(crate) enum HostCheck {
 pub(crate) fn host_check() -> HostCheck {
     #[cfg(unix)]
     {
-        if !matches!(host_identity::unregistered::ancestor(), Ok(false)) {
-            return HostCheck::Unregistered;
+        match host_identity::unregistered::ancestor() {
+            Ok(true) => return HostCheck::Unregistered,
+            Err(refusal) => return HostCheck::UnverifiedAncestry(refusal.sentence()),
+            Ok(false) => {}
         }
         let found: std::result::Result<Option<Host>, Refusal> = hosted_ancestor();
         match found {
@@ -85,6 +89,15 @@ pub(crate) fn host_check() -> HostCheck {
 }
 
 impl HostCheck {
+    /// The refusal that applies before any hosted caller proof or input routing.
+    pub(crate) fn ancestry_refusal(&self) -> Option<&str> {
+        match self {
+            Self::Unregistered => Some(UNREGISTERED_HOST),
+            Self::UnverifiedAncestry(reason) => Some(reason),
+            _ => None,
+        }
+    }
+
     /// The sentence that refuses the command, or `None` outside every
     /// recorded host.
     pub(crate) fn sentence(self) -> Option<String> {
@@ -95,7 +108,9 @@ impl HostCheck {
             #[cfg(not(unix))]
             HostCheck::Under => None,
             HostCheck::Unregistered => Some(UNREGISTERED_HOST.to_owned()),
-            HostCheck::Unverified(sentence) => Some(sentence),
+            HostCheck::UnverifiedAncestry(sentence) | HostCheck::Unverified(sentence) => {
+                Some(sentence)
+            }
         }
     }
 }

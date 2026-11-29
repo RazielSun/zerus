@@ -9,14 +9,25 @@ const MANIFEST_BYTES: u64 = 64 << 10;
 /// Existing records retain their ordinary proof. Only a native ancestor with
 /// a DeepSeek CLI entry and server arguments adds the new refusal. The same
 /// 64-step birth/owner walk and bounded argv reader serve both checks.
-/// An error AFTER observing a host is uncertainty, never an outside answer.
+/// An incomplete or changing ancestry is uncertainty, never an outside answer.
 pub(crate) fn ancestor() -> Result<bool, Refusal> {
-    let records = recorded::observable_records();
-    let Ok(chain) = recorded::walk(std::process::id(), recorded::inspect) else {
-        return Ok(false); // No new evidence about an ordinary sandboxed person.
-    };
-    detect(&records, &chain, argv::read, native_host, || {
-        recorded::unchanged(&chain, recorded::inspect)
+    ancestor_with(
+        std::process::id(),
+        &recorded::observable_records(),
+        recorded::inspect,
+        argv::read,
+    )
+}
+
+fn ancestor_with(
+    pid: u32,
+    records: &[Recorded],
+    inspect: impl Fn(u32) -> Result<recorded::Inspection, ()>,
+    read: impl FnMut(u32) -> Option<Vec<Vec<u8>>>,
+) -> Result<bool, Refusal> {
+    let chain = recorded::walk(pid, &inspect)?;
+    detect(records, &chain, read, native_host, || {
+        recorded::unchanged(&chain, inspect)
     })
 }
 
