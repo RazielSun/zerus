@@ -681,6 +681,11 @@ fn help_text() -> Cow<'static, str> {
     } else {
         usage
     };
+    let usage = if cfg!(any(target_os = "linux", target_os = "macos")) {
+        Cow::Owned(format!("{usage}\n       hgs [@host] terminate <session> --keep-saved [--expected-run-id ID]\n       {STOP_SAVED}\n"))
+    } else {
+        usage
+    };
     match crate::tasks::controls::help_marker() {
         Some(marker) => format!("{usage}\n{marker}\n").into(),
         None => usage,
@@ -887,11 +892,13 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
     // Existing hooks call this private stable ABI, including hooks installed before migration.
     if args.first().is_some_and(|a| a == "__state") {
         session_process()?;
-        if args
-            .get(1)
-            .is_some_and(|verb| matches!(verb.as_str(), "send" | "send-now"))
-        {
-            check_send_caller()?;
+        let namespace = match args.get(1).map(String::as_str) {
+            Some("send") => check_send_caller(true)?,
+            Some("send-now") => check_send_caller(false)?,
+            _ => None,
+        };
+        if let Some(namespace) = namespace {
+            return state::namespace_send(&args[2..], namespace).map_err(|e| Error::new(1, e));
         }
         return state::dispatch(&args[1..]).map_err(|e| Error::new(1, e));
     }
@@ -946,7 +953,8 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
         }
         if args.get(command_at).is_some_and(|a| a == "__state") {
             session_process()?;
-            return state::dispatch(&args[command_at+1..]).map_err(|e| Error::new(1,e));
+            return state::dispatch_scoped(&args[command_at + 1..], command_at == 0)
+                .map_err(|e| Error::new(1, e));
         }
     }
     // The existing swarm namespace fails closed on unknown operations in older
@@ -982,7 +990,7 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
     }
     let mut target = String::new();
     let mut dry = false;
-    let mut client = "local".to_owned();
+    let mut client = None;
     let mut index = 0;
     while let Some(arg) = args.get(index) {
         if let Some(host) = arg.strip_prefix('@') {
@@ -992,7 +1000,7 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
             dry = true;
             index += 1;
         } else if arg == "--client" {
-            client = require(&args, index + 1, "--client needs a peer name")?.into();
+            client = Some(require(&args, index + 1, "--client needs a peer name")?.to_owned());
             index += 2;
         } else {
             break;
@@ -1004,6 +1012,8 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
     };
     let args = &args[index + 1..];
     let forwarding = !target.is_empty() && !config.is_self(&target);
+    let explicit_client = client.is_some();
+    let client = client.unwrap_or_else(|| "local".to_owned());
     if retired_agy_route(command, args, forwarding) {
         return Err(Error::new(1, state::retired_agy::RETIRED));
     }
@@ -1050,13 +1060,14 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
     // proof (for example an older host's inherited markers), partial markers,
     // or no markers would reach a live target without a sender. Refuse it
     // here, before any reference hop or `@host` forwarding (zerus-ppd26.22).
-    // Only a host actually found refuses: an unverifiable check, such as a
-    // sandboxed agent's sender-less send, keeps working as before.
-    if matches!(routed, Some("send" | "send-now"))
+    // Incomplete native ancestry also refuses before the destination is routed.
+    let namespace_send = if matches!(routed, Some("send" | "send-now"))
         || first.is_some_and(|value| value == "delivery") && then.is_some_and(|value| value == "outbox-offer")
     {
-        check_send_caller()?;
-    }
+        check_send_caller(!forwarding && !explicit_client && command == "send")?
+    } else {
+        None
+    };
     // zerus-ucck P1c: a session reference selects the session it names on every
     // session command, through the same checks as `--session-id`. `inspect`
     // keeps its own read-only reference path below.
@@ -1071,6 +1082,9 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
         }
         let local_id = crate::swarm::local_node_id(&config).map_err(|e| Error::new(1, e.to_string()))?;
         if reference.machine != local_id {
+            if namespace_send.is_some() {
+                return Err(Error::new(1, state::dsh::NAMESPACE_REFUSAL));
+            }
             // A guarded call, including the one hop below, acts only on the
             // machine it verified; it never forwards a reference again.
             if guarded {
@@ -1295,6 +1309,12 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
         }
         return crate::host::admin::dispatch(&config, args, dry);
     }
+    if let Some(namespace) = namespace_send {
+        if dry {
+            return Err(Error::new(1, "message input does not support --dry-run"));
+        }
+        return state::namespace_send(args, namespace).map_err(|e| Error::new(1, e));
+    }
     if command == "send" && args.len() == 2 && args[1] == "--json" && !dry {
         if let Some(origin) = state::session_graph::send_origin() {
             return state::session_graph::forward_send(&target, args, origin);
@@ -1303,24 +1323,43 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
     if command == "account" && args.first().is_some_and(|op| op == "claude-gateway") {
         let args = &args[1..];
         if guarded || client != "local" || (!target.is_empty() && !config.is_self(&target)) {
-            return Err(Error::new(1, "Open Settings on this computer to manage its OmniRoute profile"));
+            return Err(Error::new(
+                1,
+                "Open Settings on this computer to manage its OmniRoute profile",
+            ));
         }
         if dry || agent_caller() {
-            return Err(Error::new(1, "An interactive owner must choose the local OmniRoute profile"));
+            return Err(Error::new(
+                1,
+                "An interactive owner must choose the local OmniRoute profile",
+            ));
         }
         if let [op, directory, revision_flag, revision, launch_flag, launch_id] = args {
-            if op == "launch" && revision_flag == "--profile-revision" && launch_flag == "--launch-id" {
+            if op == "launch"
+                && revision_flag == "--profile-revision"
+                && launch_flag == "--launch-id"
+            {
                 if !Path::new(directory).is_absolute() || !Path::new(directory).is_dir() {
-                    return Err(Error::new(1, "Choose an existing local folder for the test session"));
+                    return Err(Error::new(
+                        1,
+                        "Choose an existing local folder for the test session",
+                    ));
                 }
                 local_sessions()?;
-                let id = uuid::Uuid::parse_str(launch_id).ok().filter(|id| !id.is_nil())
+                let id = uuid::Uuid::parse_str(launch_id)
+                    .ok()
+                    .filter(|id| !id.is_nil())
                     .ok_or_else(|| Error::new(1, "Choose a fresh OmniRoute launch UUID"))?;
                 let recipe = crate::claude_gateway::recipe(&config, revision)?;
                 // A repeated ID in this folder targets the same new-only slot.
                 let arguments = [
-                    directory.clone(), "--new".into(), "-d".into(), "-n".into(),
-                    format!("omniroute-{}", id.simple()), "--launch-id".into(), id.to_string(),
+                    directory.clone(),
+                    "--new".into(),
+                    "-d".into(),
+                    "-n".into(),
+                    format!("omniroute-{}", id.simple()),
+                    "--launch-id".into(),
+                    id.to_string(),
                 ];
                 return launch(&config, "claude", &arguments, &client, false, Some(recipe));
             }
@@ -1717,6 +1756,7 @@ fn peer_json_archives(config: &Config, peer: &str, archives: bool) -> Value {
 pub(crate) const SELECTOR: &str = "session-id-selector-v1";
 // A peer with this marker refuses a retired session after resolving its ID.
 const RETIRED_PROVIDER_SELECTOR: &str = "retired-provider-selector-v1";
+const STOP_SAVED: &str = "stop-saved-v1";
 
 /// A help marker a peer lists: a whole line, or text within a line.
 #[derive(Debug)]
@@ -1725,9 +1765,8 @@ pub(crate) enum Marker {
     Text(&'static str),
 }
 
-/// Every marker a peer must list before it receives `--session-id`, for the
-/// command or for the one a guarded `--expect-machine` call wraps: what that
-/// call needs already, then the selector. None without a selector.
+/// Every marker a peer must list for the exact command, including one wrapped
+/// by `--expect-machine`. Selectors and Stop into Saved require negotiation.
 fn selector_markers(command: &str, args: &[String]) -> Result<Option<Vec<Marker>>> {
     let (inner, rest, mut markers) = if command == "--expect-machine" {
         let offset = if args.get(1).is_some_and(|arg| arg == "--client") { 3 } else { 1 };
@@ -1742,8 +1781,12 @@ fn selector_markers(command: &str, args: &[String]) -> Result<Option<Vec<Marker>
     };
     let selector = session_id_flag(inner, rest)?;
     let reference = is_reference_call(inner, rest);
-    if selector.is_none() && !reference {
+    let keep_saved = inner == "terminate" && rest.iter().any(|arg| arg == "--keep-saved");
+    if selector.is_none() && !reference && !keep_saved {
         return Ok(None);
+    }
+    if keep_saved {
+        markers.push(Marker::Line(STOP_SAVED));
     }
     match inner {
         "notifications" => markers.push(Marker::Line("session-notifications-v1")),
@@ -2191,14 +2234,19 @@ fn names_parent(args: &[String]) -> bool {
 /// Public and private native send entries use the same caller admission.
 /// A proven hosted source may retain its call context in an already-attributed
 /// child; the private state entry skips attribution, never this proof.
-fn check_send_caller() -> Result<()> {
+fn check_send_caller(local_send: bool) -> Result<Option<state::dsh::PidNamespace>> {
     let proven_hosted = crate::state::session_graph::hosted_agent_call()
         && ["HGS_SESSION", "HGS_RUN_ID"]
             .iter()
             .all(|name| env::var(name).is_ok_and(|value| !value.is_empty()));
     let check = crate::state::dsh::host_check();
-    if check == crate::state::dsh::HostCheck::Unregistered {
-        return Err(Error::new(1, crate::state::dsh::UNREGISTERED_HOST));
+    if let (true, state::dsh::HostCheck::NamespaceBoundary(namespace)) =
+        (local_send && !state::dsh::claims_deepseek(), &check)
+    {
+        return Ok(Some(*namespace));
+    }
+    if let Some(reason) = check.ancestry_refusal() {
+        return Err(Error::new(1, reason));
     }
     if check == crate::state::dsh::HostCheck::Under
         && state::session_graph::send_origin().is_none()
@@ -2209,7 +2257,7 @@ fn check_send_caller() -> Result<()> {
     if let Some(reason) = state::session_graph::hosted_proof_refusal() {
         return Err(Error::new(1, hosted_send_refusal(&reason)));
     }
-    Ok(())
+    Ok(None)
 }
 
 /// The refusal of a send by a DeepSeek tool call without its hosted proof.
@@ -2296,8 +2344,8 @@ fn person_only_forwarding(command: &str, args: &[String]) -> Result<()> {
     else {
         return Ok(());
     };
-    if state::dsh::host_check() == state::dsh::HostCheck::Unregistered {
-        return Err(Error::new(1, state::dsh::UNREGISTERED_HOST));
+    if let Some(reason) = state::dsh::host_check().ancestry_refusal() {
+        return Err(Error::new(1, reason));
     }
     if !agent_caller() {
         // A peer loses readable local ancestry as well as session markers.
@@ -2364,6 +2412,11 @@ const CALLBACK_PORT: u16 = 1455;
 /// master, which would keep the port after sign-in), continuing when the
 /// local port is busy.
 const CALLBACK_FORWARD: [&str; 6] = ["-o", "ExitOnForwardFailure=no", "-o", "ControlPath=none", "-L", "1455:localhost:1455"];
+
+fn account_uses_terminal(args: &[String]) -> bool {
+    // With no operation, account lists the catalog.
+    matches!(args.first().map(String::as_str), Some("login" | "install"))
+}
 
 /// The account selected for a peer login, with or without a machine guard.
 fn account_sign_in<'a>(command: &str, args: &'a [String]) -> Option<&'a str> {
@@ -2444,7 +2497,7 @@ fn remote_via(
             all.extend(args.clone());
             all
         }
-        "account" if args.first().is_some_and(|s| s != "login" && s != "install") => {
+        "account" if !account_uses_terminal(&args) => {
             flags = vec![
                 "-o".into(),
                 "BatchMode=yes".into(),
@@ -2488,6 +2541,7 @@ fn remote_via(
             let expected = require(&args, 0, "Missing expected machine identity")?;
             let actual = require(&args, 1, "Missing guarded command")?;
             let terminal = !has(&args, "-d")
+                && (actual != "account" || account_uses_terminal(&args[2..]))
                 && !matches!(
                     actual,
                     "dirs"
@@ -2629,9 +2683,12 @@ fn remote_via(
     };
     let wrapped_path_info = command == "--expect-machine" && args.get(1).is_some_and(|actual| actual == "path-info");
     let remote = if let Some(markers) = selector_markers(command, &args)? {
-        // An older peer would read the flag as a session name; it must
-        // advertise the selector, and what the command needs already, first.
-        gated(&markers, &remote_args)
+        // An older peer must refuse before it sees a new selector or stop flag.
+        if markers.iter().any(|marker| matches!(marker, Marker::Line(STOP_SAVED))) {
+            gated_with_message(&markers, &remote_args, "update the selected computer to stop a session into Saved")
+        } else {
+            gated(&markers, &remote_args)
+        }
     } else if command == "path-info" || wrapped_path_info {
         // An older peer would read an unknown command as an agent launch, so
         // the actual command's marker gates it, wrapped by --expect-machine
@@ -2858,9 +2915,33 @@ fn remote_via(
     Ok(rc)
 }
 
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn local_json(config: &Config) -> Result<Value> { local_json_archives(config, true) }
 /// `ls --json --local --no-archives`, which `hgs watch` streams.
 pub(crate) fn local_listing(config: &Config) -> Result<Value> { local_json_archives(config, false) }
+/// Only the status reducer's counts, through the same fresh listing observation.
+#[cfg(target_os = "linux")]
+pub(crate) fn local_status_counts(_config: &Config) -> Result<Value> {
+    if !platform::local_sessions() {
+        return Ok(crate::status::Counts::default().render());
+    }
+    let query = state::ListingQuery { counts: true, ..state::ListingQuery::default() };
+    let replies = state::ListingReplies::default();
+    state::retry_ordinary_listing(Some(&query), |until| {
+        let listing = terminal().listing().map_err(|error| anyhow::anyhow!(error))?;
+        let raw = json!({"sessions":state::listed_rows(&listing)});
+        state::merge_ordinary_listing(
+            raw,
+            &state::listed_ids(&listing),
+            true,
+            &query,
+            until,
+            &replies,
+        )
+        .map(|value| value["sessions"].clone())
+    })
+    .map_err(|error| Error::new(1, state::listing_public_error(&error)))
+}
 fn local_json_archives(config: &Config, archives: bool) -> Result<Value> {
     local_json_archives_with(config, archives, None)
 }
@@ -2869,8 +2950,9 @@ fn local_json_archives_with(
     archives: bool,
     ordinary: Option<&state::ListingQuery>,
 ) -> Result<Value> {
+    let replies = state::ListingReplies::default();
     state::retry_ordinary_listing(ordinary, |until| {
-        local_json_archives_attempt(config, archives, ordinary, until)
+        local_json_archives_attempt(config, archives, ordinary, until, &replies)
     })
     .map_err(|error| match error.downcast::<Error>() {
         Ok(error) => error,
@@ -2883,6 +2965,7 @@ fn local_json_archives_attempt(
     archives: bool,
     ordinary: Option<&state::ListingQuery>,
     until: Instant,
+    replies: &state::ListingReplies,
 ) -> anyhow::Result<Value> {
     if !platform::local_sessions() {
         // A control console: no tmux, session state or local projects. Absent
@@ -2923,8 +3006,9 @@ fn local_json_archives_attempt(
     // A session renamed before merge_listing reads the panes keeps its ID.
     let ids = state::listed_ids(&listing);
     let mut merged = match ordinary {
-        Some(query) => state::merge_ordinary_listing(raw, &ids, archives, query, until),
-        None => state::merge_listing_archives(raw, &ids, archives).map_err(anyhow::Error::msg),
+        Some(query) => state::merge_ordinary_listing(raw, &ids, archives, query, until, replies),
+        None => state::merge_canonical_listing(raw, &ids, archives, until, replies)
+            .map_err(anyhow::Error::msg),
     }?;
     merged["archive_paging"] = json!(true);
     merged["archive_revision"] = json!(state::archive_catalog::revision().map_err(|e|Error::new(1,e))?);
@@ -3022,6 +3106,7 @@ fn list(config: &Config, args: &[String], global_dry: bool) -> Result<i32> {
             paged,
             cursor,
             page_size,
+            counts: false,
         };
         let local = if cfg!(target_os = "linux") {
             local_json_archives_with(config, archives, Some(&query))?
@@ -4067,8 +4152,12 @@ fn launch(
         ));
     }
     // Attaching/restoring a named session keeps its saved account binding.
-    if !experimental && !explicit_account && options.resume_id.is_none() && !existing
-        && (options.fresh || !binding_exists(config, &session)?) {
+    if !experimental
+        && !explicit_account
+        && options.resume_id.is_none()
+        && !existing
+        && (options.fresh || !binding_exists(config, &session)?)
+    {
         options.account = crate::accounts::default_account(config, &command_name)?;
         if let Some(id) = &options.account {
             account_environment = crate::accounts::select(config, id, &command_name)?;
@@ -4099,8 +4188,15 @@ fn launch(
     if let Some(recipe) = gateway_recipe {
         base = recipe;
     } else {
-        crate::project_launcher::apply(&directory, &command_name, options.bare, program, &mut base, &mut resume)
-            .map_err(|error| Error::new(1, error))?;
+        crate::project_launcher::apply(
+            &directory,
+            &command_name,
+            options.bare,
+            program,
+            &mut base,
+            &mut resume,
+        )
+        .map_err(|error| Error::new(1, error))?;
     }
     if let Some(id) = &options.resume_id {
         base.extend([
@@ -4159,7 +4255,10 @@ fn launch(
     }
     // Capture the account defaults in the new conversation's launch recipe.
     // Saved resumes/forks and explicit native choices retain their own settings.
-    if !experimental && !existing && !auto && options.resume_id.is_none()
+    if !experimental
+        && !existing
+        && !auto
+        && options.resume_id.is_none()
         && (options.fresh || !binding_exists(config, &session)?)
         && ["codex", "claude", "kimi"].contains(&command_name.as_str()) {
         crate::accounts::apply_model_defaults(config, options.account.as_deref().unwrap_or(""), &command_name, &mut base)?;
@@ -4176,7 +4275,9 @@ fn launch(
     let hint_environment = crate::config::agent_hint_environment(&command_name);
     if experimental {
         let config_directory = std::path::absolute(&config.dir)?;
-        let config_directory = config_directory.to_str().ok_or_else(|| Error::new(1, "The local configuration path must be UTF-8"))?;
+        let config_directory = config_directory
+            .to_str()
+            .ok_or_else(|| Error::new(1, "The local configuration path must be UTF-8"))?;
         account_environment.push(format!("HGS_CONFIG_DIR={config_directory}"));
     }
     #[cfg(unix)]
@@ -4245,7 +4346,10 @@ fn launch(
     let tracked = matches!(command_name.as_str(), "claude" | "codex" | "kimi")
         && env::var("HGS_TRACKING").as_deref() != Ok("0");
     if experimental && !tracked {
-        return Err(Error::new(1, "An OmniRoute test session requires local session tracking"));
+        return Err(Error::new(
+            1,
+            "An OmniRoute test session requires local session tracking",
+        ));
     }
     let allocation = tracked.then(state::launch_identity::Allocation::fresh);
     let helper = if tracked && !options.dry {
@@ -4720,6 +4824,11 @@ mod tests {
         assert_eq!(names(selector_markers("--expect-machine", &args(&[machine, "send", reference, "--json"])).unwrap().unwrap()),
             ["guarded-create-v1", REFERENCE_SELECTOR]);
         assert!(selector_markers("inspect", &args(&[reference])).unwrap().is_none());
+        assert!(selector_markers("terminate", &args(&["codex/p/a"])).unwrap().is_none());
+        assert_eq!(names(selector_markers("terminate", &args(&["codex/p/a", "--keep-saved"])).unwrap().unwrap()),
+            [STOP_SAVED]);
+        assert_eq!(names(selector_markers("--expect-machine", &args(&[machine, "terminate", "codex/p/a", "--keep-saved"])).unwrap().unwrap()),
+            ["guarded-create-v1", STOP_SAVED]);
         // Everything the CLI forwards to a peer with a selector carries it.
         for command in SESSION_COMMANDS {
             assert!(selector_markers(command, &args(&["--session-id", id])).unwrap().is_some(), "{command}");

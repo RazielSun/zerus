@@ -15,6 +15,7 @@ vi.mock("@tanstack/solid-virtual", () => ({
 import { SessionList } from "./SessionList";
 import { setSetting } from "../../store/settings";
 import { peek, setPage, setPeek, setStripMode } from "../../store/ui";
+import { setDragItem } from "./organize";
 
 const KEY = "workspace/expandSessionsOnHover";
 let dispose: (() => void) | undefined;
@@ -49,6 +50,19 @@ describe("collapsed session list hover", () => {
     await setSetting(KEY, false);
     enterStrip();
     vi.advanceTimersByTime(1000);
+    expect(peek()).toBe(false);
+  });
+
+  it("stays open while a drag runs in it", async () => {
+    await setSetting(KEY, true);
+    enterStrip();
+    vi.advanceTimersByTime(200);
+    setDragItem({ kind: "session", id: "dragged" });
+    host.querySelector(".sessions-pane")!.dispatchEvent(new Event("pointerleave"));
+    vi.advanceTimersByTime(1000);
+    expect(peek()).toBe(true);
+    setDragItem(undefined);
+    vi.advanceTimersByTime(200);
     expect(peek()).toBe(false);
   });
 

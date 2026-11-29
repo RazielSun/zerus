@@ -80,15 +80,28 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
     home_var(&agent)?;
     let experimental = crate::claude_gateway::is_recipe(&base);
     let gateway = if experimental {
-        if agent != "claude" || !first.is_empty() || ["HGS_EXPECTED_ID", "HGS_REQUESTED_ID",
-            "HGS_FRESH_REPLACES", "HGS_ARCHIVE_ID", "HGS_RESUME_SESSION_ID", "HGS_FORK_PARENT_ID"]
-            .iter().any(|key| nonempty_env(key).is_some())
+        if agent != "claude"
+            || !first.is_empty()
+            || [
+                "HGS_EXPECTED_ID",
+                "HGS_REQUESTED_ID",
+                "HGS_FRESH_REPLACES",
+                "HGS_ARCHIVE_ID",
+                "HGS_RESUME_SESSION_ID",
+                "HGS_FORK_PARENT_ID",
+            ]
+            .iter()
+            .any(|key| nonempty_env(key).is_some())
         {
             return Err("OmniRoute can only start a new disposable Claude Code session".into());
         }
-        let session = allocation.as_ref().ok_or("Missing new OmniRoute session identity")?.session();
+        let session = allocation
+            .as_ref()
+            .ok_or("Missing new OmniRoute session identity")?
+            .session();
         let config = crate::config::Config::load().map_err(|e| e.message)?;
-        let launch = crate::claude_gateway::Launch::prepare(&config, &base, session).map_err(|e| e.message)?;
+        let launch = crate::claude_gateway::Launch::prepare(&config, &base, session)
+            .map_err(|e| e.message)?;
         std::env::set_var("CLAUDE_CONFIG_DIR", &launch.home);
         Some(launch)
     } else {
@@ -140,17 +153,19 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
         // another security session. Join immediately before the native launch.
         let _ = crate::macos_session::join();
         if !experimental {
-            crate::accounts::prepare_claude_settings().map_err(|e|e.message)?;
+            crate::accounts::prepare_claude_settings().map_err(|e| e.message)?;
         }
     }
     if !experimental {
-        crate::accounts::prepare_mcp_servers(&agent).map_err(|e|e.message)?;
+        crate::accounts::prepare_mcp_servers(&agent).map_err(|e| e.message)?;
     }
     // A PowerShell interpreter is not an agent version witness. Keep the
     // project script's unknown-version behavior, as for Unix launchers; it is
     // never run again here merely to probe its version.
     if let Some(launch) = &gateway {
-        hooks::install_gateway_claude_hooks(launch.version_command().map_err(|error| error.message)?)?;
+        hooks::install_gateway_claude_hooks(
+            launch.version_command().map_err(|error| error.message)?,
+        )?;
     } else {
         let hook_program = crate::project_launcher::script(&base).unwrap_or(&base[0]);
         hooks::install_hooks(&agent, hook_program)?;
@@ -427,10 +442,16 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
     std::env::set_var("HGS_STATE_DIR", absolute_root()?);
     std::env::remove_var("HGS_EXPECTED_ID");
     if !experimental {
-        let config = crate::config::Config::load().map_err(|e|e.message)?;
-        let permission_mode = crate::accounts::permission_mode(&config,
-            &nonempty_env("HGS_ACCOUNT_ID").unwrap_or_default(), &agent).map_err(|e|e.message)?;
-        for argv in [&mut base, &mut first] { crate::accounts::apply_permissions(&agent, &permission_mode, argv); }
+        let config = crate::config::Config::load().map_err(|e| e.message)?;
+        let permission_mode = crate::accounts::permission_mode(
+            &config,
+            &nonempty_env("HGS_ACCOUNT_ID").unwrap_or_default(),
+            &agent,
+        )
+        .map_err(|e| e.message)?;
+        for argv in [&mut base, &mut first] {
+            crate::accounts::apply_permissions(&agent, &permission_mode, argv);
+        }
     }
     // Claude Code reports its context window only to a status line command.
     // The saved base stays as launched; resume adds the settings again.
@@ -461,7 +482,12 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
     }
     run_agent(
         |argv, name, run_id| spawn_agent(argv, name, run_id, gateway.as_ref()),
-        first, base, name, token, theme, launch_prompt,
+        first,
+        base,
+        name,
+        token,
+        theme,
+        launch_prompt,
     )
 }
 
@@ -550,7 +576,10 @@ fn nonempty_value(record: &Value, key: &str) -> Option<String> {
 }
 
 fn spawn_agent(
-    argv: &[String], name: &str, run_id: &str, gateway: Option<&crate::claude_gateway::Launch>,
+    argv: &[String],
+    name: &str,
+    run_id: &str,
+    gateway: Option<&crate::claude_gateway::Launch>,
 ) -> Result<supervisor::Spawned> {
     match supervisor::spawn(argv, name, run_id, gateway) {
         Ok(child) => Ok(child),
