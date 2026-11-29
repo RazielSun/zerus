@@ -15,6 +15,7 @@ pub(crate) mod drafts;
 pub(crate) mod editing;
 pub(crate) mod evidence;
 mod holder;
+pub(crate) mod land;
 pub(crate) mod layout;
 pub(crate) mod phase_controls;
 mod phase_read;
@@ -578,8 +579,9 @@ fn parameters_present(db: &Connection) -> Result<bool> {
 }
 
 /// The common batches: only `CREATE ... IF NOT EXISTS` statements.
-const COMMON_SCHEMA: [&str; 6] = [
+const COMMON_SCHEMA: [&str; 7] = [
     include_str!("pipeline-schema.sql"),
+    include_str!("land-schema.sql"),
     include_str!("observation-schema.sql"),
     include_str!("validation-settings.sql"),
     include_str!("read-indexes.sql"),

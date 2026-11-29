@@ -9,7 +9,7 @@ import { render } from "solid-js/web";
 import { TeamWorkspace } from "./TeamTab";
 import { workspaceLayoutView } from "./fixtures/layout";
 import fixture from "../../../core/src/teams/fixtures/evidence.json";
-import type { TaskEvidenceView } from "../../store/teamEvidence";
+import type { LandReceiptView, TaskEvidenceView } from "../../store/teamEvidence";
 
 const port = vi.hoisted(() => vi.fn());
 vi.mock("../../store/teamEvidence", () => ({ readTaskEvidence: port }));
@@ -145,9 +145,47 @@ it("distinguishes testing and landing and keeps service notes beside the report"
   });
   const { host } = setup();
   await settle();
-  expect([...host.querySelectorAll("[data-evidence-stage]")].map((element) => element.textContent)).toEqual(["Тест, раунд 1", "Интеграция, раунд 1"]);
+  expect([...host.querySelectorAll("[data-evidence-stage]")].map((element) => element.textContent)).toEqual(["Тест, раунд 1", "Публикация прежнего формата, раунд 1"]);
   expect([...host.querySelectorAll("[data-evidence-verdict]")].map((element) => element.textContent)).toEqual(["Одобрено: m3", "Вердикта пока нет"]);
   expect(host.querySelector("[data-task-evidence]")?.textContent).toContain("One private fixture note.");
+});
+
+it("shows the original member and full source tuple without promoting reported gates or historical freshness", async () => {
+  const receipt: LandReceiptView = {
+    version: 1, request_id: "00000000-0000-4000-8000-000000000044", team: product.team, member: "m3",
+    session: { machine: "fixture-home", session_id: "launch_id:original-land-member" },
+    reported_by: "reported by launch_id:original-land-member on fixture-home", main_observed_at_ms: 1760000000000,
+    qualification: {
+      stage: { node: 15, generation: 1, task: { project: "fixture", uuid: "00000000-0000-4000-8000-000000000045" }, attempt_id: "00000000-0000-4000-8000-000000000046" },
+      target: { node: product.node, generation: 1, task: { project: "fixture", uuid: "00000000-0000-4000-8000-000000000047" }, attempt_id: "00000000-0000-4000-8000-000000000048" },
+      source: { qualified_commit: "ab".repeat(20), reported_commit: "cd".repeat(20), main_ref: "refs/remotes/origin/main", main_base: "ef".repeat(20) },
+      gates: [{ name: "private synthetic unit gate", pass: true, evidence_sha256: "12".repeat(32) }],
+    },
+  };
+  port.mockResolvedValue({ ...product, stages: [{ ...product.stages[0], kind: "land_v1", node: 15, land_receipt: receipt }] });
+  const { host, actions } = setup();
+  await settle();
+  const audit = host.querySelector("[data-land-receipt]")!;
+  expect(audit.getAttribute("data-land-receipt")).toBe(receipt.request_id);
+  expect(audit.querySelector("[data-land-reported-by]")?.textContent).toContain(receipt.session.session_id);
+  expect(audit.querySelector("[data-land-reported-by]")?.textContent).toContain(receipt.session.machine);
+  for (const value of Object.values(receipt.qualification.source)) expect(audit.textContent).toContain(value);
+  expect(audit.textContent).toContain("private synthetic unit gate");
+  expect(audit.textContent).toContain(receipt.qualification.gates[0].evidence_sha256);
+  expect(audit.textContent).toContain("Пройдено по отчёту");
+  expect(audit.querySelector("[data-land-freshness]")?.textContent).toBe("Перед использованием актуальность нужно проверить снова.");
+  expect(audit.textContent).not.toMatch(/engine.verified|verified by Zerus|проверено Zerus|актуально сейчас/i);
+  expect(audit.querySelector("button")).toBeNull();
+  expect(actions).not.toHaveBeenCalled();
+});
+
+it("labels legacy Land history without inventing a receipt or member qualification", async () => {
+  port.mockResolvedValue({ ...product, stages: [{ ...product.stages[0], kind: "land", legacy_land: true }] });
+  const { host } = setup();
+  await settle();
+  expect(host.querySelector("[data-evidence-stage]")?.textContent).toBe("Публикация прежнего формата, раунд 1");
+  expect(host.querySelector("[data-land-receipt]")).toBeNull();
+  expect(host.querySelector("[data-land-reported-by]")).toBeNull();
 });
 
 // Delta review of #2531 (codex/zerus-review2531/review2531-cx), adopted: an

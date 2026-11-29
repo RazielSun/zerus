@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use zerus_team_plan::problem::code;
 use zerus_team_plan::Problem;
 
-pub(super) const USAGE: &str = "usage: hgs team preview on|off|status | catalog show|snapshot|receipt|import|export | template list|show|save|import|export|remove | create|start-planning --template ID | list|waiting|status|base|inbox|queue|cards|journal|phases [--team ID] [--limit 1..200] [--after CURSOR] [--bundle] | phase --team ID --phase N | observed --team ID --phase N [--node N] [--window-ms N] [--limit 1..200] [--after CURSOR] | journal --recorded-timings [same page flags] [--timing-seqs IDS] | evidence --team ID --node N | current | validation-config (JSON read) | advance-base|validation-settings|settings|pause|resume|stop|archive|decide|admit|route|set-deps|set-phase-barrier|pause-phase|resume-phase|move-phase|set-phase-acceptance|submit-draft-phase|edit-draft-phase|approve-phase|reject-phase|undo-reject-phase|accept-phase|send-back-phase|submit-phase-corrections|edit-phase-corrections|approve-phase-corrections|reject-phase-corrections|undo-phase-correction-rejection|accept|return|reassign|hold|release|cancel|reply|reply-to-person|acknowledge-note|ask|verdict|pause-member|resume-member|stop-member|archive-member|add-member|lead-add-member|swap-member|rename-team|set-goal (JSON on stdin)";
+pub(super) const USAGE: &str = "usage: hgs team preview on|off|status | catalog show|snapshot|receipt|import|export | template list|show|save|import|export|remove | create|start-planning --template ID | list|waiting|status|base|inbox|queue|cards|journal|phases [--team ID] [--limit 1..200] [--after CURSOR] [--bundle] | phase --team ID --phase N | observed --team ID --phase N [--node N] [--window-ms N] [--limit 1..200] [--after CURSOR] | journal --recorded-timings [same page flags] [--timing-seqs IDS] | evidence --team ID --node N | land-ready --team ID --receipt UUID | current | validation-config (JSON read) | advance-base|validation-settings|settings|pause|resume|stop|archive|decide|admit|route|set-deps|set-phase-barrier|pause-phase|resume-phase|move-phase|set-phase-acceptance|submit-draft-phase|edit-draft-phase|approve-phase|reject-phase|undo-reject-phase|accept-phase|send-back-phase|submit-phase-corrections|edit-phase-corrections|approve-phase-corrections|reject-phase-corrections|undo-phase-correction-rejection|accept|return|reassign|hold|release|cancel|reply|reply-to-person|acknowledge-note|ask|verdict|record-land|land-verdict|pause-member|resume-member|stop-member|archive-member|add-member|lead-add-member|swap-member|rename-team|set-goal (JSON on stdin)";
 
 /// The running command. `args` are the words after `team`; `provided` is a
 /// test's stdin, and `None` reads this command's own stdin when it needs one.
@@ -104,6 +104,7 @@ fn execute(
         "status" => reads::status(config, caller, rest),
         "observed" => observed_timing::read(config, caller, rest),
         "base" => reads::base(config, caller, rest),
+        "land-ready" => reads::land_ready(config, caller, rest),
         "phases" | "phase" => phases::read(config, caller, command, rest),
         "list" => reads::list_teams(config, caller, rest),
         "waiting" => reads::waiting(config, caller, rest),
@@ -173,7 +174,8 @@ fn is_read(args: &[String]) -> bool {
     match args.first().map(String::as_str) {
         Some(
             "validation-config" | "status" | "base" | "list" | "waiting" | "inbox" | "queue"
-            | "cards" | "journal" | "current" | "phases" | "phase" | "observed" | "evidence",
+            | "cards" | "journal" | "current" | "phases" | "phase" | "observed" | "evidence"
+            | "land-ready",
         ) => true,
         Some("catalog" | "template") => matches!(
             args.get(1).map(String::as_str),

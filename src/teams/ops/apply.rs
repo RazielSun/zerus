@@ -178,6 +178,7 @@ fn apply_inputs(
     prepare_first(store, actor, request)?;
     let state = store.state().to_owned();
     let task_custody = phase_controls::prepare(store, request);
+    let land_prepared = land::prepare(store, actor, request);
     let db = store.db.as_mut().ok_or_else(missing)?;
     let provider = provider_stop.is_some();
     let tx = if provider {
@@ -240,6 +241,7 @@ fn apply_inputs(
         provider_stop,
         closed_confirmation_card: None,
         task_custody: task_custody.as_ref(),
+        land_prepared: land_prepared.as_ref(),
         now,
         reply: Reply {
             ok: true,
@@ -247,6 +249,7 @@ fn apply_inputs(
             member: None,
             node: None,
             item: None,
+            land_receipt: None,
         },
         event: None,
         land_skipped_for: None,
@@ -261,13 +264,36 @@ fn apply_inputs(
         .expected_revision
         .checked_add(own_observations)
         .ok_or_else(stale)?;
+    // These record-only/native reads can refuse at the last source check,
+    // after run has written the audit, revision or existing pipeline verdict.
+    // Preserve the original refused request without committing those writes.
+    let land = matches!(
+        ctx.op,
+        Operation::RecordLand { .. } | Operation::LandVerdict { .. }
+    );
+    if land {
+        tx.execute_batch("SAVEPOINT land_observation")
+            .map_err(storage)?;
+    }
     let result = run(
         &mut ctx,
         &execution_request,
         current.is_some(),
         config,
         repository,
-    );
+    )
+    .and_then(|reply| {
+        land::before_save(&ctx)?;
+        Ok(reply)
+    });
+    if land {
+        tx.execute_batch(if result.is_err() {
+            "ROLLBACK TO land_observation; RELEASE land_observation"
+        } else {
+            "RELEASE land_observation"
+        })
+        .map_err(storage)?;
+    }
     // Storage failure rolls back partial work and leaves the request open.
     // An out-of-date provider observation also leaves no receipt: the next
     // pass supplies a new observation of the current holder.
@@ -370,6 +396,12 @@ fn run(
     }
     if matches!(ctx.op, Operation::AdvanceBase { .. }) {
         base::advance(ctx, repository)?;
+    } else if matches!(
+        ctx.op,
+        Operation::RecordLand { .. } | Operation::LandVerdict { .. }
+    ) {
+        land::execute(ctx, repository)?;
+        land::settle(ctx)?;
     } else {
         dispatch(ctx, config)?;
     }
@@ -433,7 +465,11 @@ fn dispatch(ctx: &mut Context<'_>, config: Option<&crate::config::Config>) -> Re
         | Operation::ResumePhase { .. }
         | Operation::MovePhase { .. }
         | Operation::SetPhaseAcceptance { .. } => phase_controls::write(ctx),
-        Operation::AdvanceBase { .. } => unreachable!("handled with the trusted repository reader"),
+        Operation::AdvanceBase { .. }
+        | Operation::RecordLand { .. }
+        | Operation::LandVerdict { .. } => {
+            unreachable!("handled with the trusted repository reader")
+        }
         Operation::ReconcilePhaseReview { .. } => phase_review::review(ctx),
         Operation::SendBackPhase { .. } => rework::send_back(ctx),
         Operation::SubmitPhaseCorrections { .. } | Operation::EditPhaseCorrections { .. } => {
@@ -562,6 +598,7 @@ pub(crate) fn observe_native_intake(
         provider_stop: None,
         closed_confirmation_card: None,
         task_custody: None,
+        land_prepared: None,
         now,
         reply: Reply {
             ok: true,
@@ -569,6 +606,7 @@ pub(crate) fn observe_native_intake(
             member: None,
             node: None,
             item: None,
+            land_receipt: None,
         },
         event: None,
         land_skipped_for: None,

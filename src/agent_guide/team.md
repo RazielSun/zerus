@@ -29,6 +29,24 @@ Use the stage's node and generation from current. Set pass to false to return
 it with exact findings. A report alone does not advance the pipeline. Only
 the stage's holder gives its verdict.
 
+A Qualified landing stage (land_v1) needs an original source-bound receipt.
+Use hgs team record-land with qualification.stage and qualification.target
+(node, generation, task:{project,uuid}, original attempt_id), source
+(reported_commit, qualified_commit, main_ref, main_base) and 1..32 gates
+(name, pass, evidence_sha256). Use the original managed identities, not a
+latest-attempt substitution. Only refs/heads/main and refs/remotes/origin/main
+are admitted. The response labels gates reported by your member session;
+Zerus checks source/task identities, not whether you executed the gates.
+Recording advances nothing and writes no Git ref. A local main observation
+is timestamped and makes no claim about GitHub; it does not fetch.
+
+Read hgs team land-ready --team TEAM --receipt UUID before relying on an
+audit. A later hgs team land-verdict (node, generation, receipt_id, text)
+rechecks every original before an explicit pass. A plain pass cannot satisfy
+land_v1; pass:false still returns findings. A duplicate original record request
+recovers history, never renewed freshness. The coordinator keeps PR and merge
+decisions. Existing land stages are legacy, not qualified receipts.
+
 Person team decisions, Create and intake require confirmation in the
 Zerus window on the owning computer. CLI returns person_gesture_required,
 also via @host. A Person label or confirmed flag grants nothing. Check reads

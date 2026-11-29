@@ -11,3 +11,10 @@
   /* Evidence of another revision than the decision shown, read again (review of #2531). */
   .team-evidence-updating .team-evidence-item { opacity: .6; }
 }
+@layer components {
+  .team-land-receipt { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .team-land-receipt p, .team-land-receipt dl { margin: 0; }
+  .team-land-receipt dl { display: grid; grid-template-columns: minmax(100px, auto) minmax(0, 1fr); gap: 4px 8px; }
+  .team-land-receipt dd { margin: 0; overflow-wrap: anywhere; }
+  .team-land-receipt code { display: block; overflow-wrap: anywhere; }
+}

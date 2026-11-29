@@ -55,7 +55,8 @@ function columnLabel(column: BoardColumn): string {
     case "submitted": return tr("Submitted");
     case "review": return tr("In review");
     case "test": return tr("In test");
-    case "land": return tr("Landing");
+    case "land":
+    case "land_v1": return tr("Landing");
     case "accepted": return tr("Accepted");
     case "cancelled": return tr("Cancelled");
     default: return column.role || column.key;
