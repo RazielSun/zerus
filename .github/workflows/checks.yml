@@ -1126,7 +1126,9 @@ jobs:
     needs: source
     if: needs.source.outputs.run_macos == 'true'
     runs-on: macos-15
-    timeout-minutes: 35
+    # Unit and debug builds ran to the 35-minute cap on the standard runner;
+    # give the larger Python suites headroom.
+    timeout-minutes: 60
     outputs:
       artifact_id: ${{ steps.debug-upload.outputs.artifact-id }}
       manifest_sha256: ${{ steps.seal.outputs.manifest_sha256 }}
