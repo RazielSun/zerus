@@ -123,19 +123,24 @@ fn open_in(state: Arc<RootPin>, writable: bool, until: Instant) -> Result<Connec
     let path = state.directory.path.join(DATABASE);
     match fs::symlink_metadata(&path) {
         Err(error) if writable && error.kind() == io::ErrorKind::NotFound => {
-            let mut options = fs::OpenOptions::new();
-            options.create_new(true).read(true).write(true);
-            crate::platform::private_open(&mut options);
-            crate::platform::no_follow(&mut options);
-            match options.open(&path) {
-                Ok(_file) => {}
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    let metadata = fs::symlink_metadata(&path).map_err(fail)?;
-                    if !metadata.is_file() || metadata.file_type().is_symlink() {
-                        return Err(INCOMPLETE.into());
+            #[cfg(unix)]
+            crate::sqlite_file::create(&path).map_err(fail)?;
+            #[cfg(not(unix))]
+            {
+                let mut options = fs::OpenOptions::new();
+                options.create_new(true).read(true).write(true);
+                crate::platform::private_open(&mut options);
+                crate::platform::no_follow(&mut options);
+                match options.open(&path) {
+                    Ok(_file) => {}
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                        let metadata = fs::symlink_metadata(&path).map_err(fail)?;
+                        if !metadata.is_file() || metadata.file_type().is_symlink() {
+                            return Err(INCOMPLETE.into());
+                        }
                     }
+                    Err(error) => return Err(fail(error)),
                 }
-                Err(error) => return Err(fail(error)),
             }
         }
         Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => (),

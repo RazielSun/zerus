@@ -268,6 +268,22 @@ impl Directory {
         Ok(Some(file))
     }
 
+    #[cfg(unix)]
+    pub(in crate::state) fn private_file_metadata(
+        &self,
+        name: &str,
+    ) -> Result<Option<(crate::platform::FileIdentity, u64)>> {
+        if name.is_empty() || name.contains(['/', '\\', ':']) || name == "." || name == ".." {
+            return Err("Invalid existing file name".into());
+        }
+        let name = c_name(std::ffi::OsStr::new(name))?;
+        match crate::platform::FileIdentity::private_file_at(&self.file, &name) {
+            Ok(found) => Ok(Some(found)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
     pub fn verify(&self) -> Result<()> {
         let current = Self::open(&self.path)?;
         let identity = |file: &File| {
