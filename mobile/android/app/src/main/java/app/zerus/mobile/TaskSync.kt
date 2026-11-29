@@ -176,7 +176,7 @@ class TaskSync(private val api: () -> RelayApi, private val replicas: TaskReplic
                     bounded {
                         val checked = tasks.mapNotNull { (task, send) ->
                             if (!send.needsReceipt) return@mapNotNull task to send
-                            if (!terminalReceipt(connection, send.requestId)) return@mapNotNull null
+                            if (!originalResultAvailable(connection, send.requestId)) return@mapNotNull null
                             // Keep verified settlement if refreshing the task fails after this read.
                             val confirmed = send.copy(needsReceipt = false)
                             if (sends.replace(task, send, confirmed)) task to confirmed else null
@@ -193,8 +193,10 @@ class TaskSync(private val api: () -> RelayApi, private val replicas: TaskReplic
         }
     }
 
-    private suspend fun terminalReceipt(connection: Connection, id: String): Boolean = try {
-        api().receipt(connection, id).string("state") in listOf("completed", "failed")
+    private suspend fun originalResultAvailable(connection: Connection, id: String): Boolean = try {
+        val relay = api()
+        if (connection.protocolVersion == 2) relay.encryptedReceipt(connection, id).verifiedNativeResult
+        else relay.receipt(connection, id).string("state") in listOf("completed", "failed")
     } catch (e: CancellationException) { throw e }
     catch (_: Exception) { false }
 
@@ -249,9 +251,10 @@ class TaskSync(private val api: () -> RelayApi, private val replicas: TaskReplic
         var initial: JSONObject? = null
         fun holdSend() {
             if (operation != "task_send" || attempt.stage != TransportStage.Enqueued) return
-            // A missing or invalid POST acknowledgement gives no proof of settlement.
-            val needsReceipt = initial?.string("state") !in listOf("completed", "failed", "uncertain")
-            sends[task] = PendingSend(key, computerId, originalRequestId, needsReceipt)
+            // A v2 relay hint can look like an explicit uncertain computer result.
+            val hasOriginalResult = if (connection.protocolVersion == 2) attempt.hasVerifiedPostReceipt
+                else initial?.string("state") in listOf("completed", "failed", "uncertain")
+            sends[task] = PendingSend(key, computerId, originalRequestId, needsReceipt = !hasOriginalResult)
         }
         val outcome = try {
             val relay = api()

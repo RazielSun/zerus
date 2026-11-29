@@ -161,7 +161,7 @@ class RelayApi internal constructor(private val client: OkHttpClient = OkHttpCli
     internal suspend fun releaseReservedOutgoing(connection: Connection, id: String) = withContext(Dispatchers.IO) {
         if (connection.protocolVersion == 2) workspace?.release(connection, id)
     }
-    suspend fun receipt(connection: Connection, id: String) = (if(connection.protocolVersion==2) encryptedReceipt(connection,id) else call(connection.url, connection.token, "/v1/requests/$id")).also {
+    suspend fun receipt(connection: Connection, id: String) = (if(connection.protocolVersion==2) encryptedReceipt(connection,id).payload else call(connection.url, connection.token, "/v1/requests/$id")).also {
         check(it.string("request_id") == id) { "Gateway returned a mismatched receipt. Delivery remains unconfirmed." }
     }
     /** A fresh READ UUID observes the frozen original; it never submits that send again. */
