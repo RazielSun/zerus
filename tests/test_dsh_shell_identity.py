@@ -752,7 +752,7 @@ class DirectlyStarted(Hosted):
                 # The same bridge without the per-call environment, like a host
                 # an older hgs started: no wrapper, no capability in its ping.
                 source = bridge.read_text()
-                for old, new in (("        shellIdentity: callEnvironmentInstalled(), callTokens: callEnvironmentInstalled(),\n", ''),
+                for old, new in (("          shellIdentity: environment, callTokens: environment,\n", ''),
                                  ('  function callEnvironmentInstalled() {\n',
                                   '  function callEnvironmentInstalled() { return false;\n')):
                     assert source.count(old) == 1, old
