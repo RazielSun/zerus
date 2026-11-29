@@ -904,14 +904,21 @@ class TeamFixture:
         template = 'zt-' + self.agent
         fields = dict(project='teams-fixture', name='Teams fixture', goal='Real-agent contract.', home=self.machine,
                       integration_branch='zerus/team/fixture-' + self.agent, base_commit=self.commit)
-        # Session markers cannot stand in for a proved live person request.
+        # A complete claim with no saved binding fails the caller proof before
+        # the person-request check and must leave the Teams store untouched.
+        state = self.root / 'state/teams'
+        before = sorted(path.name for path in state.iterdir())
         refused = self.json('team', 'create', '--template', template, '--json', ok=False,
                             markers=dict(HGS_SESSION=f'{self.agent}/teams-fixture/unproved', HGS_RUN_ID=str(uuid.uuid4())),
                             stdin=json.dumps(dict(request_id=str(uuid.uuid4()), team=self.team, expected_revision=0,
                                                   delegations=self.delegations, **fields)))
         self.evidence.write('create-refused.json', refused)
-        if refused.get('ok') is not False or (refused.get('error') or {}).get('code') != 'not_allowed':
+        problem = refused.get('error') or {}
+        if (refused.get('ok') is not False or problem.get('code') != 'invalid_state'
+                or "claimed agent's process" not in problem.get('message', '')):
             raise AssertionError('the shipped hgs did not refuse unproved create: ' + json.dumps(refused)[:800])
+        if sorted(path.name for path in state.iterdir()) != before:
+            raise AssertionError('an unproved create wrote to the Teams store')
         # The window's create: the template as the catalog read shows it, with its digest.
         catalog = self.json('team', 'catalog', 'show', '--json')
         shown = next((t for t in (catalog.get('catalog') or {}).get('templates') or [] if t.get('id') == template), None)
