@@ -200,6 +200,19 @@ class OverlapTests(unittest.TestCase):
         fetch = Observer(regression=upstream, jobs=[pin(), *suite()], artifacts=[alias, authentic])
         self.assertFalse(overlap.admission(fetch, 99)['run_checks'])
 
+    def test_index_rejects_paired_missing_or_malformed_wrapper_sha(self):
+        for value in (None, '', 'short', 'A' * 40, 'g' * 40, 42):
+            with self.subTest(value=value):
+                previous = run(head_sha=value)
+                index = indexed_source(previous)
+                fetch = Observer(regression=previous, jobs=[pin(), *suite()], artifacts=[index])
+                self.assertTrue(overlap.admission(fetch, 99)['run_checks'])
+        previous = run()
+        index = indexed_source(previous)
+        del previous['head_sha'], index['workflow_run']['head_sha']
+        fetch = Observer(regression=previous, jobs=[pin(), *suite()], artifacts=[index])
+        self.assertTrue(overlap.admission(fetch, 99)['run_checks'])
+
     def test_cancelled_missing_and_setup_only_attempts_retry(self):
         for damaged in ('cancelled-run', 'cancelled-lane', 'skipped-lane', 'missing-lane',
                         'setup-failure', 'false-green', 'duplicate-lane', 'missing-gate'):

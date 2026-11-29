@@ -179,10 +179,12 @@ def recorded_regression(fetch, commit, own_run):
     artifacts = records(fetch, f'actions/artifacts?name={name}&per_page=100', 'artifacts', 100)
     seen = set()
     for artifact in artifacts:
-        run_ref = artifact.get('workflow_run')
-        if (artifact['name'] != name or not run_ref or run_ref['head_branch'] != 'main'
+        run_ref = artifact.get('workflow_run') or {}
+        wrapper_sha = run_ref.get('head_sha')
+        if (artifact['name'] != name or run_ref.get('head_branch') != 'main'
                 or run_ref.get('repository_id') != REPOSITORY_ID
-                or run_ref.get('head_repository_id') != REPOSITORY_ID):
+                or run_ref.get('head_repository_id') != REPOSITORY_ID
+                or not isinstance(wrapper_sha, str) or not re.fullmatch(r'[0-9a-f]{40}', wrapper_sha)):
             continue
         run_id = positive_id(run_ref['id'])
         if run_id == own_run or run_id in seen:
@@ -191,7 +193,7 @@ def recorded_regression(fetch, commit, own_run):
         if run['id'] != run_id:
             raise ValueError('Artifact index points to a different run')
         if (not trusted_run(run, REGRESSION, {'workflow_run', 'schedule'})
-                or run_ref.get('head_sha') != run['head_sha']):
+                or wrapper_sha != run.get('head_sha')):
             continue
         seen.add(run_id)
         if run['status'] not in ACTIVE and (run['status'] != 'completed' or run['conclusion'] not in RESULTS):
