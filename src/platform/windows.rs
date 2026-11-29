@@ -1385,7 +1385,9 @@ mod process {
     pub fn verify_guarded_directory(file: &fs::File) -> io::Result<bool> {
         let info = file_information(file)?;
         let attributes = info.dwFileAttributes;
-        if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 || attributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+        if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || attributes & FILE_ATTRIBUTE_DIRECTORY == 0
+        {
             return Ok(false);
         }
         guarded_security(file.as_raw_handle() as HANDLE)

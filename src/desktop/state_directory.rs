@@ -22,13 +22,24 @@ pub(super) fn prepare(config: &Config, location: &Location) -> Result<()> {
         // owns that Windows only left too open is made private in place; a
         // missing one is not created here, and one that stays open (another
         // owner, a link) is still refused.
-        for path in [location.root.parent().context("missing state folder")?, &location.root] {
+        for path in [
+            location.root.parent().context("missing state folder")?,
+            &location.root,
+        ] {
             match crate::platform::repair_private(path, crate::platform::Private::Directory) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Ok(crate::platform::PrivateRepair::Private | crate::platform::PrivateRepair::Repaired(_)) => {}
-                Ok(crate::platform::PrivateRepair::Refused(why)
-                    | crate::platform::PrivateRepair::Unverified(why)) => {
-                    anyhow::bail!("desktop folders must be private directories: {} ({why})", path.display())
+                Ok(
+                    crate::platform::PrivateRepair::Private
+                    | crate::platform::PrivateRepair::Repaired(_),
+                ) => {}
+                Ok(
+                    crate::platform::PrivateRepair::Refused(why)
+                    | crate::platform::PrivateRepair::Unverified(why),
+                ) => {
+                    anyhow::bail!(
+                        "desktop folders must be private directories: {} ({why})",
+                        path.display()
+                    )
                 }
                 Err(error) => return Err(error.into()),
             }

@@ -1,7 +1,7 @@
 //! Unix (Linux and macOS) process, terminal, clipboard and file primitives.
 use super::{
-    available, capture, silent, ExitInfo, FileIdentity, Presence, Private, PrivateRepair, ProcessIdentity,
-    ProcessImage, ProcessRow, RunError,
+    available, capture, silent, ExitInfo, FileIdentity, Presence, Private, PrivateRepair,
+    ProcessIdentity, ProcessImage, ProcessRow, RunError,
 };
 use crate::{
     cli::{Error, Result},
@@ -199,30 +199,57 @@ pub fn repair_private(path: &Path, kind: Private) -> io::Result<PrivateRepair> {
         return Ok(PrivateRepair::Refused("it is a symbolic link".into()));
     }
     match kind {
-        Private::Directory if !metadata.is_dir() => return Ok(PrivateRepair::Refused("it is not a folder".into())),
-        Private::File if !metadata.is_file() => return Ok(PrivateRepair::Refused("it is not a regular file".into())),
+        Private::Directory if !metadata.is_dir() => {
+            return Ok(PrivateRepair::Refused("it is not a folder".into()))
+        }
+        Private::File if !metadata.is_file() => {
+            return Ok(PrivateRepair::Refused("it is not a regular file".into()))
+        }
         Private::File if metadata.nlink() != 1 => {
-            return Ok(PrivateRepair::Refused(format!("the file has {} links", metadata.nlink())));
+            return Ok(PrivateRepair::Refused(format!(
+                "the file has {} links",
+                metadata.nlink()
+            )));
         }
         _ => {}
     }
     if metadata.uid() != unsafe { libc::geteuid() } {
-        return Ok(PrivateRepair::Refused(format!("it is owned by uid {}", metadata.uid())));
+        return Ok(PrivateRepair::Refused(format!(
+            "it is owned by uid {}",
+            metadata.uid()
+        )));
     }
     let mode = metadata.mode() & 0o7777;
     if mode & 0o077 == 0 {
         return Ok(PrivateRepair::Private);
     }
-    let wanted = if kind == Private::Directory { 0o700 } else { 0o600 };
-    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK | if kind == Private::Directory { libc::O_DIRECTORY } else { 0 };
-    let entry = fs::OpenOptions::new().read(true).custom_flags(flags).open(path)?;
+    let wanted = if kind == Private::Directory {
+        0o700
+    } else {
+        0o600
+    };
+    let flags = libc::O_NOFOLLOW
+        | libc::O_NONBLOCK
+        | if kind == Private::Directory {
+            libc::O_DIRECTORY
+        } else {
+            0
+        };
+    let entry = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(path)?;
     // The entry opened is the one checked: never another one renamed into place.
     let opened = entry.metadata()?;
     if opened.ino() != metadata.ino() || opened.dev() != metadata.dev() {
-        return Ok(PrivateRepair::Refused("it changed while it was checked".into()));
+        return Ok(PrivateRepair::Refused(
+            "it changed while it was checked".into(),
+        ));
     }
     entry.set_permissions(fs::Permissions::from_mode(wanted))?;
-    Ok(PrivateRepair::Repaired(vec![format!("mode {mode:04o} (now {wanted:04o})")]))
+    Ok(PrivateRepair::Repaired(vec![format!(
+        "mode {mode:04o} (now {wanted:04o})"
+    )]))
 }
 /// Create files owner-only.
 pub fn private_open(options: &mut fs::OpenOptions) -> &mut fs::OpenOptions {
