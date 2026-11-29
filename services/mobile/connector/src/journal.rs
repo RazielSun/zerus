@@ -147,6 +147,30 @@ pub fn is_mutation(operation: &str) -> bool {
     OPERATIONS.contains(&operation) && !READS.contains(&operation)
 }
 
+/// Verify the journal and its sidecars before SQLite opens the journal. A raw
+/// open here would close a descriptor to the journal and, on Unix, release
+/// every POSIX fcntl lock this process holds on the file, including a
+/// same-process existing Journal's SQLite locks. Check with fstatat instead,
+/// and create the journal only while it is absent (a file that did not exist
+/// cannot be locked by a live connection).
+fn admit_journal_files(directory: &Path) -> Result<()> {
+    let path = directory.join(JOURNAL);
+    match fsguard::inspect_private_file(&path) {
+        Ok(Some(_)) => {}
+        Ok(None) => drop(fsguard::private_file(&path, true)?),
+        Err(reason) => return Err(refused(reason)),
+    }
+    for suffix in SIDECARS {
+        // A sidecar that vanished meanwhile is simply absent.
+        if let Err(reason) =
+            fsguard::inspect_private_file(&directory.join(format!("{JOURNAL}{suffix}")))
+        {
+            return Err(refused(reason));
+        }
+    }
+    Ok(())
+}
+
 pub struct Journal {
     // Declared first, so the connection closes before the lock is released.
     db: Connection,
@@ -167,25 +191,8 @@ impl Journal {
         let lock = fsguard::private_file(&directory.join(LOCK), true)?
             .ok_or_else(|| refused(UNSAFE_FILE))?;
         fsguard::lock_exclusive(&lock)?;
+        admit_journal_files(directory)?;
         let path = directory.join(JOURNAL);
-        // A raw open here closes a descriptor to the journal and, on Unix,
-        // releases every POSIX fcntl lock this process holds on the file,
-        // including a same-process existing Journal's SQLite locks. Verify
-        // with fstatat instead, and create the journal only while it is
-        // absent (a file that did not exist cannot be locked by a live one).
-        match fsguard::inspect_private_file(&path) {
-            Ok(Some(_)) => {}
-            Ok(None) => drop(fsguard::private_file(&path, true)?),
-            Err(reason) => return Err(refused(reason)),
-        }
-        for suffix in SIDECARS {
-            // A sidecar that vanished meanwhile is simply absent.
-            if let Err(reason) =
-                fsguard::inspect_private_file(&directory.join(format!("{JOURNAL}{suffix}")))
-            {
-                return Err(refused(reason));
-            }
-        }
         // No SQLITE_OPEN_NOFOLLOW: it refuses a symlink anywhere in the path,
         // such as a linked ~/.local, which Python accepts. The file itself was
         // just opened without following a symlink, as Python checks it.
@@ -525,25 +532,36 @@ with open(sys.argv[1], 'r+b') as f:
     }
 
     #[test]
-    fn identity_check_preserves_the_mid_read_lock() {
+    fn journal_open_preserves_a_separate_readers_shared_lock() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let journal = Journal::open(dir.path(), "bb-binding", 0.0).unwrap();
-        // Mid-read: SQLite takes a shared lock that the identity check must
-        // not drop by closing a raw descriptor to the journal.
-        journal.db.execute_batch("BEGIN").unwrap();
-        journal
-            .db
+        // Create the journal through the production path, then close it so the
+        // read-only witness below is the only live connection.
+        Journal::open(dir.path(), "bb-binding", 0.0)
+            .unwrap()
+            .close();
+        let path = dir.path().join(JOURNAL);
+        // A separate read-only connection, as the status/check reader opens it.
+        let reader = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .unwrap();
+        reader.busy_timeout(Duration::from_secs(1)).unwrap();
+        reader.execute_batch("BEGIN").unwrap();
+        reader
             .query_row("SELECT COUNT(*) FROM requests", [], |row| {
                 row.get::<_, i64>(0)
             })
             .unwrap();
-        // The descriptor-free identity check opens nothing.
-        assert!(fsguard::inspect_private_file(&dir.path().join(JOURNAL))
-            .unwrap()
-            .is_some());
-        assert!(foreign_lock_refused(&dir.path().join(JOURNAL)));
-        journal.db.execute_batch("ROLLBACK").unwrap();
+        // The shared read lock is held before the identity phase.
+        assert!(foreign_lock_refused(&path));
+        // The exact hunk Journal::open runs before SQLite opens the journal;
+        // the old raw open/close would drop the reader's lock here.
+        admit_journal_files(dir.path()).unwrap();
+        // The shared lock survives the descriptor-free identity phase.
+        assert!(foreign_lock_refused(&path));
+        reader.execute_batch("ROLLBACK").unwrap();
     }
 }
