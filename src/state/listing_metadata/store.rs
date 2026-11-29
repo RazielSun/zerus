@@ -2,8 +2,11 @@ use super::*;
 use fs2::FileExt;
 const WAL_LIMIT: u64 = 64 << 20;
 const WAL_QUOTA: &str = "Display WAL quota reached; background checkpoint required";
+#[cfg(target_os = "linux")]
 const CHANGE_ITEMS: usize = 32_768;
+#[cfg(target_os = "linux")]
 const CHANGE_BYTES: usize = 16 << 20;
+#[cfg(target_os = "linux")]
 const CHANGE_GC_ROWS: usize = 128;
 fn wal_budget(dir: &Directory) -> anyhow::Result<()> {
     if let Some(file) = checked(dir.read_private_optional("index.sqlite3-wal"))? {
@@ -60,6 +63,7 @@ impl std::fmt::Display for PublisherBusy {
     }
 }
 impl std::error::Error for PublisherBusy {}
+#[cfg(target_os = "linux")]
 fn migrate_changes(db: &mut Connection) -> anyhow::Result<()> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     tx.execute_batch(
@@ -70,7 +74,9 @@ fn migrate_changes(db: &mut Connection) -> anyhow::Result<()> {
          END;
          CREATE TRIGGER source_change_delete AFTER DELETE ON source_changes BEGIN
            UPDATE source_change_state SET items=items-1,bytes=bytes-old.bytes WHERE id=1;
-         END;",
+         END;
+         ALTER TABLE generations ADD COLUMN epoch TEXT;
+         UPDATE generations SET epoch=(SELECT epoch FROM meta WHERE id=1);",
     )?;
     tx.execute(
         "INSERT INTO source_change_state SELECT 1,revision,0,0 FROM meta WHERE id=1",
@@ -122,6 +128,7 @@ impl Store {
                 (checked(dir.write_new_file("index.sqlite3", &[]))?, true)
             }
         };
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
         let mut db = Connection::open_with_flags(
             dir.path.join("index.sqlite3"),
             OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -171,6 +178,7 @@ impl Store {
             identity == serde_json::to_string(&checked(root.object())?)?,
             "Display root/store identity changed"
         );
+        #[cfg(target_os = "linux")]
         if version == 3 {
             migrate_changes(&mut db)?;
         }
@@ -271,6 +279,7 @@ impl Store {
         let held = crate::platform::FileIdentity::of(&self.file)?;
         Ok((held.device, held.inode))
     }
+    #[cfg(target_os = "linux")]
     pub(super) fn record_change(
         db: &Connection,
         key: &Key,
@@ -294,6 +303,7 @@ impl Store {
         Self::trim_changes(db, CHANGE_ITEMS, CHANGE_BYTES)
     }
 
+    #[cfg(target_os = "linux")]
     pub(super) fn trim_changes(db: &Connection, max_items: usize, max_bytes: usize) -> anyhow::Result<()> {
         let (items, bytes): (i64, i64) = db.query_row(
             "SELECT items,bytes FROM source_change_state WHERE id=1",
@@ -320,6 +330,10 @@ impl Store {
             items -= 1;
             bytes -= row_bytes;
         }
+        anyhow::ensure!(
+            items <= max_items as i64 && bytes <= max_bytes as i64,
+            "Display revision retention exceeds its bound; repair is required"
+        );
         Ok(())
     }
 
@@ -353,18 +367,21 @@ impl Store {
         tx.execute("UPDATE meta SET revision=revision+1 WHERE id=1", [])?;
         tx.execute("INSERT INTO sources(source,seed,stamp,revision,tombstone,issue) VALUES(?1,?2,?3,(SELECT revision FROM meta WHERE id=1),?4,NULL)
           ON CONFLICT(source) DO UPDATE SET seed=excluded.seed,stamp=excluded.stamp,revision=excluded.revision,tombstone=excluded.tombstone,issue=NULL",params![source,seed,stamp,i64::from(stamp.is_none())])?;
-        let shadow = seed
-            .as_deref()
-            .map(serde_json::from_str::<Value>)
-            .transpose()?
-            .is_some_and(|seed| seed["record"]["rename_shadow"] == true);
-        Self::record_change(
-            &tx,
-            &Key(source.clone()),
-            seed.as_deref(),
-            stamp,
-            stamp.is_none() || shadow,
-        )?;
+        #[cfg(target_os = "linux")]
+        {
+            let shadow = seed
+                .as_deref()
+                .map(serde_json::from_str::<Value>)
+                .transpose()?
+                .is_some_and(|seed| seed["record"]["rename_shadow"] == true);
+            Self::record_change(
+                &tx,
+                &Key(source.clone()),
+                seed.as_deref(),
+                stamp,
+                stamp.is_none() || shadow,
+            )?;
+        }
         tx.execute("DELETE FROM intents WHERE id=?1", [id])?;
         tx.commit()?;
         self.verify()

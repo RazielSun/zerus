@@ -1091,6 +1091,7 @@ fn a_resident_incremental_clone_shares_the_whole_step_seed_budget() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn source_revision_journal_retains_upserts_and_tombstones() {
     let root = fixture();
     let selected = path(root.path());
@@ -1126,6 +1127,7 @@ fn source_revision_journal_retains_upserts_and_tombstones() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn revision_pages_hold_their_high_water_across_reader_reopen() {
     let root = fixture();
     let mut value = record();
@@ -1146,6 +1148,7 @@ fn revision_pages_hold_their_high_water_across_reader_reopen() {
     let through = first.through;
     let token = first.next.unwrap();
     assert_eq!(token.generation(), reader.generation().unwrap());
+    let retired = token.clone();
     let encoded = token.encode().unwrap();
     let token = pages::RevisionCursor::decode(&encoded).unwrap();
     let mut items = first.items;
@@ -1173,9 +1176,17 @@ fn revision_pages_hold_their_high_water_across_reader_reopen() {
     }));
     assert!(repair_to_end(root.path()).complete);
     assert!(pages::Reader::open(root.path()).unwrap().revisions(through, None).unwrap().fresh);
+    for _ in 0..4 {
+        assert!(repair_to_end(root.path()).complete);
+    }
+    assert!(
+        pages::Reader::open(root.path()).unwrap().revisions(0, Some(&retired)).is_err(),
+        "a collected generation checkpoint remained usable"
+    );
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn revision_reader_preserves_upserts_removals_and_rename_shadows() {
     let root = fixture();
     let selected = path(root.path());
@@ -1207,9 +1218,13 @@ fn revision_reader_preserves_upserts_removals_and_rename_shadows() {
     assert!(page.items[3].tombstone && page.items[3].value.is_none());
     assert!(page.items[2].stamp.is_none());
     assert!(page.items[3].stamp.is_some());
+    let after = reader.revisions(page.items[0].revision, None).unwrap();
+    assert_eq!(after.items.len(), 3);
+    assert!(after.items.iter().all(|item| item.value.as_ref().is_none_or(|value| value["record"]["prompt"] != "first")));
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn revision_reader_enforces_retention_bounds_and_indexed_pages() {
     let root = fixture();
     let selected = path(root.path());
@@ -1253,6 +1268,7 @@ fn revision_reader_enforces_retention_bounds_and_indexed_pages() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn revision_history_migrates_without_inventing_old_changes() {
     let root = fixture();
     let selected = path(root.path());
@@ -1272,7 +1288,8 @@ fn revision_history_migrates_without_inventing_old_changes() {
          DROP TRIGGER source_change_insert;
          DROP TRIGGER source_change_delete;
          DROP TABLE source_changes;
-         DROP TABLE source_change_state;",
+         DROP TABLE source_change_state;
+         ALTER TABLE generations DROP COLUMN epoch;",
     )
     .unwrap();
     drop(db);
@@ -1286,6 +1303,7 @@ fn revision_history_migrates_without_inventing_old_changes() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn a_revision_page_rechecks_each_canonical_source_stamp() {
     let root = fixture();
     let selected = path(root.path());
@@ -1304,6 +1322,7 @@ fn a_revision_page_rechecks_each_canonical_source_stamp() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn an_epoch_reset_does_not_replay_the_previous_revision_history() {
     let root = fixture();
     let selected = path(root.path());
@@ -1322,13 +1341,93 @@ fn an_epoch_reset_does_not_replay_the_previous_revision_history() {
     fs::remove_file(root.path().join("listing-coverage-v1/cut.json")).unwrap();
     assert!(repair_to_end(root.path()).complete);
     let reader = pages::Reader::open(root.path()).unwrap();
-    let page = reader.revisions(0, None).unwrap();
+    assert!(reader.revisions(0, None).unwrap_err().is::<pages::RevisionGap>());
+    let page = reader.revisions(before, None).unwrap();
     assert_eq!(page.items.len(), 1);
     assert!(page.items[0].revision > before);
     assert_eq!(page.items[0].value.as_ref().unwrap()["record"]["name"], value["name"]);
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn revision_retention_stays_bounded_with_small_tombstones() {
+    let root = fixture();
+    let store = Store::open(root.path()).unwrap();
+    for n in 0..70 {
+        store.db.execute("UPDATE meta SET revision=revision+1 WHERE id=1", []).unwrap();
+        let key = Key(format!("{:064x}.json", n + 1));
+        let seed = "x".repeat(256 << 10);
+        Store::record_change(&store.db, &key, Some(&seed), Some("stamp"), false).unwrap();
+        let bytes: i64 = store.db.query_row("SELECT bytes FROM source_change_state WHERE id=1", [], |row| row.get(0)).unwrap();
+        assert!(bytes <= 16 << 20, "revision journal exceeded 16 MiB");
+    }
+    store.db.execute("UPDATE meta SET revision=revision+1 WHERE id=1", []).unwrap();
+    Store::record_change(&store.db, &Key(format!("{:064x}.json", 999)), None, None, true).unwrap();
+    let bytes: i64 = store.db.query_row("SELECT bytes FROM source_change_state WHERE id=1", [], |row| row.get(0)).unwrap();
+    assert!(bytes <= 16 << 20);
+    for n in 0..130 {
+        store.db.execute("UPDATE meta SET revision=revision+1 WHERE id=1", []).unwrap();
+        Store::record_change(&store.db, &Key(format!("{:064x}.json", n + 1000)), None, None, true).unwrap();
+    }
+    let error = Store::trim_changes(&store.db, 0, 16 << 20).unwrap_err();
+    assert!(error.to_string().contains("retention exceeds"), "{error}");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn empty_revision_pages_require_fresh_namespace_gap_and_write_witnesses() {
+    let root = fixture();
+    let selected = path(root.path());
+    let mut value = record();
+    value.as_object_mut().unwrap().remove("shell_jobs");
+    write_at(root.path(), &selected, &value, |publication| {
+        storage::atomic_observed(&selected, &value.to_string(), publication)
+    })
+    .unwrap();
+    let mut work = None;
+    for _ in 0..128 {
+        if repair::background_for(root.path(), store::Index::Certified, &mut work).unwrap().complete {
+            break;
+        }
+    }
+    let reader = pages::Reader::open_index(root.path(), store::Index::Certified).unwrap();
+    let current = reader.revision().unwrap();
+    assert!(reader.revisions(current, None).unwrap().fresh);
+
+    fs::create_dir(root.path().join("renames")).unwrap();
+    fs::write(root.path().join("renames/pending.json"), "{}").unwrap();
+    assert!(!reader.revisions(current, None).unwrap().fresh);
+    fs::remove_file(root.path().join("renames/pending.json")).unwrap();
+    for _ in 0..128 {
+        if repair::background_for(root.path(), store::Index::Certified, &mut work).unwrap().complete {
+            break;
+        }
+    }
+    let reader = pages::Reader::open_index(root.path(), store::Index::Certified).unwrap();
+    let current = reader.revision().unwrap();
+    assert!(reader.revisions(current, None).unwrap().fresh);
+    fs::write(root.path().join("listing-metadata/coverage-lost.json"), "{}\n").unwrap();
+    assert!(!reader.revisions(current, None).unwrap().fresh);
+
+    fs::remove_file(root.path().join("listing-metadata/coverage-lost.json")).unwrap();
+    for _ in 0..128 {
+        if repair::background_for(root.path(), store::Index::Certified, &mut work).unwrap().complete {
+            break;
+        }
+    }
+    let reader = pages::Reader::open_index(root.path(), store::Index::Certified).unwrap();
+    let current = reader.revision().unwrap();
+    assert!(reader.revisions(current, None).unwrap().fresh);
+    let key = Key::at(root.path(), &selected).unwrap();
+    let projected = Seed::encode(&key, &value).unwrap();
+    Store::open(root.path()).unwrap().reserve(&key, Some(&projected)).unwrap();
+    let page = reader.revisions(current, None).unwrap();
+    assert!(page.items.is_empty());
+    assert!(!page.fresh, "an empty page ignored the pending canonical write");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 fn revision_pages_enforce_the_byte_budget() {
     let root = fixture();
     let mut value = record();

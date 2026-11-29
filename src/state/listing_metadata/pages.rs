@@ -207,12 +207,13 @@ impl Reader {
             return Err(RevisionGap.into());
         }
         anyhow::ensure!(since >= 0 && since <= current, "Invalid listing revision");
+        let after_revision = since.checked_add(1).ok_or_else(|| anyhow::anyhow!("Listing revision is exhausted"))?;
         let cursor = cursor.cloned().unwrap_or_else(|| RevisionCursor {
             epoch: epoch.clone(),
             generation,
             since,
             through: current,
-            after_revision: since,
+            after_revision,
             after_source: String::new(),
         });
         anyhow::ensure!(
@@ -221,11 +222,21 @@ impl Reader {
                 && cursor.since == since
                 && cursor.through >= since
                 && cursor.through <= current
-                && cursor.after_revision >= since
-                && cursor.after_revision <= cursor.through
+                && cursor.after_revision > since
+                && cursor.after_revision <= cursor.through.saturating_add(1)
                 && cursor.after_source.len() <= 256,
             "Listing revision cursor is stale"
         );
+        let generation_bound = if cursor.generation == 0 {
+            generation == 0
+        } else {
+            self.0.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM generations WHERE generation=?1 AND epoch=?2)",
+                params![cursor.generation, cursor.epoch],
+                |row| row.get(0),
+            )?
+        };
+        anyhow::ensure!(generation_bound, "Listing revision generation is not bound to its epoch");
         let mut statement = self.0.db.prepare_cached(
             "SELECT revision,source,seed,stamp,tombstone,bytes FROM source_changes
              WHERE (revision,source)>(?1,?2) AND revision<=?3
@@ -298,8 +309,15 @@ impl Reader {
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
+            let (dirs, gap): (String, String) = current.db.query_row(
+                "SELECT g.dirs,g.gap FROM meta m JOIN generations g ON g.generation=m.generation AND g.complete=1 WHERE m.id=1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
             Ok(current_epoch == epoch
                 && ready
+                && repair::directories(&current)? == dirs
+                && repair::gap_stamp(&current)? == gap
                 && current.active_cut()?.is_some_and(|cut| current.covers(&cut)))
         })()
         .unwrap_or(false);
@@ -423,6 +441,12 @@ impl Reader {
             .0
             .db
             .query_row("SELECT generation FROM meta WHERE id=1", [], |r| r.get(0))?)
+    }
+    pub fn revision(&self) -> anyhow::Result<i64> {
+        Ok(self
+            .0
+            .db
+            .query_row("SELECT revision FROM meta WHERE id=1", [], |r| r.get(0))?)
     }
 }
 
