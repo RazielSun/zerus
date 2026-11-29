@@ -959,6 +959,19 @@ class TechnicalReviewDelivery(DeliveryFixture):
         self.assertNotIn("notified", [a["action"] for a in self.audits(task)])
 
 class TaskDelivery(DeliveryFixture):
+    def held_refusal(self, task, invoke, expected):
+        """A held cutover refuses before task, receipt or native-input effects."""
+        before = self.task_replica_files(task)
+        received = self.received()
+        receipts = self.state / "input_receipts"
+        original = {path.name: path.read_bytes() for path in receipts.glob("*.json")}
+        refused = invoke()
+        self.assertIn(expected, refused)
+        self.assertIn("held", refused)
+        self.assertEqual(self.task_replica_files(task), before)
+        self.assertEqual(self.received(), received)
+        self.assertEqual({path.name: path.read_bytes() for path in receipts.glob("*.json")}, original)
+
     def test_quick_review_pages_and_guarded_original_executor_reopen(self):
         join(self.env, "project-1", self.name)
 
@@ -2058,11 +2071,10 @@ class TaskDelivery(DeliveryFixture):
         self.assertEqual(self.hgs("get", added["ref"])["task"]["uuid"], added["uuid"])
         self.assertLess(time.monotonic() - began, 25)
 
-    def test_the_legacy_route_counts_a_possible_agent_start_too(self):
-        # desktop-u on #1519 R2: the legacy route's limit counts the tasks as
-        # saved, reservations included, never the index's sent history
-        # alone. An agent's unknown reservation holds the capacity, so its
-        # legacy send of an unfloored task under the hold is refused.
+    def test_a_held_start_does_not_bypass_the_agent_limit(self):
+        # Reservations count toward the hourly limit. Since dd1fa782c a
+        # hold refuses every Start, without a legacy fallback. Once the
+        # person explicitly clears it, the same quota still refuses.
         warm = self.add("LEGACY_QUOTA_WARM", "--target", self.name)
         self.hgs("send", warm["ref"]); self.confirm()
         self.settings(agents_other=True, agent_limit=1)
@@ -2074,6 +2086,11 @@ class TaskDelivery(DeliveryFixture):
         receipts.chmod(0o700)
         self.hgs("cutover", "--project", "orchard", "--hold", "on")
         legacy = self.add("LEGACY_QUOTA_FRESH", "--target", self.name)
+        self.held_refusal(legacy,
+                          lambda: self.hgs("send", legacy["ref"], session="codex/actor", ok=False),
+                          "the project's cutover is held")
+        self.assertFalse(self.execution(legacy).get("attempts"))
+        self.hgs("cutover", "--project", "orchard", "--hold", "off", "--confirm")
         self.assertIn("per hour", self.hgs("send", legacy["ref"], session="codex/actor", ok=False))
         self.assertNotIn("LEGACY_QUOTA_FRESH", self.received())
         self.assertFalse(self.execution(legacy).get("attempts"))
@@ -2082,7 +2099,6 @@ class TaskDelivery(DeliveryFixture):
         # review-win-c on #1519 R3: a counted task whose updates log does not
         # frame or import whole is unknown evidence, never fewer starts.
         self.settings(agents_other=True, agent_limit=1)
-        self.hgs("cutover", "--project", "orchard", "--hold", "on")
         delivered = self.add("BROKEN_UPDATES_DELIVERED", "--target", self.name)
         later = self.add("BROKEN_UPDATES_LATER", "--target", self.name)
         self.hgs("send", delivered["ref"], "--json", session="codex/actor")
@@ -2097,7 +2113,8 @@ class TaskDelivery(DeliveryFixture):
         # review-win-c on #1519 R2 (zerus-hhxn5): a receipt that cannot be
         # read after a possible delivery is unknown evidence, never
         # "nothing was sent": a repeat and --recover-only answer uncertain,
-        # on the managed and the legacy route, and nothing is pasted again.
+        # before and after a held cutover is explicitly cleared. Nothing is
+        # pasted again; a hold never enables the retired legacy route.
         task = self.add("RECEIPT_MANAGED", "--target", self.name)
         plan = self.start_plan(task)
         self.assertEqual(self.hgs("start-deliver", task["ref"], text=json.dumps(plan))["state"], "submitted")
@@ -2109,9 +2126,14 @@ class TaskDelivery(DeliveryFixture):
         self.hgs("cutover", "--project", "orchard", "--hold", "on")
         legacy = self.add("RECEIPT_LEGACY", "--target", self.name)
         plan = self.start_plan(legacy)
+        self.held_refusal(legacy,
+                          lambda: self.hgs("start-deliver", legacy["ref"], text=json.dumps(plan), ok=False),
+                          "the project's cutover is held")
+        self.hgs("cutover", "--project", "orchard", "--hold", "off", "--confirm")
         self.assertEqual(self.hgs("start-deliver", legacy["ref"], text=json.dumps(plan))["state"], "submitted")
         self.wait_received("RECEIPT_LEGACY"); self.confirm()
-        self.assertFalse(self.execution(legacy).get("attempts"))
+        self.assertEqual(self.execution(legacy)["attempts"], 1)
+        self.assertEqual(self.execution(legacy)["current"]["id"], plan["id"])
         receipt = self.state / "input_receipts" / (plan["id"] + ".json")
         original = json.loads(receipt.read_text())
         # Unreadable JSON, or JSON that is not a whole receipt (review-win-c
@@ -2124,9 +2146,12 @@ class TaskDelivery(DeliveryFixture):
             for extra in ((), ("--recover-only",)):
                 again = self.hgs("start-deliver", legacy["ref"], *extra, text=json.dumps(plan))
                 self.assertEqual(again["state"], "uncertain", (body, again))
-        # A whole receipt of other content is another request's: refused.
+        # A foreign receipt cannot settle this already submitted managed
+        # original. It stays uncertain, with no new offer on repeat/recovery.
         receipt.write_text(json.dumps(dict(original, digest="0" * 64)))
-        self.assertEqual(self.hgs("start-deliver", legacy["ref"], text=json.dumps(plan))["state"], "refused")
+        for extra in ((), ("--recover-only",)):
+            self.assertEqual(self.hgs("start-deliver", legacy["ref"], *extra,
+                                      text=json.dumps(plan))["state"], "uncertain")
         self.assertEqual((self.received().count("RECEIPT_MANAGED"), self.received().count("RECEIPT_LEGACY")), (1, 1))
 
     def test_the_agent_limit_bounds_a_frozen_handoff_too(self):
@@ -2159,16 +2184,25 @@ class TaskDelivery(DeliveryFixture):
         self.assertEqual(self.notes(task, identity), [])
         self.assertNotIn("OUTSIDER_TEXT", self.received())
 
-    def test_a_legacy_reopen_obeys_the_project_s_agent_rules(self):
-        # zerus-anemc: the legacy route (here, the person's hold over a task
-        # with no floor or attempt) applies the same rules: an outsider agent
-        # may not reopen another session's task when agents keep to their
-        # own, and an agent past the hourly limit may not reopen one. A
-        # refusal saves no note and sends nothing; the person still reopens.
-        self.hgs("cutover", "--project", "orchard", "--hold", "on")
+    def test_a_held_reopen_obeys_agent_rules_and_needs_explicit_release(self):
+        # The current reopen path applies the same agent/session and quota
+        # rules. A held project has no legacy fallback; the person must
+        # explicitly clear the hold before reopening it.
         self.settings(agents_other=False)
-        task = self.reviewed("LEGACY_OUTSIDER_TASK")
+        task = self.direct_review_for_reopen()
+        self.assertIn(".cutover", self.task_replica_files(task))
+        self.assertNotIn(".managed", self.task_replica_files(task))
         self.assertFalse(self.execution(task).get("attempts"))
+        # Its direct business start has not made a native attempt. The hold
+        # must refuse that first native reopen, even for the person.
+        self.hgs("cutover", "--project", "orchard", "--hold", "on")
+        blocked = str(uuid.uuid4())
+        self.held_refusal(task,
+                          lambda: self.message(task, "HELD_PERSON_TEXT", mode="reopen",
+                                               identity=blocked, ok=False),
+                          "the project's cutover is held")
+        self.assertEqual(self.notes(task, blocked), [])
+        self.hgs("cutover", "--project", "orchard", "--hold", "off", "--confirm")
         self.agent("codex/outsider")
         identity = str(uuid.uuid4())
         refused = self.message(task, "LEGACY_OUTSIDER_TEXT", mode="reopen", identity=identity,
@@ -2189,17 +2223,18 @@ class TaskDelivery(DeliveryFixture):
         self.assertIn("per hour", refused)
         self.assertEqual(self.notes(task, limited), [])
         self.assertNotIn("LEGACY_LIMIT_TEXT", self.received())
-        # The person's reopen goes on, on the legacy route.
-        reopened = self.message(task, "LEGACY_PERSON_TEXT", mode="reopen")
+        person = str(uuid.uuid4())
+        reopened = self.message(task, "LEGACY_PERSON_TEXT", mode="reopen", identity=person)
         self.assertEqual(reopened["task"]["stage"], "active")
-        self.assertNotIn("attempt", reopened)
+        self.assertEqual(reopened["attempt"]["id"], person)
+        self.assertEqual(reopened["task"]["execution"]["current"]["id"], person)
         self.wait_received("LEGACY_PERSON_TEXT")
 
     def test_a_start_id_reused_for_another_body_is_refused(self):
         # desktop-u on #1519 (zerus-f5q49): an ID answers only for its own
         # request. After a managed Start, the same ID with a changed body is
-        # refused, repeated or recovered; on the legacy route too, its
-        # recorded history answers only when its receipt shows this request.
+        # refused, repeated or recovered, including after the person clears
+        # a held cutover. Every receipt still binds the original request.
         def tampered(plan):
             return dict(plan, request=dict(plan["request"], text=plan["request"]["text"] + " CHANGED_BODY"))
         task = self.add("ORIGINAL_BODY", "--target", self.name)
@@ -2209,13 +2244,19 @@ class TaskDelivery(DeliveryFixture):
         for extra in ((), ("--recover-only",)):
             out = self.hgs("start-deliver", task["ref"], *extra, text=json.dumps(tampered(plan)))
             self.assertEqual(out["state"], "refused", out)
-        # The legacy route: the person's hold keeps this unfloored task on it.
+        # The hold refuses before admission; clearing it cannot weaken the
+        # original request's body binding or enable a legacy fallback.
         self.hgs("cutover", "--project", "orchard", "--hold", "on")
         legacy = self.add("LEGACY_BODY", "--target", self.name)
         plan = self.start_plan(legacy)
+        self.held_refusal(legacy,
+                          lambda: self.hgs("start-deliver", legacy["ref"], text=json.dumps(plan), ok=False),
+                          "the project's cutover is held")
+        self.hgs("cutover", "--project", "orchard", "--hold", "off", "--confirm")
         self.assertEqual(self.hgs("start-deliver", legacy["ref"], text=json.dumps(plan))["state"], "submitted")
         self.wait_received("LEGACY_BODY")
-        self.assertEqual(self.execution(legacy)["attempts"], 0)
+        self.assertEqual(self.execution(legacy)["attempts"], 1)
+        self.assertEqual(self.execution(legacy)["current"]["id"], plan["id"])
         for extra in ((), ("--recover-only",)):
             out = self.hgs("start-deliver", legacy["ref"], *extra, text=json.dumps(tampered(plan)))
             self.assertEqual(out["state"], "refused", out)

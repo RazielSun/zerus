@@ -172,6 +172,8 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
        hgs [@host] keep-warm <session> --json   keep the prompt cache warm for 1-7 hours or always (session-keep-warm-v1)
        hgs [@host] question-routing <session> --json   send this child's questions to its parent, the person's switch (session-question-routing-v1)
        hgs [@host] fork <session> [-n name] [-d] [--archive ID]  branch into a new conversation
+       hgs [@host] switch <session> --agent A [--account ID] [-n tag] [--keep]
+                                 continue in a new session with another agent or account
        hgs [@host] effort <session> --json   change this agent's effort from JSON stdin
        hgs [@host] settings <session> --json model and effort for this session (JSON stdin)
        hgs [@host] recovery get | set | action   automatic recovery policy (JSON stdin for writes)
@@ -466,6 +468,12 @@ fn require<'a>(args: &'a [String], index: usize, message: &str) -> Result<&'a st
 fn sanitize(name: &str) -> String {
     name.replace([':', '.'], "_")
 }
+/// The project part of the name a launch gives a session started in
+/// `directory` (a path), or under the configured project `alias`.
+pub(crate) fn launch_project(directory: &str, alias: Option<&str>) -> String {
+    let project = alias.map(str::to_owned).unwrap_or_else(|| folder_name(directory));
+    if project == "/" { "root".into() } else { sanitize(&project) }
+}
 /// A Windows folder's name after either separator (spec D15).
 #[cfg(windows)]
 fn basename(path: &str) -> String {
@@ -667,6 +675,11 @@ fn help_text() -> Cow<'static, str> {
     let usage = advertised(usage_text(cfg!(unix)), std::env::consts::OS);
     let usage = if cfg!(target_os = "linux") {
         Cow::Owned(format!("{usage}\n{}\n", state::LISTING_METADATA_MARKER))
+    } else {
+        usage
+    };
+    let usage = if cfg!(any(target_os = "linux", target_os = "macos")) {
+        Cow::Owned(format!("{usage}\n       hgs [@host] terminate <session> --keep-saved [--expected-run-id ID]\n       {STOP_SAVED}\n"))
     } else {
         usage
     };
@@ -876,11 +889,13 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
     // Existing hooks call this private stable ABI, including hooks installed before migration.
     if args.first().is_some_and(|a| a == "__state") {
         session_process()?;
-        if args
-            .get(1)
-            .is_some_and(|verb| matches!(verb.as_str(), "send" | "send-now"))
-        {
-            check_send_caller()?;
+        let namespace = match args.get(1).map(String::as_str) {
+            Some("send") => check_send_caller(true)?,
+            Some("send-now") => check_send_caller(false)?,
+            _ => None,
+        };
+        if let Some(namespace) = namespace {
+            return state::namespace_send(&args[2..], namespace).map_err(|e| Error::new(1, e));
         }
         return state::dispatch(&args[1..]).map_err(|e| Error::new(1, e));
     }
@@ -935,7 +950,8 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
         }
         if args.get(command_at).is_some_and(|a| a == "__state") {
             session_process()?;
-            return state::dispatch(&args[command_at+1..]).map_err(|e| Error::new(1,e));
+            return state::dispatch_scoped(&args[command_at + 1..], command_at == 0)
+                .map_err(|e| Error::new(1, e));
         }
     }
     // The existing swarm namespace fails closed on unknown operations in older
@@ -971,7 +987,7 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
     }
     let mut target = String::new();
     let mut dry = false;
-    let mut client = "local".to_owned();
+    let mut client = None;
     let mut index = 0;
     while let Some(arg) = args.get(index) {
         if let Some(host) = arg.strip_prefix('@') {
@@ -981,7 +997,7 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
             dry = true;
             index += 1;
         } else if arg == "--client" {
-            client = require(&args, index + 1, "--client needs a peer name")?.into();
+            client = Some(require(&args, index + 1, "--client needs a peer name")?.to_owned());
             index += 2;
         } else {
             break;
@@ -993,6 +1009,8 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
     };
     let args = &args[index + 1..];
     let forwarding = !target.is_empty() && !config.is_self(&target);
+    let explicit_client = client.is_some();
+    let client = client.unwrap_or_else(|| "local".to_owned());
     if retired_agy_route(command, args, forwarding) {
         return Err(Error::new(1, state::retired_agy::RETIRED));
     }
@@ -1039,13 +1057,14 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
     // proof (for example an older host's inherited markers), partial markers,
     // or no markers would reach a live target without a sender. Refuse it
     // here, before any reference hop or `@host` forwarding (zerus-ppd26.22).
-    // Only a host actually found refuses: an unverifiable check, such as a
-    // sandboxed agent's sender-less send, keeps working as before.
-    if matches!(routed, Some("send" | "send-now"))
+    // Incomplete native ancestry also refuses before the destination is routed.
+    let namespace_send = if matches!(routed, Some("send" | "send-now"))
         || first.is_some_and(|value| value == "delivery") && then.is_some_and(|value| value == "outbox-offer")
     {
-        check_send_caller()?;
-    }
+        check_send_caller(!forwarding && !explicit_client && command == "send")?
+    } else {
+        None
+    };
     // zerus-ucck P1c: a session reference selects the session it names on every
     // session command, through the same checks as `--session-id`. `inspect`
     // keeps its own read-only reference path below.
@@ -1060,6 +1079,9 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
         }
         let local_id = crate::swarm::local_node_id(&config).map_err(|e| Error::new(1, e.to_string()))?;
         if reference.machine != local_id {
+            if namespace_send.is_some() {
+                return Err(Error::new(1, state::dsh::NAMESPACE_REFUSAL));
+            }
             // A guarded call, including the one hop below, acts only on the
             // machine it verified; it never forwards a reference again.
             if guarded {
@@ -1284,6 +1306,12 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
         }
         return crate::host::admin::dispatch(&config, args, dry);
     }
+    if let Some(namespace) = namespace_send {
+        if dry {
+            return Err(Error::new(1, "message input does not support --dry-run"));
+        }
+        return state::namespace_send(args, namespace).map_err(|e| Error::new(1, e));
+    }
     if command == "send" && args.len() == 2 && args[1] == "--json" && !dry {
         if let Some(origin) = state::session_graph::send_origin() {
             return state::session_graph::forward_send(&target, args, origin);
@@ -1403,6 +1431,14 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
         }
         "pause" | "resume" => pause_resume(&config, command, args, &client, dry),
         "fork" => fork_session(&config, args, &client, dry),
+        "switch" => {
+            env::set_var("HGS_CLIENT", &client);
+            let mut args = args.to_vec();
+            if dry {
+                args.push("--dry-run".into());
+            }
+            state_command("switch", &args)
+        }
         #[cfg(unix)]
         "notify" => notify(&config, args, dry),
         #[cfg(unix)]
@@ -1671,6 +1707,7 @@ fn peer_json_archives(config: &Config, peer: &str, archives: bool) -> Value {
 pub(crate) const SELECTOR: &str = "session-id-selector-v1";
 // A peer with this marker refuses a retired session after resolving its ID.
 const RETIRED_PROVIDER_SELECTOR: &str = "retired-provider-selector-v1";
+const STOP_SAVED: &str = "stop-saved-v1";
 
 /// A help marker a peer lists: a whole line, or text within a line.
 #[derive(Debug)]
@@ -1679,9 +1716,8 @@ pub(crate) enum Marker {
     Text(&'static str),
 }
 
-/// Every marker a peer must list before it receives `--session-id`, for the
-/// command or for the one a guarded `--expect-machine` call wraps: what that
-/// call needs already, then the selector. None without a selector.
+/// Every marker a peer must list for the exact command, including one wrapped
+/// by `--expect-machine`. Selectors and Stop into Saved require negotiation.
 fn selector_markers(command: &str, args: &[String]) -> Result<Option<Vec<Marker>>> {
     let (inner, rest, mut markers) = if command == "--expect-machine" {
         let offset = if args.get(1).is_some_and(|arg| arg == "--client") { 3 } else { 1 };
@@ -1696,8 +1732,12 @@ fn selector_markers(command: &str, args: &[String]) -> Result<Option<Vec<Marker>
     };
     let selector = session_id_flag(inner, rest)?;
     let reference = is_reference_call(inner, rest);
-    if selector.is_none() && !reference {
+    let keep_saved = inner == "terminate" && rest.iter().any(|arg| arg == "--keep-saved");
+    if selector.is_none() && !reference && !keep_saved {
         return Ok(None);
+    }
+    if keep_saved {
+        markers.push(Marker::Line(STOP_SAVED));
     }
     match inner {
         "notifications" => markers.push(Marker::Line("session-notifications-v1")),
@@ -1783,7 +1823,7 @@ const SESSION_COMMANDS: &[&str] = &[
     "terminal", "session-action", "session-action-status", "compact-context", "clear-context",
     "interrupt", "attachment", "file-read", "answer", "read", "notifications", "keep-warm", "question-routing", "fork", "effort",
     "settings", "schedules", "voice", "hooks", "a", "kill", "rename", "archive", "terminate",
-    "pause", "resume", "native-ui", "__dsh-ui-url", "parent",
+    "pause", "resume", "native-ui", "__dsh-ui-url", "parent", "switch",
 ];
 
 // These effectful routes must also refuse on a newer client talking to an
@@ -1894,7 +1934,7 @@ const REQUEST_GUARDED: &[&str] = &[
 /// Its guard is on its command line (`--expected-run-id`, `--run`, `--run-id`,
 /// `--expected-conversation-id`, `--conversation`).
 #[cfg_attr(not(test), allow(dead_code))]
-const FLAG_GUARDED: &[&str] = &["fork", "terminate", "resume", "processes", "reference", "a"];
+const FLAG_GUARDED: &[&str] = &["fork", "terminate", "resume", "processes", "reference", "a", "switch"];
 /// It carries none: a label several sessions share is refused (exit 5).
 #[cfg_attr(not(test), allow(dead_code))]
 const UNGUARDED: &[&str] = &["inspect", "kill", "rename", "archive", "pause", "native-ui", "__dsh-ui-url"];
@@ -2145,14 +2185,19 @@ fn names_parent(args: &[String]) -> bool {
 /// Public and private native send entries use the same caller admission.
 /// A proven hosted source may retain its call context in an already-attributed
 /// child; the private state entry skips attribution, never this proof.
-fn check_send_caller() -> Result<()> {
+fn check_send_caller(local_send: bool) -> Result<Option<state::dsh::PidNamespace>> {
     let proven_hosted = crate::state::session_graph::hosted_agent_call()
         && ["HGS_SESSION", "HGS_RUN_ID"]
             .iter()
             .all(|name| env::var(name).is_ok_and(|value| !value.is_empty()));
     let check = crate::state::dsh::host_check();
-    if check == crate::state::dsh::HostCheck::Unregistered {
-        return Err(Error::new(1, crate::state::dsh::UNREGISTERED_HOST));
+    if let (true, state::dsh::HostCheck::NamespaceBoundary(namespace)) =
+        (local_send && !state::dsh::claims_deepseek(), &check)
+    {
+        return Ok(Some(*namespace));
+    }
+    if let Some(reason) = check.ancestry_refusal() {
+        return Err(Error::new(1, reason));
     }
     if check == crate::state::dsh::HostCheck::Under
         && state::session_graph::send_origin().is_none()
@@ -2163,7 +2208,7 @@ fn check_send_caller() -> Result<()> {
     if let Some(reason) = state::session_graph::hosted_proof_refusal() {
         return Err(Error::new(1, hosted_send_refusal(&reason)));
     }
-    Ok(())
+    Ok(None)
 }
 
 /// The refusal of a send by a DeepSeek tool call without its hosted proof.
@@ -2250,8 +2295,8 @@ fn person_only_forwarding(command: &str, args: &[String]) -> Result<()> {
     else {
         return Ok(());
     };
-    if state::dsh::host_check() == state::dsh::HostCheck::Unregistered {
-        return Err(Error::new(1, state::dsh::UNREGISTERED_HOST));
+    if let Some(reason) = state::dsh::host_check().ancestry_refusal() {
+        return Err(Error::new(1, reason));
     }
     if !agent_caller() {
         // A peer loses readable local ancestry as well as session markers.
@@ -2583,9 +2628,12 @@ fn remote_via(
     };
     let wrapped_path_info = command == "--expect-machine" && args.get(1).is_some_and(|actual| actual == "path-info");
     let remote = if let Some(markers) = selector_markers(command, &args)? {
-        // An older peer would read the flag as a session name; it must
-        // advertise the selector, and what the command needs already, first.
-        gated(&markers, &remote_args)
+        // An older peer must refuse before it sees a new selector or stop flag.
+        if markers.iter().any(|marker| matches!(marker, Marker::Line(STOP_SAVED))) {
+            gated_with_message(&markers, &remote_args, "update the selected computer to stop a session into Saved")
+        } else {
+            gated(&markers, &remote_args)
+        }
     } else if command == "path-info" || wrapped_path_info {
         // An older peer would read an unknown command as an agent launch, so
         // the actual command's marker gates it, wrapped by --expect-machine
@@ -2812,9 +2860,25 @@ fn remote_via(
     Ok(rc)
 }
 
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn local_json(config: &Config) -> Result<Value> { local_json_archives(config, true) }
 /// `ls --json --local --no-archives`, which `hgs watch` streams.
 pub(crate) fn local_listing(config: &Config) -> Result<Value> { local_json_archives(config, false) }
+/// Only the status reducer's counts, through the same fresh listing observation.
+#[cfg(target_os = "linux")]
+pub(crate) fn local_status_counts(_config: &Config) -> Result<Value> {
+    if !platform::local_sessions() {
+        return Ok(crate::status::Counts::default().render());
+    }
+    let query = state::ListingQuery { counts: true, ..state::ListingQuery::default() };
+    state::retry_ordinary_listing(Some(&query), |until| {
+        let listing = terminal().listing().map_err(|error| anyhow::anyhow!(error))?;
+        let raw = json!({"sessions":state::listed_rows(&listing)});
+        state::merge_ordinary_listing(raw, &state::listed_ids(&listing), true, &query, until)
+            .map(|value| value["sessions"].clone())
+    })
+    .map_err(|error| Error::new(1, state::listing_public_error(&error)))
+}
 fn local_json_archives(config: &Config, archives: bool) -> Result<Value> {
     local_json_archives_with(config, archives, None)
 }
@@ -2878,7 +2942,7 @@ fn local_json_archives_attempt(
     let ids = state::listed_ids(&listing);
     let mut merged = match ordinary {
         Some(query) => state::merge_ordinary_listing(raw, &ids, archives, query, until),
-        None => state::merge_listing_archives(raw, &ids, archives).map_err(anyhow::Error::msg),
+        None => state::merge_canonical_listing(raw, &ids, archives, until).map_err(anyhow::Error::msg),
     }?;
     merged["archive_paging"] = json!(true);
     merged["archive_revision"] = json!(state::archive_catalog::revision().map_err(|e|Error::new(1,e))?);
@@ -2976,6 +3040,7 @@ fn list(config: &Config, args: &[String], global_dry: bool) -> Result<i32> {
             paged,
             cursor,
             page_size,
+            counts: false,
         };
         let local = if cfg!(target_os = "linux") {
             local_json_archives_with(config, archives, Some(&query))?
@@ -3772,7 +3837,7 @@ fn claude_history_exists(history_root: &Path, directory: &str) -> bool {
 
 /// Claude Code 2.1.322's VL/Pe/sre rule: escape UTF-16 units, and above 200
 /// units append the base-36 absolute signed wrapping hash of the original path.
-fn claude_history_folder(directory: &str) -> String {
+pub(crate) fn claude_history_folder(directory: &str) -> String {
     let mut escaped = String::with_capacity(208);
     let mut length = 0;
     let mut hash = 0_i32;
@@ -4660,6 +4725,11 @@ mod tests {
         assert_eq!(names(selector_markers("--expect-machine", &args(&[machine, "send", reference, "--json"])).unwrap().unwrap()),
             ["guarded-create-v1", REFERENCE_SELECTOR]);
         assert!(selector_markers("inspect", &args(&[reference])).unwrap().is_none());
+        assert!(selector_markers("terminate", &args(&["codex/p/a"])).unwrap().is_none());
+        assert_eq!(names(selector_markers("terminate", &args(&["codex/p/a", "--keep-saved"])).unwrap().unwrap()),
+            [STOP_SAVED]);
+        assert_eq!(names(selector_markers("--expect-machine", &args(&[machine, "terminate", "codex/p/a", "--keep-saved"])).unwrap().unwrap()),
+            ["guarded-create-v1", STOP_SAVED]);
         // Everything the CLI forwards to a peer with a selector carries it.
         for command in SESSION_COMMANDS {
             assert!(selector_markers(command, &args(&["--session-id", id])).unwrap().is_some(), "{command}");

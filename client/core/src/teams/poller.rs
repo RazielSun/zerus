@@ -167,8 +167,11 @@ impl TeamsPoller {
     /// the shown one. False when the key is not followed or the cursor is not
     /// a page token.
     pub fn page(&self, key: &str, cursor: Option<&str>) -> bool {
+        self.page_for(key, cursor, None)
+    }
+    pub fn page_for(&self, key: &str, cursor: Option<&str>, request: Option<&str>) -> bool {
         let mut state = self.shared.lock();
-        let asked = state.model.page(key, cursor);
+        let asked = state.model.page_for(key, cursor, request);
         if asked && key.starts_with("observed:") {
             let updates = state.model.observed_update();
             state.outbox.extend(updates);

@@ -1033,6 +1033,47 @@ const outgoing = (item: TranscriptItem): item is ActivityItem =>
 
 const TERMINAL_RECEIPT = Symbol("transport-only Activity receipt");
 type TerminalReceiptItem = ActivityItem & { [TERMINAL_RECEIPT]?: true };
+
+/** Group presentation only. Every selected native prompt still has one row,
+ * and the original's delivery label and actions come from its own record. */
+function groupCodexBusyActivity(items: TranscriptItem[], events: readonly ActivityEvent[],
+  summary: Record<string, unknown> | undefined, scope: OutboxIdentity | undefined,
+  discarded: ReadonlySet<string>): TranscriptItem[] {
+  const matches = summary?.codex_busy_activity_matches;
+  const run = summary?.run_id, conversation = summary?.conversation_id;
+  if (!Array.isArray(matches) || !run || !conversation
+    || (scope && (scope.run_id !== run || scope.conversation_id !== conversation))) return items;
+  const prompts = new Set(events.flatMap(event => event.type === "UserPromptSubmit"
+    && (!event.source || event.source === "journal") && event.run_id === run
+    && (!event.conversation_id || event.conversation_id === conversation)
+    && !event.inherited_from && !childEvent(event) && ordinaryTurn(event)
+    && !codexTerminalReceiptId(event) && !event.activity_display_key ? [eventKey(event)] : []));
+  const byId = new Map(items.map(item => [item.id, item]));
+  const groups = new Map<string, TranscriptItem>(), consumed = new Set<string>(), requests = new Set<string>();
+  for (const match of matches.slice(0, 64)) {
+    const request = match?.request_id;
+    const submittedAt = match?.submitted_at;
+    if (typeof request !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(request)
+      || discarded.has(request) || requests.has(request)
+      || !Number.isSafeInteger(match.native_seq) || match.native_seq <= 0
+      || typeof submittedAt !== "number" || !Number.isFinite(submittedAt) || submittedAt <= 0
+      || typeof match.has_files !== "boolean") continue;
+    const nativeId = `s${match.native_seq}`;
+    const native = byId.get(nativeId);
+    if (!prompts.has(nativeId) || native?.kind !== "user" || consumed.has(nativeId)) continue;
+    const localId = `local-${request}`;
+    const original = byId.get(localId) ?? byId.get(`r${request}`);
+    // A display match cannot stand in for a missing original. Leave the
+    // native prompt's own row and status intact when it is all we have.
+    if (original?.kind !== "user" || (match.has_files && !original.attachments?.length)) continue;
+    groups.set(original.id, { ...original,
+      codexBusyMatch: { body: native.body, bodyTruncated: native.bodyTruncated, at: native.at },
+    });
+    consumed.add(nativeId);
+    requests.add(request);
+  }
+  return groups.size ? items.flatMap(item => groups.get(item.id) ?? (consumed.has(item.id) ? [] : [item])) : items;
+}
 const terminalReceipt = (item: ActivityItem) => (item as TerminalReceiptItem)[TERMINAL_RECEIPT] === true;
 const evidenceOrder = (item: ActivityItem) => item.outbox ? 0 : item.local || terminalReceipt(item) ? 1 : 2;
 
@@ -1260,9 +1301,11 @@ export function createTranscriptProjection() {
         ...queued.map(row => [`local-${row.request_id}`, row.queued_at ?? 0] as const),
         ...local.filter(row => row.source !== "hgs_voice").map(row => [`local-${row.id}`, row.submitted_at] as const),
       ]);
-      if (!active.size && !positions.size) return items;
-      const times = new Map(verified.map(event => [event.activity_display_key as string || eventKey(event), eventAt(event)]));
-      return placeOriginals(positions, items, active, discarded, conflicts, times);
+      const placed = active.size || positions.size
+        ? placeOriginals(positions, items, active, discarded, conflicts,
+          new Map(verified.map(event => [event.activity_display_key as string || eventKey(event), eventAt(event)])))
+        : items;
+      return groupCodexBusyActivity(placed, verified, summary, scope, discarded);
     },
   };
 }

@@ -40,6 +40,6 @@ export function TeamBody(props: {
     settingsBlocked={teams.unresolved().some((entry) => entry.call.team === id() && ["settings", "validation_config"].includes(entry.call.action.kind))}
     placementUnresolved={(node) => teams.unresolved().some(({ call }) => call.team === id()
       && call.action.node === node && (call.action.kind === "reassign" || call.action.kind === "route"))}
-    onAction={act} onPage={(cursor) => void teams.page(`team:${id()}`, cursor)} onAddTask={props.onAddTask}
+    onAction={act} onPage={(cursor, request) => void teams.page(`team:${id()}`, cursor, request)} onAddTask={props.onAddTask}
     addTaskBlocked={props.addTaskBlocked} barExtra={props.barExtra} openSettings={props.openSettings} />;
 }

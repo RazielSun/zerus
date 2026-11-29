@@ -115,7 +115,7 @@ jobs:
     name: Quick checks (source and Rust 1.100.1)
     needs: source
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -1047,8 +1047,9 @@ jobs:
     needs: source
     if: needs.source.outputs.run_linux == 'true'
     runs-on: ubuntu-24.04
-    # Regular runs take 27-30 minutes; the keyless agent checks need headroom.
-    timeout-minutes: 50
+    # Regular runs take 27-30 minutes; the keyless agent checks and the larger
+    # Python suites need headroom.
+    timeout-minutes: 75
     env:
       CARGO_TERM_COLOR: always
       HOMEBREW_NO_AUTO_UPDATE: 1
@@ -1337,7 +1338,8 @@ jobs:
     # Preserve the public historical full-suite admission name.
     name: CLI (macos-15)
     needs: [source, cli-macos-debug, cli-macos-core, cli-macos-native]
-    if: always() && needs.source.outputs.run_macos == 'true'
+    if: >-
+      !cancelled() && needs.source.outputs.run_macos == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     cache-mode: none
@@ -1513,7 +1515,7 @@ jobs:
     needs: source
     if: needs.source.outputs.run_windows == 'true'
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -1590,11 +1592,14 @@ jobs:
           mkdir -p artifacts/test-results
           cargo test --locked --test mobile_target_contract </dev/null 2>&1 \
             | tee artifacts/test-results/windows-mobile-target.log
-      - name: Root unit tests and pinned lints
+      - name: Pinned all-target lints
+        run: |
+          mkdir -p artifacts/test-results
+          cargo +1.100.1 clippy --locked --all-targets -- -D warnings 2>&1 | tee artifacts/test-results/clippy.log
+      - name: Root unit tests
         run: |
           mkdir -p artifacts/test-results
           cargo test --locked </dev/null 2>&1 | tee artifacts/test-results/rust.log
-          cargo +1.100.1 clippy --locked --all-targets -- -D warnings 2>&1 | tee artifacts/test-results/clippy.log
       - name: Windows connector filesystem contracts
         run: |
           cargo +1.100.1 clippy --locked --manifest-path services/mobile/connector/Cargo.toml --target-dir target --all-targets -- -D warnings
@@ -1965,7 +1970,8 @@ jobs:
 
   gate:
     name: Suite results
-    if: always() && (github.event.repository.private == false || github.event_name == 'workflow_dispatch')
+    if: >-
+      !cancelled() && (github.event.repository.private == false || github.event_name == 'workflow_dispatch')
     needs: [source, quick, client-core, client-frontend, relay, connector, connector-macos, ios, android, client-native-linux, client-native-macos-core, client-native-macos-tauri, client-native-windows, cli, cli-macos-debug, cli-macos-core, cli-macos-native, cli-macos, clippy-macos, arch-package, windows-tests, windows-encrypted-runtime, windows-desktop, windows-host]
     runs-on: ubuntu-24.04
     timeout-minutes: 5

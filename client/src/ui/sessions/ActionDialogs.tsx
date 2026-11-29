@@ -18,6 +18,7 @@ import { targetOf } from "../../store/actions";
 import { setSetting } from "../../store/settings";
 import { sessionForks } from "../../store/sessionForks";
 import { FORK_CHECKING, FORK_HINT } from "./fork-ui";
+import { switchAvailable } from "./switch-ui";
 import { tr, trc } from "../../i18n";
 import { readCleanupOffer, waitForCleanupOffer, type CleanupProgram } from "./termination-offer";
 import { TerminationPrograms } from "./TerminationPrograms";
@@ -26,6 +27,7 @@ import { captureUntrackedShell, untrackedShell, UNVERIFIED_SHELL } from "../../s
 import type { Action } from "../../types";
 
 const ForkDialog = lazy(() => import("./ForkDialog"));
+const SwitchDialog = lazy(() => import("./SwitchDialog"));
 
 // The guarded session actions: the entries both menus share, the Rename,
 // Terminate, Forget (saved or archived), Start fresh and selection dialogs.
@@ -64,7 +66,7 @@ type Item = Extract<MenuEntry, { label: string }> & { action: () => void };
  * snapshot of the row as it is now, which the store checks against the
  * listed row when they run.
  */
-export function actionEntries(s: Session, details?: Details, options: { context?: boolean } = {}): { change: Item; stop: Item & { shown: boolean; interrupt: () => Promise<Outcome | undefined> }; rename: Item; fork: Item; archive?: Item; end: Item } {
+export function actionEntries(s: Session, details?: Details, options: { context?: boolean } = {}): { change: Item; stop: Item & { shown: boolean; interrupt: () => Promise<Outcome | undefined> }; rename: Item; fork: Item; archive?: Item; stopSaved?: Item; end: Item } {
   const row = snapshotOf(s);
   const archived = row.state === "archived";
   const m = menuState(row, !computerOffline(s.computer), updating(s.computer, s.name), details, {
@@ -89,6 +91,11 @@ export function actionEntries(s: Session, details?: Details, options: { context?
       label: tr("Stop"), icon: "circle-stop", shown: m.stop.visible, disabled: !m.stop.enabled, hint: hint(m.stop.enabled, m.stop.reason),
       interrupt, action: () => { void interrupt(); },
     },
+    stopSaved: m.stopSaved.visible ? {
+      label: tr("Stop session…"), icon: "circle-stop", danger: true, disabled: !m.stopSaved.enabled,
+      hint: hint(m.stopSaved.enabled, m.stopSaved.reason),
+      action: () => { if (m.stopSaved.enabled) send({ type: "open", kind: "stop_saved", row }); },
+    } : undefined,
     rename: { label: tr("Rename…"), icon: "pencil", disabled: !m.rename, action: () => send({ type: "open", kind: "rename", row }) },
     fork: forkEntry(s, details),
     archive: m.archive.visible
@@ -113,6 +120,16 @@ export function actionEntries(s: Session, details?: Details, options: { context?
         send({ type: "open", kind: "forget", ...opening });
       },
     },
+  };
+}
+
+/** Switch: a new session with another agent or account continues this session's work. */
+export function switchEntry(s: Session): Item {
+  const row = snapshotOf(s);
+  const available = switchAvailable(row, !computerOffline(s.computer), updating(s.computer, s.name));
+  return { label: tr("Switch agent or account…"), icon: "user-round-cog", disabled: !available,
+    hint: tr("Continue this work in a new session with another agent or account"),
+    action: () => { if (available) send({ type: "open", kind: "switch", row }); },
   };
 }
 
@@ -224,6 +241,27 @@ function RenameDialog(props: { row: ActionRow; close: () => void }) {
         <button type="submit" class="btn primary" disabled={!!problem() || value() === oldTag}>{tr("Rename")}</button>
       </div>
     </form>
+  );
+}
+
+export function StopSavedDialog(props: { row: ActionRow; close: () => void }) {
+  const submit = () => {
+    props.close();
+    void perform(props.row, { kind: "stop_saved" });
+  };
+  return (
+    <>
+      <div class="dlg-head"><Icon name="circle-stop" size={18} class="accent" /><h2 id="action-dlg-title">{tr("Stop session?")}</h2></div>
+      <div class="dlg-body">
+        <div class="confirm-body" id="action-dlg-body">{tr("Stop %1? Any running turn ends. You can resume the conversation from Saved.", props.row.name)}</div>
+        <div class="dlg-detail">{tr("Computer: %1", props.row.machine)}</div>
+      </div>
+      <div class="dlg-foot">
+        <span class="spacer" />
+        <button type="button" class="btn solid-danger" onClick={submit}>{tr("Stop session")}</button>
+        <button type="button" class="btn primary" data-initial autofocus onClick={props.close}>{tr("Cancel")}</button>
+      </div>
+    </>
   );
 }
 
@@ -492,12 +530,14 @@ export function ActionDialogs() {
     });
   });
   return (
-    <dialog class="dlg" ref={el} role={open()?.kind === "rename" || open()?.kind === "fork" || !open() ? "dialog" : "alertdialog"} aria-labelledby="action-dlg-title"
-      aria-describedby={open() && open()?.kind !== "rename" && open()?.kind !== "fork" ? "action-dlg-body" : undefined} style={{ width: open()?.kind === "fork" ? "480px" : "460px" }} onClose={closeDialog}>
+    <dialog class="dlg" ref={el} role={open()?.kind === "rename" || open()?.kind === "fork" || open()?.kind === "switch" || !open() ? "dialog" : "alertdialog"} aria-labelledby="action-dlg-title"
+      aria-describedby={open() && open()?.kind !== "rename" && open()?.kind !== "fork" && open()?.kind !== "switch" ? "action-dlg-body" : undefined} style={{ width: open()?.kind === "fork" || open()?.kind === "switch" ? "480px" : "460px" }} onClose={closeDialog}>
       <Show when={open()} keyed>
-        {(p) => (p.kind === "fork" ? <ForkDialog row={p.row} details={p.details} close={closeDialog} /> : p.kind === "rename" ? <RenameDialog row={p.row} close={closeDialog} />
+        {(p) => (p.kind === "fork" ? <ForkDialog row={p.row} details={p.details} close={closeDialog} />
+          : p.kind === "switch" ? <SwitchDialog row={p.row} close={closeDialog} /> : p.kind === "rename" ? <RenameDialog row={p.row} close={closeDialog} />
           : p.kind === "fresh" ? <FreshDialog row={p.row} close={closeDialog} /> : p.kind === "forget" ? <ForgetDialog row={p.row} bound={p.bound} close={closeDialog} />
           : p.kind === "batch" ? <BatchDialog copy={p.copy} answer={p.answer} close={closeDialog} /> : p.kind === "terminate" ? <TerminateDialog row={p.row} close={closeDialog} />
+          : p.kind === "stop_saved" ? <StopSavedDialog row={p.row} close={closeDialog} />
           : p.kind === "archive" ? <ArchiveDialog row={p.row} close={closeDialog} />
           : p.kind === "resume_terminal" ? <ResumeTerminalDialog row={p.row} answer={p.answer} close={closeDialog} /> : null)}
       </Show>
