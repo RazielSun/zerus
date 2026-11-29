@@ -7,6 +7,7 @@ pub(super) struct Batch {
     pub keys: Vec<Key>,
     pub caught_up: bool,
     pub restart: bool,
+    pub rename: bool,
 }
 
 pub(super) fn qualified() -> bool {
@@ -143,6 +144,7 @@ mod linux {
                 keys: Vec::new(),
                 caught_up: false,
                 restart: false,
+                rename: false,
             };
             let mut keys = BTreeSet::new();
             while batch.entries < limit {
@@ -205,7 +207,8 @@ mod linux {
                 } else {
                     parent.join(OsStr::from_bytes(name))
                 };
-                let control = ["renames", "name_routes", "labels"]
+                let rename = path.starts_with(self.root.join("renames"));
+                let control = rename || ["name_routes", "labels"]
                     .iter()
                     .any(|p| path.starts_with(self.root.join(p)));
                 let namespace_change = event.mask
@@ -216,6 +219,7 @@ mod linux {
                         && namespace_change
                         && self.namespaces.contains(&path))
                 {
+                    batch.rename = rename;
                     batch.restart = true;
                     break;
                 }
