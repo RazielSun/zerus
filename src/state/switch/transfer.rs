@@ -217,7 +217,7 @@ fn digest_at(
 
 #[derive(Debug)]
 pub(in crate::state) enum Admission {
-    Ready(Prepared),
+    Ready(Box<Prepared>),
     Unavailable(&'static str),
 }
 
@@ -294,13 +294,13 @@ fn check_until(record: &Value, target_home: &Path, until: Instant) -> Result<Adm
     };
     directory.verify()?;
     time_left(until)?;
-    Ok(Admission::Ready(Prepared {
+    Ok(Admission::Ready(Box::new(Prepared {
         source,
         target,
         destination,
         _destination_file: destination_file,
         directory,
-    }))
+    })))
 }
 
 pub(in crate::state) fn copy(prepared: &Prepared) -> Result<PathBuf> {
