@@ -2350,6 +2350,11 @@ Kimi replies and intermediate public messages come from the exact conversation's
 cards. Nested `codex exec` reviews register as separate children, including
 `--ephemeral` runs without a transcript. Detection uses the rollout's `source:
 exec` or the native caller's ancestry to the verified live parent process.
+An agent of the session's own kind that a tool started (`claude -p` from the
+session's Bash tool) is a child too: in the caller's ancestry another program,
+such as the tool's shell, separates it from a process of the same agent above
+it. An agent's own wrapper chain (`node codex.js` over `codex`) and a project
+launcher's shells below the session's process do not count.
 Child events preserve the parent's conversation, model and history; ephemeral
 children show their recorded request, tools and result. Unknown inherited
 SessionStart events cannot replace an established parent. `/new` and `/clear`
@@ -3649,8 +3654,8 @@ another signed-in account when there is one. An agent without listed accounts
 uses its default account. Only an account Zerus has read as signed out is marked
 and cannot be chosen. The CLI is `hgs [@host] switch SESSION
 --agent claude|codex|kimi [--account ID] [-n TAG] [--keep] [--expected-run-id
-RUN]`. Unless `--keep`, the session is first stopped with the ordinary bounded
-pause (a busy agent refuses it and keeps running, and nothing changes) and
+RUN] [--expected-conversation-id ID]`. Unless `--keep`, the session is first
+stopped with the ordinary bounded pause (a busy agent refuses it and keeps running, and nothing changes) and
 archived. The new session then starts in the same folder through the ordinary
 launch, `hgs AGENT DIR -n TAG [--account ID] -d -- PROMPT`, so its account,
 permissions and model defaults apply as for any launch. Its first message names
@@ -3672,9 +3677,13 @@ is reused and a different one refuses. A native fork then starts there with the
 session's own recipe (model, permissions and folder stay) and the other
 account, named as `hgs fork` names it, and its Activity shows the earlier
 history as for any fork. The CLI reports `hgs: switched SESSION to TARGET with
-its conversation`. A conversation that cannot be copied falls back to the
-prompt launch above, and the CLI says why. Kimi accounts use the prompt. The
-session's own account is refused before anything changes.
+its conversation`. A missing or unlocatable source conversation found during
+preflight falls back to the prompt launch above, and the CLI says why. Unsafe files, conflicting
+copies and changes after preflight refuse; after archiving the error names the
+original archive to restore. Validation and copying stream at most 256 MiB per
+file within a ten-second operation deadline, with no-follow regular-file checks.
+Publication never replaces a destination that appears meanwhile. Kimi accounts
+use the prompt. The session's own account is refused before anything changes.
 
 <a id="fork-session"></a>
 
@@ -6140,8 +6149,9 @@ unknown protocol. It grants nothing and dispatches
 nothing. `--hold on` sets the project's cutover hold, a replicated value that
 names who set it and when (concurrent changes: the last writer wins). While on,
 no task of the project takes a new floor or a first attempt (the attempt
-writer refuses them as cutting over); it never lowers anything, and a
-task that never cut over keeps the legacy Start. Only a person sets or clears it,
+writer refuses them as cutting over). It never lowers anything. A hold blocks
+the first Start and legacy fallback, not continuation of an already-managed
+attempt (reachable-writer cutover, `dd1fa782c`). Only a person sets or clears it,
 or an agent at the person's own request, which the hold records as
 `person_request`; clearing it takes `--hold off --confirm`. A hold that cannot be read is
 on. Times are in milliseconds.
@@ -7739,9 +7749,8 @@ desktop or a plain terminal, gives its tool calls neither markers nor
 
 Under a recorded host, no other identity (zerus-ppd26.15). The process tree and
 the host records decide this, never a marker the caller sets. hgs reads the host
-records first. With no records it still looks for a live host by its own
-arguments, but does not adopt an unreadable or changing walk's refusals. With
-records, those refusals stand. hgs walks a command's ancestry
+records and looks for live hosts by their own arguments regardless of whether
+records exist. hgs walks a command's ancestry
 through processes of the same user, at most 64, up to the first process of
 another user. When that walk contains a DeepSeek host this
 computer records in `dsh/hosts`, matched by process ID and birth, the command is
@@ -7752,9 +7761,9 @@ local and forwarded with `--parent-link`, are left unattributed; `hgs task`,
 `hgs self`, `hgs parent adopt`, question routing (locally and before `@host`
 forwarding) and desktop mode registration refuse. An unmarked `hgs send` or
 `send-now` under a host found is refused too, locally, by reference and before
-`@host` forwarding, because its target would receive it without a sender; an
-unverifiable check refuses no send, so a sandboxed agent's sender-less send
-keeps working. A launch under a host keeps an empty parent. `HGS_AGENT=dsh` stays
+`@host` forwarding, because its target would receive it without a sender.
+An incomplete native ancestry check returns the reason before either send can
+route to a target. A launch under a host keeps an empty parent. `HGS_AGENT=dsh` stays
 an extra guard. The checks also refuse in both directions, the person's commands and
 task reads included, when:
 - a host record cannot be read or is malformed;
@@ -9223,6 +9232,23 @@ use. Each attempt observes the terminal and index again. Opening the index allow
 up to 100 ms for SQLite contention. Status distinguishes disabled,
 building, ready and unavailable. macOS/Windows activation and desktop watch
 consumption are separate follow-ups; their existing paths remain in use.
+
+A filename-valid binding with completely read, stable malformed JSON is a
+display diagnostic, not an unknown census gap. Other session rows remain
+available. `ls --json` and watch `catalog.meta` include `session_issues`, at most
+16 `{file, code}` entries with a state-relative filename and `invalid_json` code;
+the CLI also names the file on stderr. The desktop shows this notice beside
+the healthy session list. These entries have no session identity or actions,
+never enter canonical admission or reconciliation, and do not repair the file.
+Shared state JSON is not a session binding. Unknown I/O, incomplete membership,
+pending publication and changed or replaced source objects still refuse a
+complete display cut. A damaged legacy key also requires proven absence of its
+matching name route; unresolved or unreadable routes remain a refusal, including
+for cached diagnostics. A stable namespace witness surrounds the entire final
+diagnostic validation, so a route arriving between two file checks refuses the
+whole cut. An ordinary listing with more than 16 diagnostics sets
+`session_issues_truncated`; a canonical watch census exceeding its 16-file
+diagnostic read bound refuses instead of claiming complete coverage.
 
 When explicitly disabled or policy is unavailable, ordinary Linux `ls` accepts only a completely preflighted
 small inventory: at most 256 directory entries and 16 MiB of canonical record

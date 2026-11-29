@@ -146,12 +146,13 @@ pub fn teams_page(
     teams: State<'_, Teams>,
     key: String,
     cursor: Option<String>,
+    request: Option<String>,
 ) -> Result<(), String> {
     let poller = teams.poller();
     let Some(poller) = poller.as_ref() else {
         return Err("No Teams view is followed.".into());
     };
-    if poller.page(&key, cursor.as_deref()) {
+    if poller.page_for(&key, cursor.as_deref(), request.as_deref()) {
         Ok(())
     } else {
         Err("No such page for this view.".into())

@@ -222,10 +222,11 @@ pub(super) fn start_in_account(
     name: &str,
     tag: &str,
     archive_id: Option<&str>,
+    run: &str,
     conversation: &str,
     account: &Account,
 ) -> Result<String> {
-    start_in(name, Some(tag), archive_id, None, Some(conversation), false, None, Some(account))
+    start_in(name, Some(tag), archive_id, Some(run), Some(conversation), false, None, Some(account))
 }
 
 #[allow(clippy::too_many_arguments)]

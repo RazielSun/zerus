@@ -889,11 +889,13 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
     // Existing hooks call this private stable ABI, including hooks installed before migration.
     if args.first().is_some_and(|a| a == "__state") {
         session_process()?;
-        if args
-            .get(1)
-            .is_some_and(|verb| matches!(verb.as_str(), "send" | "send-now"))
-        {
-            check_send_caller()?;
+        let namespace = match args.get(1).map(String::as_str) {
+            Some("send") => check_send_caller(true)?,
+            Some("send-now") => check_send_caller(false)?,
+            _ => None,
+        };
+        if let Some(namespace) = namespace {
+            return state::namespace_send(&args[2..], namespace).map_err(|e| Error::new(1, e));
         }
         return state::dispatch(&args[1..]).map_err(|e| Error::new(1, e));
     }
@@ -948,7 +950,8 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
         }
         if args.get(command_at).is_some_and(|a| a == "__state") {
             session_process()?;
-            return state::dispatch(&args[command_at+1..]).map_err(|e| Error::new(1,e));
+            return state::dispatch_scoped(&args[command_at + 1..], command_at == 0)
+                .map_err(|e| Error::new(1, e));
         }
     }
     // The existing swarm namespace fails closed on unknown operations in older
@@ -984,7 +987,7 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
     }
     let mut target = String::new();
     let mut dry = false;
-    let mut client = "local".to_owned();
+    let mut client = None;
     let mut index = 0;
     while let Some(arg) = args.get(index) {
         if let Some(host) = arg.strip_prefix('@') {
@@ -994,7 +997,7 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
             dry = true;
             index += 1;
         } else if arg == "--client" {
-            client = require(&args, index + 1, "--client needs a peer name")?.into();
+            client = Some(require(&args, index + 1, "--client needs a peer name")?.to_owned());
             index += 2;
         } else {
             break;
@@ -1006,6 +1009,8 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
     };
     let args = &args[index + 1..];
     let forwarding = !target.is_empty() && !config.is_self(&target);
+    let explicit_client = client.is_some();
+    let client = client.unwrap_or_else(|| "local".to_owned());
     if retired_agy_route(command, args, forwarding) {
         return Err(Error::new(1, state::retired_agy::RETIRED));
     }
@@ -1052,13 +1057,14 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
     // proof (for example an older host's inherited markers), partial markers,
     // or no markers would reach a live target without a sender. Refuse it
     // here, before any reference hop or `@host` forwarding (zerus-ppd26.22).
-    // Only a host actually found refuses: an unverifiable check, such as a
-    // sandboxed agent's sender-less send, keeps working as before.
-    if matches!(routed, Some("send" | "send-now"))
+    // Incomplete native ancestry also refuses before the destination is routed.
+    let namespace_send = if matches!(routed, Some("send" | "send-now"))
         || first.is_some_and(|value| value == "delivery") && then.is_some_and(|value| value == "outbox-offer")
     {
-        check_send_caller()?;
-    }
+        check_send_caller(!forwarding && !explicit_client && command == "send")?
+    } else {
+        None
+    };
     // zerus-ucck P1c: a session reference selects the session it names on every
     // session command, through the same checks as `--session-id`. `inspect`
     // keeps its own read-only reference path below.
@@ -1073,6 +1079,9 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
         }
         let local_id = crate::swarm::local_node_id(&config).map_err(|e| Error::new(1, e.to_string()))?;
         if reference.machine != local_id {
+            if namespace_send.is_some() {
+                return Err(Error::new(1, state::dsh::NAMESPACE_REFUSAL));
+            }
             // A guarded call, including the one hop below, acts only on the
             // machine it verified; it never forwards a reference again.
             if guarded {
@@ -1296,6 +1305,12 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
             ));
         }
         return crate::host::admin::dispatch(&config, args, dry);
+    }
+    if let Some(namespace) = namespace_send {
+        if dry {
+            return Err(Error::new(1, "message input does not support --dry-run"));
+        }
+        return state::namespace_send(args, namespace).map_err(|e| Error::new(1, e));
     }
     if command == "send" && args.len() == 2 && args[1] == "--json" && !dry {
         if let Some(origin) = state::session_graph::send_origin() {
@@ -2170,14 +2185,19 @@ fn names_parent(args: &[String]) -> bool {
 /// Public and private native send entries use the same caller admission.
 /// A proven hosted source may retain its call context in an already-attributed
 /// child; the private state entry skips attribution, never this proof.
-fn check_send_caller() -> Result<()> {
+fn check_send_caller(local_send: bool) -> Result<Option<state::dsh::PidNamespace>> {
     let proven_hosted = crate::state::session_graph::hosted_agent_call()
         && ["HGS_SESSION", "HGS_RUN_ID"]
             .iter()
             .all(|name| env::var(name).is_ok_and(|value| !value.is_empty()));
     let check = crate::state::dsh::host_check();
-    if check == crate::state::dsh::HostCheck::Unregistered {
-        return Err(Error::new(1, crate::state::dsh::UNREGISTERED_HOST));
+    if let (true, state::dsh::HostCheck::NamespaceBoundary(namespace)) =
+        (local_send && !state::dsh::claims_deepseek(), &check)
+    {
+        return Ok(Some(*namespace));
+    }
+    if let Some(reason) = check.ancestry_refusal() {
+        return Err(Error::new(1, reason));
     }
     if check == crate::state::dsh::HostCheck::Under
         && state::session_graph::send_origin().is_none()
@@ -2188,7 +2208,7 @@ fn check_send_caller() -> Result<()> {
     if let Some(reason) = state::session_graph::hosted_proof_refusal() {
         return Err(Error::new(1, hosted_send_refusal(&reason)));
     }
-    Ok(())
+    Ok(None)
 }
 
 /// The refusal of a send by a DeepSeek tool call without its hosted proof.
@@ -2275,8 +2295,8 @@ fn person_only_forwarding(command: &str, args: &[String]) -> Result<()> {
     else {
         return Ok(());
     };
-    if state::dsh::host_check() == state::dsh::HostCheck::Unregistered {
-        return Err(Error::new(1, state::dsh::UNREGISTERED_HOST));
+    if let Some(reason) = state::dsh::host_check().ancestry_refusal() {
+        return Err(Error::new(1, reason));
     }
     if !agent_caller() {
         // A peer loses readable local ancestry as well as session markers.
@@ -2840,9 +2860,25 @@ fn remote_via(
     Ok(rc)
 }
 
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn local_json(config: &Config) -> Result<Value> { local_json_archives(config, true) }
 /// `ls --json --local --no-archives`, which `hgs watch` streams.
 pub(crate) fn local_listing(config: &Config) -> Result<Value> { local_json_archives(config, false) }
+/// Only the status reducer's counts, through the same fresh listing observation.
+#[cfg(target_os = "linux")]
+pub(crate) fn local_status_counts(_config: &Config) -> Result<Value> {
+    if !platform::local_sessions() {
+        return Ok(crate::status::Counts::default().render());
+    }
+    let query = state::ListingQuery { counts: true, ..state::ListingQuery::default() };
+    state::retry_ordinary_listing(Some(&query), |until| {
+        let listing = terminal().listing().map_err(|error| anyhow::anyhow!(error))?;
+        let raw = json!({"sessions":state::listed_rows(&listing)});
+        state::merge_ordinary_listing(raw, &state::listed_ids(&listing), true, &query, until)
+            .map(|value| value["sessions"].clone())
+    })
+    .map_err(|error| Error::new(1, state::listing_public_error(&error)))
+}
 fn local_json_archives(config: &Config, archives: bool) -> Result<Value> {
     local_json_archives_with(config, archives, None)
 }
@@ -2906,7 +2942,7 @@ fn local_json_archives_attempt(
     let ids = state::listed_ids(&listing);
     let mut merged = match ordinary {
         Some(query) => state::merge_ordinary_listing(raw, &ids, archives, query, until),
-        None => state::merge_listing_archives(raw, &ids, archives).map_err(anyhow::Error::msg),
+        None => state::merge_canonical_listing(raw, &ids, archives, until).map_err(anyhow::Error::msg),
     }?;
     merged["archive_paging"] = json!(true);
     merged["archive_revision"] = json!(state::archive_catalog::revision().map_err(|e|Error::new(1,e))?);
@@ -3004,6 +3040,7 @@ fn list(config: &Config, args: &[String], global_dry: bool) -> Result<i32> {
             paged,
             cursor,
             page_size,
+            counts: false,
         };
         let local = if cfg!(target_os = "linux") {
             local_json_archives_with(config, archives, Some(&query))?
