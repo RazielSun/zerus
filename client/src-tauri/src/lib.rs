@@ -113,6 +113,8 @@ mod speech_settings;
 mod startup_error;
 mod startup_log;
 // Its text needs the interface catalog, so its portable tests need `live` too.
+#[cfg(feature = "live")]
+mod claude_gateway;
 #[cfg(all(feature = "live", any(windows, test)))]
 mod startup_note;
 #[cfg(feature = "live")]
@@ -165,8 +167,6 @@ mod windows_shell;
 mod worktree_cleanup;
 #[cfg(feature = "live")]
 mod worktree_policy;
-#[cfg(feature = "live")]
-mod claude_gateway;
 
 use tauri::{AppHandle, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
