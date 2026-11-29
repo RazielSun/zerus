@@ -111,6 +111,7 @@ fn admit_with(record: &Value, alive: fn(&Value) -> bool) -> Result<Caller> {
             dsh::HostCheck::Under | dsh::HostCheck::Unregistered => {
                 return Err(refused("a resident DeepSeek host owns this process tree"));
             }
+            dsh::HostCheck::UnverifiedAncestry(reason) => return Err(refused(&reason)),
             dsh::HostCheck::Unverified(reason) if !legacy => return Err(refused(&reason)),
             _ => {}
         }

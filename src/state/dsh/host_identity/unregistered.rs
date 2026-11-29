@@ -1,23 +1,50 @@
 //! Negative caller evidence for resident DeepSeek hosts that have no matching
 //! native record. Nothing here adopts a host or reconstructs call authority.
+use super::super::HostCheck;
 use super::{argv, recorded};
-use recorded::{Ancestor, Recorded, Refusal};
+use recorded::{Ancestor, Host, Recorded, Refusal};
 use std::{io::Read, path::Path};
 
 const MANIFEST_BYTES: u64 = 64 << 10;
 
-/// Existing records retain their ordinary proof. Only a native ancestor with
-/// a DeepSeek CLI entry and server arguments adds the new refusal. The same
-/// 64-step birth/owner walk and bounded argv reader serve both checks.
-/// An error AFTER observing a host is uncertainty, never an outside answer.
-pub(crate) fn ancestor() -> Result<bool, Refusal> {
-    let records = recorded::observable_records();
-    let Ok(chain) = recorded::walk(std::process::id(), recorded::inspect) else {
-        return Ok(false); // No new evidence about an ordinary sandboxed person.
+/// Use one bounded native ancestry for the unregistered and recorded checks.
+/// A failed recheck refuses before either decision can authorize a caller.
+pub(crate) fn check() -> HostCheck {
+    let state = crate::state::storage::root();
+    check_with(
+        std::process::id(),
+        &recorded::observable_records(),
+        recorded::recorded_hosts,
+        recorded::inspect,
+        argv::read,
+        |chain| recorded::host_by_process(chain, &state, argv::read),
+    )
+}
+
+fn check_with(
+    pid: u32,
+    observable: &[Recorded],
+    records: impl FnOnce() -> Result<Vec<Recorded>, Refusal>,
+    inspect: impl Fn(u32) -> Result<recorded::Inspection, ()>,
+    read: impl FnMut(u32) -> Option<Vec<Vec<u8>>>,
+    process: impl FnOnce(&[Ancestor]) -> Option<Host>,
+) -> HostCheck {
+    let decide = || -> Result<HostCheck, Refusal> {
+        let chain = recorded::walk(pid, &inspect)?;
+        if detect(observable, &chain, read, native_host, || {
+            recorded::unchanged(&chain, &inspect)
+        })? {
+            return Ok(HostCheck::Unregistered);
+        }
+        let found = recorded::observe(records(), &chain, process);
+        recorded::unchanged(&chain, inspect)?;
+        Ok(match found {
+            Ok(None) => HostCheck::Outside,
+            Ok(Some(_)) => HostCheck::Under,
+            Err(refusal) => HostCheck::Unverified(refusal.sentence()),
+        })
     };
-    detect(&records, &chain, argv::read, native_host, || {
-        recorded::unchanged(&chain, recorded::inspect)
-    })
+    decide().unwrap_or_else(|refusal| HostCheck::UnverifiedAncestry(refusal.sentence()))
 }
 
 fn detect(

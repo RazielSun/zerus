@@ -1726,9 +1726,10 @@ pub fn dispatch(args: &[String]) -> Result<i32> {
     if args
         .first()
         .is_some_and(|verb| matches!(verb.as_str(), "send" | "send-now"))
-        && dsh::host_check() == dsh::HostCheck::Unregistered
     {
-        return Err(dsh::UNREGISTERED_HOST.into());
+        if let Some(reason) = dsh::host_check().ancestry_refusal() {
+            return Err(reason.into());
+        }
     }
     // Fixed self-image owner, before any provider lookup or local writer. Its
     // inherited endpoint/frame are synchronization and cancellation only; the
