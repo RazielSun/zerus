@@ -288,6 +288,8 @@ export interface ActivityItem {
   bodyTruncated?: boolean;
   /** The native prompt echo to restore if its attachment cannot be read. */
   echoBody?: string;
+  /** A separate Codex input shown alongside the original with no delivery attribution. */
+  codexBusyMatch?: { at: string; body?: string; bodyTruncated?: boolean };
   code?: string;
   lines?: string[];
   /** A tool row's events with their output (zerus-5wmh.13.8.1). */

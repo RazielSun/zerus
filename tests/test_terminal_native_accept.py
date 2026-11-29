@@ -5,6 +5,7 @@ import json
 import sqlite3
 import subprocess
 import threading
+import time
 import unittest
 from contextlib import closing
 from pathlib import Path
@@ -216,6 +217,9 @@ class NativeKimiNext(Original, kimi.NativeKimi):
         text = 'Repeated equal private native prompt.'
         self.t('send-keys', '-t', pane, '-l', text)
         self.until(lambda: text in self.screen(name), name)
+        # Kimi 2.8.1 turns Enter within its 120 ms plain-paste burst into a
+        # newline. Let the parsed text settle before the one deliberate Enter.
+        time.sleep(.25)
         self.t('send-keys', '-t', pane, 'Enter')
         earlier = self.until(lambda: self.inspect(name).get('input_queue'), name)
         self.assertIn(text, earlier['text'])

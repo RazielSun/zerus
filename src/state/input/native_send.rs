@@ -669,6 +669,11 @@ mod tests {
         // any gate also fails this guard. before_input owns the common
         // post-publication refusal persistence for both kinds of gate.
         let mut original = format!("fn submit_core({body}");
+        // Restore the two original exhaustive arms before the earlier
+        // technical-review projection checks them by their exact spelling.
+        let local_origin = "Origin::Person | Origin::NamespaceLocal | Origin::Answer";
+        assert_eq!(original.matches(local_origin).count(), 2);
+        original = original.replace(local_origin, "Origin::Person | Origin::Answer");
         // The opt-in route and the passive Codex Activity witness contribute
         // only these additions. The ordinary delivery body retains its seal.
         for addition in [
@@ -705,9 +710,23 @@ mod tests {
         let enter_clock = std::time::Instant::now();
         let enter_at = now();
 "#,
-            r#"            if let Some(turn) = codex_activity.and_then(|witness| witness.turn_after(enter_at, enter_clock)) {
-                receipt["codex_terminal_turn_id"] = turn;
+            "    let mut codex_append = None;\n",
+            r#"            if let Some(mut witness) = codex_activity {
+                if let Some(turn) = witness.turn_after(enter_at, enter_clock) {
+                    receipt["codex_terminal_turn_id"] = turn;
+                } else if let Some(turn) = witness.active_turn().cloned() {
+                    codex_append = Some((witness, turn, enter_at, enter_clock));
+                }
             }
+"#,
+            r#"    if let Some((witness, turn, enter_at, enter_clock)) = codex_append {
+        // Codex's prompt hook takes Root before the in-turn user row appears.
+        // The submitted receipt is durable. The match only groups Activity.
+        drop(guard.take());
+        if let Some(append_at) = witness.append_after(&text, enter_at, enter_clock) {
+            let _ = journal::codex_busy::record_match(&record, &receipt, &turn, enter_at, append_at);
+        }
+    }
 "#,
         ] {
             assert_eq!(original.matches(addition).count(), 1, "native terminal route changed");
@@ -795,6 +814,14 @@ mod tests {
             assert_eq!(original.matches(new).count(), count, "interrupted outbox guard changed");
             original = original.replace(new, prior);
         }
+        // Namespace checks also scope acknowledgement replay under Root.
+        let namespace_guard =
+            "    check_namespace_request(name, &request, &mut process).map_err(unknown)?;\n";
+        assert_eq!(original.matches(namespace_guard).count(), 1);
+        original = original.replacen(namespace_guard, "", 1);
+        let namespace_recheck = "        recheck_namespace_target(name, &request, &process)?;\n";
+        assert_eq!(original.matches(namespace_recheck).count(), 2);
+        original = original.replace(namespace_recheck, "");
         // Project away only the ordinary Linux launch proof and its extra
         // checks. The pre-existing composer, receipt and Enter seal remains.
         for (new, prior) in [

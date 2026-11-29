@@ -25,7 +25,13 @@ import java.io.ByteArrayOutputStream
 import java.net.URI
 import java.security.MessageDigest
 
-class RelayException(val status: Int, message: String) : Exception(message)
+class RelayException(val status: Int, message: String) : Exception(message) {
+    internal val rejectsMutation get() = status in rejectedStatuses
+
+    private companion object {
+        val rejectedStatuses = setOf(400, 401, 403, 404, 409, 413, 429)
+    }
+}
 class RelayApi internal constructor(private val client: OkHttpClient = OkHttpClient.Builder()
     .dispatcher(okhttp3.Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 64 })
     .connectTimeout(10, TimeUnit.SECONDS).readTimeout(35, TimeUnit.SECONDS)
@@ -155,7 +161,7 @@ class RelayApi internal constructor(private val client: OkHttpClient = OkHttpCli
     internal suspend fun releaseReservedOutgoing(connection: Connection, id: String) = withContext(Dispatchers.IO) {
         if (connection.protocolVersion == 2) workspace?.release(connection, id)
     }
-    suspend fun receipt(connection: Connection, id: String) = (if(connection.protocolVersion==2) encryptedReceipt(connection,id) else call(connection.url, connection.token, "/v1/requests/$id")).also {
+    suspend fun receipt(connection: Connection, id: String) = (if(connection.protocolVersion==2) encryptedReceipt(connection,id).payload else call(connection.url, connection.token, "/v1/requests/$id")).also {
         check(it.string("request_id") == id) { "Gateway returned a mismatched receipt. Delivery remains unconfirmed." }
     }
     /** A fresh READ UUID observes the frozen original; it never submits that send again. */
