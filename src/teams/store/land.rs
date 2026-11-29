@@ -158,3 +158,5 @@ pub(crate) fn for_stage(
     }
     Ok(Some(receipt))
 }
+#[cfg(test)]
+mod tests;

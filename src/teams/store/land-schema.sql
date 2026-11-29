@@ -15,6 +15,15 @@ CREATE TABLE IF NOT EXISTS land_verdict_receipts (
  PRIMARY KEY(team,node,generation),
  FOREIGN KEY(receipt,team,node,generation) REFERENCES land_receipts(id,team,node,generation)
 );
+-- REPLACE's implicit DELETE need not run DELETE triggers. Refuse every
+-- conflicting insert before it can replace an audit, including rowid aliases.
+CREATE TRIGGER IF NOT EXISTS land_receipts_no_replace BEFORE INSERT ON land_receipts
+WHEN EXISTS(SELECT 1 FROM land_receipts WHERE id=NEW.id OR seq=NEW.seq)
+BEGIN SELECT RAISE(ABORT,'Land receipts are immutable.'); END;
+CREATE TRIGGER IF NOT EXISTS land_verdict_receipts_no_replace BEFORE INSERT ON land_verdict_receipts
+WHEN EXISTS(SELECT 1 FROM land_verdict_receipts
+ WHERE (team=NEW.team AND node=NEW.node AND generation=NEW.generation) OR rowid=NEW.rowid)
+BEGIN SELECT RAISE(ABORT,'Land verdict receipt bindings are immutable.'); END;
 CREATE TRIGGER IF NOT EXISTS land_receipts_no_update BEFORE UPDATE ON land_receipts
 BEGIN SELECT RAISE(ABORT,'Land receipts are immutable.'); END;
 CREATE TRIGGER IF NOT EXISTS land_receipts_no_delete BEFORE DELETE ON land_receipts
