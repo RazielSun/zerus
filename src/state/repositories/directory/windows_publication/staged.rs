@@ -22,9 +22,17 @@ pub(in crate::state) struct Staged<'a> {
     original_file: File,
     pub(in crate::state) file: File,
     name: String,
-    original: crate::platform::FileIdentity,
+    original: (u64, u64),
     target: Option<String>,
     state: Cell<State>,
+}
+
+// Expected streaming/flush changes the write timestamp. Custody compares only
+// the immutable volume/file ID, while copy_prepared separately checks the
+// post-stream size, full Stamp and source/destination digest.
+fn object(file: &File) -> Result<(u64, u64)> {
+    let identity = crate::platform::FileIdentity::of(file).map_err(|e| e.to_string())?;
+    Ok((identity.device, identity.inode))
 }
 
 impl<'a> Staged<'a> {
@@ -35,8 +43,7 @@ impl<'a> Staged<'a> {
         // shape and one link BEFORE the caller may write any conversation bytes.
         let original_file = create_private_source(&directory.path.join(&name))?;
         directory.verify()?;
-        let original =
-            crate::platform::FileIdentity::of(&original_file).map_err(|e| e.to_string())?;
+        let original = object(&original_file)?;
         // Streaming gets a duplicate of the same file object. The original
         // CREATE_NEW handle stays private and retained for native effects,
         // even if a caller replaces its public streaming File.
@@ -55,12 +62,9 @@ impl<'a> Staged<'a> {
     fn same_original(&self, name: &str) -> Result<()> {
         self.directory.verify()?;
         let named = self.directory.read_private(name)?;
-        if crate::platform::FileIdentity::of(&self.original_file).map_err(|e| e.to_string())?
-            != self.original
-            || crate::platform::FileIdentity::of(&self.file).map_err(|e| e.to_string())?
-                != self.original
-            || crate::platform::FileIdentity::of(&named).map_err(|e| e.to_string())?
-                != self.original
+        if object(&self.original_file)? != self.original
+            || object(&self.file)? != self.original
+            || object(&named)? != self.original
         {
             return Err("The original conversation staging file changed; retained without publication or cleanup".into());
         }
@@ -205,6 +209,43 @@ mod tests {
         drop(staged);
         assert_eq!(std::fs::read_dir(&parent.path).unwrap().count(), 1);
         parent.verify().unwrap();
+    }
+
+    #[test]
+    fn a_changed_write_timestamp_keeps_original_publication_and_abandonment() {
+        for publish in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            crate::platform::private_dir(root.path()).unwrap();
+            let parent =
+                Directory::open(&crate::platform::canonical(root.path()).unwrap()).unwrap();
+            let mut staged = Staged::create(&parent).unwrap();
+            let temporary = parent.path.join(&staged.name);
+            let before = crate::platform::FileIdentity::of(&staged.file).unwrap();
+            staged.file.write_all(b"expected streamed content").unwrap();
+            staged.file.sync_all().unwrap();
+            // Advance the native timestamp deterministically while both
+            // original handles stay held; no scheduler timing or sleep.
+            let advanced = std::time::UNIX_EPOCH
+                + std::time::Duration::from_secs(u64::try_from(before.modified).unwrap() + 3600);
+            staged.file.set_modified(advanced).unwrap();
+            let after = crate::platform::FileIdentity::of(&staged.file).unwrap();
+            assert!(after.modified > before.modified, "{before:?} -> {after:?}");
+            assert_eq!((after.device, after.inode), (before.device, before.inode));
+            if publish {
+                staged.publish("conversation").unwrap();
+                assert_eq!(
+                    std::fs::read(parent.path.join("conversation")).unwrap(),
+                    b"expected streamed content"
+                );
+            }
+            staged.cleanup().unwrap();
+            drop(staged);
+            assert!(!temporary.exists());
+            assert_eq!(
+                std::fs::read_dir(&parent.path).unwrap().count(),
+                usize::from(publish)
+            );
+        }
     }
 
     #[test]
