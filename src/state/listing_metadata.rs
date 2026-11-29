@@ -48,8 +48,6 @@ fn sqlite_busy(error: &anyhow::Error) -> bool {
     )
 }
 
-// Absent opt-in costs one metadata lookup,
-// with no directory creation, projection, SQLite, lock or coverage write.
 pub(super) fn observation_epoch(root: &Path) -> Option<String> {
     if !enabled(root) {
         return None;
@@ -61,6 +59,8 @@ pub(super) fn observation_epoch(root: &Path) -> Option<String> {
         .ok()
 }
 
+// Absent opt-in costs one metadata lookup,
+// with no directory creation, projection, SQLite, lock or coverage write.
 fn enabled(root: &Path) -> bool {
     let marker = root.join("listing-metadata/enabled");
     if !std::fs::symlink_metadata(&marker)
