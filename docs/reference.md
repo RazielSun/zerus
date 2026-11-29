@@ -9233,6 +9233,23 @@ up to 100 ms for SQLite contention. Status distinguishes disabled,
 building, ready and unavailable. macOS/Windows activation and desktop watch
 consumption are separate follow-ups; their existing paths remain in use.
 
+A filename-valid binding with completely read, stable malformed JSON is a
+display diagnostic, not an unknown census gap. Other session rows remain
+available. `ls --json` and watch `catalog.meta` include `session_issues`, at most
+16 `{file, code}` entries with a state-relative filename and `invalid_json` code;
+the CLI also names the file on stderr. The desktop shows this notice beside
+the healthy session list. These entries have no session identity or actions,
+never enter canonical admission or reconciliation, and do not repair the file.
+Shared state JSON is not a session binding. Unknown I/O, incomplete membership,
+pending publication and changed or replaced source objects still refuse a
+complete display cut. A damaged legacy key also requires proven absence of its
+matching name route; unresolved or unreadable routes remain a refusal, including
+for cached diagnostics. A stable namespace witness surrounds the entire final
+diagnostic validation, so a route arriving between two file checks refuses the
+whole cut. An ordinary listing with more than 16 diagnostics sets
+`session_issues_truncated`; a canonical watch census exceeding its 16-file
+diagnostic read bound refuses instead of claiming complete coverage.
+
 When explicitly disabled or policy is unavailable, ordinary Linux `ls` accepts only a completely preflighted
 small inventory: at most 256 directory entries and 16 MiB of canonical record
 bodies, with 250-ms preflight/verification checks. Larger, changing or unsupported
