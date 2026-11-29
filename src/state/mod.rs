@@ -155,6 +155,7 @@ pub(crate) mod parent_link;
 pub(crate) mod person_turn;
 mod recipes;
 mod rename;
+mod switch;
 mod resume_input;
 mod scan_cache;
 mod schedules;
@@ -529,7 +530,18 @@ pub fn merge_listing(box_value: Value, ids: &BTreeMap<String, String>) -> Result
     merge_listing_archives(box_value, ids, true)
 }
 
-pub fn merge_listing_archives(mut box_value: Value, ids: &BTreeMap<String, String>, include_archives: bool) -> Result<Value> {
+pub fn merge_listing_archives(box_value: Value, ids: &BTreeMap<String, String>, include_archives: bool) -> Result<Value> {
+    merge_listing_archives_inner(box_value, ids, include_archives, None)
+}
+
+pub(crate) fn merge_canonical_listing(box_value: Value, ids: &BTreeMap<String, String>, include_archives: bool, until: std::time::Instant) -> Result<Value> {
+    let issues = if root().exists() {
+        Some(listing_metadata::DisplayIssueCapture::new(&root(), until).map_err(|e| e.to_string())?)
+    } else { None };
+    merge_listing_archives_inner(box_value, ids, include_archives, issues)
+}
+
+fn merge_listing_archives_inner(mut box_value: Value, ids: &BTreeMap<String, String>, include_archives: bool, mut issues: Option<listing_metadata::DisplayIssueCapture>) -> Result<Value> {
     local_sessions()?;
     // A rename renames the terminal session and moves its binding under the
     // state lock. Read the panes and the saved records under it as well, so a
@@ -541,7 +553,11 @@ pub fn merge_listing_archives(mut box_value: Value, ids: &BTreeMap<String, Strin
     let ((snapshot, mut names), bindings) = if root().exists() {
         let _guard = lock(None)?;
         let (snapshot, names) = live_sessions()?;
-        let saved = archive::reconcile_active_locked(&snapshot)?;
+        let saved = if let Some(issues) = issues.as_mut() {
+            archive::reconcile_active_records_locked(&snapshot, storage::records_display(issues)?)?
+        } else {
+            archive::reconcile_active_locked(&snapshot)?
+        };
         ((snapshot, names), saved)
     } else {
         (live_sessions()?, Default::default())
@@ -653,6 +669,7 @@ pub fn merge_listing_archives(mut box_value: Value, ids: &BTreeMap<String, Strin
     sessions.extend(opencode::snapshots()?);
     finish_rows(sessions, &marks, &names);
     if let Some(page) = archive_page { box_value["archive_page"] = page; }
+    if let Some(issues) = issues { issues.attach(&mut box_value).map_err(|e|e.to_string())?; }
     Ok(box_value)
 }
 
@@ -720,10 +737,11 @@ fn live_display_row(
             summary["native_readiness"] = json!(readiness);
         }
         if let Some(actions) = summary["allowed_actions"].as_array_mut() {
-            actions.retain(|action| action != "pause" && action != "terminate");
+            actions.retain(|action| action != "pause" && action != "terminate" && action != terminate::saved::ACTION);
         }
         summary["action_reasons"]["pause"] = json!("Session availability unverified");
         summary["action_reasons"]["terminate"] = json!("Session availability unverified");
+        summary["action_reasons"][terminate::saved::ACTION] = json!("Session availability unverified");
     }
     session["process_work"] = process_work.summary(&record, summary["activity"] == "idle" && summary["phase"] == "idle");
     session
@@ -1717,9 +1735,10 @@ pub fn dispatch(args: &[String]) -> Result<i32> {
     if args
         .first()
         .is_some_and(|verb| matches!(verb.as_str(), "send" | "send-now"))
-        && dsh::host_check() == dsh::HostCheck::Unregistered
     {
-        return Err(dsh::UNREGISTERED_HOST.into());
+        if let Some(reason) = dsh::host_check().ancestry_refusal() {
+            return Err(reason.into());
+        }
     }
     // Fixed self-image owner, before any provider lookup or local writer. Its
     // inherited endpoint/frame are synchronization and cancellation only; the
@@ -1801,6 +1820,9 @@ pub fn dispatch(args: &[String]) -> Result<i32> {
         if crate::cli::retired_agy_session_command(command) || matches!(command.as_str(), "inspect" | "exists") {
             return retired_agy::dispatch(command, name, rest);
         }
+    }
+    if command == "terminate" && args.iter().any(|arg| arg == terminate::saved::FLAG) {
+        return terminate::saved::dispatch(args, None);
     }
     // Only this explicit flag ends a parent's live child sessions after it
     // (zerus-sa9qn.17). Before provider routing, so a DeepSeek or OpenCode
@@ -2050,6 +2072,7 @@ pub fn dispatch(args: &[String]) -> Result<i32> {
         "pause" => return lifecycle::pause(&args, dry),
         "resume" => return lifecycle::resume(&args, dry),
         "fresh" => return lifecycle::fresh(&args, dry),
+        "switch" => return switch::run(&args, dry),
         "rename" => return rename::dispatch(&args, dry),
         "merge" => println!("{}", merge_snapshot(stdin_json()?)?),
         "list" => {

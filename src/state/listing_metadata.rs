@@ -10,6 +10,8 @@ use std::{
 mod changes;
 pub(super) mod control;
 mod coverage;
+mod damage;
+pub(in crate::state) use damage::Capture as DisplayIssueCapture;
 pub(super) mod listing;
 mod model;
 mod publication;

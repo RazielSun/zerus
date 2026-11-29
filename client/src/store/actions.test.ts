@@ -107,6 +107,25 @@ describe("perform", () => {
     });
   });
 
+  it("binds Switch to the conversation shown when its dialog opened", async () => {
+    await createRoot(async (dispose) => {
+      const a = setup();
+      const original = session();
+      const action: Action = { kind: "switch", agent: "kimi", account_id: "native-kimi", tag: "next", archive: true };
+      a.applyBatch(batchOf({ upserts: [rowOut({ conversation_id: "conv-2" })] }));
+      const out = await a.perform(original, action);
+      expect(out.outcome).toBe("failed");
+      expect(mocked.runAction).not.toHaveBeenCalled();
+      mocked.runAction.mockResolvedValue(done());
+      await a.perform(session({ conversation_id: "conv-2" }), action);
+      expect(mocked.runAction).toHaveBeenCalledOnce();
+      expect(mocked.runAction).toHaveBeenCalledWith(
+        { computer: "", name: original.name, run_id: "run-1", conversation_id: "conv-2" }, action,
+      );
+      dispose();
+    });
+  });
+
   it("refuses when the row is gone", async () => {
     await createRoot(async (dispose) => {
       const a = setup();

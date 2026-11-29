@@ -429,8 +429,8 @@ const UNPROVEN_HOSTED_AGENT: &str = "a DeepSeek agent's tool call (HGS_AGENT=dsh
 /// to the session's current name. A send or cancel another computer forwards
 /// (`forwardable`) names its agent with `--agent NODE/SESSION`.
 fn actor(here: &str, args: &[String], forwardable: bool) -> Result<Actor> {
-    if crate::state::dsh::host_check() == crate::state::dsh::HostCheck::Unregistered {
-        return Err(fail(crate::state::dsh::UNREGISTERED_HOST));
+    if let Some(reason) = crate::state::dsh::host_check().ancestry_refusal() {
+        return Err(fail(reason));
     }
     let var = |name| std::env::var(name).ok().filter(|v| !v.is_empty());
     if let Some(agent) = option(args, "--agent")? {

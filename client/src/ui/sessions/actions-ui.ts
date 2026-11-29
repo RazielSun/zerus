@@ -101,6 +101,7 @@ export interface MenuState {
   };
   /** Qt's composer Stop: shown while the turn works, enabled when the host can interrupt it. */
   stop: { visible: boolean; enabled: boolean; reason?: string };
+  stopSaved: { visible: boolean; enabled: boolean; reason?: string };
 }
 
 export interface MenuOptions {
@@ -183,6 +184,10 @@ export function menuState(s: ActionRow, online: boolean, updating: boolean, deta
   const [agent, project] = s.name.split("/", 2);
 
   const archives = archivesOnTerminate(s);
+  const currentDetails = details?.run_id === s.runId && details?.conversation_id === s.conversationId;
+  const stopSavedSupported = (currentDetails ? details?.allowed_actions : undefined)?.includes("stop_saved")
+    ?? s.allowed?.split(" ").includes("stop_saved") ?? false;
+  const stopSavedVisible = running && archives && !!s.runId && !!s.conversationId && s.resumable;
   const end: MenuState["end"] = terminates(s, details)
     ? {
       label: archives ? trNoop("Stop and archive…") : trNoop("Terminate session…"),
@@ -222,6 +227,11 @@ export function menuState(s: ActionRow, online: boolean, updating: boolean, deta
     },
     end,
     stop,
+    stopSaved: {
+      visible: stopSavedVisible,
+      enabled: stopSavedVisible && available && stopSavedSupported && processMayBeLive(s.processState),
+      reason: stopSavedSupported ? undefined : trNoop("This computer cannot stop this session into Saved."),
+    },
   };
 }
 
@@ -479,12 +489,12 @@ export function forgetOpening(menuRow: ActionRow, live: ActionRow, details?: Det
   return { row, bound: { binding, run: details ? details.run_id : row.runId ?? "", conversation: details ? details.conversation_id : row.conversationId ?? "" } };
 }
 
-export type DialogKind = "rename" | "terminate" | "fresh" | "forget" | "batch" | "fork" | "resume_terminal";
+export type DialogKind = "rename" | "terminate" | "stop_saved" | "fresh" | "forget" | "batch" | "fork" | "switch" | "resume_terminal";
 /** What a forget dialog named: whether it forgets an OpenCode binding, and the run and conversation then in view. */
 export interface ForgetScope { binding: boolean; run: string; conversation: string }
 export type DialogOpen =
   | { kind: "fork"; row: ActionRow; details: Details }
-  | { kind: "rename" | "terminate" | "fresh" | "archive"; row: ActionRow }
+  | { kind: "rename" | "terminate" | "stop_saved" | "fresh" | "archive" | "switch"; row: ActionRow }
   | { kind: "forget"; row: ActionRow; bound: ForgetScope }
   /** A selection's Forget or Terminate: `answer` gets true for the confirm button, false otherwise. */
   | { kind: "batch"; copy: BatchConfirmation; answer: (confirmed: boolean) => void }
