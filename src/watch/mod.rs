@@ -282,6 +282,23 @@ impl Out {
         }
     }
 
+    fn offer_provider_message(&self, sub: &mut Subscription, mut message: Value) -> bool {
+        let id = activity::message_id(&message);
+        let Some(rev) = sub.message_rev(&id, &message) else {
+            return true;
+        };
+        activity::shrink_event(&mut message, activity::PAYLOAD_LIMIT);
+        let coalesce = format!("event|{}|{}|{id}", topic::ACTIVITY, sub.key);
+        let body = Body::Event(protocol::EventUpdate {
+            topic: topic::ACTIVITY.into(),
+            key: sub.key.clone(),
+            id,
+            rev,
+            event: message,
+        });
+        self.offer(&body, Some(coalesce))
+    }
+
     /// Queues a frame, waiting for room.
     fn put(&self, body: &Body) -> bool {
         match Self::encode(body) {
@@ -1107,13 +1124,8 @@ impl<'a> Watch<'a> {
                 return;
             }
         };
-        for mut message in messages {
-            let id = activity::message_id(&message);
-            let Some(rev) = sub.message_rev(&id, &message) else { continue };
-            activity::shrink_event(&mut message, activity::PAYLOAD_LIMIT);
-            let coalesce = format!("event|{}|{}|{id}", topic::ACTIVITY, sub.key);
-            let body = Body::Event(protocol::EventUpdate { topic: topic::ACTIVITY.into(), key: sub.key.clone(), id, rev, event: message });
-            if !self.out.offer(&body, Some(coalesce)) {
+        for message in messages {
+            if !self.out.offer_provider_message(sub, message) {
                 sub.resync = Some(reason::OVERFLOW);
                 return;
             }

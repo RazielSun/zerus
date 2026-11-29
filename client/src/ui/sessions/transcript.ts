@@ -457,6 +457,11 @@ export function mergeLocal(events: readonly ActivityEvent[], local: readonly Loc
       if (append && !source.some((e) => e.source === "hgs_voice" && e.message_id === row.message_id)) appended.push(localEvent(row));
       continue;
     }
+    // Direct Claude proof is resolved from the current displayed frame.
+    if (row.claude_native_input) {
+      if (append) appended.push(localEvent(row));
+      continue;
+    }
     const submitted = submittedOf(row);
     const sent = row.status !== "error";
     const fifo = row.source === OUTBOX_SOURCE;
@@ -771,7 +776,8 @@ export function mergeRoutes(events: readonly ActivityEvent[], routes: readonly R
 export function buildTranscript(given: readonly ActivityEvent[], summary?: Record<string, unknown>, local: readonly LocalMessage[] = [], routes: readonly RouteActivity[] = []): TranscriptItem[] {
   const provider = agyDelivery(mergeAttachmentMessages(mergeProvider(mergeMessages(given, summary), summary), summary));
   const events = mergeRoutes(mergeAttachmentMessages(local.length ? mergeLocal(provider, local) : provider, summary), routes);
-  return transcriptItems(mergeCodexQueueReceipts(events, summary, local, receiptFiles), summary, !provider.length);
+  const verified = mergeCodexQueueReceipts(events, summary, local, receiptFiles);
+  return hideProvenClaudeCopies(transcriptItems(verified, summary, !provider.length), verified, summary, local);
 }
 
 /** The index of the Stop that ends the keep-warm ping at `from`, or -1 while it runs or a person's prompt comes first. */
@@ -1074,6 +1080,51 @@ function groupCodexBusyActivity(items: TranscriptItem[], events: readonly Activi
   }
   return groups.size ? items.flatMap(item => groups.get(item.id) ?? (consumed.has(item.id) ? [] : [item])) : items;
 }
+/** Resolve the journal prompt through the typed Claude transcript row that
+ * the terminal receipt witnessed. Only the displayed local copy is removed. */
+function hideProvenClaudeCopies(items: TranscriptItem[], events: readonly ActivityEvent[],
+  summary: Record<string, unknown> | undefined, local: readonly LocalMessage[],
+  scope?: OutboxIdentity): TranscriptItem[] {
+  const run = summary?.run_id, conversation = summary?.conversation_id;
+  if (typeof run !== "string" || !run || typeof conversation !== "string" || !conversation
+    || (scope && (scope.run_id !== run || scope.conversation_id !== conversation))) return items;
+  const claims = local.flatMap(row => row.claude_native_input && row.status === "sent" && !row.uncertain
+    && !row.source && !row.attachments.length && row.run_id === run && row.conversation_id === conversation
+    ? [{ row, ...row.claude_native_input }] : []);
+  if (!claims.length) return items;
+  const prompts = events.filter(event => event.type === "UserPromptSubmit" && ordinaryTurn(event)
+    && !childEvent(event) && event.run_id === run && event.conversation_id === conversation);
+  const bodies = Array.isArray(summary?.user_message_bodies)
+    ? (summary.user_message_bodies as ActivityEvent[]).filter(body => body.type === "UserMessageBody"
+      && body.source === "claude_transcript" && ordinaryTurn(body) && !childEvent(body)
+      && body.conversation_id === conversation) : [];
+  const visible = new Map(items.map(item => [item.id, item]));
+  const hidden = new Set<string>();
+  for (const claim of claims) {
+    const { row, uuid, prompt_id: prompt } = claim;
+    if (claims.some(other => other !== claim && (other.uuid === uuid || other.prompt_id === prompt))) continue;
+    const nativeBodies = bodies.filter(body => body.message_id === uuid || body.claude_prompt_id === prompt);
+    const exactBody = nativeBodies.length === 1
+      && nativeBodies[0].message_id === uuid && nativeBodies[0].claude_prompt_id === prompt;
+    if (nativeBodies.length && !exactBody) continue;
+    const matches = prompts.filter(event => event.source === "claude_transcript"
+      ? event.message_id === uuid || event.claude_prompt_id === prompt
+      : (!event.source || event.source === "journal") && event.claude_prompt_id === prompt);
+    if (matches.length !== 1) continue;
+    const [event] = matches;
+    if (event.claude_outbox_request_id || event.activity_display_key) continue;
+    if (event.source === "claude_transcript"
+      ? event.message_id !== uuid || (event.claude_prompt_id !== undefined && event.claude_prompt_id !== prompt)
+      : !exactBody) continue;
+    const native = visible.get(eventKey(event));
+    const id = `local-${row.id}`;
+    const original = visible.get(id);
+    if (native?.kind === "user" && !native.local && !native.outbox
+      && original?.kind === "user" && original.local?.id === row.id) hidden.add(id);
+  }
+  return hidden.size ? items.filter(item => !hidden.has(item.id)) : items;
+}
+
 const terminalReceipt = (item: ActivityItem) => (item as TerminalReceiptItem)[TERMINAL_RECEIPT] === true;
 const evidenceOrder = (item: ActivityItem) => item.outbox ? 0 : item.local || terminalReceipt(item) ? 1 : 2;
 
@@ -1305,7 +1356,8 @@ export function createTranscriptProjection() {
         ? placeOriginals(positions, items, active, discarded, conflicts,
           new Map(verified.map(event => [event.activity_display_key as string || eventKey(event), eventAt(event)])))
         : items;
-      return groupCodexBusyActivity(placed, verified, summary, scope, discarded);
+      const grouped = groupCodexBusyActivity(placed, verified, summary, scope, discarded);
+      return hideProvenClaudeCopies(grouped, verified, summary, [...local, ...waiting], scope);
     },
   };
 }
