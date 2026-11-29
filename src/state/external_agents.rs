@@ -75,6 +75,16 @@ pub(super) fn main_codex_hook(record: &Value) -> bool {
         && record["pid"].as_u64() == Some(u64::from(source.pid)))
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn background_claude_hook(pid: u32) -> bool {
+    ancestry(
+        pid,
+        crate::platform::parent_process_id(),
+        crate::platform::parent_and_argv,
+    )
+    .is_some_and(|source| source.pid == pid && source.provider == "claude")
+}
+
 // An inherited HGS token is not proof that a new same-provider conversation
 // belongs to the interactive parent. Codex records its headless entry point in
 // the rollout header; /new and /clear still use the interactive source.

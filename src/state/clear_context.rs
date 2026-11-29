@@ -6,10 +6,52 @@ use super::*;
 use serde::Deserialize;
 use std::time::{Duration, Instant};
 
+const CLEAR_OBSERVATION: Duration = Duration::from_secs(4);
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request { request_id: String, expected_run_id: String, expected_conversation_id: String,
     #[serde(default)] dismiss_prompt: bool }
+
+/// A held Claude job can finish only the Clear actually sent to its own
+/// pinned window. The hook's source and inherited run token are selectors.
+pub(super) fn background_start(
+    record: &Value,
+    event: &Value,
+    caller: &mut hook_caller::Caller,
+) -> bool {
+    let sid = string(event, "session_id");
+    let request = &record["clear_context_request"];
+    let issued = &request["background_clear"];
+    let window = &issued["window"];
+    let elapsed = now() - issued["entered_at"].as_f64().unwrap_or(f64::NEG_INFINITY);
+    if string(event, "source") != "clear"
+        || uuid::Uuid::parse_str(sid).is_err()
+        || sid == string(record, "conversation_id")
+        || string(record, "run_id").is_empty()
+        || string(record, "conversation_id").is_empty()
+        || request["run_id"] != record["run_id"]
+        || request["conversation_id"] != record["conversation_id"]
+        || !(0.0..CLEAR_OBSERVATION.as_secs_f64()).contains(&elapsed)
+    {
+        return false;
+    }
+    let Ok(id) = uuid::Uuid::parse_str(string(request, "request_id")) else {
+        return false;
+    };
+    let path = root().join("clear_receipts").join(format!("{id}.json"));
+    let Ok(Some(bytes)) = labels::read_file(&path, 8192) else {
+        return false;
+    };
+    let Ok(receipt) = serde_json::from_slice::<Value>(&bytes) else {
+        return false;
+    };
+    receipt["status"] == "in_progress"
+        && receipt["run_id"] == request["run_id"]
+        && receipt["conversation_id"] == request["conversation_id"]
+        && continuations::clear_window(record).as_ref() == Some(window)
+        && caller.proves_background_clear(record, string(window, "job"), sid)
+}
 
 pub(super) fn observe_start(record: &mut Value, event: &Value) {
     let previous = string(record, "conversation_id").to_owned();
@@ -712,8 +754,19 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
             else {input::checked_ready(name,&request.expected_run_id,&request.expected_conversation_id)?};
         kimi_tui_choice::identity(&record)?;
         input::checked_terminal(&current,false)?;
+        let window = (current["clear_context_request"] == record["clear_context_request"])
+            .then(|| continuations::clear_window(&current))
+            .flatten();
         if !ready(&current,"/clear")? {return Err("The native input changed before /clear".into());}
         backend::current().send(string(&current,"pane"),&[backend::Key::Named("Enter")])?;
+        if let Some(window) = window {
+            // A stale receipt must never authorize a later, unrelated Clear.
+            // Root excludes hooks until the Enter witness has been persisted.
+            let mut current = current;
+            current["clear_context_request"]["background_clear"] =
+                json!({"window": window, "entered_at": now()});
+            write(&mut current)?;
+        }
         Ok(())
     })();
     drop(guard); // SessionStart hooks must be able to commit the new identity.
@@ -723,7 +776,7 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
         |e: String| format!("Clear delivery uncertain: {e}. Check Terminal before retrying");
     result.map_err(uncertain)?;
     let status = (|| -> Result<&str> {
-        let deadline = Instant::now() + Duration::from_secs(4);
+        let deadline = Instant::now() + CLEAR_OBSERVATION;
         loop {
             let mut current = read(name)?;
             if current["run_id"] != record["run_id"] || current["pid"] != record["pid"] {

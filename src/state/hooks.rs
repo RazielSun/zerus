@@ -1845,12 +1845,13 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
     let _guard = lock(None)?;
     let panes = live()?;
     let own = read_own_run(&name, &token)?;
-    let admitted = if continuations::foreign(own.as_ref(), sid) {
+    let background = continuations::foreign(own.as_ref(), sid);
+    let admitted = if background {
         continuations::owner(&event, sid, &panes)?
     } else {
         own.map(|record| hook_caller::admit(&record).map(|caller| (record, caller))).transpose()?
     };
-    let Some((mut record, caller)) = admitted else {
+    let Some((mut record, mut caller)) = admitted else {
         return Ok(0);
     };
     if !matches(&record, panes_of(&panes, &record)) {
@@ -1886,8 +1887,11 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
         write(&mut record)?;
         return Ok(0);
     }
-    if kind == "SessionStart" && string(&event, "agent_id").is_empty()
-        && !external_agents::main_start(&record, &event) {
+    if kind == "SessionStart"
+        && string(&event, "agent_id").is_empty()
+        && !(external_agents::main_start(&record, &event)
+            || background && clear_context::background_start(&record, &event, &mut caller))
+    {
         return Ok(0);
     }
     let agent = string(&record, "agent");
