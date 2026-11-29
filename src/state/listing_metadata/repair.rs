@@ -287,6 +287,14 @@ fn project(store: &Store, s: &mut Scan, key: &Key, stats: &mut Stats) -> anyhow:
             store
                 .db
                 .execute("DELETE FROM intents WHERE source=?1", [&key.0])?;
+            let shadow = seed.as_deref().map(serde_json::from_str::<Value>).transpose()?;
+            Store::record_change(
+                &store.db,
+                key,
+                seed.as_deref(),
+                stamp.as_deref(),
+                stamp.is_none() || shadow.as_ref().is_some_and(|value| value["record"]["rename_shadow"] == true),
+            )?;
             if let Some(seed) = seed {
                 let value: Value = serde_json::from_str(&seed)?;
                 if value["record"]["rename_shadow"] != true {
@@ -429,6 +437,8 @@ impl Background {
                 "UPDATE meta SET epoch=?1,generation=0,ready=0 WHERE id=1",
                 [&epoch],
             )?;
+            reset.execute("DELETE FROM source_changes", [])?;
+            reset.execute("UPDATE source_change_state SET floor=0 WHERE id=1", [])?;
             reset.execute("DELETE FROM scan", [])?;
             reset.commit()?;
         }

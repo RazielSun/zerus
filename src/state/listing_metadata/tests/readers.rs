@@ -1089,3 +1089,276 @@ fn a_resident_incremental_clone_shares_the_whole_step_seed_budget() {
     let changed = rows.iter().find(|(source, _)| source == &key.0).unwrap();
     assert_eq!(changed.1["record"]["last_event_at"], 1);
 }
+
+#[test]
+fn source_revision_journal_retains_upserts_and_tombstones() {
+    let root = fixture();
+    let selected = path(root.path());
+    let mut value = record();
+    value.as_object_mut().unwrap().remove("shell_jobs");
+    for prompt in ["first", "second"] {
+        value["prompt"] = json!(prompt);
+        write_at(root.path(), &selected, &value, |publication| {
+            storage::atomic_observed(&selected, &value.to_string(), publication)
+        })
+        .unwrap();
+    }
+    remove_at(root.path(), &selected, || {
+        fs::remove_file(&selected).map_err(|error| error.to_string())
+    })
+    .unwrap();
+    let store = Store::read(root.path()).unwrap();
+    let mut statement = store
+        .db
+        .prepare("SELECT seed,tombstone FROM source_changes ORDER BY revision")
+        .unwrap();
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, Option<String>>(0)?, row.get::<_, bool>(1)?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(serde_json::from_str::<Value>(rows[0].0.as_deref().unwrap()).unwrap()["record"]["prompt"], "first");
+    assert_eq!(serde_json::from_str::<Value>(rows[1].0.as_deref().unwrap()).unwrap()["record"]["prompt"], "second");
+    assert_eq!(rows[2], (None, true));
+}
+
+#[test]
+fn revision_pages_hold_their_high_water_across_reader_reopen() {
+    let root = fixture();
+    let mut value = record();
+    value.as_object_mut().unwrap().remove("shell_jobs");
+    let mut selected = PathBuf::new();
+    for n in 0..260 {
+        value["name"] = json!(format!("codex/example/revision-{n}"));
+        selected = root.path().join(format!(
+            "{}.json",
+            storage::label_key(string(&value, "name"))
+        ));
+        storage::atomic(&selected, &value.to_string()).unwrap();
+    }
+    assert!(repair_to_end(root.path()).complete);
+    let reader = pages::Reader::open(root.path()).unwrap();
+    let first = reader.revisions(0, None).unwrap();
+    assert!(!first.items.is_empty());
+    let through = first.through;
+    let token = first.next.unwrap();
+    assert_eq!(token.generation(), reader.generation().unwrap());
+    let encoded = token.encode().unwrap();
+    let token = pages::RevisionCursor::decode(&encoded).unwrap();
+    let mut items = first.items;
+    drop(reader);
+
+    value["prompt"] = json!("Written between revision pages");
+    write_at(root.path(), &selected, &value, |publication| {
+        storage::atomic_observed(&selected, &value.to_string(), publication)
+    })
+    .unwrap();
+    let reader = pages::Reader::open(root.path()).unwrap();
+    let mut cursor = Some(token);
+    while let Some(token) = cursor {
+        let page = reader.revisions(0, Some(&token)).unwrap();
+        assert_eq!(page.through, through);
+        items.extend(page.items);
+        cursor = page.next;
+    }
+    assert_eq!(items.len(), 260);
+    assert!(items.windows(2).all(|pair| pair[0].revision < pair[1].revision));
+    let later = reader.revisions(through, None).unwrap();
+    assert!(!later.fresh);
+    assert!(later.items.iter().any(|item| {
+        item.value.as_ref().is_some_and(|value| value["record"]["prompt"] == "Written between revision pages")
+    }));
+    assert!(repair_to_end(root.path()).complete);
+    assert!(pages::Reader::open(root.path()).unwrap().revisions(through, None).unwrap().fresh);
+}
+
+#[test]
+fn revision_reader_preserves_upserts_removals_and_rename_shadows() {
+    let root = fixture();
+    let selected = path(root.path());
+    let mut value = record();
+    value.as_object_mut().unwrap().remove("shell_jobs");
+    for prompt in ["first", "second"] {
+        value["prompt"] = json!(prompt);
+        write_at(root.path(), &selected, &value, |publication| {
+            storage::atomic_observed(&selected, &value.to_string(), publication)
+        })
+        .unwrap();
+    }
+    remove_at(root.path(), &selected, || {
+        fs::remove_file(&selected).map_err(|error| error.to_string())
+    })
+    .unwrap();
+    value["rename_shadow"] = json!(true);
+    write_at(root.path(), &selected, &value, |publication| {
+        storage::atomic_observed(&selected, &value.to_string(), publication)
+    })
+    .unwrap();
+
+    let reader = pages::Reader::open(root.path()).unwrap();
+    let page = reader.revisions(0, None).unwrap();
+    assert_eq!(page.items.len(), 4);
+    assert_eq!(page.items[0].value.as_ref().unwrap()["record"]["prompt"], "first");
+    assert_eq!(page.items[1].value.as_ref().unwrap()["record"]["prompt"], "second");
+    assert!(page.items[2].tombstone && page.items[2].value.is_none());
+    assert!(page.items[3].tombstone && page.items[3].value.is_none());
+    assert!(page.items[2].stamp.is_none());
+    assert!(page.items[3].stamp.is_some());
+}
+
+#[test]
+fn revision_reader_enforces_retention_bounds_and_indexed_pages() {
+    let root = fixture();
+    let selected = path(root.path());
+    let mut value = record();
+    value.as_object_mut().unwrap().remove("shell_jobs");
+    for prompt in ["first", "second", "third"] {
+        value["prompt"] = json!(prompt);
+        write_at(root.path(), &selected, &value, |publication| {
+            storage::atomic_observed(&selected, &value.to_string(), publication)
+        })
+        .unwrap();
+    }
+    let store = Store::open(root.path()).unwrap();
+    Store::trim_changes(&store.db, 2, 16 << 20).unwrap();
+    let (floor, items, bytes): (i64, i64, i64) = store
+        .db
+        .query_row("SELECT floor,items,bytes FROM source_change_state WHERE id=1", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .unwrap();
+    assert!(floor > 0 && items == 2 && bytes > 0, "floor={floor} items={items} bytes={bytes}");
+    let plan = store
+        .db
+        .prepare(
+            "EXPLAIN QUERY PLAN SELECT revision,source,seed,stamp,tombstone,bytes FROM source_changes
+             WHERE (revision,source)>(?1,?2) AND revision<=?3 ORDER BY revision,source LIMIT ?4",
+        )
+        .unwrap()
+        .query_map(params![floor, "", floor + 2, 128], |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert!(plan.iter().any(|step| step.contains("SEARCH")), "{plan:?}");
+    assert!(!plan.iter().any(|step| step.contains("SCAN")), "{plan:?}");
+    drop(store);
+
+    let reader = pages::Reader::open(root.path()).unwrap();
+    assert!(reader.revisions(0, None).unwrap_err().is::<pages::RevisionGap>());
+    assert_eq!(reader.revisions(floor, None).unwrap().items.len(), 2);
+    assert!(pages::RevisionCursor::decode(&"x".repeat(2049)).is_err());
+}
+
+#[test]
+fn revision_history_migrates_without_inventing_old_changes() {
+    let root = fixture();
+    let selected = path(root.path());
+    let value = record();
+    write_at(root.path(), &selected, &value, |publication| {
+        storage::atomic_observed(&selected, &value.to_string(), publication)
+    })
+    .unwrap();
+    let current: i64 = Store::open(root.path())
+        .unwrap()
+        .db
+        .query_row("SELECT revision FROM meta WHERE id=1", [], |row| row.get(0))
+        .unwrap();
+    let db = Connection::open(root.path().join("listing-metadata/index.sqlite3")).unwrap();
+    db.execute_batch(
+        "PRAGMA user_version=3;
+         DROP TRIGGER source_change_insert;
+         DROP TRIGGER source_change_delete;
+         DROP TABLE source_changes;
+         DROP TABLE source_change_state;",
+    )
+    .unwrap();
+    drop(db);
+    let pending = pages::Reader::open(root.path()).unwrap().revisions(current, None);
+    assert!(pending.unwrap_err().is::<PublicationPending>());
+    drop(Store::open(root.path()).unwrap());
+    let reader = pages::Reader::open(root.path()).unwrap();
+    assert!(reader.revisions(current - 1, None).unwrap_err().is::<pages::RevisionGap>());
+    let page = reader.revisions(current, None).unwrap();
+    assert!(page.items.is_empty() && page.next.is_none() && page.through == current);
+}
+
+#[test]
+fn a_revision_page_rechecks_each_canonical_source_stamp() {
+    let root = fixture();
+    let selected = path(root.path());
+    let mut value = record();
+    value.as_object_mut().unwrap().remove("shell_jobs");
+    write_at(root.path(), &selected, &value, |publication| {
+        storage::atomic_observed(&selected, &value.to_string(), publication)
+    })
+    .unwrap();
+    assert!(repair_to_end(root.path()).complete);
+    value["prompt"] = json!("Changed without advisory publication");
+    fs::write(&selected, value.to_string()).unwrap();
+    let page = pages::Reader::open(root.path()).unwrap().revisions(0, None).unwrap();
+    assert!(!page.items.is_empty());
+    assert!(!page.fresh);
+}
+
+#[test]
+fn an_epoch_reset_does_not_replay_the_previous_revision_history() {
+    let root = fixture();
+    let selected = path(root.path());
+    let mut value = record();
+    value.as_object_mut().unwrap().remove("shell_jobs");
+    write_at(root.path(), &selected, &value, |publication| {
+        storage::atomic_observed(&selected, &value.to_string(), publication)
+    })
+    .unwrap();
+    assert!(repair_to_end(root.path()).complete);
+    let before: i64 = Store::read(root.path())
+        .unwrap()
+        .db
+        .query_row("SELECT revision FROM meta WHERE id=1", [], |row| row.get(0))
+        .unwrap();
+    fs::remove_file(root.path().join("listing-coverage-v1/cut.json")).unwrap();
+    assert!(repair_to_end(root.path()).complete);
+    let reader = pages::Reader::open(root.path()).unwrap();
+    let page = reader.revisions(0, None).unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert!(page.items[0].revision > before);
+    assert_eq!(page.items[0].value.as_ref().unwrap()["record"]["name"], value["name"]);
+}
+
+#[test]
+fn revision_pages_enforce_the_byte_budget() {
+    let root = fixture();
+    let mut value = record();
+    value.as_object_mut().unwrap().remove("shell_jobs");
+    value["recovery_user_text"] = json!("r".repeat(64 << 10));
+    for n in 0..16 {
+        value["name"] = json!(format!("codex/example/revision-bytes-{n}"));
+        let selected = root.path().join(format!(
+            "{}.json",
+            storage::label_key(string(&value, "name"))
+        ));
+        storage::atomic(&selected, &value.to_string()).unwrap();
+    }
+    assert!(repair_to_end(root.path()).complete);
+    let reader = pages::Reader::open(root.path()).unwrap();
+    let mut cursor = None;
+    let mut pages = 0;
+    let mut items = 0;
+    loop {
+        let page = reader.revisions(0, cursor.as_ref()).unwrap();
+        assert!(page.fresh);
+        assert!(page.bytes <= 512 << 10);
+        assert!(page.items.len() <= 128);
+        pages += 1;
+        items += page.items.len();
+        cursor = page.next;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(items, 16);
+    assert!(pages > 1, "64-KiB fields crossed the byte boundary without paging");
+}
