@@ -721,7 +721,7 @@ pub(super) struct Builder {
     data_version: i64,
 }
 impl Builder {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn new(until: Instant) -> Result<Self> {
         Self::with_root(Arc::new(RootPin::capture()?), until)
     }
