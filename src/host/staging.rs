@@ -723,15 +723,9 @@ fn create_private_dirs(path: &Path) -> io::Result<()> {
     fs::create_dir_all(path)
 }
 
-/// One folder of the binding's chain, opened without following a link or
-/// junction, verified private to this user (owner and access) and held: on
-/// Windows without delete sharing, so it cannot be renamed while held.
-fn private_directory(path: &Path) -> io::Result<fs::File> {
-    chain_directory(path, true)
-}
-
-/// A folder of the chain, held like `private_directory`. `private` asks for an
-/// owner-only folder; otherwise (WhiteWh fork, an ancestor of the images
+/// A folder of the chain, opened without following links or junctions and held
+/// without delete sharing on Windows. `private` asks for an
+/// owner-only folder; otherwise (an ancestor of the images
 /// folder) another principal may only read it: Codex grants its sandbox group
 /// read access on `~/.local`, and nobody but this user can change any folder.
 fn chain_directory(path: &Path, private: bool) -> io::Result<fs::File> {

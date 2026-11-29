@@ -88,6 +88,81 @@ use windows_sys::{
     },
 };
 
+/// Open one native name under a retained directory handle. Callers choose the
+/// access and disposition, while this primitive always opens reparse points
+/// themselves and never reinterprets the name as a path or an alternate stream.
+pub(crate) fn open_relative(
+    parent: &fs::File,
+    name: &OsStr,
+    access: u32,
+    disposition: u32,
+    options: u32,
+) -> io::Result<fs::File> {
+    use windows_sys::{
+        Wdk::{
+            Foundation::OBJECT_ATTRIBUTES,
+            Storage::FileSystem::{
+                NtCreateFile, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
+            },
+        },
+        Win32::{
+            Foundation::RtlNtStatusToDosError,
+            Storage::FileSystem::{FILE_ATTRIBUTE_NORMAL, SYNCHRONIZE},
+            System::IO::IO_STATUS_BLOCK,
+        },
+    };
+    let mut wide: Vec<u16> = name.encode_wide().collect();
+    if wide.is_empty()
+        || wide.len() > 255
+        || wide.iter().any(|unit| matches!(*unit, 0 | 47 | 58 | 92))
+        || wide.last().is_some_and(|unit| matches!(*unit, 0x20 | 0x2e))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid native file name",
+        ));
+    }
+    let name_bytes = (wide.len() * 2) as u16;
+    let string = UNICODE_STRING {
+        Length: name_bytes,
+        MaximumLength: name_bytes,
+        Buffer: wide.as_mut_ptr(),
+    };
+    let attributes = OBJECT_ATTRIBUTES {
+        Length: std::mem::size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: parent.as_raw_handle(),
+        ObjectName: &string,
+        Attributes: 0x40, // OBJ_CASE_INSENSITIVE
+        SecurityDescriptor: std::ptr::null_mut(),
+        SecurityQualityOfService: std::ptr::null_mut(),
+    };
+    let mut handle: HANDLE = std::ptr::null_mut();
+    let mut status: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+    // The parent and single-component name outlive the synchronous NT call.
+    let code = unsafe {
+        NtCreateFile(
+            &mut handle,
+            access | SYNCHRONIZE,
+            &attributes,
+            &mut status,
+            std::ptr::null(),
+            FILE_ATTRIBUTE_NORMAL,
+            FILE_SHARE_READ,
+            disposition,
+            options | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
+            std::ptr::null(),
+            0,
+        )
+    };
+    if code < 0 {
+        return Err(io::Error::from_raw_os_error(
+            unsafe { RtlNtStatusToDosError(code) } as i32,
+        ));
+    }
+    // Successful NtCreateFile transfers a new handle to this call.
+    Ok(unsafe { fs::File::from_raw_handle(handle) })
+}
+
 /// The locale and the console code page stay as they are: Rust writes Unicode to
 /// the console itself, and a changed code page would outlive hgs in the user's
 /// shell. PATH gains the stable CLI's folder and the agent installers' folders
