@@ -830,12 +830,9 @@ fn generation_collection_retires_a_cursor_before_the_first_partial_delete() {
         .unwrap();
     }
     assert!(repair_to_end(root.path()).complete);
-    let token = pages::Reader::open(root.path())
-        .unwrap()
-        .page_limit(None, 1)
-        .unwrap()
-        .next
-        .unwrap();
+    let reader = pages::Reader::open(root.path()).unwrap();
+    let token = reader.page_limit(None, 1).unwrap().next.unwrap();
+    let revision_token = reader.revisions(0, None).unwrap().next.unwrap();
     assert!(repair_to_end(root.path()).complete);
     assert!(repair_to_end(root.path()).complete);
     let mut work = None;
@@ -861,6 +858,16 @@ fn generation_collection_retires_a_cursor_before_the_first_partial_delete() {
             .is_err(),
         "a half-collected generation returned a partial page"
     );
+    Store::open(root.path())
+        .unwrap()
+        .db
+        .execute("UPDATE source_change_state SET floor=0 WHERE id=1", [])
+        .unwrap();
+    let retired = pages::Reader::open(root.path())
+        .unwrap()
+        .revisions(0, Some(&revision_token))
+        .unwrap_err();
+    assert!(retired.to_string().contains("retired"), "{retired}");
 }
 
 #[test]
@@ -1176,6 +1183,8 @@ fn revision_pages_hold_their_high_water_across_reader_reopen() {
     }));
     assert!(repair_to_end(root.path()).complete);
     assert!(pages::Reader::open(root.path()).unwrap().revisions(through, None).unwrap().fresh);
+    let older = reader.revisions(0, Some(&retired)).unwrap();
+    assert!(!older.fresh, "an older pinned page borrowed newer ready coverage");
     for _ in 0..4 {
         assert!(repair_to_end(root.path()).complete);
     }
@@ -1371,6 +1380,64 @@ fn revision_retention_stays_bounded_with_small_tombstones() {
     }
     let error = Store::trim_changes(&store.db, 0, 16 << 20).unwrap_err();
     assert!(error.to_string().contains("retention exceeds"), "{error}");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn repair_retains_bounded_eviction_progress_with_small_tombstones_first() {
+    let root = fixture();
+    let selected = path(root.path());
+    let mut value = record();
+    value.as_object_mut().unwrap().remove("shell_jobs");
+    storage::atomic(&selected, &value.to_string()).unwrap();
+    let original = fs::read(&selected).unwrap();
+    drop(Store::open(root.path()).unwrap());
+    let db = Connection::open(root.path().join("listing-metadata/index.sqlite3")).unwrap();
+    for n in 0..198 {
+        let revision = n + 1;
+        let source = format!("{:064x}.json", revision);
+        let seed = (n >= 128).then(|| "x".repeat(256 << 10));
+        let stamp = seed.as_ref().map(|_| "stamp");
+        let bytes = source.len() + seed.as_ref().map_or(0, String::len) + stamp.map_or(0, str::len) + 64;
+        db.execute(
+            "INSERT INTO source_changes(revision,source,seed,stamp,tombstone,bytes) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![revision, source, seed, stamp, n < 128, bytes as i64],
+        )
+        .unwrap();
+    }
+    db.execute("UPDATE meta SET revision=198 WHERE id=1", []).unwrap();
+    drop(db);
+    let retained = || {
+        Store::read(root.path())
+            .unwrap()
+            .db
+            .query_row("SELECT bytes FROM source_change_state WHERE id=1", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let mut previous = retained();
+    let mut progress = false;
+    let mut complete = false;
+    let mut work = None;
+    for _ in 0..256 {
+        match background_at(root.path(), &mut work) {
+            Err(_) => {
+                let current = retained();
+                assert!(current < previous, "failed repair rolled back eviction: {previous} -> {current}");
+                previous = current;
+                progress = true;
+            }
+            Ok(stats) if stats.complete => {
+                complete = true;
+                break;
+            }
+            Ok(_) => {}
+        }
+    }
+    assert!(progress && complete);
+    assert!(retained() <= 16 << 20);
+    assert_eq!(fs::read(&selected).unwrap(), original);
+    let page = pages::Reader::open(root.path()).unwrap().page(None).unwrap();
+    assert!(page.fresh && page.rows.len() == 1);
 }
 
 #[test]

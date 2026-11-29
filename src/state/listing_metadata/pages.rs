@@ -237,6 +237,15 @@ impl Reader {
             )?
         };
         anyhow::ensure!(generation_bound, "Listing revision generation is not bound to its epoch");
+        if cursor.generation != 0 {
+            let current = Store::read_index(&self.0.root.path, self.0.index)?;
+            let admitted: bool = current.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM generations WHERE generation=?1 AND epoch=?2 AND complete=1)",
+                params![cursor.generation, cursor.epoch],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(admitted, "Listing revision generation is retired");
+        }
         let mut statement = self.0.db.prepare_cached(
             "SELECT revision,source,seed,stamp,tombstone,bytes FROM source_changes
              WHERE (revision,source)>(?1,?2) AND revision<=?3
@@ -304,17 +313,28 @@ impl Reader {
         let through = cursor.through;
         let current = (|| -> anyhow::Result<bool> {
             let current = Store::read_index(&self.0.root.path, self.0.index)?;
-            let (current_epoch, ready): (String, bool) = current.db.query_row(
-                "SELECT epoch,ready FROM meta WHERE id=1",
+            let (current_epoch, current_revision, ready): (String, i64, bool) = current.db.query_row(
+                "SELECT epoch,revision,ready FROM meta WHERE id=1",
                 [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )?;
+            let page_current = if cursor.generation == 0 {
+                current_revision == cursor.through
+            } else {
+                current.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM generations WHERE generation=?1 AND epoch=?2 AND complete=1)",
+                    params![cursor.generation, cursor.epoch],
+                    |row| row.get(0),
+                )?
+            };
             let (dirs, gap): (String, String) = current.db.query_row(
                 "SELECT g.dirs,g.gap FROM meta m JOIN generations g ON g.generation=m.generation AND g.complete=1 WHERE m.id=1",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
             Ok(current_epoch == epoch
+                && current_revision == cursor.through
+                && page_current
                 && ready
                 && repair::directories(&current)? == dirs
                 && repair::gap_stamp(&current)? == gap

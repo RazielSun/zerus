@@ -195,6 +195,8 @@ impl Store {
             _gate: Some(gate),
         };
         store.verify()?;
+        #[cfg(target_os = "linux")]
+        Self::trim_changes(&store.db, CHANGE_ITEMS, CHANGE_BYTES)?;
         Ok(store)
     }
 
