@@ -315,6 +315,55 @@ class WorkflowSecurityTests(unittest.TestCase):
                     with self.assertRaises(SystemExit):
                         exec(code, {})
 
+    def test_aggregates_report_failed_current_runs_but_release_cancelled_runs(self):
+        checks = (ROOT / '.github/workflows/checks.yml').read_text()
+
+        def selected(body, cancelled=False, upstream_success=True,
+                     private=False, event='pull_request', macos='true'):
+            expression = field(body, 'if')
+            # Model GitHub's implicit success() only when no status function
+            # is supplied; simply deleting always() would hide failed suites.
+            if not re.search(r'\b(?:always|cancelled|success|failure)\s*\(', expression):
+                expression = f'success() && ({expression})'
+            expression = expression.replace('&&', ' and ').replace('||', ' or ')
+            expression = re.sub(r'!(?!=)', 'not ', expression)
+            expression = re.sub(r'\bfalse\b', 'False', expression)
+            return bool(eval(expression, {'__builtins__': {}}, {
+                'always': lambda: True, 'cancelled': lambda: cancelled,
+                'success': lambda: upstream_success, 'failure': lambda: not upstream_success,
+                'github': SimpleNamespace(event_name=event,
+                    event=SimpleNamespace(repository=SimpleNamespace(private=private))),
+                'needs': SimpleNamespace(source=SimpleNamespace(
+                    outputs=SimpleNamespace(run_macos=macos))),
+            }))
+
+        aggregates = ((job(self.ci, 'gate'), 'CI gate'),
+                      (job(checks, 'gate'), 'Suite results'),
+                      (job(checks, 'cli-macos'), 'CLI (macos-15)'))
+        for body, name in aggregates:
+            self.assertEqual(field(body, 'name'), name)
+            for cancelled, upstream_success in product((False, True), repeat=2):
+                with self.subTest(job=name, cancelled=cancelled, upstream_success=upstream_success):
+                    self.assertEqual(selected(body, cancelled, upstream_success), not cancelled)
+        self.assertFalse(selected(aggregates[2][0], macos='false'))
+        for body, name in aggregates[:2]:
+            with self.subTest(job=name, private=True):
+                self.assertFalse(selected(body, private=True))
+                self.assertTrue(selected(body, private=True, event='workflow_dispatch', upstream_success=False))
+
+    def test_macos_cli_aggregate_rejects_each_unsuccessful_selected_leg(self):
+        gate = job((ROOT / '.github/workflows/checks.yml').read_text(), 'cli-macos')
+        code = compile(inline_python(gate), 'workflow-macos-cli-gate', 'exec')
+        base = dict.fromkeys(('source', 'cli-macos-debug', 'cli-macos-core', 'cli-macos-native'), 'success')
+        with patch.dict(os.environ, {'RESULTS': json.dumps({key: {'result': value} for key, value in base.items()})}):
+            exec(code, {})
+        for name in base:
+            for result in ('failure', 'cancelled', 'skipped'):
+                results = {key: {'result': value} for key, value in {**base, name: result}.items()}
+                with self.subTest(job=name, result=result), patch.dict(os.environ, {'RESULTS': json.dumps(results)}):
+                    with self.assertRaises(SystemExit):
+                        exec(code, {})
+
     def test_start_refusal_proof_is_an_explicit_read_only_windows_only_mode(self):
         for event in ('push', 'pull_request', 'schedule', 'workflow_dispatch'):
             for enabled in (False, True):
@@ -1250,7 +1299,7 @@ class WorkflowSecurityTests(unittest.TestCase):
             self.assertEqual(field(encrypted, name), field(root, name))
         self.assertEqual(field(encrypted, 'needs'), 'source')
         self.assertEqual(field(encrypted, 'timeout-minutes'), '20')
-        self.assertEqual(field(root, 'timeout-minutes'), '60')
+        self.assertEqual(field(root, 'timeout-minutes'), '90')
         self.assertNotIn('--lib encrypted_runtime', root)
         self.assertNotIn('continue-on-error', encrypted)
         self.assertIn('git config --global core.autocrlf false', encrypted)

@@ -359,7 +359,7 @@ pub(super) fn reconcile_active_locked(snapshot: &Snapshot) -> Result<Vec<Value>>
 pub(super) fn reconcile_selected_locked(snapshot: &Snapshot, record: Value) -> Result<()> {
     reconcile_active_records_locked(snapshot, vec![record]).map(drop)
 }
-fn reconcile_active_records_locked(
+pub(super) fn reconcile_active_records_locked(
     snapshot: &Snapshot,
     bindings: Vec<Value>,
 ) -> Result<Vec<Value>> {
@@ -438,8 +438,9 @@ pub(super) fn manual(name: &str, dry: bool) -> Result<i32> { manual_scoped(name,
 /// (`hgs switch` names it in the new session's first message).
 /// Its folder stays in use by the switch's new session, so archive cleanup
 /// does not run for it; that session's own archive or end applies the rules.
-pub(super) fn manual_id(name: &str) -> Result<String> {
-    archive_stopped(name, false, None, false)?.ok_or_else(|| format!("{name}: the archive was not written"))
+pub(super) fn manual_id(name: &str, scope: &session_action::Scope) -> Result<String> {
+    archive_stopped(name, false, Some(scope), false)?
+        .ok_or_else(|| format!("{name}: the archive was not written"))
 }
 
 pub(super) fn manual_scoped(name: &str, dry: bool, scope: Option<&session_action::Scope>) -> Result<i32> {

@@ -212,33 +212,31 @@ pub(super) fn decide(
     process: impl FnOnce(&[Ancestor]) -> Option<Host>,
     recheck: impl FnOnce(&[Ancestor]) -> Result<(), Refusal>,
 ) -> Result<Option<Host>, Refusal> {
-    let hosts = match records() {
-        Ok(hosts) => hosts,
-        Err(refusal) => {
-            // An unreadable record is not the only evidence: a live host
-            // above the command still proves it, and otherwise the record's
-            // own refusal stands. The walk's refusals stay unadopted here.
-            return match walk() {
-                Ok(chain) => match process(&chain) {
-                    Some(host) => Ok(Some(host)),
-                    None => Err(refusal),
-                },
-                Err(_) => Err(refusal),
-            };
-        }
+    let hosts = records();
+    let have_records = hosts.as_ref().is_ok_and(|hosts| !hosts.is_empty());
+    let chain = match walk() {
+        Ok(chain) => chain,
+        Err(_) if hosts.as_ref().is_ok_and(|hosts| hosts.is_empty()) => return Ok(None),
+        Err(error) => return Err(hosts.err().unwrap_or(error)),
     };
-    if hosts.is_empty() {
-        return Ok(walk().ok().and_then(|chain| process(&chain)));
-    }
-    let chain = walk()?;
-    let found = hosted(&chain, &hosts)?;
-    if found.is_none() {
-        if let Some(host) = process(&chain) {
-            return Ok(Some(host));
-        }
+    let found = observe(hosts, &chain, process)?;
+    if have_records && found.is_none() {
         recheck(&chain)?;
     }
     Ok(found)
+}
+
+/// Match host evidence against an ancestry the caller already walked.
+pub(super) fn observe(
+    records: Result<Vec<Recorded>, Refusal>,
+    chain: &[Ancestor],
+    process: impl FnOnce(&[Ancestor]) -> Option<Host>,
+) -> Result<Option<Host>, Refusal> {
+    match records {
+        Ok(hosts) if hosts.is_empty() => Ok(process(chain)),
+        Ok(hosts) => Ok(hosted(chain, &hosts)?.or_else(|| process(chain))),
+        Err(refusal) => process(chain).map(Some).ok_or(refusal),
+    }
 }
 
 /// A live host among the same-user ancestors, recognized by its own argument

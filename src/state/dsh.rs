@@ -39,7 +39,7 @@ pub(crate) use host_identity::recorded::reads as recorded_host_reads;
 pub(crate) use host_identity::recorded::named_in as named_host_folder;
 /// The shared check (zerus-ppd26.15): Agent Teams' caller proof calls it too.
 #[cfg(unix)]
-pub(crate) use host_identity::recorded::{hosted_ancestor, Host, Refusal, ANCESTRY_STEPS};
+pub(crate) use host_identity::recorded::{hosted_ancestor, Refusal, ANCESTRY_STEPS};
 #[cfg(unix)]
 pub(crate) use host_identity::recorded::{for_home as recorded_hosts_for_home, Named as NamedHost};
 
@@ -58,6 +58,8 @@ pub(crate) enum HostCheck {
     Under,
     /// A native DeepSeek host is above the caller without its native record.
     Unregistered,
+    /// The native ancestry probe could not establish the caller's scope.
+    UnverifiedAncestry(String),
     /// The ancestry or a record could not be verified: refused like `Under`,
     /// with the sentence that names the path and how to clear it.
     Unverified(String),
@@ -68,15 +70,7 @@ pub(crate) enum HostCheck {
 pub(crate) fn host_check() -> HostCheck {
     #[cfg(unix)]
     {
-        if !matches!(host_identity::unregistered::ancestor(), Ok(false)) {
-            return HostCheck::Unregistered;
-        }
-        let found: std::result::Result<Option<Host>, Refusal> = hosted_ancestor();
-        match found {
-            Ok(None) => HostCheck::Outside,
-            Ok(Some(_)) => HostCheck::Under,
-            Err(refusal) => HostCheck::Unverified(refusal.sentence()),
-        }
+        host_identity::unregistered::check()
     }
     #[cfg(not(unix))]
     {
@@ -85,6 +79,15 @@ pub(crate) fn host_check() -> HostCheck {
 }
 
 impl HostCheck {
+    /// The refusal that applies before any hosted caller proof or input routing.
+    pub(crate) fn ancestry_refusal(&self) -> Option<&str> {
+        match self {
+            Self::Unregistered => Some(UNREGISTERED_HOST),
+            Self::UnverifiedAncestry(reason) => Some(reason),
+            _ => None,
+        }
+    }
+
     /// The sentence that refuses the command, or `None` outside every
     /// recorded host.
     pub(crate) fn sentence(self) -> Option<String> {
@@ -95,7 +98,9 @@ impl HostCheck {
             #[cfg(not(unix))]
             HostCheck::Under => None,
             HostCheck::Unregistered => Some(UNREGISTERED_HOST.to_owned()),
-            HostCheck::Unverified(sentence) => Some(sentence),
+            HostCheck::UnverifiedAncestry(sentence) | HostCheck::Unverified(sentence) => {
+                Some(sentence)
+            }
         }
     }
 }
