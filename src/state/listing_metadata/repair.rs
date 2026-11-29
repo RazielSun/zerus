@@ -13,6 +13,7 @@ pub(in crate::state) struct Background {
     iterator: Option<(i64, i64, fs::ReadDir)>,
     changes: Option<changes::Changes>,
     covered: bool,
+    deferred_rename: Option<PendingRename>,
 }
 #[derive(Default, Debug)]
 pub(in crate::state) struct Stats {
@@ -47,6 +48,103 @@ pub(super) fn directories(store: &Store) -> anyhow::Result<String> {
 }
 pub(super) fn directories_at(root: &Directory) -> anyhow::Result<String> {
     directory_stamps(root, false)
+}
+
+pub(super) fn rename_pending(root: &Path) -> anyhow::Result<bool> {
+    match fs::read_dir(root.join("renames")) {
+        Ok(mut entries) => Ok(entries.next().transpose()?.is_some()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[derive(PartialEq)]
+pub(super) struct PendingRename {
+    path: PathBuf,
+    stamp: String,
+    pub epoch: String,
+}
+
+fn pending_rename(root: &Path) -> anyhow::Result<Option<PendingRename>> {
+    let mut entries = match fs::read_dir(root.join("renames")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let Some(first) = entries.next().transpose()? else {
+        return Ok(None);
+    };
+    if entries.next().transpose()?.is_some() {
+        return Ok(None);
+    }
+    let name = first.file_name();
+    let Some(stem) = name.to_str().and_then(|name| name.strip_suffix(".json")) else {
+        return Ok(None);
+    };
+    if uuid::Uuid::parse_str(stem).ok().map(|id| id.to_string()) != Some(stem.into()) {
+        return Ok(None);
+    }
+    let path = first.path();
+    let file = crate::platform::no_follow(fs::OpenOptions::new().read(true)).open(&path)?;
+    if !file.metadata()?.is_file() {
+        return Ok(None);
+    }
+    let stamp = store::version(&file)?;
+    let mut bytes = Vec::new();
+    file.take(64 * 1024 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > 64 * 1024 {
+        return Ok(None);
+    }
+    let Ok(transaction) = serde_json::from_slice::<Value>(&bytes) else {
+        return Ok(None);
+    };
+    if transaction["version"] != 1
+        || string(&transaction, "old").is_empty()
+        || string(&transaction, "new").is_empty()
+    {
+        return Ok(None);
+    }
+    let Some(epoch) = transaction["listing_epoch"]
+        .as_str()
+        .filter(|epoch| !epoch.is_empty())
+    else {
+        return Ok(None);
+    };
+    Ok(Some(PendingRename {
+        path,
+        stamp,
+        epoch: epoch.into(),
+    }))
+}
+
+pub(super) fn rename_writer_active(root: &Path) -> anyhow::Result<Option<PendingRename>> {
+    let Some(original) = pending_rename(root)? else {
+        return Ok(None);
+    };
+    let guard = checked(storage::lock_until(&root.join(".lock"), Instant::now()))?;
+    if guard.is_some() {
+        return Ok(None);
+    }
+    Ok(pending_rename(root)?.and_then(|current| {
+        (current.path == original.path && current.stamp == original.stamp).then_some(original)
+    }))
+}
+
+pub(super) fn directories_match_without_rename(
+    pinned: &str,
+    current: &Store,
+) -> anyhow::Result<bool> {
+    let pinned: Vec<Value> = serde_json::from_str(pinned)?;
+    let current: Vec<Value> = serde_json::from_str(&directories(current)?)?;
+    let rename = storage::BINDING_DIRS.len();
+    let expected = rename + CONTROL_DIRS.len();
+    Ok(pinned.len() == expected
+        && current.len() == expected
+        && pinned
+            .iter()
+            .zip(&current)
+            .enumerate()
+            .all(|(index, (before, after))| index == rename || before == after))
 }
 
 fn directory_stamps(root: &Directory, include_change_time: bool) -> anyhow::Result<String> {
@@ -123,10 +221,12 @@ fn begin(store: &Store, base: i64) -> anyhow::Result<Scan> {
     store
         .db
         .execute("UPDATE meta SET ready=0,serial=serial+1 WHERE id=1", [])?;
-    store.db.execute(
-        "INSERT INTO generations(generation,complete,dirs,gap) SELECT serial,0,?1,?2 FROM meta WHERE id=1",
-        params![dirs, gap],
-    )?;
+    let generation = if cfg!(target_os = "linux") {
+        "INSERT INTO generations(generation,complete,dirs,gap,epoch) SELECT serial,0,?1,?2,epoch FROM meta WHERE id=1"
+    } else {
+        "INSERT INTO generations(generation,complete,dirs,gap) SELECT serial,0,?1,?2 FROM meta WHERE id=1"
+    };
+    store.db.execute(generation, params![dirs, gap])?;
     store.db.execute(
         "INSERT INTO scan SELECT 1,serial,?3,0,'',?1,writes,?2,0,?4 FROM meta WHERE id=1",
         params![dirs, gap, if base == 0 { 0 } else { 6 }, base],
@@ -296,6 +396,17 @@ fn project(store: &Store, s: &mut Scan, key: &Key, stats: &mut Stats) -> anyhow:
             store
                 .db
                 .execute("DELETE FROM intents WHERE source=?1", [&key.0])?;
+            #[cfg(target_os = "linux")]
+            {
+                let shadow = seed.as_deref().map(serde_json::from_str::<Value>).transpose()?;
+                Store::record_change(
+                    &store.db,
+                    key,
+                    seed.as_deref(),
+                    stamp.as_deref(),
+                    stamp.is_none() || shadow.as_ref().is_some_and(|value| value["record"]["rename_shadow"] == true),
+                )?;
+            }
             if let Some(seed) = seed {
                 let value: Value = serde_json::from_str(&seed)?;
                 if value.get("damaged").is_some() || value["record"]["rename_shadow"] != true {
@@ -346,6 +457,11 @@ fn collect(store: &Store, until: Instant) -> anyhow::Result<()> {
     let failed:Option<i64>=store.db.query_row("SELECT generation FROM generations WHERE complete=0 AND generation!=?1 ORDER BY generation LIMIT 1",[scanning.unwrap_or(-1)],|r|r.get(0)).optional()?;
     let old:Option<i64>=store.db.query_row("SELECT generation FROM generations WHERE complete=1 AND generation<?1 ORDER BY generation LIMIT 1",[previous.unwrap_or(-1)],|r|r.get(0)).optional()?;
     if let Some(generation) = failed.or(old) {
+        #[cfg(target_os = "linux")]
+        store.db.execute(
+            "UPDATE source_change_state SET floor=max(floor,(SELECT high_water FROM generations WHERE generation=?1)) WHERE id=1",
+            [generation],
+        )?;
         // A retired cursor must fail, not return a truncated old generation
         // while its rows are being collected in bounded batches.
         store.db.execute(
@@ -387,6 +503,26 @@ impl Background {
         self.changes = None;
         self.covered = false;
         self.index = None;
+        self.deferred_rename = None;
+    }
+    fn deferred_step(&mut self, store: &Store) -> anyhow::Result<Stats> {
+        let batch = self.changes.as_mut().unwrap().drain(STEP_ENTRIES)?;
+        let active = rename_writer_active(&self.root)?;
+        let same = active.as_ref() == self.deferred_rename.as_ref();
+        if same && batch.keys.is_empty() && (!batch.restart || batch.rename) {
+            return Ok(Stats {
+                entries: batch.entries,
+                done: true,
+                complete: true,
+                ..Stats::default()
+            });
+        }
+        store.db.execute("UPDATE meta SET ready=0 WHERE id=1", [])?;
+        self.reset_feed();
+        Ok(Stats {
+            entries: batch.entries,
+            ..Stats::default()
+        })
     }
     fn hints(
         &mut self,
@@ -422,6 +558,10 @@ impl Background {
             Err(error) => return Err(error),
         };
         store.verify()?;
+        checked(store.root.ensure_listing_metadata_child("renames"))?;
+        if self.deferred_rename.is_some() {
+            return self.deferred_step(&store);
+        }
         // Initialize the separate directory before capturing the root's
         // membership stamp. Subsequent certificates only change that child.
         let coverage = store.coverage_directory()?;
@@ -438,6 +578,14 @@ impl Background {
                 "UPDATE meta SET epoch=?1,generation=0,ready=0 WHERE id=1",
                 [&epoch],
             )?;
+            #[cfg(target_os = "linux")]
+            {
+                reset.execute("DELETE FROM source_changes", [])?;
+                reset.execute(
+                    "UPDATE source_change_state SET floor=(SELECT revision FROM meta WHERE id=1) WHERE id=1",
+                    [],
+                )?;
+            }
             reset.execute("DELETE FROM scan", [])?;
             reset.commit()?;
         }
@@ -465,6 +613,17 @@ impl Background {
         let idle = if !pending_scan && self.covered {
             let batch = self.changes.as_mut().unwrap().drain(STEP_ENTRIES)?;
             if batch.restart {
+                if batch.rename && batch.keys.is_empty() {
+                    if let Some(pending) = rename_writer_active(&self.root)? {
+                        self.deferred_rename = Some(pending);
+                        return Ok(Stats {
+                            entries: batch.entries,
+                            done: true,
+                            complete: true,
+                            ..Stats::default()
+                        });
+                    }
+                }
                 store.db.execute("UPDATE meta SET ready=0 WHERE id=1", [])?;
                 self.reset_feed();
                 return Ok(Stats {
@@ -833,6 +992,7 @@ pub(super) fn background_for(
             iterator: None,
             changes: None,
             covered: false,
+            deferred_rename: None,
         });
     }
     let mut result = state.as_mut().unwrap().step();
