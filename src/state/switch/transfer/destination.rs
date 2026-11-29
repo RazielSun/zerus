@@ -57,16 +57,21 @@ impl Destination {
         }
         Ok(())
     }
+    pub(super) fn anchor(&self) -> &Directory {
+        &self.anchor
+    }
     pub(super) fn open(&self) -> Result<Vec<Directory>> {
+        self.open_after(|| Ok(()))
+    }
+    fn open_after(&self, after_verify: impl FnOnce() -> Result<()>) -> Result<Vec<Directory>> {
         self.verify()?;
-        let mut held = vec![Directory::open(&self.anchor.path)?];
+        after_verify()?;
+        let mut held = Vec::new();
         for name in &self.missing {
             // This name was absent at admission. Never adopt a directory
             // that arrived while the original session was being paused.
-            let next = held
-                .last()
-                .unwrap()
-                .create(name, &format!(".zerus-dir-{}", uuid::Uuid::new_v4()))?;
+            let parent: &Directory = held.last().unwrap_or(&self.anchor);
+            let next = parent.create(name, &format!(".zerus-dir-{}", uuid::Uuid::new_v4()))?;
             held.push(next);
         }
         self.verify()?;
@@ -149,82 +154,294 @@ pub(super) fn exists(directory: &Directory, name: &str) -> Result<bool> {
     }
 }
 
+// This field drops after the staged file handle. On Windows an unlinked
+// open file can stay delete-pending until that handle closes.
+struct PrivateStage<'a> {
+    original: Option<Directory>,
+    parent: &'a Directory,
+    name: String,
+    retire: bool,
+}
+impl Drop for PrivateStage<'_> {
+    fn drop(&mut self) {
+        if !self.retire {
+            return;
+        }
+        let Some(original) = self.original.as_ref() else {
+            return;
+        };
+        if original.verify().is_err() {
+            return;
+        }
+        let path = self.parent.path.join(&self.name);
+        if original.path != path {
+            return;
+        }
+        drop(self.original.take());
+        #[cfg(unix)]
+        {
+            let name = std::ffi::CString::new(self.name.as_str()).expect("generated name");
+            // Only the checked empty private staging directory; never recursive.
+            unsafe { libc::unlinkat(self.parent.descriptor(), name.as_ptr(), libc::AT_REMOVEDIR) };
+            let _ = path;
+        }
+        #[cfg(windows)]
+        {
+            let _ = std::fs::remove_dir(path);
+        }
+    }
+}
+
 pub(super) struct Staging<'a> {
     directory: &'a Directory,
-    name: String,
     pub file: File,
+    staging: std::cell::RefCell<PrivateStage<'a>>,
     pending: std::cell::Cell<bool>,
 }
 impl<'a> Staging<'a> {
     pub(super) fn create(directory: &'a Directory) -> Result<Self> {
-        let name = format!(".zerus-conversation-{}.tmp", uuid::Uuid::new_v4());
-        let file = open(directory, &name, true)?;
+        let name = format!(".zerus-conversation-{}", uuid::Uuid::new_v4());
+        // A Zerus-created 0700 directory keeps random staging names separate
+        // from native histories and ordinary concurrent person/agent activity.
+        let staging = directory.create(&name, &format!(".zerus-stage-{}", uuid::Uuid::new_v4()))?;
+        if !staging.private()? {
+            return Err("The conversation staging directory must be private".into());
+        }
+        let file = open(&staging, "conversation.tmp", true)?;
         Ok(Self {
             directory,
-            name,
             file,
+            staging: std::cell::RefCell::new(PrivateStage {
+                original: Some(staging),
+                parent: directory,
+                name,
+                retire: false,
+            }),
             pending: std::cell::Cell::new(true),
         })
     }
-    pub(super) fn publish(&self, name: &str) -> Result<()> {
-        #[cfg(unix)]
-        {
-            let from = std::ffi::CString::new(self.name.as_str()).map_err(|e| e.to_string())?;
-            let to = std::ffi::CString::new(name).map_err(|e| e.to_string())?;
-            // linkat is an atomic no-replace publication on the same volume.
-            // Both names are relative to the original directory, even if its
-            // former pathname was moved after the last verification.
-            if unsafe {
-                libc::linkat(
-                    self.directory.descriptor(),
-                    from.as_ptr(),
-                    self.directory.descriptor(),
-                    to.as_ptr(),
-                    0,
-                )
-            } != 0
-            {
-                return Err(format!(
-                    "Cannot publish conversation without replacement: {}",
-                    std::io::Error::last_os_error()
-                ));
-            }
-            self.unlink();
-            if unsafe { libc::fsync(self.directory.descriptor()) } != 0 {
-                return Err(std::io::Error::last_os_error().to_string());
-            }
-        }
-        #[cfg(windows)]
-        {
-            // Ancestor sharing pins the path. Hard-link publication never
-            // replaces; a filesystem without that primitive safely refuses.
-            std::fs::hard_link(
-                self.directory.path.join(&self.name),
-                self.directory.path.join(name),
-            )
-            .map_err(|e| e.to_string())?;
-            self.unlink();
+    fn verify(&self, staging: &Directory) -> Result<()> {
+        staging.verify()?;
+        let named = open(staging, "conversation.tmp", false)?;
+        let original = crate::platform::FileIdentity::of(&self.file).map_err(|e| e.to_string())?;
+        let current = crate::platform::FileIdentity::of(&named).map_err(|e| e.to_string())?;
+        if original != current {
+            return Err("The original conversation staging file changed; retained without publication or cleanup".into());
         }
         Ok(())
     }
-    fn unlink(&self) {
-        if !self.pending.replace(false) {
-            return;
+    pub(super) fn publish(&self, name: &str) -> Result<()> {
+        self.publish_then(name, |_| Ok(()))
+    }
+    fn publish_then(&self, name: &str, after_link: impl FnOnce(&Self) -> Result<()>) -> Result<()> {
+        {
+            let held = self.staging.borrow();
+            let staging = held
+                .original
+                .as_ref()
+                .ok_or("Missing original staging directory")?;
+            // A detected substitution always refuses, even where fd linking
+            // could still publish the original. Never unlink the substitute.
+            self.verify(staging)?;
+            #[cfg(unix)]
+            {
+                let to = std::ffi::CString::new(name).map_err(|e| e.to_string())?;
+                #[cfg(target_os = "linux")]
+                let (from_dir, from, flags) = {
+                    use std::os::fd::AsRawFd;
+                    // proc's descriptor link is bound to the held original;
+                    // unlike AT_EMPTY_PATH this needs no DAC capability.
+                    (
+                        libc::AT_FDCWD,
+                        std::ffi::CString::new(format!("/proc/self/fd/{}", self.file.as_raw_fd()))
+                            .unwrap(),
+                        libc::AT_SYMLINK_FOLLOW,
+                    )
+                };
+                #[cfg(not(target_os = "linux"))]
+                let (from_dir, from, flags) =
+                    (staging.descriptor(), c"conversation.tmp".to_owned(), 0);
+                // Both source custody and the original destination are pinned.
+                // Non-Linux Unix checks the private source name immediately
+                // before this no-replace link (see the documented threat model).
+                if unsafe {
+                    libc::linkat(
+                        from_dir,
+                        from.as_ptr(),
+                        self.directory.descriptor(),
+                        to.as_ptr(),
+                        flags,
+                    )
+                } != 0
+                {
+                    return Err(format!(
+                        "Cannot publish conversation without replacement: {}",
+                        std::io::Error::last_os_error()
+                    ));
+                }
+                if unsafe { libc::fsync(self.directory.descriptor()) } != 0 {
+                    return Err(std::io::Error::last_os_error().to_string());
+                }
+            }
+            #[cfg(windows)]
+            {
+                // Native Directory sharing prevents ancestor replacement.
+                // Unsupported hard-link filesystems refuse rather than replace.
+                std::fs::hard_link(
+                    staging.path.join("conversation.tmp"),
+                    self.directory.path.join(name),
+                )
+                .map_err(|e| e.to_string())?;
+            }
         }
+        after_link(self)?;
         #[cfg(unix)]
         {
-            let name = std::ffi::CString::new(self.name.as_str()).expect("generated name");
-            // Only our unpredictable staging name, in the held original parent.
-            unsafe { libc::unlinkat(self.directory.descriptor(), name.as_ptr(), 0) };
+            self.cleanup()
         }
         #[cfg(windows)]
         {
-            let _ = std::fs::remove_file(self.directory.path.join(&self.name));
+            // Keep the source name until final target verification. Deleting
+            // an open Windows link can otherwise obstruct the target read.
+            let held = self.staging.borrow();
+            self.verify(
+                held.original
+                    .as_ref()
+                    .ok_or("Missing original staging directory")?,
+            )
         }
+    }
+    pub(super) fn cleanup(&self) -> Result<()> {
+        if !self.pending.get() {
+            return Ok(());
+        }
+        let mut held = self.staging.borrow_mut();
+        let staging = held
+            .original
+            .as_ref()
+            .ok_or("Missing original staging directory")?;
+        // The second witness is required independently of publication. If
+        // anything changed, leave every name/object in place and refuse.
+        self.verify(staging)?;
+        #[cfg(unix)]
+        if unsafe { libc::unlinkat(staging.descriptor(), c"conversation.tmp".as_ptr(), 0) } != 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        #[cfg(windows)]
+        std::fs::remove_file(staging.path.join("conversation.tmp")).map_err(|e| e.to_string())?;
+        self.pending.set(false);
+        held.retire = true;
+
+        Ok(())
+    }
+    #[cfg(test)]
+    pub(super) fn substitute_for_test(&self) -> PathBuf {
+        let held = self.staging.borrow();
+        let path = held
+            .original
+            .as_ref()
+            .unwrap()
+            .path
+            .join("conversation.tmp");
+        std::fs::rename(&path, path.with_extension("retained")).unwrap();
+        std::fs::write(&path, "foreign staging bytes").unwrap();
+        path
     }
 }
 impl Drop for Staging<'_> {
     fn drop(&mut self) {
-        self.unlink();
+        let _ = self.cleanup();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn an_anchor_swapped_before_child_creation_receives_no_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let original = root.path().join("anchor");
+        let retained = root.path().join("retained");
+        std::fs::create_dir(&original).unwrap();
+        let destination = Destination::pin(&original.join("missing/child")).unwrap();
+        let result = destination.open_after(|| {
+            std::fs::rename(&original, &retained).unwrap();
+            std::fs::create_dir(&original).unwrap();
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_dir(&original).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(&retained).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_changed_staging_name_refuses_publication_and_drop_never_unlinks_it() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = Directory::open(&crate::platform::canonical(root.path()).unwrap()).unwrap();
+        let mut staging = Staging::create(&parent).unwrap();
+        staging.file.write_all(b"original").unwrap();
+        staging.file.sync_all().unwrap();
+        let foreign = staging.substitute_for_test();
+        assert!(staging.publish("target").is_err());
+        drop(staging);
+        assert!(!root.path().join("target").exists());
+        assert_eq!(std::fs::read(&foreign).unwrap(), b"foreign staging bytes");
+        assert_eq!(
+            std::fs::read(foreign.with_extension("retained")).unwrap(),
+            b"original"
+        );
+    }
+
+    #[test]
+    fn a_staging_change_after_publication_refuses_cleanup_and_keeps_both_originals() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = Directory::open(&crate::platform::canonical(root.path()).unwrap()).unwrap();
+        let mut staging = Staging::create(&parent).unwrap();
+        staging.file.write_all(b"original").unwrap();
+        staging.file.sync_all().unwrap();
+        let mut foreign = None;
+        let result = staging.publish_then("target", |stage| {
+            foreign = Some(stage.substitute_for_test());
+            Ok(())
+        });
+        assert!(result.is_err());
+        drop(staging);
+        let foreign = foreign.unwrap();
+        assert_eq!(
+            std::fs::read(root.path().join("target")).unwrap(),
+            b"original"
+        );
+        assert_eq!(std::fs::read(&foreign).unwrap(), b"foreign staging bytes");
+        assert_eq!(
+            std::fs::read(foreign.with_extension("retained")).unwrap(),
+            b"original"
+        );
+    }
+
+    #[test]
+    fn successful_publication_removes_only_its_own_private_staging() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = Directory::open(&crate::platform::canonical(root.path()).unwrap()).unwrap();
+        let mut staging = Staging::create(&parent).unwrap();
+        let private = staging
+            .staging
+            .borrow()
+            .original
+            .as_ref()
+            .unwrap()
+            .private()
+            .unwrap();
+        assert!(private);
+        staging.file.write_all(b"original").unwrap();
+        staging.file.sync_all().unwrap();
+        staging.publish("target").unwrap();
+        drop(staging);
+        assert_eq!(
+            std::fs::read(root.path().join("target")).unwrap(),
+            b"original"
+        );
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
     }
 }

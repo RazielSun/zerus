@@ -334,7 +334,7 @@ fn copy_prepared(
     let target = &prepared.target;
     let before = digest(source, until)?;
     let held = prepared.directory.open()?;
-    let directory = held.last().ok_or("Missing conversation directory")?;
+    let directory = held.last().unwrap_or_else(|| prepared.directory.anchor());
     let name = target
         .file_name()
         .and_then(|s| s.to_str())
@@ -394,6 +394,12 @@ fn copy_prepared(
     prepared.directory.verify()?;
     for directory in &held {
         directory.verify()?;
+    }
+    if regular_at(directory, name, until)?.1 != expected {
+        return Err("The original conversation destination changed at completion".into());
+    }
+    if let Some(staging) = &retained {
+        staging.cleanup()?;
     }
     drop(retained);
 
