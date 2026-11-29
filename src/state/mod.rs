@@ -1716,8 +1716,40 @@ fn task_binding_inventory_in(root: &Path) -> Result<TaskBindingInventory> {
     Ok(TaskBindingInventory { rows, complete })
 }
 
+/// The public CLI already excluded peer routing before allowing a local
+/// namespace boundary. Require the same observation again before dispatch.
+pub(crate) fn namespace_send(args: &[String], namespace: dsh::PidNamespace) -> Result<i32> {
+    let check = dsh::host_check();
+    if check != dsh::HostCheck::NamespaceBoundary(namespace) {
+        return Err(check
+            .sentence()
+            .unwrap_or_else(|| dsh::NAMESPACE_REFUSAL.into()));
+    }
+    dispatch_namespace_send(args, namespace)
+}
+
+fn dispatch_namespace_send(args: &[String], namespace: dsh::PidNamespace) -> Result<i32> {
+    session_operations()?;
+    if dsh::claims_deepseek()
+        || args.first().is_none_or(|name| {
+            name.starts_with(['@', '-'])
+                || name.starts_with("zerus://")
+                || provider_binding::Provider::named(name).is_some()
+                || dsh::exists(name)
+                || opencode::exists(name)
+        })
+    {
+        return Err(dsh::NAMESPACE_REFUSAL.into());
+    }
+    input::dispatch_in_namespace(args, namespace)
+}
+
 /// Compatibility entry point used by `hgs __state` and the legacy hook shim.
 pub fn dispatch(args: &[String]) -> Result<i32> {
+    dispatch_scoped(args, true)
+}
+
+pub(crate) fn dispatch_scoped(args: &[String], allow_local_namespace: bool) -> Result<i32> {
     if args.first().is_some_and(|verb| verb == "send-verified") {
         return Err(crate::cli::VERIFIED_SEND_USAGE.into());
     }
@@ -1727,7 +1759,13 @@ pub fn dispatch(args: &[String]) -> Result<i32> {
         .first()
         .is_some_and(|verb| matches!(verb.as_str(), "send" | "send-now"))
     {
-        if let Some(reason) = dsh::host_check().ancestry_refusal() {
+        let check = dsh::host_check();
+        if let (true, dsh::HostCheck::NamespaceBoundary(namespace)) =
+            (allow_local_namespace && args[0] == "send", &check)
+        {
+            return dispatch_namespace_send(&args[1..], *namespace);
+        }
+        if let Some(reason) = check.ancestry_refusal() {
             return Err(reason.into());
         }
     }

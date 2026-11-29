@@ -809,6 +809,14 @@ mod tests {
             assert_eq!(original.matches(new).count(), count, "interrupted outbox guard changed");
             original = original.replace(new, prior);
         }
+        // Namespace checks also scope acknowledgement replay under Root.
+        let namespace_guard =
+            "    check_namespace_request(name, &request, &mut process).map_err(unknown)?;\n";
+        assert_eq!(original.matches(namespace_guard).count(), 1);
+        original = original.replacen(namespace_guard, "", 1);
+        let namespace_recheck = "        recheck_namespace_target(name, &request, &process)?;\n";
+        assert_eq!(original.matches(namespace_recheck).count(), 2);
+        original = original.replace(namespace_recheck, "");
         // Project away only the ordinary Linux launch proof and its extra
         // checks. The pre-existing composer, receipt and Enter seal remains.
         for (new, prior) in [

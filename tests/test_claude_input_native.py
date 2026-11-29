@@ -6,6 +6,7 @@ import sys
 import time
 import unittest
 import json
+from pathlib import Path
 import test_input as fixtures
 import test_claude_questions_native as native
 
@@ -143,6 +144,100 @@ class NativeClaudeInput(unittest.TestCase):
         self.assertEqual(receipt['native_input'],
                          {'prompt_id': rows[0]['promptId'], 'uuid': rows[0]['uuid']})
 
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux PID namespace and procfs proof')
+    def test_native_identity_send_and_its_pinned_claude_hook(self):
+        # This whole fixture (agent, tmux, hooks and hgs) also runs in a
+        # private PID namespace. No caller process outside it is required.
+        import os
+        import shutil
+        import hook_caller_fixtures
+
+        def call(*args, env=None, payload):
+            return subprocess.run([str(fixtures.HGS), *args], env=env or self.env,
+                                  input=json.dumps(payload), text=True, capture_output=True, timeout=12)
+
+        in_namespace = os.environ.get('HGS_TEST_WHOLE_PID_NAMESPACE') == '1'
+        namespace_reason = 'inside a separate process namespace'
+        request = self.payload(text='One ordinary Claude send to the exact live run.')
+        if in_namespace:
+            self.assertEqual(Path('/proc/1/stat').read_text().split(') ', 1)[1].split()[1], '0')
+        self.assertEqual(self.accepted(request['text']), 0)
+        receipt = self.send(request)
+        self.assertEqual(receipt['status'], 'submitted')
+        self.wait_for(lambda: self.accepted(request['text']) == 1)
+        replay = call('__state', 'send', self.name, '--json', payload=request)
+        self.assertEqual(replay.returncode, 0, replay.stderr)
+        self.assertEqual(json.loads(replay.stdout), receipt)
+        self.assertEqual(self.accepted(request['text']), 1)
+
+        event, = [row for row in identity_rows(self.hook_log) if row.get('prompt') == request['text']]
+        env = dict(self.env, HGS_SESSION=self.name, HGS_RUN_ID=self.run_id)
+        impostor = call('__state', 'hook', env=env, payload=event)
+        self.assertIn('Claude hook caller cannot be proven', impostor.stderr)
+        if in_namespace:
+            marked = hook_caller_fixtures.run(self, event, dict(env, HGS_AGENT='dsh'))
+            self.assertIn(namespace_reason, marked.stderr)
+            pinned = json.loads(self.record_path.read_bytes())
+            unpinned = dict(pinned)
+            unpinned.pop('pid')
+            unpinned.pop('process_start')
+            self.record_path.write_text(json.dumps(unpinned))
+            try:
+                refused = hook_caller_fixtures.run(self, event, env)
+                self.assertIn(namespace_reason, refused.stderr)
+            finally:
+                self.record_path.write_text(json.dumps(pinned))
+        admitted = hook_caller_fixtures.run(self, event, env)
+        self.assertEqual(admitted.returncode, 0, admitted.stderr)
+        self.assertNotIn('Claude hook caller cannot be proven', admitted.stderr)
+        current = json.loads(self.record_path.read_bytes())
+        self.assertGreater(current.get('input_seen_at', 0), 0)
+        self.assertEqual(current['conversation_id'], self.conversation_id)
+        self.assertNotIn('person_turn', current)
+
+        negative = self.payload(text='This unverified request must never reach Claude.')
+        if in_namespace:
+            for markers in ({'HGS_AGENT': 'dsh'}, {'HGS_DSH_CALL_TOKEN': 'fixture'},
+                            {'HGS_SESSION': 'dsh/fixture/hidden'}):
+                blocked = call('send', self.name, '--json', payload=negative, env=dict(self.env, **markers))
+                self.assertNotEqual(blocked.returncode, 0)
+                self.assertIn(namespace_reason, blocked.stderr)
+            remote = call('--dry-run', '@peer', 'send', self.name, '--json', payload=negative,
+                          env=dict(self.env, HGS_PEERS='peer'))
+            self.assertNotEqual(remote.returncode, 0)
+            self.assertIn(namespace_reason, remote.stderr)
+            self.assertNotIn('ssh', remote.stdout)
+            wrong_run = dict(negative, expected_run_id=self.conversation_id)
+            stale = call('send', self.name, '--json', payload=wrong_run)
+            self.assertNotEqual(stale.returncode, 0)
+            self.assertIn('session identity changed', stale.stderr)
+            bad_record = self.state / 'dsh/hosts' / ('a' * 16) / 'host.identity.json'
+            bad_record.parent.mkdir(parents=True)
+            bad_record.write_text('{}')
+            damaged = call('send', self.name, '--json', payload=negative)
+            self.assertNotEqual(damaged.returncode, 0)
+            self.assertIn('Cannot verify the DeepSeek agent host record', damaged.stderr)
+            bad_record.unlink()
+            bad_record.parent.rmdir()
+
+        if node := shutil.which('node'):
+            # The conventional native host argv is visible in this same
+            # namespace. The script only runs one read of the production gate.
+            entry = self.root / 'node_modules/@deepseek-ai/dsh/lib/bin.js'
+            entry.parent.mkdir(parents=True)
+            entry.write_text("const {spawnSync}=require('node:child_process');"
+                             "const p=spawnSync(process.env.PROBE_HGS, "
+                             "['send', process.env.PROBE_TARGET, '--json'], {stdio: 'inherit'});"
+                             "process.exit(p.status ?? 99);")
+            blocked = subprocess.run([node, str(entry), '--no-open'], input=json.dumps(negative),
+                                     text=True, capture_output=True, timeout=12, env=dict(
+                                         self.env, PROBE_HGS=str(fixtures.HGS), PROBE_TARGET=self.name))
+            self.assertNotEqual(blocked.returncode, 0)
+            self.assertIn('unregistered DeepSeek agent host', blocked.stderr)
+
+        self.assertEqual(self.accepted(negative['text']), 0)
+        self.assertFalse((self.state / 'input_receipts' / (negative['request_id'] + '.json')).exists())
+
     def test_pending_settings_then_message_keeps_its_receipt_identity(self):
         # zerus-46l1q review R3-4 (the reviewer's probe): after an ordinary
         # send, a message that applies pending settings first publishes the
@@ -256,6 +351,27 @@ os.execv(TERMINAL[0], TERMINAL + args)
         self.assertEqual(self.native_requests[-1]['model'], model)
 
 
+@unittest.skipUnless(native.CLAUDE and sys.platform == 'linux', 'isolated native Linux Claude')
+class NativeClaudePidNamespace(unittest.TestCase):
+    def test_whole_install_runs_in_one_pid_namespace(self):
+        import os
+        import shutil
+        if not (unshare := shutil.which('unshare')):
+            self.skipTest('unshare is unavailable')
+        isolation = [unshare, '--user', '--map-current-user', '--pid', '--fork', '--mount-proc']
+        probe = subprocess.run([*isolation, 'true'], capture_output=True, text=True, timeout=5)
+        if probe.returncode:
+            self.skipTest(f'private user/PID namespace unavailable: {probe.stderr.strip()}')
+        # Keep a shell as PID 1 with the fixture and all its processes below it.
+        command = [*isolation, '/bin/sh', '-c', '"$@"; result=$?; exit "$result"', 'fixture',
+                   sys.executable, '-m', 'unittest',
+                   'test_claude_input_native.NativeClaudeInput.test_native_identity_send_and_its_pinned_claude_hook']
+        outcome = subprocess.run(command, cwd=Path(__file__).parent,
+                                 env=dict(os.environ, HGS_TEST_WHOLE_PID_NAMESPACE='1'),
+                                 capture_output=True, text=True, timeout=70)
+        self.assertEqual(outcome.returncode, 0, outcome.stdout + outcome.stderr)
+
+
 # zerus-33caz: the shape of the stuck send, with synthetic identities. Three
 # lines and under 800 characters, so Claude keeps it in the composer instead of
 # a [Pasted text] placeholder, and taller than the composer of a 24-row pane:
@@ -274,6 +390,7 @@ class NativeClaudeTallInput(NativeClaudeInput):
     test_trailing_backslash_starts_one_turn_with_the_exact_message = None
     test_multiline_message_ending_in_backslashes_is_preserved = None
     test_leading_absolute_path_is_literal_message_text = None
+    test_native_identity_send_and_its_pinned_claude_hook = None
     test_native_refusal_has_an_opted_in_terminal_outcome = None
     test_id_hidden_pending_settings_then_message_makes_one_model_call_and_keeps_defaults = None
     test_id_pending_settings_then_message_preserves_a_late_draft = None

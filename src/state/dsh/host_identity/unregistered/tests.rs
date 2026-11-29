@@ -69,6 +69,7 @@ fn incomplete_process_ancestry_is_not_evidence_of_an_outside_caller() {
                     pid,
                 )
             },
+            || None,
             read,
             |_| None,
         ),
@@ -76,7 +77,7 @@ fn incomplete_process_ancestry_is_not_evidence_of_an_outside_caller() {
     );
     let outside = |pid| inspect(&chain, Inspection::Foreign, pid);
     assert_eq!(
-        check_with(10, &[], || Ok(vec![]), outside, read, |_| None),
+        check_with(10, &[], || Ok(vec![]), outside, || None, read, |_| None),
         HostCheck::Unregistered,
     );
     let registered = record(Some("native-host"));
@@ -86,14 +87,111 @@ fn incomplete_process_ancestry_is_not_evidence_of_an_outside_caller() {
             &registered,
             || Ok(registered.clone()),
             outside,
+            || None,
             read,
             |_| None,
         ),
         HostCheck::Under,
     );
     assert_eq!(
-        check_with(10, &[], || Ok(vec![]), outside, |_| None, |_| None),
+        check_with(10, &[], || Ok(vec![]), outside, || None, |_| None, |_| None),
         HostCheck::Outside,
+    );
+}
+
+#[test]
+fn namespace_init_preserves_local_host_evidence_without_proving_an_outside_caller() {
+    let chain = chain();
+    let init = Inspection::Own(Process {
+        parent: 0,
+        birth: Some("init".into()),
+    });
+    let inspect_local = |pid| inspect(&chain, init.clone(), pid);
+    let namespace = PidNamespace(1, 42);
+    let local = || Some(namespace);
+    let argv = |pid| (pid == 20).then(|| args("/fixture/node_modules/@deepseek-ai/dsh/lib/bin.js"));
+
+    let boundary = check_with(
+        10,
+        &[],
+        || Ok(vec![]),
+        inspect_local,
+        local,
+        |_| None,
+        |_| None,
+    );
+    assert_eq!(boundary, HostCheck::NamespaceBoundary(namespace));
+    assert!(boundary.ancestry_refusal().is_some());
+    assert!(boundary.sentence().is_some());
+    assert_eq!(
+        check_with(10, &[], || Ok(vec![]), inspect_local, local, argv, |_| None),
+        HostCheck::Unregistered,
+    );
+    let registered = record(Some("native-host"));
+    assert_eq!(
+        check_with(
+            10,
+            &registered,
+            || Ok(registered.clone()),
+            inspect_local,
+            local,
+            argv,
+            |_| None
+        ),
+        HostCheck::Under,
+    );
+    let damaged = Refusal::UnreadableRecord("/fixture/damaged.json".into());
+    assert_eq!(
+        check_with(
+            10,
+            &[],
+            || Err(damaged.clone()),
+            inspect_local,
+            local,
+            |_| None,
+            |_| None
+        ),
+        HostCheck::UnverifiedAncestry(damaged.sentence()),
+    );
+
+    let rechecked = std::cell::Cell::new(false);
+    let answer = check_with(
+        10,
+        &[],
+        || Ok(vec![]),
+        inspect_local,
+        || {
+            Some(if rechecked.replace(true) {
+                PidNamespace(1, 43)
+            } else {
+                namespace
+            })
+        },
+        |_| None,
+        |_| None,
+    );
+    assert_eq!(
+        answer,
+        HostCheck::UnverifiedAncestry(Refusal::UnreadableAncestry.sentence())
+    );
+    let parent_zero = |pid| {
+        if pid == 20 {
+            Ok(init.clone())
+        } else {
+            inspect_local(pid)
+        }
+    };
+    assert_eq!(
+        check_with(
+            10,
+            &[],
+            || Ok(vec![]),
+            parent_zero,
+            local,
+            |_| None,
+            |_| None
+        ),
+        HostCheck::UnverifiedAncestry(Refusal::IsolatedPidNamespace.sentence()),
     );
 }
 
@@ -119,6 +217,7 @@ fn a_later_ancestry_failure_refuses_with_empty_valid_or_damaged_records() {
                 }
                 inspect(&chain, Inspection::Foreign, pid)
             },
+            || None,
             |_| None,
             |_| None,
         );

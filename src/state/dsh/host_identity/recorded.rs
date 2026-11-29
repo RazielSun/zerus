@@ -45,10 +45,9 @@
 //! The walk is Agent Teams' ancestry rule without its environment reads: from
 //! the command up through processes of the same effective user, at most
 //! [`ANCESTRY_STEPS`], to the first process of another user, which is the
-//! top and is not inspected further. Each of these refuses as its own cause:
-//! a process of this user whose parent is 0, the first process of a separate
-//! PID namespace (an agent's sandbox, for example), where a host outside
-//! cannot be seen; a loop or a process that cannot be read or changes while
+//! top and is not inspected further. The strict hosted-caller proof refuses a
+//! process of this user whose parent is 0. The negative host probe can retain
+//! the prefix at a verified PID namespace init. A loop or a process that cannot be read or changes while
 //! it is read; a missing birth anywhere on the chain (the top included); and
 //! a chain that reaches the bound without the top. A recorded host matches an
 //! ancestor by process ID and birth; a birth that differs is not that host,
@@ -58,6 +57,7 @@
 //! host's tree (a double fork, setsid, a background job whose shell exits) is
 //! adopted by the user's service manager and is outside this check: the
 //! reparenting limit.
+use super::super::PidNamespace;
 use crate::state::repositories::directory::Directory;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -159,7 +159,7 @@ impl Refusal {
             Refusal::UnreadableAncestry => format!(
                 "Cannot complete the check for a DeepSeek agent host above this command: a process between it and the top of this user's processes cannot be read or changed while it was read; {THIS}."
             ),
-            Refusal::IsolatedPidNamespace => "This command runs inside a separate process namespace (for example an agent's sandbox), so a DeepSeek agent host outside it cannot be seen; hgs commands that need the caller proof must run outside that sandbox, or with the agent's private process namespace turned off.".to_owned(),
+            Refusal::IsolatedPidNamespace => super::super::NAMESPACE_REFUSAL.into(),
         }
     }
 }
@@ -637,9 +637,18 @@ pub(super) struct Ancestor {
 /// a birth read for every process on it, the top included. A chain that
 /// reaches the bound without the top is a refusal, never a top.
 pub(super) fn walk(
+    pid: u32,
+    inspect: impl FnMut(u32) -> Result<Inspection, ()>,
+) -> Result<Vec<Ancestor>, Refusal> {
+    walk_to_boundary(pid, inspect, || None).map(|(chain, _)| chain)
+}
+
+/// Inspect the visible prefix up to another user or a positively verified PID 1.
+pub(super) fn walk_to_boundary(
     mut pid: u32,
     mut inspect: impl FnMut(u32) -> Result<Inspection, ()>,
-) -> Result<Vec<Ancestor>, Refusal> {
+    namespace_init: impl Fn() -> Option<PidNamespace>,
+) -> Result<(Vec<Ancestor>, Option<PidNamespace>), Refusal> {
     let mut read = |pid| inspect(pid).map_err(|()| Refusal::UnreadableAncestry);
     let mut chain: Vec<Ancestor> = Vec::new();
     let mut current = read(pid)?;
@@ -648,14 +657,26 @@ pub(super) fn walk(
             return Err(Refusal::UnreadableAncestry);
         };
         let parent = identity.parent;
-        if parent == 0 {
-            return Err(Refusal::IsolatedPidNamespace);
-        }
         if chain.iter().any(|row| row.pid == pid) || parent == pid {
             return Err(Refusal::UnreadableAncestry);
         }
         if identity.birth.is_none() {
             return Err(Refusal::UnreadableBirth(pid));
+        }
+        if parent == 0 {
+            if pid != 1 {
+                return Err(Refusal::IsolatedPidNamespace);
+            }
+            let namespace = namespace_init().ok_or(Refusal::IsolatedPidNamespace)?;
+            if !matches!(read(pid)?, Inspection::Own(ref now) if *now == identity) {
+                return Err(Refusal::UnreadableAncestry);
+            }
+            chain.push(Ancestor {
+                pid,
+                identity,
+                top: false,
+            });
+            return Ok((chain, Some(namespace)));
         }
         let next = read(parent)?;
         let top = matches!(next, Inspection::Foreign);
@@ -664,7 +685,7 @@ pub(super) fn walk(
         }
         chain.push(Ancestor { pid, identity, top });
         if top {
-            return Ok(chain);
+            return Ok((chain, None));
         }
         pid = parent;
         current = next;
@@ -672,8 +693,24 @@ pub(super) fn walk(
     Err(Refusal::AncestryBound)
 }
 
-/// The chain as it was walked: each process unchanged, and the top's parent
-/// still another user's.
+/// Require PID 1 to be in this process's kernel PID namespace.
+pub(super) fn namespace_init() -> Option<PidNamespace> {
+    #[cfg(target_os = "linux")]
+    {
+        // A procfs mounted by an outer PID namespace is the wrong process view.
+        let self_pid = std::fs::read_link("/proc/self").ok()?;
+        if self_pid != Path::new(&std::process::id().to_string()) {
+            return None;
+        }
+        let namespace = PidNamespace::of("/proc/self/ns/pid")?;
+        namespace.contains(1).then_some(namespace)
+    }
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+/// The chain as it was walked: each process unchanged, and a foreign top's
+/// parent still another user's.
 pub(super) fn unchanged(
     chain: &[Ancestor],
     mut inspect: impl FnMut(u32) -> Result<Inspection, ()>,

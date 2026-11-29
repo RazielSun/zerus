@@ -585,6 +585,7 @@ fn in_flight(record: &Value, at: f64, receipt: impl FnOnce(&str) -> Option<Value
 /// checks must keep that proof for the same request.
 enum ProcessCheck {
     Legacy,
+    Namespace(dsh::PidNamespace, Option<(u32, String)>),
     #[cfg(target_os = "linux")]
     Verify,
     #[cfg(target_os = "linux")]
@@ -593,6 +594,10 @@ enum ProcessCheck {
 
 impl ProcessCheck {
     fn admit(&mut self, record: &Value) -> bool {
+        if let Self::Namespace(namespace, pin @ None) = self {
+            *pin = Self::namespace_process(*namespace, record);
+            return pin.is_some();
+        }
         #[cfg(target_os = "linux")]
         if matches!(self, Self::Verify) {
             let Some(witness) = native_readiness::witness(record) else {
@@ -607,6 +612,10 @@ impl ProcessCheck {
     fn recheck(&self, record: &Value) -> bool {
         match self {
             Self::Legacy => process_alive(record),
+            Self::Namespace(namespace, pin) => {
+                pin.is_some()
+                    && Self::namespace_process(*namespace, record).as_ref() == pin.as_ref()
+            }
             #[cfg(target_os = "linux")]
             Self::Verify => false,
             #[cfg(target_os = "linux")]
@@ -614,9 +623,28 @@ impl ProcessCheck {
         }
     }
 
+    fn namespace_process(namespace: dsh::PidNamespace, record: &Value) -> Option<(u32, String)> {
+        if !matches!(string(record, "agent"), "claude" | "codex" | "kimi")
+            || record["state"] == "archived"
+            || effort::pending_applies(record)
+        {
+            return None;
+        }
+        let pid = u32::try_from(record["pid"].as_u64()?).ok()?;
+        let identity = crate::platform::process_identity(pid)?;
+        if !namespace.contains(pid)
+            || !hook_caller::native_alive(record)
+            || crate::platform::process_identity(pid).as_ref() != Some(&identity)
+        {
+            return None;
+        }
+        Some((pid, identity.birth))
+    }
+
     fn pinned(&self) -> bool {
         match self {
             Self::Legacy => false,
+            Self::Namespace(..) => true,
             #[cfg(target_os = "linux")]
             Self::Verify => false,
             #[cfg(target_os = "linux")]
@@ -1777,6 +1805,14 @@ pub(super) fn safe_filename(name: &str, index: usize) -> String {
 }
 
 pub(super) fn dispatch(args: &[String]) -> Result<i32> {
+    dispatch_with(args, ProcessCheck::Legacy)
+}
+
+pub(super) fn dispatch_in_namespace(args: &[String], namespace: dsh::PidNamespace) -> Result<i32> {
+    dispatch_with(args, ProcessCheck::Namespace(namespace, None))
+}
+
+fn dispatch_with(args: &[String], process: ProcessCheck) -> Result<i32> {
     let mode = match args {
         [_, json] if json == "--json" => SendMode::Ordinary,
         [_, outcome, json] if outcome == "--delivery-outcome-v2" && json == "--json" => SendMode::TerminalOutcome,
@@ -1786,7 +1822,12 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
         [_, native, json] if native == "--when-native-accepts" && json == "--json" => SendMode::DesktopNativeAccept,
         _ => return Err("usage: hgs send <session> --json (JSON from stdin)".into()),
     };
-    dispatch_send(&args[0], mode, ProcessCheck::Legacy)
+    if matches!(process, ProcessCheck::Namespace(..))
+        && !matches!(mode, SendMode::Ordinary | SendMode::TerminalOutcome)
+    {
+        return Err(dsh::NAMESPACE_REFUSAL.into());
+    }
+    dispatch_send(&args[0], mode, process)
 }
 
 #[cfg(target_os = "linux")]
@@ -2505,6 +2546,56 @@ fn end_typing(name: &str, record: &Value, request_id: &str, submitted_at: f64, r
     }
 }
 
+/// Namespace admission applies before receipt replay as well as before input.
+fn check_namespace_request(
+    name: &str,
+    request: &Request,
+    process: &mut ProcessCheck,
+) -> Result<()> {
+    if !matches!(process, ProcessCheck::Namespace(..)) {
+        return Ok(());
+    }
+    if request.only_when_idle || !request.expected_compaction_id.is_empty() {
+        return Err(dsh::NAMESPACE_REFUSAL.into());
+    }
+    expect(
+        name,
+        &request.expected_run_id,
+        &request.expected_conversation_id,
+    )?;
+    let record = read_selected_metadata(name)?;
+    // The receipt gate still decides first-message acknowledgement replay
+    // after that run binds its conversation. A new offer checks exact equality.
+    if string(&record, "run_id") != request.expected_run_id
+        || (!request.expected_conversation_id.is_empty()
+            && string(&record, "conversation_id") != request.expected_conversation_id)
+    {
+        return Err("session identity changed; refresh before sending".into());
+    }
+    if effort::pending_applies(&record) {
+        return Err("Apply pending model or effort settings in Terminal before sending from this process namespace".into());
+    }
+    if !process.admit(&record) {
+        return Err(
+            "Cannot verify the live target in this process namespace; nothing was sent".into(),
+        );
+    }
+    Ok(())
+}
+
+fn recheck_namespace_target(name: &str, request: &Request, process: &ProcessCheck) -> Result<()> {
+    if matches!(process, ProcessCheck::Namespace(..)) {
+        let record = read_selected_metadata(name)?;
+        if string(&record, "run_id") != request.expected_run_id
+            || string(&record, "conversation_id") != request.expected_conversation_id
+            || !process.recheck(&record)
+        {
+            return Err("the target changed in this process namespace".into());
+        }
+    }
+    Ok(())
+}
+
 fn submit_core(
     name: &str,
     input: &[u8],
@@ -2528,6 +2619,7 @@ fn submit_core(
         .join("input_receipts")
         .join(format!("{request_id}.json"));
     let mut guard = Some(lock(None).map_err(unknown)?);
+    check_namespace_request(name, &request, &mut process).map_err(unknown)?;
     if terminal_outcome {
         if let Some(value) = outcome::duplicate(&root, name, &request, &digest) {
             return Err(Failure::TerminalRefusal(value));
@@ -2907,6 +2999,7 @@ fn submit_core(
         if string(&record, "agent") == "kimi" && mode == SendMode::DesktopNativeAccept {
             mode.check_send_gate(&record).map_err(Gate::reason)?;
         }
+        recheck_namespace_target(name, &request, &process)?;
         pasted_at = now();
         terminal.paste(&buffer, pane, backend::Paste::Composer)?;
         deadline = std::time::Instant::now() + settle::WINDOW;
@@ -2962,6 +3055,7 @@ fn submit_core(
         if request.only_when_idle && !mode.idle_input_ready(&read(name)?) {
             return Err("The agent began work before the team reminder could be submitted.".into());
         }
+        recheck_namespace_target(name, &request, &process)?;
         let codex_activity = matches!(origin, Origin::Person)
             .then(|| acceptance::codex_terminal::BeforeEnter::capture(&record))
             .flatten();

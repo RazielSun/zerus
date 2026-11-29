@@ -1,6 +1,6 @@
 //! Negative caller evidence for resident DeepSeek hosts that have no matching
 //! native record. Nothing here adopts a host or reconstructs call authority.
-use super::super::HostCheck;
+use super::super::{HostCheck, PidNamespace};
 use super::{argv, recorded};
 use recorded::{Ancestor, Host, Recorded, Refusal};
 use std::{io::Read, path::Path};
@@ -16,6 +16,7 @@ pub(crate) fn check() -> HostCheck {
         &recorded::observable_records(),
         recorded::recorded_hosts,
         recorded::inspect,
+        recorded::namespace_init,
         argv::read,
         |chain| recorded::host_by_process(chain, &state, argv::read),
     )
@@ -26,22 +27,30 @@ fn check_with(
     observable: &[Recorded],
     records: impl FnOnce() -> Result<Vec<Recorded>, Refusal>,
     inspect: impl Fn(u32) -> Result<recorded::Inspection, ()>,
+    namespace_init: impl Fn() -> Option<PidNamespace>,
     read: impl FnMut(u32) -> Option<Vec<Vec<u8>>>,
     process: impl FnOnce(&[Ancestor]) -> Option<Host>,
 ) -> HostCheck {
     let decide = || -> Result<HostCheck, Refusal> {
-        let chain = recorded::walk(pid, &inspect)?;
-        if detect(observable, &chain, read, native_host, || {
-            recorded::unchanged(&chain, &inspect)
-        })? {
+        let (chain, namespace) = recorded::walk_to_boundary(pid, &inspect, &namespace_init)?;
+        let recheck = || {
+            recorded::unchanged(&chain, &inspect)?;
+            if namespace.is_some() && namespace != namespace_init() {
+                return Err(Refusal::UnreadableAncestry);
+            }
+            Ok(())
+        };
+        if detect(observable, &chain, read, native_host, recheck)? {
             return Ok(HostCheck::Unregistered);
         }
         let found = recorded::observe(records(), &chain, process);
-        recorded::unchanged(&chain, inspect)?;
-        Ok(match found {
-            Ok(None) => HostCheck::Outside,
-            Ok(Some(_)) => HostCheck::Under,
-            Err(refusal) => HostCheck::Unverified(refusal.sentence()),
+        recheck()?;
+        Ok(match (found, namespace) {
+            (Ok(None), Some(namespace)) => HostCheck::NamespaceBoundary(namespace),
+            (Ok(None), None) => HostCheck::Outside,
+            (Ok(Some(_)), _) => HostCheck::Under,
+            (Err(refusal), Some(_)) => return Err(refusal),
+            (Err(refusal), None) => HostCheck::Unverified(refusal.sentence()),
         })
     };
     decide().unwrap_or_else(|refusal| HostCheck::UnverifiedAncestry(refusal.sentence()))
