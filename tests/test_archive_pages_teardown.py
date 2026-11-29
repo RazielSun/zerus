@@ -70,7 +70,12 @@ class ArchiveTeardown(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError,'not EOF'):case.tearDown()
         case.doCleanups();self.assertTrue(case.root.exists())
         self.remove_stand_in_root(case)
-    def test_a_helper_paused_before_admission_cannot_outlive_cleanup(self):
+    @unittest.skipUnless(sys.platform.startswith('linux'),'Certified listing activation is Linux-only')
+    def test_a_certified_helper_paused_before_admission_cannot_outlive_cleanup(self):
+        self.paused_helper('certified')
+    def test_an_archive_helper_paused_before_admission_cannot_outlive_cleanup(self):
+        self.paused_helper('archive')
+    def paused_helper(self,kind):
         case=self.case()
         with tempfile.TemporaryDirectory(prefix='zerus-archive-barrier-') as tmp:
             library=Path(tmp)/('pause.dylib' if sys.platform=='darwin' else 'pause.so')
@@ -82,9 +87,18 @@ class ArchiveTeardown(unittest.TestCase):
             case.env['DYLD_INSERT_LIBRARIES' if sys.platform=='darwin' else 'LD_PRELOAD']=str(library)
             thread=None;finished=threading.Event();waiting=threading.Event();errors=[]
             try:
-                result=case.command([str(pages.HGS),'listing-index','enable'],env=case.env,
-                                    pass_fds=(ready_writer,release_reader),capture_output=True,text=True,timeout=20)
-                self.assertEqual(result.returncode,0,result.stderr)
+                if kind=='certified':
+                    result=case.command([str(pages.HGS),'listing-index','enable'],env=case.env,
+                                        pass_fds=(ready_writer,release_reader),capture_output=True,text=True,timeout=20)
+                    self.assertEqual(result.returncode,0,result.stderr)
+                else:
+                    case.record(0)
+                    pages.fcntl.flock(case.launch,pages.fcntl.LOCK_UN)
+                    result=case.command([str(pages.HGS),'archives','--json','--bounded'],input='{}',env=case.env,
+                                        pass_fds=(ready_writer,release_reader),capture_output=True,text=True,timeout=20)
+                    self.assertNotEqual(result.returncode,0,'The cold reader must leave bootstrap to its real helper')
+                    self.assertEqual(result.stdout,'')
+                    self.assertIn('coverage is incomplete',result.stderr)
                 os.close(ready_writer);ready_writer=None
                 os.close(release_reader);release_reader=None
                 self.assertTrue(pages.select.select([ready],[],[],10)[0],'Real helper never reached its pre-entry barrier')

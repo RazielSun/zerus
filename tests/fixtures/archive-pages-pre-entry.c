@@ -1,4 +1,4 @@
-/* Private test barrier before a real listing helper enters Rust or its lease. */
+/* Private test barrier before an owned helper enters Rust or its lease. */
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,11 +9,16 @@
 #include <fcntl.h>
 #endif
 
+static int worker_name(const char *name) {
+    return !strcmp(name, "listing-metadata-worker") ||
+           !strcmp(name, "archive-catalog-worker");
+}
+
 static int is_worker(void) {
 #if defined(__APPLE__)
     char **args = *_NSGetArgv();
     return *_NSGetArgc() >= 3 && !strcmp(args[1], "__state") &&
-           !strcmp(args[2], "listing-metadata-worker");
+           worker_name(args[2]);
 #else
     char args[4096] = {0};
     int fd = open("/proc/self/cmdline", O_RDONLY);
@@ -24,7 +29,7 @@ static int is_worker(void) {
     char *first = args + strlen(args) + 1;
     if (first >= args + n || strcmp(first, "__state")) return 0;
     char *second = first + strlen(first) + 1;
-    return second < args + n && !strcmp(second, "listing-metadata-worker");
+    return second < args + n && worker_name(second);
 #endif
 }
 
