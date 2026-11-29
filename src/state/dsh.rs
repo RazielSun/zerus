@@ -18,6 +18,8 @@ use std::{
 
 #[cfg(unix)]
 pub(in crate::state) mod host_identity;
+#[cfg(target_os = "linux")]
+mod pid_namespace;
 #[cfg(unix)]
 mod shell_identity;
 pub(crate) mod witness;
@@ -72,17 +74,10 @@ pub(crate) enum HostCheck {
 pub(crate) struct PidNamespace(u64, u64);
 
 impl PidNamespace {
-    #[cfg(target_os = "linux")]
-    fn of(path: impl AsRef<std::path::Path>) -> Option<Self> {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = fs::metadata(path).ok()?;
-        Some(Self(metadata.dev(), metadata.ino()))
-    }
-
     pub(super) fn contains(self, _pid: u32) -> bool {
         #[cfg(target_os = "linux")]
         {
-            Self::of(format!("/proc/{_pid}/ns/pid")) == Some(self)
+            pid_namespace::process(_pid) == Some(self)
         }
         #[cfg(not(target_os = "linux"))]
         false

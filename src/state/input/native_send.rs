@@ -817,6 +817,9 @@ mod tests {
         let namespace_recheck = "        recheck_namespace_target(name, &request, &process)?;\n";
         assert_eq!(original.matches(namespace_recheck).count(), 2);
         original = original.replace(namespace_recheck, "");
+        let local_origin = "Origin::Person | Origin::NamespaceLocal | Origin::Answer";
+        assert_eq!(original.matches(local_origin).count(), 2);
+        original = original.replace(local_origin, "Origin::Person | Origin::Answer");
         // Project away only the ordinary Linux launch proof and its extra
         // checks. The pre-existing composer, receipt and Enter seal remains.
         for (new, prior) in [

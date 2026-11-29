@@ -185,6 +185,9 @@ fn checked_record_gate(
         true,
         process,
     )?;
+    if matches!(process, ProcessCheck::Namespace(..)) {
+        namespace_ordinary_input(&record)?;
+    }
     compact_context::check_continuation(&record, &request.expected_compaction_id)?;
     if mode == SendMode::DesktopNativeAccept && !supports_native_accept(&record) {
         return Err("This session does not support guarded native terminal Send".into());
@@ -1913,7 +1916,12 @@ fn dispatch_send(
             return Ok(0);
         }
     }
-    match submit_core(name, &input, Origin::Person, true, mode, None, process) {
+    let origin = if matches!(process, ProcessCheck::Namespace(..)) {
+        Origin::NamespaceLocal
+    } else {
+        Origin::Person
+    };
+    match submit_core(name, &input, origin, true, mode, None, process) {
         Ok(receipt) => { println!("{receipt}"); Ok(0) }
         Err(Failure::TerminalRefusal(value)) => {
             println!("{value}");
@@ -2230,6 +2238,8 @@ pub(super) fn submit(name: &str, input: &[u8], recovery_id: Option<&str>) -> Res
 #[derive(Clone, Copy)]
 enum Origin<'a> {
     Person,
+    /// Exact local terminal input with the caller outside the visible prefix unknown.
+    NamespaceLocal,
     Answer,
     TechnicalReview,
     Recovery(&'a str),
@@ -2583,6 +2593,16 @@ fn check_namespace_request(
     Ok(())
 }
 
+fn namespace_ordinary_input(record: &Value) -> Result<()> {
+    if recovery::job_active(record) {
+        return Err("Automatic recovery owns the next input. Wait for it to finish or stop it in Zerus.".into());
+    }
+    if kimi_expiry::decision(record).is_some() {
+        return Err("Kimi needs pre-send compaction. Open Terminal and compact before sending.".into());
+    }
+    Ok(())
+}
+
 fn recheck_namespace_target(name: &str, request: &Request, process: &ProcessCheck) -> Result<()> {
     if matches!(process, ProcessCheck::Namespace(..)) {
         let record = read_selected_metadata(name)?;
@@ -2592,6 +2612,7 @@ fn recheck_namespace_target(name: &str, request: &Request, process: &ProcessChec
         {
             return Err("the target changed in this process namespace".into());
         }
+        namespace_ordinary_input(&record)?;
     }
     Ok(())
 }
@@ -2707,7 +2728,7 @@ fn submit_core(
     match origin {
         Origin::Recovery(id) => recovery::check_submission(&record, id).map_err(|e| refused(typed, e))?,
         Origin::KeepWarm(id) => keep_warm::check_submission(&record, id).map_err(|e| refused(typed, e))?,
-        Origin::Person | Origin::Answer | Origin::TechnicalReview => {}
+        Origin::Person | Origin::NamespaceLocal | Origin::Answer | Origin::TechnicalReview => {}
     }
     mode.check_send_gate(&record).map_err(|gate| gated(typed, gate))?;
     let attachments_root = root.join("attachments");
@@ -2840,7 +2861,7 @@ fn submit_core(
     let checked = match origin {
         Origin::Recovery(id) => read(name).and_then(|record| recovery::check_submission(&record, id)),
         Origin::KeepWarm(id) => read(name).and_then(|record| keep_warm::check_submission(&record, id)),
-        Origin::Person | Origin::Answer | Origin::TechnicalReview => Ok(()),
+        Origin::Person | Origin::NamespaceLocal | Origin::Answer | Origin::TechnicalReview => Ok(()),
     };
     if let Err(error) = checked {
         cleanup();

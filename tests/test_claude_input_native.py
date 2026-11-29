@@ -207,6 +207,22 @@ class NativeClaudeInput(unittest.TestCase):
             self.assertNotEqual(remote.returncode, 0)
             self.assertIn(namespace_reason, remote.stderr)
             self.assertNotIn('ssh', remote.stdout)
+            for client in ('local', 'fixture-peer'):
+                refused = call('--client', client, 'send', self.name, '--json', payload=negative)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(namespace_reason, refused.stderr)
+            job = self.state / 'recovery/jobs' / self.record_path.name
+            job.parent.mkdir(parents=True)
+            original_job = json.dumps(dict(state='waiting', identity=[self.run_id, self.conversation_id]))
+            job.write_text(original_job)
+            recovery_input = self.payload(text='Input must not replace automatic recovery.')
+            refused = call('send', self.name, '--json', payload=recovery_input)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn('Automatic recovery owns the next input', refused.stderr)
+            fixtures.InputTransport.assert_refusal(self, recovery_input)
+            self.assertEqual(job.read_text(), original_job)
+            self.assertEqual(self.accepted(recovery_input['text']), 0)
+            job.unlink()
             wrong_run = dict(negative, expected_run_id=self.conversation_id)
             stale = call('send', self.name, '--json', payload=wrong_run)
             self.assertNotEqual(stale.returncode, 0)
@@ -365,7 +381,8 @@ class NativeClaudePidNamespace(unittest.TestCase):
         # Keep a shell as PID 1 with the fixture and all its processes below it.
         command = [*isolation, '/bin/sh', '-c', '"$@"; result=$?; exit "$result"', 'fixture',
                    sys.executable, '-m', 'unittest',
-                   'test_claude_input_native.NativeClaudeInput.test_native_identity_send_and_its_pinned_claude_hook']
+                   'test_claude_input_native.NativeClaudeInput.test_native_identity_send_and_its_pinned_claude_hook',
+                   'test_kimi_expiry.KimiExpiry.test_namespace_send_cannot_start_pre_send_compaction']
         outcome = subprocess.run(command, cwd=Path(__file__).parent,
                                  env=dict(os.environ, HGS_TEST_WHOLE_PID_NAMESPACE='1'),
                                  capture_output=True, text=True, timeout=70)

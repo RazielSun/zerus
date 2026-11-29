@@ -697,13 +697,7 @@ pub(super) fn walk_to_boundary(
 pub(super) fn namespace_init() -> Option<PidNamespace> {
     #[cfg(target_os = "linux")]
     {
-        // A procfs mounted by an outer PID namespace is the wrong process view.
-        let self_pid = std::fs::read_link("/proc/self").ok()?;
-        if self_pid != Path::new(&std::process::id().to_string()) {
-            return None;
-        }
-        let namespace = PidNamespace::of("/proc/self/ns/pid")?;
-        namespace.contains(1).then_some(namespace)
+        super::super::pid_namespace::local_init()
     }
     #[cfg(not(target_os = "linux"))]
     None
