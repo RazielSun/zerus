@@ -2035,6 +2035,16 @@ class Lifecycle(Harness):
     def test_wrapper_named_hgs_executable_keeps_one_hook_entry_per_event(self):
         # zerus-s3wax: an HGS_EXECUTABLE that is not named hgs (a wrapper) must
         # still recognise its own entries, so a later launch adds none.
+        source_launcher = REPO / "hgs"
+        if HGS != source_launcher:
+            # CI normally invokes the binary directly. Put the real source
+            # launcher in front of it without touching the checkout's target.
+            launcher = self.root / "source" / "hgs"
+            debug = launcher.parent / "target" / "debug"
+            debug.mkdir(parents=True)
+            shutil.copy2(source_launcher, launcher)
+            (debug / "hgs").symlink_to(HGS)
+            self.enterContext(mock.patch(f"{__name__}.HGS", launcher))
         wrapper = self.bin / "hgs-wrapper"
         log = self.root / "wrapper-hooks"
         wrapper.write_text(f"""#!/usr/bin/env python3
