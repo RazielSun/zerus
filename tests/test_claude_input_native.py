@@ -348,27 +348,50 @@ class NativeClaudeTallInput(NativeClaudeInput):
 
     def test_typing_during_inline_paste_settle_never_submits_mixed_input(self):
         text = 'Deliver only this fixture.'
+        self.assert_an_inline_edit_stays_in_the_composer(text, text)
+
+    def test_typing_after_an_inline_image_caption_never_submits_mixed_input(self):
+        text = self.short_image_paste()
+        self.assert_an_inline_edit_stays_in_the_composer(text, '[Image #1]Look at this.')
+
+    def test_a_short_image_caption_is_submitted_once(self):
+        payload = self.payload(text=self.short_image_paste())
+        before = len(self.native_requests)
+        receipt = self.send(payload)
+        self.assertEqual(receipt['status'], 'submitted')
+        self.wait_for(lambda: len(self.native_requests) > before)
+        self.assertEqual(self.send(payload), receipt)
+        self.assertEqual(len(self.native_requests), before + 1)
+
+    def short_image_paste(self):
+        from test_busy_input_native import screenshot_png
+
+        image = self.root / 'private-caption-fixture.png'
+        image.write_bytes(screenshot_png(0, 64, 48))
+        return f'{image}\nLook at this.'
+
+    def assert_an_inline_edit_stays_in_the_composer(self, text, displayed):
         suffix = ' Extra input from the terminal.'
-        mixed = text + suffix
+        mixed = displayed + suffix
         terminal = [fixtures.TMUX, '-S', str(self.socket), '-f', '/dev/null']
         calls = self.root / 'inline-paste-calls'
         self.script('tmux', f'#!{sys.executable}\n'
                     f'TERMINAL = {terminal!r}\nPANE = {self.pane!r}\nCALLS = {str(calls)!r}\n'
-                    f'TEXT = {text!r}\nSUFFIX = {suffix!r}\n'
+                    f'DISPLAYED = {displayed!r}\nSUFFIX = {suffix!r}\n'
                     + r'''import os, subprocess, sys, time
 
 args = sys.argv[1:]
 if args[0] == 'paste-buffer':
     subprocess.run(TERMINAL + args, check=True)
     capture = TERMINAL + ['capture-pane', '-p', '-t', PANE]
-    for expected in (TEXT, TEXT + SUFFIX):
+    for expected in (DISPLAYED, DISPLAYED + SUFFIX):
         deadline = time.monotonic() + 2
         while not any(row.startswith('❯') and row[1:].strip() == expected
                       for row in subprocess.check_output(capture, text=True).splitlines()):
             if time.monotonic() >= deadline:
                 raise RuntimeError('Expected inline composer text: ' + expected)
             time.sleep(.01)
-        if expected == TEXT:
+        if expected == DISPLAYED:
             subprocess.run(TERMINAL + ['send-keys', '-t', PANE, '-l', SUFFIX], check=True)
     with open(CALLS, 'a') as log:
         log.write('paste and terminal edit\n')
@@ -387,16 +410,21 @@ os.execv(TERMINAL[0], TERMINAL + args)
         error = result.stderr
         self.assertTrue(calls.exists(), error + '\n' + self.screen())
         self.assertEqual(calls.read_text().splitlines(), ['paste and terminal edit'],
-                         f'Mixed transcript rows: {self.accepted(mixed)}\n{error}')
+                         f'Mixed text transcript rows: {self.accepted(mixed)}; '
+                         f'model calls: {len(self.native_requests) - requests}\n{error}')
         self.assertIn('no Enter was pressed', error)
         self.assertIn(mixed, error)
         self.assertRegex(self.screen(), r'(?m)^❯\s+' + re.escape(mixed) + r'\s*$')
         self.assertEqual((self.accepted(text), self.accepted(mixed)), (0, 0))
         self.assertEqual(len(self.native_requests), requests)
         receipt = self.state / 'input_receipts' / (original['request_id'] + '.json')
-        self.assertEqual(json.loads(receipt.read_text())['delivery'], 'uncertain')
+        recorded = receipt.read_bytes()
+        value = json.loads(recorded)
+        self.assertEqual((value['request_id'], value['status'], value['delivery']),
+                         (original['request_id'], 'in_progress', 'uncertain'))
         self.send(original, success=False)
         self.assertEqual(calls.read_text().splitlines(), ['paste and terminal edit'])
+        self.assertEqual(receipt.read_bytes(), recorded)
 
     def test_an_inline_paste_with_combining_text_is_confirmed_once(self):
         text = 'Compare coffee ☕️ with the café menu.'

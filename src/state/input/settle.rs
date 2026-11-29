@@ -264,23 +264,49 @@ fn inline_paste(pasted: &str, shown: &[String], first: usize, width: usize, curs
         && pasted.split('\n').eq(shown.iter().map(String::as_str))
 }
 
-/// Native paste placeholders only expose the rendering, not the source bytes.
-fn opaque_paste(pasted: &str, rows: &[String]) -> bool {
+/// Claude moves standalone image paths to the front as numbered placeholders.
+/// A collapsed text marker is opaque. Any visible caption comes from the
+/// staged paste, with the image paths and empty lines removed as Claude does.
+fn rendered_paste(pasted: &str, rows: &[String]) -> Option<String> {
     fn number(text: &str) -> bool {
         !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
     }
 
-    let collapsed_text = rows.first()
-        .filter(|_| rows.len() == 1)
-        .and_then(|row| row.strip_prefix("[Pasted text #")?.strip_suffix(']'))
+    let shown = rows.join(" ");
+    let mut rest = shown.as_str();
+    if rest.starts_with("[Image #") {
+        let images = pasted.lines().filter(|line| image_path(line)).count();
+        for index in 0..images {
+            if index != 0 {
+                rest = rest.strip_prefix(' ')?;
+            }
+            let (id, tail) = rest.strip_prefix("[Image #")?.split_once(']')?;
+            if !number(id) {
+                return None;
+            }
+            rest = tail;
+        }
+    }
+    let collapsed = rest
+        .strip_prefix("[Pasted text #")
+        .and_then(|marker| marker.strip_suffix(']'))
         .is_some_and(|marker| marker.split_once(" +").map_or_else(
             || number(marker),
             |(id, lines)| number(id) && lines.strip_suffix(" lines").is_some_and(number),
         ));
-    collapsed_text || (pasted.lines().any(image_path)
-        && rows.first()
-            .and_then(|row| row.strip_prefix("[Image #")?.split_once(']'))
-            .is_some_and(|(id, _)| number(id)))
+    if collapsed {
+        return Some(shown);
+    }
+    let images = shown.len() - rest.len();
+    if images == 0 {
+        return None;
+    }
+    let caption = pasted
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !image_path(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some(format!("{}{caption}", &shown[..images]))
 }
 
 /// Claude Code's composer rows for `text`, `columns` cells wide (2.1.326, its
@@ -516,7 +542,9 @@ fn settled(terminal: &dyn backend::TerminalBackend, claim: &backend::InputClaim,
         Some(View::Scrolled(view)) => view.holds(pasted, x, y),
         Some(View::Whole { rows, first, width, below }) => below == Some(0)
             && !composer_empty_for_model(claim.agent, &screen, x, y, None)
-            && (opaque_paste(pasted, &rows) || inline_paste(pasted, &rows, first, width, (x, y))),
+            && (inline_paste(pasted, &rows, first, width, (x, y))
+                || rendered_paste(pasted, &rows)
+                    .is_some_and(|rendered| inline_paste(&rendered, &rows, first, width, (x, y)))),
         None => !composer_empty_for_model(claim.agent, &screen, x, y, None),
     };
     let shown = text.clone().filter(|_| !pasting(&screen) && holds);
@@ -1072,13 +1100,17 @@ mod tests {
         // zerus-iitw8: empty with Pasting… first, then the placeholders.
         let pasted = "/tmp/first.png\n/tmp/second.png\nmessage";
         let pasting_frame = (screen("", "Pasting…"), 2, 2);
-        let settled = (screen(SETTLED, "paste again to expand"), 50, 2);
-        let frames = Frames::new(vec![pasting_frame.clone(), pasting_frame.clone(), pasting_frame, settled]);
+        let settled = (
+            screen(SETTLED, "paste again to expand").replace(&rule(), &"─".repeat(80)),
+            GUTTER + SETTLED.len(),
+            2,
+        );
+        let frames = Frames::new(vec![pasting_frame.clone(), pasting_frame.clone(), pasting_frame, settled.clone()]);
         let start = Instant::now();
         assert_eq!(settle(&frames, &claim(), pasted, soon(3_000)), Ok(SETTLED.into()));
         assert!(start.elapsed() >= STABLE, "the settled text must hold for {STABLE:?}");
         // Even a composer settled from the first read holds for the whole window.
-        let frames = Frames::new(vec![(screen(SETTLED, "paste again to expand"), 50, 2)]);
+        let frames = Frames::new(vec![settled]);
         let start = Instant::now();
         assert_eq!(settle(&frames, &claim(), pasted, soon(3_000)), Ok(SETTLED.into()));
         assert!(start.elapsed() >= STABLE, "entered after {:?}", start.elapsed());
@@ -1199,10 +1231,22 @@ mod tests {
         assert!(still_tall(&frames, message, message));
         // The row after the blank one is part of the Enter fence.
         let changed = BLANK_SHORT.replace("Short third line", "Short other line");
-        let changed_frames = Frames::new(vec![(changed, 34, 21)]);
-        let changed_message = message.replace("Short third line", "Short other line");
-        assert_eq!(settled(&changed_frames, &claim(), message, false), Some((None, Some(changed_message.clone()))));
-        assert!(!still_tall(&changed_frames, message, &changed_message));
+        assert!(!still_tall(&Frames::new(vec![(changed, 34, 21)]), message, message));
+    }
+
+    #[test]
+    fn a_stable_inline_edit_never_becomes_the_enter_witness() {
+        let original = "Send the original.";
+        let edited = "Send the original. Extra draft.";
+        let frame = |text: &str| (screen(text, ""), GUTTER + text.len(), 2);
+        let clean = Frames::new(vec![frame(original)]);
+        assert_eq!(settle(&clean, &claim(), original, soon(1_000)), Ok(original.into()));
+        assert!(still(&clean, &claim(), original, original));
+
+        let changed = Frames::new(vec![frame(edited)]);
+        assert_eq!(settle(&changed, &claim(), original, soon(500)), Err(Some(edited.into())));
+        assert!(!still(&changed, &claim(), original, original));
+        assert!(!still(&changed, &claim(), original, edited));
     }
 
     #[test]
