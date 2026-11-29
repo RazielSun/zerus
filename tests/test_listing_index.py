@@ -228,6 +228,16 @@ class ListingIndex(unittest.TestCase):
         self.assertFalse((self.state/'listing-metadata/certified/index.sqlite3').exists())
         self.assertFalse(json.loads(self.call('listing-index','status','--json').stdout)['enabled'])
 
+    def test_an_unrelated_canonical_writer_still_refuses_the_listing(self):
+        self.saved(1)
+        self.ready()
+        (self.state / '.lock').touch(mode=0o600)
+        with (self.state / '.lock').open('rb') as writer:
+            fcntl.flock(writer, fcntl.LOCK_EX)
+            result = self.call('ls', '--json', '--local', '--no-archives')
+        self.assertEqual((result.returncode, result.stdout), (1, ''))
+        self.assertIn('Session listing is waiting for the canonical writer', result.stderr)
+
     def test_one_ordinary_listing_waits_for_the_cold_publisher(self):
         directory = self.state / "listing-metadata"
         directory.mkdir(mode=0o700)

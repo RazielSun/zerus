@@ -343,6 +343,25 @@ fn native_locator(
     ))
 }
 
+fn rename_pending(root: &Path) -> anyhow::Result<bool> {
+    match std::fs::read_dir(root.join("renames")) {
+        Ok(mut entries) => Ok(entries.next().transpose()?.is_some()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn rename_writer_active(root: &Path) -> anyhow::Result<bool> {
+    if !rename_pending(root)? {
+        return Ok(false);
+    }
+    let guard = checked(storage::lock_until(&root.join(".lock"), Instant::now()))?;
+    if guard.is_some() {
+        return Ok(false);
+    }
+    rename_pending(root)
+}
+
 pub(in crate::state) fn merge(
     mut value: Value,
     ids: &BTreeMap<String, String>,
@@ -814,9 +833,16 @@ pub(in crate::state) fn merge(
                 reader.verify_source(&source, &stamp)?;
             }
             if !reader.page_limit(cursor.as_ref(), 1)?.fresh {
-                return Err(PublicationPending(
-                    "Session listing changed before publication; no complete body returned",
-                ).into());
+                // The pinned generation predates an active rename. Return that
+                // observation and let the resident worker refresh after release;
+                // retrying would wait on the rename's own canonical writer.
+                if rename_writer_active(&root)? {
+                    worker::request(&root);
+                } else {
+                    return Err(PublicationPending(
+                        "Session listing changed before publication; no complete body returned",
+                    ).into());
+                }
             }
         } else {
             canonical.as_ref().unwrap().verify()?;
