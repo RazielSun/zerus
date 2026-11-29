@@ -363,6 +363,17 @@ class NativeClaudeTallInput(NativeClaudeInput):
         self.assertEqual(self.send(payload), receipt)
         self.assertEqual(len(self.native_requests), before + 1)
 
+    def test_an_eight_row_pane_still_submits_a_collapsed_two_line_paste(self):
+        self.tmux('resize-window', '-t', self.pane, '-y', '8')
+        self.wait_for(lambda: self.screen().rstrip().splitlines()[-2].strip() == '❯')
+        payload = self.payload(text='Short first line of the fixture.\nShort third line of the fixture.')
+        before = len(self.native_requests)
+        receipt = self.send(payload)
+        self.assertEqual((receipt['status'], receipt['native']), ('submitted', 'transcript'))
+        self.wait_for(lambda: len(self.native_requests) > before)
+        self.assertEqual(self.send(payload), receipt)
+        self.assertEqual(len(self.native_requests), before + 1)
+
     def short_image_paste(self):
         from test_busy_input_native import screenshot_png
 
