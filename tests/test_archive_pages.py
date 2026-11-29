@@ -83,6 +83,39 @@ class ArchivePages(unittest.TestCase):
             fcntl.flock(self.launch,fcntl.LOCK_EX)
     def command(self,*args,**kwargs):
         return self.custody.run(*args,**kwargs) if self.custody else subprocess.run(*args,**kwargs)
+    def warm_listing(self):
+        # Establish the complete ordinary reader before measuring warm I/O.
+        # Status readiness alone can precede the first complete observation;
+        # that observation may use the existing bounded publication retry.
+        deadline=time.monotonic()+20
+        def remaining():
+            left=deadline-time.monotonic()
+            self.assertGreater(left,0,'Private listing did not become ready before measurement')
+            return left
+        def status():
+            result=self.command([str(HGS),'listing-index','status'],env=self.env,
+                                capture_output=True,text=True,timeout=remaining())
+            self.assertEqual(result.returncode,0,result.stderr)
+            return json.loads(result.stdout)
+        initial=status()
+        self.assertIsInstance(initial.get('qualified'),bool)
+        if initial['qualified']:
+            result=self.command([str(HGS),'listing-index','enable'],env=self.env,
+                                capture_output=True,text=True,timeout=remaining())
+            self.assertEqual(result.returncode,0,result.stderr)
+            while True:
+                current=status()
+                self.assertIs(current['enabled'],True,current)
+                self.assertIs(current['qualified'],True,current)
+                if current['state']=='ready':break
+                if current['state']=='unavailable':
+                    self.assertEqual(current.get('reason'),'The session listing index is still being built. Try again shortly.',current)
+                else:self.assertEqual(current['state'],'building',current)
+        complete=self.command([str(HGS),'ls','--json','--local'],env=self.env,
+                              capture_output=True,text=True,timeout=remaining())
+        self.assertEqual(complete.returncode,0,complete.stderr)
+        self.assertIsInstance(json.loads(complete.stdout)['sessions'],list)
+        remaining()
     def cleanup_fixture(self):
         try:
             if self.cleanup_ready:
@@ -270,6 +303,7 @@ class ArchivePages(unittest.TestCase):
             argv=[str(HGS),'ls','--json','--local']
             trace=self.root/'listing.trace'
             if shutil.which('strace'):
+                self.warm_listing()
                 argv=['strace','-f','-qq','-e','trace=%file','-o',str(trace),*argv]
             result=self.command(argv,env=self.env,capture_output=True,text=True,timeout=120)
             self.assertEqual(result.returncode,0,result.stderr)
