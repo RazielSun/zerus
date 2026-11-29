@@ -91,6 +91,51 @@ describe("the Switch window", () => {
     expect(submit().disabled).toBe(true);
   });
 
+  it("keeps an unavailable account catalog blocked until an explicit retry succeeds", async () => {
+    vi.mocked(launchAccounts).mockRejectedValueOnce(new Error("synthetic catalog unavailable"));
+    await open();
+    expect(host.textContent).toContain("synthetic catalog unavailable");
+    expect(submit().disabled).toBe(true);
+    send();
+    expect(perform).not.toHaveBeenCalled();
+    host.querySelectorAll<HTMLButtonElement>("button").forEach((button) => { if (button.textContent === "Retry") button.click(); });
+    await flush();
+    expect(launchAccounts).toHaveBeenCalledTimes(2);
+    expect(host.textContent).not.toContain("synthetic catalog unavailable");
+    expect(submit().disabled).toBe(false);
+    send();
+    expect(perform).toHaveBeenCalledOnce();
+  });
+
+  it("blocks a failed account refresh instead of keeping stale choices writable", async () => {
+    await open();
+    vi.mocked(launchAccountRows).mockRejectedValueOnce(new Error("synthetic refresh unavailable"));
+    changed.forEach((listener) => listener("local")); await flush();
+    expect(host.textContent).toContain("synthetic refresh unavailable");
+    expect(submit().disabled).toBe(true);
+    send();
+    expect(perform).not.toHaveBeenCalled();
+  });
+
+  it("keeps an empty discovery rejection blocked with an explicit message", async () => {
+    vi.mocked(launchAccounts).mockRejectedValueOnce("");
+    await open();
+    expect(host.textContent).toContain("Accounts are unavailable.");
+    expect(submit().disabled).toBe(true);
+    send();
+    expect(perform).not.toHaveBeenCalled();
+  });
+
+  it("offers retry for an incomplete discovery answer that already reports an error", async () => {
+    vi.mocked(launchAccounts).mockResolvedValueOnce({ loaded: false, error: "synthetic incomplete discovery", profiles: [], groups: [] } as never);
+    await open();
+    expect(host.textContent).toContain("synthetic incomplete discovery");
+    expect([...host.querySelectorAll("button")].some((button) => button.textContent === "Retry")).toBe(true);
+    expect(submit().disabled).toBe(true);
+    send();
+    expect(perform).not.toHaveBeenCalled();
+  });
+
   it("waits for the accounts before it can switch", async () => {
     let answer!: (value: unknown) => void;
     vi.mocked(launchAccounts).mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }) as never);

@@ -26,15 +26,34 @@ export default function SwitchDialog(props: { row: ActionRow; close(): void }) {
   // the limits that tell which accounts are signed out, followed while open.
   const [groups, setGroups] = createSignal<Account[]>();
   const [error, setError] = createSignal("");
-  const arrived = (answer: LaunchAccounts) => { if (answer.loaded) { setGroups(answer.groups); setError(answer.error ?? ""); } };
+  let closed = false;
+  let generation = 0;
+  const failureText = (failure: unknown) => String(failure) || tr("Accounts are unavailable.");
+  const arrived = (answer: LaunchAccounts) => {
+    if (answer.error) { setGroups(answer.loaded ? answer.groups : []); setError(answer.error); }
+    else if (answer.loaded) { setGroups(answer.groups); setError(""); }
+  };
+  const loadAccounts = () => {
+    const currentGeneration = ++generation;
+    setGroups(undefined);
+    setError("");
+    void launchAccounts(props.row.computer, false, null).then(
+      (answer) => { if (!closed && generation === currentGeneration) arrived(answer); },
+      (failure) => { if (!closed && generation === currentGeneration) { setGroups([]); setError(failureText(failure)); } },
+    );
+  };
   onMount(() => {
     const computer = props.row.computer;
-    let closed = false;
     const stop = onLaunchAccountsChanged((changed) => {
-      if (changed === computer) void launchAccountRows(computer).then((answer) => { if (!closed) arrived(answer); }, () => {});
+      if (changed === computer) {
+        const currentGeneration = generation;
+        void launchAccountRows(computer).then(
+          (answer) => { if (!closed && generation === currentGeneration) arrived(answer); },
+          (failure) => { if (!closed && generation === currentGeneration) setError(failureText(failure)); },
+        );
+      }
     });
-    void launchAccounts(computer, false, null).then((answer) => { if (!closed) arrived(answer); },
-      (failure) => { if (!closed) { setGroups([]); setError(String(failure)); } });
+    loadAccounts();
     onCleanup(() => { closed = true; stop(); void launchAccountsClose(); });
   });
   const accounts = createMemo(() => switchAccounts(groups() ?? [], agent(), { agent: current, account: currentAccount }));
@@ -52,7 +71,7 @@ export default function SwitchDialog(props: { row: ActionRow; close(): void }) {
     : accounts().length ? accounts().map((a) => ({ value: a.id, label: a.signedOut ? tr("%1 (signed out)", a.label) : a.label, disabled: a.signedOut }))
     : [{ value: "", label: tr("Default account") }];
   const problem = () => tagProblem(tag());
-  const blocked = () => !!problem() || loading() || !!refusal();
+  const blocked = () => !!problem() || loading() || !!refusal() || !!error();
   const submit = (event: Event) => {
     event.preventDefault();
     if (blocked()) return;
@@ -77,6 +96,7 @@ export default function SwitchDialog(props: { row: ActionRow; close(): void }) {
         <div class="form-row"><label for="switch-account">{tr("Account")}</label>
           <Dropdown id="switch-account" class="field" value={account()} onChange={setAccount} options={accountOptions()} /></div>
         <Show when={refusal() || error()}><div class="hint dlg-error">{refusal() || error()}</div></Show>
+        <Show when={error()}><button type="button" class="btn" onClick={loadAccounts}>{tr("Retry")}</button></Show>
         <label class="check-row"><input type="checkbox" checked={archive()} onChange={(event) => setArchive(event.currentTarget.checked)} /> {tr("Archive original session")}</label>
       </div>
       <div class="dlg-foot"><span class="spacer" /><button type="button" class="btn" onClick={props.close}>{tr("Cancel")}</button>

@@ -781,6 +781,12 @@ pub fn invocation(
             tag,
             archive,
         } => {
+            if target.run_id.is_empty() || target.conversation_id.is_empty() {
+                return Err(crate::source!(
+                    "Refresh the session before switching its agent or account."
+                )
+                .into());
+            }
             if let Some(problem) = tag_problem(tag) {
                 return Err(problem.into());
             }
@@ -797,10 +803,13 @@ pub fn invocation(
             if !archive {
                 args.push("--keep".to_owned());
             }
-            if !target.run_id.is_empty() {
-                args.extend(["--expected-run-id".to_owned(), target.run_id.clone()]);
-            }
-            // The stop, the archive and the new launch, each bounded.
+            // The stop, archive and new launch keep this exact incarnation.
+            args.extend([
+                "--expected-run-id".to_owned(),
+                target.run_id.clone(),
+                "--expected-conversation-id".to_owned(),
+                target.conversation_id.clone(),
+            ]);
             (args, None, 90, 120, None)
         }
         Action::CompactContext => {
@@ -4038,6 +4047,15 @@ mod tests {
             tag: "next".into(),
             archive,
         };
+        for field in ["run", "conversation"] {
+            let mut missing = target("");
+            if field == "run" {
+                missing.run_id.clear();
+            } else {
+                missing.conversation_id.clear();
+            }
+            assert!(invocation(&missing, &switch(None, true), "u").is_err());
+        }
         let inv = invocation(&target(""), &switch(None, true), "u").unwrap();
         assert_eq!(
             inv.args,
@@ -4049,7 +4067,9 @@ mod tests {
                 "-n",
                 "next",
                 "--expected-run-id",
-                "run-1"
+                "run-1",
+                "--expected-conversation-id",
+                "conv-1"
             ]
         );
         assert_eq!(inv.stdin, None);
@@ -4068,7 +4088,9 @@ mod tests {
                 "next",
                 "--keep",
                 "--expected-run-id",
-                "run-1"
+                "run-1",
+                "--expected-conversation-id",
+                "conv-1"
             ]
         );
         let bad = Action::Switch {

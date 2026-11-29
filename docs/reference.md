@@ -3649,8 +3649,8 @@ another signed-in account when there is one. An agent without listed accounts
 uses its default account. Only an account Zerus has read as signed out is marked
 and cannot be chosen. The CLI is `hgs [@host] switch SESSION
 --agent claude|codex|kimi [--account ID] [-n TAG] [--keep] [--expected-run-id
-RUN]`. Unless `--keep`, the session is first stopped with the ordinary bounded
-pause (a busy agent refuses it and keeps running, and nothing changes) and
+RUN] [--expected-conversation-id ID]`. Unless `--keep`, the session is first
+stopped with the ordinary bounded pause (a busy agent refuses it and keeps running, and nothing changes) and
 archived. The new session then starts in the same folder through the ordinary
 launch, `hgs AGENT DIR -n TAG [--account ID] -d -- PROMPT`, so its account,
 permissions and model defaults apply as for any launch. Its first message names
@@ -3672,9 +3672,13 @@ is reused and a different one refuses. A native fork then starts there with the
 session's own recipe (model, permissions and folder stay) and the other
 account, named as `hgs fork` names it, and its Activity shows the earlier
 history as for any fork. The CLI reports `hgs: switched SESSION to TARGET with
-its conversation`. A conversation that cannot be copied falls back to the
-prompt launch above, and the CLI says why. Kimi accounts use the prompt. The
-session's own account is refused before anything changes.
+its conversation`. A missing or unlocatable source conversation found during
+preflight falls back to the prompt launch above, and the CLI says why. Unsafe files, conflicting
+copies and changes after preflight refuse; after archiving the error names the
+original archive to restore. Validation and copying stream at most 256 MiB per
+file within a ten-second operation deadline, with no-follow regular-file checks.
+Publication never replaces a destination that appears meanwhile. Kimi accounts
+use the prompt. The session's own account is refused before anything changes.
 
 <a id="fork-session"></a>
 
