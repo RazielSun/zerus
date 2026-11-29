@@ -2364,6 +2364,11 @@ const CALLBACK_PORT: u16 = 1455;
 /// local port is busy.
 const CALLBACK_FORWARD: [&str; 6] = ["-o", "ExitOnForwardFailure=no", "-o", "ControlPath=none", "-L", "1455:localhost:1455"];
 
+fn account_uses_terminal(args: &[String]) -> bool {
+    // With no operation, account lists the catalog.
+    matches!(args.first().map(String::as_str), Some("login" | "install"))
+}
+
 /// The account selected for a peer login, with or without a machine guard.
 fn account_sign_in<'a>(command: &str, args: &'a [String]) -> Option<&'a str> {
     let rest = if command == "--expect-machine" {
@@ -2443,7 +2448,7 @@ fn remote_via(
             all.extend(args.clone());
             all
         }
-        "account" if args.first().is_some_and(|s| s != "login" && s != "install") => {
+        "account" if !account_uses_terminal(&args) => {
             flags = vec![
                 "-o".into(),
                 "BatchMode=yes".into(),
@@ -2487,6 +2492,7 @@ fn remote_via(
             let expected = require(&args, 0, "Missing expected machine identity")?;
             let actual = require(&args, 1, "Missing guarded command")?;
             let terminal = !has(&args, "-d")
+                && (actual != "account" || account_uses_terminal(&args[2..]))
                 && !matches!(
                     actual,
                     "dirs"
