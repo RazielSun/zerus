@@ -23,9 +23,12 @@ enum Installer {
 #[cfg(target_os = "linux")]
 pub(crate) fn owns_packaged_claude(image: &Path) -> bool {
     let mut command = Command::new("/usr/bin/pacman");
-    command.env_clear().current_dir("/").args(["-Qqo", "--"]).arg(image);
-    inspection::capture(command, &[], 2)
-        .is_ok_and(|output| output.as_slice() == b"claude-code\n")
+    command
+        .env_clear()
+        .current_dir("/")
+        .args(["-Qqo", "--"])
+        .arg(image);
+    inspection::capture(command, &[], 2).is_ok_and(|output| output.as_slice() == b"claude-code\n")
 }
 
 /// The installer of `provider` on Unix or, with `windows`, on Windows; None for

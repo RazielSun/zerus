@@ -60,14 +60,19 @@ pub(super) struct Spawned<C = Child> {
 }
 
 pub(super) fn spawn(
-    argv: &[String], name: &str, run_id: &str, gateway: Option<&crate::claude_gateway::Launch>,
+    argv: &[String],
+    name: &str,
+    run_id: &str,
+    gateway: Option<&crate::claude_gateway::Launch>,
 ) -> Result<Spawned> {
     let _guard = lock(None)?;
     let mut record = read_own_run(name, run_id)?.ok_or("session changed while launching agent")?;
     terminating::check_mutation(&record)?;
     let child = match gateway {
         Some(launch) if record["claude_gateway"] == "omniroute" => {
-            if owned_pending(&record) || record["pid"].as_u64() != Some(u64::from(std::process::id())) {
+            if owned_pending(&record)
+                || record["pid"].as_u64() != Some(u64::from(std::process::id()))
+            {
                 return Err("OmniRoute launch no longer owns this session".into());
             }
             launch.spawn().map_err(|error| error.message)?

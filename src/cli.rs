@@ -1303,24 +1303,43 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
     if command == "account" && args.first().is_some_and(|op| op == "claude-gateway") {
         let args = &args[1..];
         if guarded || client != "local" || (!target.is_empty() && !config.is_self(&target)) {
-            return Err(Error::new(1, "Open Settings on this computer to manage its OmniRoute profile"));
+            return Err(Error::new(
+                1,
+                "Open Settings on this computer to manage its OmniRoute profile",
+            ));
         }
         if dry || agent_caller() {
-            return Err(Error::new(1, "An interactive owner must choose the local OmniRoute profile"));
+            return Err(Error::new(
+                1,
+                "An interactive owner must choose the local OmniRoute profile",
+            ));
         }
         if let [op, directory, revision_flag, revision, launch_flag, launch_id] = args {
-            if op == "launch" && revision_flag == "--profile-revision" && launch_flag == "--launch-id" {
+            if op == "launch"
+                && revision_flag == "--profile-revision"
+                && launch_flag == "--launch-id"
+            {
                 if !Path::new(directory).is_absolute() || !Path::new(directory).is_dir() {
-                    return Err(Error::new(1, "Choose an existing local folder for the test session"));
+                    return Err(Error::new(
+                        1,
+                        "Choose an existing local folder for the test session",
+                    ));
                 }
                 local_sessions()?;
-                let id = uuid::Uuid::parse_str(launch_id).ok().filter(|id| !id.is_nil())
+                let id = uuid::Uuid::parse_str(launch_id)
+                    .ok()
+                    .filter(|id| !id.is_nil())
                     .ok_or_else(|| Error::new(1, "Choose a fresh OmniRoute launch UUID"))?;
                 let recipe = crate::claude_gateway::recipe(&config, revision)?;
                 // A repeated ID in this folder targets the same new-only slot.
                 let arguments = [
-                    directory.clone(), "--new".into(), "-d".into(), "-n".into(),
-                    format!("omniroute-{}", id.simple()), "--launch-id".into(), id.to_string(),
+                    directory.clone(),
+                    "--new".into(),
+                    "-d".into(),
+                    "-n".into(),
+                    format!("omniroute-{}", id.simple()),
+                    "--launch-id".into(),
+                    id.to_string(),
                 ];
                 return launch(&config, "claude", &arguments, &client, false, Some(recipe));
             }
@@ -4067,8 +4086,12 @@ fn launch(
         ));
     }
     // Attaching/restoring a named session keeps its saved account binding.
-    if !experimental && !explicit_account && options.resume_id.is_none() && !existing
-        && (options.fresh || !binding_exists(config, &session)?) {
+    if !experimental
+        && !explicit_account
+        && options.resume_id.is_none()
+        && !existing
+        && (options.fresh || !binding_exists(config, &session)?)
+    {
         options.account = crate::accounts::default_account(config, &command_name)?;
         if let Some(id) = &options.account {
             account_environment = crate::accounts::select(config, id, &command_name)?;
@@ -4099,8 +4122,15 @@ fn launch(
     if let Some(recipe) = gateway_recipe {
         base = recipe;
     } else {
-        crate::project_launcher::apply(&directory, &command_name, options.bare, program, &mut base, &mut resume)
-            .map_err(|error| Error::new(1, error))?;
+        crate::project_launcher::apply(
+            &directory,
+            &command_name,
+            options.bare,
+            program,
+            &mut base,
+            &mut resume,
+        )
+        .map_err(|error| Error::new(1, error))?;
     }
     if let Some(id) = &options.resume_id {
         base.extend([
@@ -4159,7 +4189,10 @@ fn launch(
     }
     // Capture the account defaults in the new conversation's launch recipe.
     // Saved resumes/forks and explicit native choices retain their own settings.
-    if !experimental && !existing && !auto && options.resume_id.is_none()
+    if !experimental
+        && !existing
+        && !auto
+        && options.resume_id.is_none()
         && (options.fresh || !binding_exists(config, &session)?)
         && ["codex", "claude", "kimi"].contains(&command_name.as_str()) {
         crate::accounts::apply_model_defaults(config, options.account.as_deref().unwrap_or(""), &command_name, &mut base)?;
@@ -4176,7 +4209,9 @@ fn launch(
     let hint_environment = crate::config::agent_hint_environment(&command_name);
     if experimental {
         let config_directory = std::path::absolute(&config.dir)?;
-        let config_directory = config_directory.to_str().ok_or_else(|| Error::new(1, "The local configuration path must be UTF-8"))?;
+        let config_directory = config_directory
+            .to_str()
+            .ok_or_else(|| Error::new(1, "The local configuration path must be UTF-8"))?;
         account_environment.push(format!("HGS_CONFIG_DIR={config_directory}"));
     }
     #[cfg(unix)]
@@ -4245,7 +4280,10 @@ fn launch(
     let tracked = matches!(command_name.as_str(), "claude" | "codex" | "kimi")
         && env::var("HGS_TRACKING").as_deref() != Ok("0");
     if experimental && !tracked {
-        return Err(Error::new(1, "An OmniRoute test session requires local session tracking"));
+        return Err(Error::new(
+            1,
+            "An OmniRoute test session requires local session tracking",
+        ));
     }
     let allocation = tracked.then(state::launch_identity::Allocation::fresh);
     let helper = if tracked && !options.dry {

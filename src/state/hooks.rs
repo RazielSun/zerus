@@ -1157,11 +1157,19 @@ pub(super) fn install_gateway_claude_hooks(command: std::process::Command) -> Re
 /// agent executable whose version decides versioned events.
 #[cfg(unix)]
 pub(crate) fn install_codex_hooks(home: &Path, program: &str) -> Result<()> {
-    install_hooks_at(resolved_target(&home.join("hooks.json"))?, "codex", program, None)
+    install_hooks_at(
+        resolved_target(&home.join("hooks.json"))?,
+        "codex",
+        program,
+        None,
+    )
 }
 
 fn install_hooks_at(
-    path: PathBuf, agent: &str, program: &str, known_version: Option<Version>,
+    path: PathBuf,
+    agent: &str,
+    program: &str,
+    known_version: Option<Version>,
 ) -> Result<()> {
     let lock_path = path.with_file_name(format!(
         "{}.hgs.lock",
@@ -1535,7 +1543,11 @@ mod version {
         )
     }
 
-    pub(super) fn read_version(mut command: std::process::Command, program: &str, agent: &str) -> Result<Version> {
+    pub(super) fn read_version(
+        mut command: std::process::Command,
+        program: &str,
+        agent: &str,
+    ) -> Result<Version> {
         let fail = |why| version_error(program, agent, why);
         let mut output = tempfile::tempfile().map_err(|e| fail(e.to_string()))?;
         command
