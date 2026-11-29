@@ -102,6 +102,7 @@ pub enum Action {
     },
     Archive,
     Terminate,
+    StopSaved,
     /// `hgs kill NAME`: Terminate for a live session without an HGS archive
     /// (`killSession`; `SessionsWindow::terminateSession` picks it).
     Kill,
@@ -584,7 +585,7 @@ pub fn invocation(
         // scoped `hgs session-action` envelope (`end_action::Captured`) or a
         // confirmed cleanup's; never as a name-only or run-only call. An
         // untracked shell keeps its own proof-bound envelope below.
-        Action::Archive | Action::Terminate | Action::Kill | Action::Forget => {
+        Action::Archive | Action::Terminate | Action::StopSaved | Action::Kill | Action::Forget => {
             return Err(crate::end_action::UNDELAYED.into())
         }
         Action::TerminateShell { identity } => {
@@ -780,6 +781,12 @@ pub fn invocation(
             tag,
             archive,
         } => {
+            if target.run_id.is_empty() || target.conversation_id.is_empty() {
+                return Err(crate::source!(
+                    "Refresh the session before switching its agent or account."
+                )
+                .into());
+            }
             if let Some(problem) = tag_problem(tag) {
                 return Err(problem.into());
             }
@@ -796,10 +803,13 @@ pub fn invocation(
             if !archive {
                 args.push("--keep".to_owned());
             }
-            if !target.run_id.is_empty() {
-                args.extend(["--expected-run-id".to_owned(), target.run_id.clone()]);
-            }
-            // The stop, the archive and the new launch, each bounded.
+            // The stop, archive and new launch keep this exact incarnation.
+            args.extend([
+                "--expected-run-id".to_owned(),
+                target.run_id.clone(),
+                "--expected-conversation-id".to_owned(),
+                target.conversation_id.clone(),
+            ]);
             (args, None, 90, 120, None)
         }
         Action::CompactContext => {
@@ -2399,16 +2409,40 @@ pub(crate) fn classify_scoped_lifecycle(
     exit: Exit,
     not_completed: &str,
 ) -> Outcome {
+    classify_lifecycle(target, invocation, exit, not_completed, failed)
+}
+
+pub(crate) fn classify_stop_saved(target: &Target, invocation: &Invocation, exit: Exit) -> Outcome {
+    classify_lifecycle(
+        target,
+        invocation,
+        exit,
+        "The session was not stopped.",
+        uncertain,
+    )
+}
+
+fn classify_lifecycle(
+    target: &Target,
+    invocation: &Invocation,
+    exit: Exit,
+    not_completed: &str,
+    unconfirmed: impl Fn(String) -> Outcome,
+) -> Outcome {
     const FALLBACK: &str = "Could not complete the request. Check the session before retrying.";
     match exit {
-        Exit::TimedOut => failed("Request timed out. Check the session before retrying."),
-        Exit::WriteFailed => failed("Transfer failed. Check the session before retrying."),
+        Exit::TimedOut => {
+            unconfirmed("Request timed out. Check the session before retrying.".into())
+        }
+        Exit::WriteFailed => {
+            unconfirmed("Transfer failed. Check the session before retrying.".into())
+        }
         Exit::StartFailed(error) => failed(error),
         Exit::Abnormal { stderr } => {
-            failed(trimmed_stderr(&stderr).unwrap_or_else(|| FALLBACK.to_owned()))
+            unconfirmed(trimmed_stderr(&stderr).unwrap_or_else(|| FALLBACK.to_owned()))
         }
         Exit::Code { code, stderr, .. } if code != 0 => {
-            failed(trimmed_stderr(&stderr).unwrap_or_else(|| FALLBACK.to_owned()))
+            unconfirmed(trimmed_stderr(&stderr).unwrap_or_else(|| FALLBACK.to_owned()))
         }
         Exit::Code { stdout, .. } => {
             let receipt: Value = serde_json::from_slice(&stdout).unwrap_or(Value::Null);
@@ -2425,14 +2459,16 @@ pub(crate) fn classify_scoped_lifecycle(
                 (true, Some("failed")) => {
                     failed(reason.unwrap_or_else(|| not_completed.to_owned()))
                 }
-                (true, Some("uncertain")) => failed(match reason {
+                (true, Some("uncertain")) => unconfirmed(match reason {
                     Some(reason) => format!(
                         "The result was not confirmed ({reason}). Refresh before trying again."
                     ),
                     None => "The result was not confirmed. Refresh before trying again.".to_owned(),
                 }),
                 (true, Some("completed")) => done(receipt, None),
-                _ => failed("Invalid acknowledgement. Check the session before retrying."),
+                _ => unconfirmed(
+                    "Invalid acknowledgement. Check the session before retrying.".into(),
+                ),
             }
         }
     }
@@ -4011,6 +4047,15 @@ mod tests {
             tag: "next".into(),
             archive,
         };
+        for field in ["run", "conversation"] {
+            let mut missing = target("");
+            if field == "run" {
+                missing.run_id.clear();
+            } else {
+                missing.conversation_id.clear();
+            }
+            assert!(invocation(&missing, &switch(None, true), "u").is_err());
+        }
         let inv = invocation(&target(""), &switch(None, true), "u").unwrap();
         assert_eq!(
             inv.args,
@@ -4022,7 +4067,9 @@ mod tests {
                 "-n",
                 "next",
                 "--expected-run-id",
-                "run-1"
+                "run-1",
+                "--expected-conversation-id",
+                "conv-1"
             ]
         );
         assert_eq!(inv.stdin, None);
@@ -4041,7 +4088,9 @@ mod tests {
                 "next",
                 "--keep",
                 "--expected-run-id",
-                "run-1"
+                "run-1",
+                "--expected-conversation-id",
+                "conv-1"
             ]
         );
         let bad = Action::Switch {
@@ -4088,6 +4137,24 @@ mod tests {
             classify(&target(""), &switch(None, true), &inv, studied),
             done(json!({"conversation":"studied"}), None)
         );
+    }
+
+    #[test]
+    fn a_switch_copy_refusal_preserves_the_original_archive_restore_hint() {
+        let detail = "hgs: claude/sample-project/review did not start: sharing violation; claude/sample-project/review is archived as original-archive: restore it with hgs resume 'claude/sample-project/review' --archive original-archive";
+        let action = Action::Switch {
+            agent: "claude".into(),
+            account_id: Some("next".into()),
+            tag: "review".into(),
+            archive: true,
+        };
+        let inv = invocation(&target(""), &action, "u").unwrap();
+        let exit = Exit::Code {
+            code: 1,
+            stdout: b"hgs: paused claude/sample-project/review\n".to_vec(),
+            stderr: format!("{detail}\n"),
+        };
+        assert_eq!(classify(&target(""), &action, &inv, exit), failed(detail));
     }
 
     #[test]

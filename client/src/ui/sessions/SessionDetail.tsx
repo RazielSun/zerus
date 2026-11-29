@@ -132,6 +132,7 @@ function Header() {
     { separator: true },
     ...(slot() === "fresh" && fresh() ? [fresh()!] : slot() === "clear" ? [clearEntry()] : []),
     ...(act().archive ? [act().archive!] : []),
+    ...(act().stopSaved ? [act().stopSaved!] : []),
     act().end,
   ];
   return (

@@ -634,6 +634,11 @@ return reopens the task to its implementer without the lead. After the
 pipeline's rounds, three unless it sets another number, the task goes to the
 lead. Every reopen counts as a round, whoever caused it.
 
+The opt-in [landing preparation recipe](team-landing.md) assigns current-main
+requalification to a member and a review-PR handoff to a separately authorized
+coordinator. Its template is guidance, not an engine-attested Land receipt.
+It changes no default template, holder authority or service push behavior.
+
 ## Doorbells and timers
 
 After its launch and after a delegated resume, a Claude, Codex or Kimi lead gets
@@ -711,7 +716,9 @@ submodules, is a partial clone, or declares a hook or a merge driver in its
 own Git configuration; the service then merges nothing, and the third failed
 attempt opens a card in Waiting for you. Your own merge driver and signing
 settings are honoured. Landing the branch on your base branch, or pushing
-it, is your own step.
+it, remains a separate person/coordinator step under the repository's ordinary
+authorization and review policy, not a service effect. The opt-in preparation
+recipe does not grant Git authority to the lead.
 
 The permission **Merge accepted work** (`merge_accepted`) decides who starts a
 merge: the lead's Accept while it is on, your approval of the Integration card

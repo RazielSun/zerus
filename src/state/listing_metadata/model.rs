@@ -406,7 +406,9 @@ impl Seed {
             "Display seed exceeds its bound"
         );
         key.validate()?;
-        let value: Value = serde_json::from_str(encoded)?;
+        Self::checked_value(key, serde_json::from_str(encoded)?)
+    }
+    fn checked_value(key: &Key, value: Value) -> anyhow::Result<Value> {
         anyhow::ensure!(
             value["version"] == SEED_VERSION && key.matches(&value["record"]),
             "Display seed identity changed"
@@ -417,6 +419,19 @@ impl Seed {
             "Display seed checksum mismatch"
         );
         Ok(value)
+    }
+}
+
+// Only the display-page reader accepts the distinct damaged-file envelope.
+// Canonical and selected-binding readers keep Seed::decode's binding contract.
+pub(super) fn display_decode(key: &Key, encoded: &str) -> anyhow::Result<Value> {
+    anyhow::ensure!(encoded.len() <= SEED_BYTES, "Display seed exceeds its bound");
+    key.validate()?;
+    let value: Value = serde_json::from_str(encoded)?;
+    if value.get("damaged").is_some() {
+        super::damage::decode(key, value)
+    } else {
+        Seed::checked_value(key, value)
     }
 }
 fn selected(value: &Value, fields: &[&str]) -> anyhow::Result<Value> {

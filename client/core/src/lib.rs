@@ -129,7 +129,7 @@ pub use batch::TasksOut;
 pub use batch::{ActivityOut, Batch, Coalescer, ComputerOut, KeyOut, ReplaceOut, RetryOut, RowOut};
 pub use fleet::{Fleet, FollowError};
 pub use git::{GitState, GitStatus, GitUpdate};
-pub use machine::{LocalHost, MachineMeta};
+pub use machine::{LocalHost, MachineMeta, SessionIssue};
 pub use organization::{OrganizationSnapshot, OrganizationState, OrganizationUpdate};
 pub use processes::{ProcessesState, ProcessesUpdate};
 pub use reads::{Read, ReadError};

@@ -16,7 +16,7 @@ use crate::ComputerId;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// The largest reply of an ordinary read (`swarm get` is about 120 KB).
@@ -745,7 +745,7 @@ pub fn archive_page_cancellable(
         until,
         cursor: cursor.to_owned(),
         query: query.to_owned(),
-        bounded: local_bounded_pages(hgs),
+        bounded: local_bounded_pages(hgs, cancel)?,
     };
     let invocation = invocation(computer, &request)?;
     let exit =
@@ -765,25 +765,42 @@ pub fn archive_page_cancellable(
     Ok(page)
 }
 
-/// Whether the local CLI lists [`BOUNDED_PAGES`]: probed once per executable
-/// path for this process. A CLI updated meanwhile is used exactly until the
-/// next start; a peer it forwards to falls back by itself.
-fn local_bounded_pages(hgs: &Path) -> bool {
+/// Whether the local CLI lists [`BOUNDED_PAGES`]. A completed probe is cached
+/// per executable path until this process exits. A forwarded peer can fall
+/// back on its own.
+fn local_bounded_pages(hgs: &Path, cancel: &AtomicBool) -> Result<bool, ReadError> {
     static PROBED: std::sync::OnceLock<
         std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, bool>>,
     > = std::sync::OnceLock::new();
     let probed = PROBED.get_or_init(Default::default);
-    if let Some(known) = probed.lock().ok().and_then(|map| map.get(hgs).copied()) {
-        return known;
+    let known = probed.lock().ok().and_then(|map| map.get(hgs).copied());
+    if cancel.load(Ordering::Relaxed) {
+        return Err(ReadError::Superseded);
     }
-    let listed = crate::run::run_limited(hgs, &crate::actions::help_invocation(), &[], 256 * 1024)
-        .is_ok_and(
-            |exit| matches!(exit, Exit::Code { code: 0, stdout, .. } if bounded_pages(&stdout)),
-        );
-    if let Ok(mut map) = probed.lock() {
+    if let Some(known) = known {
+        return Ok(known);
+    }
+    let listed = match run_cancellable(
+        hgs,
+        &crate::actions::help_invocation(),
+        &[],
+        256 * 1024,
+        cancel,
+    ) {
+        Ok(Exit::Code {
+            code: 0, stdout, ..
+        }) => bounded_pages(&stdout),
+        Err(Stopped::Cancelled) => return Err(ReadError::Superseded),
+        _ => false,
+    };
+    let cache = probed.lock();
+    if cancel.load(Ordering::Relaxed) {
+        return Err(ReadError::Superseded);
+    }
+    if let Ok(mut map) = cache {
         map.insert(hgs.to_path_buf(), listed);
     }
-    listed
+    Ok(listed)
 }
 
 /// Standard error an archive page failure shows, at most (Qt's `left(4000)`).

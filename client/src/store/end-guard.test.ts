@@ -36,7 +36,7 @@ vi.mock("../bridge", () => ({
 }));
 import * as bridge from "../bridge";
 import { applyBatch, catalog } from "./catalog";
-import { end, forget } from "./actions";
+import { end, forget, perform } from "./actions";
 import { endAfter } from "./batch";
 import { actionEntries } from "../ui/sessions/ActionDialogs";
 import { snapshotOf } from "../ui/sessions/actions-ui";
@@ -124,6 +124,17 @@ describe("the app's end actions always carry a delay reference", () => {
     expect((await end(opened, "terminate")).outcome).toBe("done");
     expect(calls()).toEqual([[name, "terminate", { id: "delay-1", index: 0 }]]);
     expect(scheduled[0]).toEqual([{ target: { ...target(tag), name }, action: { kind: "terminate" }, state: "running" }]);
+  });
+
+  it("Stop session keeps its guarded action separate from the archive and cleanup actions", async () => {
+    const [busy] = rows(["busy-stop", { activity: "busy", allowed_actions: ["stop_saved", "terminate"] }]);
+    const row = snapshotOf(listed(busy));
+    expect(actionEntries(listed(busy)).stopSaved?.disabled).toBe(false);
+    mocked.runAction.mockRejectedValueOnce(new Error("connection lost"));
+    expect(await perform(row, { kind: "stop_saved" })).toEqual({ outcome: "uncertain", detail: "connection lost" });
+    expect(calls()).toEqual([[`claude/p/${busy}`, "stop_saved", { id: "delay-1", index: 0 }]]);
+    expect(scheduled[0]).toEqual([{ target: target(busy), action: { kind: "stop_saved" }, state: "running" }]);
+    expect(mocked.terminationCleanupCancel).not.toHaveBeenCalled();
   });
 
   it("the Forget saved session confirmation (zerus-sa9qn.27)", async () => {
