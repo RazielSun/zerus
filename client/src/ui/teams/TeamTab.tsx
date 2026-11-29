@@ -127,14 +127,17 @@ export function TeamWorkspace(props: {
   const [asking, setAsking] = createSignal<TaskButton | null>(null);
   const [reason, setReason] = createSignal("");
   let lookups = 0;
+  let lookup: ReturnType<typeof openTeamNode> = null;
+  /** A requested cursor must arrive before another status/page can settle it. */
+  let awaitingPage: string | null | undefined;
   /** The page cursors this lookup has been on: a cursor seen again ends it. */
   const looked = new Set<string>();
   // Only another team resets the selection: a refreshed view of the same team
   // keeps the open card and a reason being typed.
   const teamId = createMemo(() => props.view.bar.id);
+  let selectionTeam = teamId();
   createEffect(on(teamId, () => setDrawer(null), { defer: true }));
   createEffect(on(teamId, () => setAdvance(false), { defer: true }));
-  createEffect(on(teamId, () => { setSettingsView(undefined); setMembersOpen(false); returnFocus = null; if (planMode() === "layers" || planMode() === "lanes") setPlanMode("board"); setSelectedNode(null); setFocusStage(null); setOpenNotice(""); setAsking(null); setReason(""); lookups = 0; looked.clear(); }, { defer: true }));
   createEffect(() => { if (phaseFocus()?.team === teamId()) { setSelectedNode(null); setPlanMode("layers"); } });
   const groups = createMemo(() => boardColumns(props.view));
   const all = createMemo(() => props.view.groups.flatMap((group) => group.cards));
@@ -156,8 +159,27 @@ export function TeamWorkspace(props: {
   // for from the first page through at most OPEN_NODE_PAGES pages; then a
   // notice says it was not found. The link is never dropped silently.
   createEffect(() => {
+    // Reset before resolving navigation in the same effect: a team switch's
+    // reset must not run after selecting its newly arrived requested card.
+    const currentTeam = props.view.bar.id;
+    if (selectionTeam !== currentTeam) {
+      selectionTeam = currentTeam;
+      setSettingsView(undefined); setMembersOpen(false); returnFocus = null;
+      if (planMode() === "layers" || planMode() === "lanes") setPlanMode("board");
+      setSelectedNode(null); setFocusStage(null); setOpenNotice(""); setAsking(null); setReason("");
+      lookup = null; awaitingPage = undefined; lookups = 0; looked.clear();
+    }
     const wanted = openTeamNode();
-    if (!wanted || wanted.team !== props.view.bar.id) return;
+    if (!wanted) { lookup = null; awaitingPage = undefined; return; }
+    if (wanted.team !== currentTeam) return;
+    if (lookup !== wanted) {
+      lookup = wanted; lookups = 0; looked.clear(); awaitingPage = undefined;
+    }
+    if (props.view.queue_pending || (awaitingPage !== undefined && (props.view.after ?? null) !== awaitingPage)) {
+      setOpenNotice(tr("Looking for task #%1 on the board's pages…", wanted.node));
+      return;
+    }
+    awaitingPage = undefined;
     const cards = all();
     const own = cards.find((candidate) => candidate.node === wanted.node);
     const parent = own ? undefined : cards.find((candidate) => candidate.stages.some((stage) => stage.node === wanted.node));
@@ -171,6 +193,7 @@ export function TeamWorkspace(props: {
     const cursor = lookups === 0 && props.view.after ? null : lookups < OPEN_NODE_PAGES ? next : null;
     if (cursor !== null || (lookups === 0 && props.view.after)) {
       lookups++;
+      awaitingPage = cursor;
       setOpenNotice(tr("Looking for task #%1 on the board's pages…", wanted.node));
       props.onPage(cursor);
       return;

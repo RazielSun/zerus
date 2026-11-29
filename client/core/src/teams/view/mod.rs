@@ -653,6 +653,10 @@ pub struct TeamView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edit_goal: Option<String>,
     pub groups: Vec<BoardGroup>,
+    /// Status can arrive before the first queue page. Display-only; omitted
+    /// once a queue reply exists, including a genuinely empty page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_pending: Option<bool>,
     /// Cards or stages over a bound were left out.
     pub truncated: bool,
     /// The cursor of the queue's next page, when the reply names one.

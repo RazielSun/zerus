@@ -839,6 +839,52 @@ fn a_page_names_the_cursor_it_was_read_from() {
 }
 
 #[test]
+fn status_before_the_queue_is_pending_not_a_completed_empty_board() {
+    let now = Instant::now();
+    let mut model = TeamsModel::default();
+    model.follow(follow_all(TEAM), now);
+    let read = TeamRead::Status { team: TEAM.into() };
+    let out = model.apply(&read, Ok(status(TEAM)), now);
+    let TeamsUpdate::Team(view) = &out[0].1 else {
+        panic!("status-only team view");
+    };
+    assert_eq!(view.bar.id, TEAM);
+    assert!(view.groups.iter().all(|group| group.cards.is_empty()));
+    assert_eq!(
+        serde_json::to_value(view.as_ref()).unwrap()["queue_pending"],
+        true
+    );
+    let mut refreshed = status(TEAM);
+    refreshed["team"]["revision"] = json!(17);
+    let repeated = model.apply(&read, Ok(refreshed.clone()), now);
+    let TeamsUpdate::Team(view) = &repeated[0].1 else {
+        panic!("repeated status-only team view");
+    };
+    assert_eq!(view.queue_pending, Some(true));
+
+    let mut empty = queue(TEAM);
+    empty["rows"] = json!([]);
+    let out = model.apply(
+        &TeamRead::Queue {
+            team: TEAM.into(),
+            after: None,
+        },
+        Ok(empty.clone()),
+        now,
+    );
+    let TeamsUpdate::Team(view) = &out[0].1 else {
+        panic!("completed empty queue view");
+    };
+    assert!(view.groups.iter().all(|group| group.cards.is_empty()));
+    let complete = serde_json::to_value(view.as_ref()).unwrap();
+    assert!(complete.get("queue_pending").is_none());
+    assert_eq!(
+        complete,
+        serde_json::to_value(view::team(&refreshed, &empty)).unwrap()
+    );
+}
+
+#[test]
 fn a_team_view_names_its_queue_page() {
     let now = Instant::now();
     let mut model = TeamsModel::default();

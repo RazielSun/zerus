@@ -274,6 +274,7 @@ pub fn team(status: &Value, queue: &Value) -> TeamView {
         routing_pipelines: routing_pipelines(team),
         edit_goal: super::editing::goal(status),
         groups,
+        queue_pending: queue.is_null().then_some(true),
         truncated,
         next: next_cursor(queue),
         revision,

@@ -97,6 +97,8 @@ export interface TeamView {
   /** Absent when an older core or an incomplete/unknown read cannot show them whole. */
   settings?: import("./team-settings").TeamSettings | null;
   bar: TeamBar; members: TeamMember[]; groups: TeamGroup[]; truncated: boolean; next: string | null; revision: number;
+  /** Status arrived before the first queue reply; omitted once a page is read. */
+  queue_pending?: boolean | null;
   /** The queue page's cursor; absent or null is the first page. */
   after?: string | null;
 }
