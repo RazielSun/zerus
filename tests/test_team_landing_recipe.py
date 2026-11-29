@@ -129,7 +129,7 @@ class LandingRecipe(unittest.TestCase):
         self.assertEqual({path.relative_to(self.repo): path.read_bytes()
                           for path in self.repo.rglob("*") if path.is_file()}, repository_files)
         self.assertTrue(observed)
-        self.assertTrue(all(args[0] in {"cat-file", "symbolic-ref", "show-ref", "merge-base", "diff", "ls-tree"}
+        self.assertTrue(all(args[0] in {"rev-parse", "cat-file", "symbolic-ref", "show-ref", "merge-base", "diff", "ls-tree"}
                             for args in observed), observed)
         cli = self.cli()
         self.assertEqual(cli.returncode, 0, cli.stderr)
@@ -225,6 +225,29 @@ class LandingRecipe(unittest.TestCase):
         self.save()
         with self.assertRaisesRegex(READY.Refused, "touched package"):
             self.check()
+
+    def test_local_submodule_ignore_cannot_hide_required_package_coverage(self):
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{self.reported},vendor")
+        self.git("commit", "-m", "change a root gitlink")
+        self.source = self.git("rev-parse", "HEAD")
+        self.expected["source_commit"] = self.data["source_commit"] = self.source
+        self.data["gates"][0]["source_commit"] = self.source
+        self.save()
+        for ignore in ("none", "all"):
+            with self.subTest(local_ignore=ignore):
+                self.git("config", "diff.ignoreSubmodules", ignore)
+                with self.assertRaisesRegex(READY.Refused, "touched package"):
+                    self.check()
+        self.data["gates"][0]["packages"].append(".")
+        self.save()
+        result = self.check()
+        self.assertEqual(result["changed_paths"],
+                         ["component/test_value.py", "component/value.py", "vendor"])
+        self.assertEqual(result["touched_packages"], [".", "component"])
+
+    def test_a_subdirectory_cannot_substitute_for_the_selected_repository_root(self):
+        with self.assertRaisesRegex(READY.Refused, "actual Git worktree root"):
+            READY.check(self.repo / "component", self.manifest, self.logs, self.expected)
 
     @unittest.skipIf(os.name == "nt", "Windows evidence handles may prevent the rename itself")
     def test_same_byte_log_replacement_inside_the_read_never_substitutes_for_the_open_original(self):

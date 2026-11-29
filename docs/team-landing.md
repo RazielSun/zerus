@@ -68,6 +68,8 @@ or Gradle build file). It considers both source and main trees so a deleted
 package is not lost. Unclassified paths belong to `.`. Every touched group
 needs a gate report. This checks declared coverage, not whether the chosen test
 is sufficient: the coordinator reviews the changed paths and check selection.
+Gitlink changes remain in that inventory even when local Git configuration
+ignores submodules; a root-level gitlink requires `.` coverage.
 Fixture manifests can create additional inventory groups. One maintained check
 may cover several groups; the coordinator reviews that claim rather than
 assuming each manifest names a separately executable project.
@@ -121,7 +123,9 @@ python3 -I "$landing_checker" \
   --main-ref refs/remotes/origin/main
 ```
 
-The read-only check requires the source to contain the pinned main, original
+The selected repository must be the actual Git worktree root, not a subdirectory
+from which Git discovers an enclosing checkout. The read-only check requires the
+source to contain the pinned main, original
 report and integration commits. It compares the selected literal main ref before
 and after validation. Stale main refuses, including a change during the read.
 It checks each successful member gate record's exact source/main tuple, package

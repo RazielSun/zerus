@@ -104,7 +104,7 @@ class Evidence:
 
 class Git:
     def __init__(self, repo, budget):
-        self.repo, self.budget = repo, budget
+        self.repo, self.budget = Path(repo).resolve(strict=True), budget
         self.environment = {key: value for key, value in os.environ.items()
                             if key.upper() in GIT_ENVIRONMENT}
         self.environment.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
@@ -112,6 +112,10 @@ class Git:
                                 GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1",
                                 GIT_GRAFT_FILE=os.devnull, GIT_ALLOW_PROTOCOL="", LC_ALL="C")
         self.executable = self.find_executable()
+        _, root = self.run(["rev-parse", "--show-toplevel"])
+        require(root.endswith(b"\n")
+                and Path(os.fsdecode(root[:-1])).resolve(strict=True) == self.repo,
+                "Select the actual Git worktree root, never an enclosing checkout discovered from a subdirectory.")
 
     def find_executable(self):
         # Resolve an absolute installed tool, without Windows' implicit CWD
@@ -221,7 +225,7 @@ class Git:
 
     def paths(self, main, source):
         _, raw = self.run(["diff", "--no-ext-diff", "--no-textconv", "--no-renames",
-                           "--name-only", "-z", main, source, "--"], limit=MIB)
+                           "--ignore-submodules=none", "--name-only", "-z", main, source, "--"], limit=MIB)
         require(raw and raw.endswith(b"\0"), "There is no complete nonempty landing diff.")
         require(raw.count(b"\0") <= 2048, "The landing diff exceeds its path bound.")
         paths = raw[:-1].decode("utf-8").split("\0")
