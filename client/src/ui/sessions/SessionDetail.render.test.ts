@@ -1544,6 +1544,10 @@ it("reconciles direct Claude terminal receipts with exact native prompts in Acti
     [localId(first.local), "s1", "s4"]);
   await frame("two transcript bodies claim the same prompt", [first.local], [first.hook],
     [first.body, { ...second.body, claude_prompt_id: first.body.claude_prompt_id }], [localId(first.local), "s1"]);
+  const conflictingBody = { ...first.body, claude_prompt_id: second.body.claude_prompt_id };
+  await frame("the conflicting claim arrives first", [first.local], [first.hook], [conflictingBody], [localId(first.local), "s1"]);
+  await frame("the exact pair cannot erase the conflicting native UUID", [first.local], [first.hook],
+    [conflictingBody, first.body], [localId(first.local), "s1"]);
   await frame("a second hook claims the same prompt", [first.local],
     [first.hook, { ...first.hook, seq: 3 }], [first.body], [localId(first.local), "s1", "s3"]);
   await frame("a matching prompt from a previous run", [first.local], [{ ...first.hook, run_id: uuid(99301) }],
