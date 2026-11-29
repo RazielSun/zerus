@@ -48,6 +48,17 @@ fn sqlite_busy(error: &anyhow::Error) -> bool {
     )
 }
 
+pub(super) fn observation_epoch(root: &Path) -> Option<String> {
+    if !enabled(root) {
+        return None;
+    }
+    Store::read_index(root, store::Index::Certified)
+        .ok()?
+        .db
+        .query_row("SELECT epoch FROM meta WHERE id=1", [], |row| row.get(0))
+        .ok()
+}
+
 // Absent opt-in costs one metadata lookup,
 // with no directory creation, projection, SQLite, lock or coverage write.
 fn enabled(root: &Path) -> bool {

@@ -126,6 +126,27 @@ describe("perform", () => {
     });
   });
 
+  it("keeps the archive restore hint when Switch's original row disappears before the refusal", async () => {
+    await createRoot(async (dispose) => {
+      const a = setup();
+      const original = session();
+      const action: Action = { kind: "switch", agent: "claude", account_id: "next", tag: "a", archive: true };
+      let finish: (out: Outcome) => void = () => {};
+      mocked.runAction.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+      const pending = a.perform(original, action);
+      a.applyBatch(batchOf({ removes: [{ computer: "", key: original.key }] }));
+      const detail = "hgs: claude/sample-project/a did not start: sharing violation; restore it with hgs resume 'claude/sample-project/a' --archive original-archive";
+      finish({ outcome: "failed", detail });
+      expect(await pending).toEqual({ outcome: "failed", detail });
+      expect(a.notices()).toMatchObject([{ tone: "error", sticky: true, text: detail }]);
+      vi.advanceTimersByTime(ERROR_NOTICE_MS - 1);
+      expect(a.notices()[0].text).toBe(detail);
+      expect(mocked.runAction).toHaveBeenCalledOnce();
+      expect(a.updating("", original.name)).toBe(false);
+      dispose();
+    });
+  });
+
   it("refuses when the row is gone", async () => {
     await createRoot(async (dispose) => {
       const a = setup();

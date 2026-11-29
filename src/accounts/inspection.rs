@@ -1062,9 +1062,11 @@ mod tests {
             match server.accept() {
                 Ok((stream, _)) => return stream,
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    // The native command has a seven-second budget, including
+                    // process startup. The private stand-in must outlive it.
                     assert!(
-                        start.elapsed() < Duration::from_secs(3),
-                        "the loopback server received no request"
+                        start.elapsed() < Duration::from_secs(10),
+                        "the loopback server received no request within ten seconds"
                     );
                     std::thread::sleep(Duration::from_millis(10));
                 }

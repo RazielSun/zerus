@@ -71,10 +71,20 @@ pub fn run(config: &Config, target: &str, args: &[String], dry: bool) -> Result<
 }
 
 fn this(config: &Config) -> Result<Value> {
-    let listing = crate::cli::local_json(config)?;
+    let (local_sessions, counts) = {
+        #[cfg(target_os = "linux")]
+        {
+            (platform::local_sessions(), crate::cli::local_status_counts(config)?)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let listing = crate::cli::local_json(config)?;
+            (listing["local_sessions"] != false, listing_counts(&listing))
+        }
+    };
     let executable = std::env::current_exe().ok().map(|path| path.display().to_string());
     Ok(json!({"host":config.host(),"ok":true,"hgs_version":VERSION,"executable":executable,
-        "local_sessions":listing["local_sessions"] != false,"sessions":listing_counts(&listing),
+        "local_sessions":local_sessions,"sessions":counts,
         "services":{"desktop":desktop(),"swarm_worker":swarm(config),
             "recovery_worker":crate::state::recovery_worker_running().map(running),
             "mobile_connector":connector(config)}}))
@@ -85,21 +95,40 @@ fn running(value: bool) -> &'static str {
 }
 
 // Sessions by what they need: the desktop's live states, then saved and archived ones.
-fn counts(sessions: &Value) -> Value {
-    let (mut working, mut attention, mut ready, mut other, mut stopped, mut archived) = (0, 0, 0, 0, 0, 0);
-    for session in sessions.as_array().into_iter().flatten() {
+#[derive(Default)]
+pub(crate) struct Counts {
+    working: u64,
+    attention: u64,
+    ready: u64,
+    other: u64,
+    stopped: u64,
+    archived: u64,
+}
+
+impl Counts {
+    pub(crate) fn add(&mut self, session: &Value) {
         let field = |key: &str| session[key].as_str().unwrap_or("");
         match (field("state"), field("phase"), field("activity")) {
-            ("archived", _, _) => archived += 1,
-            ("stopped" | "paused", _, _) => stopped += 1,
-            (_, "approval" | "input" | "error", _) => attention += 1,
-            (_, _, "busy") => working += 1,
-            (_, _, "idle") => ready += 1,
-            _ => other += 1,
+            ("archived", _, _) => self.archived += 1,
+            ("stopped" | "paused", _, _) => self.stopped += 1,
+            (_, "approval" | "input" | "error", _) => self.attention += 1,
+            (_, _, "busy") => self.working += 1,
+            (_, _, "idle") => self.ready += 1,
+            _ => self.other += 1,
         }
     }
-    json!({"live":working + attention + ready + other,"working":working,"attention":attention,
-        "ready":ready,"other":other,"stopped":stopped,"archived":archived})
+    pub(crate) fn render(self) -> Value {
+        json!({"live":self.working + self.attention + self.ready + self.other,"working":self.working,"attention":self.attention,
+            "ready":self.ready,"other":self.other,"stopped":self.stopped,"archived":self.archived})
+    }
+}
+
+fn counts(sessions: &Value) -> Value {
+    let mut result = Counts::default();
+    for session in sessions.as_array().into_iter().flatten() {
+        result.add(session);
+    }
+    result.render()
 }
 
 fn listing_counts(listing: &Value) -> Value {
