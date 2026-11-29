@@ -146,15 +146,6 @@ jobs:
       group: ci-main-dev-builds
       cancel-in-progress: false
     uses: ./.github/workflows/ci-dev-qualification.yml
-  quick-cache-warm:
-    name: Warm the Quick Rust cache
-    if: >-
-      github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.private == false && vars.DEV_UPDATES_ENABLED == 'true' &&
-      (!inputs.ref || inputs.ref == github.sha)
-    cache-mode: write
-    uses: ./.github/workflows/quick-cache-warm.yml
-    with:
-      ref: ${{ inputs.ref || github.sha }}
   rehearsal-source:
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.release_rehearsal &&
