@@ -35,6 +35,31 @@ class ArchivePages(unittest.TestCase):
             self.launch=open(aux/'launch.lock','a+b',opener=lambda path,flags:os.open(path,flags,0o600))
             self.addCleanup(self.launch.close)
             fcntl.flock(self.launch,fcntl.LOCK_EX)
+    def tearDown(self):
+        # A resident listing-metadata worker keeps writing index.sqlite3 under
+        # the state root. Stop it and wait for its certified lease to drop
+        # before the TempDir cleanup, so rmtree never races a half-written
+        # index (intermittent ENOTEMPTY under load, seen on #2739 and #2747).
+        subprocess.run([str(HGS),'listing-index','disable'],env=self.env,
+                       capture_output=True,text=True,timeout=20)
+        if os.name != 'posix':
+            return
+        lock=self.state/'listing-coverage-v1'/'certified-worker.lock'
+        deadline=time.monotonic()+10
+        while time.monotonic()<deadline:
+            try:
+                fd=os.open(lock,os.O_RDWR)
+            except OSError:
+                return  # no certified worker was ever launched here
+            try:
+                fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except OSError:
+                os.close(fd)
+                time.sleep(0.05)
+                continue
+            fcntl.flock(fd,fcntl.LOCK_UN)
+            os.close(fd)
+            return
     def refresh(self):
         result=subprocess.run([str(HGS),'__state','archive-catalog-worker'],env=self.env,capture_output=True,text=True,timeout=90)
         self.assertEqual(result.returncode,0,result.stderr)
