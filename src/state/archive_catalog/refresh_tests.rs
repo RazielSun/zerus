@@ -1,4 +1,5 @@
 use super::*;
+use std::time::{Duration, Instant};
 
 fn probe(case: &str) {
     let private = tempfile::tempdir().unwrap();
@@ -57,6 +58,8 @@ controls! {
     an_archive_symlink_below_the_selected_root_stays_refused => "root-child-archives",
     a_worker_symlink_below_the_selected_root_stays_refused => "root-child-worker",
     a_bound_worker_retires_its_own_update_and_keeps_the_other_root => "root-update-retirement",
+    a_committed_projection_keeps_a_newer_same_id_update => "root-newer-update",
+    update_publication_and_retirement_share_nonwaiting_exclusion => "root-update-exclusion",
 }
 
 macro_rules! retarget_controls {
@@ -106,6 +109,8 @@ fn isolated_catalog_probe() {
     let mut originals = Vec::new();
     let count = if matches!(case.as_str(), "slice" | "restart") {
         150
+    } else if matches!(case.as_str(), "root-newer-update" | "root-update-exclusion") {
+        1
     } else {
         8
     };
@@ -133,7 +138,115 @@ fn isolated_catalog_probe() {
         originals.push((path, bytes));
     }
     reset_work();
-    if case == "root-update-retirement" {
+    if case == "root-newer-update" {
+        drop(reconciled());
+        let path = originals[0].0.clone();
+        let mut record: Value = serde_json::from_slice(&originals[0].1).unwrap();
+        record["cwd"] = json!("/srv/example/first-pending");
+        fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+        archive_references::note(&path, &record);
+        let committed = archive_references::current_stamp(&path).unwrap();
+        std::env::set_var("ZERUS_ARCHIVE_UPDATE_PATH", &path);
+        fn publish_newer() {
+            let path = PathBuf::from(std::env::var_os("ZERUS_ARCHIVE_UPDATE_PATH").unwrap());
+            let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            record["cwd"] = json!("/srv/example/newer-pending");
+            fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+            archive_references::note(&path, &record);
+            std::env::set_var("ZERUS_ARCHIVE_NEWER_WRITTEN", "1");
+        }
+        refresh::AFTER_PROJECTION_COMMIT.with(|slot| slot.set(Some(publish_newer)));
+        let mut builder = refresh::Builder::new(Instant::now() + Duration::from_secs(2)).unwrap();
+        for _ in 0..32 {
+            builder.step().unwrap();
+            if std::env::var_os("ZERUS_ARCHIVE_NEWER_WRITTEN").is_some() {
+                break;
+            }
+        }
+        assert!(std::env::var_os("ZERUS_ARCHIVE_NEWER_WRITTEN").is_some());
+        let id = record["archive_id"].as_str().unwrap();
+        let update = root()
+            .join("archive-reference-writes-v1")
+            .join(format!("{:x}.json", Sha256::digest(id.as_bytes())));
+        let mut expected_newer = record.clone();
+        expected_newer["cwd"] = json!("/srv/example/newer-pending");
+        originals[0].1 = serde_json::to_vec(&expected_newer).unwrap();
+        let newer = fs::read(&update).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), originals[0].1);
+        let current = archive_references::current_stamp(&path).unwrap();
+        assert_ne!(current, committed);
+        builder.step().unwrap(); // Exercise the committed slice's retirement.
+        assert_eq!(fs::read(&update).unwrap(), newer);
+        let db = refresh::existing().unwrap();
+        let indexed: String = db
+            .query_row(
+                "SELECT stamp FROM archive_references WHERE id=?",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(indexed, committed);
+        let retained: Value = serde_json::from_slice(&newer).unwrap();
+        assert_eq!(
+            retained["stamp"],
+            serde_json::from_str::<Value>(&current).unwrap()
+        );
+        drop(db);
+        drop(builder);
+        drop(reconciled());
+        assert!(
+            !update.exists(),
+            "the newer committed update was not retired"
+        );
+    } else if case == "root-update-exclusion" {
+        drop(reconciled());
+        let path = originals[0].0.clone();
+        let mut record: Value = serde_json::from_slice(&originals[0].1).unwrap();
+        record["cwd"] = json!("/srv/example/first-pending");
+        fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+        archive_references::note(&path, &record);
+        let id = record["archive_id"].as_str().unwrap().to_owned();
+        let update = root()
+            .join("archive-reference-writes-v1")
+            .join(format!("{:x}.json", Sha256::digest(id.as_bytes())));
+        let before = fs::read(&update).unwrap();
+        let hint: Value = serde_json::from_slice(&before).unwrap();
+        let directory = super::super::repositories::directory::Directory::open(
+            &crate::platform::canonical(root()).unwrap(),
+        )
+        .unwrap();
+        let exclusion = directory
+            .open_private_lock(".archive-reference-writes.lock")
+            .unwrap();
+        fs2::FileExt::try_lock_exclusive(&exclusion).unwrap();
+        record["cwd"] = json!("/srv/example/newer-pending");
+        let canonical = serde_json::to_vec(&record).unwrap();
+        originals[0].1 = canonical.clone();
+        fs::write(&path, &canonical).unwrap();
+        archive_references::note(&path, &record);
+        assert_eq!(fs::read(&path).unwrap(), canonical);
+        assert_eq!(
+            fs::read(&update).unwrap(),
+            before,
+            "publisher ignored exclusion"
+        );
+        assert!(
+            archive_references::retire_update_in(
+                &directory,
+                &id,
+                &hint["stamp"].to_string(),
+                hint["digest"].as_str().unwrap(),
+            )
+            .is_err(),
+            "retirement ignored exclusion"
+        );
+        assert_eq!(fs::read(&update).unwrap(), before);
+        drop(exclusion);
+        archive_references::note(&path, &record);
+        assert_ne!(fs::read(&update).unwrap(), before);
+        drop(reconciled());
+        assert!(!update.exists());
+    } else if case == "root-update-retirement" {
         drop(reconciled());
         let selected = root();
         let original_root = crate::platform::canonical(&selected).unwrap();
@@ -201,11 +314,19 @@ fn isolated_catalog_probe() {
             fs::write(&update, &retained).unwrap();
             foreign.push((update, retained));
         }
+        let mut pending_update = None;
         if case.starts_with("retarget-walk") {
             let mut changed: Value = serde_json::from_slice(&originals[0].1).unwrap();
             changed["title"] = json!("pending original-root change");
             originals[0].1 = serde_json::to_vec(&changed).unwrap();
             fs::write(&originals[0].0, &originals[0].1).unwrap();
+            archive_references::note(&originals[0].0, &changed);
+            let id = changed["archive_id"].as_str().unwrap();
+            let update = original_root
+                .join("archive-reference-writes-v1")
+                .join(format!("{:x}.json", Sha256::digest(id.as_bytes())));
+            let bytes = fs::read(&update).unwrap();
+            pending_update = Some((update, bytes));
             fn retarget_before_read(_: &Path) {
                 retarget_selected_root();
             }
@@ -263,6 +384,13 @@ fn isolated_catalog_probe() {
             !foreign_root.join(".lock").exists(),
             "foreign writer was admitted: {case}"
         );
+        if let Some((path, bytes)) = pending_update {
+            assert_eq!(
+                fs::read(&path).ok().as_deref(),
+                Some(bytes.as_slice()),
+                "uncommitted original-root update was retired: {case}"
+            );
+        }
         for (path, bytes) in foreign {
             assert_eq!(
                 fs::read(&path).ok().as_deref(),

@@ -275,17 +275,27 @@ pub(super) fn reconcile_with_record(db: &Connection, path: &Path) -> Result<Capt
     reconcile_with_record_using(db, path, updates::forget)
 }
 
-/// Background repair keeps its original root through auxiliary update
-/// retirement too; a changed configured alias cannot redirect this unlink.
+/// Background projection does not retire updates before its transaction commits.
+/// Source reads still use the worker's original pinned root.
 pub(super) fn reconcile_with_record_in(
     db: &Connection,
     path: &Path,
     state: &repositories::directory::Directory,
 ) -> Result<Captured> {
     state.verify()?;
-    let result = reconcile_with_record_using(db, path, |id| updates::forget_in(state, id));
+    let result = reconcile_with_record_using(db, path, |_| Ok(()));
     state.verify()?;
     result
+}
+
+/// Only the matching committed projection may retire an original-root update.
+pub(super) fn retire_update_in(
+    state: &repositories::directory::Directory,
+    id: &str,
+    stamp: &str,
+    projection: &str,
+) -> Result<()> {
+    updates::retire_in(state, id, stamp, projection)
 }
 
 fn reconcile_with_record_using(

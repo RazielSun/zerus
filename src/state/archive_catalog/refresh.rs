@@ -61,6 +61,7 @@ pub(super) use writer::{catalog as writer_catalog, published, removed};
 std::thread_local! {
     pub(super) static BEFORE_SQLITE_OPEN: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
     pub(super) static BEFORE_BUILDER_OPEN: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
+    pub(super) static AFTER_PROJECTION_COMMIT: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
     pub(super) static AFTER_BUILDER_OPEN: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
 }
 
@@ -702,6 +703,7 @@ pub(super) enum Step {
 pub(super) struct Builder {
     db: Connection,
     state: Arc<RootPin>,
+    retire: VecDeque<(String, String, String)>,
     phase: Phase,
     after: String,
     cache: BTreeMap<String, Cached>,
@@ -731,6 +733,7 @@ impl Builder {
         Ok(Self {
             db,
             state,
+            retire: VecDeque::new(),
             phase: Phase::Load,
             after: String::new(),
             cache: BTreeMap::new(),
@@ -767,6 +770,27 @@ impl Builder {
             return Ok(Step::Restart);
         }
         let until = Instant::now() + SLICE;
+        if !self.retire.is_empty() {
+            // Only successfully committed projections enter this bounded queue.
+            // Use the same worker slice; never extend a walk's 25 ms budget.
+            let mut processed = 0;
+            while processed < BATCH && (processed == 0 || Instant::now() < until) {
+                let Some((id, stamp, projection)) = self.retire.pop_front() else {
+                    break;
+                };
+                self.state.verify()?;
+                // Contention, unreadable evidence or a newer update retains the
+                // hint. Auxiliary cleanup cannot change the projection commit.
+                let _ = archive_references::retire_update_in(
+                    &self.state.directory,
+                    &id,
+                    &stamp,
+                    &projection,
+                );
+                processed += 1;
+            }
+            return Ok(Step::Progress);
+        }
         if self.phase == Phase::Load {
             let batch = keys(&self.db, &self.after)?;
             let mut processed = 0;
@@ -795,6 +819,7 @@ impl Builder {
             return Ok(Step::Progress);
         }
         if self.phase == Phase::Walk {
+            let mut retire = Vec::new();
             let tx = sql(self.db.unchecked_transaction())?;
             let mut processed = 0;
             let mut bytes = 0;
@@ -941,6 +966,9 @@ impl Builder {
                         (String::new(), false)
                     }
                 };
+                if reference_ok {
+                    retire.push((id.clone(), stamp.clone(), reference_hash.clone()));
+                }
                 sql(tx.execute(
                     "INSERT OR REPLACE INTO archive_files VALUES(?,?,?,?,?,?)",
                     params![id, stamp, row_hash, reference_hash, search_ok, reference_ok],
@@ -952,6 +980,13 @@ impl Builder {
             }
             self.state.verify()?;
             sql(tx.commit())?;
+            self.retire.extend(retire);
+            #[cfg(all(test, unix))]
+            AFTER_PROJECTION_COMMIT.with(|slot| {
+                if let Some(hook) = slot.take() {
+                    hook();
+                }
+            });
             return Ok(Step::Progress);
         }
         if self.phase == Phase::Prune {
