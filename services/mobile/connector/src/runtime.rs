@@ -649,6 +649,9 @@ impl<N: Native + 'static> Connector<N> {
         // Ended launches carry the last screen lines of failed starts for the
         // desktop's placeholders; terminal text never leaves this computer.
         snapshot.remove("ended_launches");
+        // Damaged binding filenames and completeness are desktop diagnostics.
+        snapshot.remove("session_issues");
+        snapshot.remove("session_issues_truncated");
         // Presence ages on every listing: outside the snapshot it keeps the
         // relay's unchanged-snapshot shortcut.
         let presence = snapshot.remove("desktop_presence");
