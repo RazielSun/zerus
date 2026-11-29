@@ -3071,9 +3071,8 @@ exit $status
         self.assertEqual(self.binding(name)["conversation_id"], before["conversation_id"])
 
 
-@unittest.skipUnless(shutil.which("git"), "git is required")
-@unittest.skipIf(LEGACY_STATE, "Git session metadata requires the native CLI")
-@unittest.skipUnless(TMUX and HGS != REPO / "hgs", "tmux and a built CLI are required")
+@unittest.skipUnless(TMUX and not LEGACY_STATE and HGS.is_file() and HGS != REPO / "hgs",
+                     "tmux and a built native CLI are required")
 class SourceLauncher(unittest.TestCase):
     def test_preserves_the_wrapper_for_native_hooks(self):
         with tempfile.TemporaryDirectory(prefix="hgs-launcher-") as directory:
@@ -3091,6 +3090,8 @@ class SourceLauncher(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
+@unittest.skipUnless(shutil.which("git"), "git is required")
+@unittest.skipIf(LEGACY_STATE, "Git session metadata requires the native CLI")
 class GitContext(Harness):
     def setUp(self):
         super().setUp()
