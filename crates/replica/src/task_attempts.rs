@@ -924,7 +924,7 @@ mod tests {
 
     #[test]
     fn managed_identity_refuses_an_incomplete_metadata_page_without_disabling_task_reads() {
-        let mut document = task();
+        let document = task();
         for n in 0..4097 {
             document
                 .log(
