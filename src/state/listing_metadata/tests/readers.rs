@@ -1465,7 +1465,7 @@ fn empty_revision_pages_require_fresh_namespace_gap_and_write_witnesses() {
     let current = reader.revision().unwrap();
     assert!(reader.revisions(current, None).unwrap().fresh);
 
-    fs::create_dir(root.path().join("renames")).unwrap();
+    assert!(root.path().join("renames").is_dir());
     fs::write(root.path().join("renames/pending.json"), "{}").unwrap();
     assert!(!reader.revisions(current, None).unwrap().fresh);
     fs::remove_file(root.path().join("renames/pending.json")).unwrap();
