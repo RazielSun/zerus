@@ -1308,21 +1308,48 @@ impl<'a> Watch<'a> {
             Writers::None => {}
             Writers::All => self.git.touch_all(now),
             Writers::Names(journals) => {
-                let journals: BTreeMap<&str, Option<f64>> = journals.iter().map(|(journal, at)| (journal.as_str(), *at)).collect();
-                let names: BTreeMap<&str, Option<f64>> = self
-                    .identities
-                    .values()
-                    .flatten()
-                    .filter_map(|(name, journal)| Some((name.as_str(), *journals.get(journal.as_str())?)))
-                    .collect();
-                for (_, row) in &self.rows {
-                    let Some(at) = row["name"].as_str().and_then(|name| names.get(name)) else { continue };
-                    let dirs: Vec<PathBuf> = ["cwd", "cwd_canonical", "git_root"]
-                        .iter()
-                        .filter_map(|field| row[*field].as_str().filter(|dir| !dir.is_empty()))
-                        .map(PathBuf::from)
+                let mut names = BTreeMap::new();
+                let mut all = false;
+                if self.indexed {
+                    match crate::state::ListingReader::open_certified(&self.root) {
+                        Ok(reader) => {
+                            for (journal, at) in &journals {
+                                match reader.journal_identities(journal) {
+                                    Ok(found) => {
+                                        for name in found {
+                                            names.insert(name, *at);
+                                        }
+                                    }
+                                    Err(_) => {
+                                        all = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        Err(_) => all = true,
+                    }
+                } else {
+                    let journals: BTreeMap<&str, Option<f64>> = journals.iter().map(|(journal, at)| (journal.as_str(), *at)).collect();
+                    names = self
+                        .identities
+                        .values()
+                        .flatten()
+                        .filter_map(|(name, journal)| Some((name.clone(), *journals.get(journal.as_str())?)))
                         .collect();
-                    self.git.touch(&dirs, *at, now);
+                }
+                if all {
+                    self.git.touch_all(now);
+                } else {
+                    for (_, row) in &self.rows {
+                        let Some(at) = row["name"].as_str().and_then(|name| names.get(name)) else { continue };
+                        let dirs: Vec<PathBuf> = ["cwd", "cwd_canonical", "git_root"]
+                            .iter()
+                            .filter_map(|field| row[*field].as_str().filter(|dir| !dir.is_empty()))
+                            .map(PathBuf::from)
+                            .collect();
+                        self.git.touch(&dirs, *at, now);
+                    }
                 }
             }
         }
