@@ -28,7 +28,7 @@ fn check_with(
     records: impl FnOnce() -> Result<Vec<Recorded>, Refusal>,
     inspect: impl Fn(u32) -> Result<recorded::Inspection, ()>,
     namespace_init: impl Fn() -> Option<PidNamespace>,
-    read: impl FnMut(u32) -> Option<Vec<Vec<u8>>>,
+    mut read: impl FnMut(u32) -> Option<Vec<Vec<u8>>>,
     process: impl FnOnce(&[Ancestor]) -> Option<Host>,
 ) -> HostCheck {
     let decide = || -> Result<HostCheck, Refusal> {
@@ -40,13 +40,26 @@ fn check_with(
             }
             Ok(())
         };
+        let mut visible_argv_readable = true;
+        let read = |pid| {
+            let args = read(pid);
+            if namespace.is_some() {
+                visible_argv_readable &= args
+                    .as_ref()
+                    .is_some_and(|args| args.first().is_some_and(|entry| !entry.is_empty()));
+            }
+            args
+        };
         if detect(observable, &chain, read, native_host, recheck)? {
             return Ok(HostCheck::Unregistered);
         }
         let found = recorded::observe(records(), &chain, process);
         recheck()?;
         Ok(match (found, namespace) {
-            (Ok(None), Some(namespace)) => HostCheck::NamespaceBoundary(namespace),
+            (Ok(None), Some(namespace)) if visible_argv_readable => {
+                HostCheck::NamespaceBoundary(namespace)
+            }
+            (Ok(None), Some(_)) => return Err(Refusal::UnreadableAncestry),
             (Ok(None), None) => HostCheck::Outside,
             (Ok(Some(_)), _) => HostCheck::Under,
             (Err(refusal), Some(_)) => return Err(refusal),

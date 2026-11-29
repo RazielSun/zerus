@@ -109,6 +109,7 @@ fn namespace_init_preserves_local_host_evidence_without_proving_an_outside_calle
     let inspect_local = |pid| inspect(&chain, init.clone(), pid);
     let namespace = PidNamespace(1, 42);
     let local = || Some(namespace);
+    let ordinary = |_| Some(vec![b"local-fixture".to_vec()]);
     let argv = |pid| (pid == 20).then(|| args("/fixture/node_modules/@deepseek-ai/dsh/lib/bin.js"));
 
     let boundary = check_with(
@@ -117,12 +118,25 @@ fn namespace_init_preserves_local_host_evidence_without_proving_an_outside_calle
         || Ok(vec![]),
         inspect_local,
         local,
-        |_| None,
+        ordinary,
         |_| None,
     );
     assert_eq!(boundary, HostCheck::NamespaceBoundary(namespace));
     assert!(boundary.ancestry_refusal().is_some());
     assert!(boundary.sentence().is_some());
+    for argv in [None, Some(vec![])] {
+        let read = |pid| {
+            if pid == 20 {
+                argv.clone()
+            } else {
+                ordinary(pid)
+            }
+        };
+        assert_eq!(
+            check_with(10, &[], || Ok(vec![]), inspect_local, local, read, |_| None),
+            HostCheck::UnverifiedAncestry(Refusal::UnreadableAncestry.sentence()),
+        );
+    }
     assert_eq!(
         check_with(10, &[], || Ok(vec![]), inspect_local, local, argv, |_| None),
         HostCheck::Unregistered,
@@ -148,7 +162,7 @@ fn namespace_init_preserves_local_host_evidence_without_proving_an_outside_calle
             || Err(damaged.clone()),
             inspect_local,
             local,
-            |_| None,
+            ordinary,
             |_| None
         ),
         HostCheck::UnverifiedAncestry(damaged.sentence()),
@@ -167,7 +181,7 @@ fn namespace_init_preserves_local_host_evidence_without_proving_an_outside_calle
                 namespace
             })
         },
-        |_| None,
+        ordinary,
         |_| None,
     );
     assert_eq!(
@@ -188,7 +202,7 @@ fn namespace_init_preserves_local_host_evidence_without_proving_an_outside_calle
             || Ok(vec![]),
             parent_zero,
             local,
-            |_| None,
+            ordinary,
             |_| None
         ),
         HostCheck::UnverifiedAncestry(Refusal::IsolatedPidNamespace.sentence()),
