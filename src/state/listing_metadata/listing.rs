@@ -359,6 +359,7 @@ pub(in crate::state) fn merge(
             indexed || !query.paged,
             "Paged session listing needs an enabled qualified index on this computer"
         );
+        let rename_free = indexed && !repair::rename_pending(&root)?;
         let _capture = checked(storage::lock_until(
             &root.join(".lock"),
             Instant::now() + Duration::from_millis(250),
@@ -813,10 +814,28 @@ pub(in crate::state) fn merge(
                 );
                 reader.verify_source(&source, &stamp)?;
             }
-            if !reader.page_limit(cursor.as_ref(), 1)?.fresh {
-                return Err(PublicationPending(
-                    "Session listing changed before publication; no complete body returned",
-                ).into());
+            let final_page = reader.page_limit(cursor.as_ref(), 1)?;
+            if !final_page.fresh {
+                // Only a new transaction's renames-namespace change may retain
+                // the pinned observation. Epoch, generation, source, coverage
+                // and every other namespace must still match their originals.
+                let active = if rename_free {
+                    repair::rename_writer_active(&root)?
+                } else {
+                    None
+                };
+                if active.as_ref().is_some_and(|rename| {
+                    reader
+                        .unchanged_during_rename(&final_page, &rename.epoch)
+                        .unwrap_or(false)
+                }) {
+                    worker::request(&root);
+                } else {
+                    return Err(PublicationPending(
+                        "Session listing changed before publication; no complete body returned",
+                    )
+                    .into());
+                }
             }
         } else {
             canonical.as_ref().unwrap().verify()?;

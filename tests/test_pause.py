@@ -4779,6 +4779,7 @@ exit $status
         # and moves the binding only after the listing has finished must
         # still list the session once, with its saved state (zerus-gd02).
         old_name, new_name = self.start(), "claude/p/renamed"
+        self.prepare_indexed_rename()
         saved = self.binding(old_name)
         armed, snapshot, renamed, release, status, trace = (
             self.root / name for name in ("rename-armed", "panes-read", "terminal-renamed",
@@ -4838,6 +4839,13 @@ exec {tmux} "$@"
         self.assertEqual((session["run_id"], session["conversation_id"], session["resumable"]),
                          (saved["run_id"], saved["conversation_id"], True))
         self.assertEqual([row["name"] for row in self.rows()], [new_name])
+
+    def prepare_indexed_rename(self):
+        (self.root / "state/renames").mkdir(exist_ok=True)
+        if sys.platform.startswith("linux"):
+            self.rows()
+            self.wait(lambda: json.loads(self.hgs("listing-index", "status", "--json"))["state"] == "ready")
+            self.rows()
 
     def rename_during_folder_query(self, old_name, new_name, *command):
         """Run `hgs *command` while `hgs rename old_name new_name` lands
@@ -4900,6 +4908,7 @@ exec {tmux} "$@"
         # between lists under the name of its snapshot, still with the live
         # folder of its pane rather than its saved one (zerus-18u1).
         old_name, new_name = self.start(), "claude/p/renamed"
+        self.prepare_indexed_rename()
         listing = self.rename_during_folder_query(old_name, new_name, "ls", "--local", "--json")
         sessions = json.loads(listing.stdout)["sessions"]
         self.assertEqual([s["name"] for s in sessions], [old_name])
@@ -4907,6 +4916,72 @@ exec {tmux} "$@"
         self.assertEqual(Path(sessions[0]["cwd"]).resolve(), self.project.resolve())
         after = self.rows()
         self.assertEqual([(row["name"], row["cwd_source"]) for row in after], [(new_name, "tmux")])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "indexed listing qualification")
+    @unittest.skipIf(LEGACY_STATE, "fix introduced by the native lifecycle model")
+    def test_stale_rename_entry_and_unrelated_writer_cannot_publish_stale_listing(self):
+        old_name = self.start()
+        self.prepare_indexed_rename()
+        with sqlite3.connect(self.root / "state/listing-metadata/certified/index.sqlite3") as db:
+            epoch = db.execute("SELECT epoch FROM meta WHERE id=1").fetchone()[0]
+        armed, held, release, status = (
+            self.root / name for name in ("stale-writer-armed", "stale-writer-held",
+                                          "stale-writer-release", "stale-writer-status"))
+        renames = self.root / "state/renames"
+        renames.mkdir(exist_ok=True)
+        stale = renames / "11111111-1111-4111-8111-111111111111.json"
+        unrelated_record = self.binding(old_name)
+        unrelated_record.update(name="codex/example/unrelated", run_id="unrelated-run",
+                                conversation_id=str(uuid.uuid4()), session_id=str(uuid.uuid4()))
+        unrelated = self.root / "state" / (hashlib.sha256(unrelated_record["name"].encode()).hexdigest() + ".json")
+        unrelated_body = json.dumps(unrelated_record)
+        body = json.dumps({"version": 1, "old": "stale/old", "new": "stale/new", "listing_epoch": epoch})
+        lock = self.root / "state/.lock"
+        writer = '''import fcntl,pathlib,sys,time
+with open(sys.argv[1],"a+b") as lock:
+    fcntl.flock(lock,fcntl.LOCK_EX)
+    pathlib.Path(sys.argv[2]).write_text(sys.argv[6])
+    pathlib.Path(sys.argv[5]).write_text(sys.argv[7])
+    pathlib.Path(sys.argv[4]).touch()
+    deadline=time.monotonic()+15
+    while not pathlib.Path(sys.argv[3]).exists() and time.monotonic()<deadline:time.sleep(.01)
+'''
+        def q(path):
+            return shlex.quote(str(path))
+        tmux =f"{shlex.quote(TMUX)} -S {shlex.quote(self.socket)} -f /dev/null"
+        self.script("tmux", f'''#!/bin/sh
+if [ -n "$STALE_WRITER_PROBE" ]; then
+    case "$*" in *pane_current_path*)
+        if rm {q(armed)} 2>/dev/null; then
+            ({shlex.quote(sys.executable)} -c {q(writer)} {q(lock)} {q(stale)} {q(release)} {q(held)} {q(unrelated)} {q(body)} {q(unrelated_body)}
+             echo $? >{q(status)}) </dev/null >/dev/null 2>&1 &
+            tries=0
+            until [ -e {q(held)} ] || [ -e {q(status)} ] || [ $tries -ge 1000 ]; do
+                tries=$((tries + 1)); sleep 0.01
+            done
+        fi ;;
+    esac
+    exec {tmux} "$@"
+fi
+exec {tmux} "$@"
+''')
+        armed.touch()
+        try:
+            listing = subprocess.run([str(HGS), "ls", "--local", "--json"],
+                                     env=dict(self.env, STALE_WRITER_PROBE="1"),
+                                     capture_output=True, text=True, timeout=20)
+        finally:
+            release.touch()
+            if not armed.exists():
+                self.wait(status.exists)
+        self.assertTrue(held.exists())
+        self.assertEqual(status.read_text().strip(), "0")
+        self.assertEqual(listing.stdout, "")
+        self.assertNotEqual(listing.returncode, 0)
+        self.assertIn("Session listing is waiting for the canonical writer", listing.stderr)
+        stale.unlink()
+        unrelated.unlink()
+        self.assertTrue(self.binding(old_name))
 
     @unittest.skipIf(LEGACY_STATE, "fix introduced by the native lifecycle model")
     def test_rename_before_an_inspection_reads_pane_folders_keeps_the_live_folder(self):
