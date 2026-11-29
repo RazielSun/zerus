@@ -45,6 +45,13 @@ pub(crate) struct Query {
     pub cursor: Option<String>,
     pub page_size: usize,
     pub counts: bool,
+    pub watch: bool,
+}
+
+impl Query {
+    fn page_bytes(&self) -> usize {
+        if self.watch { 2 << 20 } else { PAGE_BYTES }
+    }
 }
 
 pub(crate) fn retry(
@@ -596,7 +603,7 @@ pub(in crate::state) fn merge(
                                 witness_bytes += source.len() + stamp.len();
                                 anyhow::ensure!(
                                     witness_bytes
-                                        <= if query.paged { PAGE_BYTES } else { BODY_BYTES },
+                                        <= if query.paged { query.page_bytes() } else { BODY_BYTES },
                                     source!("Public listing witnesses exceeded their bound")
                                 );
                                 public_witnesses.push((source.clone(), stamp.to_owned()));
@@ -744,7 +751,7 @@ pub(in crate::state) fn merge(
                 total_bytes += serde_json::to_vec(row)?.len();
             }
             anyhow::ensure!(
-                total_bytes <= if query.paged { PAGE_BYTES } else { BODY_BYTES },
+                total_bytes <= if query.paged { query.page_bytes() } else { BODY_BYTES },
                 "Session listing response exceeds its bound; choose a smaller --page-size"
             );
             cursor = next;
@@ -846,7 +853,7 @@ pub(in crate::state) fn merge(
             value["listing_page"] = json!({"abi":control::MARKER,"complete":cursor.is_none(),"coverage":"ready","generation":reader.as_ref().unwrap().generation()?,"next_cursor":cursor.as_ref().map(pages::Cursor::encode).transpose()?});
         }
         anyhow::ensure!(
-            serde_json::to_vec(&value)?.len() <= if query.paged { PAGE_BYTES } else { BODY_BYTES },
+            serde_json::to_vec(&value)?.len() <= if query.paged { query.page_bytes() } else { BODY_BYTES },
             "Complete session listing exceeds its response bound"
         );
         observation.verify().map_err(anyhow::Error::msg)?;

@@ -103,14 +103,15 @@ class Watch:
         self.frames = queue.Queue()
         self.output_bytes = 0
         self.listing_failures = 0
-        self.stderr = root / "watch-stderr"
+        profile_log = os.environ.get("ZERUS_WATCH_PROFILE_LOG")
+        self.stderr = Path(profile_log) if profile_log else root / "watch-stderr"
         self.started = time.monotonic()
         self.process = subprocess.Popen(
             [str(hgs), "watch", "--json"],
             env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=self.stderr.open("wb"),
+            stderr=self.stderr.open("ab" if profile_log else "wb"),
             text=True,
             start_new_session=True,
         )

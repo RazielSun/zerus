@@ -2892,11 +2892,16 @@ pub(crate) fn local_indexed_listing(config: &Config) -> Result<(Value, i64)> {
     let mut cursor = None;
     let mut result: Option<Value> = None;
     let mut bytes = 0usize;
+    let profile = std::env::var_os("ZERUS_WATCH_PROFILE").is_some();
+    let profile_started = Instant::now();
     for _ in 0..MAX_PAGES {
+        let page_started = Instant::now();
         let query = state::ListingQuery {
             paged: true,
             cursor: cursor.clone(),
-            page_size: 128,
+            page_size: 512,
+            counts: false,
+            watch: true,
         };
         let mut page = local_json_archives_with(config, false, Some(&query))?;
         let next = page["listing_page"]["next_cursor"].as_str().map(str::to_owned);
@@ -2909,6 +2914,7 @@ pub(crate) fn local_indexed_listing(config: &Config) -> Result<(Value, i64)> {
             .as_array_mut()
             .map(std::mem::take)
             .ok_or_else(|| Error::new(1, "Invalid indexed session listing"))?;
+        let page_rows = rows.len();
         bytes = bytes.saturating_add(
             serde_json::to_vec(&rows)
                 .map_err(|error| Error::new(1, error.to_string()))?
@@ -2922,6 +2928,15 @@ pub(crate) fn local_indexed_listing(config: &Config) -> Result<(Value, i64)> {
         } else {
             page["sessions"] = json!(rows);
             result = Some(page);
+        }
+        if profile {
+            eprintln!(
+                "watch-page rows={} page_ms={} total_ms={} next={}",
+                page_rows,
+                page_started.elapsed().as_millis(),
+                profile_started.elapsed().as_millis(),
+                next.is_some()
+            );
         }
         match next {
             Some(next) => cursor = Some(next),
@@ -3097,6 +3112,7 @@ fn list(config: &Config, args: &[String], global_dry: bool) -> Result<i32> {
             cursor,
             page_size,
             counts: false,
+            watch: false,
         };
         let local = if cfg!(target_os = "linux") {
             local_json_archives_with(config, archives, Some(&query))?

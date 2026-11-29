@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use zerus_client_core::source;
 pub(super) const TERMINAL_CANDIDATES: &str = "SELECT substr(s.source,1,257),CASE WHEN length(CAST(s.seed AS BLOB))<=262144 THEN s.seed ELSE NULL END,substr(s.stamp,1,1025) FROM sources AS locator INDEXED BY sources_name CROSS JOIN snapshots AS s WHERE locator.tombstone=0 AND json_extract(locator.seed,'$.record.name')=?1 AND s.generation=?2 AND s.source=locator.source LIMIT 3";
 const ROWS: usize = 128;
+const WATCH_ROWS: usize = 512;
 const BYTES: usize = 512 << 10;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -61,7 +62,7 @@ impl Store {
         self.page_limit(cursor, ROWS)
     }
     pub(super) fn page_limit(&self, cursor: Option<&Cursor>, limit: usize) -> anyhow::Result<Page> {
-        anyhow::ensure!((1..=ROWS).contains(&limit), "Invalid display page size");
+        anyhow::ensure!((1..=WATCH_ROWS).contains(&limit), "Invalid display page size");
         self.verify()?;
         let (epoch, active, ready): (String, i64, bool) = self.db.query_row(
             "SELECT epoch,generation,ready FROM meta WHERE id=1",
@@ -122,7 +123,7 @@ impl Store {
             rows.push((source, value));
         }
         anyhow::ensure!(
-            rows.len() <= ROWS && bytes <= BYTES,
+            rows.len() <= limit && bytes <= BYTES,
             "Display page exceeds its bound"
         );
         let last = rows.last().map(|r| r.0.as_str()).unwrap_or(after);
