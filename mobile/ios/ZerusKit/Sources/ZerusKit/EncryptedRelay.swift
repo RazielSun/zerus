@@ -166,7 +166,7 @@ extension RelayClient {
         return ["statement": .object(statement.json), "signature": .string(WorkspaceProtocol.encode(signature))]
     }
 
-    func encryptedPost(_ connection: Connection, body: JSONObject) async throws -> JSONObject {
+    func encryptedPost(_ connection: Connection, body: JSONObject, attempt: RelayPostAttempt?) async throws -> JSONObject {
         let state = try await synchronizeWorkspace(connection), membership = try state.active(), journal = try journal()
         let id = try WorkspaceProtocol.string(body, "request_id"); try WorkspaceProtocol.identifier(id)
         let computer = try WorkspaceProtocol.string(body, "computer_id"), previous = try journal.recordedRequest(connection, id: id)
@@ -182,7 +182,8 @@ extension RelayClient {
             requestId: id, kind: "request", operationClass: WorkspaceProtocol.operationClass(body.string("operation")), expiresAt: Self.nowSeconds + 300, membershipRevision: membership.revision, membershipHead: membership.head)
         let envelope = try WorkspaceEnvelope.seal(identity: state.identity, recipient: recipient, header: header, plaintext: clear)
         let retained = try journal.reserve(connection, id: id, plainHash: WorkspaceProtocol.encode(Data(SHA256.hash(data: clear))), envelope: envelope)
-        let result = try await call(connection.url, token: connection.token, path: "/v2/requests", body: ["envelope": .object(retained.json)])
+        let result = try await call(connection.url, token: connection.token, path: "/v2/requests",
+                                    body: ["envelope": .object(retained.json)], attempt: attempt)
         return try decodeEncryptedReceipt(connection, state: state, outer: result, id: id, request: retained.header)
     }
 
