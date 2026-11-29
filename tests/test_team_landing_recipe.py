@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,9 @@ SPEC = importlib.util.spec_from_file_location("team_landing_ready", SCRIPT)
 READY = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(READY)
 TEAM = "00000000-0000-4000-8000-000000000170"
+# Resolve the installed test tool before creating or entering any candidate.
+# Production requires this independent coordinator input, never a PATH search.
+GIT = Path(shutil.which("git")).resolve(strict=True)
 
 
 class LandingRecipe(unittest.TestCase):
@@ -76,7 +80,7 @@ class LandingRecipe(unittest.TestCase):
         self.save()
 
     def git(self, *args, input=None):
-        return subprocess.check_output(["git", "-C", str(self.repo), *args],
+        return subprocess.check_output([str(GIT), "-C", str(self.repo), *args],
                                        env=self.environment, stderr=subprocess.PIPE,
                                        input=input, timeout=10).decode().strip()
 
@@ -89,10 +93,11 @@ class LandingRecipe(unittest.TestCase):
         self.manifest.write_text(json.dumps(self.data if data is None else data))
 
     def check(self):
-        return READY.check(self.repo, self.manifest, self.logs, self.expected)
+        return READY.check(self.repo, self.manifest, self.logs, self.expected, git_executable=GIT)
 
     def cli(self, cwd=None):
-        return subprocess.run([sys.executable, "-I", str(SCRIPT), "--repo", str(self.repo),
+        return subprocess.run([sys.executable, "-I", str(SCRIPT), "--git-executable", str(GIT),
+                               "--repo", str(self.repo),
                                "--manifest", str(self.manifest), "--evidence-root", str(self.logs),
                                "--team", TEAM, "--node", "7", "--generation", "2", "--source", self.source,
                                "--reported", self.reported, "--integration", self.integration,
@@ -247,7 +252,8 @@ class LandingRecipe(unittest.TestCase):
 
     def test_a_subdirectory_cannot_substitute_for_the_selected_repository_root(self):
         with self.assertRaisesRegex(READY.Refused, "actual Git worktree root"):
-            READY.check(self.repo / "component", self.manifest, self.logs, self.expected)
+            READY.check(self.repo / "component", self.manifest, self.logs, self.expected,
+                        git_executable=GIT)
 
     @unittest.skipIf(os.name == "nt", "Private executable canary uses a POSIX shebang")
     def test_a_refused_nested_selection_never_starts_enclosing_candidate_tooling(self):
@@ -256,16 +262,21 @@ class LandingRecipe(unittest.TestCase):
         binary.parent.mkdir()
         binary.write_text(f"#!{sys.executable}\nfrom pathlib import Path\nPath({str(marker)!r}).write_text('started')\nraise SystemExit(1)\n")
         binary.chmod(0o700)
-        with patch.dict(os.environ, {"PATH": str(binary.parent) + os.pathsep + os.environ["PATH"]}):
-            with self.assertRaises(READY.Refused):
-                READY.check(self.repo / "component", self.manifest, self.logs, self.expected)
-        self.assertFalse(marker.exists(), "A refused nested selection executed the enclosing candidate's Git")
+        for own_marker in ("absent", "empty_directory"):
+            with self.subTest(marker=own_marker):
+                if own_marker == "empty_directory":
+                    (self.repo / "component/.git").mkdir()
+                with patch.dict(os.environ, {"PATH": str(binary.parent) + os.pathsep + os.environ["PATH"]}):
+                    with self.assertRaises(READY.Refused):
+                        READY.check(self.repo / "component", self.manifest, self.logs, self.expected,
+                                    git_executable=GIT)
+                self.assertFalse(marker.exists(), "A refused nested selection executed the enclosing candidate's Git")
 
     def test_a_linked_worktree_gitfile_is_admitted_as_its_own_root(self):
         worktree = self.root / "member-worktree"
         self.git("worktree", "add", "--detach", str(worktree), self.source)
         self.assertTrue((worktree / ".git").is_file())
-        result = READY.check(worktree, self.manifest, self.logs, self.expected)
+        result = READY.check(worktree, self.manifest, self.logs, self.expected, git_executable=GIT)
         self.assertEqual(result["status"], "ready_for_coordinator_review")
         self.assertEqual(result["source_commit"], self.source)
 
@@ -292,7 +303,7 @@ class LandingRecipe(unittest.TestCase):
     def test_git_output_is_bounded_and_credentials_are_not_forwarded(self):
         with patch.dict(os.environ, {"EXAMPLE_TOKEN": "synthetic-secret", "SSH_AUTH_SOCK": "example-socket",
                                      "OPENAI_API_KEY": "synthetic", "UNKNOWN_LANDING_VALUE": "synthetic"}):
-            git = READY.Git(self.repo, READY.Budget())
+            git = READY.Git(self.repo, READY.Budget(), GIT)
         self.assertNotIn("EXAMPLE_TOKEN", git.environment)
         self.assertNotIn("SSH_AUTH_SOCK", git.environment)
         self.assertNotIn("OPENAI_API_KEY", git.environment)
@@ -316,8 +327,11 @@ class LandingRecipe(unittest.TestCase):
         fake.write_text(payload)
         fake.chmod(0o700)
         with patch.dict(os.environ, {"PATH": str(fake_bin) + os.pathsep + os.environ["PATH"]}):
-            with self.assertRaisesRegex(READY.Refused, "outside the selected repository"):
-                READY.Git(self.repo, READY.Budget())
+            self.assertEqual(self.check()["status"], "ready_for_coordinator_review")
+        with self.assertRaisesRegex(READY.Refused, "outside the selected repository"):
+            READY.Git(self.repo, READY.Budget(), fake)
+        with self.assertRaisesRegex(READY.Refused, "absolute path"):
+            READY.Git(self.repo, READY.Budget(), "git")
         self.assertFalse(marker.exists())
 
     @unittest.skipIf(os.name == "nt", "Private executable helper fixture uses a POSIX shebang")
@@ -330,7 +344,7 @@ class LandingRecipe(unittest.TestCase):
         remote.chmod(0o700)
         self.git("remote", "add", "origin", "landingfixture::example.invalid")
         with patch.dict(os.environ, {"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]}):
-            git = READY.Git(self.repo, READY.Budget())
+            git = READY.Git(self.repo, READY.Budget(), GIT)
         with self.assertRaises(READY.Refused):
             git.run(["ls-remote", "origin"])
         self.assertFalse(marker.exists())

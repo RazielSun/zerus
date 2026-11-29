@@ -103,7 +103,7 @@ class Evidence:
 
 
 class Git:
-    def __init__(self, repo, budget):
+    def __init__(self, repo, budget, executable):
         self.repo, self.budget = Path(repo).resolve(strict=True), budget
         self.admit_root()
         self.environment = {key: value for key, value in os.environ.items()
@@ -112,15 +112,22 @@ class Git:
                                 GIT_CONFIG_COUNT="0", GIT_TERMINAL_PROMPT="0",
                                 GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1",
                                 GIT_GRAFT_FILE=os.devnull, GIT_ALLOW_PROTOCOL="", LC_ALL="C")
-        self.executable = self.find_executable()
+        selected = Path(executable)
+        require(selected.is_absolute(), "Pin the coordinator's trusted installed Git by absolute path.")
+        selected = selected.resolve(strict=True)
+        require(selected.is_file() and os.access(selected, os.X_OK)
+                and not selected.is_relative_to(self.repo),
+                "Use trusted installed Git outside the selected repository.")
+        self.executable = str(selected)
         _, root = self.run(["rev-parse", "--show-toplevel"])
         require(root.endswith(b"\n")
                 and Path(os.fsdecode(root[:-1])).resolve(strict=True) == self.repo,
                 "Select the actual Git worktree root, never an enclosing checkout discovered from a subdirectory.")
 
     def admit_root(self):
-        # Reject discovery before selecting or launching any executable. A
-        # nested path must not admit tools from its enclosing candidate root.
+        # Cheap preflight only. An invalid marker may still allow discovery;
+        # exact-root confirmation uses the coordinator's independently pinned
+        # Git, never a tool discovered from PATH or a candidate repository.
         marker = self.repo / ".git"
         try:
             info = marker.lstat()
@@ -133,23 +140,6 @@ class Git:
         require(raw.startswith(b"gitdir: ") and raw.endswith(b"\n")
                 and raw.count(b"\n") == 1 and len(raw[8:].strip()) > 0 and b"\0" not in raw,
                 "Select the actual Git worktree root with an ordinary worktree gitfile.")
-
-    def find_executable(self):
-        # Resolve an absolute installed tool, without Windows' implicit CWD
-        # search or relative PATH entries. Candidate repository files are data.
-        name = "git.exe" if os.name == "nt" else "git"
-        for entry in self.environment.get("PATH", os.defpath).split(os.pathsep):
-            directory = Path(entry)
-            if not entry or not directory.is_absolute():
-                continue
-            candidate = directory / name
-            if not candidate.is_file() or not os.access(candidate, os.X_OK):
-                continue
-            selected = candidate.resolve(strict=True)
-            require(not selected.is_relative_to(self.repo),
-                    "Use trusted installed Git outside the selected repository.")
-            return str(selected)
-        raise Refused("Trusted installed Git is unavailable; no readiness was established.")
 
     def run(self, args, limit=64 * 1024, allowed=(0,)):
         self.budget.left()
@@ -270,7 +260,7 @@ def package_for(path, roots):
     return "."
 
 
-def check(repo, manifest_path, evidence_root, expected):
+def check(repo, manifest_path, evidence_root, expected, *, git_executable):
     """All expected identity fields come from the coordinator, not the file."""
     budget = Budget()
     require(expected["main_ref"] in MAIN_REFS, "Select one explicit local main ref.")
@@ -282,7 +272,7 @@ def check(repo, manifest_path, evidence_root, expected):
     repo_object = repo.stat().st_dev, repo.stat().st_ino
     root_version = stamp(evidence_root.stat())
     require(evidence_root.is_dir(), "The evidence root must be a directory.")
-    git = Git(repo, budget)
+    git = Git(repo, budget, git_executable)
     with contextlib.ExitStack() as stack:
         manifest = Evidence(Path(manifest_path).absolute(), 64 * 1024, budget, stack)
         raw_manifest = manifest.read(keep=True)
@@ -353,6 +343,8 @@ def check(repo, manifest_path, evidence_root, expected):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--git-executable", type=Path, required=True,
+                        help="absolute trusted installed Git selected independently by the coordinator")
     parser.add_argument("--repo", type=Path, required=True)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--evidence-root", type=Path, required=True)
@@ -369,7 +361,8 @@ def main():
                 "source_commit": args.source, "main_base": args.main, "main_ref": args.main_ref,
                 "reported_commit": args.reported, "integration_commit": args.integration}
     try:
-        result = check(args.repo, args.manifest, args.evidence_root, expected)
+        result = check(args.repo, args.manifest, args.evidence_root, expected,
+                       git_executable=args.git_executable)
     except (Refused, OSError, ValueError, UnicodeError, subprocess.SubprocessError) as error:
         print(f"Landing readiness refused: {error}", file=sys.stderr)
         return 2

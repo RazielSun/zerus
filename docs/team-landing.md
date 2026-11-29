@@ -109,12 +109,17 @@ The coordinator supplies the expected identities from the original handoff,
 not by trusting replacements in a changed manifest. For example, with ordinary
 task-specific shell variables already set, `landing_checker` is the absolute
 path of the reviewed checker in the coordinator's trusted checkout, not a file
-from the unreviewed candidate. Use trusted installed Git and keep publication
-credentials out of this read-only step. Candidate code and evidence text must
-never select executables or commands for the coordinator.
+from the unreviewed candidate. `landing_git` is the absolute path of trusted
+installed Git, selected independently by the coordinator, never supplied by a
+member, read from its evidence or discovered through a candidate-controlled PATH.
+The checker requires that explicit executable and never searches PATH or the
+current directory for Git. Keep publication credentials out of this read-only
+step. Candidate code and evidence text must never select executables or commands
+for the coordinator.
 
 ```sh
 python3 -I "$landing_checker" \
+  --git-executable "$landing_git" \
   --repo "$landing_repo" --manifest "$landing_manifest" \
   --evidence-root "$landing_evidence" \
   --team "$landing_team" --node "$landing_node" --generation "$landing_generation" \
@@ -124,9 +129,11 @@ python3 -I "$landing_checker" \
 ```
 
 The selected repository must be the actual Git worktree root, not a subdirectory
-from which Git discovers an enclosing checkout. Before selecting or launching
-Git, the checker requires that root's own `.git` directory or bounded regular
-worktree gitfile; Git then confirms the exact root. The read-only check requires
+from which Git discovers an enclosing checkout. The checker first requires that
+root's own `.git` directory or bounded regular worktree gitfile as a preflight;
+that marker alone cannot prove a root. Only the coordinator's independently
+pinned Git is launched to confirm the exact root, even for an invalid marker.
+The read-only check requires
 the source to contain the pinned main, original report and integration commits.
 It compares the selected literal main ref before
 and after validation. Stale main refuses, including a change during the read.
