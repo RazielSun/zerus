@@ -45,26 +45,40 @@ class ArchivePages(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stderr)
         if os.name != 'posix':
             return
-        lock=self.state/'listing-coverage-v1'/'certified-worker.lock'
+        coverage=self.state/'listing-coverage-v1'
         deadline=time.monotonic()+30
-        while True:
-            try:
-                fd=os.open(lock,os.O_RDWR)
-            except FileNotFoundError:
-                return  # no certified worker was ever launched here
-            except OSError as error:
-                self.fail(f'listing-metadata worker lease is unreadable: {error}')
-            try:
-                fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            except OSError:
+        def drain(name, settle=False):
+            lock=coverage/name
+            while True:
+                try:
+                    fd=os.open(lock,os.O_RDWR)
+                except FileNotFoundError:
+                    return  # the coverage directory was never created
+                except OSError as error:
+                    self.fail(f'listing-metadata {name} is unreadable: {error}')
+                try:
+                    fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                except OSError:
+                    os.close(fd)
+                    if time.monotonic()>=deadline:
+                        self.fail(f'listing-metadata {name} did not settle before teardown')
+                    time.sleep(0.05)
+                    continue
+                if settle:
+                    # Hold the lease through a settle window so a helper that is
+                    # still pending admission finds it taken and exits instead of
+                    # recreating the coverage directory during cleanup.
+                    time.sleep(0.5)
+                fcntl.flock(fd,fcntl.LOCK_UN)
                 os.close(fd)
-                if time.monotonic()>=deadline:
-                    self.fail('listing-metadata worker did not settle before teardown')
-                time.sleep(0.05)
-                continue
-            fcntl.flock(fd,fcntl.LOCK_UN)
-            os.close(fd)
-            return
+                return
+        # The launcher drops its probe before spawning, so a helper can still be
+        # pending admission and will create the coverage directory and lease
+        # before noticing the disabled policy. Drain the launcher gate, then
+        # hold the certified lease through a settle window to exclude that
+        # delayed admission, not just a currently-free lease.
+        drain('launch.lock')
+        drain('certified-worker.lock', settle=True)
     def refresh(self):
         result=subprocess.run([str(HGS),'__state','archive-catalog-worker'],env=self.env,capture_output=True,text=True,timeout=90)
         self.assertEqual(result.returncode,0,result.stderr)
