@@ -281,6 +281,37 @@ class Transfer(SwitchFixture):
         self.assertTrue(self.binding(name))
         self.assertEqual(self.archives(), {})
 
+    def test_a_copy_refusal_after_pause_names_the_original_archive_without_launching(self):
+        # This fixture's agent creates a legitimate destination only when the
+        # original is stopped, after Switch's read-only copy admission.
+        hook = '''    late = home / "late-switch-destination"
+    if late.exists():
+        pathlib.Path(late.read_text()).write_bytes(b"concurrent account history")
+'''
+        fake = TRANSFER_AGENT.replace('def stop(*args):\n', 'def stop(*args):\n' + hook, 1)
+        self.assertNotEqual(fake, TRANSFER_AGENT)
+        self.script('claude', fake)
+        self.accounts('claude')
+        name = self.start('claude', 'copy-refused', '--account', 'work')
+        original = self.binding(name)
+        slug = ''.join(char if char.isascii() and char.isalnum() else '-' for char in original['launch_dir'])
+        parent = self.root / 'cfg/accounts/next/projects' / slug
+        parent.mkdir(parents=True, mode=0o700)
+        target = parent / (original['conversation_id'] + '.jsonl')
+        self.assertFalse(target.exists())
+        (self.root / 'late-switch-destination').write_text(str(target))
+        launches = self.launches()
+        result = self.switch(name, '--agent', 'claude', '--account', 'next', rc=1)
+        self.assertIn(f'hgs: paused {name}', result.stdout)
+        self.assertIn('a conversation destination appeared after preflight', result.stderr)
+        [(archive, archived)] = self.archives().items()
+        self.assertEqual((archived['name'], archived['run_id'], archived['conversation_id']),
+                         (name, original['run_id'], original['conversation_id']))
+        self.assertIn(f"restore it with hgs resume '{name}' --archive {archive}", result.stderr)
+        self.assertFalse(self.binding(name))
+        self.assertEqual(self.launches(), launches, 'copy refusal must never launch a successor')
+        self.assertEqual(target.read_bytes(), b'concurrent account history')
+
     def test_the_session_own_account_is_refused(self):
         self.accounts('claude')
         name = self.start('claude', 'own', '--account', 'work')
