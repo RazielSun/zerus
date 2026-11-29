@@ -133,7 +133,16 @@ fn answering_store<'a>(command: &str, reply: &'a Value) -> Option<&'a str> {
 }
 
 fn left(deadline: Instant) -> Duration {
+    #[cfg(test)]
+    if TEST_EXPIRED_DEADLINE.get() == Some(deadline) {
+        return Duration::ZERO;
+    }
     deadline.saturating_duration_since(Instant::now())
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_EXPIRED_DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
 }
 
 /// A route from here: its nodes, the first reached through `alias`, and the
