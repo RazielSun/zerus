@@ -28,6 +28,42 @@ fn shell_identity() -> crate::untracked_shell::Identity {
 }
 
 #[test]
+fn saved_stop_uses_only_its_scoped_route_and_preserves_an_uncertain_result() {
+    let captured = capture(Action::StopSaved);
+    let mut current = record(&captured);
+    assert!(!captured.matches(&current));
+    current["allowed_actions"] = json!(["stop_saved"]);
+    assert!(captured.matches(&current));
+    let inv = captured.invocation(REQUEST).unwrap();
+    let input: Value = serde_json::from_slice(inv.stdin.as_ref().unwrap()).unwrap();
+    assert_eq!(input["action"], "stop_saved");
+    assert!(input.get("archive_id").is_none());
+    assert!(actions::invocation(&captured.target, &captured.action, REQUEST).is_err());
+    let mut ack = json!({"request_id":REQUEST,"name":captured.target.name,"run_id":captured.target.run_id,
+        "conversation_id":captured.target.conversation_id,"status":"uncertain"});
+    assert!(matches!(
+        captured.completed(&inv, exited(&ack)),
+        Outcome::Uncertain { .. }
+    ));
+    assert!(matches!(
+        captured.completed(&inv, Exit::TimedOut),
+        Outcome::Uncertain { .. }
+    ));
+    ack["status"] = json!("completed");
+    ack["result_target"] = json!({"name":captured.target.name,"run_id":captured.target.run_id,
+        "conversation_id":captured.target.conversation_id});
+    assert!(matches!(
+        captured.completed(&inv, exited(&ack)),
+        Outcome::Done { cleanup: None, .. }
+    ));
+    ack["result_target"]["archive_id"] = json!(ARCHIVE);
+    assert!(matches!(
+        captured.completed(&inv, exited(&ack)),
+        Outcome::Uncertain { .. }
+    ));
+}
+
+#[test]
 fn untracked_shell_requires_the_exact_confirmation_terminal_and_no_agent_binding() {
     let identity = shell_identity();
     let c = Captured {

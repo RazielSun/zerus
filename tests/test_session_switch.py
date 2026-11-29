@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """`hgs switch`: a new session on another agent or account studies the old one's work."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import time
@@ -76,6 +77,65 @@ class Switch(SwitchFixture):
         self.assertTrue(self.binding(name))
         self.assertEqual((self.archives(), self.launches()), ({}, launches))
 
+    def test_a_restarted_source_is_refused_before_pause_or_archive(self):
+        self.restarted_source_refuses(keep=False)
+
+    def test_a_restarted_kept_source_is_refused_before_launching(self):
+        self.restarted_source_refuses(keep=True)
+
+    def restarted_source_refuses(self, keep):
+        stopped = self.root / 'switch-stop-events'
+        # Content-free signal evidence from this fixture's own fake only.
+        fake = test_pause.AGENT.replace('def stop(*args):', 'def stop(*args):\n    with (home / "switch-stop-events").open("a") as events: events.write(os.environ["HGS_RUN_ID"] + "\\n")', 1)
+        self.script('claude', fake)
+        name = self.start('claude', 'restart-race')
+        before = self.binding(name)
+        gate = self.root / 'switch-preflight'
+        # Only the switch child stops at its first live-pane read, after its
+        # original identity check. Other fixture commands use the same private
+        # socket normally and can restart the source during that exact window.
+        self.script('tmux', '#!/usr/bin/env python3\n' +
+                    'import os, pathlib, sys, time\n' +
+                    'gate = os.environ.get("SWITCH_FIXTURE_GATE")\n' +
+                    'if gate and sys.argv[1:2] == ["list-panes"] and not pathlib.Path(gate + ".entered").exists():\n' +
+                    '    pathlib.Path(gate + ".entered").touch()\n' +
+                    '    deadline = time.monotonic() + 60\n' +
+                    '    while not pathlib.Path(gate + ".release").exists():\n' +
+                    '        if time.monotonic() >= deadline: sys.exit(98)\n' +
+                    '        time.sleep(0.005)\n' +
+                    f'os.execv({test_pause.TMUX!r}, [{test_pause.TMUX!r}, "-S", {self.socket!r}, "-f", "/dev/null", *sys.argv[1:]])\n')
+        process = subprocess.Popen([str(test_pause.HGS), 'switch', name, '--agent', 'kimi',
+                                    '--expected-run-id', before['run_id'], *(['--keep'] if keep else [])],
+                                   env=dict(self.env, SWITCH_FIXTURE_GATE=str(gate)),
+                                   text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            self.wait(lambda: gate.with_suffix('.entered').exists())
+            self.hgs('pause', name)
+            self.hgs('resume', name, '-d')
+            self.wait(lambda: self.binding(name).get('run_id') not in (None, before['run_id'])
+                      and self.binding(name).get('conversation_id'))
+            self.wait(lambda: not json.loads(self.hgs('inspect', name)).get('process_work', {}).get('count'))
+            replacement = self.binding(name)
+            launches = self.launches()
+            signals = stopped.read_bytes()
+            gate.with_suffix('.release').touch()
+            stdout, stderr = process.communicate(timeout=30)
+            self.assertNotEqual(process.returncode, 0, stdout + stderr)
+            self.assertIn('changed', stderr.lower())
+            self.assertEqual(self.binding(name), replacement)
+            self.assertEqual(stopped.read_bytes(), signals)
+            self.assertEqual(self.archives(), {})
+            self.assertEqual(self.launches(), launches)
+        finally:
+            gate.with_suffix('.release').touch()
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.communicate()
+
     def test_a_taken_name_is_refused_before_anything_changes(self):
         self.start('kimi', 'taken')
         name = self.start('claude', 'taken')
@@ -91,6 +151,7 @@ class Switch(SwitchFixture):
         self.assertIn('usage: hgs switch', self.switch(name, rc=1).stderr)
         self.assertIn('Claude, Codex or Kimi', self.switch(name, '--agent', 'dsh', rc=1).stderr)
         self.assertIn('changed', self.switch(name, '--agent', 'kimi', '--expected-run-id', 'other', rc=1).stderr)
+        self.assertIn('changed', self.switch(name, '--agent', 'kimi', '--expected-conversation-id', 'other', rc=1).stderr)
         self.assertIn('Unknown account', self.switch(name, '--agent', 'kimi', '--account', 'missing', rc=1).stderr)
         self.assertTrue(self.binding(name))
         self.assertEqual(self.archives(), {})
@@ -220,6 +281,37 @@ class Transfer(SwitchFixture):
         self.assertTrue(self.binding(name))
         self.assertEqual(self.archives(), {})
 
+    def test_a_copy_refusal_after_pause_names_the_original_archive_without_launching(self):
+        # This fixture's agent creates a legitimate destination only when the
+        # original is stopped, after Switch's read-only copy admission.
+        hook = '''    late = home / "late-switch-destination"
+    if late.exists():
+        pathlib.Path(late.read_text()).write_bytes(b"concurrent account history")
+'''
+        fake = TRANSFER_AGENT.replace('def stop(*args):\n', 'def stop(*args):\n' + hook, 1)
+        self.assertNotEqual(fake, TRANSFER_AGENT)
+        self.script('claude', fake)
+        self.accounts('claude')
+        name = self.start('claude', 'copy-refused', '--account', 'work')
+        original = self.binding(name)
+        slug = ''.join(char if char.isascii() and char.isalnum() else '-' for char in original['launch_dir'])
+        parent = self.root / 'cfg/accounts/next/projects' / slug
+        parent.mkdir(parents=True, mode=0o700)
+        target = parent / (original['conversation_id'] + '.jsonl')
+        self.assertFalse(target.exists())
+        (self.root / 'late-switch-destination').write_text(str(target))
+        launches = self.launches()
+        result = self.switch(name, '--agent', 'claude', '--account', 'next', rc=1)
+        self.assertIn(f'hgs: paused {name}', result.stdout)
+        self.assertIn('a conversation destination appeared after preflight', result.stderr)
+        [(archive, archived)] = self.archives().items()
+        self.assertEqual((archived['name'], archived['run_id'], archived['conversation_id']),
+                         (name, original['run_id'], original['conversation_id']))
+        self.assertIn(f"restore it with hgs resume '{name}' --archive {archive}", result.stderr)
+        self.assertFalse(self.binding(name))
+        self.assertEqual(self.launches(), launches, 'copy refusal must never launch a successor')
+        self.assertEqual(target.read_bytes(), b'concurrent account history')
+
     def test_the_session_own_account_is_refused(self):
         self.accounts('claude')
         name = self.start('claude', 'own', '--account', 'work')
@@ -236,6 +328,36 @@ class Transfer(SwitchFixture):
         self.assertIn('cannot contain', self.switch(name, '--agent', 'claude', '--account', 'next', '-n', 'v1.2', rc=1).stderr)
         self.assertTrue(self.binding(name))
         self.assertEqual(self.archives(), {})
+
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), "Unix FIFO contract")
+    def test_a_special_copy_destination_refuses_without_blocking_or_archiving(self):
+        self.accounts('claude')
+        name = self.start('claude', 'special-copy', '--account', 'work')
+        before = self.binding(name)
+        slug = ''.join(char if char.isascii() and char.isalnum() else '-' for char in before['launch_dir'])
+        directory = self.root / 'cfg/accounts/next/projects' / slug
+        directory.mkdir(parents=True, mode=0o700)
+        target = directory / (before['conversation_id'] + '.jsonl')
+        os.mkfifo(target, 0o600)
+        process = subprocess.Popen([str(test_pause.HGS), 'switch', name, '--agent', 'claude', '--account', 'next'],
+                                   env=self.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            try:
+                stdout, stderr = process.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.fail('a special destination blocked the read-only preflight')
+            self.assertNotEqual(process.returncode, 0, stdout + stderr)
+            self.assertIn('regular file', stderr)
+            self.assertEqual(self.binding(name)['run_id'], before['run_id'])
+            self.assertEqual(self.archives(), {})
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.communicate()
 
     def test_an_unmovable_conversation_falls_back_to_the_study_prompt(self):
         self.accounts('claude')

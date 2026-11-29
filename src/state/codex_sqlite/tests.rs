@@ -105,7 +105,10 @@ fn start(case: &str) -> Writer {
         .stderr(Stdio::from(stderr))
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(2);
+    // Starting the private unit image and SQLite writer can be descheduled
+    // under suite load. This bounds only the fixture's ready handshake;
+    // catalog reads still use the separate two-second until() deadline.
+    let deadline = Instant::now() + Duration::from_secs(10);
     let ready = loop {
         let path = home.join("ready.json");
         if path.exists() {

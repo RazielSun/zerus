@@ -170,6 +170,22 @@ class WatchStream(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 3)
         self.assertEqual(stream.process.stderr.read(), '')
 
+    def test_a_damaged_binding_is_named_in_meta_without_hiding_the_healthy_catalog(self):
+        damaged = self.state / (hashlib.sha256(b'claude/example/damaged').hexdigest() + '.json')
+        damaged.touch(mode=0o600)
+        damaged.write_bytes(b'{"damaged":')
+        shared = self.state / 'read-marks.json'
+        shared.write_text(json.dumps({'sessions': {}}))
+        originals = {path: path.read_bytes() for path in (damaged, shared)}
+        stream, _, snapshot, meta = self.start()
+        rows = {item['key']: item['row'] for item in snapshot['items']}
+        self.assertEqual(set(rows), {self.key()})
+        self.assertEqual(rows[self.key()]['name'], self.name)
+        self.assertEqual(meta['value']['session_issues'], [{'file': damaged.name, 'code': 'invalid_json'}])
+        self.assertEqual(stream.close(), 0)
+        self.assertIn(damaged.name, stream.process.stderr.read())
+        self.assertEqual({path: path.read_bytes() for path in originals}, originals)
+
     def test_launch_identity_is_additive_and_empty_results_advertise_support(self):
         launch = str(uuid.uuid4())
         self.record['launch_id'] = launch
@@ -299,10 +315,18 @@ class WatchStream(unittest.TestCase):
         self.write_record()
         row = self.upserted(lambda row: row.get('prompt') == 'Derived request', timeout=4)
         self.assertEqual(steady(row), steady(self.listed_row()))
-        # A journal row alone, such as a reply, changes the reply identity.
-        reply = self.journal('Stop', detail='Derived reply')
-        row = self.upserted(lambda row: str(row.get('reply_id', '')).startswith(f'{reply}:'), timeout=4)
-        self.assertEqual(steady(row), steady(self.listed_row()))
+        # The read-only listing leaves a missing journal alone. Its first
+        # commit must update the catalog, even if the watch opens the journal
+        # after that commit and observes no further version change.
+        self.assertFalse((self.state / 'events.sqlite3').exists())
+        for detail in ('First reply creates the journal', 'Next reply updates the open journal'):
+            with self.subTest(detail=detail):
+                reply = self.journal('Stop', detail=detail)
+                row = self.upserted(
+                    lambda row: str(row.get('reply_id', '')).startswith(f'{reply}:'),
+                    timeout=4,
+                )
+                self.assertEqual(steady(row), steady(self.listed_row()))
         self.assertEqual(self.stream.close(), 0)
 
     def test_a_session_killed_in_tmux_is_noticed_without_any_file_change(self):
