@@ -515,6 +515,9 @@ class Connector:
         # Ended launches carry the last screen lines of failed starts for the
         # desktop's placeholders; terminal text never leaves this computer.
         snapshot.pop("ended_launches", None)
+        # Damaged binding filenames and completeness are desktop diagnostics.
+        snapshot.pop("session_issues", None)
+        snapshot.pop("session_issues_truncated", None)
         # Presence ages on every listing; keeping it out of the snapshot preserves
         # the relay's unchanged-snapshot shortcut.
         presence = snapshot.pop("desktop_presence", None)

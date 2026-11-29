@@ -1337,7 +1337,8 @@ jobs:
     # Preserve the public historical full-suite admission name.
     name: CLI (macos-15)
     needs: [source, cli-macos-debug, cli-macos-core, cli-macos-native]
-    if: always() && needs.source.outputs.run_macos == 'true'
+    if: >-
+      !cancelled() && needs.source.outputs.run_macos == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     cache-mode: none
@@ -1513,7 +1514,7 @@ jobs:
     needs: source
     if: needs.source.outputs.run_windows == 'true'
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -1965,7 +1966,8 @@ jobs:
 
   gate:
     name: Suite results
-    if: always() && (github.event.repository.private == false || github.event_name == 'workflow_dispatch')
+    if: >-
+      !cancelled() && (github.event.repository.private == false || github.event_name == 'workflow_dispatch')
     needs: [source, quick, client-core, client-frontend, relay, connector, connector-macos, ios, android, client-native-linux, client-native-macos-core, client-native-macos-tauri, client-native-windows, cli, cli-macos-debug, cli-macos-core, cli-macos-native, cli-macos, clippy-macos, arch-package, windows-tests, windows-encrypted-runtime, windows-desktop, windows-host]
     runs-on: ubuntu-24.04
     timeout-minutes: 5

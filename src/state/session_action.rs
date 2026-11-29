@@ -43,6 +43,7 @@ pub(super) struct Scope {
     name: String,
     run: String,
     conversation: String,
+    original_session_id: String,
     archive: Option<String>,
     changed: Cell<bool>,
     /// OpenCode service diagnostics are excluded from durable action errors.
@@ -50,10 +51,30 @@ pub(super) struct Scope {
     target: RefCell<Option<Value>>,
 }
 impl Scope {
+    /// An internal composition keeps the original incarnation through each
+    /// existing guarded leaf; it grants no durable action/replay receipt.
+    pub(super) fn for_record(record: &Value) -> Self {
+        Self {
+            name: string(record, "name").into(),
+            run: string(record, "run_id").into(),
+            conversation: string(record, "conversation_id").into(),
+            original_session_id: string(record, "session_id").into(),
+            archive: record["archive_id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned),
+            changed: Cell::new(false),
+            opencode_error: Cell::new(false),
+            target: RefCell::new(None),
+        }
+    }
+
     pub(super) fn check_base(&self, record: &Value) -> Result<()> {
         if string(record, "name") != self.name
             || string(record, "run_id") != self.run
             || string(record, "conversation_id") != self.conversation
+            || (!self.original_session_id.is_empty()
+                && string(record, "session_id") != self.original_session_id)
         {
             return Err("Session identity changed; no replacement session was selected".into());
         }
@@ -103,6 +124,7 @@ impl Scope {
             name: name.into(),
             run: run.into(),
             conversation: conversation.into(),
+            original_session_id: String::new(),
             archive: None,
             changed: Cell::new(false),
             opencode_error: Cell::new(false),
@@ -437,6 +459,7 @@ where
         name: name.into(),
         run: request.expected_run_id.clone(),
         conversation: request.expected_conversation_id.clone(),
+        original_session_id: String::new(),
         archive: request.archive_id.clone(),
         changed: Cell::new(false),
         opencode_error: Cell::new(false),
@@ -552,6 +575,22 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_composed_scope_keeps_the_original_session_run_and_conversation() {
+        let original = serde_json::json!({
+            "name":"claude/example/original", "session_id":"session-1",
+            "run_id":"run-1", "conversation_id":"conversation-1",
+        });
+        let scope = super::Scope::for_record(&original);
+        assert!(scope.check(&original).is_ok());
+        for key in ["session_id", "run_id", "conversation_id", "name"] {
+            let mut replacement = original.clone();
+            replacement[key] = serde_json::json!("replacement");
+            assert!(scope.check(&replacement).is_err(), "{key}");
+        }
+        assert!(!scope.was_changing());
+    }
+
     use super::*;
     fn request() -> Request {
         serde_json::from_value(json!({"request_id":"11111111-1111-4111-8111-111111111111",

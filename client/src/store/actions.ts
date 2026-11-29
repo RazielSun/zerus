@@ -45,7 +45,7 @@ export const errorText = (error: unknown) => (typeof error === "string" ? error 
  * it they have no target. The other actions name the session only.
  */
 export function targetOf(s: Pick<ActionRow, "computer" | "name" | "runId" | "conversationId">, kind: Action["kind"]): Target | undefined {
-  const identity = kind === "interrupt" || kind === "mark_read" || kind === "terminate" || kind === "stop_saved" || kind === "forget_binding" || kind === "compact_context";
+  const identity = kind === "interrupt" || kind === "mark_read" || kind === "terminate" || kind === "stop_saved" || kind === "forget_binding" || kind === "compact_context" || kind === "switch";
   if (identity && (!s.runId || (kind !== "terminate" && !s.conversationId))) return undefined;
   return { computer: s.computer, name: s.name, run_id: s.runId ?? "", conversation_id: s.conversationId ?? "" };
 }
@@ -159,7 +159,7 @@ export function createActions(
     const live = catalog.rows[row.key];
     const target = targetOf(row, action.kind);
     if (!live || !target || (row.runId && live.runId !== row.runId)
-      || ((action.kind === "compact_context" || action.kind === "stop_saved")
+      || ((action.kind === "compact_context" || action.kind === "stop_saved" || action.kind === "switch")
         && (!online(row.computer) || live.conversationId !== row.conversationId))
       || (action.kind === "stop_saved" && !sameEnd(row, live))) {
       if (!options.quiet) notify("info", tr(CHANGED));
