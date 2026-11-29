@@ -1,0 +1,199 @@
+{
+  "source": "c6ec6d0135c0c5e19abd9a556618f9bda388ef75",
+  "hgs_sha256": "540ba2adb8518a0591996523cb4b638d97430ca735a20c36bd7223e2e9d40f01",
+  "accounting": "Linux /proc process and main-thread rchar/read_bytes/syscr; VmHWM; private per-file fsync/fadvise only",
+  "results": [
+    {
+      "records": 20000,
+      "fixture": {
+        "current": 20000,
+        "archives": 0,
+        "total_bytes": 5183700000,
+        "jobs_per_record": 24,
+        "fixture_limit": "Saved/interrupted records; no real agents; shared synthetic transcript."
+      },
+      "canonical-files-evicted": {
+        "first_catalog": {
+          "seconds": 42.866181689008954,
+          "pages": 116,
+          "rows": 20000,
+          "unique_keys": 20000,
+          "cursors": [
+            1
+          ],
+          "output_bytes": 59912374,
+          "listing_failures": 4,
+          "io": {
+            "process": {
+              "rchar": 245745390,
+              "read_bytes": 0,
+              "syscr": 252825
+            },
+            "main_thread": {
+              "rchar": 235197452,
+              "read_bytes": 0,
+              "syscr": 237352
+            },
+            "peak_rss_bytes": 717574144
+          }
+        }
+      },
+      "warm": {
+        "first_catalog": {
+          "seconds": 7.960914233000949,
+          "pages": 116,
+          "rows": 20000,
+          "unique_keys": 20000,
+          "cursors": [
+            1
+          ],
+          "output_bytes": 59911500,
+          "listing_failures": 0,
+          "io": {
+            "process": {
+              "rchar": 220974642,
+              "read_bytes": 0,
+              "syscr": 273039
+            },
+            "main_thread": {
+              "rchar": 214517104,
+              "read_bytes": 0,
+              "syscr": 263566
+            },
+            "peak_rss_bytes": 715821056
+          }
+        },
+        "steady_pulses": {
+          "seconds": 2.0,
+          "io": {
+            "process": {
+              "rchar": 615937,
+              "read_bytes": 0,
+              "syscr": 389
+            },
+            "main_thread": {
+              "rchar": 585259,
+              "read_bytes": 0,
+              "syscr": 344
+            },
+            "peak_rss_bytes": 716042240
+          }
+        },
+        "one_record_update": {
+          "seconds": 26.35712699800206,
+          "upsert_rows": 1,
+          "frame_cursor": 2,
+          "io": {
+            "process": {
+              "rchar": 227608407,
+              "read_bytes": 0,
+              "syscr": 276577
+            },
+            "main_thread": {
+              "rchar": 220997479,
+              "read_bytes": 0,
+              "syscr": 266879
+            },
+            "peak_rss_bytes": 716185600
+          }
+        }
+      }
+    },
+    {
+      "records": 50000,
+      "fixture": {
+        "current": 50000,
+        "archives": 0,
+        "total_bytes": 12959250000,
+        "jobs_per_record": 24,
+        "fixture_limit": "Saved/interrupted records; no real agents; shared synthetic transcript."
+      },
+      "canonical-files-evicted": {
+        "first_catalog": {
+          "seconds": 103.56798668699048,
+          "pages": 290,
+          "rows": 50000,
+          "unique_keys": 50000,
+          "cursors": [
+            1
+          ],
+          "output_bytes": 149779501,
+          "listing_failures": 5,
+          "io": {
+            "process": {
+              "rchar": 582475023,
+              "read_bytes": 0,
+              "syscr": 619965
+            },
+            "main_thread": {
+              "rchar": 556583153,
+              "read_bytes": 0,
+              "syscr": 581984
+            },
+            "peak_rss_bytes": 1748389888
+          }
+        }
+      },
+      "warm": {
+        "first_catalog": {
+          "seconds": 80.9766102249996,
+          "pages": 290,
+          "rows": 50000,
+          "unique_keys": 50000,
+          "cursors": [
+            1
+          ],
+          "output_bytes": 149778775,
+          "listing_failures": 1,
+          "io": {
+            "process": {
+              "rchar": 1047175712,
+              "read_bytes": 0,
+              "syscr": 1289355
+            },
+            "main_thread": {
+              "rchar": 1016952288,
+              "read_bytes": 0,
+              "syscr": 1245020
+            },
+            "peak_rss_bytes": 1739898880
+          }
+        },
+        "steady_pulses": {
+          "seconds": 2.0,
+          "io": {
+            "process": {
+              "rchar": 698492,
+              "read_bytes": 0,
+              "syscr": 424
+            },
+            "main_thread": {
+              "rchar": 667814,
+              "read_bytes": 0,
+              "syscr": 379
+            },
+            "peak_rss_bytes": 1736056832
+          }
+        },
+        "one_record_update": {
+          "seconds": 100.85078882401285,
+          "upsert_rows": 1,
+          "frame_cursor": 2,
+          "io": {
+            "process": {
+              "rchar": 866214592,
+              "read_bytes": 0,
+              "syscr": 1050896
+            },
+            "main_thread": {
+              "rchar": 841350616,
+              "read_bytes": 0,
+              "syscr": 1014422
+            },
+            "peak_rss_bytes": 1736056832
+          }
+        }
+      }
+    }
+  ]
+}
