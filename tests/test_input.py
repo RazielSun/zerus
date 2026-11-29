@@ -65,10 +65,20 @@ signal.signal(signal.SIGUSR2, launch)
 composer, pasting, processing = '', None, False
 def claude(text):
     rule = '\u2500' * 40
-    shown = text if '\n' not in text.strip() else '[Pasted text #1 +%d lines]' % text.strip().count('\n')
-    footer = 'Pasting\u2026' if (root / 'claude-pasting').exists() else 'paste again to expand'
-    os.write(1, ('\x1b[2J\x1b[H\u25cf done\r\n' + rule + '\r\n\u276f ' + shown + '\r\n' + rule + '\r\n  ' + footer
-                 + '\x1b[3;%dH' % (3 + len(shown))).encode())
+    paths = [line for line in text.splitlines() if line.startswith('/') and line.endswith('.png')]
+    if paths:
+        text = '\n'.join(line for line in text.splitlines() if line.strip() and line not in paths)
+    lines = text.count('\n') + 1
+    collapsed = lines > 3 or len(text.encode('utf-16-le')) > 1600
+    prefix = ' '.join('[Image #%d]' % i for i in range(1, len(paths) + 1))
+    if collapsed:
+        suffix = ' +%d lines' % (lines - 1) if lines > 1 else ''
+        text = '[Pasted text #%d%s]' % (len(paths) + 1, suffix)
+    shown = (prefix + text).split('\n')
+    footer = 'Pasting\u2026' if (root / 'claude-pasting').exists() else ('paste again to expand' if collapsed else '')
+    os.write(1, ('\x1b[2J\x1b[H\u25cf done\r\n' + rule + '\r\n\u276f ' + '\r\n  '.join(shown)
+                 + '\r\n' + rule + '\r\n  ' + footer
+                 + '\x1b[%d;%dH' % (2 + len(shown), 3 + len(shown[-1]))).encode())
 try:
     while True:
         value = read_input(fd)
@@ -1023,13 +1033,13 @@ while True: signal.pause()
     def test_a_swallowed_claude_enter_is_uncertain_with_the_composer_residue(self):
         self.claude_ready()
         (self.root / "claude-swallow").write_text("")
-        text = "Peer report\nwith two lines"
+        text = "Peer report\nFirst update.\nNext update.\nEnd of report."
         payload = self.payload(text=text)
         result = self.slow_send(payload)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("delivery uncertain: Claude recorded no submission of this message; the composer holds: [Pasted text #1 +1 lines]", result.stderr)
+        self.assertIn("delivery uncertain: Claude recorded no submission of this message; the composer holds: [Pasted text #1 +3 lines]", result.stderr)
         receipt = self.receipt_file(payload)
-        self.assertEqual((receipt["status"], receipt["delivery"], receipt["composer"]), ("in_progress", "uncertain", "[Pasted text #1 +1 lines]"))
+        self.assertEqual((receipt["status"], receipt["delivery"], receipt["composer"]), ("in_progress", "uncertain", "[Pasted text #1 +3 lines]"))
         self.assertEqual(self.received().count(b"\r"), 1, "exactly one Enter, never a blind second one")
         self.assertEqual(self.claude_rows(), [])
         # The unconfirmed input, and the residue behind it, keep every later message out.
@@ -1297,7 +1307,7 @@ while True: signal.pause()
         self.screen('\x1b[2J\x1b[H❯\u00a0\r\n──────────────\r\n auto mode on\x1b[1;3H','2:0')
         self.claude_composer()
         data=b'fake docx test content'
-        receipt=self.send(self.payload(text='[File #1] Изучи документ',attachments=[dict(name='review.docx',
+        receipt=self.send(self.payload(text='[File #1] Изучи документ\nRead the header.\nRead the body.\nSummarize the document.',attachments=[dict(name='review.docx',
             mime='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
             reference='[File #1]',data_base64=base64.b64encode(data).decode())]))
         self.wait_for(lambda:self.received().endswith(b'\r'))

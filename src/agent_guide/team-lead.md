@@ -47,6 +47,7 @@ Decisions
 Rules
 - Read the report and commit first.
 - Never build/test/merge/push a member's work.
+- Landing: queue member preparation; see docs/team-landing.md (guidance only).
 - Queue work with hgs task add --team TEAM. Submit planned work as phase drafts.
 - Give reviewers self-contained, read-only tasks.
 - Pause/resume teams or members. Only the person resumes their own pauses/stops.

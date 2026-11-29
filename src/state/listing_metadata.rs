@@ -10,6 +10,8 @@ use std::{
 mod changes;
 pub(super) mod control;
 mod coverage;
+mod damage;
+pub(in crate::state) use damage::Capture as DisplayIssueCapture;
 pub(super) mod listing;
 mod model;
 mod publication;
@@ -44,6 +46,17 @@ fn sqlite_busy(error: &anyhow::Error) -> bool {
         Some(rusqlite::Error::SqliteFailure(code, _))
             if matches!(code.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
     )
+}
+
+pub(super) fn observation_epoch(root: &Path) -> Option<String> {
+    if !enabled(root) {
+        return None;
+    }
+    Store::read_index(root, store::Index::Certified)
+        .ok()?
+        .db
+        .query_row("SELECT epoch FROM meta WHERE id=1", [], |row| row.get(0))
+        .ok()
 }
 
 // Absent opt-in costs one metadata lookup,
