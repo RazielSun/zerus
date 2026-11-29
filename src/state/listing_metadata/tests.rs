@@ -1016,6 +1016,22 @@ fn repair_never_waits_for_or_acquires_the_canonical_writer() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn an_existing_rename_namespace_does_not_sync_an_idle_metadata_step() {
+    let root = fixture();
+    let mut work = None;
+    for _ in 0..256 {
+        if background_at(root.path(), &mut work).unwrap().done {
+            break;
+        }
+    }
+    repositories::directory::fail_publication_sync(Some(root.path().to_path_buf()));
+    let step = background_at(root.path(), &mut work);
+    repositories::directory::fail_publication_sync(None);
+    assert!(step.unwrap().done);
+}
+
+#[test]
 #[cfg(unix)]
 fn an_unfinished_rename_journal_keeps_display_coverage_incomplete_after_a_crash() {
     let root = fixture();

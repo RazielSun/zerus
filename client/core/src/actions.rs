@@ -4140,6 +4140,24 @@ mod tests {
     }
 
     #[test]
+    fn a_switch_copy_refusal_preserves_the_original_archive_restore_hint() {
+        let detail = "hgs: claude/sample-project/review did not start: sharing violation; claude/sample-project/review is archived as original-archive: restore it with hgs resume 'claude/sample-project/review' --archive original-archive";
+        let action = Action::Switch {
+            agent: "claude".into(),
+            account_id: Some("next".into()),
+            tag: "review".into(),
+            archive: true,
+        };
+        let inv = invocation(&target(""), &action, "u").unwrap();
+        let exit = Exit::Code {
+            code: 1,
+            stdout: b"hgs: paused claude/sample-project/review\n".to_vec(),
+            stderr: format!("{detail}\n"),
+        };
+        assert_eq!(classify(&target(""), &action, &inv, exit), failed(detail));
+    }
+
+    #[test]
     fn a_fresh_start_names_the_run_it_replaces() {
         let inv = invocation(&target("mac"), &Action::StartFresh, "u").unwrap();
         assert_eq!(
