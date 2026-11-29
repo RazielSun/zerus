@@ -1,5 +1,5 @@
 use super::*;
-use recorded::{Named, Process};
+use recorded::{Inspection, Named, Process};
 
 fn args(entry: &str) -> Vec<Vec<u8>> {
     [
@@ -51,27 +51,17 @@ fn record(birth: Option<&str>) -> Vec<Recorded> {
 
 #[test]
 fn incomplete_process_ancestry_is_not_evidence_of_an_outside_caller() {
-    use recorded::Inspection;
-
     let chain = chain();
-    let inspect = |top, pid| {
-        if pid == 1 {
-            return Ok(top);
-        }
-        chain
-            .iter()
-            .find(|process| process.pid == pid)
-            .map(|process| Inspection::Own(process.identity.clone()))
-            .ok_or(())
-    };
     let read = |pid| (pid == 20).then(|| args("/fixture/node_modules/@deepseek-ai/dsh/lib/bin.js"));
 
     assert_eq!(
-        ancestor_with(
+        check_with(
             10,
             &[],
+            || Ok(vec![]),
             |pid| {
                 inspect(
+                    &chain,
                     Inspection::Own(Process {
                         parent: 0,
                         birth: Some("namespace-init".into()),
@@ -80,16 +70,75 @@ fn incomplete_process_ancestry_is_not_evidence_of_an_outside_caller() {
                 )
             },
             read,
+            |_| None,
         ),
-        Err(Refusal::IsolatedPidNamespace),
+        HostCheck::UnverifiedAncestry(Refusal::IsolatedPidNamespace.sentence()),
     );
-    let outside = |pid| inspect(Inspection::Foreign, pid);
-    assert_eq!(ancestor_with(10, &[], outside, read), Ok(true));
+    let outside = |pid| inspect(&chain, Inspection::Foreign, pid);
     assert_eq!(
-        ancestor_with(10, &record(Some("native-host")), outside, read),
-        Ok(false),
+        check_with(10, &[], || Ok(vec![]), outside, read, |_| None),
+        HostCheck::Unregistered,
     );
-    assert_eq!(ancestor_with(10, &[], outside, |_| None), Ok(false));
+    let registered = record(Some("native-host"));
+    assert_eq!(
+        check_with(
+            10,
+            &registered,
+            || Ok(registered.clone()),
+            outside,
+            read,
+            |_| None,
+        ),
+        HostCheck::Under,
+    );
+    assert_eq!(
+        check_with(10, &[], || Ok(vec![]), outside, |_| None, |_| None),
+        HostCheck::Outside,
+    );
+}
+
+#[test]
+fn a_later_ancestry_failure_refuses_with_empty_valid_or_damaged_records() {
+    let chain = chain();
+    for records in [
+        Ok(vec![]),
+        Ok(record(Some("native-host"))),
+        Err(Refusal::UnreadableRecord("/fixture/damaged.json".into())),
+    ] {
+        let reading_records = std::cell::Cell::new(false);
+        let answer = check_with(
+            10,
+            &[],
+            || {
+                reading_records.set(true);
+                records
+            },
+            |pid| {
+                if pid == 20 && reading_records.get() {
+                    return Err(());
+                }
+                inspect(&chain, Inspection::Foreign, pid)
+            },
+            |_| None,
+            |_| None,
+        );
+        assert_eq!(
+            answer,
+            HostCheck::UnverifiedAncestry(Refusal::UnreadableAncestry.sentence()),
+        );
+        assert!(answer.ancestry_refusal().is_some());
+    }
+}
+
+fn inspect(chain: &[Ancestor], top: Inspection, pid: u32) -> Result<Inspection, ()> {
+    if pid == 1 {
+        return Ok(top);
+    }
+    chain
+        .iter()
+        .find(|process| process.pid == pid)
+        .map(|process| Inspection::Own(process.identity.clone()))
+        .ok_or(())
 }
 
 #[test]

@@ -39,7 +39,7 @@ pub(crate) use host_identity::recorded::reads as recorded_host_reads;
 pub(crate) use host_identity::recorded::named_in as named_host_folder;
 /// The shared check (zerus-ppd26.15): Agent Teams' caller proof calls it too.
 #[cfg(unix)]
-pub(crate) use host_identity::recorded::{hosted_ancestor, Host, Refusal, ANCESTRY_STEPS};
+pub(crate) use host_identity::recorded::{hosted_ancestor, Refusal, ANCESTRY_STEPS};
 #[cfg(unix)]
 pub(crate) use host_identity::recorded::{for_home as recorded_hosts_for_home, Named as NamedHost};
 
@@ -70,17 +70,7 @@ pub(crate) enum HostCheck {
 pub(crate) fn host_check() -> HostCheck {
     #[cfg(unix)]
     {
-        match host_identity::unregistered::ancestor() {
-            Ok(true) => return HostCheck::Unregistered,
-            Err(refusal) => return HostCheck::UnverifiedAncestry(refusal.sentence()),
-            Ok(false) => {}
-        }
-        let found: std::result::Result<Option<Host>, Refusal> = hosted_ancestor();
-        match found {
-            Ok(None) => HostCheck::Outside,
-            Ok(Some(_)) => HostCheck::Under,
-            Err(refusal) => HostCheck::Unverified(refusal.sentence()),
-        }
+        host_identity::unregistered::check()
     }
     #[cfg(not(unix))]
     {
