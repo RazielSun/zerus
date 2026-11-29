@@ -74,6 +74,18 @@ final class MarkdownTests: XCTestCase {
         XCTAssertTrue(MarkdownText.plain(third).contains("4-5-6-7-8-9 -- continuation"))
     }
 
+    func testOrderedListSourceMarkersCoverNestingAndExcludeCode() {
+        let document = parser.parse([
+            "1. Outer", "   10. Nested ten", "   11. Nested eleven", "2. Outer next",
+            "", "    99. Indented code", "", "```", "100. Fenced code", "```",
+        ].joined(separator: "\n"))
+        XCTAssertFalse(document.literalFallback)
+        guard case .items(_, let outer)? = document.blocks.first else { return XCTFail() }
+        XCTAssertEqual([1, 2], outer.map(\.number))
+        guard case .items(_, let nested)? = outer[0].blocks.last else { return XCTFail() }
+        XCTAssertEqual([10, 11], nested.map(\.number))
+    }
+
     func testConsecutiveOrderedListsKeepTheirAuthoredNumbers() {
         for start in [1, 5] {
             let document = parser.parse([start, start + 1, start + 2].map { "\($0). Item" }.joined(separator: "\n"))
