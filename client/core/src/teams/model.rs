@@ -495,6 +495,14 @@ impl TeamsModel {
         let phases_enabled = self.phases_enabled;
         let phase_selected = self.phase_selected;
         let observed = self.observed_read();
+        // Several selections can arrive before the worker dequeues one. Only
+        // the latest selected queue cursor may reach the runner with the
+        // current request identity; a superseded read never starts.
+        let selected = &self.selected;
+        self.queued.retain(|read| {
+            !matches!(read, TeamRead::Queue { .. })
+                || read.after() == selected.get(&key_of(read)).map(String::as_str)
+        });
         let wanted = |read: &TeamRead| {
             !in_flight.contains(&Slot::of(read))
                 && match read {
@@ -813,12 +821,15 @@ impl TeamsModel {
                 match read {
                     TeamRead::Status { .. } => parts.status = Some(reply.clone()),
                     _ => {
+                        let same_request = parts.queue_request == self.queue_request;
                         parts.queue = Some(reply.clone());
                         parts.queue_after = read.after().map(str::to_owned);
                         parts.queue_request = self.queue_request.clone();
                         if parts.queue_after.is_none() {
                             if let Some(recovery) = parts.pending_queue_recovery.take() {
                                 parts.queue_recovery = Some(recovery);
+                            } else if !same_request {
+                                parts.queue_recovery = None;
                             }
                         } else {
                             parts.pending_queue_recovery = None;
