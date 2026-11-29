@@ -636,6 +636,13 @@ pub struct RoutingPipeline {
     pub role: String,
 }
 
+/// One bounded display identity for a first page recovered after a refusal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct QueueRecovery {
+    pub after: String,
+    pub id: String,
+}
+
 /// `hgs team status` and `hgs team queue` for the Team tab.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct TeamView {
@@ -656,6 +663,17 @@ pub struct TeamView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edit_goal: Option<String>,
     pub groups: Vec<BoardGroup>,
+    /// Status can arrive before the first queue page. Display-only; omitted
+    /// once a queue reply exists, including a genuinely empty page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_pending: Option<bool>,
+    /// The first page recovered from this refused cursor. The notice can be
+    /// coalesced away; keep this display-only identity with the recovered page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_recovery: Option<QueueRecovery>,
+    /// Read-only page selection that produced these queue rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_request: Option<String>,
     /// Cards or stages over a bound were left out.
     pub truncated: bool,
     /// The cursor of the queue's next page, when the reply names one.

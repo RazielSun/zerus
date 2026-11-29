@@ -4,7 +4,7 @@ import { selected } from "../../store/ui";
 import { canDropTeamTask, requestTeamTask, teamTaskBlocked, teamTaskDragOver, teamTaskDrop } from "../../store/teamTaskIntake";
 import { tasks } from "../../store/tasks";
 import { machineCards } from "../../store/machines";
-import { teams, type TeamCall, type TeamFailure, type TeamOutcome, type UnresolvedCall } from "../../store/teams";
+import { newRequestId, teams, type TeamCall, type TeamFailure, type TeamOutcome, type UnresolvedCall } from "../../store/teams";
 import { rowIdentity, rowIsSession } from "./session-binding";
 import { navigationTeamFor } from "./lead-navigation";
 import { WINDOW_ONLY_MEMBER_ACTIONS, type TaskButton } from "./actions";
@@ -77,7 +77,7 @@ export function TeamWorkspace(props: {
   onDismissFailure?: () => void;
   onAction: EditAction;
   /** A queue page by its cursor; null is the first page. */
-  onPage: (cursor: string | null) => void;
+  onPage: (cursor: string | null, request?: string) => void;
   onAddTask: () => void;
   onSettingsSave?: (call: TeamCall) => Promise<TeamOutcome>;
   settingsBlocked?: boolean;
@@ -128,15 +128,28 @@ export function TeamWorkspace(props: {
   const [asking, setAsking] = createSignal<TaskButton | null>(null);
   const [reason, setReason] = createSignal("");
   let lookups = 0;
+  let lookup: ReturnType<typeof openTeamNode> = null;
+  /** A requested cursor must arrive before another status/page can settle it. */
+  let awaitingPage: string | null | undefined;
+  let awaitingRequest: string | undefined;
+  let recoverySeen: string | undefined;
   /** The page cursors this lookup has been on: a cursor seen again ends it. */
   const looked = new Set<string>();
   // Only another team resets the selection: a refreshed view of the same team
   // keeps the open card and a reason being typed.
   const teamId = createMemo(() => props.view.bar.id);
+  const [selectionTeam, setSelectionTeam] = createSignal(teamId());
   createEffect(on(teamId, () => setDrawer(null), { defer: true }));
   createEffect(on(teamId, () => setAdvance(false), { defer: true }));
-  createEffect(on(teamId, () => { setSettingsView(undefined); setMembersOpen(false); returnFocus = null; if (planMode() === "layers" || planMode() === "lanes") setPlanMode("board"); setSelectedNode(null); setFocusStage(null); setOpenNotice(""); setAsking(null); setReason(""); lookups = 0; looked.clear(); }, { defer: true }));
-  createEffect(() => { if (phaseFocus()?.team === teamId()) { setSelectedNode(null); setPlanMode("layers"); } });
+  createEffect(on(teamId, (next) => batch(() => {
+    setSettingsView(undefined); setMembersOpen(false); returnFocus = null;
+    if (planMode() === "layers" || planMode() === "lanes") setPlanMode("board");
+    setSelectedNode(null); setFocusStage(null); setOpenNotice(""); setAsking(null); setReason("");
+    lookup = null; awaitingPage = undefined; awaitingRequest = undefined; lookups = 0; looked.clear();
+    // Both kinds of navigation wait for this team's reset to finish.
+    setSelectionTeam(next);
+  }), { defer: true }));
+  createEffect(() => { if (phaseFocus()?.team === selectionTeam()) { setSelectedNode(null); setPlanMode("layers"); } });
   const groups = createMemo(() => boardColumns(props.view));
   const all = createMemo(() => props.view.groups.flatMap((group) => group.cards));
   // One bounded pass finds every member's own session row (G2 of zerus-rzvct).
@@ -157,8 +170,28 @@ export function TeamWorkspace(props: {
   // for from the first page through at most OPEN_NODE_PAGES pages; then a
   // notice says it was not found. The link is never dropped silently.
   createEffect(() => {
+    const currentTeam = props.view.bar.id;
+    if (selectionTeam() !== currentTeam) return;
     const wanted = openTeamNode();
-    if (!wanted || wanted.team !== props.view.bar.id) return;
+    if (!wanted) { lookup = null; awaitingPage = undefined; awaitingRequest = undefined; return; }
+    if (wanted.team !== currentTeam) return;
+    if (lookup !== wanted) {
+      lookup = wanted; lookups = 0; looked.clear(); awaitingPage = undefined; awaitingRequest = undefined;
+      recoverySeen = props.view.queue_recovery?.id;
+    }
+    if (awaitingRequest !== undefined && props.view.queue_request !== awaitingRequest) return;
+    const recovery = props.view.queue_recovery;
+    if (recovery && recovery.id !== recoverySeen && recovery.after === awaitingPage && !props.view.after) {
+      recoverySeen = recovery.id;
+      looked.add(recovery.after);
+      awaitingPage = null;
+    }
+    if (props.view.queue_pending || (awaitingPage !== undefined && (props.view.after ?? null) !== awaitingPage)) {
+      setOpenNotice(tr("Looking for task #%1 on the board's pages…", wanted.node));
+      return;
+    }
+    awaitingPage = undefined;
+    awaitingRequest = undefined;
     const cards = all();
     const own = cards.find((candidate) => candidate.node === wanted.node);
     const parent = own ? undefined : cards.find((candidate) => candidate.stages.some((stage) => stage.node === wanted.node));
@@ -172,25 +205,28 @@ export function TeamWorkspace(props: {
     const cursor = lookups === 0 && props.view.after ? null : lookups < OPEN_NODE_PAGES ? next : null;
     if (cursor !== null || (lookups === 0 && props.view.after)) {
       lookups++;
+      awaitingPage = cursor;
+      awaitingRequest = newRequestId();
       setOpenNotice(tr("Looking for task #%1 on the board's pages…", wanted.node));
-      props.onPage(cursor);
+      props.onPage(cursor, awaitingRequest);
       return;
     }
     setOpenNotice(tr("Task #%1 is not on the board's pages that were read.", wanted.node));
     setOpenTeamNode(null); lookups = 0; looked.clear();
   });
   const select = (node: number) => { rememberFocus(); batch(() => { setMembersOpen(false); setSelectedNode(node); setFocusStage(null); setOpenNotice(""); }); };
+  const cancelLookup = () => {
+    setOpenNotice(""); lookups = 0; looked.clear();
+    if (openTeamNode()?.team === props.view.bar.id) setOpenTeamNode(null);
+  };
   // Dismissal is viewer state only. Drop this team's outstanding Open task
   // lookup too, so its late page response cannot select a task again.
   const clearPreview = () => {
     setSelectedNode(null);
     setFocusStage(null);
-    setOpenNotice("");
     setAsking(null);
     setReason("");
-    lookups = 0;
-    looked.clear();
-    if (openTeamNode()?.team === props.view.bar.id) setOpenTeamNode(null);
+    cancelLookup();
   };
   const dismissPreview = () => {
     const target = focusTarget();
@@ -315,9 +351,9 @@ export function TeamWorkspace(props: {
             <Show when={addTaskWhy()}>{(why) => <span class="team-note" data-team-add-task-why>{why()}</span>}</Show>
             <Show when={props.view.truncated}><span class="team-note">{tr("Some cards are not shown.")}</span></Show>
             <span class="grow" />
-            <Show when={props.view.after}><button type="button" class="btn small" data-team-first-page onClick={() => props.onPage(null)}>{tr("First page")}</button></Show>
+            <Show when={props.view.after}><button type="button" class="btn small" data-team-first-page onClick={() => { cancelLookup(); props.onPage(null); }}>{tr("First page")}</button></Show>
             <Show when={props.view.next}>
-              {(cursor) => <button type="button" class="btn small" onClick={() => props.onPage(cursor())}>{tr("More…")}</button>}
+              {(cursor) => <button type="button" class="btn small" onClick={() => { cancelLookup(); props.onPage(cursor()); }}>{tr("More…")}</button>}
             </Show>
           </div>
         </section>
