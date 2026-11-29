@@ -69,11 +69,12 @@ pub fn repair_private(path: &Path, kind: Private) -> io::Result<PrivateRepair> {
     // that could be renamed or replaced by a junction between the read and the
     // write. Open the parent itself (never following a link) and verify it is a
     // real directory this user owns and no other account can change; the handle
-    // stays open across the write so the route cannot be swapped.
+    // stays open across the write so the route cannot be swapped. No delete
+    // sharing: a held parent cannot be renamed or replaced under the leaf.
     let parent_path = path.parent().ok_or_else(|| io::Error::other("the entry has no parent directory"))?;
     let parent = fs::OpenOptions::new()
         .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(parent_path)?;
     let parent_info = file_information(&parent)?;
@@ -211,6 +212,34 @@ fn security(handle: HANDLE, user: &[u8]) -> io::Result<(Option<Vec<u8>>, Vec<Str
     let _descriptor = Descriptor(descriptor);
     let owner = if owner.is_null() { None } else { Some(unsafe { sid_bytes(owner) }.to_vec()) };
     Ok((owner, unsafe { open_aces(dacl, user) }?))
+}
+
+/// The entry's raw DACL bytes, for a byte-for-byte preservation check. A null
+/// DACL is an empty snapshot (no entry is written, not "Everyone full control").
+fn dacl_bytes(handle: HANDLE) -> io::Result<Vec<u8>> {
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    let code = unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut dacl,
+            std::ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    if code != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(code as i32));
+    }
+    let _descriptor = Descriptor(descriptor);
+    if dacl.is_null() {
+        return Ok(Vec::new());
+    }
+    let size = unsafe { (*dacl).AclSize as usize };
+    Ok(unsafe { std::slice::from_raw_parts(dacl as *const u8, size) }.to_vec())
 }
 
 /// # Safety
@@ -361,20 +390,36 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("state");
         fs::create_dir(&folder).unwrap();
-        let child = folder.join("child.txt");
-        fs::write(&child, b"x").unwrap();
-        // A foreign read grant on the child that the leaf repair must not
-        // remove: the write is confined to the repaired object.
+        // A foreign grant the child inherits from the folder before the repair.
         let status = std::process::Command::new("icacls")
-            .arg(&child)
+            .arg(&folder)
             .args(["/grant", "*S-1-5-32-545:(OI)(CI)RX"])
             .status()
             .unwrap();
-        assert!(status.success(), "icacls could not grant the child read access");
-        let _ = repair_private(&folder, Private::Directory).unwrap();
-        assert!(
-            !verify_private(&child, Private::File).unwrap(),
-            "the child's foreign read grant must survive the leaf repair"
-        );
+        assert!(status.success(), "icacls could not grant the folder read access");
+        let child = folder.join("child.txt");
+        fs::write(&child, b"x").unwrap();
+        // Open the child to snapshot its inherited DACL before the leaf repair.
+        let before = fs::OpenOptions::new()
+            .access_mode(READ_CONTROL)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&child)
+            .unwrap();
+        let before = dacl_bytes(before.as_raw_handle() as HANDLE).unwrap();
+        // The repair actually rewrites the folder and does not touch the child.
+        assert!(matches!(
+            repair_private(&folder, Private::Directory).unwrap(),
+            PrivateRepair::Repaired(_)
+        ));
+        assert!(verify_private(&folder, Private::Directory).unwrap(), "the folder must be repaired");
+        let after = fs::OpenOptions::new()
+            .access_mode(READ_CONTROL)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&child)
+            .unwrap();
+        let after = dacl_bytes(after.as_raw_handle() as HANDLE).unwrap();
+        assert_eq!(before, after, "the child's inherited DACL must be byte-for-byte preserved");
     }
 }
