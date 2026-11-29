@@ -3,11 +3,17 @@
 use super::*;
 use std::io::{BufRead, BufReader};
 
+mod codex_wrapper;
+
 #[derive(Clone, Copy)]
 struct Caller {
     pid: u32,
     provider: &'static str,
     headless: bool,
+    /// Another program, such as a tool's shell, separates this agent from a
+    /// process of the same agent above it: a tool started it, not the
+    /// session's agent or that agent's own wrapper.
+    nested: bool,
 }
 
 fn native_caller(pid: u32, argv: &[String]) -> Option<Caller> {
@@ -18,7 +24,7 @@ fn native_caller(pid: u32, argv: &[String]) -> Option<Caller> {
     let provider = match name.as_str() {
         "codex" | "codex.exe" | "codex.js" => "codex",
         "claude" | "claude.exe" => "claude",
-        "kimi" => "kimi",
+        "kimi" | "kimi-code" => "kimi",
         _ => return None,
     };
     let mut args = argv.iter().skip(offset + 1);
@@ -36,14 +42,20 @@ fn native_caller(pid: u32, argv: &[String]) -> Option<Caller> {
                 "--full-auto"].contains(&arg.as_str()) { break false; }
         } else { break ["exec", "e", "review", "app-server"].contains(&arg.as_str()); }
     };
-    Some(Caller { pid, provider, headless })
+    Some(Caller { pid, provider, headless, nested: false })
 }
 
 fn ancestry(root: u32, mut pid: u32, mut read: impl FnMut(u32) -> Option<(u32, Vec<String>)>) -> Option<Caller> {
-    let mut caller = None;
+    let mut caller: Option<Caller> = None;
+    let mut gap = false;
     for _ in 0..64 {
         let (parent, argv) = read(pid)?;
-        if caller.is_none() { caller = native_caller(pid, &argv); }
+        match (caller.as_mut(), native_caller(pid, &argv)) {
+            (None, found) => caller = found,
+            (Some(_), None) => gap = true,
+            (Some(nearest), Some(above)) if gap && above.provider == nearest.provider => nearest.nested = true,
+            _ => {}
+        }
         if pid == root { return caller; }
         if parent == pid || parent <= 1 { return None; }
         pid = parent;
@@ -61,6 +73,16 @@ pub(super) fn main_codex_hook(record: &Value) -> bool {
     // cannot speak for the original supervised process's clear transition.
     caller(record).is_some_and(|source| source.provider == "codex" && !source.headless
         && record["pid"].as_u64() == Some(u64::from(source.pid)))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn background_claude_hook(pid: u32) -> bool {
+    ancestry(
+        pid,
+        crate::platform::parent_process_id(),
+        crate::platform::parent_and_argv,
+    )
+    .is_some_and(|source| source.pid == pid && source.provider == "claude")
 }
 
 // An inherited HGS token is not proof that a new same-provider conversation
@@ -101,8 +123,8 @@ fn provider(event: &Value) -> Option<&'static str> {
     None
 }
 
-/// An unidentified inherited SessionStart cannot replace an established parent.
-/// Keep legacy startup hooks and verified interactive /new and /clear events.
+/// Only the supervised native process can replace an established conversation.
+/// Initial binding and same-conversation hooks retain their startup behavior.
 pub(super) fn main_start(record: &Value, event: &Value) -> bool {
     if event["session_id"] == record["conversation_id"] {
         return true;
@@ -113,10 +135,26 @@ pub(super) fn main_start(record: &Value, event: &Value) -> bool {
     {
         return false;
     }
-    match provider(event).or_else(|| caller(record).map(|source| source.provider)) {
-        Some(provider) => provider == string(record, "agent"),
-        None => string(record, "conversation_id").is_empty(),
+    let agent = string(record, "agent");
+    let event_provider = provider(event);
+    if string(record, "conversation_id").is_empty() {
+        return event_provider
+            .or_else(|| caller(record).map(|source| source.provider))
+            .is_none_or(|provider| provider == agent);
     }
+    event_provider.is_none_or(|provider| provider == agent)
+        && caller(record).is_some_and(|source| {
+            let root = record["pid"]
+                .as_u64()
+                .and_then(|pid| u32::try_from(pid).ok());
+            source.provider == agent
+                && !source.headless
+                && root.is_some_and(|root| {
+                    root == source.pid
+                        || (source.provider == "codex" && codex_wrapper::owns(root, source.pid))
+                })
+                && process_alive(record)
+        })
 }
 
 fn original_process(record: &Value, source: Caller) -> Option<Value> {
@@ -132,6 +170,11 @@ fn original_process(record: &Value, source: Caller) -> Option<Value> {
 /// Return a child-scoped event, without touching parent identity, model, or
 /// native transcript. Unknown foreign conversations cannot claim a child.
 pub(super) fn route(record: &mut Value, event: &Value) -> Option<Value> {
+    route_from(record, event, caller)
+}
+
+/// `route` with the hook's calling agent process read by `source`.
+fn route_from(record: &mut Value, event: &Value, source: impl Fn(&Value) -> Option<Caller>) -> Option<Value> {
     let sid = string(event, "session_id");
     if sid.is_empty()
         || sid.len() > 100
@@ -155,12 +198,16 @@ pub(super) fn route(record: &mut Value, event: &Value) -> Option<Value> {
         if string(event, "hook_event_name") != "SessionStart" && !native_task {
             return None;
         }
-        let source = caller(record);
+        let source = source(record);
         let agent = provider(event).or_else(|| source.map(|source| source.provider))?;
         let headless = agent == "codex"
             && (codex_exec(event)
                 || source.is_some_and(|source| source.provider == "codex" && source.headless));
-        if agent == string(record, "agent") && !headless && !native_task {
+        // An agent of the session's own kind that a tool started (`claude -p`
+        // from its Bash tool) inherits the token too: a child, never the
+        // session's own /new or /clear.
+        let nested = source.is_some_and(|source| source.provider == agent && source.nested);
+        if agent == string(record, "agent") && !headless && !native_task && !nested {
             return None;
         }
         let id = format!("external:{agent}:{sid}");
@@ -355,6 +402,49 @@ mod tests {
             assert_eq!(record["model"], "parent-model");
             assert_eq!(record["main_done"], false);
         }
+    }
+    #[test]
+    fn a_same_provider_agent_a_tool_started_is_nested() {
+        let read = |rows: &'static [(u32, u32, &'static [&'static str])]| move |pid: u32| rows.iter()
+            .find(|(id, _, _)| *id == pid).map(|(_, parent, argv)| (*parent, argv.iter().map(|a| a.to_string()).collect()));
+        // A session's Bash tool runs `claude -p`, whose hook reports with the inherited token.
+        let tool: &[(u32, u32, &[&str])] = &[(60, 50, &["sh", "-c", "hgs __state hook"]), (50, 40, &["claude", "-p", "x"]),
+            (40, 30, &["sh", "/tmp/clean-claude.sh"]), (30, 20, &["/bin/bash", "-c", "spike"]), (20, 1, &["claude"])];
+        let nested = ancestry(20, 60, read(tool)).unwrap();
+        assert_eq!((nested.pid, nested.provider, nested.nested), (50, "claude", true));
+        // The session's own process reporting its /clear is not nested.
+        let own: &[(u32, u32, &[&str])] = &[(61, 20, &["sh", "-c", "hgs __state hook"]), (20, 1, &["claude"])];
+        assert!(!ancestry(20, 61, read(own)).unwrap().nested);
+        // Nor an agent behind its own wrapper, or below a project launcher.
+        let wrapper: &[(u32, u32, &[&str])] = &[(62, 31, &["sh", "-c", "hgs"]), (31, 20, &["/opt/codex/bin/codex"]),
+            (20, 1, &["node", "/opt/codex/bin/codex.js"])];
+        assert!(!ancestry(20, 62, read(wrapper)).unwrap().nested);
+        let launcher: &[(u32, u32, &[&str])] = &[(63, 32, &["sh", "-c", "hgs"]), (32, 33, &["codex"]),
+            (33, 20, &["sh", "-c", "codex"]), (20, 1, &["/bin/bash", "run_codex.sh"])];
+        assert!(!ancestry(20, 63, read(launcher)).unwrap().nested);
+        // Another agent between is a different provider's child, as before.
+        let mixed: &[(u32, u32, &[&str])] = &[(64, 34, &["sh", "-c", "hgs"]), (34, 35, &["codex", "exec"]),
+            (35, 20, &["bash"]), (20, 1, &["claude"])];
+        assert!(!ancestry(20, 64, read(mixed)).unwrap().nested);
+    }
+    #[test]
+    fn a_nested_same_provider_start_never_rebinds_the_parent() {
+        let parent = json!({"agent":"claude","conversation_id":"parent","transcript":"parent.jsonl","model":"parent-model","subagents":{}});
+        let start = json!({"hook_event_name":"SessionStart","session_id":"11111111-1111-4111-8111-111111111111",
+            "transcript_path":"/other-account/projects/w/11111111-1111-4111-8111-111111111111.jsonl","cwd":"/w"});
+        let caller = |nested| move |_: &Value| Some(Caller { pid: 50, provider: "claude", headless: false, nested });
+        let mut record = parent.clone();
+        let scoped = route_from(&mut record, &start, caller(true)).unwrap();
+        let id = string(&scoped, "agent_id").to_owned();
+        assert_eq!(id, "external:claude:11111111-1111-4111-8111-111111111111");
+        assert_eq!((record["conversation_id"].clone(), record["transcript"].clone()), (json!("parent"), json!("parent.jsonl")));
+        let stop = json!({"hook_event_name":"Stop","session_id":"11111111-1111-4111-8111-111111111111","last_assistant_message":"391"});
+        let scoped = route_from(&mut record, &stop, caller(true)).unwrap();
+        journal::update_activity(&mut record, &scoped);
+        assert_eq!(record["subagents"][&id]["state"], "finished");
+        assert_eq!(record["conversation_id"], "parent");
+        // The session's own process starting a new conversation still rebinds.
+        assert!(route_from(&mut parent.clone(), &start, caller(false)).is_none());
     }
     #[test]
     fn same_provider_new_conversation_and_unknown_child_are_not_routed() {

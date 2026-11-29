@@ -7,6 +7,9 @@ use std::fs::{File, OpenOptions};
 mod windows_publication;
 
 #[cfg(windows)]
+pub(in crate::state) use windows_publication::Staged as WindowsStaging;
+
+#[cfg(windows)]
 #[path = "directory/stop_capture.rs"]
 pub(in crate::state) mod stop_capture;
 
@@ -120,6 +123,38 @@ impl Directory {
         };
         self.verify()?; child.verify()?;
         crate::platform::sync_dir(&self.path).map_err(|e| e.to_string())?;
+        Ok(child)
+    }
+
+    /// Listing metadata may open an existing internal child without another
+    /// durable parent write. Creation retains the ordinary sync contract.
+    pub(in crate::state) fn ensure_listing_metadata_child(&self, name: &str) -> Result<Self> {
+        if name.is_empty() || name.contains(['/', '\\', ':']) || name == "." || name == ".." {
+            return Err("Invalid directory entry name".into());
+        }
+        self.verify()?;
+        let (child, created) = match std::fs::symlink_metadata(self.path.join(name)) {
+            Ok(metadata) => {
+                if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                    return Err("Listing metadata child is not a directory".into());
+                }
+                (self.child(name)?, false)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (
+                self.create(name, &format!(".hgs-dir-{}", uuid::Uuid::new_v4()))?,
+                true,
+            ),
+            Err(error) => return Err(error.to_string()),
+        };
+        self.verify()?;
+        child.verify()?;
+        if created {
+            #[cfg(all(test, unix))]
+            if SYNC_FAILURE.with(|slot| slot.borrow().as_ref() == Some(&self.path)) {
+                return Err("fixture directory sync failure".into());
+            }
+            crate::platform::sync_dir(&self.path).map_err(|e| e.to_string())?;
+        }
         Ok(child)
     }
 
