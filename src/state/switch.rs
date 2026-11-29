@@ -224,9 +224,18 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     if let Some((prepared, account)) = &moving {
         // Copied after the pause, so the copy holds the conversation's last turn.
         match transfer::copy(prepared) {
-            Ok(_) => {
+            Ok(copied) => {
                 let conversation = string(&record, "conversation_id");
-                let started = fork::start_in_account(name, &tag, archive.as_deref(), string(&record, "run_id"), conversation, account).map_err(fail)?;
+                let started = match fork::start_in_account(name, &tag, archive.as_deref(), string(&record, "run_id"), conversation, account) {
+                    Ok(started) => started,
+                    Err(error) => {
+                        // This copy is the switch's own; a retry must not be
+                        // refused by a leftover "different copy" in the target
+                        // account. Remove it on the failed launch.
+                        let _ = std::fs::remove_file(&copied);
+                        return Err(fail(error));
+                    }
+                };
                 println!("hgs: switched {name} to {started} with its conversation");
                 return Ok(0);
             }

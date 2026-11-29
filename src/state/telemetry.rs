@@ -88,9 +88,27 @@ pub(super) fn settled(record: &Value) -> bool {
                 .any(|child| quiet_revived_child(child, super::now()))
         })
         && !work_remains(record);
-    (string(record, "activity") == "idle" || quiet_only)
-        && (string(record, "phase") == "idle" || quiet_only)
+    // A Codex turn that ended with a terminal provider failure (usage-limit,
+    // quota, rate-limit, capacity) returns the agent to its idle prompt; it
+    // reads settled even though the saved phase stays `error`. A genuinely
+    // busy turn (no completed native failure) still refuses below.
+    let failed = failed_turn_settled(record);
+    ((string(record, "activity") == "idle" && string(record, "phase") == "idle")
+        || quiet_only
+        || failed)
         && !work_remains(record)
+}
+
+/// Whether a Codex session whose last turn ended in a terminal provider
+/// failure reads as settled for pause/switch/fork: a confirmed conversation,
+/// no remaining work, and a native completion of the failed turn. A standalone
+/// error event or log text never proves the turn ended.
+pub(super) fn failed_turn_settled(record: &Value) -> bool {
+    record["agent"] == "codex"
+        && !string(record, "conversation_id").is_empty()
+        && string(record, "expected_id").is_empty()
+        && !work_remains(record)
+        && provider_errors::completed_failure(record)
 }
 
 /// Kimi external hooks expose a profile name, not the Swarm child's identity.
@@ -459,5 +477,33 @@ mod tests {
             assert!(!settled(&record), "{case}");
             assert!(!lifecycle::pausable(&record, || false), "{case}");
         }
+    }
+
+    #[test]
+    fn a_completed_codex_failure_reads_settled_but_a_busy_turn_does_not() {
+        let temp = tempfile::tempdir().unwrap();
+        let conversation = uuid::Uuid::new_v4().to_string();
+        let path = temp.path().join(format!("rollout-{conversation}.jsonl"));
+        let header = json!({"type":"session_meta","payload":{"id":conversation}});
+        let failure = json!({"type":"event_msg","timestamp":"1970-01-01T00:01:40Z",
+            "payload":{"type":"task_complete","turn_id":"failed-turn","message":"You've hit your usage limit",
+                "error":{"message":"You've hit your usage limit"}}});
+        std::fs::write(&path, format!("{header}\n{failure}\n")).unwrap();
+        let mut record = json!({"agent":"codex","conversation_id":conversation,"transcript":path,
+            "turn_started":90.0,"last_main_progress_at":90.0,"phase":"error","activity":"attention",
+            "main_done":true,"active_tools":{},"subagents":{}});
+        assert!(provider_errors::completed_failure(&record));
+        assert!(failed_turn_settled(&record));
+        assert!(settled(&record));
+        assert!(lifecycle::pausable(&record, || false));
+        // A genuinely busy turn (running a tool, no completed native failure)
+        // still refuses pause and the idle-only actions.
+        let mut busy = record.clone();
+        busy["phase"] = json!("working");
+        busy["activity"] = json!("busy");
+        busy["active_tools"] = json!({"a":{"name":"Bash","started":1.0}});
+        busy["last_main_progress_at"] = json!(101.0);
+        assert!(!settled(&busy));
+        assert!(!lifecycle::pausable(&busy, || false));
     }
 }
