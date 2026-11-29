@@ -154,6 +154,86 @@ class ListingIndex(unittest.TestCase):
         differences={name:[key for key in set(a[name])|set(b[name]) if a[name].get(key)!=b[name].get(key)] for name in a if a[name]!=b[name]}
         self.assertFalse(differences,f'public rows differ: {differences}')
 
+    def watch_snapshot(self, stream):
+        frames=[]
+        rows=[]
+        while True:
+            frame=stream.next(lambda frame:frame['t']=='snapshot' and frame['topic']=='catalog',timeout=20)
+            frames.append(frame)
+            rows.extend(frame['items'])
+            if frame['last']:break
+        return frames,rows
+
+    def test_indexed_watch_matches_legacy_frames_updates_and_kill_switch(self):
+        from test_watch import Stream
+
+        sources=[]
+        for n in range(3):
+            record,path=self.saved(n)
+            record.update(last_message='Public reply',reply_id=f'reply-{n}',last_reply_at=1)
+            if n==2:
+                record.update(phase='error',activity='attention',error='Private fixture error',attention_id='attention-2',attention_started=1)
+            path.write_text(json.dumps(record));sources.append((record,path))
+        self.assertEqual(self.call('listing-index','disable','--json').returncode,0)
+        legacy=Stream(self,executable=HGS)
+        legacy_frames,legacy_rows=self.watch_snapshot(legacy)
+        legacy_meta=legacy.next(lambda frame:frame['t']=='snapshot' and frame['topic']=='catalog.meta')
+        self.assertEqual(legacy.close(),0)
+
+        self.ready()
+        indexed=Stream(self,executable=HGS)
+        indexed_frames,indexed_rows=self.watch_snapshot(indexed)
+        indexed_meta=indexed.next(lambda frame:frame['t']=='snapshot' and frame['topic']=='catalog.meta')
+        def framing(frames):
+            return [(frame['page'],frame['last'],frame['cursor'],[item['key'] for item in frame['items']]) for frame in frames]
+        self.assertEqual(framing(legacy_frames),framing(indexed_frames))
+        self.assert_rows([item['row'] for item in legacy_rows],[item['row'] for item in indexed_rows])
+        for meta in (legacy_meta,indexed_meta):
+            meta['value'].pop('metrics',None);meta['value'].pop('desktop_presence',None)
+        self.assertEqual(legacy_meta,indexed_meta)
+        cursor=indexed_frames[-1]['cursor']
+
+        record,path=self.saved(3)
+        delta=indexed.next(lambda frame:frame['t']=='delta' and any(item['key']=='run:run-3' for item in frame['upsert']),timeout=20)
+        self.assertGreater(delta['cursor'],cursor);cursor=delta['cursor']
+        record,path=sources[1]
+        record['prompt']='Changed indexed source';path.write_text(json.dumps(record))
+        delta=indexed.next(lambda frame:frame['t']=='delta' and any(item['key']=='run:run-1' and item['row'].get('prompt')=='Changed indexed source' for item in frame['upsert']),timeout=20)
+        self.assertGreater(delta['cursor'],cursor);cursor=delta['cursor']
+
+        marked=next(item['row'] for item in indexed_rows if item['key']=='run:run-2')
+        marks=dict(version=1,sessions={marked['name']:{marked['conversation_id']:dict(reply_id=marked.get('reply_id'),attention_signature=marked['attention_signature'],at=123)}})
+        (self.state/'read-marks.json').write_text(json.dumps(marks))
+        delta=indexed.next(lambda frame:frame['t']=='delta' and any(item['key']=='run:run-2' and item['row'].get('read',{}).get('attention_signature')==marked['attention_signature'] for item in frame['upsert']),timeout=20)
+        self.assertGreater(delta['cursor'],cursor);cursor=delta['cursor']
+
+        sources[2][1].unlink()
+        delta=indexed.next(lambda frame:frame['t']=='delta' and any(item['key']=='run:run-2' for item in frame['remove']),timeout=20)
+        self.assertGreater(delta['cursor'],cursor);cursor=delta['cursor']
+
+        self.assertEqual(self.call('listing-index','disable','--json').returncode,0)
+        record,path=sources[0]
+        record['prompt']='Changed after disabling';path.write_text(json.dumps(record))
+        delta=indexed.next(lambda frame:frame['t']=='delta' and any(item['key']=='run:run-0' and item['row'].get('prompt')=='Changed after disabling' for item in frame['upsert']),timeout=20)
+        self.assertGreater(delta['cursor'],cursor);cursor=delta['cursor']
+        self.ready()
+        record['prompt']='Changed after re-enabling';path.write_text(json.dumps(record))
+        delta=indexed.next(lambda frame:frame['t']=='delta' and any(item['key']=='run:run-0' and item['row'].get('prompt')=='Changed after re-enabling' for item in frame['upsert']),timeout=20)
+        self.assertGreater(delta['cursor'],cursor)
+        self.assertEqual(indexed.close(),0)
+
+    def test_indexed_watch_damaged_revision_refreshes_catalog_meta(self):
+        from test_watch import Stream
+
+        _,path=self.saved(1);self.ready()
+        stream=Stream(self,executable=HGS)
+        self.watch_snapshot(stream)
+        initial=stream.next(lambda frame:frame['t']=='snapshot' and frame['topic']=='catalog.meta')
+        path.write_text('{"damaged":')
+        damaged=stream.next(lambda frame:frame['t']=='snapshot' and frame['topic']=='catalog.meta' and any(issue.get('file')==path.name for issue in frame['value'].get('session_issues',[])),timeout=20)
+        self.assertGreater(damaged['cursor'],initial['cursor'])
+        self.assertEqual(stream.close(),0)
+
     def test_large_default_off_preflight_precedes_recovery_body_reads(self):
         directory=self.state/'listing-metadata';directory.mkdir(exist_ok=True);(directory/'disabled').write_text('1\n');(directory/'disabled').chmod(0o600)
         for n in range(300):self.saved(n)
@@ -271,6 +351,24 @@ class ListingIndex(unittest.TestCase):
                         command.kill()
         self.assertEqual(command.returncode, 0, stderr)
         self.assertEqual(json.loads(stdout)["sessions"], [])
+
+    def test_indexed_watch_cold_coverage_never_publishes_an_empty_complete_catalog(self):
+        from test_watch import Stream
+
+        for n in range(2):self.saved(n)
+        directory=self.state/'listing-metadata';directory.mkdir(mode=0o700)
+        lock=directory/'writer.lock';lock.touch(mode=0o600)
+        with lock.open('rb') as gate:
+            fcntl.flock(gate,fcntl.LOCK_EX)
+            stream=Stream(self,executable=HGS)
+            error=stream.next(lambda frame:frame['t']=='error',timeout=10)
+            self.assertEqual(error['code'],'listing_failed')
+            stream.quiet(lambda frame:frame['t']=='snapshot' and frame['topic']=='catalog',.5)
+            fcntl.flock(gate,fcntl.LOCK_UN)
+        frames,rows=self.watch_snapshot(stream)
+        self.assertTrue(frames[-1]['last'])
+        self.assertEqual({item['row']['name'] for item in rows},{f'codex/example/session-{n:04}' for n in range(2)})
+        self.assertEqual(stream.close(),0)
 
     def test_resident_worker_keeps_large_incremental_seed_copy_bounded_and_live(self):
         sources=[]
@@ -1306,6 +1404,36 @@ class LiveListingIndex(test_pause.Harness):
         self.assertFalse(changed['terminal_supported'])
         self.assertNotIn('native_readiness', changed)
         self.assertEqual(stream.close(), 0)
+
+    def test_indexed_watch_journal_reply_and_attention_match_listing(self):
+        from test_watch import Stream
+
+        name=self.start('claude','indexed-watch-journal')
+        self.hgs('listing-index','enable','--json')
+        self.ready_rows()
+        stream=Stream(self,executable=HGS)
+        rows=[]
+        while True:
+            frame=stream.next(lambda frame:frame['t']=='snapshot' and frame['topic']=='catalog',timeout=20)
+            rows.extend(frame['items'])
+            if frame['last']:break
+        self.assertIn(name,[item['row']['name'] for item in rows])
+
+        self.send_event(name,'UserPromptSubmit',prompt='Public indexed watch request')
+        self.send_event(name,'Stop',last_assistant_message='Public indexed watch reply')
+        delta=stream.next(lambda frame:frame['t']=='delta' and any(item['row']['name']==name and item['row'].get('reply_id') for item in frame['upsert']),timeout=20)
+        watched=next(item['row'] for item in delta['upsert'] if item['row']['name']==name)
+        current=next(row for row in self.ready_rows() if row['name']==name)
+        self.assert_rows([current],[watched])
+
+        self.send_event(name,'PreToolUse',tool_name='Bash',tool_use_id='indexed-watch-tool',tool_input={'command':'printf example'})
+        self.send_event(name,'PermissionRequest',tool_name='Bash')
+        delta=stream.next(lambda frame:frame['t']=='delta' and any(item['row']['name']==name and item['row'].get('attention_signature') for item in frame['upsert']),timeout=20)
+        watched=next(item['row'] for item in delta['upsert'] if item['row']['name']==name)
+        current=next(row for row in self.ready_rows() if row['name']==name)
+        self.assertTrue(current.get('attention_signature'))
+        self.assert_rows([current],[watched])
+        self.assertEqual(stream.close(),0)
 
     def test_correlated_clock_disagreement_keeps_indexed_page_available(self):
         # The explicit page permits only 16 canonical overlays. Produce an

@@ -2879,6 +2879,62 @@ pub(crate) fn local_status_counts(_config: &Config) -> Result<Value> {
     })
     .map_err(|error| Error::new(1, state::listing_public_error(&error)))
 }
+
+pub(crate) fn local_indexed_listing(config: &Config) -> Result<(Value, i64)> {
+    const MAX_PAGES: usize = 4096;
+    const MAX_BYTES: usize = 512 << 20;
+    let root = state::watch_source::state_root();
+    let reader = state::ListingReader::open_certified(&root)
+        .map_err(|error| Error::new(1, state::listing_public_error(&error)))?;
+    let revision = reader
+        .revision()
+        .map_err(|error| Error::new(1, state::listing_public_error(&error)))?;
+    let mut cursor = None;
+    let mut result: Option<Value> = None;
+    let mut bytes = 0usize;
+    for _ in 0..MAX_PAGES {
+        let query = state::ListingQuery {
+            paged: true,
+            cursor: cursor.clone(),
+            page_size: 128,
+        };
+        let mut page = local_json_archives_with(config, false, Some(&query))?;
+        let next = page["listing_page"]["next_cursor"].as_str().map(str::to_owned);
+        if page["listing_page"]["coverage"] != "ready"
+            || page["listing_page"]["complete"] != next.is_none()
+        {
+            return Err(Error::new(1, "Session listing returned an incomplete replacement"));
+        }
+        let rows = page["sessions"]
+            .as_array_mut()
+            .map(std::mem::take)
+            .ok_or_else(|| Error::new(1, "Invalid indexed session listing"))?;
+        bytes = bytes.saturating_add(
+            serde_json::to_vec(&rows)
+                .map_err(|error| Error::new(1, error.to_string()))?
+                .len(),
+        );
+        if bytes > MAX_BYTES {
+            return Err(Error::new(1, "Indexed watch listing exceeds its 512-MiB bound"));
+        }
+        if let Some(result) = result.as_mut() {
+            result["sessions"].as_array_mut().unwrap().extend(rows);
+        } else {
+            page["sessions"] = json!(rows);
+            result = Some(page);
+        }
+        match next {
+            Some(next) => cursor = Some(next),
+            None => {
+                let mut result = result.expect("one indexed page is always present");
+                result.as_object_mut().unwrap().remove("listing_page");
+                return Ok((result, revision));
+            }
+        }
+    }
+    Err(Error::new(1, "Indexed watch listing exceeds its 4096-page bound"))
+}
+
 fn local_json_archives(config: &Config, archives: bool) -> Result<Value> {
     local_json_archives_with(config, archives, None)
 }

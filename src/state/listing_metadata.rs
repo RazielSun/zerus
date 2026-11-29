@@ -1,5 +1,5 @@
 //! Advisory card inputs, never action, process or absence authority.
-//! An internal cache accelerates qualified Linux ls; watch and authority stay canonical.
+//! An internal cache accelerates qualified Linux ls and watch; authority stays canonical.
 use super::*;
 use repositories::directory::Directory;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -22,6 +22,7 @@ pub(super) mod worker;
 // Store-side helpers also remain available to private repair controls.
 #[allow(dead_code)]
 mod pages;
+pub(crate) use pages::{Reader as ListingReader, RevisionGap};
 use model::{Key, Seed};
 pub(super) use publication::Publication;
 #[cfg(any(test, not(target_os = "linux")))]
@@ -85,6 +86,18 @@ fn enabled(root: &Path) -> bool {
         Ok(bytes == b"1\n")
     };
     inspect().unwrap_or(false)
+}
+
+pub(crate) fn watch_enabled(root: &Path) -> bool {
+    if !changes::qualified() {
+        return false;
+    }
+    control::automatic(root);
+    enabled(root)
+}
+
+pub(crate) fn repair_watch(root: &Path) {
+    worker::request(root);
 }
 
 fn checked<T>(value: Result<T>) -> anyhow::Result<T> {
