@@ -537,6 +537,34 @@ mod tests {
         dacl_bytes(&open_for_acl(path)).unwrap()
     }
 
+    fn owner_allow_mask(file: &fs::File) -> u32 {
+        let security = security(file).unwrap();
+        let user = current_user().unwrap();
+        assert_eq!(security.owner.as_deref(), Some(user));
+        assert!(!security.dacl.is_null());
+        let mut mask = 0;
+        // Test the leaf's persisted rules directly. A privileged runner can
+        // get data access through a backup-mode open even with a smaller DACL.
+        unsafe {
+            for index in 0..u32::from((*security.dacl).AceCount) {
+                let mut entry = std::ptr::null_mut();
+                assert_ne!(GetAce(security.dacl, index, &mut entry), 0);
+                let header = &*entry.cast::<ACE_HEADER>();
+                if header.AceType == ACCESS_ALLOWED_ACE_TYPE
+                    && u32::from(header.AceFlags) & INHERIT_ONLY_ACE == 0
+                {
+                    let entry = entry.cast::<ACCESS_ALLOWED_ACE>();
+                    let sid = std::ptr::addr_of!((*entry).SidStart) as PSID;
+                    if sid_bytes(sid) == user {
+                        mask |= (*entry).Mask;
+                    }
+                }
+            }
+        }
+        assert_ne!(mask, 0, "the fixture must grant the owner explicit access");
+        mask
+    }
+
     fn dacl_is_protected(path: &Path) -> bool {
         security(&open_for_acl(path))
             .unwrap()
@@ -799,13 +827,8 @@ mod tests {
     fn an_owner_rights_reduction_at_the_write_boundary_is_preserved() {
         let dir = tempfile::tempdir().unwrap();
         let folder = folder_with_repairable_grant(dir.path());
-        let create_access = || {
-            fs::OpenOptions::new()
-                .access_mode(FILE_ADD_FILE)
-                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-                .open(&folder)
-        };
-        drop(create_access().unwrap());
+        assert_ne!(owner_allow_mask(&open_for_acl(&folder)) & FILE_ADD_FILE, 0);
+        let reduced = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
         assert!(matches!(
             repair_private_with(&folder, Private::Directory, |parent, name| {
                 let writer = open_relative(
@@ -819,7 +842,7 @@ mod tests {
                 let existing = security(&writer).unwrap();
                 let user = current_user().unwrap();
                 let access = EXPLICIT_ACCESS_W {
-                    grfAccessPermissions: FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
+                    grfAccessPermissions: reduced,
                     grfAccessMode: SET_ACCESS,
                     grfInheritance: NO_INHERITANCE,
                     Trustee: TRUSTEE_W {
@@ -835,15 +858,13 @@ mod tests {
                 );
                 let dacl = Descriptor(dacl.cast());
                 set_object_dacl(&writer, dacl.0.cast()).unwrap();
+                assert_eq!(owner_allow_mask(&writer), reduced);
             })
             .unwrap(),
             PrivateRepair::Repaired(_)
         ));
         assert!(verify_private(&folder, Private::Directory).unwrap());
-        assert_eq!(
-            create_access().unwrap_err().kind(),
-            io::ErrorKind::PermissionDenied
-        );
+        assert_eq!(owner_allow_mask(&open_for_acl(&folder)), reduced);
     }
 
     #[test]
@@ -857,25 +878,14 @@ mod tests {
             &["/inheritance:r", "/grant:r", &format!("*{user}:RX")],
         );
         icacls(&folder, &["/grant", "*S-1-5-32-545:RX"]);
-        let data_writer = || {
-            fs::OpenOptions::new()
-                .access_mode(FILE_ADD_FILE)
-                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-                .open(&folder)
-        };
-        assert_eq!(
-            data_writer().unwrap_err().kind(),
-            io::ErrorKind::PermissionDenied
-        );
+        let limited = owner_allow_mask(&open_for_acl(&folder));
+        assert_eq!(limited & FILE_ADD_FILE, 0);
         assert!(matches!(
             repair_private(&folder, Private::Directory).unwrap(),
             PrivateRepair::Repaired(_)
         ));
         assert!(verify_private(&folder, Private::Directory).unwrap());
-        assert_eq!(
-            data_writer().unwrap_err().kind(),
-            io::ErrorKind::PermissionDenied
-        );
+        assert_eq!(owner_allow_mask(&open_for_acl(&folder)), limited);
     }
 
     #[test]
