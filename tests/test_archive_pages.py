@@ -40,21 +40,26 @@ class ArchivePages(unittest.TestCase):
         # the state root. Stop it and wait for its certified lease to drop
         # before the TempDir cleanup, so rmtree never races a half-written
         # index (intermittent ENOTEMPTY under load, seen on #2739 and #2747).
-        subprocess.run([str(HGS),'listing-index','disable'],env=self.env,
-                       capture_output=True,text=True,timeout=20)
+        result=subprocess.run([str(HGS),'listing-index','disable'],env=self.env,
+                              capture_output=True,text=True,timeout=20)
+        self.assertEqual(result.returncode,0,result.stderr)
         if os.name != 'posix':
             return
         lock=self.state/'listing-coverage-v1'/'certified-worker.lock'
-        deadline=time.monotonic()+10
-        while time.monotonic()<deadline:
+        deadline=time.monotonic()+30
+        while True:
             try:
                 fd=os.open(lock,os.O_RDWR)
-            except OSError:
+            except FileNotFoundError:
                 return  # no certified worker was ever launched here
+            except OSError as error:
+                self.fail(f'listing-metadata worker lease is unreadable: {error}')
             try:
                 fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
             except OSError:
                 os.close(fd)
+                if time.monotonic()>=deadline:
+                    self.fail('listing-metadata worker did not settle before teardown')
                 time.sleep(0.05)
                 continue
             fcntl.flock(fd,fcntl.LOCK_UN)
