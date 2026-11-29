@@ -6149,8 +6149,9 @@ unknown protocol. It grants nothing and dispatches
 nothing. `--hold on` sets the project's cutover hold, a replicated value that
 names who set it and when (concurrent changes: the last writer wins). While on,
 no task of the project takes a new floor or a first attempt (the attempt
-writer refuses them as cutting over); it never lowers anything, and a
-task that never cut over keeps the legacy Start. Only a person sets or clears it,
+writer refuses them as cutting over). It never lowers anything. A hold blocks
+the first Start and legacy fallback, not continuation of an already-managed
+attempt (reachable-writer cutover, `dd1fa782c`). Only a person sets or clears it,
 or an agent at the person's own request, which the hold records as
 `person_request`; clearing it takes `--hold off --confirm`. A hold that cannot be read is
 on. Times are in milliseconds.
