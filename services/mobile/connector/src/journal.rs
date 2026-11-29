@@ -168,13 +168,23 @@ impl Journal {
             .ok_or_else(|| refused(UNSAFE_FILE))?;
         fsguard::lock_exclusive(&lock)?;
         let path = directory.join(JOURNAL);
-        drop(fsguard::private_file(&path, true)?);
+        // A raw open here closes a descriptor to the journal and, on Unix,
+        // releases every POSIX fcntl lock this process holds on the file,
+        // including a same-process existing Journal's SQLite locks. Verify
+        // with fstatat instead, and create the journal only while it is
+        // absent (a file that did not exist cannot be locked by a live one).
+        match fsguard::inspect_private_file(&path) {
+            Ok(Some(_)) => {}
+            Ok(None) => drop(fsguard::private_file(&path, true)?),
+            Err(reason) => return Err(refused(reason)),
+        }
         for suffix in SIDECARS {
             // A sidecar that vanished meanwhile is simply absent.
-            drop(fsguard::private_file(
-                &directory.join(format!("{JOURNAL}{suffix}")),
-                false,
-            )?);
+            if let Err(reason) =
+                fsguard::inspect_private_file(&directory.join(format!("{JOURNAL}{suffix}")))
+            {
+                return Err(refused(reason));
+            }
         }
         // No SQLITE_OPEN_NOFOLLOW: it refuses a symlink anywhere in the path,
         // such as a linked ~/.local, which Python accepts. The file itself was
@@ -479,4 +489,61 @@ pub fn columns(db: &Connection) -> rusqlite::Result<HashSet<String>> {
     db.prepare("PRAGMA table_info(requests)")?
         .query_map([], |row| row.get::<_, String>(1))?
         .collect()
+}
+
+#[cfg(all(test, unix))]
+mod lock_tests {
+    use super::*;
+    use std::path::Path;
+
+    /// Whether a second process can take an exclusive POSIX lock on the file;
+    /// a live SQLite connection holds a shared lock that must survive the
+    /// descriptor-free identity check.
+    fn foreign_lock_refused(path: &Path) -> bool {
+        const PROBE: &str = "import errno, fcntl, sys
+with open(sys.argv[1], 'r+b') as f:
+    try:
+        fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB, 512, 0x40000000)
+    except OSError as e:
+        sys.exit(3 if e.errno in (errno.EACCES, errno.EAGAIN) else 4)
+";
+        let output = std::process::Command::new("python3")
+            .arg("-c")
+            .arg(PROBE)
+            .arg(path)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("python3 runs the lock probe");
+        match output.status.code() {
+            Some(3) => true,
+            Some(0) => false,
+            _ => panic!(
+                "lock probe failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ),
+        }
+    }
+
+    #[test]
+    fn identity_check_preserves_the_mid_read_lock() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let journal = Journal::open(dir.path(), "bb-binding", 0.0).unwrap();
+        // Mid-read: SQLite takes a shared lock that the identity check must
+        // not drop by closing a raw descriptor to the journal.
+        journal.db.execute_batch("BEGIN").unwrap();
+        journal
+            .db
+            .query_row("SELECT COUNT(*) FROM requests", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap();
+        // The descriptor-free identity check opens nothing.
+        assert!(fsguard::inspect_private_file(&dir.path().join(JOURNAL))
+            .unwrap()
+            .is_some());
+        assert!(foreign_lock_refused(&dir.path().join(JOURNAL)));
+        journal.db.execute_batch("ROLLBACK").unwrap();
+    }
 }
