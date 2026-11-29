@@ -147,6 +147,8 @@ struct Parts {
     queue: Option<Value>,
     /// The cursor the queue reply was read from; none for the first page.
     queue_after: Option<String>,
+    pending_queue_recovery: Option<view::QueueRecovery>,
+    queue_recovery: Option<view::QueueRecovery>,
 }
 
 /// The Teams read model of this computer.
@@ -596,6 +598,7 @@ impl TeamsModel {
                 draft_failure: parts.draft_failure.clone(),
             }),
             after: parts.queue_after.clone(),
+            queue_recovery: parts.queue_recovery.clone(),
             ..view::team(status, queue)
         })
     }
@@ -649,6 +652,14 @@ impl TeamsModel {
             self.selected.remove(&key);
             self.queued.retain(|queued| key_of(queued) != key);
             self.due.insert(slot, now);
+            if let TeamRead::Queue { team, .. } = read {
+                if let Some((_, parts)) = self.parts.as_mut().filter(|(shown, _)| shown == team) {
+                    parts.pending_queue_recovery = Some(view::QueueRecovery {
+                        after: after.to_owned(),
+                        id: uuid::Uuid::new_v4().to_string(),
+                    });
+                }
+            }
             let update = TeamsUpdate::Failed {
                 code: "cursor_reset".into(),
                 message: format!(
@@ -755,6 +766,14 @@ impl TeamsModel {
                     _ => {
                         parts.queue = Some(reply.clone());
                         parts.queue_after = read.after().map(str::to_owned);
+                        if parts.queue_after.is_none() {
+                            if let Some(recovery) = parts.pending_queue_recovery.take() {
+                                parts.queue_recovery = Some(recovery);
+                            }
+                        } else {
+                            parts.pending_queue_recovery = None;
+                            parts.queue_recovery = None;
+                        }
                     }
                 }
             }

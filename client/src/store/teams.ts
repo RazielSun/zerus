@@ -99,6 +99,8 @@ export interface TeamView {
   bar: TeamBar; members: TeamMember[]; groups: TeamGroup[]; truncated: boolean; next: string | null; revision: number;
   /** Status arrived before the first queue reply; omitted once a page is read. */
   queue_pending?: boolean | null;
+  /** Fresh first-page recovery; retained when its cursor_reset notice is coalesced. */
+  queue_recovery?: { after: string; id: string } | null;
   /** The queue page's cursor; absent or null is the first page. */
   after?: string | null;
 }

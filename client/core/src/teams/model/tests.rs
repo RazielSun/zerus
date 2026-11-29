@@ -839,6 +839,60 @@ fn a_page_names_the_cursor_it_was_read_from() {
 }
 
 #[test]
+fn a_recovered_team_page_keeps_its_cursor_identity_when_the_notice_is_coalesced() {
+    let now = Instant::now();
+    let mut model = TeamsModel::default();
+    model.follow(follow_all(TEAM), now);
+    watched(&mut model, now, TEAM);
+    let key = team_key("team", TEAM);
+    assert!(model.page(&key, Some("t1.bad")));
+    let read = model.next(now).unwrap();
+    let refused = model.apply(
+        &read,
+        Err(TeamError::Refused {
+            code: "invalid_state".into(),
+            message: "The cursor changed.".into(),
+        }),
+        now,
+    );
+    assert_eq!(refused[0].1.payload()["code"], "cursor_reset");
+    assert!(
+        model.team_view().unwrap().queue_recovery.is_none(),
+        "old page is not recovery proof"
+    );
+
+    let first = TeamRead::Queue {
+        team: TEAM.into(),
+        after: None,
+    };
+    let out = model.apply(&first, Ok(queue(TEAM)), now);
+    let (_, update) = &out[0];
+    let recovery = update.payload()["queue_recovery"].clone();
+    assert_eq!(recovery["after"], "t1.bad");
+    assert!(uuid::Uuid::parse_str(recovery["id"].as_str().unwrap()).is_ok());
+    let mut batch = crate::Coalescer::new();
+    for (key, update) in refused.into_iter().chain(out) {
+        batch.push(change(&ComputerId::local(), Sent::new(key, update)));
+    }
+    let batch = batch.take();
+    assert_eq!(batch.teams.len(), 1);
+    assert_eq!(batch.teams[0].kind, "team");
+    assert_eq!(batch.teams[0].payload["queue_recovery"], recovery);
+
+    // A subsequent first-page/status refresh retains the exact token, so a
+    // new UI request cannot mistake that old recovery for a new one.
+    model.apply(&first, Ok(queue(TEAM)), now);
+    assert_eq!(
+        serde_json::to_value(model.team_view().unwrap()).unwrap()["queue_recovery"],
+        recovery
+    );
+    assert!(model.page(&key, Some("t1.next")));
+    let next = model.next(now).unwrap();
+    model.apply(&next, Ok(queue(TEAM)), now);
+    assert!(model.team_view().unwrap().queue_recovery.is_none());
+}
+
+#[test]
 fn status_before_the_queue_is_pending_not_a_completed_empty_board() {
     let now = Instant::now();
     let mut model = TeamsModel::default();

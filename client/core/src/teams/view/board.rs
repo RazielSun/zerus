@@ -275,6 +275,7 @@ pub fn team(status: &Value, queue: &Value) -> TeamView {
         edit_goal: super::editing::goal(status),
         groups,
         queue_pending: queue.is_null().then_some(true),
+        queue_recovery: None,
         truncated,
         next: next_cursor(queue),
         revision,

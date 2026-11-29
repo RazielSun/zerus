@@ -6,9 +6,10 @@ import { OPEN_NODE_PAGES, TeamWorkspace } from "./TeamTab";
 import { openTeamNode, setOpenTeamNode } from "./openNode";
 import { teamView } from "./fixtures";
 import type { TeamView } from "./types";
+import { openPhase, phaseFocus, takePhaseFocus } from "../../store/team-phases";
 
 let dispose: (() => void) | undefined;
-afterEach(() => { dispose?.(); dispose = undefined; setOpenTeamNode(null); document.body.replaceChildren(); });
+afterEach(() => { dispose?.(); dispose = undefined; setOpenTeamNode(null); const focus = phaseFocus(); if (focus) takePhaseFocus(focus.team); document.body.replaceChildren(); });
 
 // The core can publish the team's status before its bounded queue read.
 const loading = { ...teamView, groups: teamView.groups.map((group) => ({ ...group, cards: [] })), queue_pending: true };
@@ -18,15 +19,17 @@ const empty = (after: string | null = null, next: string | null = null): TeamVie
 const found = (node: number, after: string | null): TeamView => ({
   ...empty(after), groups: [{ state: "pending", cards: [{ ...teamView.groups.flatMap((group) => group.cards)[0], node, title: `Task ${node}` }] }],
 });
+const recovered = (view: TeamView, after: string, id = "recovery-1"): TeamView => ({ ...view, queue_recovery: { after, id } });
 function setup(initial: TeamView = loading) {
   const [view, setView] = createSignal(initial);
+  const [failure, setFailure] = createSignal<{ code: string; message: string } | null>(null);
   const host = document.createElement("div"); document.body.append(host);
   const page = vi.fn(), action = vi.fn();
   dispose = render(() => createComponent(TeamWorkspace, {
-    get view() { return view(); }, busy: false, failure: null,
+    get view() { return view(); }, busy: false, get failure() { return failure(); },
     onAction: action, onPage: page, onAddTask: vi.fn(),
   }), host);
-  return { host, setView, page, action };
+  return { host, setView, setFailure, page, action };
 }
 
 it("keeps the exact Open task request through status-only reads until the first queue page arrives", () => {
@@ -69,6 +72,68 @@ it("waits for the requested cursor even if an older page contains the target", (
   setView(found(42, "q1"));
   expect(host.querySelector("[data-team-detail] h3")?.textContent).toBe("Task 42");
   expect(openTeamNode()).toBeNull(); expect(action).not.toHaveBeenCalled();
+});
+
+it("accepts the recovered first page after the current reader refuses its continuation", () => {
+  const { host, setView, setFailure, page, action } = setup(empty(null, "stale"));
+  setOpenTeamNode({ team: teamView.bar.id, node: 42 });
+  expect(page).toHaveBeenCalledExactlyOnceWith("stale");
+  setFailure({ code: "cursor_reset", message: "The first page will be shown." });
+  setView(recovered(found(42, null), "stale"));
+  expect(host.querySelector("[data-team-detail] h3")?.textContent).toBe("Task 42");
+  expect(openTeamNode()).toBeNull();
+  expect(page).toHaveBeenCalledTimes(1); expect(action).not.toHaveBeenCalled();
+});
+
+it("does not consume an older cursor reset or renew the page budget on a current reset", () => {
+  const { host, setView, setFailure, page } = setup(empty(null, "current"));
+  const request = { team: teamView.bar.id, node: 42 };
+  setOpenTeamNode(request);
+  setFailure({ code: "cursor_reset", message: "The first page will be shown." });
+  setView(recovered(found(42, null), "older"));
+  expect(openTeamNode()).toBe(request);
+  expect(host.querySelector("[data-team-detail]")).toBeNull();
+  setFailure({ code: "cursor_reset", message: "The first page will be shown." });
+  setView(recovered(empty(null, "q1"), "current"));
+  for (let n = 1; n < OPEN_NODE_PAGES; n++) setView(empty(`q${n}`, `q${n + 1}`));
+  expect(page.mock.calls.map(([cursor]) => cursor)).toEqual(["current", "q1", "q2", "q3"]);
+  expect(page).toHaveBeenCalledTimes(OPEN_NODE_PAGES);
+  expect(openTeamNode()).toBeNull();
+  expect(host.querySelector("[data-team-open-notice]")?.textContent).toContain("is not on");
+});
+
+it("accepts a correlated recovery when the cursor-reset notice was coalesced away", () => {
+  const { host, setView, page } = setup(empty(null, "stale"));
+  setOpenTeamNode({ team: teamView.bar.id, node: 42 });
+  setView(recovered(found(42, null), "stale"));
+  expect(host.querySelector("[data-team-detail] h3")?.textContent).toBe("Task 42");
+  expect(openTeamNode()).toBeNull(); expect(page).toHaveBeenCalledTimes(1);
+});
+
+it("does not borrow a previous request's recovery identity on a status refresh", () => {
+  const { host, setView, page } = setup(recovered(empty(null, "current"), "current", "old-recovery"));
+  const request = { team: teamView.bar.id, node: 42 };
+  setOpenTeamNode(request);
+  setView(recovered(found(42, null), "current", "old-recovery"));
+  expect(openTeamNode()).toBe(request);
+  expect(host.querySelector("[data-team-detail]")).toBeNull();
+  setView(recovered(found(42, null), "current", "fresh-recovery"));
+  expect(host.querySelector("[data-team-detail] h3")?.textContent).toBe("Task 42");
+  expect(openTeamNode()).toBeNull(); expect(page).toHaveBeenCalledTimes(1);
+});
+
+it("resets the team before opening its requested phase and preserves a later manual mode choice", () => {
+  const other = "00000000-0000-4000-8000-00000000cafe";
+  const { host, setView, page, action } = setup(teamView);
+  openPhase(other, 3);
+  const incoming = { ...teamView, bar: { ...teamView.bar, id: other } };
+  setView(incoming);
+  const mode = (name: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === name)!;
+  expect(mode("Layers").getAttribute("aria-pressed")).toBe("true");
+  mode("Board").click();
+  setView({ ...incoming, revision: incoming.revision + 1 });
+  expect(mode("Board").getAttribute("aria-pressed")).toBe("true");
+  expect(page).not.toHaveBeenCalled(); expect(action).not.toHaveBeenCalled();
 });
 
 it("gives a new request its own cursor and the same bounded page budget", () => {
