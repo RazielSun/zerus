@@ -5,6 +5,7 @@ use super::{create_private_source, rename, validate_name, Directory, File, Resul
 #[cfg(test)]
 use std::path::PathBuf;
 use std::{cell::Cell, os::windows::io::AsRawHandle};
+use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
 use windows_sys::Win32::Storage::FileSystem::{
     FileDispositionInfo, SetFileInformationByHandle, FILE_DISPOSITION_INFO,
 };
@@ -13,8 +14,16 @@ use windows_sys::Win32::Storage::FileSystem::{
 enum State {
     Pending,
     Attempted,
+    Refused,
     Published,
     Retired,
+}
+
+#[cfg(test)]
+thread_local! {
+    // One return at this thread's original-handle rename boundary. No
+    // production path can inject an outcome or relax the native handle grant.
+    static RENAME_FAILURE: Cell<Option<i32>> = const { Cell::new(None) };
 }
 
 pub(in crate::state) struct Staged<'a> {
@@ -107,15 +116,36 @@ impl<'a> Staged<'a> {
         // An ambiguous result retains the original object. Never infer a name
         // to unlink and never retry the native rename after it was attempted.
         self.state.set(State::Attempted);
-        // SAFETY: this SAME synchronous CREATE_NEW handle has DELETE access;
-        // a checked simple name with NULL RootDirectory stays in its original
-        // pinned parent. False selects only NOREPLACE, never Ex or fallback.
-        unsafe { rename(&self.original_file, name, false) }.map_err(|e| e.to_string())?;
+        if let Err(error) = self.rename_original(name) {
+            // A NOREPLACE collision is a refusal, not an ambiguous rename.
+            // Recheck the original named object before allowing cleanup by
+            // its own DELETE handle. Refused is terminal: never retry it.
+            // Every other error or identity mismatch stays Attempted/retained.
+            // https://learn.microsoft.com/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information
+            let collision = error.raw_os_error().is_some_and(|code| {
+                code == ERROR_FILE_EXISTS as i32 || code == ERROR_ALREADY_EXISTS as i32
+            });
+            if collision && self.same_original(&self.name).is_ok() {
+                self.state.set(State::Refused);
+            }
+            return Err(error.to_string());
+        }
         self.target = Some(name.to_owned());
         self.state.set(State::Published);
         self.original_file.sync_all().map_err(|e| e.to_string())?;
         after(self)?;
         self.verify_published()
+    }
+
+    fn rename_original(&self, name: &str) -> std::io::Result<()> {
+        #[cfg(test)]
+        if let Some(code) = RENAME_FAILURE.with(Cell::take) {
+            return Err(std::io::Error::from_raw_os_error(code));
+        }
+        // SAFETY: this SAME synchronous CREATE_NEW handle has DELETE access;
+        // a checked simple name with NULL RootDirectory stays in its original
+        // pinned parent. False selects only NOREPLACE, never Ex or fallback.
+        unsafe { rename(&self.original_file, name, false) }
     }
 
     pub(in crate::state) fn cleanup(&self) -> Result<()> {
@@ -125,7 +155,7 @@ impl<'a> Staged<'a> {
                 return Err("Conversation publication is unconfirmed; retained for review".into())
             }
             State::Published => self.verify_published()?,
-            State::Pending => {
+            State::Pending | State::Refused => {
                 self.same_original(&self.name)?;
                 let info = FILE_DISPOSITION_INFO { DeleteFile: true };
                 // SAFETY: original owned CREATE_NEW/DELETE file, validated
@@ -190,12 +220,18 @@ mod tests {
         let parent = Directory::open(&crate::platform::canonical(root.path()).unwrap()).unwrap();
         let mut staged = Staged::create(&parent).unwrap();
         assert!(staged.private_for_test().unwrap());
-        let identity = crate::platform::FileIdentity::of(&staged.file).unwrap();
+        let created = object(&staged.file).unwrap();
         staged.file.write_all(b"first").unwrap();
         staged.file.write_all(b" second").unwrap();
+        staged.file.sync_all().unwrap();
+        let identity = crate::platform::FileIdentity::of(&staged.file).unwrap();
         let temporary = parent.path.join(&staged.name);
         staged.publish("conversation").unwrap();
         assert!(!temporary.exists());
+        assert_eq!(
+            object(&parent.read_private("conversation").unwrap()).unwrap(),
+            created
+        );
         assert_eq!(
             crate::platform::FileIdentity::of(&parent.read_private("conversation").unwrap())
                 .unwrap(),
@@ -297,7 +333,7 @@ mod tests {
     }
 
     #[test]
-    fn a_late_target_never_replaces_or_adopts_and_retains_the_attempted_source() {
+    fn a_late_target_refuses_without_replay_and_cleans_only_the_original_staging() {
         let root = tempfile::tempdir().unwrap();
         crate::platform::private_dir(root.path()).unwrap();
         let parent = Directory::open(&crate::platform::canonical(root.path()).unwrap()).unwrap();
@@ -305,13 +341,44 @@ mod tests {
         staged.file.write_all(b"original").unwrap();
         let temporary = parent.path.join(&staged.name);
         parent.write_new("conversation", b"late arrival").unwrap();
-        assert!(staged.publish("conversation").is_err());
-        assert!(staged.cleanup().is_err());
+        let error = staged.publish("conversation").unwrap_err();
+        assert!(
+            staged.state.get() == State::Refused,
+            "expected a native no-replace collision, got: {error}"
+        );
+        assert!(staged
+            .publish("conversation")
+            .unwrap_err()
+            .contains("already attempted"));
+        staged.cleanup().unwrap();
         drop(staged);
-        assert_eq!(std::fs::read(&temporary).unwrap(), b"original");
+        assert!(!temporary.exists());
         assert_eq!(
             std::fs::read(parent.path.join("conversation")).unwrap(),
             b"late arrival"
         );
+    }
+
+    #[test]
+    fn an_unconfirmed_native_failure_keeps_the_original_and_never_retries() {
+        let root = tempfile::tempdir().unwrap();
+        crate::platform::private_dir(root.path()).unwrap();
+        let parent = Directory::open(&crate::platform::canonical(root.path()).unwrap()).unwrap();
+        let mut staged = Staged::create(&parent).unwrap();
+        staged.file.write_all(b"original").unwrap();
+        let temporary = parent.path.join(&staged.name);
+        // Model an unconfirmed native return inside the real live staging
+        // scope. Do not violate rename's DELETE-handle safety precondition.
+        RENAME_FAILURE.with(|fault| fault.set(Some(32)));
+        let error = staged.publish("conversation").unwrap_err();
+        assert!(staged.state.get() == State::Attempted, "{error}");
+        assert!(staged.cleanup().unwrap_err().contains("unconfirmed"));
+        assert!(staged
+            .publish("conversation")
+            .unwrap_err()
+            .contains("already attempted"));
+        drop(staged);
+        assert!(!parent.path.join("conversation").exists());
+        assert_eq!(std::fs::read(&temporary).unwrap(), b"original");
     }
 }

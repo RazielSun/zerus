@@ -563,19 +563,19 @@ mod tests {
             file.sync_all().unwrap();
             Ok(())
         });
-        assert!(
-            result.is_err(),
-            "a late destination must refuse publication"
-        );
+        let refusal = result.expect_err("a late destination must refuse publication");
         assert_eq!(std::fs::read(&target).unwrap(), concurrent);
         assert_eq!(std::fs::read(&source).unwrap(), original);
-        assert!(std::fs::read_dir(target.parent().unwrap())
-            .unwrap()
-            .all(|entry| !entry
+        assert!(
+            std::fs::read_dir(target.parent().unwrap())
                 .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .ends_with(".tmp")));
+                .all(|entry| !entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(".tmp")),
+            "a proven late-target refusal must retire only its own staging: {refusal}"
+        );
     }
 
     #[cfg(unix)]
