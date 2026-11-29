@@ -470,9 +470,12 @@ export type Action =
   | { kind: "rename"; new_name: string; archive_id: string | null }
   | { kind: "archive" }
   | { kind: "terminate" }
+  | { kind: "stop_saved" }
   | { kind: "kill" }
   | { kind: "terminate_shell"; identity: UntrackedShellIdentity }
   | { kind: "start_fresh" }
+  /** `hgs switch`: a new session with another agent or account studies this one's work. */
+  | { kind: "switch"; agent: string; account_id: string | null; tag: string; archive: boolean }
   | { kind: "forget" }
   | { kind: "forget_binding" }
   | { kind: "restore"; archive_id: string }
@@ -557,6 +560,8 @@ export interface MachineMetrics {
 /** This Windows computer's session host. */
 export interface LocalHost { state: string | null; pid: number | null; protocol: number | null; conpty: string | null; integrity: string | null; windows_session: number | null; error: string | null }
 export interface MachineMeta {
+  /** Display-only saved-file diagnostics; never session/action targets. */
+  session_issues?: { file: string; code: "invalid_json" }[];
   machine_id?: string;
   host: string | null;
   hgs_version: string | null;

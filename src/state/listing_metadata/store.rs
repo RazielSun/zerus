@@ -66,7 +66,7 @@ impl Store {
     }
     fn open_for(path: &Path, index: Index, checkpoint: bool) -> anyhow::Result<Self> {
         let root = checked(Directory::open(&crate::platform::canonical(path)?))?;
-        let dir = checked(root.ensure_child("listing-metadata"))?;
+        let dir = checked(root.ensure_listing_metadata_child("listing-metadata"))?;
         anyhow::ensure!(
             !dir.path.join("disabled").try_exists()?,
             "Display index is disabled"

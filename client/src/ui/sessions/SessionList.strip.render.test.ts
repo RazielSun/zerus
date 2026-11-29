@@ -20,7 +20,9 @@ vi.mock("@tanstack/solid-virtual", () => ({
 import { SessionList } from "./SessionList";
 import { applyBatch, catalog } from "../../store/catalog";
 import { emptyBatch } from "../../types";
-import { setPage, setPeek, setStripMode } from "../../store/ui";
+import { menu, setMenu, setPage, setPeek, setStripMode } from "../../store/ui";
+import { dragItem, setDragItem } from "./organize";
+import { receive } from "../../store/session";
 
 const KEY = "\nrun:tile";
 let dispose: (() => void) | undefined;
@@ -46,7 +48,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   dispose?.(); dispose = undefined; document.body.replaceChildren();
-  setStripMode(false); vi.unstubAllGlobals();
+  setStripMode(false); setPeek(false); setMenu(undefined); setDragItem(undefined); vi.unstubAllGlobals();
 });
 
 describe("collapsed session list tiles", () => {
@@ -58,5 +60,53 @@ describe("collapsed session list tiles", () => {
     expect(await frame({ reviewLater: true, muted: true, unreadReply: false })).toBe("muted");
     dispose?.(); host.replaceChildren();
     expect(await frame({ reviewLater: false, unreadReply: false })).toBe("neutral");
+  });
+});
+
+const header = (project: string): Row => ({
+  type: "header", id: `h:${project}`, project, name: project, color: null, palette: 0, collapsed: false, total: 1, attention: 0, unread: 0, working: 0,
+});
+const open = async () => {
+  fixture.rows = () => [header("alpha"), tile({})];
+  dispose = render(() => createComponent(SessionList, {}), host);
+  await settle();
+};
+const drag = (type: string, target: Element) => {
+  const event = new DragEvent(type, { bubbles: true, cancelable: true, clientX: 4, clientY: 100 });
+  // happy-dom keeps no dataTransfer from the event's init.
+  Object.defineProperty(event, "dataTransfer", { value: { setData() {}, getData: () => "", effectAllowed: "", dropEffect: "" } });
+  target.dispatchEvent(event);
+  return event;
+};
+
+describe("organising in the collapsed session list", () => {
+  it("opens the project's own menu, with New session, on a right click", async () => {
+    receive({ ...emptyBatch(), grouping: { loaded: true, default_project: "alpha", headers: [{ id: "alpha", name: "alpha", color: null, accessible: true, collapsed: false, is_default: true, palette: 0 }],
+      ready: false, reason: "", busy: false, status: "", status_error: false, conflicts: 0 } });
+    await open();
+    host.querySelector(".strip-band")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    const labels = (menu()?.items ?? []).map((item) => ("label" in item ? item.label : ""));
+    expect(labels).toContain("New session…");
+  });
+
+  it("drags sessions and projects with a drop marker in the strip", async () => {
+    await open();
+    const tileButton = host.querySelector(".strip-tile")!, band = host.querySelector(".strip-band")!;
+    expect([tileButton.getAttribute("draggable"), band.getAttribute("draggable")]).toEqual(["true", "true"]);
+    drag("dragstart", tileButton);
+    expect(dragItem()).toEqual({ kind: "session", id: KEY });
+    expect(drag("dragover", tileButton).defaultPrevented).toBe(true);
+    await settle();
+    expect(host.querySelector(".strip-scroll .drop-line, .strip-scroll .drop-box")).not.toBeNull();
+    setDragItem(undefined);
+    drag("dragstart", band);
+    expect(dragItem()).toEqual({ kind: "group", id: "alpha" });
+  });
+
+  it("drags in the list that opens over the strip", async () => {
+    setPeek(true);
+    await open();
+    drag("dragstart", host.querySelector(".sp-panel.overlay .rowhit")!);
+    expect(dragItem()).toEqual({ kind: "session", id: KEY });
   });
 });

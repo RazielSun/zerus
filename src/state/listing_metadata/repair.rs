@@ -13,6 +13,7 @@ pub(in crate::state) struct Background {
     iterator: Option<(i64, i64, fs::ReadDir)>,
     changes: Option<changes::Changes>,
     covered: bool,
+    deferred_rename: Option<PendingRename>,
 }
 #[derive(Default, Debug)]
 pub(in crate::state) struct Stats {
@@ -47,6 +48,103 @@ pub(super) fn directories(store: &Store) -> anyhow::Result<String> {
 }
 pub(super) fn directories_at(root: &Directory) -> anyhow::Result<String> {
     directory_stamps(root, false)
+}
+
+pub(super) fn rename_pending(root: &Path) -> anyhow::Result<bool> {
+    match fs::read_dir(root.join("renames")) {
+        Ok(mut entries) => Ok(entries.next().transpose()?.is_some()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[derive(PartialEq)]
+pub(super) struct PendingRename {
+    path: PathBuf,
+    stamp: String,
+    pub epoch: String,
+}
+
+fn pending_rename(root: &Path) -> anyhow::Result<Option<PendingRename>> {
+    let mut entries = match fs::read_dir(root.join("renames")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let Some(first) = entries.next().transpose()? else {
+        return Ok(None);
+    };
+    if entries.next().transpose()?.is_some() {
+        return Ok(None);
+    }
+    let name = first.file_name();
+    let Some(stem) = name.to_str().and_then(|name| name.strip_suffix(".json")) else {
+        return Ok(None);
+    };
+    if uuid::Uuid::parse_str(stem).ok().map(|id| id.to_string()) != Some(stem.into()) {
+        return Ok(None);
+    }
+    let path = first.path();
+    let file = crate::platform::no_follow(fs::OpenOptions::new().read(true)).open(&path)?;
+    if !file.metadata()?.is_file() {
+        return Ok(None);
+    }
+    let stamp = store::version(&file)?;
+    let mut bytes = Vec::new();
+    file.take(64 * 1024 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > 64 * 1024 {
+        return Ok(None);
+    }
+    let Ok(transaction) = serde_json::from_slice::<Value>(&bytes) else {
+        return Ok(None);
+    };
+    if transaction["version"] != 1
+        || string(&transaction, "old").is_empty()
+        || string(&transaction, "new").is_empty()
+    {
+        return Ok(None);
+    }
+    let Some(epoch) = transaction["listing_epoch"]
+        .as_str()
+        .filter(|epoch| !epoch.is_empty())
+    else {
+        return Ok(None);
+    };
+    Ok(Some(PendingRename {
+        path,
+        stamp,
+        epoch: epoch.into(),
+    }))
+}
+
+pub(super) fn rename_writer_active(root: &Path) -> anyhow::Result<Option<PendingRename>> {
+    let Some(original) = pending_rename(root)? else {
+        return Ok(None);
+    };
+    let guard = checked(storage::lock_until(&root.join(".lock"), Instant::now()))?;
+    if guard.is_some() {
+        return Ok(None);
+    }
+    Ok(pending_rename(root)?.and_then(|current| {
+        (current.path == original.path && current.stamp == original.stamp).then_some(original)
+    }))
+}
+
+pub(super) fn directories_match_without_rename(
+    pinned: &str,
+    current: &Store,
+) -> anyhow::Result<bool> {
+    let pinned: Vec<Value> = serde_json::from_str(pinned)?;
+    let current: Vec<Value> = serde_json::from_str(&directories(current)?)?;
+    let rename = storage::BINDING_DIRS.len();
+    let expected = rename + CONTROL_DIRS.len();
+    Ok(pinned.len() == expected
+        && current.len() == expected
+        && pinned
+            .iter()
+            .zip(&current)
+            .enumerate()
+            .all(|(index, (before, after))| index == rename || before == after))
 }
 
 fn directory_stamps(root: &Directory, include_change_time: bool) -> anyhow::Result<String> {
@@ -222,9 +320,11 @@ fn observe(store: &Store, key: &Key, stats: &mut Stats) -> anyhow::Result<Observ
     };
     let stamp = store::version(&file)?;
     let cached:Option<String>=store.db.query_row("SELECT CASE WHEN length(CAST(seed AS BLOB))<=262144 THEN seed ELSE NULL END FROM sources WHERE source=?1 AND stamp=?2 AND tombstone=0 AND issue IS NULL",params![key.0,stamp],|r|r.get(0)).optional()?.flatten();
-    if let Some(seed) = cached.filter(|seed| Seed::decode(key, seed).is_ok()) {
-        let projected = Seed::decode(key, &seed)?;
-        if !current_route(store, key, &projected["record"], stats)? {
+    if let Some(seed) = cached.filter(|seed| model::display_decode(key, seed).is_ok()) {
+        let projected = model::display_decode(key, &seed)?;
+        if projected.get("damaged").is_some() {
+            damage::legacy_route_absent(&store.root, key)?;
+        } else if !current_route(store, key, &projected["record"], stats)? {
             return Ok(Observation::Later);
         }
         checked(parent.verify())?;
@@ -260,7 +360,14 @@ fn observe(store: &Store, key: &Key, stats: &mut Stats) -> anyhow::Result<Observ
         store::version(&current)? == stamp,
         "Display source route changed during bounded read"
     );
-    let value: Value = serde_json::from_slice(&bytes)?;
+    let value: Value = match serde_json::from_slice(&bytes) {
+        Ok(value) => value,
+        Err(error) if damage::malformed(&error) => {
+            damage::legacy_route_absent(&store.root, key)?;
+            return Ok(Observation::Known { seed: Some(damage::encode(key)?), stamp: Some(stamp) });
+        }
+        Err(error) => return Err(error.into()),
+    };
     if !current_route(store, key, &value, stats)? {
         return Ok(Observation::Later);
     }
@@ -289,7 +396,7 @@ fn project(store: &Store, s: &mut Scan, key: &Key, stats: &mut Stats) -> anyhow:
                 .execute("DELETE FROM intents WHERE source=?1", [&key.0])?;
             if let Some(seed) = seed {
                 let value: Value = serde_json::from_str(&seed)?;
-                if value["record"]["rename_shadow"] != true {
+                if value.get("damaged").is_some() || value["record"]["rename_shadow"] != true {
                     store.db.execute(
                         "INSERT OR REPLACE INTO snapshots(generation,source,seed,stamp) VALUES(?1,?2,?3,?4)",
                         params![s.generation, key.0, seed, stamp],
@@ -378,6 +485,26 @@ impl Background {
         self.changes = None;
         self.covered = false;
         self.index = None;
+        self.deferred_rename = None;
+    }
+    fn deferred_step(&mut self, store: &Store) -> anyhow::Result<Stats> {
+        let batch = self.changes.as_mut().unwrap().drain(STEP_ENTRIES)?;
+        let active = rename_writer_active(&self.root)?;
+        let same = active.as_ref() == self.deferred_rename.as_ref();
+        if same && batch.keys.is_empty() && (!batch.restart || batch.rename) {
+            return Ok(Stats {
+                entries: batch.entries,
+                done: true,
+                complete: true,
+                ..Stats::default()
+            });
+        }
+        store.db.execute("UPDATE meta SET ready=0 WHERE id=1", [])?;
+        self.reset_feed();
+        Ok(Stats {
+            entries: batch.entries,
+            ..Stats::default()
+        })
     }
     fn hints(
         &mut self,
@@ -413,6 +540,10 @@ impl Background {
             Err(error) => return Err(error),
         };
         store.verify()?;
+        checked(store.root.ensure_listing_metadata_child("renames"))?;
+        if self.deferred_rename.is_some() {
+            return self.deferred_step(&store);
+        }
         // Initialize the separate directory before capturing the root's
         // membership stamp. Subsequent certificates only change that child.
         let coverage = store.coverage_directory()?;
@@ -456,6 +587,17 @@ impl Background {
         let idle = if !pending_scan && self.covered {
             let batch = self.changes.as_mut().unwrap().drain(STEP_ENTRIES)?;
             if batch.restart {
+                if batch.rename && batch.keys.is_empty() {
+                    if let Some(pending) = rename_writer_active(&self.root)? {
+                        self.deferred_rename = Some(pending);
+                        return Ok(Stats {
+                            entries: batch.entries,
+                            done: true,
+                            complete: true,
+                            ..Stats::default()
+                        });
+                    }
+                }
                 store.db.execute("UPDATE meta SET ready=0 WHERE id=1", [])?;
                 self.reset_feed();
                 return Ok(Stats {
@@ -824,6 +966,7 @@ pub(super) fn background_for(
             iterator: None,
             changes: None,
             covered: false,
+            deferred_rename: None,
         });
     }
     let mut result = state.as_mut().unwrap().step();

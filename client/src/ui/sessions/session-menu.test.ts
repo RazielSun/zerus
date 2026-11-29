@@ -94,9 +94,14 @@ describe("the owner's compact session row menu", () => {
     expect(labels(sessionMenu(live))).toEqual([
       "Mark needs attention", "Mute", "---", "Add to favorites", "Compact session row", "---",
       "Open terminal", "Copy connect command", "Copy session ID", "---",
-      "Clear session…", "Rename…", "Move to project…", "---", "Terminate session…",
+      "Clear session…", "Rename…", "Move to project…", "Switch agent or account…", "---", "Terminate session…",
     ]);
     expect(menuItem("Terminate session…", sessionMenu(live))).toMatchObject({ icon: "circle-stop", danger: true });
+  });
+
+  it("a live row with a conversation offers Switch from its context menu", () => {
+    const live = toSession("", "run:run-switch", { name: "claude/example/switch", agent: "claude", state: "running", status: "ready", tracked: true, run_id: "run-switch", conversation_id: "conv-switch" });
+    expect(menuItem("Switch agent or account…", sessionMenu(live))).toMatchObject({ icon: "user-round-cog", disabled: false });
   });
 
   it("offers Stop and archive for a tracked running session", () => {

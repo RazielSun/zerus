@@ -75,7 +75,10 @@ impl Store {
             }
             bytes += source.len() + seed.len() + stamp.len();
             let key = Key(source.clone());
-            let mut value = Seed::decode(&key, &seed)?;
+            let mut value = model::display_decode(&key, &seed)?;
+            if value.get("damaged").is_some() {
+                damage::legacy_route_absent(&self.root, &key)?;
+            }
             value["native_stamp"] = json!(stamp);
             fresh &= self.source_stamp(&key).ok().flatten().as_deref() == Some(stamp.as_str());
             rows.push((source, value));
@@ -104,7 +107,11 @@ impl Store {
 
 /// The public reader surface intentionally exposes no reservation, settlement,
 /// recovery or canonical effect method.
-pub(super) struct Reader(Store, std::cell::Cell<usize>);
+pub(super) struct Reader(
+    Store,
+    std::cell::Cell<usize>,
+    Option<coverage::CanonicalWrites>,
+);
 impl Reader {
     pub fn verify_source(&self, source: &str, stamp: &str) -> anyhow::Result<()> {
         let key = Key(source.into());
@@ -115,7 +122,9 @@ impl Reader {
         Ok(())
     }
     pub fn open_index(root: &Path, index: store::Index) -> anyhow::Result<Self> {
-        Ok(Self(Store::read_listing(root, index)?, std::cell::Cell::new(BYTES)))
+        let store = Store::read_listing(root, index)?;
+        let canonical = store.canonical_writes()?;
+        Ok(Self(store, std::cell::Cell::new(BYTES), canonical))
     }
     #[cfg(test)]
     pub fn open(root: &Path) -> anyhow::Result<Self> {
@@ -147,6 +156,76 @@ impl Reader {
         };
         page.fresh &= check().unwrap_or(false);
         Ok(page)
+    }
+
+    pub fn unchanged_during_rename(
+        &self,
+        page: &Page,
+        transaction_epoch: &str,
+    ) -> anyhow::Result<bool> {
+        let pinned: (String, i64, i64, i64) = self.0.db.query_row(
+            "SELECT epoch,generation,writes,revision FROM meta WHERE id=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        if pinned.0 != transaction_epoch {
+            return Ok(false);
+        }
+        let current = Store::read_index(&self.0.root.path, self.0.index)?;
+        let current_meta: (String, i64, i64, i64, bool) = current.db.query_row(
+            "SELECT epoch,generation,writes,revision,ready FROM meta WHERE id=1",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )?;
+        if pinned
+            != (
+                current_meta.0.clone(),
+                current_meta.1,
+                current_meta.2,
+                current_meta.3,
+            )
+            || !current_meta.4
+        {
+            return Ok(false);
+        }
+        let Some(cut) = self.0.active_cut()? else {
+            return Ok(false);
+        };
+        let canonical = current.canonical_writes()?;
+        if current.active_cut()?.as_ref() != Some(&cut)
+            || !current.covers(&cut)
+            || canonical != self.2
+        {
+            return Ok(false);
+        }
+        let (dirs, gap): (String, String) = self.0.db.query_row(
+            "SELECT dirs,gap FROM generations WHERE generation=?1 AND complete=1",
+            [pinned.1],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if repair::gap_stamp(&current)? != gap
+            || !repair::directories_match_without_rename(&dirs, &current)?
+        {
+            return Ok(false);
+        }
+        for (source, seed) in &page.rows {
+            let Some(stamp) = seed["native_stamp"].as_str() else {
+                return Ok(false);
+            };
+            if current.source_stamp(&Key(source.clone()))?.as_deref() != Some(stamp) {
+                return Ok(false);
+            }
+        }
+        current.verify()?;
+        Ok(true)
     }
 }
 
