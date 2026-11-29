@@ -335,7 +335,7 @@ pub(crate) fn native_rows() -> Result<Vec<Value>> {
 fn needs_liveness_read(row: &Value) -> bool {
     row["runtime_state"] != "stopped"
         || row["attached"].as_i64() != Some(0)
-        || row["process_work"]["count"].as_i64() != Some(0)
+        || row["process_work"]["count"].as_i64().unwrap_or_default() != 0
 }
 
 /// What a probe between listings found.
@@ -477,10 +477,11 @@ mod tests {
             json!({"runtime_state":"live","attached":0,"process_work":{"count":0}}),
             json!({"runtime_state":"stopped","attached":1,"process_work":{"count":0}}),
             json!({"runtime_state":"stopped","attached":0,"process_work":{"count":1}}),
-            json!({"runtime_state":"stopped","attached":0}),
+            json!({"attached":0,"process_work":{"count":0}}),
         ] {
             assert!(needs_liveness_read(&row), "{row}");
         }
+        assert!(!needs_liveness_read(&json!({"runtime_state":"stopped","attached":0,"process_work":null})));
     }
 
     #[test]

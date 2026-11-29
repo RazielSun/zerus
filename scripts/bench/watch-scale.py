@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Measure watch-v1 startup and polling with disposable synthetic bindings."""
 import argparse
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -64,6 +65,34 @@ def evict(paths):
             os.posix_fadvise(descriptor, 0, 0, os.POSIX_FADV_DONTNEED)
         finally:
             os.close(descriptor)
+
+
+def disable_worker(hgs, env, root):
+    result = subprocess.run(
+        [str(hgs), "listing-index", "disable", "--json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=12,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"private worker disable failed: {result.stderr}")
+    deadline = time.monotonic() + 8
+    leases = [
+        root / "state/listing-coverage-v1/certified-worker.lock",
+        root / "state/listing-metadata/worker.lock",
+    ]
+    while time.monotonic() < deadline:
+        try:
+            for path in leases:
+                with path.open("rb") as handle:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except FileNotFoundError:
+            continue
+        except BlockingIOError:
+            time.sleep(0.02)
+    raise TimeoutError("private metadata worker did not release its lease")
 
 
 class Watch:
@@ -231,6 +260,7 @@ def measure(hgs, root, count, timeout, idle_seconds):
     finally:
         if watch is not None:
             watch.stop()
+        disable_worker(hgs, env, root)
 
 
 def main():
