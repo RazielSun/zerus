@@ -12,28 +12,28 @@ use super::{
     verify_private_directory, verify_private_file, Private,
 };
 use crate::platform::PrivateRepair;
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Component, Path, Prefix};
 use windows_sys::Wdk::Storage::FileSystem::{NtSetSecurityObject, FILE_DIRECTORY_FILE, FILE_OPEN};
-use windows_sys::Win32::Foundation::{LocalFree, RtlNtStatusToDosError, ERROR_SUCCESS};
-use windows_sys::Win32::Security::Authorization::{
-    GetSecurityInfo, SetEntriesInAclW, EXPLICIT_ACCESS_W, GRANT_ACCESS, SE_FILE_OBJECT,
-    TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+use windows_sys::Win32::Foundation::{
+    LocalFree, RtlNtStatusToDosError, ERROR_SUCCESS, GENERIC_ALL,
 };
+use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
     DeleteAce, GetAce, GetLengthSid, InitializeSecurityDescriptor, IsWellKnownSid,
     SetSecurityDescriptorControl, SetSecurityDescriptorDacl, WinBuiltinAdministratorsSid,
     WinCreatorOwnerRightsSid, WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
-    DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, NO_INHERITANCE, OWNER_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, SECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
+    DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    PSID, SECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_READ, FILE_TRAVERSE, READ_CONTROL, WRITE_DAC,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ,
+    FILE_TRAVERSE, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
 };
 
 const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
@@ -47,14 +47,6 @@ impl Drop for Descriptor {
         }
     }
 }
-struct Acl(*mut ACL);
-impl Drop for Acl {
-    fn drop(&mut self) {
-        unsafe {
-            LocalFree(self.0 as *mut _);
-        }
-    }
-}
 
 /// Makes the entry at `path` private when this user owns it and it is only
 /// too open: it removes foreign grants and protects the remaining DACL. It
@@ -62,6 +54,14 @@ impl Drop for Acl {
 /// point, another kind of entry or a second link is refused and the entry is
 /// left as it is.
 pub fn repair_private(path: &Path, kind: Private) -> io::Result<PrivateRepair> {
+    repair_private_with(path, kind, |_, _| {})
+}
+
+fn repair_private_with(
+    path: &Path,
+    kind: Private,
+    before_write: impl FnOnce(&fs::File, &OsStr),
+) -> io::Result<PrivateRepair> {
     let path = std::path::absolute(path)?;
     let Some(name) = path.file_name() else {
         return Ok(PrivateRepair::Refused("the entry has no leaf name".into()));
@@ -87,8 +87,9 @@ pub fn repair_private(path: &Path, kind: Private) -> io::Result<PrivateRepair> {
             "the original parent is not owned and guarded by this user".into(),
         ));
     }
-    // Looked at first through a handle that changes nothing.
-    let entry = open(READ_CONTROL | FILE_READ_ATTRIBUTES)?;
+    // Data-read access makes the leaf participate in the sharing check.
+    // Metadata and DACL access alone do not pin a name against deletion.
+    let entry = open(READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_READ_DATA)?;
     let info = file_information(&entry)?;
     let attributes = info.dwFileAttributes;
     if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
@@ -130,7 +131,7 @@ pub fn repair_private(path: &Path, kind: Private) -> io::Result<PrivateRepair> {
         }
         Err(error) => return Err(error),
     };
-    if !original.dacl.is_null() && foreign.is_empty() {
+    if foreign.is_empty() {
         return Ok(PrivateRepair::Private);
     }
     // Changed through a second handle that names the same file: never one
@@ -161,6 +162,7 @@ pub fn repair_private(path: &Path, kind: Private) -> io::Result<PrivateRepair> {
             "it changed while it was checked".into(),
         ));
     }
+    before_write(parent, name);
     // Check the current DACL on the exact write handle, preserving the owner's
     // existing mask and every deny ACE. Holding the name is separate evidence.
     let current = security(&writer)?;
@@ -176,26 +178,16 @@ pub fn repair_private(path: &Path, kind: Private) -> io::Result<PrivateRepair> {
         }
         Err(error) => return Err(error),
     };
-    if !current.dacl.is_null() && removed.is_empty() {
+    if removed.is_empty() {
         return Ok(PrivateRepair::Private);
     }
-    let replacement = current
-        .dacl
-        .is_null()
-        .then(|| owner_only_acl(user))
-        .transpose()?;
-    let dacl = if let Some(replacement) = &replacement {
-        replacement.0
-    } else {
-        for (index, _) in removed.iter().rev() {
-            // The ACL is a private allocation returned by GetSecurityInfo.
-            if unsafe { DeleteAce(current.dacl, *index) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
+    for (index, _) in removed.iter().rev() {
+        // The ACL is a private allocation returned by GetSecurityInfo.
+        if unsafe { DeleteAce(current.dacl, *index) } == 0 {
+            return Err(io::Error::last_os_error());
         }
-        current.dacl
-    };
-    if let Err(error) = set_object_dacl(&writer, dacl) {
+    }
+    if let Err(error) = set_object_dacl(&writer, current.dacl) {
         return Ok(PrivateRepair::Refused(format!(
             "its permissions could not be changed ({error})"
         )));
@@ -210,11 +202,10 @@ pub fn repair_private(path: &Path, kind: Private) -> io::Result<PrivateRepair> {
             "it is still open after the repair".into(),
         ));
     }
-    let grants = if replacement.is_some() {
-        vec!["Everyone (no DACL)".into()]
-    } else {
-        removed.into_iter().map(|(_, label)| label).collect()
-    };
+    let grants = removed
+        .into_iter()
+        .map(|(_, sid)| account_label(&sid))
+        .collect();
     Ok(PrivateRepair::Repaired(grants))
 }
 
@@ -296,29 +287,6 @@ fn check_ancestor(file: &fs::File) -> io::Result<()> {
     Ok(())
 }
 
-/// An ACL with one entry: this user's FullControl, with no inheritance so the
-/// write stays confined to the repaired object and never propagates to
-/// existing children whose ownership and DACLs were not verified.
-fn owner_only_acl(user: &[u8]) -> io::Result<Acl> {
-    let access = EXPLICIT_ACCESS_W {
-        grfAccessPermissions: FILE_ALL_ACCESS,
-        grfAccessMode: GRANT_ACCESS,
-        grfInheritance: NO_INHERITANCE,
-        Trustee: TRUSTEE_W {
-            TrusteeForm: TRUSTEE_IS_SID,
-            TrusteeType: TRUSTEE_IS_UNKNOWN,
-            ptstrName: user.as_ptr() as *mut u16,
-            ..Default::default()
-        },
-    };
-    let mut acl: *mut ACL = std::ptr::null_mut();
-    let code = unsafe { SetEntriesInAclW(1, &access, std::ptr::null(), &mut acl) };
-    if code != ERROR_SUCCESS {
-        return Err(io::Error::from_raw_os_error(code as i32));
-    }
-    Ok(Acl(acl))
-}
-
 struct EntrySecurity {
     owner: Option<Vec<u8>>,
     dacl: *mut ACL,
@@ -373,9 +341,12 @@ fn dacl_bytes(file: &fs::File) -> io::Result<Vec<u8>> {
 impl EntrySecurity {
     /// The positions of ordinary allow ACEs the leaf grants to another SID.
     /// Unknown effective entries may encode denial, so do not rewrite them.
-    fn foreign_grants(&self, user: &[u8]) -> io::Result<Vec<(u32, String)>> {
+    fn foreign_grants(&self, user: &[u8]) -> io::Result<Vec<(u32, Vec<u8>)>> {
         if self.dacl.is_null() {
-            return Ok(Vec::new());
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Its missing DACL allows other accounts to change ownership or permissions",
+            ));
         }
         let mut open = Vec::new();
         // The live descriptor owns the OS-validated ACL and every ACE.
@@ -404,7 +375,14 @@ impl EntrySecurity {
                     || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0
                     || IsWellKnownSid(sid, WinCreatorOwnerRightsSid) != 0;
                 if !trusted {
-                    open.push((index, account_label(sid_bytes(sid))));
+                    let mask = (*(ace as *const ACCESS_ALLOWED_ACE)).Mask;
+                    if mask & (WRITE_DAC | WRITE_OWNER | GENERIC_ALL) != 0 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            "It allows another account to change ownership or permissions",
+                        ));
+                    }
+                    open.push((index, sid_bytes(sid).to_vec()));
                 }
             }
         }
@@ -469,9 +447,18 @@ unsafe fn sid_bytes<'a>(sid: PSID) -> &'a [u8] {
 mod tests {
     use super::super::verify_private;
     use super::*;
-    use windows_sys::Win32::Security::GetSecurityDescriptorControl;
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_INVALID_OWNER, ERROR_PRIVILEGE_NOT_HELD, ERROR_SHARING_VIOLATION,
+    };
+    use windows_sys::Win32::Security::Authorization::{
+        SetEntriesInAclW, SetSecurityInfo, EXPLICIT_ACCESS_W, SET_ACCESS, TRUSTEE_IS_SID, TRUSTEE_W,
+    };
+    use windows_sys::Win32::Security::{
+        CreateWellKnownSid, GetSecurityDescriptorControl, NO_INHERITANCE,
+    };
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ADD_FILE, FILE_SHARE_DELETE, FILE_SHARE_WRITE,
+        DELETE, FILE_ADD_FILE, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_SHARE_DELETE,
+        FILE_SHARE_WRITE,
     };
 
     fn open_for_acl(path: &Path) -> fs::File {
@@ -511,6 +498,18 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    fn folder_with_repairable_grant(parent: &Path) -> std::path::PathBuf {
+        let folder = parent.join("state");
+        fs::create_dir(&folder).unwrap();
+        let user = sid_string(current_user().unwrap());
+        icacls(
+            &folder,
+            &["/inheritance:r", "/grant:r", &format!("*{user}:F")],
+        );
+        icacls(&folder, &["/grant", "*S-1-5-32-545:RX"]);
+        folder
     }
 
     #[test]
@@ -628,6 +627,166 @@ mod tests {
         .unwrap();
         assert_eq!(before, dacl_bytes(&entry).unwrap());
         assert_eq!(other_before, snapshot(&other_leaf));
+    }
+
+    #[test]
+    fn the_leaf_pin_refuses_a_rename_at_the_repair_write_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = folder_with_repairable_grant(dir.path());
+        let moved = dir.path().join("moved");
+        let before = snapshot(&folder);
+        assert!(matches!(
+            repair_private_with(&folder, Private::Directory, |parent, name| {
+                // The same-parent DELETE open isolates leaf sharing from any
+                // pathname-based rename restrictions on the held parent.
+                let error = open_relative(parent, name, DELETE, FILE_OPEN, FILE_DIRECTORY_FILE)
+                    .unwrap_err();
+                assert_eq!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION as i32));
+                assert!(fs::rename(&folder, &moved).is_err());
+                assert_eq!(snapshot(&folder), before);
+            })
+            .unwrap(),
+            PrivateRepair::Repaired(_)
+        ));
+        assert!(!moved.exists());
+        assert!(verify_private(&folder, Private::Directory).unwrap());
+    }
+
+    #[test]
+    fn foreign_security_writers_and_a_null_dacl_are_refused_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = folder_with_repairable_grant(dir.path());
+        icacls(&folder, &["/grant", "*S-1-5-32-545:(WDAC,WO)"]);
+        let before = snapshot(&folder);
+        let unreachable = |_: &fs::File, _: &OsStr| panic!("refusal must precede writer admission");
+        assert!(matches!(
+            repair_private_with(&folder, Private::Directory, unreachable).unwrap(),
+            PrivateRepair::Refused(reason) if reason.contains("another account")
+        ));
+        assert_eq!(snapshot(&folder), before);
+
+        let writer = fs::OpenOptions::new()
+            .access_mode(WRITE_DAC)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&folder)
+            .unwrap();
+        set_object_dacl(&writer, std::ptr::null_mut()).unwrap();
+        drop(writer);
+        assert!(snapshot(&folder).is_empty());
+        assert!(matches!(
+            repair_private_with(&folder, Private::Directory, unreachable).unwrap(),
+            PrivateRepair::Refused(reason) if reason.contains("missing DACL")
+        ));
+        assert!(snapshot(&folder).is_empty());
+    }
+
+    #[test]
+    fn an_owner_changed_before_the_final_check_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = folder_with_repairable_grant(dir.path());
+        let before = snapshot(&folder);
+        let mut new_owner = [0u32; 17];
+        let mut length = std::mem::size_of_val(&new_owner) as u32;
+        let new_owner = new_owner.as_mut_ptr().cast();
+        assert_ne!(
+            unsafe {
+                CreateWellKnownSid(
+                    WinBuiltinAdministratorsSid,
+                    std::ptr::null_mut(),
+                    new_owner,
+                    &mut length,
+                )
+            },
+            0
+        );
+        let mut changed_owner = None;
+        let set_owner = |file: &fs::File, sid| unsafe {
+            SetSecurityInfo(
+                file.as_raw_handle(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                sid,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        let outcome = repair_private_with(&folder, Private::Directory, |parent, name| {
+            let handle =
+                open_relative(parent, name, WRITE_OWNER, FILE_OPEN, FILE_DIRECTORY_FILE).unwrap();
+            let code = set_owner(&handle, new_owner);
+            // A non-elevated local Windows user may lack a second SID it may
+            // set as owner. Assert the interleaving whenever the OS admits it.
+            match code {
+                ERROR_SUCCESS => changed_owner = Some(handle),
+                ERROR_ACCESS_DENIED | ERROR_INVALID_OWNER | ERROR_PRIVILEGE_NOT_HELD => {
+                    eprintln!("owner transition fixture unavailable: Windows error {code}");
+                }
+                _ => panic!("owner transition fixture error {code}"),
+            }
+        })
+        .unwrap();
+        let Some(handle) = changed_owner else {
+            return;
+        };
+        let owner = current_user().unwrap();
+        assert_eq!(set_owner(&handle, owner.as_ptr() as PSID), ERROR_SUCCESS);
+        assert!(matches!(
+            outcome,
+            PrivateRepair::Refused(reason) if reason.contains("owner changed")
+        ));
+        assert_eq!(before, snapshot(&folder));
+    }
+
+    #[test]
+    fn an_owner_rights_reduction_at_the_write_boundary_is_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = folder_with_repairable_grant(dir.path());
+        let create_access = || {
+            fs::OpenOptions::new()
+                .access_mode(FILE_ADD_FILE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(&folder)
+        };
+        drop(create_access().unwrap());
+        assert!(matches!(
+            repair_private_with(&folder, Private::Directory, |parent, name| {
+                let writer = open_relative(
+                    parent,
+                    name,
+                    READ_CONTROL | WRITE_DAC,
+                    FILE_OPEN,
+                    FILE_DIRECTORY_FILE,
+                )
+                .unwrap();
+                let existing = security(&writer).unwrap();
+                let user = current_user().unwrap();
+                let access = EXPLICIT_ACCESS_W {
+                    grfAccessPermissions: FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
+                    grfAccessMode: SET_ACCESS,
+                    grfInheritance: NO_INHERITANCE,
+                    Trustee: TRUSTEE_W {
+                        TrusteeForm: TRUSTEE_IS_SID,
+                        ptstrName: user.as_ptr() as *mut u16,
+                        ..Default::default()
+                    },
+                };
+                let mut dacl = std::ptr::null_mut();
+                assert_eq!(
+                    unsafe { SetEntriesInAclW(1, &access, existing.dacl, &mut dacl) },
+                    ERROR_SUCCESS,
+                );
+                let dacl = Descriptor(dacl.cast());
+                set_object_dacl(&writer, dacl.0.cast()).unwrap();
+            })
+            .unwrap(),
+            PrivateRepair::Repaired(_)
+        ));
+        assert!(verify_private(&folder, Private::Directory).unwrap());
+        assert_eq!(
+            create_access().unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
     }
 
     #[test]
