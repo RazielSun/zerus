@@ -64,7 +64,7 @@ LOCAL_MACHINE_GUARD = contextvars.ContextVar("mobile_local_machine_guard", defau
 # local instead of being forwarded by default. Keep in step with
 # services/mobile/tests/test_bb_heartbeat.py LISTING_KEYS "forwarded".
 REVIEWED_SNAPSHOT_KEYS = frozenset({
-    "host", "ok", "hgs_version", "projects", "archive_revision", "archive_paging",
+    "host", "ok", "hgs_version", "version", "projects", "archive_revision", "archive_paging",
     "sessions", "metrics", "preferences", "local_sessions", "local_host", "archive_page",
     "mobile_archive",
 })

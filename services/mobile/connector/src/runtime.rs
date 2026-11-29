@@ -57,6 +57,7 @@ pub const REVIEWED_SNAPSHOT_KEYS: &[&str] = &[
     "host",
     "ok",
     "hgs_version",
+    "version",
     "projects",
     "archive_revision",
     "archive_paging",
