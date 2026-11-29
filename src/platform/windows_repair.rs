@@ -7,7 +7,7 @@
 //! state ("must be private") with no way out but icacls. `repair_private`
 //! replaces such an entry's DACL with a protected one that grants only this
 //! user, as Unix makes a folder 0700, and only when this user owns the entry.
-use super::{file_information, process::current_user, verify_private, Private};
+use super::{file_information, process::current_user, verify_guarded_directory, verify_private, Private};
 use crate::platform::PrivateRepair;
 use std::fs;
 use std::io;
@@ -23,7 +23,7 @@ use windows_sys::Win32::Security::{
     GetAce, GetLengthSid, IsWellKnownSid, WinBuiltinAdministratorsSid, WinCreatorOwnerRightsSid, WinLocalSystemSid,
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION,
     INHERIT_ONLY_ACE, NO_INHERITANCE, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+    PSECURITY_DESCRIPTOR, PSID,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
@@ -64,6 +64,35 @@ pub fn repair_private(path: &Path, kind: Private) -> io::Result<PrivateRepair> {
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
             .open(path)
     };
+    let user = current_user().ok_or_else(|| io::Error::other("this user's identity is unavailable"))?;
+    // Pinned, verified parent custody: the leaf path resolves through a parent
+    // that could be renamed or replaced by a junction between the read and the
+    // write. Open the parent itself (never following a link) and verify it is a
+    // real directory this user owns and no other account can change; the handle
+    // stays open across the write so the route cannot be swapped.
+    let parent_path = path.parent().ok_or_else(|| io::Error::other("the entry has no parent directory"))?;
+    let parent = fs::OpenOptions::new()
+        .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(parent_path)?;
+    let parent_info = file_information(&parent)?;
+    if parent_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Ok(PrivateRepair::Refused("its parent is a link or reparse point".into()));
+    }
+    if parent_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+        return Ok(PrivateRepair::Refused("its parent is not a folder".into()));
+    }
+    let (parent_owner, _) = security(parent.as_raw_handle() as HANDLE, user)?;
+    if parent_owner.as_deref() != Some(user) {
+        return Ok(PrivateRepair::Refused(format!(
+            "its parent is owned by {}",
+            parent_owner.as_deref().map(account_label).unwrap_or_else(|| "no account".into())
+        )));
+    }
+    if !verify_guarded_directory(&parent)? {
+        return Ok(PrivateRepair::Refused("another account can change a folder above the entry".into()));
+    }
     // Looked at first through a handle that changes nothing.
     let entry = open(READ_CONTROL | FILE_READ_ATTRIBUTES)?;
     let info = file_information(&entry)?;
@@ -80,7 +109,6 @@ pub fn repair_private(path: &Path, kind: Private) -> io::Result<PrivateRepair> {
         }
         _ => {}
     }
-    let user = current_user().ok_or_else(|| io::Error::other("this user's identity is unavailable"))?;
     let (owner, open_aces) = security(entry.as_raw_handle() as HANDLE, user)?;
     match owner {
         Some(owner) if owner == user => {}
@@ -106,7 +134,13 @@ pub fn repair_private(path: &Path, kind: Private) -> io::Result<PrivateRepair> {
     {
         return Ok(PrivateRepair::Refused("it changed while it was checked".into()));
     }
-    let acl = owner_only_acl(user, kind == Private::Directory)?;
+    // Recheck the owner on the exact write handle: a rename could have moved a
+    // different object into place even when its volume and index were reused.
+    let (write_owner, _) = security(writer.as_raw_handle() as HANDLE, user)?;
+    if write_owner.as_deref() != Some(user) {
+        return Ok(PrivateRepair::Refused("its owner changed while it was checked".into()));
+    }
+    let acl = owner_only_acl(user)?;
     let code = unsafe {
         SetSecurityInfo(
             writer.as_raw_handle() as HANDLE,
@@ -130,13 +164,14 @@ pub fn repair_private(path: &Path, kind: Private) -> io::Result<PrivateRepair> {
     Ok(PrivateRepair::Repaired(open_aces))
 }
 
-/// An ACL with one entry: this user's FullControl, which a folder's new files
-/// and folders inherit when `container`.
-fn owner_only_acl(user: &[u8], container: bool) -> io::Result<Acl> {
+/// An ACL with one entry: this user's FullControl, with no inheritance so the
+/// write stays confined to the repaired object and never propagates to
+/// existing children whose ownership and DACLs were not verified.
+fn owner_only_acl(user: &[u8]) -> io::Result<Acl> {
     let access = EXPLICIT_ACCESS_W {
         grfAccessPermissions: FILE_ALL_ACCESS,
         grfAccessMode: GRANT_ACCESS,
-        grfInheritance: if container { SUB_CONTAINERS_AND_OBJECTS_INHERIT } else { NO_INHERITANCE },
+        grfInheritance: NO_INHERITANCE,
         Trustee: TRUSTEE_W {
             TrusteeForm: TRUSTEE_IS_SID,
             TrusteeType: TRUSTEE_IS_UNKNOWN,
@@ -304,5 +339,42 @@ mod tests {
             repair_private(&folder, Private::Directory).unwrap(),
             PrivateRepair::Refused(_)
         ));
+    }
+
+    #[test]
+    fn a_junctioned_parent_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        fs::create_dir(&real).unwrap();
+        let junction = dir.path().join("junction");
+        std::os::windows::fs::symlink_dir(&real, &junction).unwrap();
+        let child = junction.join("state");
+        fs::create_dir(&child).unwrap();
+        assert!(matches!(
+            repair_private(&child, Private::Directory).unwrap(),
+            PrivateRepair::Refused(_)
+        ));
+    }
+
+    #[test]
+    fn an_unrelated_child_keeps_its_acl() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("state");
+        fs::create_dir(&folder).unwrap();
+        let child = folder.join("child.txt");
+        fs::write(&child, b"x").unwrap();
+        // A foreign read grant on the child that the leaf repair must not
+        // remove: the write is confined to the repaired object.
+        let status = std::process::Command::new("icacls")
+            .arg(&child)
+            .args(["/grant", "*S-1-5-32-545:(OI)(CI)RX"])
+            .status()
+            .unwrap();
+        assert!(status.success(), "icacls could not grant the child read access");
+        let _ = repair_private(&folder, Private::Directory).unwrap();
+        assert!(
+            !verify_private(&child, Private::File).unwrap(),
+            "the child's foreign read grant must survive the leaf repair"
+        );
     }
 }
