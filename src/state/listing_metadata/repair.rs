@@ -104,7 +104,10 @@ fn pending_rename(root: &Path) -> anyhow::Result<Option<PendingRename>> {
     {
         return Ok(None);
     }
-    let Some(epoch) = transaction["listing_epoch"].as_str().filter(|epoch| !epoch.is_empty()) else {
+    let Some(epoch) = transaction["listing_epoch"]
+        .as_str()
+        .filter(|epoch| !epoch.is_empty())
+    else {
         return Ok(None);
     };
     Ok(Some(PendingRename {

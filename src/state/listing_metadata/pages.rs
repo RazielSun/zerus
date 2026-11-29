@@ -107,7 +107,11 @@ impl Store {
 
 /// The public reader surface intentionally exposes no reservation, settlement,
 /// recovery or canonical effect method.
-pub(super) struct Reader(Store, std::cell::Cell<usize>, Option<coverage::CanonicalWrites>);
+pub(super) struct Reader(
+    Store,
+    std::cell::Cell<usize>,
+    Option<coverage::CanonicalWrites>,
+);
 impl Reader {
     pub fn verify_source(&self, source: &str, stamp: &str) -> anyhow::Result<()> {
         let key = Key(source.into());
@@ -181,7 +185,13 @@ impl Reader {
                 ))
             },
         )?;
-        if pinned != (current_meta.0.clone(), current_meta.1, current_meta.2, current_meta.3)
+        if pinned
+            != (
+                current_meta.0.clone(),
+                current_meta.1,
+                current_meta.2,
+                current_meta.3,
+            )
             || !current_meta.4
         {
             return Ok(false);

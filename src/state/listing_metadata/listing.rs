@@ -833,7 +833,8 @@ pub(in crate::state) fn merge(
                 } else {
                     return Err(PublicationPending(
                         "Session listing changed before publication; no complete body returned",
-                    ).into());
+                    )
+                    .into());
                 }
             }
         } else {

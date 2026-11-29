@@ -208,9 +208,10 @@ mod linux {
                     parent.join(OsStr::from_bytes(name))
                 };
                 let rename = path.starts_with(self.root.join("renames"));
-                let control = rename || ["name_routes", "labels"]
-                    .iter()
-                    .any(|p| path.starts_with(self.root.join(p)));
+                let control = rename
+                    || ["name_routes", "labels"]
+                        .iter()
+                        .any(|p| path.starts_with(self.root.join(p)));
                 let namespace_change = event.mask
                     & (libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO)
                     != 0;

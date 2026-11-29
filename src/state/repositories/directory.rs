@@ -137,11 +137,14 @@ impl Directory {
                 }
                 (self.child(name)?, false)
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
-                (self.create(name,&format!(".hgs-dir-{}",uuid::Uuid::new_v4()))?, true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (
+                self.create(name, &format!(".hgs-dir-{}", uuid::Uuid::new_v4()))?,
+                true,
+            ),
             Err(error) => return Err(error.to_string()),
         };
-        self.verify()?; child.verify()?;
+        self.verify()?;
+        child.verify()?;
         if created {
             #[cfg(all(test, unix))]
             if SYNC_FAILURE.with(|slot| slot.borrow().as_ref() == Some(&self.path)) {
