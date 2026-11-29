@@ -54,6 +54,15 @@ it("reports a listener without route proof and never starts or prompts for crede
   expect(services.folder).not.toHaveBeenCalled();
 });
 
+it("refuses confirmation and launch when the approved Claude installation is unavailable", async () => {
+  const host = mount({ ...ready, status: "unconfigured", reason: "claude_unavailable" });
+  await loaded(host, "Unconfigured");
+  expect(host.textContent).toContain("approved Claude Code installation");
+  expect(button(host, "Confirm route")).toBeUndefined();
+  expect(button(host, "Start test session").disabled).toBe(true);
+  expect(services.profile.mock.calls).toEqual([[{ op: "status" }]]);
+});
+
 it("opts in explicitly and saves the exact base revision", async () => {
   const host = mount({ ...ready, status: "unconfigured", reason: "disabled", profile: { revision, selection: { ...selection, enabled: false } } });
   await loaded(host, "Unconfigured");

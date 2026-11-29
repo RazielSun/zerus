@@ -2564,6 +2564,7 @@
   "The previous notification setting is unconfirmed. Check its result before making another change.": "Предыдущее изменение настройки уведомлений не подтверждено. Проверьте результат, прежде чем менять её снова.",
   "The previous settings change is unconfirmed.": "Предыдущее изменение настроек не подтверждено.",
   "The previous settings change is unconfirmed. Check its result before making another change.": "Предыдущее изменение настроек не подтверждено. Проверьте его результат перед следующим изменением.",
+  "The approved Claude Code installation for OmniRoute is unavailable.": "На этом компьютере недоступна проверенная установка Claude Code для OmniRoute.",
   "The private OmniRoute credential is unavailable on this computer.": "На этом компьютере недоступны локальные учётные данные OmniRoute.",
   "The program list changed or could not be checked. Review the working folder again.": "Список программ изменился или недоступен для проверки. Проверьте рабочую папку ещё раз.",
   "The program stop is unconfirmed.": "Остановка программ не подтверждена.",

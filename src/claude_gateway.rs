@@ -113,6 +113,7 @@ enum Reason {
     MessagesUnavailable,
     RouteUnverified,
     CredentialUnavailable,
+    ClaudeUnavailable,
     Verified,
     OwnerConfirmed,
 }
@@ -126,6 +127,18 @@ struct View {
     confirmation_reference: Option<String>,
     #[serde(skip)]
     authorization: Option<CredentialAuthorization>,
+}
+
+impl View {
+    fn require_approved_claude(mut self, available: impl FnOnce() -> bool) -> Self {
+        if (self.authorization.is_some() || self.confirmation_reference.is_some()) && !available() {
+            self.status = Status::Unconfigured;
+            self.reason = Reason::ClaudeUnavailable;
+            self.authorization = None;
+            self.confirmation_reference = None;
+        }
+        self
+    }
 }
 
 enum CredentialAuthorization {
@@ -283,6 +296,14 @@ impl Store {
     }
 
     fn confirm(&self, change: Confirmation) -> Result<Profile> {
+        self.confirm_with(change, approved_claude_available)
+    }
+
+    fn confirm_with(
+        &self,
+        change: Confirmation,
+        available: impl FnOnce() -> bool,
+    ) -> Result<Profile> {
         let _guard = self.lock()?;
         let Some(profile) = self
             .load()?
@@ -300,7 +321,14 @@ impl Store {
                 let (_, _, current) =
                     self.probe(profile.selection.port, Some(&profile), effective_policy);
                 if current.as_ref() != Some(&credential_reference) {
-                    return Err(error("The OmniRoute route or credential reference changed. Refresh before confirming."));
+                    return Err(error(
+                        "The OmniRoute route or credential reference changed. Refresh before confirming.",
+                    ));
+                }
+                if !available() {
+                    return Err(error(
+                        "The approved Claude Code installation for OmniRoute is unavailable",
+                    ));
                 }
                 Some(profile.selection.confirmation(&credential_reference))
             }
@@ -327,7 +355,9 @@ impl Store {
     }
 
     fn view(&self) -> Result<View> {
-        self.view_with(effective_policy)
+        Ok(self
+            .view_with(effective_policy)?
+            .require_approved_claude(approved_claude_available))
     }
 
     fn view_with(&self, policy: impl Fn(&str, &Path) -> Option<RoutePolicy>) -> Result<View> {
@@ -484,6 +514,24 @@ pub fn is_recipe(argv: &[String]) -> bool {
     argv.first().is_some_and(|word| word == "/") && argv.get(1).is_some_and(|word| word == RECIPE)
 }
 
+fn approved_claude(
+    installed: impl FnOnce() -> Result<installation::Claude>,
+) -> Result<installation::Claude> {
+    // The current adapter has no verified Windows/macOS managed-policy
+    // reader. A future effective-policy adapter must also clear this gate.
+    if !cfg!(target_os = "linux") {
+        return Err(error(
+            "OmniRoute launch policy could not be verified on this computer",
+        ));
+    }
+    managed_settings_are_absent(Path::new("/etc/claude-code"))?;
+    installed()
+}
+
+fn approved_claude_available() -> bool {
+    approved_claude(installation::Claude::discover).is_ok()
+}
+
 pub struct Launch {
     store: Store,
     profile: Profile,
@@ -517,15 +565,7 @@ impl Launch {
         installed: impl FnOnce() -> Result<installation::Claude>,
     ) -> Result<Self> {
         let (profile, authorization) = verified_profile(store.view_with(policy)?, revision)?;
-        // The current adapter has no verified Windows/macOS managed-policy
-        // reader. A future effective-policy adapter must also clear this gate.
-        if !cfg!(target_os = "linux") {
-            return Err(error(
-                "OmniRoute launch policy could not be verified on this computer",
-            ));
-        }
-        managed_settings_are_absent(Path::new("/etc/claude-code"))?;
-        let installed = installed()?;
+        let installed = approved_claude(installed)?;
         let id = Uuid::parse_str(session)
             .map_err(|_| error("Missing new OmniRoute session identity"))?;
         let homes = store.0.join("sessions");

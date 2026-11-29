@@ -98,6 +98,7 @@ export function ClaudeGatewaySection() {
       case "messages_unavailable": return tr("OmniRoute’s Messages endpoint could not be verified.");
       case "route_unverified": return tr("The gateway did not prove the exact model route and that fallback is disabled.");
       case "credential_unavailable": return tr("The private OmniRoute credential is unavailable on this computer.");
+      case "claude_unavailable": return tr("The approved Claude Code installation for OmniRoute is unavailable.");
       default: return "";
     }
   };

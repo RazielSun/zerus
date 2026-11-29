@@ -854,7 +854,7 @@ export const createDirectory = (computer: ComputerId, path: string) => desktopNe
 type ClaudeGatewaySelection = { enabled: boolean; port: number; model: string };
 export interface ClaudeGatewayView {
   status: "not_detected" | "unconfigured" | "ready";
-  reason: "no_listener" | "missing_profile" | "disabled" | "messages_unavailable" | "route_unverified" | "credential_unavailable" | "verified" | "owner_confirmed";
+  reason: "no_listener" | "missing_profile" | "disabled" | "messages_unavailable" | "route_unverified" | "credential_unavailable" | "claude_unavailable" | "verified" | "owner_confirmed";
   profile: { revision: string; selection: ClaudeGatewaySelection; owner_confirmation?: string } | null;
   default_port: number;
   confirmation_reference?: string | null;
