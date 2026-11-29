@@ -6,6 +6,7 @@ use fs2::FileExt;
 use rusqlite::{OpenFlags, OptionalExtension};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::ReadDir;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(super) const INCOMPLETE: &str =
@@ -59,18 +60,28 @@ pub(super) use writer::{catalog as writer_catalog, published, removed};
 #[cfg(all(test, unix))]
 std::thread_local! {
     pub(super) static BEFORE_SQLITE_OPEN: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
+    pub(super) static BEFORE_BUILDER_OPEN: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
+    pub(super) static AFTER_BUILDER_OPEN: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
 }
 
 fn fail(error: impl std::fmt::Display) -> String {
     format!("{INCOMPLETE}: {error}")
 }
 pub(super) fn directory() -> Result<String> {
-    let path = root().join("archives");
-    match fs::symlink_metadata(&path) {
+    directory_at(&root().join("archives"))
+}
+fn directory_at(path: &Path) -> Result<String> {
+    match fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok("absent".into()),
         Err(error) => Err(fail(error)),
-        Ok(_) => archive_references::directory_stamp(&path),
+        Ok(_) => archive_references::directory_stamp(path),
     }
+}
+fn directory_for(state: &RootPin) -> Result<String> {
+    state.verify()?;
+    let result = directory_at(&state.directory.path.join("archives"));
+    state.verify()?;
+    result
 }
 fn meta(db: &Connection, key: &str) -> Result<String> {
     sql(db.query_row(
@@ -103,10 +114,10 @@ fn schema(db: &Connection) -> Result<()> {
     Ok(())
 }
 fn open(writable: bool, until: Instant) -> Result<Connection> {
-    open_in(RootPin::capture()?, writable, until)
+    open_in(Arc::new(RootPin::capture()?), writable, until)
 }
 
-fn open_in(state: RootPin, writable: bool, until: Instant) -> Result<Connection> {
+fn open_in(state: Arc<RootPin>, writable: bool, until: Instant) -> Result<Connection> {
     state.verify()?;
     let path = state.directory.path.join(DATABASE);
     match fs::symlink_metadata(&path) {
@@ -169,6 +180,10 @@ pub(super) fn ready(db: &Connection) -> Result<bool> {
     Ok(meta(db, "archive_scan_complete_v2")? == "1"
         && meta(db, "archive_directory_v2")? == directory()?)
 }
+fn ready_for(db: &Connection, state: &RootPin) -> Result<bool> {
+    Ok(meta(db, "archive_scan_complete_v2")? == "1"
+        && meta(db, "archive_directory_v2")? == directory_for(state)?)
+}
 pub(super) fn search_complete(db: &Connection) -> Result<bool> {
     Ok(ready(db)? && meta(db, "archive_search_errors_v2")? == "0")
 }
@@ -216,18 +231,21 @@ fn read_catalog(schedule: bool) -> Result<Connection> {
 }
 
 fn guard(name: &str) -> Result<Option<storage::Guard>> {
+    guard_for(&RootPin::capture()?, name)
+}
+fn guard_for(state: &RootPin, name: &str) -> Result<Option<storage::Guard>> {
     // A late detached helper must not recreate a removed state root. Acquire
     // its auxiliary directory through the original held native parent.
-    let state = crate::state::repositories::directory::Directory::open(
-        &crate::platform::canonical(root()).map_err(fail)?,
-    )?;
-    let directory = state.ensure_child(AUX)?;
+    state.verify()?;
+    let directory = state.directory.ensure_child(AUX)?;
     let file = directory.open_private_lock(name)?;
-    match file.try_lock_exclusive() {
-        Ok(()) => Ok(Some(storage::Guard::held(file))),
-        Err(error) if crate::platform::lock_contended(&error) => Ok(None),
-        Err(error) => Err(fail(error)),
-    }
+    let guard = match file.try_lock_exclusive() {
+        Ok(()) => Some(storage::Guard::held(file)),
+        Err(error) if crate::platform::lock_contended(&error) => None,
+        Err(error) => return Err(fail(error)),
+    };
+    state.verify()?;
+    Ok(guard)
 }
 
 #[cfg(test)]
@@ -683,6 +701,7 @@ pub(super) enum Step {
 /// committed per-file entries; it never publishes a partially visited roster.
 pub(super) struct Builder {
     db: Connection,
+    state: Arc<RootPin>,
     phase: Phase,
     after: String,
     cache: BTreeMap<String, Cached>,
@@ -702,11 +721,16 @@ pub(super) struct Builder {
     data_version: i64,
 }
 impl Builder {
+    #[cfg(test)]
     pub(super) fn new(until: Instant) -> Result<Self> {
-        let db = open_in(RootPin::capture()?, true, until)?;
+        Self::with_root(Arc::new(RootPin::capture()?), until)
+    }
+    fn with_root(state: Arc<RootPin>, until: Instant) -> Result<Self> {
+        let db = open_in(Arc::clone(&state), true, until)?;
         let data_version = sql(db.query_row("PRAGMA data_version", [], |row| row.get(0)))?;
         Ok(Self {
             db,
+            state,
             phase: Phase::Load,
             after: String::new(),
             cache: BTreeMap::new(),
@@ -730,6 +754,12 @@ impl Builder {
         self.read_bytes
     }
     pub(super) fn step(&mut self) -> Result<Step> {
+        self.state.verify()?;
+        let result = self.step_current();
+        self.state.verify()?;
+        result
+    }
+    fn step_current(&mut self) -> Result<Step> {
         let external: i64 = sql(self
             .db
             .query_row("PRAGMA data_version", [], |row| row.get(0)))?;
@@ -754,11 +784,11 @@ impl Builder {
                 }
             }
             if batch.len() < BATCH && processed == batch.len() {
-                self.started = directory()?;
+                self.started = directory_for(&self.state)?;
                 self.entries = if self.started == "absent" {
                     None
                 } else {
-                    Some(fs::read_dir(root().join("archives")).map_err(fail)?)
+                    Some(fs::read_dir(self.state.directory.path.join("archives")).map_err(fail)?)
                 };
                 self.phase = Phase::Walk;
             }
@@ -786,7 +816,7 @@ impl Builder {
                         .map(|entry| entry.path())
                 };
                 let Some(path) = path else {
-                    if directory()? != self.started {
+                    if directory_for(&self.state)? != self.started {
                         return Ok(Step::Restart);
                     }
                     self.remove = self
@@ -858,7 +888,7 @@ impl Builder {
                     .and_then(|stamp| archive_references::stamped_bytes(stamp).ok())
                     .is_some_and(|bytes| bytes <= storage::ID_RECORD_BYTES);
                 let capture = if can_read {
-                    archive_references::reconcile_with_record(&tx, &path)
+                    archive_references::reconcile_with_record_in(&tx, &path, &self.state.directory)
                 } else {
                     Err(INCOMPLETE.into())
                 };
@@ -920,11 +950,12 @@ impl Builder {
                 }
                 self.seen.insert(id);
             }
+            self.state.verify()?;
             sql(tx.commit())?;
             return Ok(Step::Progress);
         }
         if self.phase == Phase::Prune {
-            if directory()? != self.started {
+            if directory_for(&self.state)? != self.started {
                 return Ok(Step::Restart);
             }
             let tx = sql(self.db.unchecked_transaction())?;
@@ -946,11 +977,12 @@ impl Builder {
                 }
                 processed += 1;
             }
+            self.state.verify()?;
             sql(tx.commit())?;
             return Ok(Step::Progress);
         }
         if self.phase == Phase::Seal {
-            if directory()? != self.started {
+            if directory_for(&self.state)? != self.started {
                 return Ok(Step::Restart);
             }
             let files: u64 =
@@ -967,10 +999,10 @@ impl Builder {
             let legacy = if self.started == "absent" {
                 "absent".into()
             } else {
-                super::stamp(&root().join("archives"))?
+                super::stamp(&self.state.directory.path.join("archives"))?
             };
             if !self.invalidated
-                && ready(&self.db)?
+                && ready_for(&self.db, &self.state)?
                 && meta(&self.db, "archive_search_errors_v2")? == self.search_errors.to_string()
                 && meta(&self.db, "archive_reference_errors_v2")?
                     == self.reference_errors.to_string()
@@ -1007,9 +1039,10 @@ impl Builder {
             put_meta(&tx, "archive_references_v1", "1")?;
             put_meta(&tx, "stamp", &legacy)?;
             put_meta(&tx, "archive_references_stamp", &legacy)?;
-            if directory()? != self.started {
+            if directory_for(&self.state)? != self.started {
                 return Ok(Step::Restart);
             }
+            self.state.verify()?;
             sql(tx.commit())?;
             self.phase = Phase::Complete;
             return Ok(Step::Complete);
@@ -1033,27 +1066,39 @@ pub(crate) fn team_worker_with_budget(budget: Duration) -> Result<i32> {
 }
 
 fn worker_inner(team: bool, budget: Duration) -> Result<i32> {
-    let state = crate::state::repositories::directory::Directory::open(
-        &crate::platform::canonical(root()).map_err(fail)?,
-    )?;
-    let Some(_guard) = guard("worker.lock")? else {
+    let state = Arc::new(RootPin::capture()?);
+    let Some(_guard) = guard_for(&state, "worker.lock")? else {
         return Ok(0);
     };
     let until = Instant::now() + budget;
     // Teams repair shares the native writer's exclusion, taking it for one
     // builder step at a time. No session I/O or inline rebuild on the reader.
     let writer = || -> Result<Option<storage::Guard>> {
+        state.verify()?;
         if team {
-            let file = state.open_private_lock(".lock")?;
+            let file = state.directory.open_private_lock(".lock")?;
             let lock = storage::lock_open_until(file, until)?.ok_or(INCOMPLETE)?;
+            state.verify()?;
             return Ok(Some(lock));
         }
         Ok(None)
     };
     let mut builder = {
         let _writer = writer()?;
-        Builder::new(until)?
+        #[cfg(all(test, unix))]
+        BEFORE_BUILDER_OPEN.with(|slot| {
+            if let Some(hook) = slot.take() {
+                hook();
+            }
+        });
+        Builder::with_root(Arc::clone(&state), until)?
     };
+    #[cfg(all(test, unix))]
+    AFTER_BUILDER_OPEN.with(|slot| {
+        if let Some(hook) = slot.take() {
+            hook();
+        }
+    });
     let mut consumed = 0;
     let mut restarts = 0;
     for _ in 0..8192 {
@@ -1071,7 +1116,7 @@ fn worker_inner(team: bool, budget: Duration) -> Result<i32> {
                 if restarts >= 8 {
                     return Ok(1);
                 }
-                builder = Builder::new(until)?;
+                builder = Builder::with_root(Arc::clone(&state), until)?;
             }
         }
     }

@@ -178,7 +178,10 @@ pub(super) fn cached_projection(
     let Ok(metadata) = serde_json::from_str::<Metadata>(raw) else {
         return false;
     };
-    metadata.version == 1 && metadata.id == id && !metadata.name.is_empty() && metadata.paths() == paths
+    metadata.version == 1
+        && metadata.id == id
+        && !metadata.name.is_empty()
+        && metadata.paths() == paths
 }
 
 pub(super) fn stamped_bytes(stamp: &str) -> Result<u64> {
@@ -269,6 +272,27 @@ pub(super) fn current_stamp(path: &Path) -> Result<String> {
 }
 
 pub(super) fn reconcile_with_record(db: &Connection, path: &Path) -> Result<Captured> {
+    reconcile_with_record_using(db, path, updates::forget)
+}
+
+/// Background repair keeps its original root through auxiliary update
+/// retirement too; a changed configured alias cannot redirect this unlink.
+pub(super) fn reconcile_with_record_in(
+    db: &Connection,
+    path: &Path,
+    state: &repositories::directory::Directory,
+) -> Result<Captured> {
+    state.verify()?;
+    let result = reconcile_with_record_using(db, path, |id| updates::forget_in(state, id));
+    state.verify()?;
+    result
+}
+
+fn reconcile_with_record_using(
+    db: &Connection,
+    path: &Path,
+    forget: impl FnOnce(&str) -> Result<()>,
+) -> Result<Captured> {
     let id = path.file_stem().and_then(|v| v.to_str()).ok_or(INVALID)?;
     let (record, expected, raw_name) = capture_body(path)?;
     let stamp = serde_json::to_string(&expected).map_err(fail)?;
@@ -277,7 +301,7 @@ pub(super) fn reconcile_with_record(db: &Connection, path: &Path) -> Result<Capt
     let reference_digest = (|| {
         let metadata = Metadata::from_record(id, &record)?;
         store(db, &metadata, &expected)?;
-        let _ = updates::forget(&metadata.id);
+        let _ = forget(&metadata.id);
         let raw = serde_json::to_string(&metadata).map_err(fail)?;
         Ok(digest(&stamp, &raw))
     })();
@@ -579,7 +603,11 @@ fn visit_native(
     mut visit: impl FnMut(Value) -> Result<()>,
 ) -> Result<()> {
     let (mut remaining_rows, mut remaining_bytes) = (rows, bytes);
-    for store in [dsh::native_archives::STORE, opencode::archives::STORE, native_archive_store::RETIRED_AGY] {
+    for store in [
+        dsh::native_archives::STORE,
+        opencode::archives::STORE,
+        native_archive_store::RETIRED_AGY,
+    ] {
         let (used_rows, used_bytes) =
             store.visit_references(until, remaining_rows, remaining_bytes, &mut visit)?;
         remaining_rows -= used_rows;
@@ -650,7 +678,9 @@ pub(super) fn visit_related(
                     return Err("An archived OpenCode conversation still needs this folder".into());
                 }
                 if record["backend"] == "agy" {
-                    return Err("An archived Antigravity conversation still needs this folder".into());
+                    return Err(
+                        "An archived Antigravity conversation still needs this folder".into(),
+                    );
                 }
                 native.push(record);
             }

@@ -56,6 +56,27 @@ controls! {
     a_catalog_symlink_below_the_selected_root_stays_refused => "root-child-catalog",
     an_archive_symlink_below_the_selected_root_stays_refused => "root-child-archives",
     a_worker_symlink_below_the_selected_root_stays_refused => "root-child-worker",
+    a_bound_worker_retires_its_own_update_and_keeps_the_other_root => "root-update-retirement",
+}
+
+macro_rules! retarget_controls {
+    ($($name:ident => $case:literal),* $(,)?) => {$(#[test] fn $name() {
+        probe($case);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        probe(concat!($case, "-team"));
+    })*};
+}
+retarget_controls! {
+    the_worker_keeps_one_root_before_builder_open => "retarget-before",
+    the_worker_keeps_one_root_after_builder_open => "retarget-after",
+    the_worker_keeps_one_root_during_archive_read => "retarget-walk",
+}
+
+fn retarget_selected_root() {
+    let alias = root();
+    assert!(alias.is_symlink());
+    fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(std::env::var_os("ZERUS_ARCHIVE_RETARGET").unwrap(), alias).unwrap();
 }
 
 fn work() -> (usize, usize) {
@@ -112,7 +133,144 @@ fn isolated_catalog_probe() {
         originals.push((path, bytes));
     }
     reset_work();
-    if case == "root-alias-read" || case == "root-alias-worker" {
+    if case == "root-update-retirement" {
+        drop(reconciled());
+        let selected = root();
+        let original_root = crate::platform::canonical(&selected).unwrap();
+        let mut original: Value = serde_json::from_slice(&originals[0].1).unwrap();
+        original["title"] = json!("original root update");
+        originals[0].1 = serde_json::to_vec(&original).unwrap();
+        fs::write(&originals[0].0, &originals[0].1).unwrap();
+        archive_references::note(&originals[0].0, &original);
+        let id = original["archive_id"].as_str().unwrap();
+        let key = format!("{:x}.json", Sha256::digest(id.as_bytes()));
+        let own_update = original_root.join("archive-reference-writes-v1").join(&key);
+        assert!(
+            own_update.is_file(),
+            "the original writer did not publish its update"
+        );
+        let other = original_root.with_extension("other-root");
+        private_dir(&other.join("archives")).unwrap();
+        let other_archive = other
+            .join("archives")
+            .join(originals[0].0.file_name().unwrap());
+        let mut foreign = original.clone();
+        foreign["name"] = json!("codex/other/update-holder");
+        let foreign_bytes = serde_json::to_vec(&foreign).unwrap();
+        fs::write(&other_archive, &foreign_bytes).unwrap();
+        std::env::set_var("HGS_STATE_DIR", &other);
+        archive_references::note(&other_archive, &foreign);
+        let other_update = other.join("archive-reference-writes-v1").join(&key);
+        let other_bytes = fs::read(&other_update).unwrap();
+        std::env::set_var("HGS_STATE_DIR", &selected);
+        let alias = original_root.with_extension("selected-alias");
+        std::os::unix::fs::symlink(&original_root, &alias).unwrap();
+        std::env::set_var("HGS_STATE_DIR", &alias);
+        assert_eq!(worker().unwrap(), 0);
+        assert!(
+            !own_update.exists(),
+            "the worker bypassed original update retirement"
+        );
+        assert_eq!(fs::read(other_update).unwrap(), other_bytes);
+        assert_eq!(fs::read(other_archive).unwrap(), foreign_bytes);
+        assert!(!other.join("archive-catalog-v1.sqlite3").exists());
+    } else if case.starts_with("retarget-") {
+        drop(reconciled());
+        let original_root = crate::platform::canonical(root()).unwrap();
+        let foreign_root = original_root.with_extension("other-root");
+        private_dir(&foreign_root.join("archives")).unwrap();
+        private_dir(&foreign_root.join("archive-reference-writes-v1")).unwrap();
+        let mut foreign = Vec::new();
+        for (path, bytes) in &originals {
+            let mut record: Value = serde_json::from_slice(bytes).unwrap();
+            record["name"] = json!(format!(
+                "codex/other/{}",
+                record["archive_id"].as_str().unwrap()
+            ));
+            let changed = serde_json::to_vec(&record).unwrap();
+            let target = foreign_root
+                .join("archives")
+                .join(path.file_name().unwrap());
+            fs::write(&target, &changed).unwrap();
+            foreign.push((target, changed));
+            let id = record["archive_id"].as_str().unwrap();
+            let update = foreign_root
+                .join("archive-reference-writes-v1")
+                .join(format!("{:x}.json", Sha256::digest(id.as_bytes())));
+            let retained = b"unrelated original update".to_vec();
+            fs::write(&update, &retained).unwrap();
+            foreign.push((update, retained));
+        }
+        if case.starts_with("retarget-walk") {
+            let mut changed: Value = serde_json::from_slice(&originals[0].1).unwrap();
+            changed["title"] = json!("pending original-root change");
+            originals[0].1 = serde_json::to_vec(&changed).unwrap();
+            fs::write(&originals[0].0, &originals[0].1).unwrap();
+            fn retarget_before_read(_: &Path) {
+                retarget_selected_root();
+            }
+            BEFORE_METADATA_READ.with(|slot| slot.set(Some(retarget_before_read)));
+        } else if case.starts_with("retarget-before") {
+            refresh::BEFORE_BUILDER_OPEN.with(|slot| slot.set(Some(retarget_selected_root)));
+        } else {
+            refresh::AFTER_BUILDER_OPEN.with(|slot| slot.set(Some(retarget_selected_root)));
+        }
+        let database = original_root.join("archive-catalog-v1.sqlite3");
+        let original_cache = fs::read(&database).unwrap();
+        let alias = original_root.with_extension("selected-alias");
+        std::os::unix::fs::symlink(&original_root, &alias).unwrap();
+        std::env::set_var("HGS_STATE_DIR", &alias);
+        std::env::set_var("ZERUS_ARCHIVE_RETARGET", &foreign_root);
+        let result = if case.ends_with("-team") {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            {
+                team_worker()
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            {
+                unreachable!("Teams retarget fixture requires a supported Unix host")
+            }
+        } else {
+            worker()
+        };
+        assert_eq!(
+            fs::canonicalize(&alias).unwrap(),
+            foreign_root,
+            "retarget callback did not run: {case}"
+        );
+        fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&original_root, &alias).unwrap();
+        assert!(
+            result
+                .as_ref()
+                .is_err_and(|error| error.contains("State root changed")),
+            "wrong root admitted: {case}: {result:?}"
+        );
+        assert_eq!(
+            fs::read(&database).unwrap(),
+            original_cache,
+            "original cache changed: {case}"
+        );
+        assert!(
+            !foreign_root.join("archive-catalog-v1.sqlite3").exists(),
+            "foreign cache was opened: {case}"
+        );
+        assert!(
+            !foreign_root.join("archive-catalog-v2").exists(),
+            "foreign worker was admitted: {case}"
+        );
+        assert!(
+            !foreign_root.join(".lock").exists(),
+            "foreign writer was admitted: {case}"
+        );
+        for (path, bytes) in foreign {
+            assert_eq!(
+                fs::read(&path).ok().as_deref(),
+                Some(bytes.as_slice()),
+                "foreign source/update changed: {case}"
+            );
+        }
+    } else if case == "root-alias-read" || case == "root-alias-worker" {
         let expected = if case == "root-alias-read" {
             drop(reconciled());
             Some(page_with(&json!({"limit":1}), true).unwrap())

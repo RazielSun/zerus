@@ -22,6 +22,10 @@ fn key(id: &str) -> Result<String> {
 }
 fn directory(create: bool) -> Result<Directory> {
     let root = Directory::open(&fs::canonicalize(root()).map_err(fail)?)?;
+    directory_in(&root, create)
+}
+fn directory_in(root: &Directory, create: bool) -> Result<Directory> {
+    root.verify()?;
     let path = root.path.join(DIRECTORY);
     if create {
         #[cfg(unix)]
@@ -182,7 +186,12 @@ pub(super) fn read(id: &str) -> Result<Option<(Version, Metadata, usize)>> {
     Ok(Some((update.stamp, update.metadata, bytes.len())))
 }
 pub(super) fn forget(id: &str) -> Result<()> {
-    let directory = directory(false)?;
+    forget_from(directory(false)?, id)
+}
+pub(super) fn forget_in(root: &Directory, id: &str) -> Result<()> {
+    forget_from(directory_in(root, false)?, id)
+}
+fn forget_from(directory: Directory, id: &str) -> Result<()> {
     let name = key(id)?;
     directory.verify()?;
     #[cfg(unix)]
