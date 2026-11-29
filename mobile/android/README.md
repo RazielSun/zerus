@@ -454,10 +454,11 @@ project with the session's computer, then asks it for `task_send`, then
 exchanges again; a failed first exchange sends nothing. A task pinned to a
 session goes to the computer that runs it, an Any session task to the session
 chosen in the chips. When delivery is unconfirmed, the phone says the task
-may have been sent. If the relay acknowledged a queued request, subsequent
-syncs check its original receipt. Send now stays blocked until that receipt
-confirms the outcome and the task is refreshed. Other uncertain Send results
-hold Send now until an exchange with that computer completes. Cancel goes to
+may have been sent. If a Send request may have reached the relay without a
+terminal answer, subsequent syncs check its original receipt. Send now stays
+blocked until that receipt confirms the outcome and the task is refreshed.
+An explicit uncertain result from the computer holds Send now until an
+exchange with that computer completes. Cancel goes to
 the session's computer, or, while it is out of reach, to another online
 computer of the project, which cancels it there without the cancel message;
 the dialog says which. A session whose computer does not report its native ID

@@ -107,7 +107,7 @@ class TaskSync(private val api: () -> RelayApi, private val replicas: TaskReplic
     private val waiting = ConcurrentHashMap<Pair<ProjectKey, String>, Long>()
     /** After an exchange: the phone's digest, the heartbeat's it answered, and the computer's after it. */
     private val quiet = ConcurrentHashMap<Pair<ProjectKey, String>, Triple<String, String, String>>()
-    /** A queued Send needs its own terminal receipt before a task exchange can release the hold. */
+    /** An unconfirmed POST needs its own terminal receipt before a task exchange can release the hold. */
     private data class PendingSend(val project: ProjectKey, val computerId: String, val requestId: String, val needsReceipt: Boolean)
     private val sends = ConcurrentSkipListMap<String, PendingSend>()
     private val settleAfter = ConcurrentHashMap<String, String>()
@@ -245,15 +245,17 @@ class TaskSync(private val api: () -> RelayApi, private val replicas: TaskReplic
         catch (e: CancellationException) { throw e }
         catch (e: Exception) { return@project TaskOutcome.Refused("The tasks could not reach $computerName: ${e.message.orEmpty()}") }
         val originalRequestId = UUID.randomUUID().toString()
+        val attempt = SendAttempt()
         var initial: JSONObject? = null
         fun holdSend() {
-            if (operation != "task_send") return
-            val needsReceipt = initial?.string("state") in listOf("queued", "claimed")
+            if (operation != "task_send" || attempt.stage != TransportStage.Enqueued) return
+            // A missing or invalid POST acknowledgement gives no proof of settlement.
+            val needsReceipt = initial?.string("state") !in listOf("completed", "failed", "uncertain")
             sends[task] = PendingSend(key, computerId, originalRequestId, needsReceipt)
         }
         val outcome = try {
             val relay = api()
-            val posted = submit(relay, connection, computerId, operation, payload, originalRequestId)
+            val posted = submit(relay, connection, computerId, operation, payload, originalRequestId, attempt)
             initial = posted
             val receipt = relay.await(connection, posted, maxPolls = 150, pollDelayMs = 400)
             val reason = receipt.string("error")
@@ -267,13 +269,14 @@ class TaskSync(private val api: () -> RelayApi, private val replicas: TaskReplic
             holdSend()
             throw e
         }
-        catch (e: RelayException) {
-            // Only a definite rejection of the POST proves the relay did not queue it.
-            if (initial == null && e.status in 400..499 && e.status != 408) TaskOutcome.Refused(e.message.orEmpty().ifBlank { "The relay refused it." })
-            else TaskOutcome.Uncertain("The relay did not confirm it: ${e.message.orEmpty()}")
+        catch (e: Exception) {
+            val reason = e.message.orEmpty().ifBlank { e.javaClass.simpleName }
+            if (attempt.stage == TransportStage.Local || initial == null && e is RelayException && e.rejectsMutation) {
+                TaskOutcome.Refused(reason)
+            } else {
+                TaskOutcome.Uncertain("The relay did not confirm it: $reason")
+            }
         }
-        // The request may be queued although its answer was lost.
-        catch (e: Exception) { TaskOutcome.Uncertain("The relay did not confirm it: ${e.message.orEmpty().ifBlank { e.javaClass.simpleName }}") }
         if (outcome is TaskOutcome.Uncertain) holdSend()
         // Its copy comes back now; when that fails the next sync brings it.
         try { bounded { exchange(connection, store, computerId) } }
@@ -295,13 +298,13 @@ class TaskSync(private val api: () -> RelayApi, private val replicas: TaskReplic
     private suspend fun request(connection: Connection, computerId: String, operation: String, payload: JSONObject,
                                 maxPolls: Int = 80): JSONObject {
         val relay = api()
-        val initial = submit(relay, connection, computerId, operation, payload, UUID.randomUUID().toString())
+        val initial = submit(relay, connection, computerId, operation, payload, UUID.randomUUID().toString(), SendAttempt())
         return relay.await(connection, initial, maxPolls = maxPolls, pollDelayMs = 400)
     }
 
     private suspend fun submit(relay: RelayApi, connection: Connection, computerId: String, operation: String,
-                               payload: JSONObject, id: String): JSONObject =
-        relay.submit(connection, Target(computerId, "", "", "", connection.id), operation, payload, id, SendAttempt())
+                               payload: JSONObject, id: String, attempt: SendAttempt): JSONObject =
+        relay.submit(connection, Target(computerId, "", "", "", connection.id), operation, payload, id, attempt)
 
     /** Drops the connection's replicas once its running exchanges end, so none writes them again. */
     suspend fun purge(connectionId: String) {

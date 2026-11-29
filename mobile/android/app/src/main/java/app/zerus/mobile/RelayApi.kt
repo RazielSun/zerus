@@ -25,7 +25,13 @@ import java.io.ByteArrayOutputStream
 import java.net.URI
 import java.security.MessageDigest
 
-class RelayException(val status: Int, message: String) : Exception(message)
+class RelayException(val status: Int, message: String) : Exception(message) {
+    internal val rejectsMutation get() = status in rejectedStatuses
+
+    private companion object {
+        val rejectedStatuses = setOf(400, 401, 403, 404, 409, 413, 429)
+    }
+}
 class RelayApi internal constructor(private val client: OkHttpClient = OkHttpClient.Builder()
     .dispatcher(okhttp3.Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 64 })
     .connectTimeout(10, TimeUnit.SECONDS).readTimeout(35, TimeUnit.SECONDS)
