@@ -18,8 +18,12 @@ public struct RelayError: Error, LocalizedError, Equatable, Sendable {
 /// Evidence that one mutation may have reached the relay, even if its reply cannot be read.
 final class RelayPostAttempt: Sendable {
     private let enqueued = Mutex(false)
+    private let verifiedReceipt = Mutex(false)
     var wasEnqueued: Bool { enqueued.withLock { $0 } }
     fileprivate func markEnqueued() { enqueued.withLock { $0 = true } }
+    /// Set only after verifying the encrypted result of this POST.
+    var hasVerifiedPostReceipt: Bool { verifiedReceipt.withLock { $0 } }
+    func verifiedPostReceipt() { verifiedReceipt.withLock { $0 = true } }
 }
 
 /// A local refusal (nothing sent), a protocol identity mismatch or a size limit.
@@ -275,7 +279,7 @@ public struct RelayClient: Sendable {
 
     /// Reads the original receipt; it never creates a replacement request.
     public func receipt(_ connection: Connection, id: String) async throws -> JSONObject {
-        if connection.protocolVersion == 2 { return try await encryptedReceipt(connection, id: id) }
+        if connection.protocolVersion == 2 { return try await encryptedReceipt(connection, id: id).payload }
         guard let escaped = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_"))) else {
             throw ZerusError.invalid("Invalid request identity.")
         }

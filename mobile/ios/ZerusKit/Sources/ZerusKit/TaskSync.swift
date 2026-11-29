@@ -357,8 +357,13 @@ public actor TaskSync {
             var confirmed = send
             if send.needsReceipt {
                 do {
-                    let receipt = try await client.receipt(connection, id: send.requestId)
-                    guard ["completed", "failed"].contains(receipt.string("state")) else { continue }
+                    if connection.protocolVersion == 2 {
+                        let receipt = try await client.encryptedReceipt(connection, id: send.requestId)
+                        guard receipt.verifiedNativeResult else { continue }
+                    } else {
+                        let receipt = try await client.receipt(connection, id: send.requestId)
+                        guard ["completed", "failed"].contains(receipt.string("state")) else { continue }
+                    }
                 } catch {
                     try Task.checkCancellation()
                     continue
@@ -453,9 +458,11 @@ public actor TaskSync {
                 outcome = attempt.wasEnqueued ? .uncertain("The relay did not confirm it: \(reason)") : .refused(reason)
             }
             if operation == "task_send", case .uncertain = outcome, attempt.wasEnqueued {
-                let needsReceipt = !["completed", "failed", "uncertain"].contains(initial?.string("state") ?? "")
+                // A v2 relay hint can look like an explicit uncertain computer result.
+                let hasOriginalResult = connection.protocolVersion == 2 ? attempt.hasVerifiedPostReceipt
+                    : ["completed", "failed", "uncertain"].contains(initial?.string("state") ?? "")
                 sends[task] = PendingSend(peer: PeerKey(project: key, computerId: computerId), requestId: originalRequestId,
-                                          needsReceipt: needsReceipt)
+                                          needsReceipt: !hasOriginalResult)
             }
             // Its copy comes back now; when that fails the next sync brings it.
             _ = try? await bounded { try await self.exchange(connection, store, computerId: computerId) }

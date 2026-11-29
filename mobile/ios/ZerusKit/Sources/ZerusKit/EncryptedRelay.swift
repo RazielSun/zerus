@@ -5,6 +5,12 @@ private struct WorkspaceCatalogCandidate {
     let computer: String, row: JSONObject, route: WorkspaceRoute, expiresAt: Int64
 }
 
+/// A relay hint may have the same display state as a verified computer result.
+struct EncryptedReceipt: Sendable {
+    let payload: JSONObject
+    let verifiedNativeResult: Bool
+}
+
 extension RelayClient {
     public func encryptedEnrollmentPending(_ connection: Connection) async throws -> Bool {
         try await Task.detached { try self.journal().load(connection).enrollment == nil }.value
@@ -184,21 +190,25 @@ extension RelayClient {
         let retained = try journal.reserve(connection, id: id, plainHash: WorkspaceProtocol.encode(Data(SHA256.hash(data: clear))), envelope: envelope)
         let result = try await call(connection.url, token: connection.token, path: "/v2/requests",
                                     body: ["envelope": .object(retained.json)], attempt: attempt)
-        return try decodeEncryptedReceipt(connection, state: state, outer: result, id: id, request: retained.header)
+        let receipt = try decodeEncryptedReceipt(connection, state: state, outer: result, id: id, request: retained.header)
+        if receipt.verifiedNativeResult { attempt?.verifiedPostReceipt() }
+        return receipt.payload
     }
 
-    func encryptedReceipt(_ connection: Connection, id: String) async throws -> JSONObject {
+    func encryptedReceipt(_ connection: Connection, id: String) async throws -> EncryptedReceipt {
         try WorkspaceProtocol.identifier(id)
         let state = try await synchronizeWorkspace(connection); _ = try state.active()
         let expected = try journal().request(connection, id: id)
         return try await decodeEncryptedReceipt(connection, state: state, outer: call(connection.url, token: connection.token, path: "/v2/requests/\(id)"), id: id, request: expected)
     }
 
-    func decodeEncryptedReceipt(_ connection: Connection, state: WorkspaceState, outer: JSONObject, id: String, request: WorkspaceHeader) throws -> JSONObject {
+    private func decodeEncryptedReceipt(_ connection: Connection, state: WorkspaceState, outer: JSONObject,
+                                        id: String, request: WorkspaceHeader) throws -> EncryptedReceipt {
         guard outer.string("request_id") == id else { throw Self.mismatchedReceipt }
         if outer["envelope"]?.isNull == true {
             let status = outer.string("state")
-            return ["request_id": .string(id), "state": .string(["queued", "claimed"].contains(status) ? status : "uncertain")]
+            let hint: JSONObject = ["request_id": .string(id), "state": .string(["queued", "claimed"].contains(status) ? status : "uncertain")]
+            return EncryptedReceipt(payload: hint, verifiedNativeResult: false)
         }
         let envelope = try WorkspaceEnvelope.parse(outer["envelope"]?.object ?? JSONObject()), h = envelope.header
         guard h.workspaceId == request.workspaceId, h.requestId == id, h.senderDeviceId == request.recipientDeviceId, h.recipientDeviceId == request.senderDeviceId,
@@ -208,7 +218,8 @@ extension RelayClient {
         let clear = try journal().openEnvelope(connection, envelope: envelope, expected: h)
         guard clear.count <= 1024 * 1024, let result = try JSON.parse(clear).object, result.string("request_id") == id,
               ["completed", "failed", "uncertain"].contains(result.string("state")) else { throw Self.mismatchedReceipt }
-        try journal().settle(connection, id: id); return result
+        try journal().settle(connection, id: id)
+        return EncryptedReceipt(payload: result, verifiedNativeResult: true)
     }
 
     /// Opaque service hints map only through an authenticated, freshly decrypted catalog.
