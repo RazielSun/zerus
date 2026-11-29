@@ -19,6 +19,13 @@ class KimiHookRefresh(test_pause.Harness):
         path.parent.mkdir()
         return path
 
+    def run_supervisor(self):
+        return subprocess.run(
+            [str(test_pause.HGS), "--run", "0", "kimi"],
+            env=dict(self.env, HGS_SESSION="kimi/p/refresh", HGS_AGENT="kimi"),
+            cwd=self.project, capture_output=True, text=True, timeout=20,
+        )
+
     def test_start_and_resume_preserve_personal_hooks(self):
         path = self.config()
         command = shlex.join([str(test_pause.HGS), "__state", "hook"])
@@ -57,11 +64,7 @@ class KimiHookRefresh(test_pause.Harness):
             with self.subTest(existing_backup=existing):
                 if existing:
                     backup.write_bytes(b"# private earlier revision\n")
-                result = subprocess.run(
-                    [str(test_pause.HGS), "--run", "0", "kimi"],
-                    env=dict(self.env, HGS_SESSION="kimi/p/ambiguous", HGS_AGENT="kimi"),
-                    cwd=self.project, capture_output=True, text=True, timeout=20,
-                )
+                result = self.run_supervisor()
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("expected one BEGIN and END", result.stderr)
                 self.assertIn(str(path), result.stderr)
@@ -73,3 +76,38 @@ class KimiHookRefresh(test_pause.Harness):
                 else:
                     self.assertNotIn("Existing backup", result.stderr)
         self.assertFalse((self.root / "argv.jsonl").exists())
+
+    def test_printing_hook_arguments_cannot_replace_managed_tracking(self):
+        path = self.config()
+        name = self.start("kimi", "seed")
+        self.hgs("pause", name)
+        generated = path.read_text()
+        hooks = tomllib.loads(generated)["hooks"]
+        self.assertGreater(len(hooks), 1)
+        for command in ("echo hgs __state hook", "echo /fixture/hgs_state.py hook"):
+            with self.subTest(command=command):
+                outside = "".join(
+                    f"[[hooks]]\nevent = {json.dumps(hook['event'])}\n"
+                    f"command = {json.dumps(command)}\ntimeout = {hook['timeout']}\n"
+                    for hook in hooks
+                )
+                original = (outside + generated).encode()
+                path.write_bytes(original)
+                self.run_supervisor()
+                self.assertEqual(path.read_bytes(), original)
+                self.assertFalse(path.with_suffix(".toml.pre-hgs").exists())
+
+    def test_unmarked_config_refuses_to_add_a_tracker_beside_an_unknown_wrapper(self):
+        path = self.config()
+        command = shlex.join([str(test_pause.HGS), "__state", "hook"])
+        original = (
+            "[[hooks]]\nevent = 'SessionStart'\n"
+            "command = 'hgs-unrecorded-wrapper __state hook'\ntimeout = 5\n"
+            f"[[hooks]]\nevent = 'Stop'\ncommand = {json.dumps(command)}\ntimeout = 5\n"
+        ).encode()
+        path.write_bytes(original)
+        result = self.run_supervisor()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertIn("ambiguous tracking commands", result.stderr)
+        self.assertFalse(path.with_suffix(".toml.pre-hgs").exists())

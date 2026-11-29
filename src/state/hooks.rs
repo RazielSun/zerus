@@ -204,7 +204,8 @@ fn holds_program(content: &str, agent: &str, program: &str) -> bool {
                         .get("command")
                         .and_then(toml_edit::Item::as_str)
                         .is_some_and(|command| {
-                            owns_hook(command) && program_of(command).as_deref() == Some(program)
+                            kimi_tracking_command(command)
+                                && program_of(command).as_deref() == Some(program)
                         })
                 })
             });
@@ -770,6 +771,28 @@ fn merge_kimi(
         .copied()
         .filter(|event| registered(event) == 0)
         .collect();
+    let ambiguous = |reason| {
+        format!(
+            "Cannot refresh the Kimi hooks in {}: {reason}. Review the tracking configuration before starting Kimi.",
+            path.display()
+        )
+    };
+    if hooks
+        .into_iter()
+        .flat_map(|tables| tables.iter())
+        .any(|table| {
+            table
+                .get("event")
+                .and_then(toml_edit::Item::as_str)
+                .is_some_and(|event| missing.contains(&event))
+                && table
+                    .get("command")
+                    .and_then(toml_edit::Item::as_str)
+                    .is_some_and(ambiguous_kimi_tracking_command)
+        })
+    {
+        return Err(ambiguous("ambiguous tracking commands for missing events"));
+    }
 
     if let Some((begin, end)) = marked {
         let block_hooks: Vec<_> = hooks
@@ -819,7 +842,7 @@ fn merge_kimi(
                                     other
                                         .get("command")
                                         .and_then(toml_edit::Item::as_str)
-                                        .is_some_and(owns_hook)
+                                        .is_some_and(kimi_tracking_command)
                                         && kimi_hook_fields(table) == kimi_hook_fields(other)
                                 })
                             })
@@ -833,12 +856,6 @@ fn merge_kimi(
             return Ok(upgraded);
         }
 
-        let ambiguous = |reason| {
-            format!(
-            "Cannot refresh the Kimi hooks in {}: {reason}. Review the tracking block before starting Kimi.",
-            path.display()
-        )
-        };
         let mut owned_commands: Vec<_> = block_hooks
             .iter()
             .filter_map(|table| {
@@ -855,19 +872,6 @@ fn merge_kimi(
                 .iter()
                 .any(|command| !kimi_tracking_command(command))
             || events("kimi").iter().any(|event| registered(event) > 1)
-            || hooks
-                .into_iter()
-                .flat_map(|tables| tables.iter())
-                .any(|table| {
-                    table
-                        .get("event")
-                        .and_then(toml_edit::Item::as_str)
-                        .is_some_and(|event| missing.contains(&event))
-                        && table
-                            .get("command")
-                            .and_then(toml_edit::Item::as_str)
-                            .is_some_and(|command| unrecognised_program(command, None))
-                })
         {
             return Err(ambiguous("the block has ambiguous tracking commands"));
         }
@@ -920,18 +924,41 @@ fn merge_kimi(
     Ok(Some(content))
 }
 
+/// Only an exact native command or Python compatibility shim proves that a
+/// Kimi callback actually tracks the session. Shell prefixes and arguments to
+/// other programs may resemble tracking commands and remain personal entries.
 fn kimi_tracking_command(command: &str) -> bool {
     let Ok(argv) = shell_words::split(command) else {
         return false;
     };
-    let [program, ..] = argv.as_slice() else {
+    let [program, target, action] = argv.as_slice() else {
         return false;
     };
-    argv.len() == 3
-        && owns_hook(command)
-        && (command == join_command(&argv)
-            || (argv[1..] == HOOK_ARGS
-                && windows::shell_command(program).as_deref().ok() == Some(command)))
+    // A leading shell assignment can have a value ending in /hgs or /python3.
+    if action != "hook"
+        || program.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        })
+    {
+        return false;
+    }
+    if target == HOOK_ARGS[0] {
+        return names_hgs(program)
+            && (command == join_command(&argv)
+                || windows::shell_command(program).as_deref().ok() == Some(command));
+    }
+    matches!(
+        program.rsplit(['/', '\\']).next(),
+        Some("python" | "python3" | "python.exe" | "python3.exe")
+    ) && target.rsplit(['/', '\\']).next() == Some("hgs_state.py")
+        && command == join_command(&argv)
+}
+
+fn ambiguous_kimi_tracking_command(command: &str) -> bool {
+    (owns_hook(command) || unrecognised_program(command, None)) && !kimi_tracking_command(command)
 }
 
 fn kimi_tracks(table: &toml_edit::Table, event: &str) -> bool {
@@ -939,7 +966,7 @@ fn kimi_tracks(table: &toml_edit::Table, event: &str) -> bool {
         && table
             .get("command")
             .and_then(toml_edit::Item::as_str)
-            .is_some_and(owns_hook)
+            .is_some_and(kimi_tracking_command)
         && !table.contains_key("matcher")
 }
 
@@ -1466,7 +1493,7 @@ fn health_document_mode(original: &str, agent: &str, known: Option<Version>, win
             for table in tables {
                 let command = table.get("command").and_then(toml_edit::Item::as_str);
                 unrecognised |= command.is_some_and(|command| unrecognised_program(command, None));
-                if command.is_some_and(owns_hook) {
+                if command.is_some_and(kimi_tracking_command) {
                     if let Some(event) = table.get("event").and_then(toml_edit::Item::as_str) {
                         if events(agent).contains(&event) { present.insert(event.to_owned()); *counts.entry(event.to_owned()).or_default() += 1; }
                     }
@@ -3260,6 +3287,29 @@ mod tests {
             .contains("SessionHeartbeat"));
         assert!(kimi_complete(&document));
         assert_eq!(kimi_merge(&refreshed, "unused"), None);
+    }
+
+    #[test]
+    fn kimi_tracking_requires_a_standalone_runner_or_python_shim() {
+        for command in [
+            UNIX,
+            SHELL,
+            "hgs __state hook",
+            "/usr/bin/python3 /old/hgs_state.py hook",
+        ] {
+            assert!(kimi_tracking_command(command), "{command:?}");
+            assert!(!ambiguous_kimi_tracking_command(command), "{command:?}");
+        }
+        for command in [
+            "echo hgs __state hook",
+            "echo /old/hgs_state.py hook",
+            "HGS=/opt/bin/hgs __state hook",
+            "PYTHON=/usr/bin/python3 /old/hgs_state.py hook",
+            "hgs-unrecorded-wrapper __state hook",
+        ] {
+            assert!(!kimi_tracking_command(command), "{command:?}");
+            assert!(ambiguous_kimi_tracking_command(command), "{command:?}");
+        }
     }
 
     #[test]
