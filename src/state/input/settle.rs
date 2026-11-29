@@ -24,7 +24,8 @@
 //! shows only its last rows, under a `─── ↑ N more ───` bar, and its prompt
 //! row is out of view (zerus-33caz). Such a composer settles only when its
 //! shown rows, the rows the bar counts and the cursor are exactly Claude's
-//! own layout of this paste at the pane's width.
+//! own layout of this paste at the pane's width. A fully visible inline paste
+//! has the same check with every row in view (zerus-yst23).
 //!
 //! The rows out of view above that bar cannot be read, so text typed before
 //! the paste must not be there: the send gate reads the composer empty under
@@ -111,7 +112,7 @@ fn more_bar(plain: &str) -> Option<(bool, usize)> {
 enum View {
     /// From its `❯` prompt row; `below` rows are out of view under it, and
     /// None when no closing rule or bar shows whether any are (zerus-7cq23).
-    Whole { text: String, below: Option<usize> },
+    Whole { rows: Vec<String>, first: usize, width: usize, below: Option<usize> },
     /// A composer taller than its view, under its `↑ N more` bar.
     Scrolled(Scrolled),
 }
@@ -146,13 +147,9 @@ impl Scrolled {
         let Some(layout) = claude_rows(pasted, self.width - GUTTER * 2) else {
             return false;
         };
-        let Some(last) = layout.last() else {
-            return false;
-        };
-        layout.len() == self.above + self.rows.len()
-            && layout[self.above..].iter().zip(&self.rows).all(|(row, shown)| row.text.trim_end() == shown)
-            && cursor_y == self.first + self.rows.len() - 1
-            && cursor_x == GUTTER + last.cells
+        layout.get(self.above..).is_some_and(|layout| {
+            exact_rows(layout, &self.rows, self.first, cursor_x, cursor_y)
+        })
     }
 }
 
@@ -194,21 +191,25 @@ fn claude_view(rows: &[String], cursor_y: usize) -> Option<View> {
                 .find(|index| rows[*index].trim().is_empty() || !rows[*index].starts_with("  "))
                 .unwrap_or(rows.len())
         });
-        let text = rows[start..end]
+        let shown = rows[start..end]
             .iter()
             .enumerate()
             .map(|(n, row)| {
                 let row: String = if n == 0 { row.chars().skip(2).collect() } else { row.strip_prefix("  ").unwrap_or(row).to_owned() };
                 row.trim_end().to_owned()
             })
-            .collect::<Vec<_>>()
-            .join("\n");
+            .collect();
         // An `↑` bar under the prompt row is no layout of Claude's composer.
         let below = closing.and_then(|end| match more_bar(&rows[end]) {
             Some((true, _)) => None,
             _ => Some(below(end)),
         });
-        return Some(View::Whole { text: text.trim().to_owned(), below });
+        return Some(View::Whole {
+            rows: shown,
+            first: start,
+            width: closing.map_or(0, |end| rows[end].chars().count()),
+            below,
+        });
     };
     // Every row up to Claude's closing rule or bar is a composer row.
     let end = (start + 1..rows.len()).find(closes)?;
@@ -233,6 +234,53 @@ fn claude_view(rows: &[String], cursor_y: usize) -> Option<View> {
 struct Row {
     text: String,
     cells: usize,
+}
+
+fn exact_rows(layout: &[Row], shown: &[String], first: usize, cursor_x: usize, cursor_y: usize) -> bool {
+    layout.len() == shown.len()
+        && cursor_y + 1 == first + shown.len()
+        && layout.last().is_some_and(|last| cursor_x == GUTTER + last.cells)
+        && layout.iter().zip(shown).all(|(row, shown)| row.text.trim_end() == shown)
+}
+
+fn inline_paste(pasted: &str, shown: &[String], first: usize, width: usize, cursor: (usize, usize)) -> bool {
+    // Claude renders a pasted tab as four spaces.
+    let expanded;
+    let pasted = if pasted.contains('\t') {
+        expanded = pasted.replace('\t', "    ");
+        &expanded
+    } else {
+        pasted
+    };
+    let (x, y) = cursor;
+    if let Some(layout) = claude_rows(pasted, width.saturating_sub(GUTTER * 2)) {
+        return exact_rows(&layout, shown, first, x, y);
+    }
+    // A full, unwrapped view can still match the exact text of a line with
+    // a combining character, whose wrapping claude_rows cannot predict.
+    use unicode_width::UnicodeWidthStr;
+    y + 1 == first + shown.len()
+        && shown.last().is_some_and(|last| x == GUTTER + last.width())
+        && pasted.split('\n').eq(shown.iter().map(String::as_str))
+}
+
+/// Native paste placeholders only expose the rendering, not the source bytes.
+fn opaque_paste(pasted: &str, rows: &[String]) -> bool {
+    fn number(text: &str) -> bool {
+        !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+    }
+
+    let collapsed_text = rows.first()
+        .filter(|_| rows.len() == 1)
+        .and_then(|row| row.strip_prefix("[Pasted text #")?.strip_suffix(']'))
+        .is_some_and(|marker| marker.split_once(" +").map_or_else(
+            || number(marker),
+            |(id, lines)| number(id) && lines.strip_suffix(" lines").is_some_and(number),
+        ));
+    collapsed_text || (pasted.lines().any(image_path)
+        && rows.first()
+            .and_then(|row| row.strip_prefix("[Image #")?.split_once(']'))
+            .is_some_and(|(id, _)| number(id)))
 }
 
 /// Claude Code's composer rows for `text`, `columns` cells wide (2.1.326, its
@@ -329,8 +377,13 @@ fn composer_full(agent: &str, screen: &str, cursor_y: usize) -> Option<String> {
     let rows: Vec<String> = screen.lines().map(plain).collect();
     let text = match agent {
         "claude" => match claude_view(&rows, cursor_y)? {
-            View::Whole { text, below: Some(0) | None } => text,
-            View::Whole { text, below: Some(below) } => format!("{text}\n↓ {below} more"),
+            View::Whole { rows, below, .. } => {
+                let text = rows.join("\n");
+                match below {
+                    Some(0) | None => text,
+                    Some(below) => format!("{}\n↓ {below} more", text.trim()),
+                }
+            }
             View::Scrolled(view) => {
                 let below = if view.below > 0 { format!("\n↓ {} more", view.below) } else { String::new() };
                 format!("↑ {} more\n{}{below}", view.above, view.rows.join("\n"))
@@ -452,9 +505,8 @@ pub(in crate::state) fn hold_still(terminal: &dyn backend::TerminalBackend, clai
 
 /// One frame of the composer: its text when it shows a settled paste
 /// (recognized, not empty, no `Pasting…`), and its text at all. None when
-/// the cursor moved during the read. A composer taller than its view settles
-/// only when its rows prove it holds exactly `pasted` (zerus-33caz); one with
-/// rows out of view below the cursor never does.
+/// the cursor moved during the read. Inline text settles only when the visible
+/// rows agree with `pasted`; rows out of view below the cursor never settle.
 fn settled(terminal: &dyn backend::TerminalBackend, claim: &backend::InputClaim, pasted: &str, complete: bool) -> Option<(Option<String>, Option<String>)> {
     let (screen, x, y) = frame(terminal, claim)?;
     let text = if complete { composer_full(claim.agent, &screen, y) } else { composer_text(claim.agent, &screen, y) };
@@ -462,7 +514,9 @@ fn settled(terminal: &dyn backend::TerminalBackend, claim: &backend::InputClaim,
     let rows: Vec<String> = screen.lines().map(plain).collect();
     let holds = match (claim.agent == "claude").then(|| claude_view(&rows, y)).flatten() {
         Some(View::Scrolled(view)) => view.holds(pasted, x, y),
-        Some(View::Whole { below, .. }) => below == Some(0) && !composer_empty_for_model(claim.agent, &screen, x, y, None),
+        Some(View::Whole { rows, first, width, below }) => below == Some(0)
+            && !composer_empty_for_model(claim.agent, &screen, x, y, None)
+            && (opaque_paste(pasted, &rows) || inline_paste(pasted, &rows, first, width, (x, y))),
         None => !composer_empty_for_model(claim.agent, &screen, x, y, None),
     };
     let shown = text.clone().filter(|_| !pasting(&screen) && holds);
@@ -947,10 +1001,12 @@ mod tests {
         let prefix = "x".repeat(RESIDUE_CHARS);
         let before = format!("{prefix} original");
         let after = format!("{prefix} changed");
-        let terminal = Frames::new(vec![(screen(&after, ""), 2, 2)]);
+        let rule = "─".repeat(before.len().max(after.len()) + GUTTER * 2);
+        let frame = |text: &str| (format!("{rule}\n❯ {text}\n{rule}\n"), GUTTER + text.len(), 1);
+        let terminal = Frames::new(vec![frame(&after)]);
         assert!(!still_complete(&terminal, &claim(), &before, &before));
         // The displayed composer, not its evidence preview, is the fence.
-        let terminal = Frames::new(vec![(screen(&before, ""), 2, 2)]);
+        let terminal = Frames::new(vec![frame(&before)]);
         assert!(still_complete(&terminal, &claim(), &before, &before));
         assert_eq!(composer_text("claude", &screen(&before, ""), 2).unwrap().chars().count(), RESIDUE_CHARS);
     }
@@ -1014,16 +1070,17 @@ mod tests {
     #[test]
     fn enter_waits_until_the_pasted_images_settle_in_the_composer() {
         // zerus-iitw8: empty with Pasting… first, then the placeholders.
+        let pasted = "/tmp/first.png\n/tmp/second.png\nmessage";
         let pasting_frame = (screen("", "Pasting…"), 2, 2);
         let settled = (screen(SETTLED, "paste again to expand"), 50, 2);
         let frames = Frames::new(vec![pasting_frame.clone(), pasting_frame.clone(), pasting_frame, settled]);
         let start = Instant::now();
-        assert_eq!(settle(&frames, &claim(), "message", soon(3_000)), Ok(SETTLED.into()));
+        assert_eq!(settle(&frames, &claim(), pasted, soon(3_000)), Ok(SETTLED.into()));
         assert!(start.elapsed() >= STABLE, "the settled text must hold for {STABLE:?}");
         // Even a composer settled from the first read holds for the whole window.
         let frames = Frames::new(vec![(screen(SETTLED, "paste again to expand"), 50, 2)]);
         let start = Instant::now();
-        assert_eq!(settle(&frames, &claim(), "message", soon(3_000)), Ok(SETTLED.into()));
+        assert_eq!(settle(&frames, &claim(), pasted, soon(3_000)), Ok(SETTLED.into()));
         assert!(start.elapsed() >= STABLE, "entered after {:?}", start.elapsed());
     }
 
@@ -1142,7 +1199,10 @@ mod tests {
         assert!(still_tall(&frames, message, message));
         // The row after the blank one is part of the Enter fence.
         let changed = BLANK_SHORT.replace("Short third line", "Short other line");
-        assert!(!still_tall(&Frames::new(vec![(changed, 34, 21)]), message, message));
+        let changed_frames = Frames::new(vec![(changed, 34, 21)]);
+        let changed_message = message.replace("Short third line", "Short other line");
+        assert_eq!(settled(&changed_frames, &claim(), message, false), Some((None, Some(changed_message.clone()))));
+        assert!(!still_tall(&changed_frames, message, &changed_message));
     }
 
     #[test]
