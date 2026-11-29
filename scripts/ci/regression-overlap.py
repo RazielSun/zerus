@@ -9,34 +9,63 @@ import time
 import urllib.request
 
 REPOSITORY = 'ufna/zerus'
+REPOSITORY_ID = 1409271001
 REGRESSION = 'ci-regression.yml'
 SELECTION_JOB = 'Select latest main regression'
 PIN_STEP = 'Pin main regression source '
 ARTIFACT_PREFIX = 'main-regression-source-'
 ACTIVE = {'requested', 'queued', 'pending', 'waiting', 'in_progress'}
 RESULTS = {'success', 'failure'}
-# Match the shared matrix's selected lanes. The two Rust versions can advance
+# Quick can be red before it reaches the root and crate suites. Every
+# required test section must have a result before the whole lane is reusable.
+QUICK_STEPS = (
+    'Source and privacy contracts',
+    'No dot separators in the web UI',
+    'Desktop client measurement page',
+    'Standalone speech HTTP contracts',
+    'Release publication contract checks',
+    'Credential-free release scheduling and archive controls',
+    'Windows installer and runtime prerequisite contracts',
+    'Linux package staging contracts',
+    'Linux desktop service registration contracts',
+    'Hosted Ubuntu disk cleanup contracts',
+    'Workflow trust boundary checks',
+    'Scan the tree and all history for secrets',
+    'Validate GitHub Actions',
+    'Root Rust tests',
+    'Client readiness fixture matches root service status',
+    'Replica crates (format, lints, tests, golden vectors, the mobile binding surface)',
+    'Ordinary file lock crate (format, lints, owner and fork tests)',
+    'Watch protocol crate (format, lints, tests)',
+    'Team plan crate (format, lints, tests)',
+    'Mobile task edit crate (format, lints, tests)',
+    'Desktop crates (format, lints, tests)',
+    'Freedesktop notification wire crate (format, lints, private bus tests)',
+    'Rust license notices',
+)
+
+# Match the shared matrix's selected lanes. The Rust versions can advance
 # without changing the scheduling policy.
 MAIN_JOBS = {
-    r'Resolve commit': 'Record exact test commit and selected coverage',
-    r'Quick checks \(source and Rust [^)]+\)': 'Release publication contract checks',
-    r'Desktop frontend tests and build': 'Run npm test',
-    r'Desktop client core checks \(format, lints, tests\)': 'Desktop client core crate (format, lints, tests)',
-    r'Rust relay \(v1, PostgreSQL and connector contracts\)': 'Rust format, lint and PostgreSQL storage contracts',
-    r'Rust mobile connector \(Rust [^)]+ and black-box suites\)': 'Vector, binary and handoff tests',
-    r'Rust mobile connector on macOS \(smoke\)': 'Unit, vector and binary tests',
-    r'Android unit tests and lint': 'Unit tests and release lint',
-    r'Desktop client native checks \(ubuntu-24\.04\)': 'Media and video tests and Tauri media clippy',
-    r'Desktop client core checks \(macos-15\)': 'Core tests',
-    r'Desktop client Tauri checks \(macos-15\)': 'Tauri tests',
-    r'CLI \(ubuntu-24\.04\)': 'Run bash scripts/ci/cli.sh',
-    r'macOS CLI unit and debug build': 'Complete original unit, debug and fake-agent builds',
-    r'macOS CLI integration and release': 'Original smoke, Python integration and release build',
-    r'macOS latest real-agent contracts': 'Keyless latest Codex, Claude Code and OpenCode compatibility',
-    r'CLI \(macos-15\)': None,
-    r'macOS CLI Clippy \(check only\)': 'Root CLI Clippy for macOS, all targets',
-    r'Arch package': 'Build and check package',
-    r'Suite results': None,
+    r'Resolve commit': ('Record exact test commit and selected coverage',),
+    r'Quick checks \(source and Rust [^)]+\)': QUICK_STEPS,
+    r'Desktop frontend tests and build': ('Run npm test',),
+    r'Desktop client core checks \(format, lints, tests\)': ('Desktop client core crate (format, lints, tests)',),
+    r'Rust relay \(v1, PostgreSQL and connector contracts\)': ('Rust format, lint and PostgreSQL storage contracts',),
+    r'Rust mobile connector \(Rust [^)]+ and black-box suites\)': ('Vector, binary and handoff tests',),
+    r'Rust mobile connector on macOS \(smoke\)': ('Unit, vector and binary tests',),
+    r'Android unit tests and lint': ('Unit tests and release lint',),
+    r'Desktop client native checks \(ubuntu-24\.04\)': ('Media and video tests and Tauri media clippy',),
+    r'Desktop client core checks \(macos-15\)': ('Core tests',),
+    r'Desktop client Tauri checks \(macos-15\)': ('Tauri tests',),
+    r'CLI \(ubuntu-24\.04\)': ('Run bash scripts/ci/cli.sh',),
+    r'macOS CLI unit and debug build': ('Complete original unit, debug and fake-agent builds',),
+    r'macOS CLI integration and release': ('Original smoke, Python integration and release build',),
+    r'macOS latest real-agent contracts': ('Keyless latest Codex, Claude Code and OpenCode compatibility',),
+    r'CLI \(macos-15\)': (),
+    r'macOS CLI Clippy \(check only\)': ('Root CLI Clippy for macOS, all targets',),
+    r'Arch package': ('Build and check package',),
+    r'Suite results': (),
 }
 
 
@@ -71,8 +100,12 @@ def latest_main(fetch):
 
 
 def trusted_run(run, workflow, events):
+    repository = run.get('repository') or {}
+    head_repository = run.get('head_repository') or {}
     return (run['path'] == '.github/workflows/' + workflow and run['event'] in events
-            and run['head_branch'] == 'main' and run['head_repository']['full_name'] == REPOSITORY)
+            and run['head_branch'] == 'main'
+            and repository.get('id') == REPOSITORY_ID and repository.get('full_name') == REPOSITORY
+            and head_repository.get('id') == REPOSITORY_ID and head_repository.get('full_name') == REPOSITORY)
 
 
 def attempt_jobs(fetch, run):
@@ -83,10 +116,15 @@ def attempt_jobs(fetch, run):
     return jobs
 
 
-def finished_job(job, execution=None):
+def finished_job(job, required_steps=()):
     steps = job['steps']
-    return (job['status'] == 'completed' and job['conclusion'] in RESULTS and bool(steps)
-            and (execution is None or any(s['name'] == execution and s['conclusion'] in RESULTS for s in steps)))
+    if job['status'] != 'completed' or job['conclusion'] not in RESULTS or not steps:
+        return False
+    for name in required_steps:
+        named = [step for step in steps if step['name'] == name]
+        if len(named) != 1 or named[0]['status'] != 'completed' or named[0]['conclusion'] not in RESULTS:
+            return False
+    return True
 
 
 def suite_result(jobs, prefix, *, stable=False):
@@ -103,7 +141,7 @@ def suite_result(jobs, prefix, *, stable=False):
     if stable:
         # Stable's verify/Arch package delegates check() to the source recipe.
         recipes = [j for j in jobs if j['name'].startswith('Stable source recipe / ')]
-        if not (len(recipes) == 1 and finished_job(recipes[0], 'Build and check the exact source recipe')
+        if not (len(recipes) == 1 and finished_job(recipes[0], ('Build and check the exact source recipe',))
                 and recipes[0]['conclusion'] == 'success'):
             return None
     result = conclusions['Suite results']
@@ -143,17 +181,19 @@ def recorded_regression(fetch, commit, own_run):
     for artifact in artifacts:
         run_ref = artifact.get('workflow_run')
         if (artifact['name'] != name or not run_ref or run_ref['head_branch'] != 'main'
-                or run_ref.get('repository_id') != run_ref.get('head_repository_id')):
+                or run_ref.get('repository_id') != REPOSITORY_ID
+                or run_ref.get('head_repository_id') != REPOSITORY_ID):
             continue
         run_id = positive_id(run_ref['id'])
         if run_id == own_run or run_id in seen:
             continue
-        seen.add(run_id)
         run = fetch(f'actions/runs/{run_id}')
         if run['id'] != run_id:
             raise ValueError('Artifact index points to a different run')
-        if not trusted_run(run, REGRESSION, {'workflow_run', 'schedule'}):
+        if (not trusted_run(run, REGRESSION, {'workflow_run', 'schedule'})
+                or run_ref.get('head_sha') != run['head_sha']):
             continue
+        seen.add(run_id)
         if run['status'] not in ACTIVE and (run['status'] != 'completed' or run['conclusion'] not in RESULTS):
             continue
         jobs = attempt_jobs(fetch, run)

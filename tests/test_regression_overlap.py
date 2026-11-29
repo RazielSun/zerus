@@ -22,6 +22,7 @@ overlap = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(overlap)
 SHA = 'a' * 40
 OTHER_SHA = 'b' * 40
+REPOSITORY = {'id': overlap.REPOSITORY_ID, 'full_name': overlap.REPOSITORY}
 REGRESSION_PREFIX = 'Main regression tests / '
 FULL_CHECKS = yaml.load((ROOT / '.github/workflows/checks.yml').read_text(), Loader=yaml.BaseLoader)['jobs']
 OTHER_PLATFORM = {'client-native-windows', 'ios', 'windows-tests', 'windows-encrypted-runtime',
@@ -31,7 +32,7 @@ OTHER_PLATFORM = {'client-native-windows', 'ios', 'windows-tests', 'windows-encr
 def run(workflow='ci-regression.yml', **changes):
     default_event = 'workflow_run' if workflow == 'ci-regression.yml' else 'workflow_dispatch'
     details = dict(id=123, run_attempt=1, head_sha=OTHER_SHA if default_event == 'workflow_run' else SHA,
-                   head_branch='main', head_repository={'full_name': 'ufna/zerus'},
+                   head_branch='main', repository=REPOSITORY.copy(), head_repository=REPOSITORY.copy(),
                    event=default_event, path='.github/workflows/' + workflow,
                    status='completed', conclusion='success')
     return details | changes
@@ -52,13 +53,19 @@ def suite(prefix=REGRESSION_PREFIX, **changes):
         if key in OTHER_PLATFORM:
             continue
         name = declaration['name']
-        marker, = [execution for pattern, execution in overlap.MAIN_JOBS.items() if re.fullmatch(pattern, name)]
-        jobs.append(job(prefix + name, steps=[step(marker)] if marker else (), **changes))
+        markers, = [execution for pattern, execution in overlap.MAIN_JOBS.items() if re.fullmatch(pattern, name)]
+        jobs.append(job(prefix + name, steps=[step(marker) for marker in markers], **changes))
     return jobs
 
 
 def pin(commit=SHA, **changes):
     return job(overlap.SELECTION_JOB, steps=[step(overlap.PIN_STEP + commit)], **changes)
+
+
+def indexed_source(regression, **changes):
+    return dict(name=overlap.ARTIFACT_PREFIX + SHA, workflow_run=dict(
+        id=regression['id'], head_branch='main', head_sha=regression['head_sha'],
+        repository_id=overlap.REPOSITORY_ID, head_repository_id=overlap.REPOSITORY_ID) | changes)
 
 
 class Observer:
@@ -70,8 +77,7 @@ class Observer:
         self.calls = []
         self.artifacts = artifacts
         if artifacts is None and regression:
-            self.artifacts = [dict(name=overlap.ARTIFACT_PREFIX + SHA,
-                                   workflow_run=dict(id=regression['id'], head_branch='main'))]
+            self.artifacts = [indexed_source(regression)]
 
     def __call__(self, path):
         self.calls.append(path)
@@ -113,11 +119,35 @@ class OverlapTests(unittest.TestCase):
             expected[name] = marker
         self.assertEqual(set(expected), set(names))
         for declaration in FULL_CHECKS.values():
-            marker = expected.get(declaration['name'])
-            if marker:
+            markers = expected.get(declaration['name'], ())
+            if markers:
                 step_names = [s['name'] if 'name' in s else 'Run ' + s.get('run', '').splitlines()[0]
                               if s.get('run') else '' for s in declaration['steps']]
-                self.assertIn(marker, step_names, declaration['name'])
+                for marker in markers:
+                    self.assertEqual(step_names.count(marker), 1, (marker, declaration['name']))
+
+    def test_quick_policy_includes_every_contract_section(self):
+        setup = {'Reclaim unused hosted Ubuntu tools', 'Linux tmux build dependencies',
+                 'Pinned tmux with verified input-mode support', 'Rust cache identity'}
+        declared = {s['name'] for s in FULL_CHECKS['quick']['steps'] if 'run' in s
+                    and not s['run'].startswith('rustup toolchain install')
+                    and not s['name'].startswith('Disk usage after') and s['name'] not in setup}
+        self.assertEqual(declared, set(overlap.QUICK_STEPS))
+
+    def test_quick_early_failure_with_skipped_sections_is_incomplete(self):
+        jobs = [pin(), *suite()]
+        quick = next(j for j in jobs if '/ Quick checks' in j['name'])
+        mutable = {s['name']: s for s in quick['steps']}
+        quick['conclusion'] = jobs[-1]['conclusion'] = 'failure'
+        mutable['Workflow trust boundary checks']['conclusion'] = 'skipped'
+        mutable['Root Rust tests']['conclusion'] = 'skipped'
+        fetch = Observer(regression=run(conclusion='failure'), jobs=jobs)
+        self.assertTrue(overlap.admission(fetch, 99)['run_checks'])
+        mutable['Workflow trust boundary checks']['conclusion'] = 'success'
+        self.assertTrue(overlap.admission(fetch, 99)['run_checks'])
+        mutable['Root Rust tests']['conclusion'] = 'failure'
+        result = overlap.admission(fetch, 99)
+        self.assertEqual((result['run_checks'], result['result']), (False, 'failure'))
 
     def test_resolve_at_admission_even_when_the_workflow_event_is_old(self):
         fetch = Observer(latest=OTHER_SHA)
@@ -148,6 +178,27 @@ class OverlapTests(unittest.TestCase):
             with self.subTest(previous=previous, pin_job=pin_job, own_run=own_run):
                 fetch = Observer(regression=previous, jobs=[pin_job, *suite()])
                 self.assertTrue(overlap.admission(fetch, own_run)['run_checks'])
+
+    def test_index_binds_positive_upstream_repository_and_wrapper_identity(self):
+        upstream = run()
+        cases = (
+            (upstream, dict(repository_id=None, head_repository_id=None)),
+            (upstream, dict(repository_id=17, head_repository_id=17)),
+            (upstream, dict(head_repository_id=17)),
+            (upstream, dict(head_sha=SHA)),
+            (run(repository={'full_name': overlap.REPOSITORY, 'id': 17}), {}),
+            (run(head_repository={'full_name': overlap.REPOSITORY, 'id': 17}), {}),
+            (run(repository=None, head_repository=None), {}),
+        )
+        for previous, change in cases:
+            with self.subTest(previous=previous, change=change):
+                fetch = Observer(regression=previous, jobs=[pin(), *suite()],
+                                 artifacts=[indexed_source(previous, **change)])
+                self.assertTrue(overlap.admission(fetch, 99)['run_checks'])
+        alias = indexed_source(upstream, head_sha=SHA)
+        authentic = indexed_source(upstream)
+        fetch = Observer(regression=upstream, jobs=[pin(), *suite()], artifacts=[alias, authentic])
+        self.assertFalse(overlap.admission(fetch, 99)['run_checks'])
 
     def test_cancelled_missing_and_setup_only_attempts_retry(self):
         for damaged in ('cancelled-run', 'cancelled-lane', 'skipped-lane', 'missing-lane',
