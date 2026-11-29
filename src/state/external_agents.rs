@@ -22,7 +22,7 @@ fn native_caller(pid: u32, argv: &[String]) -> Option<Caller> {
     let provider = match name.as_str() {
         "codex" | "codex.exe" | "codex.js" => "codex",
         "claude" | "claude.exe" => "claude",
-        "kimi" => "kimi",
+        "kimi" | "kimi-code" => "kimi",
         _ => return None,
     };
     let mut args = argv.iter().skip(offset + 1);
@@ -111,8 +111,8 @@ fn provider(event: &Value) -> Option<&'static str> {
     None
 }
 
-/// An unidentified inherited SessionStart cannot replace an established parent.
-/// Keep legacy startup hooks and verified interactive /new and /clear events.
+/// Only the supervised native process can replace an established conversation.
+/// Initial binding and same-conversation hooks retain their startup behavior.
 pub(super) fn main_start(record: &Value, event: &Value) -> bool {
     if event["session_id"] == record["conversation_id"] {
         return true;
@@ -123,10 +123,20 @@ pub(super) fn main_start(record: &Value, event: &Value) -> bool {
     {
         return false;
     }
-    match provider(event).or_else(|| caller(record).map(|source| source.provider)) {
-        Some(provider) => provider == string(record, "agent"),
-        None => string(record, "conversation_id").is_empty(),
+    let agent = string(record, "agent");
+    let event_provider = provider(event);
+    if string(record, "conversation_id").is_empty() {
+        return event_provider
+            .or_else(|| caller(record).map(|source| source.provider))
+            .is_none_or(|provider| provider == agent);
     }
+    event_provider.is_none_or(|provider| provider == agent)
+        && caller(record).is_some_and(|source| {
+            source.provider == agent
+                && !source.headless
+                && record["pid"].as_u64() == Some(u64::from(source.pid))
+                && process_alive(record)
+        })
 }
 
 fn original_process(record: &Value, source: Caller) -> Option<Value> {
