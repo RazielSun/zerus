@@ -839,6 +839,90 @@ fn a_page_names_the_cursor_it_was_read_from() {
 }
 
 #[test]
+fn replacement_page_requests_never_adopt_an_older_read_of_the_same_cursor() {
+    const A: &str = "00000000-0000-4000-8000-00000000a001";
+    const B: &str = "00000000-0000-4000-8000-00000000b001";
+    for failed in [false, true] {
+        let now = Instant::now();
+        let mut model = TeamsModel::default();
+        model.follow(follow_all(TEAM), now);
+        watched(&mut model, now, TEAM);
+        let key = team_key("team", TEAM);
+        assert!(model.page_for(&key, Some("t1.shared"), Some(A)));
+        let old = model.next(now).unwrap();
+        assert!(model.page_for(&key, Some("t1.shared"), Some(B)));
+        let reply = if failed {
+            Err(TeamError::Refused {
+                code: "invalid_state".into(),
+                message: "Old cursor".into(),
+            })
+        } else {
+            Ok(queue(TEAM))
+        };
+        assert!(model.apply(&old, reply, now).is_empty());
+        assert_eq!(
+            model.selected.get(&key).map(String::as_str),
+            Some("t1.shared")
+        );
+        let current = model.next(now).unwrap();
+        let out = model.apply(&current, Ok(queue(TEAM)), now);
+        assert_eq!(out[0].1.payload()["queue_request"], B);
+        assert!(out[0].1.payload().get("queue_recovery").is_none());
+    }
+}
+
+#[test]
+fn queued_recovery_retains_its_original_page_request_after_replacement() {
+    const A: &str = "00000000-0000-4000-8000-00000000a001";
+    const B: &str = "00000000-0000-4000-8000-00000000b001";
+    let now = Instant::now();
+    let mut model = TeamsModel::default();
+    model.follow(follow_all(TEAM), now);
+    watched(&mut model, now, TEAM);
+    let key = team_key("team", TEAM);
+    assert!(model.page_for(&key, Some("t1.shared"), Some(A)));
+    let old = model.next(now).unwrap();
+    model.apply(
+        &old,
+        Err(TeamError::Refused {
+            code: "invalid_state".into(),
+            message: "Old cursor".into(),
+        }),
+        now,
+    );
+    let recovered = model.next(now).unwrap();
+    let out = model.apply(&recovered, Ok(queue(TEAM)), now);
+    let held = Sent::new(out[0].0.clone(), out[0].1.clone());
+    assert!(model.page_for(&key, Some("t1.shared"), Some(B)));
+    assert_eq!(held.payload["queue_request"], A);
+    assert_eq!(held.payload["queue_recovery"]["after"], "t1.shared");
+    let new = model.next(now).unwrap();
+    let out = model.apply(&new, Ok(queue(TEAM)), now);
+    assert_eq!(out[0].1.payload()["queue_request"], B);
+}
+
+#[test]
+fn a_coalesced_page_request_keeps_the_new_identity_and_invalid_tokens_change_nothing() {
+    const A: &str = "00000000-0000-4000-8000-00000000a001";
+    const B: &str = "00000000-0000-4000-8000-00000000b001";
+    let now = Instant::now();
+    let mut model = TeamsModel::default();
+    model.follow(follow_all(TEAM), now);
+    watched(&mut model, now, TEAM);
+    let key = team_key("team", TEAM);
+    assert!(!model.page_for(&key, Some("t1.changed"), Some("invalid")));
+    assert!(!model.page_for("list", Some("t1.changed"), Some(A)));
+    assert!(!model.selected.contains_key(&key));
+    assert!(model.queue_request.is_none());
+    assert!(model.page_for(&key, Some("t1.shared"), Some(A)));
+    assert!(model.page_for(&key, Some("t1.shared"), Some(B)));
+    assert_eq!(model.queued.len(), 1);
+    let read = model.next(now).unwrap();
+    let out = model.apply(&read, Ok(queue(TEAM)), now);
+    assert_eq!(out[0].1.payload()["queue_request"], B);
+}
+
+#[test]
 fn a_recovered_team_page_keeps_its_cursor_identity_when_the_notice_is_coalesced() {
     let now = Instant::now();
     let mut model = TeamsModel::default();

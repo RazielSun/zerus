@@ -29,7 +29,13 @@ function setup(initial: TeamView = loading) {
     get view() { return view(); }, busy: false, get failure() { return failure(); },
     onAction: action, onPage: page, onAddTask: vi.fn(),
   }), host);
-  return { host, setView, setFailure, page, action };
+  // Scripted immediate replies echo their selected request. Delayed/stale
+  // replies below use setView with the token captured before replacement.
+  const reply = (next: TeamView) => {
+    expect(page.mock.lastCall?.[1]).toEqual(expect.any(String));
+    setView({ ...next, queue_request: page.mock.lastCall![1] });
+  };
+  return { host, setView, reply, setFailure, page, action };
 }
 
 it("keeps the exact Open task request through status-only reads until the first queue page arrives", () => {
@@ -61,41 +67,41 @@ it("distinguishes a completed empty first page from its pending status-only view
 });
 
 it("waits for the requested cursor even if an older page contains the target", () => {
-  const { host, setView, page, action } = setup(empty(null, "q1"));
+  const { host, reply, page, action } = setup(empty(null, "q1"));
   const request = { team: teamView.bar.id, node: 42 };
   setOpenTeamNode(request);
-  expect(page).toHaveBeenCalledExactlyOnceWith("q1");
-  setView(found(42, null));
+  expect(page).toHaveBeenCalledExactlyOnceWith("q1", expect.any(String));
+  reply(found(42, null));
   expect(openTeamNode()).toBe(request);
   expect(host.querySelector("[data-team-detail]")).toBeNull();
   expect(page).toHaveBeenCalledTimes(1);
-  setView(found(42, "q1"));
+  reply(found(42, "q1"));
   expect(host.querySelector("[data-team-detail] h3")?.textContent).toBe("Task 42");
   expect(openTeamNode()).toBeNull(); expect(action).not.toHaveBeenCalled();
 });
 
 it("accepts the recovered first page after the current reader refuses its continuation", () => {
-  const { host, setView, setFailure, page, action } = setup(empty(null, "stale"));
+  const { host, reply, setFailure, page, action } = setup(empty(null, "stale"));
   setOpenTeamNode({ team: teamView.bar.id, node: 42 });
-  expect(page).toHaveBeenCalledExactlyOnceWith("stale");
+  expect(page).toHaveBeenCalledExactlyOnceWith("stale", expect.any(String));
   setFailure({ code: "cursor_reset", message: "The first page will be shown." });
-  setView(recovered(found(42, null), "stale"));
+  reply(recovered(found(42, null), "stale"));
   expect(host.querySelector("[data-team-detail] h3")?.textContent).toBe("Task 42");
   expect(openTeamNode()).toBeNull();
   expect(page).toHaveBeenCalledTimes(1); expect(action).not.toHaveBeenCalled();
 });
 
 it("does not consume an older cursor reset or renew the page budget on a current reset", () => {
-  const { host, setView, setFailure, page } = setup(empty(null, "current"));
+  const { host, reply, setFailure, page } = setup(empty(null, "current"));
   const request = { team: teamView.bar.id, node: 42 };
   setOpenTeamNode(request);
   setFailure({ code: "cursor_reset", message: "The first page will be shown." });
-  setView(recovered(found(42, null), "older"));
+  reply(recovered(found(42, null), "older"));
   expect(openTeamNode()).toBe(request);
   expect(host.querySelector("[data-team-detail]")).toBeNull();
   setFailure({ code: "cursor_reset", message: "The first page will be shown." });
-  setView(recovered(empty(null, "q1"), "current"));
-  for (let n = 1; n < OPEN_NODE_PAGES; n++) setView(empty(`q${n}`, `q${n + 1}`));
+  reply(recovered(empty(null, "q1"), "current"));
+  for (let n = 1; n < OPEN_NODE_PAGES; n++) reply(empty(`q${n}`, `q${n + 1}`));
   expect(page.mock.calls.map(([cursor]) => cursor)).toEqual(["current", "q1", "q2", "q3"]);
   expect(page).toHaveBeenCalledTimes(OPEN_NODE_PAGES);
   expect(openTeamNode()).toBeNull();
@@ -103,23 +109,51 @@ it("does not consume an older cursor reset or renew the page budget on a current
 });
 
 it("accepts a correlated recovery when the cursor-reset notice was coalesced away", () => {
-  const { host, setView, page } = setup(empty(null, "stale"));
+  const { host, reply, page } = setup(empty(null, "stale"));
   setOpenTeamNode({ team: teamView.bar.id, node: 42 });
-  setView(recovered(found(42, null), "stale"));
+  reply(recovered(found(42, null), "stale"));
   expect(host.querySelector("[data-team-detail] h3")?.textContent).toBe("Task 42");
   expect(openTeamNode()).toBeNull(); expect(page).toHaveBeenCalledTimes(1);
 });
 
 it("does not borrow a previous request's recovery identity on a status refresh", () => {
-  const { host, setView, page } = setup(recovered(empty(null, "current"), "current", "old-recovery"));
+  const { host, reply, page } = setup(recovered(empty(null, "current"), "current", "old-recovery"));
   const request = { team: teamView.bar.id, node: 42 };
   setOpenTeamNode(request);
-  setView(recovered(found(42, null), "current", "old-recovery"));
+  reply(recovered(found(42, null), "current", "old-recovery"));
   expect(openTeamNode()).toBe(request);
   expect(host.querySelector("[data-team-detail]")).toBeNull();
-  setView(recovered(found(42, null), "current", "fresh-recovery"));
+  reply(recovered(found(42, null), "current", "fresh-recovery"));
   expect(host.querySelector("[data-team-detail] h3")?.textContent).toBe("Task 42");
   expect(openTeamNode()).toBeNull(); expect(page).toHaveBeenCalledTimes(1);
+});
+
+it("does not let an unseen older recovery for the same cursor settle its replacement request", () => {
+  const { host, setView, page } = setup(empty(null, "shared"));
+  setOpenTeamNode({ team: teamView.bar.id, node: 41 });
+  const oldPageRequest = page.mock.calls[0][1];
+  const replacement = { team: teamView.bar.id, node: 42 };
+  setOpenTeamNode(replacement);
+  const newPageRequest = page.mock.calls[1][1];
+  setView({ ...recovered(empty(null, "shared"), "shared", "delayed-old-recovery"), queue_request: oldPageRequest } as TeamView);
+  expect(openTeamNode()).toBe(replacement);
+  expect(host.querySelector("[data-team-detail]")).toBeNull();
+  expect(oldPageRequest).toEqual(expect.any(String));
+  expect(newPageRequest).not.toBe(oldPageRequest);
+  setView({ ...found(42, "shared"), queue_request: newPageRequest } as TeamView);
+  expect(host.querySelector("[data-team-detail] h3")?.textContent).toBe("Task 42");
+  expect(openTeamNode()).toBeNull();
+});
+
+it("manual paging cancels an automatic lookup without adopting its late result", () => {
+  const { host, setView, page } = setup(empty(null, "shared"));
+  setOpenTeamNode({ team: teamView.bar.id, node: 42 });
+  const request = page.mock.calls[0][1];
+  [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "More…")!.click();
+  expect(openTeamNode()).toBeNull();
+  expect(page.mock.calls[1]).toEqual(["shared"]);
+  setView({ ...found(42, "shared"), queue_request: request });
+  expect(host.querySelector("[data-team-detail]")).toBeNull();
 });
 
 it("resets the team before opening its requested phase and preserves a later manual mode choice", () => {
@@ -137,10 +171,10 @@ it("resets the team before opening its requested phase and preserves a later man
 });
 
 it("gives a new request its own cursor and the same bounded page budget", () => {
-  const { host, setView, page, action } = setup(empty(null, "old1"));
+  const { host, setView, reply, page, action } = setup(empty(null, "old1"));
   setOpenTeamNode({ team: teamView.bar.id, node: 42 });
-  setView(empty("old1", "old2"));
-  setView(empty("old2", "old3"));
+  reply(empty("old1", "old2"));
+  reply(empty("old2", "old3"));
   const request = { team: teamView.bar.id, node: 43 };
   setOpenTeamNode(request);
   expect(page.mock.calls.map(([cursor]) => cursor)).toEqual(["old1", "old2", "old3", null]);
@@ -148,20 +182,20 @@ it("gives a new request its own cursor and the same bounded page budget", () => 
   setView(found(43, "old3"));
   expect(openTeamNode()).toBe(request);
   expect(host.querySelector("[data-team-detail]")).toBeNull();
-  setView(empty(null, "new1"));
-  for (let n = 1; n < OPEN_NODE_PAGES - 1; n++) setView(empty(`new${n}`, `new${n + 1}`));
+  reply(empty(null, "new1"));
+  for (let n = 1; n < OPEN_NODE_PAGES - 1; n++) reply(empty(`new${n}`, `new${n + 1}`));
   expect(page.mock.calls.slice(3).map(([cursor]) => cursor)).toEqual([null, "new1", "new2", "new3"]);
   expect(page.mock.calls.slice(3)).toHaveLength(OPEN_NODE_PAGES);
-  setView(found(43, "new3"));
+  reply(found(43, "new3"));
   expect(host.querySelector("[data-team-detail] h3")?.textContent).toBe("Task 43");
   expect(openTeamNode()).toBeNull(); expect(action).not.toHaveBeenCalled();
 });
 
 it("a cancelled request can be opened again without borrowing its earlier pending cursor", () => {
-  const { host, setView, page } = setup(empty(null, "old"));
+  const { host, setView, reply, page } = setup(empty(null, "old"));
   const request = { team: teamView.bar.id, node: 42 };
   setOpenTeamNode(request);
-  expect(page).toHaveBeenCalledExactlyOnceWith("old");
+  expect(page).toHaveBeenCalledExactlyOnceWith("old", expect.any(String));
   setOpenTeamNode(null);
   setView(empty(null, "fresh"));
   setOpenTeamNode(request);
@@ -169,7 +203,7 @@ it("a cancelled request can be opened again without borrowing its earlier pendin
   setView(found(42, "old"));
   expect(openTeamNode()).toBe(request);
   expect(host.querySelector("[data-team-detail]")).toBeNull();
-  setView(found(42, "fresh"));
+  reply(found(42, "fresh"));
   expect(host.querySelector("[data-team-detail] h3")?.textContent).toBe("Task 42");
   expect(openTeamNode()).toBeNull();
 });

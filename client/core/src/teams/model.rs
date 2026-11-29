@@ -149,11 +149,14 @@ struct Parts {
     queue_after: Option<String>,
     pending_queue_recovery: Option<view::QueueRecovery>,
     queue_recovery: Option<view::QueueRecovery>,
+    queue_request: Option<String>,
 }
 
 /// The Teams read model of this computer.
 #[derive(Debug, Default)]
 pub struct TeamsModel {
+    queue_request: Option<String>,
+    issued_queue_request: Option<String>,
     observed_selection: Option<observed::Selection>,
     observed_lease: u64,
     observed_generation: u64,
@@ -243,6 +246,7 @@ impl TeamsModel {
                 self.retire(&team_key("team", old), &mut out);
             }
             self.parts = None;
+            self.queue_request = None;
             for slot in [
                 Slot::Status,
                 Slot::Queue,
@@ -395,6 +399,21 @@ impl TeamsModel {
     /// later read — the poll, a refresh, a tasks change — reads that page
     /// until another is selected.
     pub fn page(&mut self, key: &str, cursor: Option<&str>) -> bool {
+        self.page_for(key, cursor, None)
+    }
+
+    /// Correlates a desktop queue lookup before its read starts. This token
+    /// grants no authority and is never passed to the CLI or team engine.
+    pub fn page_for(&mut self, key: &str, cursor: Option<&str>, request: Option<&str>) -> bool {
+        if let Some(request) = request {
+            if !key.starts_with("team:")
+                || uuid::Uuid::parse_str(request)
+                    .ok()
+                    .is_none_or(|id| id.to_string() != request)
+            {
+                return false;
+            }
+        }
         if key.starts_with("observed:") {
             return self.observed_page_request(key, cursor);
         }
@@ -406,13 +425,9 @@ impl TeamsModel {
                 if !valid_cursor(cursor) {
                     return false;
                 }
-                self.selected.insert(key.to_owned(), cursor.to_owned());
                 Some(cursor.to_owned())
             }
-            None => {
-                self.selected.remove(key);
-                None
-            }
+            None => None,
         };
         let read = match key {
             "list" => TeamRead::List { after },
@@ -431,10 +446,27 @@ impl TeamsModel {
                 }
             }
         };
-        if self.queued.len() >= QUEUED || self.queued.contains(&read) {
+        let duplicate = self.queued.contains(&read);
+        if (self.queued.len() >= QUEUED && !duplicate) || (duplicate && request.is_none()) {
             return false;
         }
-        self.queued.push_back(read);
+        match read.after() {
+            Some(after) => {
+                self.selected.insert(key.to_owned(), after.to_owned());
+            }
+            None => {
+                self.selected.remove(key);
+            }
+        }
+        if matches!(read, TeamRead::Queue { .. }) {
+            self.queue_request = request.map(str::to_owned);
+            if let Some((_, parts)) = self.parts.as_mut() {
+                parts.pending_queue_recovery = None;
+            }
+        }
+        if !duplicate {
+            self.queued.push_back(read);
+        }
         true
     }
 
@@ -486,6 +518,9 @@ impl TeamsModel {
             let slot = Slot::of(&read);
             self.in_flight.insert(slot);
             self.issue_phase(slot);
+            if slot == Slot::Queue {
+                self.issued_queue_request = self.queue_request.clone();
+            }
             if slot == Slot::Observed {
                 self.observed_issued = Some(self.observed_generation);
             }
@@ -530,6 +565,9 @@ impl TeamsModel {
         };
         self.in_flight.insert(slot);
         self.issue_phase(slot);
+        if slot == Slot::Queue {
+            self.issued_queue_request = self.queue_request.clone();
+        }
         if slot == Slot::Observed {
             self.observed_issued = Some(self.observed_generation);
         }
@@ -599,6 +637,7 @@ impl TeamsModel {
             }),
             after: parts.queue_after.clone(),
             queue_recovery: parts.queue_recovery.clone(),
+            queue_request: parts.queue_request.clone(),
             ..view::team(status, queue)
         })
     }
@@ -627,10 +666,20 @@ impl TeamsModel {
         let slot = Slot::of(read);
         self.in_flight.remove(&slot);
         let issued = self.issued.remove(&slot);
+        let queue_request = if slot == Slot::Queue {
+            self.issued_queue_request.take()
+        } else {
+            None
+        };
         let key = key_of(read);
         if issued.is_some_and(|issued| issued != self.generation_of(&key)) {
             // A reply of a scope that was retired and followed again: it never
             // touches the scope followed now.
+            return out;
+        }
+        if slot == Slot::Queue && issued.is_some() && queue_request != self.queue_request {
+            // Even the same cursor belongs to a new selection now. An older
+            // read can neither publish rows nor reset the newer selection.
             return out;
         }
         if matches!(read, TeamRead::Observed { .. }) {
@@ -766,6 +815,7 @@ impl TeamsModel {
                     _ => {
                         parts.queue = Some(reply.clone());
                         parts.queue_after = read.after().map(str::to_owned);
+                        parts.queue_request = self.queue_request.clone();
                         if parts.queue_after.is_none() {
                             if let Some(recovery) = parts.pending_queue_recovery.take() {
                                 parts.queue_recovery = Some(recovery);

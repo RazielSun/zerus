@@ -668,6 +668,9 @@ pub struct TeamView {
     /// coalesced away; keep this display-only identity with the recovered page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue_recovery: Option<QueueRecovery>,
+    /// Read-only page selection that produced these queue rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_request: Option<String>,
     /// Cards or stages over a bound were left out.
     pub truncated: bool,
     /// The cursor of the queue's next page, when the reply names one.
