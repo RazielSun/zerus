@@ -112,7 +112,12 @@ fn more_bar(plain: &str) -> Option<(bool, usize)> {
 enum View {
     /// From its `❯` prompt row; `below` rows are out of view under it, and
     /// None when no closing rule or bar shows whether any are (zerus-7cq23).
-    Whole { rows: Vec<String>, first: usize, width: usize, below: Option<usize> },
+    Whole {
+        rows: Vec<String>,
+        first: usize,
+        width: usize,
+        below: Option<usize>,
+    },
     /// A composer taller than its view, under its `↑ N more` bar.
     Scrolled(Scrolled),
 }
@@ -147,9 +152,9 @@ impl Scrolled {
         let Some(layout) = claude_rows(pasted, self.width - GUTTER * 2) else {
             return false;
         };
-        layout.get(self.above..).is_some_and(|layout| {
-            exact_rows(layout, &self.rows, self.first, cursor_x, cursor_y)
-        })
+        layout
+            .get(self.above..)
+            .is_some_and(|layout| exact_rows(layout, &self.rows, self.first, cursor_x, cursor_y))
     }
 }
 
@@ -236,14 +241,31 @@ struct Row {
     cells: usize,
 }
 
-fn exact_rows(layout: &[Row], shown: &[String], first: usize, cursor_x: usize, cursor_y: usize) -> bool {
+fn exact_rows(
+    layout: &[Row],
+    shown: &[String],
+    first: usize,
+    cursor_x: usize,
+    cursor_y: usize,
+) -> bool {
     layout.len() == shown.len()
         && cursor_y + 1 == first + shown.len()
-        && layout.last().is_some_and(|last| cursor_x == GUTTER + last.cells)
-        && layout.iter().zip(shown).all(|(row, shown)| row.text.trim_end() == shown)
+        && layout
+            .last()
+            .is_some_and(|last| cursor_x == GUTTER + last.cells)
+        && layout
+            .iter()
+            .zip(shown)
+            .all(|(row, shown)| row.text.trim_end() == shown)
 }
 
-fn inline_paste(pasted: &str, shown: &[String], first: usize, width: usize, cursor: (usize, usize)) -> bool {
+fn inline_paste(
+    pasted: &str,
+    shown: &[String],
+    first: usize,
+    width: usize,
+    cursor: (usize, usize),
+) -> bool {
     // Claude renders a pasted tab as four spaces.
     let expanded;
     let pasted = if pasted.contains('\t') {
@@ -289,7 +311,8 @@ fn rendered_paste(pasted: &str, rows: &[String], height: usize) -> Option<String
         std::borrow::Cow::Borrowed(pasted)
     } else {
         std::borrow::Cow::Owned(
-            pasted.lines()
+            pasted
+                .lines()
                 .filter(|line| !line.trim().is_empty() && !image_path(line))
                 .collect::<Vec<_>>()
                 .join("\n"),
@@ -300,16 +323,24 @@ fn rendered_paste(pasted: &str, rows: &[String], height: usize) -> Option<String
     // allows two, and taller panes allow three. Hard wrapping alone does not
     // collapse a paste. A final newline counts as an extra logical line.
     let lines = caption.split('\n').count();
-    let can_collapse = lines > height.saturating_sub(9).clamp(1, 3)
-        || caption.encode_utf16().nth(800).is_some();
+    let can_collapse =
+        lines > height.saturating_sub(9).clamp(1, 3) || caption.encode_utf16().nth(800).is_some();
     let collapsed = rest
         .strip_prefix("[Pasted text #")
         .and_then(|marker| marker.strip_suffix(']'))
-        .is_some_and(|marker| marker.split_once(" +").map_or_else(
-            || number(marker) && lines == 1,
-            |(id, count)| number(id) && lines > 1
-                && count.strip_suffix(" lines").and_then(|count| count.parse().ok()) == Some(lines - 1),
-        ));
+        .is_some_and(|marker| {
+            marker.split_once(" +").map_or_else(
+                || number(marker) && lines == 1,
+                |(id, count)| {
+                    number(id)
+                        && lines > 1
+                        && count
+                            .strip_suffix(" lines")
+                            .and_then(|count| count.parse().ok())
+                            == Some(lines - 1)
+                },
+            )
+        });
     if can_collapse && collapsed {
         return Some(shown);
     }
@@ -418,7 +449,11 @@ fn composer_full(agent: &str, screen: &str, cursor_y: usize) -> Option<String> {
                 }
             }
             View::Scrolled(view) => {
-                let below = if view.below > 0 { format!("\n↓ {} more", view.below) } else { String::new() };
+                let below = if view.below > 0 {
+                    format!("\n↓ {} more", view.below)
+                } else {
+                    String::new()
+                };
                 format!("↑ {} more\n{}{below}", view.above, view.rows.join("\n"))
             }
         },
@@ -540,18 +575,38 @@ pub(in crate::state) fn hold_still(terminal: &dyn backend::TerminalBackend, clai
 /// (recognized, not empty, no `Pasting…`), and its text at all. None when
 /// the cursor moved during the read. Inline text settles only when the visible
 /// rows agree with `pasted`; rows out of view below the cursor never settle.
-fn settled(terminal: &dyn backend::TerminalBackend, claim: &backend::InputClaim, pasted: &str, complete: bool) -> Option<(Option<String>, Option<String>)> {
+fn settled(
+    terminal: &dyn backend::TerminalBackend,
+    claim: &backend::InputClaim,
+    pasted: &str,
+    complete: bool,
+) -> Option<(Option<String>, Option<String>)> {
     let (screen, x, y) = frame(terminal, claim)?;
-    let text = if complete { composer_full(claim.agent, &screen, y) } else { composer_text(claim.agent, &screen, y) };
+    let text = if complete {
+        composer_full(claim.agent, &screen, y)
+    } else {
+        composer_text(claim.agent, &screen, y)
+    };
     let text = text.filter(|text| !text.is_empty());
     let rows: Vec<String> = screen.lines().map(plain).collect();
-    let holds = match (claim.agent == "claude").then(|| claude_view(&rows, y)).flatten() {
+    let holds = match (claim.agent == "claude")
+        .then(|| claude_view(&rows, y))
+        .flatten()
+    {
         Some(View::Scrolled(view)) => view.holds(pasted, x, y),
-        Some(View::Whole { rows: shown, first, width, below }) => below == Some(0)
-            && !composer_empty_for_model(claim.agent, &screen, x, y, None)
-            && (inline_paste(pasted, &shown, first, width, (x, y))
-                || rendered_paste(pasted, &shown, rows.len())
-                    .is_some_and(|rendered| inline_paste(&rendered, &shown, first, width, (x, y)))),
+        Some(View::Whole {
+            rows: shown,
+            first,
+            width,
+            below,
+        }) => {
+            below == Some(0)
+                && !composer_empty_for_model(claim.agent, &screen, x, y, None)
+                && (inline_paste(pasted, &shown, first, width, (x, y))
+                    || rendered_paste(pasted, &shown, rows.len()).is_some_and(|rendered| {
+                        inline_paste(&rendered, &shown, first, width, (x, y))
+                    }))
+        }
         None => !composer_empty_for_model(claim.agent, &screen, x, y, None),
     };
     let shown = text.clone().filter(|_| !pasting(&screen) && holds);
@@ -1037,7 +1092,13 @@ mod tests {
         let before = format!("{prefix} original");
         let after = format!("{prefix} changed");
         let rule = "─".repeat(before.len().max(after.len()) + GUTTER * 2);
-        let frame = |text: &str| (format!("{rule}\n❯ {text}\n{rule}\n"), GUTTER + text.len(), 1);
+        let frame = |text: &str| {
+            (
+                format!("{rule}\n❯ {text}\n{rule}\n"),
+                GUTTER + text.len(),
+                1,
+            )
+        };
         let terminal = Frames::new(vec![frame(&after)]);
         assert!(!still_complete(&terminal, &claim(), &before, &before));
         // The displayed composer, not its evidence preview, is the fence.
@@ -1105,22 +1166,43 @@ mod tests {
     #[test]
     fn enter_waits_until_the_pasted_images_settle_in_the_composer() {
         // zerus-iitw8: empty with Pasting… first, then the placeholders.
-        let pasted = format!("/tmp/first.png\n/tmp/second.png\nmessage{}", "\nmore".repeat(35));
+        let pasted = format!(
+            "/tmp/first.png\n/tmp/second.png\nmessage{}",
+            "\nmore".repeat(35)
+        );
         let pasting_frame = (screen("", "Pasting…"), 2, 2);
         let settled = (
             screen(SETTLED, "paste again to expand").replace(&rule(), &"─".repeat(80)),
             GUTTER + SETTLED.len(),
             2,
         );
-        let frames = Frames::new(vec![pasting_frame.clone(), pasting_frame.clone(), pasting_frame, settled.clone()]);
+        let frames = Frames::new(vec![
+            pasting_frame.clone(),
+            pasting_frame.clone(),
+            pasting_frame,
+            settled.clone(),
+        ]);
         let start = Instant::now();
-        assert_eq!(settle(&frames, &claim(), &pasted, soon(3_000)), Ok(SETTLED.into()));
-        assert!(start.elapsed() >= STABLE, "the settled text must hold for {STABLE:?}");
+        assert_eq!(
+            settle(&frames, &claim(), &pasted, soon(3_000)),
+            Ok(SETTLED.into())
+        );
+        assert!(
+            start.elapsed() >= STABLE,
+            "the settled text must hold for {STABLE:?}"
+        );
         // Even a composer settled from the first read holds for the whole window.
         let frames = Frames::new(vec![settled]);
         let start = Instant::now();
-        assert_eq!(settle(&frames, &claim(), &pasted, soon(3_000)), Ok(SETTLED.into()));
-        assert!(start.elapsed() >= STABLE, "entered after {:?}", start.elapsed());
+        assert_eq!(
+            settle(&frames, &claim(), &pasted, soon(3_000)),
+            Ok(SETTLED.into())
+        );
+        assert!(
+            start.elapsed() >= STABLE,
+            "entered after {:?}",
+            start.elapsed()
+        );
     }
 
     // zerus-33caz: Claude Code 2.1.326 screens captured from the private real
@@ -1247,11 +1329,17 @@ mod tests {
         let edited = "Send the original. Extra draft.";
         let frame = |text: &str| (screen(text, ""), GUTTER + text.len(), 2);
         let clean = Frames::new(vec![frame(original)]);
-        assert_eq!(settle(&clean, &claim(), original, soon(1_000)), Ok(original.into()));
+        assert_eq!(
+            settle(&clean, &claim(), original, soon(1_000)),
+            Ok(original.into())
+        );
         assert!(still(&clean, &claim(), original, original));
 
         let changed = Frames::new(vec![frame(edited)]);
-        assert_eq!(settle(&changed, &claim(), original, soon(500)), Err(Some(edited.into())));
+        assert_eq!(
+            settle(&changed, &claim(), original, soon(500)),
+            Err(Some(edited.into()))
+        );
         assert!(!still(&changed, &claim(), original, original));
         assert!(!still(&changed, &claim(), original, edited));
     }
@@ -1261,12 +1349,22 @@ mod tests {
         let long_caption = format!("/tmp/fixture.png\n{}", "x".repeat(801));
         for (original, shown) in [
             ("Send the original.", "[Pasted text #1]"),
-            ("/tmp/fixture.png\nLook at this.", "[Image #1][Pasted text #2]"),
+            (
+                "/tmp/fixture.png\nLook at this.",
+                "[Image #1][Pasted text #2]",
+            ),
             (long_caption.as_str(), "[Pasted text #1]"),
         ] {
-            let captured = format!("{}{}", "\n".repeat(19), screen(shown, "paste again to expand"));
+            let captured = format!(
+                "{}{}",
+                "\n".repeat(19),
+                screen(shown, "paste again to expand")
+            );
             let frames = Frames::new(vec![(captured, GUTTER + shown.len(), 21)]);
-            assert_eq!(settle(&frames, &claim(), original, soon(300)), Err(Some(shown.into())));
+            assert_eq!(
+                settle(&frames, &claim(), original, soon(300)),
+                Err(Some(shown.into()))
+            );
             assert!(!still(&frames, &claim(), original, shown));
         }
     }
