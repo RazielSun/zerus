@@ -365,7 +365,7 @@ impl Reader {
             let value = seed
                 .as_deref()
                 .map(|seed| {
-                    let mut value = Seed::decode(&key, seed)?;
+                    let mut value = model::display_decode(&key, seed)?;
                     value["native_stamp"] = json!(stamp);
                     Ok::<_, anyhow::Error>(value)
                 })
