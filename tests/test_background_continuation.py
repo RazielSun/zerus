@@ -195,26 +195,13 @@ class BackgroundContinuation(unittest.TestCase):
         self.hook(job, token=self.other, **event)
         self.assertEqual(self.saved(self.record_path)["conversation_id"], self.conversation_id)
 
-        rule = "─" * 34
-
-        def frame(text):
-            return f"\x1b[2J\x1b[25;1H{rule}\r\n❯ {text}\r\n{rule}\x1b[26;{3 + len(text)}H"
-
         self.background(self.conversation_id, window=self.record, pid=job)
-        self.screen(frame(""), "2:25")
-        (self.root / "replies").write_text(json.dumps([[b"/clear".hex(), frame("/clear")]]))
-        request = dict(request_id=str(uuid.uuid4()), expected_run_id=self.run_id,
-                       expected_conversation_id=self.conversation_id)
-
-        def clear_context():
-            return subprocess.run([str(test_input.HGS), "clear-context", self.name, "--json"],
-                                  env=self.env, input=json.dumps(request), text=True,
-                                  capture_output=True, timeout=12)
+        request = self.prepare_clear()
 
         if not expects_start:
             # Missing the original hook cannot authorize a later change, even
             # when the same held Claude process emits it.
-            result = clear_context()
+            result = self.clear_context(request)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)["status"], "submitted")
             self.assertEqual(self.received(), b"/clear\r")
@@ -243,7 +230,7 @@ class BackgroundContinuation(unittest.TestCase):
             dict(argv=[sys.executable, str(child)], env=child_env)))
 
         with ThreadPoolExecutor(max_workers=1) as workers:
-            clear = workers.submit(clear_context)
+            clear = workers.submit(self.clear_context, request)
             self.wait_for(lambda: self.received().endswith(b"\r") or clear.done())
             if clear.done():
                 self.fail(f"Clear ended before its hook: {clear.result()}")
@@ -277,6 +264,56 @@ class BackgroundContinuation(unittest.TestCase):
                   tool_input=dict(command="true"))
         own = self.saved(self.record_path)
         self.assertEqual((own["activity"], own["phase"]), ("busy", "tool"))
+
+    def prepare_clear(self):
+        rule = "─" * 34
+
+        def frame(text):
+            return f"\x1b[2J\x1b[25;1H{rule}\r\n❯ {text}\r\n{rule}\x1b[26;{3 + len(text)}H"
+
+        self.screen(frame(""), "2:25")
+        (self.root / "replies").write_text(json.dumps([[b"/clear".hex(), frame("/clear")]]))
+        return dict(request_id=str(uuid.uuid4()), expected_run_id=self.run_id,
+                    expected_conversation_id=self.conversation_id)
+
+    def clear_context(self, request):
+        return subprocess.run([str(test_input.HGS), "clear-context", self.name, "--json"],
+                              env=self.env, input=json.dumps(request), text=True,
+                              capture_output=True, timeout=12)
+
+    def test_clear_finalization_observes_a_binding_committed_across_the_timeout(self):
+        import fcntl
+
+        self.background(self.conversation_id, window=self.record)
+        request = self.prepare_clear()
+        receipt = self.state / "clear_receipts" / (request["request_id"] + ".json")
+        new = str(uuid.uuid4())
+        transcript = self.transcript(new)
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            clear = workers.submit(self.clear_context, request)
+            self.wait_for(lambda: self.received().endswith(b"\r") or clear.done())
+            self.assertEqual(self.received(), b"/clear\r")
+
+            # Model an admitted SessionStart paused under Root just before
+            # committing its binding. Dispatch must wait for that write even
+            # when the observation window ends while the hook holds Root.
+            with (self.state / ".lock").open("rb") as root_lock:
+                fcntl.flock(root_lock, fcntl.LOCK_EX)
+                current = self.saved(self.record_path)
+                entered_at = current["clear_context_request"]["background_clear"]["entered_at"]
+                self.assertEqual(self.saved(receipt)["status"], "in_progress")
+                time.sleep(max(0, entered_at + 4.25 - time.time()))
+                self.assertFalse(clear.done())
+                current.update(conversation_id=new, transcript=transcript)
+                current.pop("clear_context_request")
+                staged = self.record_path.with_suffix(".fixture")
+                staged.write_text(json.dumps(current))
+                staged.replace(self.record_path)
+            result = clear.result(timeout=12)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["status"], "confirmed")
+        self.assertEqual(json.loads(result.stdout), self.saved(receipt))
 
     def test_a_session_sent_to_the_background_keeps_its_conversation(self):
         new = str(uuid.uuid4())

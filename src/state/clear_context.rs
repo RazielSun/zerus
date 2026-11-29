@@ -775,38 +775,41 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     let uncertain =
         |e: String| format!("Clear delivery uncertain: {e}. Check Terminal before retrying");
     result.map_err(uncertain)?;
-    let status = (|| -> Result<&str> {
+    let receipt = (|| -> Result<Value> {
         let deadline = Instant::now() + CLEAR_OBSERVATION;
         loop {
-            let mut current = read(name)?;
-            if current["run_id"] != record["run_id"] || current["pid"] != record["pid"] {
-                return Ok("submitted");
-            }
-            if !string(&current, "conversation_id").is_empty()
-                && current["conversation_id"] != record["conversation_id"]
             {
-                return Ok("confirmed");
-            }
-            {
+                // A hook that already holds Root gets to finish before we
+                // classify its result. Once submitted is published here, no
+                // later background hook can still see in_progress.
                 let _guard = lock(None)?;
-                current = read(name)?;
-                if current["run_id"] == record["run_id"]
-                    && current["pid"] == record["pid"]
-                    && (observe_terminal(&mut current).unwrap_or(false) || awaiting_start(&current))
-                {
-                    return Ok("confirmed");
+                let mut current = read(name)?;
+                let status =
+                    if current["run_id"] != record["run_id"] || current["pid"] != record["pid"] {
+                        Some("submitted")
+                    } else if (!string(&current, "conversation_id").is_empty()
+                        && current["conversation_id"] != record["conversation_id"])
+                        || observe_terminal(&mut current).unwrap_or(false)
+                        || awaiting_start(&current)
+                    {
+                        Some("confirmed")
+                    } else if Instant::now() >= deadline {
+                        Some("submitted")
+                    } else {
+                        None
+                    };
+                if let Some(status) = status {
+                    let receipt = json!({"request_id": request.request_id, "name": name,
+                        "run_id": request.expected_run_id,
+                        "conversation_id": request.expected_conversation_id, "status": status});
+                    atomic(&path, &receipt.to_string())?;
+                    return Ok(receipt);
                 }
-            }
-            if Instant::now() >= deadline {
-                return Ok("submitted");
             }
             std::thread::sleep(Duration::from_millis(80));
         }
     })()
     .map_err(uncertain)?;
-    let receipt=json!({"request_id":request.request_id,"name":name,"run_id":request.expected_run_id,
-        "conversation_id":request.expected_conversation_id,"status":status});
-    atomic(&path, &receipt.to_string()).map_err(uncertain)?;
     println!("{receipt}");
     Ok(0)
 }
