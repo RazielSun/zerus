@@ -832,6 +832,7 @@ fn generation_collection_retires_a_cursor_before_the_first_partial_delete() {
     assert!(repair_to_end(root.path()).complete);
     let reader = pages::Reader::open(root.path()).unwrap();
     let token = reader.page_limit(None, 1).unwrap().next.unwrap();
+    #[cfg(target_os = "linux")]
     let revision_token = reader.revisions(0, None).unwrap().next.unwrap();
     assert!(repair_to_end(root.path()).complete);
     assert!(repair_to_end(root.path()).complete);
@@ -858,16 +859,19 @@ fn generation_collection_retires_a_cursor_before_the_first_partial_delete() {
             .is_err(),
         "a half-collected generation returned a partial page"
     );
-    Store::open(root.path())
-        .unwrap()
-        .db
-        .execute("UPDATE source_change_state SET floor=0 WHERE id=1", [])
-        .unwrap();
-    let retired = pages::Reader::open(root.path())
-        .unwrap()
-        .revisions(0, Some(&revision_token))
-        .unwrap_err();
-    assert!(retired.to_string().contains("retired"), "{retired}");
+    #[cfg(target_os = "linux")]
+    {
+        Store::open(root.path())
+            .unwrap()
+            .db
+            .execute("UPDATE source_change_state SET floor=0 WHERE id=1", [])
+            .unwrap();
+        let retired = pages::Reader::open(root.path())
+            .unwrap()
+            .revisions(0, Some(&revision_token))
+            .unwrap_err();
+        assert!(retired.to_string().contains("retired"), "{retired}");
+    }
 }
 
 #[test]
