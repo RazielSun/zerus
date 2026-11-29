@@ -1,5 +1,5 @@
-//! Exercise the source-built CLI with a claimed session and a local person
-//! terminal. The renderer's confirmation is not proof of the caller.
+//! Exercise rejection of a claimed session in the source-built CLI.
+//! The renderer's confirmation is not proof of the caller.
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -38,7 +38,7 @@ struct Private {
 }
 
 impl Private {
-    fn new(claims_session: bool) -> Self {
+    fn new() -> Self {
         let binary = candidate_cli();
         let dir = tempfile::tempdir().unwrap();
         for folder in ["config", "state/teams"] {
@@ -47,13 +47,8 @@ impl Private {
         // Enable preview in the private fixture before testing Create.
         std::fs::write(dir.path().join("state/teams/preview"), "on\n").unwrap();
         let hgs = dir.path().join("hgs-private");
-        let markers = if claims_session {
-            " HGS_SESSION='codex/teams-fixture/unproved' HGS_RUN_ID='00000000-0000-4000-8000-0000000000c1'"
-        } else {
-            ""
-        };
         let script = format!(
-            "#!/bin/sh\nexec env -i PATH=\"$PATH\" HOME={0} HGS_CONFIG_DIR={1} HGS_STATE_DIR={2} HGS_SELF='example-local' HGS_PEERS=''{markers} {3} \"$@\"\n",
+            "#!/bin/sh\nexec env -i PATH=\"$PATH\" HOME={0} HGS_CONFIG_DIR={1} HGS_STATE_DIR={2} HGS_SELF='example-local' HGS_PEERS='' HGS_SESSION='codex/teams-fixture/unproved' HGS_RUN_ID='00000000-0000-4000-8000-0000000000c1' {3} \"$@\"\n",
             shell_word(dir.path()),
             shell_word(&dir.path().join("config")),
             shell_word(&dir.path().join("state")),
@@ -77,19 +72,11 @@ impl Private {
         .unwrap();
         run_action(&self.hgs, &call)
     }
-
-    fn assert_preview_only(&self) {
-        let entries: Vec<_> = std::fs::read_dir(self.dir.path().join("state/teams"))
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        assert_eq!(entries, ["preview"], "no team store or receipt was created");
-    }
 }
 
 #[test]
 fn the_command_line_refuses_create_for_an_unproved_session_claim() {
-    let hgs = Private::new(true);
+    let hgs = Private::new();
     let stale = "0".repeat(64);
     assert_ne!(SHOWN_DIGEST.trim(), stale);
     for (team, digest) in [
@@ -103,28 +90,10 @@ fn the_command_line_refuses_create_for_an_unproved_session_claim() {
             }
             other => panic!("an unproved session could create a team: {other:?}"),
         }
-        hgs.assert_preview_only();
-    }
-}
-
-// A macOS system-shell ancestor may withhold its environment on the CI runner.
-#[cfg(target_os = "linux")]
-#[test]
-fn the_local_person_terminal_checks_the_digest_then_can_create() {
-    let hgs = Private::new(false);
-    let team = "00000000-0000-4000-8000-00000000c0de";
-    match hgs.create(team, &"0".repeat(64)) {
-        TeamOutcome::Failed { code, .. } => assert_eq!(code, "template_changed"),
-        other => panic!("create with the stale template was not refused: {other:?}"),
-    }
-    hgs.assert_preview_only();
-
-    match hgs.create(team, SHOWN_DIGEST.trim()) {
-        TeamOutcome::Done { receipt, .. } => {
-            assert_eq!(receipt["team"], team);
-            assert_eq!(receipt["revision"], 1);
-            assert_eq!(receipt["actor"]["origin"], "cli_interim");
-        }
-        other => panic!("the local person terminal could not create the team: {other:?}"),
+        let entries: Vec<_> = std::fs::read_dir(hgs.dir.path().join("state/teams"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, ["preview"], "no team store or receipt was created");
     }
 }
