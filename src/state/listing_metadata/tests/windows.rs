@@ -352,3 +352,15 @@ fn manual_opt_in_cannot_qualify_a_native_feed_or_namespace_durability() {
     );
     assert!(!root.path().join("listing-metadata/index.sqlite3").exists());
 }
+
+#[test]
+fn verification_rechecks_the_fresh_named_private_file() {
+    let root = fixture();
+    let store = Store::open(root.path()).unwrap();
+    let index = root.path().join("listing-metadata/index.sqlite3");
+    let alias = root.path().join("listing-metadata/linked.sqlite3");
+    fs::hard_link(&index, &alias).unwrap();
+    assert!(store.verify().is_err());
+    fs::remove_file(alias).unwrap();
+    store.verify().unwrap();
+}

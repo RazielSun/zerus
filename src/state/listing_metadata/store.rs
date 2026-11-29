@@ -50,7 +50,7 @@ pub(super) struct Store {
     dir: Directory,
     object: (u64, u64),
     #[cfg(windows)]
-    file: File,
+    _file: File,
     _gate: Option<File>,
 }
 /// Only this exact failure precedes every native-feed read in a repair step.
@@ -188,7 +188,7 @@ impl Store {
             dir,
             object: (object.device, object.inode),
             #[cfg(windows)]
-            file,
+            _file: file,
             _gate: Some(gate),
         };
         store.verify()?;
@@ -263,7 +263,7 @@ impl Store {
             dir,
             object: (object.device, object.inode),
             #[cfg(windows)]
-            file,
+            _file: file,
             _gate: None,
         };
         store.verify()?;
@@ -281,7 +281,10 @@ impl Store {
         #[cfg(unix)]
         let at = index_metadata(&self.dir)?.ok_or_else(index_pending)?.0;
         #[cfg(windows)]
-        let at = crate::platform::FileIdentity::of(&self.file)?;
+        let at = {
+            let current = checked(self.dir.read_private("index.sqlite3"))?;
+            crate::platform::FileIdentity::of(&current)?
+        };
         anyhow::ensure!(
             self.object()? == (at.device, at.inode),
             "Display index namespace changed"
