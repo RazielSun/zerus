@@ -1,10 +1,28 @@
 import { batch, createSignal, onCleanup, onMount, Show } from "solid-js";
 import { claudeGateway, inTauri, pickLocalFolder, type ClaudeGatewayView } from "../../../bridge";
-import { tr } from "../../../i18n";
+import { tr, trNoop } from "../../../i18n";
 import { TextInput } from "../../lib/TextField";
 import { Actions, Group, Row, SectionHead, ToggleRow } from "./ui";
 
 const MODEL = /^codex\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/;
+
+function gatewayError(reason: unknown): string {
+  const source = String(reason);
+  switch (source) {
+    case "Choose an existing local folder for the test session.":
+      return tr("Choose an existing local folder for the test session.");
+    case "OmniRoute settings could not read the local hgs.":
+      return tr("OmniRoute settings could not read the local hgs.");
+    case "Refresh the OmniRoute settings to verify their current state.":
+      return tr("Refresh the OmniRoute settings to verify their current state.");
+    case "Update the local hgs to use OmniRoute settings.":
+      return tr("Update the local hgs to use OmniRoute settings.");
+    case "Launch was not confirmed. Check Sessions before trying again.":
+      return tr("Launch was not confirmed. Check Sessions before trying again.");
+    default:
+      return source;
+  }
+}
 
 export function ClaudeGatewaySection() {
   const [view, setView] = createSignal<ClaudeGatewayView>();
@@ -41,7 +59,7 @@ export function ClaudeGatewaySection() {
     catch (reason) {
       if (active) {
         setView(undefined);
-        setMessage(tr(String(reason)));
+        setMessage(gatewayError(reason));
       }
     } finally {
       if (active) setBusy(false);
@@ -76,7 +94,7 @@ export function ClaudeGatewaySection() {
       if (!active || !directory || view()?.profile?.revision !== revision) return;
       const launch_id = crypto.randomUUID();
       const reply = await claudeGateway({ op: "launch", revision, directory, launch_id });
-      if (reply.launch_id !== launch_id) throw tr("Launch was not confirmed. Check Sessions before trying again.");
+      if (reply.launch_id !== launch_id) throw "Launch was not confirmed. Check Sessions before trying again.";
       if (active) setMessage(tr("Test session requested. Check Sessions for its startup status."));
     });
   };
@@ -104,15 +122,15 @@ export function ClaudeGatewaySection() {
   };
 
   return <>
-    <SectionHead title="Claude Code backend" intro={tr("Use a separately installed OmniRoute on this computer for a disposable Claude Code session.")} />
+    <SectionHead title={trNoop("Claude Code backend")} intro={tr("Use a separately installed OmniRoute on this computer for a disposable Claude Code session.")} />
     <Group>
       <p role="status" aria-live="polite">{state()} <Show when={hint()}><span class="set-hint">{hint()}</span></Show></p>
-      <ToggleRow label="Enable OmniRoute test sessions" checked={enabled()} onChange={setEnabled} disabled={busy() || !view()} />
-      <Row label="Loopback port" for="omniroute-port" disabled={busy() || !view()}>
+      <ToggleRow label={trNoop("Enable OmniRoute test sessions")} checked={enabled()} onChange={setEnabled} disabled={busy() || !view()} />
+      <Row label={trNoop("Loopback port")} for="omniroute-port" disabled={busy() || !view()}>
         <TextInput id="omniroute-port" class="field mono" inputmode="numeric" maxLength={5}
           value={port()} disabled={busy() || !view()} onInput={(e) => setPort(e.currentTarget.value)} />
       </Row>
-      <Row label="Exact Codex model ID" for="omniroute-model" disabled={busy() || !view()}>
+      <Row label={trNoop("Exact Codex model ID")} for="omniroute-model" disabled={busy() || !view()}>
         <TextInput id="omniroute-model" class="field mono" placeholder="codex/<model>" maxLength={102}
           spellcheck={false} value={model()} disabled={busy() || !view()} onInput={(e) => setModel(e.currentTarget.value)} />
       </Row>
