@@ -228,6 +228,16 @@ class ListingIndex(unittest.TestCase):
         self.assertFalse((self.state/'listing-metadata/certified/index.sqlite3').exists())
         self.assertFalse(json.loads(self.call('listing-index','status','--json').stdout)['enabled'])
 
+    def test_first_rename_after_qualified_setup(self):
+        record, _ = self.saved(1)
+        self.assertFalse((self.state / 'renames').exists())
+        self.ready()
+        self.assertTrue((self.state / 'renames').is_dir())
+        renamed = self.call('rename', record['name'], 'codex/example/renamed')
+        self.assertEqual(renamed.returncode, 0, renamed.stderr)
+        body = self.complete()
+        self.assertEqual([row['name'] for row in body['sessions']], ['codex/example/renamed'])
+
     def test_an_unrelated_canonical_writer_still_refuses_the_listing(self):
         self.saved(1)
         self.ready()

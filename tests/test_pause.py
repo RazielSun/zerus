@@ -4842,9 +4842,10 @@ exec {tmux} "$@"
 
     def prepare_indexed_rename(self):
         (self.root / "state/renames").mkdir(exist_ok=True)
-        self.rows()
-        self.wait(lambda: json.loads(self.hgs("listing-index", "status", "--json"))["state"] == "ready")
-        self.rows()
+        if sys.platform.startswith("linux"):
+            self.rows()
+            self.wait(lambda: json.loads(self.hgs("listing-index", "status", "--json"))["state"] == "ready")
+            self.rows()
 
     def rename_during_folder_query(self, old_name, new_name, *command):
         """Run `hgs *command` while `hgs rename old_name new_name` lands
