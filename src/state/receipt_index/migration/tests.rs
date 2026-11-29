@@ -361,7 +361,9 @@ fn windows_short_advances_handoff_incomplete_discovery_to_one_retained_walk() {
     let wakeups = std::cell::Cell::new(0);
     let wake = |requested: &Path| {
         assert_eq!(requested, state);
-        assert!(try_guard(&state.join("receipt-index-worker.lock")).unwrap().is_some());
+        assert!(try_guard(&state.join("receipt-index-worker.lock"))
+            .unwrap()
+            .is_some());
         wakeups.set(wakeups.get() + 1);
     };
     assert!(!advance_with(state, Duration::ZERO, true, wake).unwrap());
