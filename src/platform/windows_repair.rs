@@ -24,11 +24,12 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
-    DeleteAce, GetAce, GetLengthSid, InitializeSecurityDescriptor, IsWellKnownSid,
+    AclSizeInformation, DeleteAce, GetAce, GetAclInformation, GetLengthSid,
+    GetSecurityDescriptorControl, InitializeSecurityDescriptor, IsWellKnownSid,
     SetSecurityDescriptorControl, SetSecurityDescriptorDacl, WinBuiltinAdministratorsSid,
     WinCreatorOwnerRightsSid, WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
-    DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-    PSID, SECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
+    ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, SECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
@@ -163,8 +164,8 @@ fn repair_private_with(
         ));
     }
     before_write(parent, name);
-    // Check the current DACL on the exact write handle, preserving the owner's
-    // existing mask and every deny ACE. Holding the name is separate evidence.
+    // Narrow this snapshot on the exact write handle. Windows does not make
+    // the query and write atomic with independently authorized ACL edits.
     let current = security(&writer)?;
     if current.owner.as_deref() != Some(user) {
         return Ok(PrivateRepair::Refused(
@@ -192,21 +193,45 @@ fn repair_private_with(
             "its permissions could not be changed ({error})"
         )));
     }
-    let private = if directory {
-        verify_private_directory(&writer)?
-    } else {
-        verify_private_file(&writer)?
-    };
-    if !private {
-        return Ok(PrivateRepair::Refused(
-            "it is still open after the repair".into(),
-        ));
+    if let Some(refusal) = verify_narrowing(&writer, directory, &current) {
+        return Ok(refusal);
     }
     let grants = removed
         .into_iter()
         .map(|(_, sid)| account_label(&sid))
         .collect();
     Ok(PrivateRepair::Repaired(grants))
+}
+
+fn verify_narrowing(
+    file: &fs::File,
+    directory: bool,
+    intended: &EntrySecurity,
+) -> Option<PrivateRepair> {
+    let private = if directory {
+        verify_private_directory(file)
+    } else {
+        verify_private_file(file)
+    };
+    let verified = private.and_then(|private| {
+        if !private {
+            return Ok(false);
+        }
+        let written = security(file)?;
+        Ok(written.owner == intended.owner
+            && !written.dacl.is_null()
+            && written.dacl_is_protected()?
+            && written.ace_bytes()? == intended.ace_bytes()?)
+    });
+    match verified {
+        Ok(true) => None,
+        Ok(false) => Some(PrivateRepair::Unverified(
+            "the permissions after repair differ from the intended narrowed DACL".into(),
+        )),
+        Err(error) => Some(PrivateRepair::Unverified(format!(
+            "the permissions could not be verified after repair ({error})"
+        ))),
+    }
 }
 
 fn set_object_dacl(file: &fs::File, dacl: *mut ACL) -> io::Result<()> {
@@ -290,7 +315,7 @@ fn check_ancestor(file: &fs::File) -> io::Result<()> {
 struct EntrySecurity {
     owner: Option<Vec<u8>>,
     dacl: *mut ACL,
-    _descriptor: Descriptor,
+    descriptor: Descriptor,
 }
 
 fn security(file: &fs::File) -> io::Result<EntrySecurity> {
@@ -321,7 +346,7 @@ fn security(file: &fs::File) -> io::Result<EntrySecurity> {
     Ok(EntrySecurity {
         owner,
         dacl,
-        _descriptor: descriptor,
+        descriptor,
     })
 }
 
@@ -339,6 +364,46 @@ fn dacl_bytes(file: &fs::File) -> io::Result<Vec<u8>> {
 }
 
 impl EntrySecurity {
+    fn dacl_is_protected(&self) -> io::Result<bool> {
+        let mut control = 0;
+        let mut revision = 0;
+        if unsafe { GetSecurityDescriptorControl(self.descriptor.0, &mut control, &mut revision) }
+            == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(control & SE_DACL_PROTECTED != 0)
+    }
+
+    fn ace_bytes(&self) -> io::Result<&[u8]> {
+        let mut size = ACL_SIZE_INFORMATION::default();
+        let header = std::mem::size_of::<ACL>();
+        // Compare the ordered ACEs. Windows can discard free space in the ACL.
+        if unsafe {
+            GetAclInformation(
+                self.dacl,
+                std::ptr::addr_of_mut!(size).cast(),
+                std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+                AclSizeInformation,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let used = size.AclBytesInUse as usize;
+        if used < header || used > unsafe { (*self.dacl).AclSize as usize } {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the size of the installed access rules is invalid",
+            ));
+        }
+        Ok(
+            unsafe {
+                std::slice::from_raw_parts(self.dacl.cast::<u8>().add(header), used - header)
+            },
+        )
+    }
+
     /// The positions of ordinary allow ACEs the leaf grants to another SID.
     /// Unknown effective entries may encode denial, so do not rewrite them.
     fn foreign_grants(&self, user: &[u8]) -> io::Result<Vec<(u32, Vec<u8>)>> {
@@ -453,9 +518,7 @@ mod tests {
     use windows_sys::Win32::Security::Authorization::{
         SetEntriesInAclW, SetSecurityInfo, EXPLICIT_ACCESS_W, SET_ACCESS, TRUSTEE_IS_SID, TRUSTEE_W,
     };
-    use windows_sys::Win32::Security::{
-        CreateWellKnownSid, GetSecurityDescriptorControl, NO_INHERITANCE,
-    };
+    use windows_sys::Win32::Security::{CreateWellKnownSid, NO_INHERITANCE};
     use windows_sys::Win32::Storage::FileSystem::{
         DELETE, FILE_ADD_FILE, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_SHARE_DELETE,
         FILE_SHARE_WRITE,
@@ -475,16 +538,10 @@ mod tests {
     }
 
     fn dacl_is_protected(path: &Path) -> bool {
-        let security = security(&open_for_acl(path)).unwrap();
-        let mut control = 0;
-        let mut revision = 0;
-        assert_ne!(
-            unsafe {
-                GetSecurityDescriptorControl(security._descriptor.0, &mut control, &mut revision)
-            },
-            0
-        );
-        control & SE_DACL_PROTECTED != 0
+        security(&open_for_acl(path))
+            .unwrap()
+            .dacl_is_protected()
+            .unwrap()
     }
 
     fn icacls(path: &Path, args: &[&str]) {
@@ -819,6 +876,28 @@ mod tests {
             data_writer().unwrap_err().kind(),
             io::ErrorKind::PermissionDenied
         );
+    }
+
+    #[test]
+    fn readback_refuses_a_different_dacl_even_if_it_is_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = folder_with_repairable_grant(dir.path());
+        assert!(matches!(
+            repair_private(&folder, Private::Directory).unwrap(),
+            PrivateRepair::Repaired(_)
+        ));
+        let file = open_for_acl(&folder);
+        let intended = security(&file).unwrap();
+        assert_eq!(verify_narrowing(&file, true, &intended), None);
+
+        let user = sid_string(current_user().unwrap());
+        icacls(&folder, &["/grant:r", &format!("*{user}:RX")]);
+        assert!(verify_private_directory(&file).unwrap());
+        assert!(security(&file).unwrap().dacl_is_protected().unwrap());
+        assert!(matches!(
+            verify_narrowing(&file, true, &intended),
+            Some(PrivateRepair::Unverified(reason)) if reason.contains("intended narrowed DACL")
+        ));
     }
 
     #[test]

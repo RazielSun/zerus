@@ -383,6 +383,9 @@ pub enum PrivateRepair {
     /// The entry stays as it is: owned by another account, a link or reparse
     /// point, the wrong kind of entry, or not closable by this user.
     Refused(String),
+    /// A DACL write completed, but its exact result could not be confirmed.
+    #[cfg(windows)]
+    Unverified(String),
 }
 
 /// Why a bounded child process gave no result.

@@ -835,7 +835,14 @@ pub fn install_bound(
     // much access (Codex's read grant on `~/.local`) is made private in place,
     // under the install lock, before a binding is published in it. Another
     // owner, a link or a reparse point stays as it is and the binding is refused.
-    let _ = platform::repair_private(&layout.images, platform::Private::Directory);
+    let repair = platform::repair_private(&layout.images, platform::Private::Directory);
+    #[cfg(windows)]
+    if let Ok(platform::PrivateRepair::Unverified(reason)) = repair {
+        // A private-looking folder alone cannot settle an uncertain ACL write.
+        return Err(at(&layout.images)(io::Error::other(reason)));
+    }
+    #[cfg(not(windows))]
+    drop(repair);
     let frontend = bind(layout, &mut |binding, commit| {
         publish_frontend(layout, binding, commit)
     })?;

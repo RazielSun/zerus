@@ -26,7 +26,8 @@ pub(super) fn prepare(config: &Config, location: &Location) -> Result<()> {
             match crate::platform::repair_private(path, crate::platform::Private::Directory) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Ok(crate::platform::PrivateRepair::Private | crate::platform::PrivateRepair::Repaired(_)) => {}
-                Ok(crate::platform::PrivateRepair::Refused(why)) => {
+                Ok(crate::platform::PrivateRepair::Refused(why)
+                    | crate::platform::PrivateRepair::Unverified(why)) => {
                     anyhow::bail!("desktop folders must be private directories: {} ({why})", path.display())
                 }
                 Err(error) => return Err(error.into()),
