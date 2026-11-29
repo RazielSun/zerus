@@ -65,25 +65,30 @@ pub fn repair_private(path: &Path, kind: Private) -> io::Result<PrivateRepair> {
             .open(path)
     };
     let user = current_user().ok_or_else(|| io::Error::other("this user's identity is unavailable"))?;
-    // Pinned, verified parent custody: the leaf path resolves through a parent
-    // that could be renamed or replaced by a junction between the read and the
-    // write. Open the parent itself (never following a link) and verify it is a
-    // real directory this user owns and no other account can change; the handle
-    // stays open across the write so the route cannot be swapped. No delete
-    // sharing: a held parent cannot be renamed or replaced under the leaf.
-    let parent_path = path.parent().ok_or_else(|| io::Error::other("the entry has no parent directory"))?;
-    let parent = fs::OpenOptions::new()
-        .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-        .open(parent_path)?;
-    let parent_info = file_information(&parent)?;
-    if parent_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Ok(PrivateRepair::Refused("its parent is a link or reparse point".into()));
+    // Pinned, verified retained ancestry: FILE_FLAG_OPEN_REPARSE_POINT only
+    // rejects a reparse point at the last path component, so open and hold
+    // every ancestor directory, outermost first, never following a link, with
+    // no delete sharing. A held ancestor cannot be renamed or replaced under
+    // the leaf, and the leaf string path is therefore stable for its opens.
+    let mut ancestry = Vec::new();
+    let mut ancestor = path.parent();
+    while let Some(dir) = ancestor {
+        let handle = fs::OpenOptions::new()
+            .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(dir)?;
+        let info = file_information(&handle)?;
+        if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Ok(PrivateRepair::Refused("an ancestor is a link or reparse point".into()));
+        }
+        if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+            return Ok(PrivateRepair::Refused("an ancestor is not a folder".into()));
+        }
+        ancestry.push(handle);
+        ancestor = dir.parent();
     }
-    if parent_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
-        return Ok(PrivateRepair::Refused("its parent is not a folder".into()));
-    }
+    let parent = ancestry.first().ok_or_else(|| io::Error::other("the entry has no parent directory"))?;
     let (parent_owner, _) = security(parent.as_raw_handle() as HANDLE, user)?;
     if parent_owner.as_deref() != Some(user) {
         return Ok(PrivateRepair::Refused(format!(
@@ -91,7 +96,7 @@ pub fn repair_private(path: &Path, kind: Private) -> io::Result<PrivateRepair> {
             parent_owner.as_deref().map(account_label).unwrap_or_else(|| "no account".into())
         )));
     }
-    if !verify_guarded_directory(&parent)? {
+    if !verify_guarded_directory(parent)? {
         return Ok(PrivateRepair::Refused("another account can change a folder above the entry".into()));
     }
     // Looked at first through a handle that changes nothing.
@@ -381,6 +386,25 @@ mod tests {
         fs::create_dir(&child).unwrap();
         assert!(matches!(
             repair_private(&child, Private::Directory).unwrap(),
+            PrivateRepair::Refused(_)
+        ));
+    }
+
+    #[test]
+    fn a_reparse_ancestor_above_the_immediate_parent_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        fs::create_dir(&real).unwrap();
+        let middle = real.join("middle");
+        fs::create_dir(&middle).unwrap();
+        // The route to the leaf traverses `junction` as a higher ancestor,
+        // above the immediate parent `middle`.
+        let junction = dir.path().join("junction");
+        std::os::windows::fs::symlink_dir(&real, &junction).unwrap();
+        let leaf = junction.join("middle").join("state");
+        fs::create_dir(&leaf).unwrap();
+        assert!(matches!(
+            repair_private(&leaf, Private::Directory).unwrap(),
             PrivateRepair::Refused(_)
         ));
     }
