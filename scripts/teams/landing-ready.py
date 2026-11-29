@@ -105,6 +105,7 @@ class Evidence:
 class Git:
     def __init__(self, repo, budget):
         self.repo, self.budget = Path(repo).resolve(strict=True), budget
+        self.admit_root()
         self.environment = {key: value for key, value in os.environ.items()
                             if key.upper() in GIT_ENVIRONMENT}
         self.environment.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
@@ -116,6 +117,22 @@ class Git:
         require(root.endswith(b"\n")
                 and Path(os.fsdecode(root[:-1])).resolve(strict=True) == self.repo,
                 "Select the actual Git worktree root, never an enclosing checkout discovered from a subdirectory.")
+
+    def admit_root(self):
+        # Reject discovery before selecting or launching any executable. A
+        # nested path must not admit tools from its enclosing candidate root.
+        marker = self.repo / ".git"
+        try:
+            info = marker.lstat()
+        except OSError as error:
+            raise Refused("Select the actual Git worktree root with its own .git directory or gitfile.") from error
+        if stat.S_ISDIR(info.st_mode):
+            return
+        with contextlib.ExitStack() as stack:
+            raw = Evidence(marker, 4096, self.budget, stack).read(keep=True)
+        require(raw.startswith(b"gitdir: ") and raw.endswith(b"\n")
+                and raw.count(b"\n") == 1 and len(raw[8:].strip()) > 0 and b"\0" not in raw,
+                "Select the actual Git worktree root with an ordinary worktree gitfile.")
 
     def find_executable(self):
         # Resolve an absolute installed tool, without Windows' implicit CWD

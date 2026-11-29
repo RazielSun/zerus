@@ -124,9 +124,11 @@ python3 -I "$landing_checker" \
 ```
 
 The selected repository must be the actual Git worktree root, not a subdirectory
-from which Git discovers an enclosing checkout. The read-only check requires the
-source to contain the pinned main, original
-report and integration commits. It compares the selected literal main ref before
+from which Git discovers an enclosing checkout. Before selecting or launching
+Git, the checker requires that root's own `.git` directory or bounded regular
+worktree gitfile; Git then confirms the exact root. The read-only check requires
+the source to contain the pinned main, original report and integration commits.
+It compares the selected literal main ref before
 and after validation. Stale main refuses, including a change during the read.
 It checks each successful member gate record's exact source/main tuple, package
 coverage and log hash. Original evidence descriptors stay held through final

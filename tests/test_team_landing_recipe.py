@@ -249,6 +249,26 @@ class LandingRecipe(unittest.TestCase):
         with self.assertRaisesRegex(READY.Refused, "actual Git worktree root"):
             READY.check(self.repo / "component", self.manifest, self.logs, self.expected)
 
+    @unittest.skipIf(os.name == "nt", "Private executable canary uses a POSIX shebang")
+    def test_a_refused_nested_selection_never_starts_enclosing_candidate_tooling(self):
+        marker = self.root / "candidate-git-started"
+        binary = self.repo / "bin/git"
+        binary.parent.mkdir()
+        binary.write_text(f"#!{sys.executable}\nfrom pathlib import Path\nPath({str(marker)!r}).write_text('started')\nraise SystemExit(1)\n")
+        binary.chmod(0o700)
+        with patch.dict(os.environ, {"PATH": str(binary.parent) + os.pathsep + os.environ["PATH"]}):
+            with self.assertRaises(READY.Refused):
+                READY.check(self.repo / "component", self.manifest, self.logs, self.expected)
+        self.assertFalse(marker.exists(), "A refused nested selection executed the enclosing candidate's Git")
+
+    def test_a_linked_worktree_gitfile_is_admitted_as_its_own_root(self):
+        worktree = self.root / "member-worktree"
+        self.git("worktree", "add", "--detach", str(worktree), self.source)
+        self.assertTrue((worktree / ".git").is_file())
+        result = READY.check(worktree, self.manifest, self.logs, self.expected)
+        self.assertEqual(result["status"], "ready_for_coordinator_review")
+        self.assertEqual(result["source_commit"], self.source)
+
     @unittest.skipIf(os.name == "nt", "Windows evidence handles may prevent the rename itself")
     def test_same_byte_log_replacement_inside_the_read_never_substitutes_for_the_open_original(self):
         original = READY.Evidence.read
