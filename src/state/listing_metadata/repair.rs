@@ -537,7 +537,7 @@ impl Background {
             Err(error) => return Err(error),
         };
         store.verify()?;
-        checked(store.root.ensure_child("renames"))?;
+        checked(store.root.ensure_listing_metadata_child("renames"))?;
         if self.deferred_rename.is_some() {
             return self.deferred_step(&store);
         }

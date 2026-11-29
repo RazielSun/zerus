@@ -112,8 +112,31 @@ impl Directory {
             return Err("Invalid directory entry name".into());
         }
         self.verify()?;
+        let child = match std::fs::symlink_metadata(self.path.join(name)) {
+            Ok(_) => self.child(name)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
+                self.create(name,&format!(".hgs-dir-{}",uuid::Uuid::new_v4()))?,
+            Err(error) => return Err(error.to_string()),
+        };
+        self.verify()?; child.verify()?;
+        crate::platform::sync_dir(&self.path).map_err(|e| e.to_string())?;
+        Ok(child)
+    }
+
+    /// Listing metadata may open an existing internal child without another
+    /// durable parent write. Creation retains the ordinary sync contract.
+    pub(in crate::state) fn ensure_listing_metadata_child(&self, name: &str) -> Result<Self> {
+        if name.is_empty() || name.contains(['/', '\\', ':']) || name == "." || name == ".." {
+            return Err("Invalid directory entry name".into());
+        }
+        self.verify()?;
         let (child, created) = match std::fs::symlink_metadata(self.path.join(name)) {
-            Ok(_) => (self.child(name)?, false),
+            Ok(metadata) => {
+                if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                    return Err("Listing metadata child is not a directory".into());
+                }
+                (self.child(name)?, false)
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
                 (self.create(name,&format!(".hgs-dir-{}",uuid::Uuid::new_v4()))?, true),
             Err(error) => return Err(error.to_string()),
