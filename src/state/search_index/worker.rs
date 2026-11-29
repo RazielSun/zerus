@@ -161,18 +161,29 @@ fn preparation_priority(catalog: &Value, elapsed: Duration) -> bool {
 }
 
 fn step(store: &mut Store, state: &Path, cancel: &AtomicBool) -> Result<()> {
-    store.discover(
+    step_with_discovery_budget(
+        store,
         state,
+        cancel,
         &DiscoveryBudget {
             entries: 256,
             path_bytes: 1 << 20,
             deadline: Instant::now() + Duration::from_millis(25),
         },
-        cancel,
-    )?;
-    if store.catalog_status()?["decoder_pending"] == true {
+    )
+}
+
+fn step_with_discovery_budget(
+    store: &mut Store,
+    state: &Path,
+    cancel: &AtomicBool,
+    discovery: &DiscoveryBudget,
+) -> Result<()> {
+    store.discover(state, discovery, cancel)?;
+    let catalog = store.catalog_status()?;
+    if catalog["decoder_pending"] == true {
         store.prepare_metadata(state, &Budget::interactive(), cancel)?;
-    } else {
+    } else if catalog["discovery"] == "complete" {
         store.consume(state, &Budget::interactive(), cancel)?;
     }
     Ok(())
@@ -458,6 +469,48 @@ mod tests {
     }
 
     #[test]
+    fn an_incomplete_census_with_prepared_headers_cannot_ingest_history() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path();
+        for n in 0..20 {
+            let name = format!("codex/example/incomplete-{n}");
+            let record = json!({"version":1,"name":name,"agent":"codex","run_id":format!("run-{n}"),
+                "conversation_id":uuid::Uuid::new_v4().to_string(),"transcript":state.join("not-yet-opened.jsonl")});
+            fs::write(
+                state.join(format!("{:x}.json", Sha256::digest(name.as_bytes()))),
+                record.to_string(),
+            )
+            .unwrap();
+        }
+        let mut store = Store::open(&state.join("content-search-v1")).unwrap();
+        let cancel = AtomicBool::new(false);
+        let partial = DiscoveryBudget {
+            entries: 12,
+            deadline: Instant::now() + Duration::from_secs(2),
+            ..DiscoveryBudget::interactive()
+        };
+        let observed = store.discover(state, &partial, &cancel).unwrap();
+        assert!(observed.staged > 0 && !observed.complete);
+        let prepare = Budget {
+            deadline: Instant::now() + Duration::from_secs(2),
+            ..Budget::interactive()
+        };
+        store.prepare_metadata(state, &prepare, &cancel).unwrap();
+        let status = store.catalog_status().unwrap();
+        assert_eq!(status["discovery"], "incomplete");
+        assert_eq!(status["decoder_pending"], false);
+
+        // Model a discovery slice that had no time to stage any more paths.
+        let no_progress = DiscoveryBudget {
+            entries: 0,
+            ..DiscoveryBudget::interactive()
+        };
+        step_with_discovery_budget(&mut store, state, &cancel, &no_progress).unwrap();
+        assert_eq!(store.catalog_status().unwrap()["discovery"], "incomplete");
+        assert_eq!(store.index.status().unwrap().sources, 0);
+    }
+
+    #[test]
     fn every_small_catalog_header_precedes_historical_ingestion() {
         let temp = tempfile::tempdir().unwrap();
         let state = temp.path();
@@ -476,15 +529,15 @@ mod tests {
         for _ in 0..128 {
             step(&mut store, state, &AtomicBool::new(false)).unwrap();
             let status = store.catalog_status().unwrap();
+            if status["discovery"] == "complete" && status["decoder_pending"] == false {
+                assert_eq!(discovery::legacy_sources(state).unwrap().records.len(), 200);
+                return;
+            }
             assert_eq!(
                 store.index.status().unwrap().sources,
                 0,
                 "history work delayed metadata needed by fresh fallback"
             );
-            if status["discovery"] == "complete" && status["decoder_pending"] == false {
-                assert_eq!(discovery::legacy_sources(state).unwrap().records.len(), 200);
-                return;
-            }
         }
         panic!("bounded header preparation did not converge");
     }
