@@ -112,14 +112,20 @@ impl Directory {
             return Err("Invalid directory entry name".into());
         }
         self.verify()?;
-        let child = match std::fs::symlink_metadata(self.path.join(name)) {
-            Ok(_) => self.child(name)?,
+        let (child, created) = match std::fs::symlink_metadata(self.path.join(name)) {
+            Ok(_) => (self.child(name)?, false),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
-                self.create(name,&format!(".hgs-dir-{}",uuid::Uuid::new_v4()))?,
+                (self.create(name,&format!(".hgs-dir-{}",uuid::Uuid::new_v4()))?, true),
             Err(error) => return Err(error.to_string()),
         };
         self.verify()?; child.verify()?;
-        crate::platform::sync_dir(&self.path).map_err(|e| e.to_string())?;
+        if created {
+            #[cfg(all(test, unix))]
+            if SYNC_FAILURE.with(|slot| slot.borrow().as_ref() == Some(&self.path)) {
+                return Err("fixture directory sync failure".into());
+            }
+            crate::platform::sync_dir(&self.path).map_err(|e| e.to_string())?;
+        }
         Ok(child)
     }
 
