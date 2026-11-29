@@ -565,6 +565,29 @@ mod tests {
         mask
     }
 
+    fn set_owner_allow_mask(file: &fs::File, mask: u32) {
+        let existing = security(file).unwrap();
+        let user = current_user().unwrap();
+        let access = EXPLICIT_ACCESS_W {
+            grfAccessPermissions: mask,
+            grfAccessMode: SET_ACCESS,
+            grfInheritance: NO_INHERITANCE,
+            Trustee: TRUSTEE_W {
+                TrusteeForm: TRUSTEE_IS_SID,
+                ptstrName: user.as_ptr() as *mut u16,
+                ..Default::default()
+            },
+        };
+        let mut dacl = std::ptr::null_mut();
+        assert_eq!(
+            unsafe { SetEntriesInAclW(1, &access, existing.dacl, &mut dacl) },
+            ERROR_SUCCESS,
+        );
+        let dacl = Descriptor(dacl.cast());
+        set_object_dacl(file, dacl.0.cast()).unwrap();
+        assert_eq!(owner_allow_mask(file), mask);
+    }
+
     fn dacl_is_protected(path: &Path) -> bool {
         security(&open_for_acl(path))
             .unwrap()
@@ -839,26 +862,7 @@ mod tests {
                     FILE_DIRECTORY_FILE,
                 )
                 .unwrap();
-                let existing = security(&writer).unwrap();
-                let user = current_user().unwrap();
-                let access = EXPLICIT_ACCESS_W {
-                    grfAccessPermissions: reduced,
-                    grfAccessMode: SET_ACCESS,
-                    grfInheritance: NO_INHERITANCE,
-                    Trustee: TRUSTEE_W {
-                        TrusteeForm: TRUSTEE_IS_SID,
-                        ptstrName: user.as_ptr() as *mut u16,
-                        ..Default::default()
-                    },
-                };
-                let mut dacl = std::ptr::null_mut();
-                assert_eq!(
-                    unsafe { SetEntriesInAclW(1, &access, existing.dacl, &mut dacl) },
-                    ERROR_SUCCESS,
-                );
-                let dacl = Descriptor(dacl.cast());
-                set_object_dacl(&writer, dacl.0.cast()).unwrap();
-                assert_eq!(owner_allow_mask(&writer), reduced);
+                set_owner_allow_mask(&writer, reduced);
             })
             .unwrap(),
             PrivateRepair::Repaired(_)
@@ -870,22 +874,25 @@ mod tests {
     #[test]
     fn repair_never_grants_the_owner_new_data_access() {
         let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().join("limited");
-        fs::create_dir(&folder).unwrap();
-        let user = sid_string(current_user().unwrap());
-        icacls(
-            &folder,
-            &["/inheritance:r", "/grant:r", &format!("*{user}:RX")],
-        );
-        icacls(&folder, &["/grant", "*S-1-5-32-545:RX"]);
-        let limited = owner_allow_mask(&open_for_acl(&folder));
-        assert_eq!(limited & FILE_ADD_FILE, 0);
+        let folder = folder_with_repairable_grant(dir.path());
+        let limited = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+        let writer = fs::OpenOptions::new()
+            .access_mode(READ_CONTROL | WRITE_DAC)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&folder)
+            .unwrap();
+        set_owner_allow_mask(&writer, limited);
+        drop(writer);
+        let before = owner_allow_mask(&open_for_acl(&folder));
+        assert_eq!(before, limited);
+        assert_eq!(before & FILE_ADD_FILE, 0);
         assert!(matches!(
             repair_private(&folder, Private::Directory).unwrap(),
             PrivateRepair::Repaired(_)
         ));
         assert!(verify_private(&folder, Private::Directory).unwrap());
-        assert_eq!(owner_allow_mask(&open_for_acl(&folder)), limited);
+        assert_eq!(owner_allow_mask(&open_for_acl(&folder)), before);
     }
 
     #[test]
