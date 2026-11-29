@@ -73,6 +73,7 @@ class Watch:
         self.timeout = timeout
         self.frames = queue.Queue()
         self.output_bytes = 0
+        self.listing_failures = 0
         self.stderr = root / "watch-stderr"
         self.started = time.monotonic()
         self.process = subprocess.Popen(
@@ -106,6 +107,9 @@ class Watch:
         if frame is None:
             raise RuntimeError(f"watch stream ended: {self.stderr.read_text()[:4096]}")
         if frame.get("t") == "error":
+            if frame.get("code") == "listing_failed" and not frame.get("fatal"):
+                self.listing_failures += 1
+                return frame
             raise RuntimeError(f"watch error: {frame}")
         return frame
 
@@ -134,6 +138,7 @@ class Watch:
                     "unique_keys": len(keys),
                     "cursors": sorted(cursors),
                     "output_bytes": self.output_bytes,
+                    "listing_failures": self.listing_failures,
                 }
 
     def updated(self, key, prompt):
