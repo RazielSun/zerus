@@ -194,7 +194,7 @@ internal class MarkdownParser(
     private fun itemNumber(item: ListItem, source: String): Int? {
         val span = item.sourceSpans.firstOrNull() ?: return null
         val text = source.substring(span.inputIndex, (span.inputIndex + span.length).coerceAtMost(source.length))
-        return Regex("""^ {0,3}(\d{1,9})[.)]""").find(text)?.groupValues?.get(1)?.toIntOrNull()
+        return Regex("""^[ \t]{0,4}(\d{1,9})[.)]""").find(text)?.groupValues?.get(1)?.toIntOrNull()
     }
 
     private fun table(node: TableBlock): MarkdownBlock.Table = MarkdownBlock.Table(frozen(children(node).flatMap { section ->

@@ -84,6 +84,15 @@ class MarkdownPresentationTest {
         }
     }
 
+    @Test fun orderedListsInsideATabbedBlockQuoteKeepTheAuthoredNumbers() {
+        val document = parser.parse(">\t5. five\n>\t12. twelve\n")
+        assertFalse(document.literalFallback)
+        val quote = document.blocks.single() as MarkdownBlock.Quote
+        val ordered = quote.blocks.single() as MarkdownBlock.Items
+        assertEquals(5, ordered.start)
+        assertEquals(listOf(5, 12), ordered.items.map { it.number })
+    }
+
     @Test fun nestedQuotesRulesAndSetextHeadingsAreBlocks() {
         val document = parser.parse("> Outer\n>\n> > Inner\n\n---\n\nSetext\n======\n")
         assertFalse(document.literalFallback)
