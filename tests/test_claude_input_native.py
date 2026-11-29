@@ -1,5 +1,7 @@
 """Exact message acceptance by real Claude using a private home and localhost API."""
 import re
+import shlex
+import subprocess
 import sys
 import time
 import unittest
@@ -194,6 +196,60 @@ class NativeClaudeInput(unittest.TestCase):
         self.assertEqual(json.loads(path.read_bytes())['model'], 'claude-fable-5-2')
         return receipt, attempts
 
+    def test_id_pending_settings_then_message_preserves_a_late_draft(self):
+        import native_effort_id as identity
+
+        record, path, _ = identity.moved_record(self, self.name, self.record, existing_machine=True)
+        self.record, self.record_path = record, path
+        text = 'Send this only when the native composer is empty.'
+        draft = 'Keep the private native draft in the composer.'
+        scheduled, request, raw, command = identity.pending_message_request(
+            self, self.name, record, path, 'claude-fable-5-2', 'xhigh', text)
+        probe = self.root / 'late-draft-observer.py'
+        injected = self.root / 'late-draft-seen'
+        effects = self.root / 'late-draft-effects'
+        terminal = [fixtures.TMUX, '-S', str(self.socket), '-f', '/dev/null']
+        probe.write_text(
+            f'TERMINAL = {terminal!r}\nPANE = {self.pane!r}\nRECORD = {str(path)!r}\n'
+            f'REQUEST = {request["request_id"]!r}\nDRAFT = {draft!r}\n'
+            f'INJECTED = {str(injected)!r}\nEFFECTS = {str(effects)!r}\n'
+            + '''import json, os, subprocess, sys, time
+from pathlib import Path
+
+args = sys.argv[1:]
+if json.loads(Path(RECORD).read_bytes()).get('input_pending_request') == REQUEST:
+    # Inject through the real socket on the first terminal command after the
+    # original input marker is durable. All keeper I/O still reaches tmux.
+    if not Path(INJECTED).exists():
+        subprocess.run(TERMINAL + ['send-keys', '-t', PANE, '-l', '--', DRAFT], check=True)
+        deadline = time.monotonic() + 1
+        while True:
+            screen = subprocess.check_output(TERMINAL + ['capture-pane', '-p', '-t', PANE], text=True)
+            if DRAFT in screen:
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError('The private native draft never appeared')
+            time.sleep(.01)
+        Path(INJECTED).write_text(args[0])
+    if args[0] in ('paste-buffer', 'send-keys'):
+        with Path(EFFECTS).open('a') as log:
+            log.write(args[0] + '\\n')
+os.execv(TERMINAL[0], TERMINAL + args)
+''')
+        self.script('tmux', '#!/bin/sh\nexec ' + shlex.join([sys.executable, str(probe)]) + ' "$@"\n')
+        before = len(self.native_requests)
+        result = subprocess.run(command, env=self.env, input=raw, text=True, capture_output=True, timeout=30)
+        self.assertTrue(injected.exists(), result.stdout + result.stderr)
+        self.assertFalse(effects.exists(), effects.read_text() if effects.exists() else '')
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('terminal has a draft', result.stderr)
+        self.assertRegex(self.screen(), r'(?m)^❯\s+' + re.escape(draft) + r'\s*$')
+        self.assertEqual(len(self.native_requests), before)
+        self.assertEqual(self.accepted(text), 0)
+        self.assertEqual(json.loads(scheduled.read_bytes())['status'], 'applied')
+        receipt = self.state / 'input_receipts' / (request['request_id'] + '.json')
+        self.assertEqual(json.loads(receipt.read_bytes())['status'], 'in_progress')
+
     def assert_pending_requests(self, before, text, model):
         self.wait_for(lambda: len(self.native_requests) >= before + 1)
         self.assertEqual(len(self.native_requests), before + 1, self.native_requests[before:])
@@ -220,6 +276,7 @@ class NativeClaudeTallInput(NativeClaudeInput):
     test_leading_absolute_path_is_literal_message_text = None
     test_native_refusal_has_an_opted_in_terminal_outcome = None
     test_id_hidden_pending_settings_then_message_makes_one_model_call_and_keeps_defaults = None
+    test_id_pending_settings_then_message_preserves_a_late_draft = None
 
     def native_response_blocks(self, body):
         messages = body.get('messages') or [{}]
