@@ -138,6 +138,9 @@ fn merge_provider_message(state: &mut Map<String, Value>, message: Value) -> boo
             && crate::creation::canonical_uuid(field(body, "codex_client_id"))
     };
     let identified = codex_client(&message);
+    let claude_prompt = field(&message, "type") == "UserMessageBody"
+        && field(&message, "source") == "claude_transcript"
+        && crate::creation::canonical_uuid(field(&message, "claude_prompt_id"));
     let same = list.iter().position(|old| {
         if identified && codex_client(old) {
             return old["conversation_id"] == message["conversation_id"]
@@ -161,6 +164,7 @@ fn merge_provider_message(state: &mut Map<String, Value>, message: Value) -> boo
     let detail = message.get("detail");
     let when = at(&message);
     let repeat = !identified
+        && !claude_prompt
         && list.iter().any(|old| {
             field(old, "type") == kind
                 && old.get("detail") == detail
@@ -2337,6 +2341,30 @@ mod tests {
         assert!(activity.merge_event("1", 1, first.clone()));
         assert!(activity.merge_event("2", 1, second.clone()));
         assert!(activity.merge_event("1", 2, first.clone()));
+        assert_eq!(
+            activity.state.as_ref().unwrap()["user_message_bodies"],
+            json!([first, second])
+        );
+    }
+
+    #[test]
+    fn live_claude_prompt_bodies_keep_equal_text_sends_with_distinct_ids() {
+        let mut activity = ActivityState::default();
+        activity.replace_state(json!({}), 1);
+        let body = |message_id, prompt_id| {
+            json!({"type":"UserMessageBody","source":"claude_transcript","conversation_id":"thread",
+                "message_id":message_id,"claude_prompt_id":prompt_id,"detail":"identical","at":10.0})
+        };
+        let first = body(
+            "00000001-2222-4444-8888-000000000001",
+            "00000003-2222-4444-8888-000000000003",
+        );
+        let second = body(
+            "00000002-2222-4444-8888-000000000002",
+            "00000004-2222-4444-8888-000000000004",
+        );
+        assert!(activity.merge_event("1", 1, first.clone()));
+        assert!(activity.merge_event("2", 1, second.clone()));
         assert_eq!(
             activity.state.as_ref().unwrap()["user_message_bodies"],
             json!([first, second])

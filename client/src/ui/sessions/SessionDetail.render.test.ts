@@ -1494,6 +1494,72 @@ it("shows terminal-only Send recovery in Activity and uses guarded local actions
 });
 
 
+it("reconciles direct Claude terminal receipts with exact native prompts in Activity", async () => {
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.matches(".act-scroll") ? 24_000 : 400;
+  });
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
+  onTestFinished(() => { height.mockRestore(); width.mockRestore(); });
+  const row: ViewRow = { ...fixtureRow("Direct Claude"), name: "claude/example/direct", agent: "claude" };
+  const scope = { run_id: row.run_id!, conversation_id: row.conversation_id! };
+  const detail = "Identical input in two distinct sends";
+  const direct = (index: number) => {
+    const request = uuid(99000 + index), prompt = uuid(99100 + index), native = uuid(99200 + index);
+    return {
+      local: { ...scope, id: request, text: detail, status: "sent", attachments: [],
+        submitted_at: 100, error: "", uncertain: false, message_id: request,
+        submitted_text: detail, source: null, voice: null,
+        claude_native_input: { uuid: native, prompt_id: prompt },
+      } as LocalMessage,
+      hook: { ...scope, seq: index, type: "UserPromptSubmit", at: 101, detail, claude_prompt_id: prompt, agent_id: "" },
+      body: { type: "UserMessageBody", source: "claude_transcript", at: 100.9, detail,
+        conversation_id: scope.conversation_id, message_id: native, claude_prompt_id: prompt },
+    };
+  };
+  const first = direct(1), second = direct(2);
+  const view = { ...sessionComposer(row), available: true, local: [] };
+  vi.mocked(bridge.composerOpen).mockResolvedValue(view);
+  const key = (await open(row)).slice(1);
+  let rev = 1;
+  const frame = async (label: string, locals: LocalMessage[], hooks: (typeof first.hook)[], bodies: (typeof first.body)[], ids: string[]) => {
+    rev++;
+    receive({ ...emptyBatch(), composer: { ...view, local: locals, rev }, activity: [
+      { computer: "", key, kind: "replace", payload: { events: hooks, cursor: Math.max(0, ...hooks.map(hook => hook.seq)) } },
+      { computer: "", key, kind: "state", payload: { rev, value: { ...scope, user_message_bodies: bodies } } },
+    ] });
+    await vi.waitFor(() => {
+      const visible = [...host.querySelectorAll(".activity [id^=item-]")]
+        .filter(item => item.textContent?.includes(detail)).map(item => item.id).sort();
+      expect(visible, label).toEqual(ids.map(id => `item-${id}`).sort());
+    });
+  };
+  const localId = (local: LocalMessage) => `local-${local.id}`;
+  await frame("opening a saved conversation with only its native history", [], [first.hook], [first.body], ["s1"]);
+  await frame("hook exists before the native proof", [first.local], [first.hook], [], [localId(first.local), "s1"]);
+  await frame("the receipt's native prompt arrives", [first.local], [first.hook], [first.body], ["s1"]);
+  expect(host.querySelector("#item-s1 .act-receipt")?.textContent).toBe("Sent");
+  const native = { ...first.hook, seq: 4, source: "claude_transcript", message_id: first.body.message_id };
+  await frame("a scoped native transcript event can stand on its own", [first.local], [native], [], ["s4"]);
+  await frame("two displayed rows claim the same native input", [first.local], [first.hook, native], [first.body],
+    [localId(first.local), "s1", "s4"]);
+  await frame("two transcript bodies claim the same prompt", [first.local], [first.hook],
+    [first.body, { ...second.body, claude_prompt_id: first.body.claude_prompt_id }], [localId(first.local), "s1"]);
+  await frame("a second hook claims the same prompt", [first.local],
+    [first.hook, { ...first.hook, seq: 3 }], [first.body], [localId(first.local), "s1", "s3"]);
+  await frame("a matching prompt from a previous run", [first.local], [{ ...first.hook, run_id: uuid(99301) }],
+    [first.body], [localId(first.local), "s1"]);
+  await frame("a matching outbox hook cannot claim a direct send", [first.local],
+    [{ ...first.hook, claude_outbox_request_id: uuid(99302) } as typeof first.hook], [first.body], [localId(first.local), "s1"]);
+  const unknown = { ...first.local, status: "error", uncertain: true, error: "Delivery not confirmed" } as LocalMessage;
+  await frame("an ambiguous delivery remains separately visible", [unknown], [first.hook], [first.body], [localId(unknown), "s1"]);
+  expect(host.querySelector(`#item-${localId(unknown)} .act-stamp`)?.textContent).toBe("Delivery not confirmed");
+  await frame("equal but distinct native inputs", [first.local, second.local], [first.hook, second.hook],
+    [first.body, second.body], ["s1", "s2"]);
+  const rival = { ...first.local, id: uuid(99300) };
+  await frame("two receipts claim the same native input", [first.local, second.local, rival], [first.hook, second.hook],
+    [first.body, second.body], [localId(first.local), localId(rival), "s1", "s2"]);
+});
+
 it("shows a busy Codex text match and its native record without confirming delivery", async () => {
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
     return this.matches(".act-scroll") ? 24_000 : 400;

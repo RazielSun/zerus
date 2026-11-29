@@ -941,6 +941,7 @@ export interface ClearControl {
 }
 /** One local message row (core `local_messages::LocalMessage`). */
 export interface LocalMessage {
+  claude_native_input?: { uuid: string; prompt_id: string };
   id: string; text: string; status: "sending" | "sent" | "error"; attachments: Record<string, unknown>[]; run_id: string; conversation_id: string;
   submitted_at: number; error: string; uncertain: boolean; message_id: string | null; submitted_text: string | null; source: string | null; voice: Record<string, unknown> | null;
 }
