@@ -160,7 +160,7 @@ impl Reader {
         }
         Ok(())
     }
-    pub(crate) fn open_index(root: &Path, index: store::Index) -> anyhow::Result<Self> {
+    pub(super) fn open_index(root: &Path, index: store::Index) -> anyhow::Result<Self> {
         let store = Store::read_listing(root, index)?;
         let canonical = store.canonical_writes()?;
         Ok(Self(store, std::cell::Cell::new(BYTES), canonical))
@@ -200,7 +200,7 @@ impl Reader {
         Ok(page)
     }
 
-    pub fn unchanged_during_rename(
+    pub(super) fn unchanged_during_rename(
         &self,
         page: &Page,
         transaction_epoch: &str,
