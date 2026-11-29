@@ -3115,6 +3115,25 @@ exit $status
         self.assertEqual(self.binding(name)["conversation_id"], before["conversation_id"])
 
 
+@unittest.skipUnless(TMUX and not LEGACY_STATE and HGS.is_file() and HGS != REPO / "hgs",
+                     "tmux and a built native CLI are required")
+class SourceLauncher(unittest.TestCase):
+    def test_preserves_the_wrapper_for_native_hooks(self):
+        with tempfile.TemporaryDirectory(prefix="hgs-launcher-") as directory:
+            launcher = Path(directory).resolve() / "hgs"
+            debug = launcher.parent / "target" / "debug"
+            debug.mkdir(parents=True)
+            shutil.copy2(REPO / "hgs", launcher)
+            (debug / "hgs").symlink_to(HGS)
+            result = subprocess.run(
+                [sys.executable, str(REPO / "tests/test_pause.py"),
+                 "Lifecycle.test_wrapper_named_hgs_executable_keeps_one_hook_entry_per_event"],
+                env={**os.environ, "HGS_TEST_BIN": str(launcher)}, capture_output=True,
+                text=True, timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
 @unittest.skipUnless(shutil.which("git"), "git is required")
 @unittest.skipIf(LEGACY_STATE, "Git session metadata requires the native CLI")
 class GitContext(Harness):
