@@ -2871,11 +2871,19 @@ pub(crate) fn local_status_counts(_config: &Config) -> Result<Value> {
         return Ok(crate::status::Counts::default().render());
     }
     let query = state::ListingQuery { counts: true, ..state::ListingQuery::default() };
+    let replies = state::ListingReplies::default();
     state::retry_ordinary_listing(Some(&query), |until| {
         let listing = terminal().listing().map_err(|error| anyhow::anyhow!(error))?;
         let raw = json!({"sessions":state::listed_rows(&listing)});
-        state::merge_ordinary_listing(raw, &state::listed_ids(&listing), true, &query, until)
-            .map(|value| value["sessions"].clone())
+        state::merge_ordinary_listing(
+            raw,
+            &state::listed_ids(&listing),
+            true,
+            &query,
+            until,
+            &replies,
+        )
+        .map(|value| value["sessions"].clone())
     })
     .map_err(|error| Error::new(1, state::listing_public_error(&error)))
 }
@@ -2887,8 +2895,9 @@ fn local_json_archives_with(
     archives: bool,
     ordinary: Option<&state::ListingQuery>,
 ) -> Result<Value> {
+    let replies = state::ListingReplies::default();
     state::retry_ordinary_listing(ordinary, |until| {
-        local_json_archives_attempt(config, archives, ordinary, until)
+        local_json_archives_attempt(config, archives, ordinary, until, &replies)
     })
     .map_err(|error| match error.downcast::<Error>() {
         Ok(error) => error,
@@ -2901,6 +2910,7 @@ fn local_json_archives_attempt(
     archives: bool,
     ordinary: Option<&state::ListingQuery>,
     until: Instant,
+    replies: &state::ListingReplies,
 ) -> anyhow::Result<Value> {
     if !platform::local_sessions() {
         // A control console: no tmux, session state or local projects. Absent
@@ -2941,8 +2951,9 @@ fn local_json_archives_attempt(
     // A session renamed before merge_listing reads the panes keeps its ID.
     let ids = state::listed_ids(&listing);
     let mut merged = match ordinary {
-        Some(query) => state::merge_ordinary_listing(raw, &ids, archives, query, until),
-        None => state::merge_canonical_listing(raw, &ids, archives, until).map_err(anyhow::Error::msg),
+        Some(query) => state::merge_ordinary_listing(raw, &ids, archives, query, until, replies),
+        None => state::merge_canonical_listing(raw, &ids, archives, until, replies)
+            .map_err(anyhow::Error::msg),
     }?;
     merged["archive_paging"] = json!(true);
     merged["archive_revision"] = json!(state::archive_catalog::revision().map_err(|e|Error::new(1,e))?);
