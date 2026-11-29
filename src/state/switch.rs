@@ -11,7 +11,7 @@ use std::process::Command;
 mod transfer;
 
 const USAGE: &str =
-    "usage: hgs switch <session> --agent claude|codex|kimi [--account ID] [-n TAG] [--keep] [--expected-run-id RUN]";
+    "usage: hgs switch <session> --agent claude|codex|kimi [--account ID] [-n TAG] [--keep] [--expected-run-id RUN] [--expected-conversation-id ID]";
 
 #[derive(Debug, Default, PartialEq)]
 struct Request {
@@ -21,6 +21,7 @@ struct Request {
     tag: Option<String>,
     keep: bool,
     expected_run: Option<String>,
+    expected_conversation: Option<String>,
     dry: bool,
 }
 
@@ -45,6 +46,7 @@ fn parse(args: &[String], dry: bool) -> Result<Request> {
             "--account" => value(&mut request.account)?,
             "-n" => value(&mut request.tag)?,
             "--expected-run-id" => value(&mut request.expected_run)?,
+            "--expected-conversation-id" => value(&mut request.expected_conversation)?,
             "--keep" => request.keep = true,
             "--dry-run" => request.dry = true,
             _ => return Err(USAGE.into()),
@@ -123,6 +125,10 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     if request.expected_run.as_deref().is_some_and(|run| run != string(&record, "run_id")) {
         return Err(format!("{name}: the session changed; refresh before switching"));
     }
+    if request.expected_conversation.as_deref().is_some_and(|id| id != string(&record, "conversation_id")) {
+        return Err(format!("{name}: the conversation changed; refresh before switching"));
+    }
+    let original = session_action::Scope::for_record(&record);
     if !AGENTS.contains(&string(&record, "agent")) {
         return Err(format!("{name}: only Claude, Codex and Kimi sessions can switch"));
     }
@@ -165,13 +171,14 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     let moving = if same_agent && transfer::supported(&request.agent) {
         let (home, recorded_home) = crate::accounts::launch_home(&config, &chosen, &request.agent).map_err(|e| e.message)?;
         match transfer::check(&record, &home) {
-            Ok(_) => Some((home, fork::Account { id: chosen.clone(), recorded_home })),
-            Err(reason) => {
+            Ok(transfer::Admission::Ready(prepared)) => Some((prepared, fork::Account { id: chosen.clone(), recorded_home })),
+            Ok(transfer::Admission::Unavailable(reason)) => {
                 if !request.dry {
-                    unmovable(reason);
+                    unmovable(reason.into());
                 }
                 None
             }
+            Err(reason) => return Err(reason),
         }
     } else {
         None
@@ -198,12 +205,15 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     // Archived first: the new session names the archive and may take the
     // same name. A busy agent refuses the ordinary pause and keeps running.
     let archive = if request.keep {
+        let _guard = lock(None)?;
+        original.check(&read(name)?)?;
         None
     } else {
         if terminal_live(&live()?, &record)? {
-            lifecycle::pause(std::slice::from_ref(name), false)?;
+            lifecycle::pause_scoped(std::slice::from_ref(name), false, Some(&original))?;
+            println!("hgs: paused {name}");
         }
-        Some(archive::manual_id(name)?)
+        Some(archive::manual_id(name, &original)?)
     };
     // Every failure from here on names the archive to restore.
     let restore = archive
@@ -211,16 +221,16 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
         .map(|id| format!("; {name} is archived as {id}: restore it with hgs resume '{name}' --archive {id}"))
         .unwrap_or_default();
     let fail = |error: String| format!("{target} did not start: {error}{restore}");
-    if let Some((home, account)) = &moving {
+    if let Some((prepared, account)) = &moving {
         // Copied after the pause, so the copy holds the conversation's last turn.
-        match transfer::copy(&record, home) {
+        match transfer::copy(prepared) {
             Ok(_) => {
                 let conversation = string(&record, "conversation_id");
-                let started = fork::start_in_account(name, &tag, archive.as_deref(), conversation, account).map_err(fail)?;
+                let started = fork::start_in_account(name, &tag, archive.as_deref(), string(&record, "run_id"), conversation, account).map_err(fail)?;
                 println!("hgs: switched {name} to {started} with its conversation");
                 return Ok(0);
             }
-            Err(reason) => unmovable(reason),
+            Err(reason) => return Err(fail(reason)),
         }
     }
     let label = crate::accounts::label(&config, &previous_account).unwrap_or(previous_account);
