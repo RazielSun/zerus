@@ -772,11 +772,12 @@ fn local_bounded_pages(hgs: &Path, cancel: &AtomicBool) -> Result<bool, ReadErro
     static PROBED: std::sync::OnceLock<
         std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, bool>>,
     > = std::sync::OnceLock::new();
+    let probed = PROBED.get_or_init(Default::default);
+    let known = probed.lock().ok().and_then(|map| map.get(hgs).copied());
     if cancel.load(Ordering::Relaxed) {
         return Err(ReadError::Superseded);
     }
-    let probed = PROBED.get_or_init(Default::default);
-    if let Some(known) = probed.lock().ok().and_then(|map| map.get(hgs).copied()) {
+    if let Some(known) = known {
         return Ok(known);
     }
     let listed = match run_cancellable(

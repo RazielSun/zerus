@@ -172,8 +172,9 @@ pub enum Stopped {
     Cancelled,
 }
 
-/// [`run_limited`] that ends the child, within one poll (20 ms), once
-/// `cancel` is set, and reports [`Stopped::Cancelled`].
+/// [`run_limited`] with cancellation checked at spawn admission. After
+/// admission it checks `cancel` every poll (20 ms), ends the child, and
+/// reports [`Stopped::Cancelled`].
 pub fn run_cancellable(
     hgs: &Path,
     inv: &Invocation,
@@ -938,7 +939,11 @@ fn run_inner(
     let group = pipes.group;
     let has_input =
         pipes.input.is_some() || inv.stdin.as_ref().is_some_and(|bytes| !bytes.is_empty());
-    let input_spawn = match InputSpawn::new(has_input) {
+    let input_spawn = InputSpawn::new(has_input);
+    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Err(Stopped::Cancelled);
+    }
+    let input_spawn = match input_spawn {
         Ok(input) => input,
         Err(error) => return Ok(Exit::StartFailed(error.to_string())),
     };
@@ -1364,6 +1369,48 @@ fn reader(
         completion.register(worker, state.expect("completion state"));
     }
     buffer
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+    use crate::reads::{invocation, Read};
+    use crate::ComputerId;
+
+    #[test]
+    fn an_archive_page_cancelled_after_capability_resolution_never_spawns() {
+        let request = Read::ArchivePage {
+            from: 1.0,
+            until: 2.0,
+            cursor: String::new(),
+            query: String::new(),
+            bounded: true,
+        };
+        let invocation = invocation(&ComputerId::from("studio"), &request).unwrap();
+        assert_eq!(
+            invocation.args,
+            ["@studio", "archives", "--json", "--bounded"]
+        );
+
+        // Capability resolution already selected the bounded page. A
+        // cancellation before its launch must never reach the spawn callback.
+        let cancel = AtomicBool::new(true);
+        let result = run_inner(
+            Path::new("a-helper-that-must-not-start"),
+            &invocation,
+            &[],
+            &[],
+            1024,
+            Some(&cancel),
+            Pipes {
+                spawn: Some(Box::new(|_, _| {
+                    panic!("cancelled archive page reached spawn")
+                })),
+                ..Pipes::default()
+            },
+        );
+        assert_eq!(result, Err(Stopped::Cancelled));
+    }
 }
 
 #[cfg(test)]
