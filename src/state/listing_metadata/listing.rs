@@ -351,15 +351,73 @@ fn rename_pending(root: &Path) -> anyhow::Result<bool> {
     }
 }
 
-fn rename_writer_active(root: &Path) -> anyhow::Result<bool> {
-    if !rename_pending(root)? {
-        return Ok(false);
+struct PendingRename {
+    path: PathBuf,
+    stamp: String,
+    epoch: String,
+}
+
+fn pending_rename(root: &Path) -> anyhow::Result<Option<PendingRename>> {
+    let mut entries = match std::fs::read_dir(root.join("renames")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let Some(first) = entries.next().transpose()? else {
+        return Ok(None);
+    };
+    if entries.next().transpose()?.is_some() {
+        return Ok(None);
     }
+    let name = first.file_name();
+    let Some(stem) = name.to_str().and_then(|name| name.strip_suffix(".json")) else {
+        return Ok(None);
+    };
+    if uuid::Uuid::parse_str(stem).ok().map(|id| id.to_string()) != Some(stem.into()) {
+        return Ok(None);
+    }
+    let path = first.path();
+    let file = crate::platform::no_follow(std::fs::OpenOptions::new().read(true)).open(&path)?;
+    if !file.metadata()?.is_file() {
+        return Ok(None);
+    }
+    let stamp = store::version(&file)?;
+    let mut bytes = Vec::new();
+    use std::io::Read;
+    file.take(64 * 1024 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > 64 * 1024 {
+        return Ok(None);
+    }
+    let Ok(transaction) = serde_json::from_slice::<Value>(&bytes) else {
+        return Ok(None);
+    };
+    if transaction["version"] != 1
+        || string(&transaction, "old").is_empty()
+        || string(&transaction, "new").is_empty()
+    {
+        return Ok(None);
+    }
+    let Some(epoch) = transaction["listing_epoch"].as_str().filter(|epoch| !epoch.is_empty()) else {
+        return Ok(None);
+    };
+    Ok(Some(PendingRename {
+        path: path.clone(),
+        stamp,
+        epoch: epoch.into(),
+    }))
+}
+
+fn rename_writer_active(root: &Path) -> anyhow::Result<Option<PendingRename>> {
+    let Some(original) = pending_rename(root)? else {
+        return Ok(None);
+    };
     let guard = checked(storage::lock_until(&root.join(".lock"), Instant::now()))?;
     if guard.is_some() {
-        return Ok(false);
+        return Ok(None);
     }
-    rename_pending(root)
+    Ok(pending_rename(root)?.and_then(|current| {
+        (current.path == original.path && current.stamp == original.stamp).then_some(original)
+    }))
 }
 
 pub(in crate::state) fn merge(
@@ -378,6 +436,7 @@ pub(in crate::state) fn merge(
             indexed || !query.paged,
             "Paged session listing needs an enabled qualified index on this computer"
         );
+        let rename_free = indexed && !rename_pending(&root)?;
         let _capture = checked(storage::lock_until(
             &root.join(".lock"),
             Instant::now() + Duration::from_millis(250),
@@ -832,11 +891,21 @@ pub(in crate::state) fn merge(
                 );
                 reader.verify_source(&source, &stamp)?;
             }
-            if !reader.page_limit(cursor.as_ref(), 1)?.fresh {
-                // The pinned generation predates an active rename. Return that
-                // observation and let the resident worker refresh after release;
-                // retrying would wait on the rename's own canonical writer.
-                if rename_writer_active(&root)? {
+            let final_page = reader.page_limit(cursor.as_ref(), 1)?;
+            if !final_page.fresh {
+                // Only a new transaction's renames-namespace change may retain
+                // the pinned observation. Epoch, generation, source, coverage
+                // and every other namespace must still match their originals.
+                let active = if rename_free {
+                    rename_writer_active(&root)?
+                } else {
+                    None
+                };
+                if active.as_ref().is_some_and(|rename| {
+                    reader
+                        .unchanged_during_rename(&final_page, &rename.epoch)
+                        .unwrap_or(false)
+                }) {
                     worker::request(&root);
                 } else {
                     return Err(PublicationPending(

@@ -206,6 +206,7 @@ pub(super) fn dispatch_scoped(args: &[String], dry: bool, scope: Option<&session
             if in_place {
                 transaction["layout"] = json!("id");
             }
+            transaction["listing_epoch"] = json!(super::listing_metadata::observation_epoch(&root()));
             let path = root()
                 .join("renames")
                 .join(format!("{}.json", uuid::Uuid::new_v4()));

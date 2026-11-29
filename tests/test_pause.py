@@ -4909,6 +4909,69 @@ exec {tmux} "$@"
         self.assertEqual([(row["name"], row["cwd_source"]) for row in after], [(new_name, "tmux")])
 
     @unittest.skipIf(LEGACY_STATE, "fix introduced by the native lifecycle model")
+    def test_stale_rename_entry_and_unrelated_writer_cannot_publish_stale_listing(self):
+        old_name = self.start()
+        subprocess.run([str(HGS), "ls", "--local", "--json"], env=self.env,
+                       capture_output=True, text=True, timeout=20)
+        self.wait(lambda: json.loads(self.hgs("listing-index", "status", "--json"))["state"] == "ready")
+        with sqlite3.connect(self.root / "state/listing-metadata/certified/index.sqlite3") as db:
+            epoch = db.execute("SELECT epoch FROM meta WHERE id=1").fetchone()[0]
+        armed, held, release, status = (
+            self.root / name for name in ("stale-writer-armed", "stale-writer-held",
+                                          "stale-writer-release", "stale-writer-status"))
+        renames = self.root / "state/renames"
+        renames.mkdir()
+        stale = renames / "11111111-1111-4111-8111-111111111111.json"
+        unrelated = self.root / "state/name_routes/unrelated.json"
+        unrelated.parent.mkdir()
+        body = json.dumps({"version": 1, "old": "stale/old", "new": "stale/new", "listing_epoch": epoch})
+        lock = self.root / "state/.lock"
+        writer = '''import fcntl,pathlib,sys,time
+with open(sys.argv[1],"a+b") as lock:
+    fcntl.flock(lock,fcntl.LOCK_EX)
+    pathlib.Path(sys.argv[2]).write_text(sys.argv[6])
+    pathlib.Path(sys.argv[5]).write_text("{}")
+    pathlib.Path(sys.argv[4]).touch()
+    deadline=time.monotonic()+15
+    while not pathlib.Path(sys.argv[3]).exists() and time.monotonic()<deadline:time.sleep(.01)
+'''
+        def q(path):
+            return shlex.quote(str(path))
+        tmux =f"{shlex.quote(TMUX)} -S {shlex.quote(self.socket)} -f /dev/null"
+        self.script("tmux", f'''#!/bin/sh
+if [ -n "$STALE_WRITER_PROBE" ]; then
+    case "$*" in *pane_current_path*)
+        if rm {q(armed)} 2>/dev/null; then
+            ({shlex.quote(sys.executable)} -c {q(writer)} {q(lock)} {q(stale)} {q(release)} {q(held)} {q(unrelated)} {q(body)}
+             echo $? >{q(status)}) </dev/null >/dev/null 2>&1 &
+            tries=0
+            until [ -e {q(held)} ] || [ -e {q(status)} ] || [ $tries -ge 1000 ]; do
+                tries=$((tries + 1)); sleep 0.01
+            done
+        fi ;;
+    esac
+    exec {tmux} "$@"
+fi
+exec {tmux} "$@"
+''')
+        armed.touch()
+        try:
+            listing = subprocess.run([str(HGS), "ls", "--local", "--json"],
+                                     env=dict(self.env, STALE_WRITER_PROBE="1"),
+                                     capture_output=True, text=True, timeout=20)
+        finally:
+            release.touch()
+            if not armed.exists():
+                self.wait(status.exists)
+        self.assertTrue(held.exists())
+        self.assertEqual(status.read_text().strip(), "0")
+        self.assertEqual(listing.stdout, "")
+        self.assertNotEqual(listing.returncode, 0)
+        self.assertIn("Session listing is waiting for the canonical writer", listing.stderr)
+        stale.unlink()
+        self.assertTrue(self.binding(old_name))
+
+    @unittest.skipIf(LEGACY_STATE, "fix introduced by the native lifecycle model")
     def test_rename_before_an_inspection_reads_pane_folders_keeps_the_live_folder(self):
         # An inspection releases the state lock before it asks for the panes'
         # current folders, as a listing does (zerus-byyw).

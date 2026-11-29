@@ -49,6 +49,27 @@ pub(super) fn directories_at(root: &Directory) -> anyhow::Result<String> {
     directory_stamps(root, false)
 }
 
+pub(super) fn directories_match_without_rename(
+    pinned: &str,
+    current: &Store,
+) -> anyhow::Result<bool> {
+    let pinned: Vec<Value> = serde_json::from_str(pinned)?;
+    let current: Vec<Value> = serde_json::from_str(&directories(current)?)?;
+    let rename = storage::BINDING_DIRS.len();
+    let expected = rename + CONTROL_DIRS.len();
+    let new_namespace = pinned.get(rename).is_some_and(Value::is_null)
+        && current.get(rename).is_some_and(|value| !value.is_null());
+    Ok(pinned.len() == expected
+        && current.len() == expected
+        && pinned
+            .iter()
+            .zip(&current)
+            .enumerate()
+            .all(|(index, (before, after))| {
+                index == rename || (new_namespace && index == 0) || before == after
+            }))
+}
+
 fn directory_stamps(root: &Directory, include_change_time: bool) -> anyhow::Result<String> {
     let mut stamps = Vec::new();
     for folder in storage::BINDING_DIRS.into_iter().chain(CONTROL_DIRS) {
