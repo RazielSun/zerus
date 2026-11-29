@@ -6,7 +6,13 @@ mod child_detail;
 mod damaged;
 mod mobile;
 mod parity;
+// These positive-store contracts require Unix reopening/durability semantics.
+// Windows retains its native publication handle and is tested separately.
+#[cfg(unix)]
 mod readers;
+#[cfg(windows)]
+mod windows;
+#[cfg(unix)]
 mod writers;
 
 fn enable(root: &Path) {
@@ -65,6 +71,7 @@ fn publication_removal_and_repair_require_explicit_opt_in() {
 }
 
 #[test]
+#[cfg(unix)]
 fn invalid_opt_in_or_the_kill_switch_preserves_an_existing_cache_unchanged() {
     for mode in ["absent", "invalid", "disabled", "directory"] {
         let root = fixture();
@@ -144,6 +151,7 @@ fn linked_shared_or_unreadable_markers_cannot_enable_advisory_io() {
 }
 
 #[test]
+#[cfg(unix)]
 fn opting_out_discards_in_progress_repair_without_more_background_io() {
     let root = fixture();
     let mut value = record();
@@ -178,6 +186,7 @@ fn record() -> Value {
 }
 
 #[test]
+#[cfg(unix)]
 fn overlapping_writes_never_pair_an_old_seed_with_a_later_file_stamp() {
     for writer in ["instrumented", "legacy-atomic", "legacy-in-place"] {
         let root = fixture();
@@ -224,6 +233,7 @@ fn overlapping_writes_never_pair_an_old_seed_with_a_later_file_stamp() {
 }
 
 #[test]
+#[cfg(unix)]
 fn missing_wrong_target_or_reused_publication_evidence_is_never_certified() {
     for mode in ["missing", "wrong-target", "reused"] {
         let root = fixture();
@@ -282,6 +292,7 @@ fn missing_wrong_target_or_reused_publication_evidence_is_never_certified() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_changed_or_substituted_staging_object_cannot_certify_a_publication() {
     for mode in ["in-place-change", "different-object", "unobserved"] {
         let root = fixture();
@@ -370,6 +381,7 @@ fn directory_publications_keep_their_own_objects_and_preserve_later_writers() {
 }
 
 #[test]
+#[cfg(unix)]
 fn legacy_seed_rows_are_unavailable_until_bounded_canonical_revalidation() {
     let root = fixture();
     let selected = path(root.path());
@@ -435,6 +447,7 @@ fn legacy_seed_rows_are_unavailable_until_bounded_canonical_revalidation() {
 }
 
 #[test]
+#[cfg(unix)]
 fn canonical_publication_has_a_durable_pre_file_display_intent() {
     let root = fixture();
     let path = root
@@ -460,6 +473,7 @@ fn canonical_publication_has_a_durable_pre_file_display_intent() {
 }
 
 #[test]
+#[cfg(unix)]
 fn canonical_publication_settles_only_small_public_display_inputs() {
     let root = fixture();
     let path = root
@@ -503,6 +517,7 @@ fn canonical_publication_settles_only_small_public_display_inputs() {
 fn path(root: &Path) -> PathBuf {
     root.join(format!("{}.json", storage::label_key("codex/example/one")))
 }
+#[cfg(unix)]
 fn cached(root: &Path) -> Value {
     let store = Store::open(root).unwrap();
     let seed: String = store
@@ -560,6 +575,7 @@ fn public_seed_keeps_identity_and_display_status_parity_without_private_payloads
 }
 
 #[test]
+#[cfg(unix)]
 fn an_unknown_canonical_outcome_keeps_the_last_projection_and_pending_intent() {
     let root = fixture();
     let path = path(root.path());
@@ -589,6 +605,7 @@ fn an_unknown_canonical_outcome_keeps_the_last_projection_and_pending_intent() {
 }
 
 #[test]
+#[cfg(unix)]
 fn corrupt_disabled_busy_or_oversized_advisory_state_never_fails_or_replays_canonical_io() {
     for failure in ["corrupt", "disabled", "busy", "oversized"] {
         let root = fixture();
@@ -688,6 +705,7 @@ fn every_binding_layout_is_eligible_but_archives_routes_and_wrong_identities_are
     }
 }
 
+#[cfg(unix)]
 fn repair_to_end(root: &Path) -> repair::Stats {
     let mut work = None;
     for _ in 0..2048 {
@@ -701,6 +719,7 @@ fn repair_to_end(root: &Path) -> repair::Stats {
 }
 
 #[test]
+#[cfg(unix)]
 fn background_repair_reads_legacy_sources_once_and_never_rewrites_them() {
     let root = fixture();
     let mut originals = Vec::new();
@@ -745,6 +764,7 @@ fn background_repair_reads_legacy_sources_once_and_never_rewrites_them() {
 }
 
 #[test]
+#[cfg(unix)]
 fn repair_observes_an_unknown_write_and_a_lost_deletion_without_replaying_either() {
     let root = fixture();
     let path = path(root.path());
@@ -783,6 +803,7 @@ fn repair_observes_an_unknown_write_and_a_lost_deletion_without_replaying_either
 }
 
 #[test]
+#[cfg(unix)]
 fn incomplete_or_unreadable_coverage_retains_last_known_rows_and_never_publishes_absence() {
     let root = fixture();
     let path = path(root.path());
@@ -809,12 +830,14 @@ fn incomplete_or_unreadable_coverage_retains_last_known_rows_and_never_publishes
         value["name"]
     );
 }
+#[cfg(unix)]
 fn cached_after_drop(store: Store, root: &Path) -> Value {
     drop(store);
     cached(root)
 }
 
 #[test]
+#[cfg(unix)]
 fn paged_generation_is_stable_while_new_canonical_records_arrive() {
     let root = fixture();
     for n in 0..150 {
@@ -871,6 +894,7 @@ fn paged_generation_is_stable_while_new_canonical_records_arrive() {
 }
 
 #[test]
+#[cfg(unix)]
 fn failed_json_reads_are_charged_to_the_same_raw_byte_budget() {
     let root = fixture();
     for n in 0..6 {
@@ -899,6 +923,7 @@ fn failed_json_reads_are_charged_to_the_same_raw_byte_budget() {
 }
 
 #[test]
+#[cfg(unix)]
 fn enumerating_non_record_files_is_bounded_and_restarts_after_a_crash() {
     let root = fixture();
     for n in 0..600 {
@@ -925,6 +950,7 @@ fn enumerating_non_record_files_is_bounded_and_restarts_after_a_crash() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_corrupt_or_partially_created_display_store_rebuilds_in_background_only() {
     for contents in [b"corrupt sqlite header".as_slice(), b"".as_slice()] {
         let root = fixture();
@@ -945,6 +971,7 @@ fn a_corrupt_or_partially_created_display_store_rebuilds_in_background_only() {
 }
 
 #[test]
+#[cfg(unix)]
 fn failed_canonical_publication_is_observed_as_absent_without_recreating_it() {
     let root = fixture();
     let path = path(root.path());
@@ -968,6 +995,7 @@ fn failed_canonical_publication_is_observed_as_absent_without_recreating_it() {
 }
 
 #[test]
+#[cfg(unix)]
 fn repair_never_waits_for_or_acquires_the_canonical_writer() {
     use fs2::FileExt;
     let root = fixture();
@@ -988,6 +1016,7 @@ fn repair_never_waits_for_or_acquires_the_canonical_writer() {
 }
 
 #[test]
+#[cfg(unix)]
 fn an_unfinished_rename_journal_keeps_display_coverage_incomplete_after_a_crash() {
     let root = fixture();
     let path = path(root.path());
@@ -1035,6 +1064,7 @@ fn a_changed_root_alias_cannot_attach_new_seed_data_to_an_old_canonical_file() {
 }
 
 #[test]
+#[cfg(unix)]
 fn an_unknown_future_cache_schema_is_unavailable_without_failing_canonical_io() {
     let root = fixture();
     let path = path(root.path());
@@ -1064,6 +1094,7 @@ fn an_unknown_future_cache_schema_is_unavailable_without_failing_canonical_io() 
 }
 
 #[test]
+#[cfg(unix)]
 fn repeated_repairs_keep_only_bounded_generations_instead_of_growing_history() {
     let root = fixture();
     for n in 0..150 {
@@ -1090,6 +1121,7 @@ fn repeated_repairs_keep_only_bounded_generations_instead_of_growing_history() {
 }
 
 #[test]
+#[cfg(unix)]
 fn replacing_the_cache_epoch_mid_enumeration_restarts_the_directory_cursor() {
     let root = fixture();
     for n in 0..600 {
@@ -1126,6 +1158,7 @@ fn replacing_the_cache_epoch_mid_enumeration_restarts_the_directory_cursor() {
 }
 
 #[test]
+#[cfg(unix)]
 fn valid_json_corruption_cannot_be_returned_as_fresh_display_data() {
     let root = fixture();
     let path = path(root.path());
@@ -1150,6 +1183,7 @@ fn valid_json_corruption_cannot_be_returned_as_fresh_display_data() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_full_advisory_intent_queue_still_allows_the_original_canonical_write() {
     let root = fixture();
     let path = path(root.path());
@@ -1172,6 +1206,7 @@ fn a_full_advisory_intent_queue_still_allows_the_original_canonical_write() {
 }
 
 #[test]
+#[cfg(unix)]
 fn canonical_deletion_is_reserved_before_removal_and_settles_one_tombstone() {
     let root = fixture();
     let path = path(root.path());
@@ -1218,6 +1253,7 @@ fn canonical_deletion_is_reserved_before_removal_and_settles_one_tombstone() {
 }
 
 #[test]
+#[cfg(unix)]
 fn unsupported_display_inputs_still_reserve_an_unknown_change_before_canonical_io() {
     let root = fixture();
     let path = path(root.path());

@@ -28,7 +28,7 @@ import { running } from "../../store/batch";
 import { grouping, headerOf, moveProject, setProjectCollapsed, setProjectToShow, sortProject } from "../../store/organization";
 import { TOOL_WIDTH, clearArchiveMenuEntry, machineMenu, moveRefusal, runSelection, selectedRows, selectionContextMenu, selectionCount } from "./selection-live";
 import { anyUnmuted, barTools, splitTools, toolEntry } from "./selection-ui";
-import { actionEntries, copyEntries, freshActionEntry, muteEntry } from "./ActionDialogs";
+import { actionEntries, copyEntries, freshActionEntry, muteEntry, switchEntry } from "./ActionDialogs";
 import { markAllEntry, markAllTip, markEntry, markProjectEntry, runMarkAll } from "./mark-entries";
 import { moveEntry, openCreateProjectDialog, openDeleteProjectDialog, openRenameProjectDialog } from "./OrganizationDialogs";
 import { backgroundEntries } from "./background-menu";
@@ -263,13 +263,15 @@ export function sessionMenu(s: Session, inspected?: import("../../types").Detail
     ...(fresh ? [fresh] : archived ? [] : [clearEntry(s, preparedClear)]),
     act.rename,
     moveEntry(s),
+    ...(archived ? [] : [switchEntry(s)]),
     { separator: true },
     ...(act.archive ? [act.archive] : []),
+    ...(act.stopSaved ? [act.stopSaved] : []),
     act.end,
   ];
 }
 
-/** Read only the capabilities needed by this opening; folders and Fork live in the header menu. */
+/** Read only the capabilities needed by this opening; folders and Fork live in the header menu, Switch in both. */
 function openSessionMenu(e: MouseEvent, s: Session) {
   let details = s.key === selectedKey() && !subagentOpen() ? detailsFor(s, !computerOffline(s.computer), followedFor(s.key)) : undefined;
   const items = sessionMenu(s, details), read = clearRead?.id === clearReadIdentity(s) ? clearRead : undefined;
@@ -665,7 +667,7 @@ export function SessionList() {
   let enterTimer: number | undefined, leaveTimer: number | undefined;
   let hoverOpened = false;
   const hoverExpands = () => flag("workspace/expandSessionsOnHover");
-  const keepOpen = () => !!menu() || searchFocused() || search().length > 0 || datePanelOpen();
+  const keepOpen = () => !!menu() || !!dragItem() || searchFocused() || search().length > 0 || datePanelOpen();
   const onStripEnter = () => {
     clearTimeout(leaveTimer);
     if (!stripMode() || peek() || !hoverExpands()) return;
@@ -872,7 +874,7 @@ export function ResizeHandle() {
 const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 
 function startDrag(e: DragEvent, item: DragItem) {
-  if (stripMode() || !e.dataTransfer) return;
+  if (!e.dataTransfer) return;
   e.dataTransfer.setData(SESSION_MIME, JSON.stringify(item));
   e.dataTransfer.effectAllowed = "move";
   setDragItem(item);
@@ -908,8 +910,8 @@ function placementAt(list: RowSource, scroller: HTMLElement, x: number, y: numbe
 
 /** The same organisation by a pointer drag where the webview gets no HTML5 drag events (lib/pointerDrag). */
 function pointerOrganize(e: PointerEvent, item: DragItem, list: RowSource) {
-  if (!POINTER_DRAG || stripMode()) return;
-  const scroller = (e.currentTarget as Element).closest<HTMLElement>(".sp-scroll");
+  if (!POINTER_DRAG) return;
+  const scroller = (e.currentTarget as Element).closest<HTMLElement>(".sp-scroll, .strip-scroll");
   if (!scroller) return;
   const stop = () => { endDrag(); document.body.classList.remove("pointer-dragging"); };
   pointerDrag(e, {
@@ -1119,9 +1121,11 @@ function Strip(props: { onEnter: () => void; onToggle: () => void; onGitRows: (r
           </button>
         )}</For>
       </div>
-      <div class="strip-scroll" ref={list.ref}>
+      <div class="strip-scroll" ref={list.ref}
+        onDragOver={(e) => organizeOver(e, list)} onDrop={(e) => organizeDrop(e)} onDragLeave={(e) => { if (!(e.currentTarget as Element).contains(e.relatedTarget as Node)) setDrop(undefined); }}>
         <div style={{ height: `${list.virtualizer.getTotalSize()}px`, position: "relative" }}>
           <For each={list.keys()}>{(id) => <StripRow id={id} list={list} />}</For>
+          <DropIndicator />
         </div>
       </div>
       <div class="strip-count tabular">{shownSummary().shown + creationCount()}</div>
@@ -1137,8 +1141,8 @@ function StripRow(props: { id: string; list: RowSource }) {
   const row = () => props.list.byId().get(props.id);
   const top = () => props.list.startOf().get(props.id) ?? 0;
   return (
-    <div class="vrow" style={{ transform: `translateY(${top()}px)`, height: `${props.list.heightOf(props.id)}px` }}>
-      <Show when={row()?.type === "header" ? (row() as Extract<Row, { type: "header" }>) : undefined}>{(h) => <StripBand row={h()} />}</Show>
+    <div class="vrow" data-key={props.id} style={{ transform: `translateY(${top()}px)`, height: `${props.list.heightOf(props.id)}px` }}>
+      <Show when={row()?.type === "header" ? (row() as Extract<Row, { type: "header" }>) : undefined}>{(h) => <StripBand row={h()} list={props.list} />}</Show>
       <Show when={row()?.type === "child" ? (row() as Extract<Row, { type: "child" }>) : undefined}>
         {(c) => (
           <button class="strip-child" title={`${c().child.name}\n${stripChildStatus(c()).caption}`}
@@ -1148,20 +1152,23 @@ function StripRow(props: { id: string; list: RowSource }) {
           </button>
         )}
       </Show>
-      <Show when={row()?.type === "card" ? (row() as Extract<Row, { type: "card" }>) : undefined}>{(v) => <StripTile row={v()} />}</Show>
+      <Show when={row()?.type === "card" ? (row() as Extract<Row, { type: "card" }>) : undefined}>{(v) => <StripTile row={v()} list={props.list} />}</Show>
       <Show when={row()?.type === "creation" ? (row() as Extract<Row, { type: "creation" }>) : undefined}>{(v) => <CreationTile card={v().creation} />}</Show>
     </div>
   );
 }
 
 /** Header band in the strip: one counter (attention > unread > working > total), name in the rest. */
-function StripBand(props: { row: Extract<Row, { type: "header" }> }) {
+function StripBand(props: { row: Extract<Row, { type: "header" }>; list: RowSource }) {
   const name = () => props.row.name;
   const counter = () => props.row.attention ? { text: `! ${props.row.attention}`, cls: "hot" } : props.row.unread ? { text: `● ${props.row.unread}`, cls: "hot" }
     : props.row.working ? { text: `● ${props.row.working}`, cls: "working" } : { text: String(props.row.total), cls: "total" };
   return (
     <button class="group-band strip-band entity" style={{ "--entity": projectColor(props.row) }} title={name()}
-      onClick={() => setProjectCollapsed(props.row.project, !props.row.collapsed)}>
+      draggable={POINTER_DRAG ? undefined : "true"} onDragStart={(e) => startDrag(e, { kind: "group", id: props.row.project })}
+      onPointerDown={(e) => pointerOrganize(e, { kind: "group", id: props.row.project }, props.list)}
+      onClick={() => setProjectCollapsed(props.row.project, !props.row.collapsed)}
+      onContextMenu={(e) => openMenu(e, headerMenu(props.row.project))}>
       <span class="ell">{name()}</span>
       <span class={`gb-count ${counter().cls}`}>{counter().text}</span>
     </button>
@@ -1169,7 +1176,7 @@ function StripBand(props: { row: Extract<Row, { type: "header" }> }) {
 }
 
 /** A square tile: status and provider marks, name on up to two lines, state; the frame carries the state colour. */
-function StripTile(props: { row: Extract<Row, { type: "card" }> }) {
+function StripTile(props: { row: Extract<Row, { type: "card" }>; list: RowSource }) {
   const s = () => props.row.session;
   const optionalCount = () => optionalQuestionCount(s(), computerFresh(s().computer));
   const kind = () => badgeKind(s());
@@ -1177,7 +1184,9 @@ function StripTile(props: { row: Extract<Row, { type: "card" }> }) {
   // A tooltip: no live seconds, and it holds still under the pointer (zerus-5ryrx).
   const tip = steadyTitle(() => [`${s().name}: ${statusCaption(s(), false)}`, props.row.agentTeamName ? tr("Team: %1", props.row.agentTeamName) : "", props.row.agentTeamRole, s().summary, `${folderOf(s())}${s().branch ? ` / ${s().branch}` : ""} on ${s().machine}`, s().git ? gitTooltip(s(), now() * 1000) : "", optionalCount() ? `${optionalCount()} optional question(s) waiting` : ""].filter(Boolean).join("\n"));
   return (
-    <button class="strip-tile" classList={{ selected: selectedKey() === s().key, "context-target": visibleMenu()?.sessionKey === s().key }} data-frame={frame()} title={tip.title()} onPointerEnter={tip.enter} onPointerLeave={tip.leave} onClick={() => selectSession(s().key)}
+    <button class="strip-tile" classList={{ selected: selectedKey() === s().key, "context-target": visibleMenu()?.sessionKey === s().key, dragged: dragItem()?.id === s().key }} data-frame={frame()} title={tip.title()} onPointerEnter={tip.enter} onPointerLeave={tip.leave} onClick={() => selectSession(s().key)}
+      draggable={POINTER_DRAG ? undefined : "true"} onDragStart={(e) => startDrag(e, { kind: "session", id: s().key })}
+      onPointerDown={(e) => pointerOrganize(e, { kind: "session", id: s().key }, props.list)}
       onContextMenu={(e) => sessionContextMenu(e, s())}>
       <span class="st-block">
         <span class="st-top">

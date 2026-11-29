@@ -83,7 +83,7 @@
   body.pointer-dragging, body.pointer-dragging * { cursor: grabbing !important; user-select: none !important; -webkit-user-select: none !important; }
   .drop-line { height: 2px; border-radius: 1px; background: var(--z-color-accent); }
   .drop-box { left: 5px; right: 5px; border: 2px solid var(--z-color-accent); border-radius: 5px; }
-  .rowhit.dragged .scard { opacity: .45; }
+  .rowhit.dragged .scard, .strip-tile.dragged { opacity: .45; }
   .sp-scroll.organizing .rowhit:hover .scard:not(.selected) { background: transparent; }
 
   /* Project header: 40 px row, band (2,5,-2,-3) radius 6, contents inset 9. */

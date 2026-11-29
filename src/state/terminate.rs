@@ -2,6 +2,8 @@
 use super::*;
 use std::time::{Duration, Instant};
 
+pub(super) mod saved;
+
 pub(super) fn dispatch(args: &[String], dry: bool) -> Result<i32> { dispatch_scoped(args,dry,None,false) }
 
 pub(super) fn dispatch_scoped(args: &[String], dry: bool, scope: Option<&session_action::Scope>, forget: bool) -> Result<i32> {

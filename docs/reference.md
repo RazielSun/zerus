@@ -381,6 +381,14 @@ verification. An incomplete check keeps the terminal; failed teardown restores
 only processes suspended by this operation. A failed or unconfirmed stop does not
 start worktree cleanup. Pause and native Stop keep their existing behavior.
 
+On Linux and macOS, **Stop session…** ends a running Claude Code, Codex or
+Kimi session with a confirmed resumable conversation and keeps it in **Saved**.
+The CLI equivalent is `hgs terminate SESSION --keep-saved`. The controller sends
+SIGTERM to the verified original agent and its pinned descendants, then waits
+for their exit. The working folder and Zerus drafts are kept. Resume starts a
+new run of the same conversation. If exit is unconfirmed, check the original
+session before another action. Windows does not currently offer this operation.
+
 Process names, shared process groups and the working folder never authorize
 termination of other programs. Already orphaned processes whose session ownership
 cannot be verified stay untouched; a surviving process using the checkout still
@@ -2342,6 +2350,11 @@ Kimi replies and intermediate public messages come from the exact conversation's
 cards. Nested `codex exec` reviews register as separate children, including
 `--ephemeral` runs without a transcript. Detection uses the rollout's `source:
 exec` or the native caller's ancestry to the verified live parent process.
+An agent of the session's own kind that a tool started (`claude -p` from the
+session's Bash tool) is a child too: in the caller's ancestry another program,
+such as the tool's shell, separates it from a process of the same agent above
+it. An agent's own wrapper chain (`node codex.js` over `codex`) and a project
+launcher's shells below the session's process do not count.
 Child events preserve the parent's conversation, model and history; ephemeral
 children show their recorded request, tools and result. Unknown inherited
 SessionStart events cannot replace an established parent. `/new` and `/clear`
@@ -3626,6 +3639,51 @@ cross-generation observations remain unknown; desktop and Android counters
 retain the `+` uncertainty marker. OpenCode child sessions are not shown in this
 version ([OpenCode controls](opencode.md#controls-and-limits)). Inspection reports native
 tracking evidence without changing reply/read identities or restarting agents.
+
+<a id="switch-session"></a>
+
+**Switch agent or account…** (the session's context menu and its header menu)
+continues a session's work in a new session with another agent or account. The
+window asks for the new session's name (the current one by default), the agent
+(Claude, Codex or Kimi, each with its mark), the account and **Archive original
+session** (checked by default). The account list is New session's: every
+account of the agent on the session's computer, read from its catalog and
+followed as their limits arrive. It includes the account the session already
+uses; while that one is chosen, Switch is unavailable, and the window starts on
+another signed-in account when there is one. An agent without listed accounts
+uses its default account. Only an account Zerus has read as signed out is marked
+and cannot be chosen. The CLI is `hgs [@host] switch SESSION
+--agent claude|codex|kimi [--account ID] [-n TAG] [--keep] [--expected-run-id
+RUN] [--expected-conversation-id ID]`. Unless `--keep`, the session is first
+stopped with the ordinary bounded pause (a busy agent refuses it and keeps running, and nothing changes) and
+archived. The new session then starts in the same folder through the ordinary
+launch, `hgs AGENT DIR -n TAG [--account ID] -d -- PROMPT`, so its account,
+permissions and model defaults apply as for any launch. Its first message names
+the previous session, agent, account and model and tells it to study what that
+agent did: its last messages with `hgs inspect SESSION [--archive ID] | jq
+'.message_events[] | {type, detail}'`, its native transcript file, and `git
+status` and `git log`, then summarise the state and continue. A name another
+live or saved session uses is refused before anything changes; a new session of
+the same agent may take the archived session's name. If the launch fails after
+archiving, the error names the archive to restore (`hgs resume SESSION
+--archive ID`).
+
+Another account of the same Claude or Codex session continues the conversation
+itself, with no first message. After the pause and archive, the conversation
+file is copied into that account's profile where its agent looks for it
+(Claude's project folder of the session's folder, Codex's dated `sessions`
+folder). The source is only read and checked unchanged; an identical copy there
+is reused and a different one refuses. A native fork then starts there with the
+session's own recipe (model, permissions and folder stay) and the other
+account, named as `hgs fork` names it, and its Activity shows the earlier
+history as for any fork. The CLI reports `hgs: switched SESSION to TARGET with
+its conversation`. A missing or unlocatable source conversation found during
+preflight falls back to the prompt launch above, and the CLI says why. Unsafe files, conflicting
+copies and changes after preflight refuse; after archiving the error names the
+original archive to restore. Validation and copying stream at most 256 MiB per
+file within a ten-second operation deadline, with no-follow regular-file checks.
+Publication never replaces a destination that appears meanwhile. Kimi accounts
+use the prompt. The session's own account is refused before anything changes.
 
 <a id="fork-session"></a>
 
