@@ -4,6 +4,7 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
+mod destination;
 
 const CONVERSATION_BYTES: u64 = 256 << 20;
 const IO_TIME: Duration = Duration::from_secs(10);
@@ -122,7 +123,21 @@ fn read_regular(
     until: Instant,
     mut consume: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<String> {
-    let (mut file, before) = regular(path, until)?;
+    read_opened(
+        regular(path, until)?,
+        until,
+        || regular(path, until),
+        &mut consume,
+    )
+    .map(|(digest, _)| digest)
+}
+
+fn read_opened(
+    (mut file, before): (std::fs::File, Stamp),
+    until: Instant,
+    reopen: impl FnOnce() -> Result<(std::fs::File, Stamp)>,
+    consume: &mut impl FnMut(&[u8]) -> Result<()>,
+) -> Result<(String, Stamp)> {
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     let mut total = 0u64;
@@ -145,7 +160,7 @@ fn read_regular(
     }
     let (identity, metadata) =
         crate::platform::FileIdentity::with_metadata(&file).map_err(|e| e.to_string())?;
-    let (_, current) = regular(path, until)?;
+    let (_, current) = reopen()?;
     if total != before.bytes
         || metadata.len() != before.bytes
         || identity != before.identity
@@ -154,11 +169,50 @@ fn read_regular(
         return Err("the conversation changed while it was read".into());
     }
     time_left(until)?;
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok((format!("{:x}", hasher.finalize()), before))
 }
 
 fn digest(path: &Path, until: Instant) -> Result<String> {
     read_regular(path, until, |_| Ok(()))
+}
+
+fn regular_at(
+    directory: &crate::state::repositories::directory::Directory,
+    name: &str,
+    until: Instant,
+) -> Result<(std::fs::File, Stamp)> {
+    time_left(until)?;
+    let file = destination::open(directory, name, false)?;
+    let (identity, metadata) =
+        crate::platform::FileIdentity::with_metadata(&file).map_err(|e| e.to_string())?;
+    if !metadata.is_file()
+        || metadata.file_type().is_symlink()
+        || metadata.len() > CONVERSATION_BYTES
+    {
+        return Err(
+            "a conversation must be a bounded regular file, never a link or special file".into(),
+        );
+    }
+    time_left(until)?;
+    Ok((
+        file,
+        Stamp {
+            identity,
+            bytes: metadata.len(),
+        },
+    ))
+}
+fn digest_at(
+    directory: &crate::state::repositories::directory::Directory,
+    name: &str,
+    until: Instant,
+) -> Result<(String, Stamp)> {
+    read_opened(
+        regular_at(directory, name, until)?,
+        until,
+        || regular_at(directory, name, until),
+        &mut |_| Ok(()),
+    )
 }
 
 #[derive(Debug)]
@@ -174,6 +228,8 @@ pub(in crate::state) struct Prepared {
     source: PathBuf,
     target: PathBuf,
     destination: Option<Stamp>,
+    _destination_file: Option<std::fs::File>,
+    directory: destination::Destination,
 }
 
 /// Only a missing/unlocatable source permits the documented study-prompt
@@ -216,11 +272,15 @@ fn check_until(record: &Value, target_home: &Path, until: Instant) -> Result<Adm
             "the conversation already belongs to this account",
         ));
     }
+    let directory =
+        destination::Destination::pin(target.parent().ok_or("invalid conversation path")?)?;
+    let mut destination_file = None;
     let destination = match std::fs::symlink_metadata(&target) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.to_string()),
         Ok(_) => {
-            let (_, original) = regular(&target, until)?;
+            let (file, original) = regular(&target, until)?;
+            destination_file = Some(file);
             if digest(&target, until)? != digest(&source, until)? {
                 return Err(
                     "the target account already has a different copy of this conversation".into(),
@@ -232,16 +292,19 @@ fn check_until(record: &Value, target_home: &Path, until: Instant) -> Result<Adm
             Some(original)
         }
     };
+    directory.verify()?;
     time_left(until)?;
     Ok(Admission::Ready(Prepared {
         source,
         target,
         destination,
+        _destination_file: destination_file,
+        directory,
     }))
 }
 
 pub(in crate::state) fn copy(prepared: &Prepared) -> Result<PathBuf> {
-    copy_prepared(prepared, |_| Ok(()))
+    copy_prepared(prepared, |_| Ok(()), |_| Ok(()))
 }
 
 #[cfg(test)]
@@ -256,7 +319,7 @@ fn copy_before_publish(
     before_publish: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<PathBuf> {
     match check(record, target_home)? {
-        Admission::Ready(prepared) => copy_prepared(&prepared, before_publish),
+        Admission::Ready(prepared) => copy_prepared(&prepared, before_publish, |_| Ok(())),
         Admission::Unavailable(reason) => Err(reason.into()),
     }
 }
@@ -264,63 +327,76 @@ fn copy_before_publish(
 fn copy_prepared(
     prepared: &Prepared,
     before_publish: impl FnOnce(&Path) -> Result<()>,
+    before_verify: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<PathBuf> {
     let until = Instant::now() + IO_TIME;
     let source = &prepared.source;
     let target = &prepared.target;
     let before = digest(source, until)?;
-    match (prepared.destination, std::fs::symlink_metadata(target)) {
-        (Some(original), Ok(_)) => {
-            if regular(target, until)?.1 != original
-                || digest(target, until)? != before
-                || regular(target, until)?.1 != original
-            {
-                return Err("the preflight destination changed before copying".into());
-            }
+    let held = prepared.directory.open()?;
+    let directory = held.last().ok_or("Missing conversation directory")?;
+    let name = target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or("Invalid conversation filename")?;
+    let mut retained = None;
+    let expected = if let Some(original) = prepared.destination {
+        if regular_at(directory, name, until)?.1 != original
+            || digest_at(directory, name, until)? != (before.clone(), original)
+        {
+            return Err("the preflight destination changed before copying".into());
         }
-        (None, Ok(_)) => return Err("a conversation destination appeared after preflight".into()),
-        (None, Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            let directory = target.parent().ok_or("invalid conversation path")?;
-            storage::private_dir(directory)?;
-            let prefix = ".zerus-conversation-";
-            let mut temporary = tempfile::Builder::new()
-                .prefix(prefix)
-                .suffix(".tmp")
-                .tempfile_in(directory)
-                .map_err(|e| e.to_string())?;
-            let copied = read_regular(source, until, |bytes| {
-                temporary.write_all(bytes).map_err(|e| e.to_string())
-            })?;
-            if copied != before {
-                return Err("the conversation changed while it was copied".into());
-            }
-            temporary.flush().map_err(|e| e.to_string())?;
-            temporary.as_file().sync_all().map_err(|e| e.to_string())?;
-            before_publish(target)?;
-            if digest(source, until)? != before {
-                return Err("the conversation changed while it was copied".into());
-            }
-            // tempfile implements no-clobber publication per platform, with
-            // a portable refusal fallback. A late original always wins.
-            let published = temporary.persist_noclobber(target).map_err(|e| {
-                format!(
-                    "the conversation destination could not be published without replacement: {}",
-                    e.error
-                )
-            })?;
-            drop(published);
-            crate::platform::sync_dir(directory).map_err(|e| e.to_string())?;
+        original
+    } else {
+        // Do not adopt even an identical late arrival. Publication below is
+        // still atomically no-replace if an arrival races this observation.
+        if destination::exists(directory, name)? {
+            return Err("a conversation destination appeared after preflight".into());
         }
-        (_, Err(error)) => return Err(format!("the preflight destination changed: {error}")),
-    }
-    if digest(source, until)? != before || digest(target, until)? != before {
-        // Once published, retain the copy on uncertainty. Removing by path
-        // could delete a different native writer's newly replaced original.
+        let mut staging = destination::Staging::create(directory)?;
+        let copied = read_regular(source, until, |bytes| {
+            staging.file.write_all(bytes).map_err(|e| e.to_string())
+        })?;
+        if copied != before {
+            return Err("the conversation changed while it was copied".into());
+        }
+        staging.file.flush().map_err(|e| e.to_string())?;
+        staging.file.sync_all().map_err(|e| e.to_string())?;
+        let (identity, metadata) = crate::platform::FileIdentity::with_metadata(&staging.file)
+            .map_err(|e| e.to_string())?;
+        let original = Stamp {
+            identity,
+            bytes: metadata.len(),
+        };
+        if digest(source, until)? != before {
+            return Err("the conversation changed while it was copied".into());
+        }
+        prepared.directory.verify()?;
+        for directory in &held {
+            directory.verify()?;
+        }
+        before_publish(target)?;
+        staging.publish(name)?;
+        retained = Some(staging);
+        original
+    };
+    before_verify(target)?;
+    if digest(source, until)? != before || digest_at(directory, name, until)? != (before, expected)
+    {
+        // Retain both the original and any replacement on uncertainty.
         return Err(
             "the conversation changed while it was copied; inspect both accounts before retrying"
                 .into(),
         );
     }
+    // The admitted handle or the actual staged writer stays alive through
+    // final name/object verification; same-byte replacements never stand in.
+    prepared.directory.verify()?;
+    for directory in &held {
+        directory.verify()?;
+    }
+    drop(retained);
+
     time_left(until)?;
     Ok(target.clone())
 }
@@ -413,6 +489,8 @@ mod tests {
         let record =
             json!({"agent":"claude","conversation_id":"c1","launch_dir":"/w","transcript":source});
         let next = root.path().join("next");
+        let target = target_path(&record, &next, &source).unwrap();
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         let Admission::Ready(prepared) = check(&record, &next).unwrap() else {
             panic!("available source")
         };
@@ -462,6 +540,104 @@ mod tests {
                 .file_name()
                 .to_string_lossy()
                 .ends_with(".tmp")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_redirected_destination_directory_never_receives_the_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("c1.jsonl");
+        std::fs::write(&source, "original").unwrap();
+        let record =
+            json!({"agent":"claude","conversation_id":"c1","launch_dir":"/w","transcript":source});
+        let next = root.path().join("next");
+        let target = target_path(&record, &next, &source).unwrap();
+        let parent = target.parent().unwrap();
+        std::fs::create_dir_all(parent).unwrap();
+        let Admission::Ready(prepared) = check(&record, &next).unwrap() else {
+            panic!("available")
+        };
+        let moved = root.path().join("original-directory");
+        std::fs::rename(parent, &moved).unwrap();
+        std::fs::create_dir(parent).unwrap();
+        assert!(copy(&prepared).is_err(), "redirected directory must refuse");
+        assert!(!target.exists(), "replacement directory received a copy");
+        assert_eq!(std::fs::read(&source).unwrap(), b"original");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_redirect_at_publication_never_mutates_the_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("c1.jsonl");
+        std::fs::write(&source, "original").unwrap();
+        let record =
+            json!({"agent":"claude","conversation_id":"c1","launch_dir":"/w","transcript":source});
+        let next = root.path().join("next");
+        let target = target_path(&record, &next, &source).unwrap();
+        let parent = target.parent().unwrap();
+        let moved = root.path().join("retained-directory");
+        let mut foreign = None;
+        let result = copy_before_publish(&record, &next, |_| {
+            // This hook runs after the last directory pre-check. Recreate a
+            // same-name staging entry to catch path-based publication, too.
+            let staged = std::fs::read_dir(parent)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .file_name();
+            std::fs::rename(parent, &moved).unwrap();
+            std::fs::create_dir(parent).unwrap();
+            let replacement = parent.join(staged);
+            std::fs::write(&replacement, "foreign staged bytes").unwrap();
+            foreign = Some(replacement);
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert!(!target.exists(), "replacement directory received a copy");
+        assert_eq!(
+            std::fs::read(foreign.unwrap()).unwrap(),
+            b"foreign staged bytes"
+        );
+        assert_eq!(std::fs::read_dir(parent).unwrap().count(), 1);
+        assert_eq!(std::fs::read(&source).unwrap(), b"original");
+    }
+
+    #[test]
+    fn a_same_byte_replacement_never_substitutes_for_the_admitted_or_published_file() {
+        for existing in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let source = root.path().join("c1.jsonl");
+            std::fs::write(&source, "original").unwrap();
+            let record = json!({"agent":"claude","conversation_id":"c1","launch_dir":"/w","transcript":source});
+            let next = root.path().join("next");
+            let target = target_path(&record, &next, &source).unwrap();
+            if existing {
+                std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+                std::fs::write(&target, "original").unwrap();
+            }
+            let Admission::Ready(prepared) = check(&record, &next).unwrap() else {
+                panic!("available")
+            };
+            let retained = root.path().join("original-target");
+            let result = copy_prepared(
+                &prepared,
+                |_| Ok(()),
+                |path| {
+                    std::fs::rename(path, &retained).unwrap();
+                    std::fs::write(path, "original").unwrap();
+                    Ok(())
+                },
+            );
+            assert!(
+                result.is_err(),
+                "same-byte replacement must refuse, existing={existing}"
+            );
+            assert_eq!(std::fs::read(&target).unwrap(), b"original");
+            assert_eq!(std::fs::read(&retained).unwrap(), b"original");
+            assert_eq!(std::fs::read(&source).unwrap(), b"original");
+        }
     }
 
     #[test]

@@ -46,7 +46,7 @@ export default function SwitchDialog(props: { row: ActionRow; close(): void }) {
     const computer = props.row.computer;
     const stop = onLaunchAccountsChanged((changed) => {
       if (changed === computer) {
-        const currentGeneration = generation;
+        const currentGeneration = ++generation;
         void launchAccountRows(computer).then(
           (answer) => { if (!closed && generation === currentGeneration) arrived(answer); },
           (failure) => { if (!closed && generation === currentGeneration) setError(failureText(failure)); },

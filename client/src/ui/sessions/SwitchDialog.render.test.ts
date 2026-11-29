@@ -117,6 +117,24 @@ describe("the Switch window", () => {
     expect(perform).not.toHaveBeenCalled();
   });
 
+  it("does not let an older refresh success clear a newer failure", async () => {
+    await open();
+    let older!: (answer: unknown) => void;
+    let newer!: (failure: unknown) => void;
+    vi.mocked(launchAccountRows)
+      .mockImplementationOnce(() => new Promise((resolve) => { older = resolve; }) as never)
+      .mockImplementationOnce(() => new Promise((_, reject) => { newer = reject; }) as never);
+    changed.forEach((listener) => listener("local"));
+    changed.forEach((listener) => listener("local"));
+    newer(new Error("newest catalog failure")); await flush();
+    expect(submit().disabled).toBe(true);
+    older({ loaded: true, error: null, profiles: [], groups: groups() }); await flush();
+    expect(host.textContent).toContain("newest catalog failure");
+    expect(submit().disabled).toBe(true);
+    send();
+    expect(perform).not.toHaveBeenCalled();
+  });
+
   it("keeps an empty discovery rejection blocked with an explicit message", async () => {
     vi.mocked(launchAccounts).mockRejectedValueOnce("");
     await open();
