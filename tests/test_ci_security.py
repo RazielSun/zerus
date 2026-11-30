@@ -456,6 +456,7 @@ class WorkflowSecurityTests(unittest.TestCase):
         # step stay paired: removing one without the other fails this guard.
         self.assertIn("cargo test --locked --bin hgs desktop::notifications::windows::native::tests -- --nocapture </dev/null", unit)
         self.assertIn("!cancelled() && steps.root-tests.conclusion != 'skipped'", unit)
+        self.assertIn('status=("${PIPESTATUS[@]}")', unit)
         self.assertIn("NOTIFICATION_TESTS exit_code=$code tee_exit=$tee_code last_reported=", unit)
         self.assertIn("desktop::notifications::windows::native::tests", unit)
         for line in ("name: windows-x86_64-${{ needs.source.outputs.commit }}",
