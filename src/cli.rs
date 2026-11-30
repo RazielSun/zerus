@@ -2964,7 +2964,7 @@ pub(crate) fn local_status_counts(_config: &Config) -> Result<Value> {
 // This rank rides only the internal page rows. The complete catalog strips it.
 const WATCH_TERMINAL_RANK: &str = "_watch_terminal_rank";
 
-pub(crate) fn local_indexed_listing(config: &Config) -> anyhow::Result<(Value, i64)> {
+pub(crate) fn local_indexed_listing(config: &Config) -> anyhow::Result<(Value, state::WatchCut)> {
     const MAX_PAGES: usize = 4096;
     const MAX_BYTES: usize = 512 << 20;
     let root = state::watch_source::state_root();
@@ -3078,7 +3078,7 @@ pub(crate) fn local_indexed_listing(config: &Config) -> anyhow::Result<(Value, i
                 if issues_truncated {
                     result["session_issues_truncated"] = Value::Bool(true);
                 }
-                return Ok((result, cut.revision()));
+                return Ok((result, cut));
             }
         }
     }

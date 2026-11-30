@@ -60,6 +60,10 @@ impl WatchCut {
         self.cut.high_water
     }
 
+    pub(crate) fn profile(&self) -> impl serde::Serialize + '_ {
+        &self.cut
+    }
+
     pub(super) fn resume_after(&self, source: &str) -> pages::Cursor {
         pages::Cursor::after_cut(&self.cut, source)
     }

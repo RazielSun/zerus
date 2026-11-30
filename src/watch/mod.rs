@@ -343,6 +343,16 @@ impl Out {
     }
 }
 
+#[derive(Default, serde::Serialize)]
+struct ListingCounters {
+    full_walks: u64,
+    publication_retries: u64,
+    revision_batches: u64,
+    row_refreshes: u64,
+    scheduled: BTreeMap<&'static str, u64>,
+    coalesced: BTreeMap<&'static str, u64>,
+}
+
 struct Watch<'a> {
     config: &'a Config,
     out: Out,
@@ -369,6 +379,9 @@ struct Watch<'a> {
     listing_due: Option<Instant>,
     listed_at: Option<Instant>,
     listing_cost: Duration,
+    listing_counters: Option<ListingCounters>,
+    // The catalog's applied cut, independent of the revision poll cursor.
+    profiled_cut: Option<crate::state::WatchCut>,
     // Row refreshes between listings.
     stale: BTreeSet<String>,
     stale_native: bool,
@@ -435,6 +448,9 @@ impl<'a> Watch<'a> {
             listing_due: None,
             listed_at: None,
             listing_cost: Duration::ZERO,
+            listing_counters: std::env::var_os("ZERUS_WATCH_PROFILE")
+                .map(|_| ListingCounters::default()),
+            profiled_cut: None,
             stale: BTreeSet::new(),
             stale_native: false,
             refresh_due: None,
@@ -511,7 +527,16 @@ impl<'a> Watch<'a> {
 
     // ---- Catalog -----------------------------------------------------------
 
-    fn schedule(&mut self, at: Instant) {
+    fn schedule(&mut self, at: Instant, cause: &'static str) {
+        if let Some(counters) = &mut self.listing_counters {
+            let counts = if self.listing_due.is_some() {
+                &mut counters.coalesced
+            } else {
+                &mut counters.scheduled
+            };
+            let count = counts.entry(cause).or_default();
+            *count = count.saturating_add(1);
+        }
         let gap = LISTING_GAP.max(self.listing_cost * 4);
         let due = self.listed_at.map_or(at, |started| at.max(started + gap));
         self.listing_due = Some(self.listing_due.map_or(due, |current| current.min(due)));
@@ -525,6 +550,9 @@ impl<'a> Watch<'a> {
 
     /// Re-runs the `ls --json --local --no-archives` builder, paged when indexed.
     fn list(&mut self, now: Instant) {
+        if let Some(counters) = &mut self.listing_counters {
+            counters.full_walks = counters.full_walks.saturating_add(1);
+        }
         self.listing_due = None;
         self.listed_at = Some(now);
         // The listing covers every row refresh and probe asked for so far.
@@ -535,20 +563,23 @@ impl<'a> Watch<'a> {
         // The structure is taken first: a change during the listing lists again.
         self.structure = source::structure_now().ok();
         let result: anyhow::Result<_> = if self.indexed {
-            crate::cli::local_indexed_listing(self.config).map(|(listing, revision)| (listing, Some(revision)))
+            crate::cli::local_indexed_listing(self.config).map(|(listing, cut)| (listing, Some(cut)))
         } else {
             crate::cli::local_listing(self.config).map(|listing| (listing, None)).map_err(Into::into)
         };
         match result {
-            Ok((listing, revision)) => {
+            Ok((listing, cut)) => {
                 let (rows, meta) = catalog::split(listing);
                 self.digests = rows.iter().map(|(_, row)| catalog::row_digest(row)).collect();
                 self.rows = rows;
                 self.meta = meta;
                 self.listed = true;
                 self.pending = true;
-                if let Some(revision) = revision {
-                    self.source_revision = revision;
+                if let Some(cut) = &cut {
+                    self.source_revision = cut.revision();
+                }
+                if self.listing_counters.is_some() {
+                    self.profiled_cut = cut;
                 }
             }
             Err(error) if self.indexed && (
@@ -558,15 +589,18 @@ impl<'a> Watch<'a> {
                 // Disable can arrive during the bounded canonical writer wait.
                 self.listing_cost = now.elapsed();
                 self.update_mode(now);
-                self.schedule(now + DEBOUNCE);
+                self.schedule(now + DEBOUNCE, "index_disabled");
                 return;
             }
             Err(error) if self.indexed && crate::state::listing_publication_pending(&error) => {
                 // Expected index preparation does not invalidate a stream.
                 // The first complete snapshot still waits for ready coverage.
                 crate::state::repair_listing_watch(&self.root);
+                if let Some(counters) = &mut self.listing_counters {
+                    counters.publication_retries = counters.publication_retries.saturating_add(1);
+                }
                 self.listing_cost = now.elapsed();
-                self.schedule(now + DEBOUNCE);
+                self.schedule(now + DEBOUNCE, "publication_pending");
                 return;
             }
             Err(error) => {
@@ -580,16 +614,19 @@ impl<'a> Watch<'a> {
     /// Derives again the rows whose inputs changed since they were listed; a
     /// whole listing follows when only it can tell.
     fn refresh_rows(&mut self, now: Instant) {
+        if let Some(counters) = &mut self.listing_counters {
+            counters.row_refreshes = counters.row_refreshes.saturating_add(1);
+        }
         self.refresh_due = None;
         self.refreshed_at = Some(now);
         let wanted = std::mem::take(&mut self.stale);
         let native = std::mem::take(&mut self.stale_native);
         match self.derive(&wanted, native) {
             Ok(true) => {}
-            Ok(false) => self.schedule(now),
+            Ok(false) => self.schedule(now, "row_refresh_unavailable"),
             Err(error) => {
                 self.out.failure("listing_failed", &error, Some(topic::CATALOG), None);
-                self.schedule(now);
+                self.schedule(now, "row_refresh_failed");
             }
         }
         self.refresh_cost = now.elapsed();
@@ -651,7 +688,7 @@ impl<'a> Watch<'a> {
         self.probed_at = Some(now);
         if !self.listed {
             // The last listing failed: try again.
-            self.schedule(now);
+            self.schedule(now, "catalog_unavailable");
             return;
         }
         let rows: Vec<&Value> = self.rows.iter().map(|(_, row)| row).collect();
@@ -659,7 +696,7 @@ impl<'a> Watch<'a> {
             Ok(probe) if Some(probe.structure) == self.structure => probe,
             // A changed terminal, or one this probe cannot read: list it whole.
             _ => {
-                self.schedule(now);
+                self.schedule(now, "terminal_structure");
                 return;
             }
         };
@@ -932,35 +969,39 @@ impl<'a> Watch<'a> {
                 .map(|path| (path.clone(), source::binding_identity(path)))
                 .collect()
         };
-        self.schedule(now);
+        self.schedule(now, "index_mode_changed");
     }
 
-    fn indexed_changes(&mut self, journal: &Journal, names: &mut BTreeSet<String>) -> bool {
+    fn indexed_changes(&mut self, journal: &Journal, names: &mut BTreeSet<String>) -> Option<&'static str> {
         let reader = match crate::state::ListingReader::open_certified(&self.root) {
             Ok(reader) => reader,
-            Err(_) => {
+            Err(error) => {
                 crate::state::repair_listing_watch(&self.root);
-                return true;
+                return Some(if crate::state::listing_publication_pending(&error) {
+                    "index_pending"
+                } else {
+                    "index_open_failed"
+                });
             }
         };
-        let mut whole = false;
+        let mut whole = None;
         let mut cursor = None;
         let through = loop {
             match reader.revisions(self.source_revision, cursor.as_ref()) {
                 Ok(page) if page.fresh => {
                     for item in page.items {
                         if item.tombstone {
-                            whole = true;
+                            whole.get_or_insert("revision_tombstone");
                             continue;
                         }
                         if let Some(value) = item.value {
                             if value.get("damaged").is_some() {
-                                whole = true;
+                                whole.get_or_insert("revision_damage");
                             } else {
                                 names.insert(crate::state::display_name(&value["record"]).to_owned());
                             }
                         } else {
-                            whole = true;
+                            whole.get_or_insert("revision_missing_value");
                         }
                     }
                     cursor = page.next;
@@ -970,22 +1011,32 @@ impl<'a> Watch<'a> {
                 }
                 Ok(_) => {
                     crate::state::repair_listing_watch(&self.root);
-                    return true;
+                    return Some("revision_unready");
                 }
                 Err(error) => {
-                    if !error.is::<crate::state::RevisionGap>() {
-                        crate::state::repair_listing_watch(&self.root);
+                    if error.is::<crate::state::RevisionGap>() {
+                        return Some("revision_gap");
                     }
-                    return true;
+                    crate::state::repair_listing_watch(&self.root);
+                    return Some(if crate::state::listing_publication_pending(&error) {
+                        "revision_pending"
+                    } else {
+                        "revision_read_failed"
+                    });
                 }
             }
         };
+        if through > self.source_revision {
+            if let Some(counters) = &mut self.listing_counters {
+                counters.revision_batches = counters.revision_batches.saturating_add(1);
+            }
+        }
         self.source_revision = through;
         if let Journal::Names(journals) = journal {
             for journal in journals {
                 match reader.journal_identities(journal) {
                     Ok(found) => names.extend(found),
-                    Err(_) => whole = true,
+                    Err(_) => { whole.get_or_insert("journal_lookup_failed"); }
                 }
             }
         }
@@ -1005,10 +1056,18 @@ impl<'a> Watch<'a> {
         };
         // Inputs other than bindings, and added or removed bindings, change
         // the whole listing; a changed binding changes its own row.
-        let mut whole = scan.global != self.scan.global || removed || matches!(journal, Journal::Unknown);
+        let mut whole = if scan.global != self.scan.global {
+            Some("global_inputs")
+        } else if removed {
+            Some("binding_removed")
+        } else if matches!(journal, Journal::Unknown) {
+            Some("journal_unknown")
+        } else {
+            None
+        };
         let mut names = BTreeSet::new();
         if self.indexed {
-            whole |= self.indexed_changes(&journal, &mut names);
+            whole = whole.or(self.indexed_changes(&journal, &mut names));
         } else {
             for path in changed {
                 let identity = source::binding_identity(&path);
@@ -1016,7 +1075,7 @@ impl<'a> Watch<'a> {
                     Some((name, _)) if self.scan.bindings.contains_key(&path) => {
                         names.insert(name.clone());
                     }
-                    _ => whole = true,
+                    _ => { whole.get_or_insert("binding_changed"); }
                 }
                 self.identities.insert(path, identity);
             }
@@ -1034,8 +1093,8 @@ impl<'a> Watch<'a> {
             }
         }
         self.scan = scan;
-        if whole {
-            self.schedule(now + DEBOUNCE);
+        if let Some(cause) = whole {
+            self.schedule(now + DEBOUNCE, cause);
         } else if !names.is_empty() {
             self.stale.extend(names);
             self.schedule_refresh(now + DEBOUNCE);
@@ -1044,7 +1103,7 @@ impl<'a> Watch<'a> {
             self.probe(now);
         }
         if self.listed_at.is_none_or(|at| now >= at + FULL) {
-            self.schedule(now);
+            self.schedule(now, "safety_interval");
         }
         self.activity(now);
         self.pulse_git(now);
@@ -1076,7 +1135,7 @@ impl<'a> Watch<'a> {
             // open. A catalog published without this reader can have missed
             // those replies, even if data_version never changes again.
             if self.listed {
-                self.schedule(Instant::now());
+                self.schedule(Instant::now(), "journal_reopened");
             }
             // A newly available or reopened journal may already contain a
             // file-changing call missed while it was unavailable. Recheck
@@ -1751,6 +1810,10 @@ impl<'a> Watch<'a> {
         };
         match operation {
             Control::Ping(ping) => {
+                if let Some(counters) = &self.listing_counters {
+                    let cut = self.profiled_cut.as_ref().map(crate::state::WatchCut::profile);
+                    eprintln!("ZERUS_WATCH_COUNTERS={}", json!({"indexed": self.indexed, "counts": counters, "cut": cut}));
+                }
                 self.out.put(&Body::Pong(protocol::Pong { id: ping.id }));
             }
             Control::Subscribe(subscription) => self.subscribe(subscription),

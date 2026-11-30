@@ -20,6 +20,8 @@ pub(in crate::state) struct Stats {
     pub entries: usize,
     pub bytes: usize,
     pub rows: usize,
+    pub cloned_rows: usize,
+    pub(super) published_cut: Option<coverage::Cut>,
     pub seed_bytes: usize,
     pub done: bool,
     pub complete: bool,
@@ -860,6 +862,7 @@ impl Background {
                             s.after = source;
                             stats.entries += 1;
                             stats.rows += 1;
+                            stats.cloned_rows += 1;
                         }
                         if !found && stats.rows < STEP_ROWS && Instant::now() < until {
                             s.phase = 5;
@@ -936,7 +939,7 @@ impl Background {
                             // Under the publisher gate, certify before COMMIT.
                             // A failed commit leaves a mismatch and forces a
                             // new census before any reader can return a body.
-                            store.certify(&coverage, canonical)?;
+                            stats.published_cut = Some(store.certify(&coverage, canonical)?);
                         }
                         store.db.execute("DELETE FROM scan WHERE id=1", [])?;
                         stats.done = true;
