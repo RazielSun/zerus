@@ -205,7 +205,7 @@ fn inherited_tail(source: &mut codex_fork_history::Source, budget: &mut u64) -> 
         source.file.seek(SeekFrom::Start(start - 1)).map_err(|_| codex_fork_history::NOTICE)?;
         let mut previous = [0];
         source.file.read_exact(&mut previous).map_err(|_| codex_fork_history::NOTICE)?;
-        skip = previous != [b'\n'];
+        skip = previous[0] != b'\n';
     }
     source.file.seek(SeekFrom::Start(start)).map_err(|_| codex_fork_history::NOTICE)?;
     let mut bytes = Vec::new();

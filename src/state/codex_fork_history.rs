@@ -267,7 +267,7 @@ fn open_source(
             file.seek(SeekFrom::Start(end - 1)).map_err(|_| NOTICE)?;
             let mut last = [0];
             file.read_exact(&mut last).map_err(|_| NOTICE)?;
-            if last != [b'\n'] {
+            if last[0] != b'\n' {
                 return Err(NOTICE.into());
             }
             end
