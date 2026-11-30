@@ -282,6 +282,23 @@ impl Out {
         }
     }
 
+    fn offer_provider_message(&self, sub: &mut Subscription, mut message: Value) -> bool {
+        let id = activity::message_id(&message);
+        let Some(rev) = sub.message_rev(&id, &message) else {
+            return true;
+        };
+        activity::shrink_event(&mut message, activity::PAYLOAD_LIMIT);
+        let coalesce = format!("event|{}|{}|{id}", topic::ACTIVITY, sub.key);
+        let body = Body::Event(protocol::EventUpdate {
+            topic: topic::ACTIVITY.into(),
+            key: sub.key.clone(),
+            id,
+            rev,
+            event: message,
+        });
+        self.offer(&body, Some(coalesce))
+    }
+
     /// Queues a frame, waiting for room.
     fn put(&self, body: &Body) -> bool {
         match Self::encode(body) {
@@ -930,6 +947,12 @@ impl<'a> Watch<'a> {
         if let Some(db) = &self.journal {
             self.data_version = source::data_version(db).ok();
             self.journal_max = source::bounds(db).map_or(0, |(_, max)| max);
+            // The initial cursor already includes rows committed before this
+            // open. A catalog published without this reader can have missed
+            // those replies, even if data_version never changes again.
+            if self.listed {
+                self.schedule(Instant::now());
+            }
             // A newly available or reopened journal may already contain a
             // file-changing call missed while it was unavailable. Recheck
             // only the existing Git subscriptions, without replaying history.
@@ -1101,13 +1124,8 @@ impl<'a> Watch<'a> {
                 return;
             }
         };
-        for mut message in messages {
-            let id = activity::message_id(&message);
-            let Some(rev) = sub.message_rev(&id, &message) else { continue };
-            activity::shrink_event(&mut message, activity::PAYLOAD_LIMIT);
-            let coalesce = format!("event|{}|{}|{id}", topic::ACTIVITY, sub.key);
-            let body = Body::Event(protocol::EventUpdate { topic: topic::ACTIVITY.into(), key: sub.key.clone(), id, rev, event: message });
-            if !self.out.offer(&body, Some(coalesce)) {
+        for message in messages {
+            if !self.out.offer_provider_message(sub, message) {
                 sub.resync = Some(reason::OVERFLOW);
                 return;
             }

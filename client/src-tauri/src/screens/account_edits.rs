@@ -988,6 +988,7 @@ mod tests {
                     defaults: Default::default(),
                     provider_defaults: Default::default(),
                     effort_supported: true,
+                    catalog_unavailable: false,
                 }),
             },
         ));

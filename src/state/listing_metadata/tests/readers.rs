@@ -43,6 +43,129 @@ fn certified_reads_refuse_a_shared_write_before_the_native_record_changes() {
 }
 
 #[test]
+#[ignore = "private two-process reader fixture"]
+fn pinned_reader_fixture() {
+    let Ok(root) = std::env::var("ZERUS_PINNED_READER_FIXTURE") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    let reader = pages::Reader::open_index(&root, store::Index::Certified).unwrap();
+    let first = reader.page(None).unwrap();
+    let next = first.next.expect("control requires a pinned later page");
+    reader.page(Some(&next)).unwrap();
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn pinned_reader_survives_worker_close_at_deterministic_reopen_gaps() {
+    for point in ["reopened", "closed"] {
+        let root = fixture();
+        let source = path(root.path());
+        let mut value = record();
+        storage::atomic(&source, &value.to_string()).unwrap();
+        for n in 0..256 {
+            let mut initial = record();
+            initial["name"] = json!(format!("codex/example/initial-{n}"));
+            storage::atomic(
+                &root.path().join(format!(
+                    "{}.json",
+                    storage::label_key(string(&initial, "name"))
+                )),
+                &initial.to_string(),
+            )
+            .unwrap();
+        }
+        drop(Store::open(root.path()).unwrap());
+        let mut work = None;
+        assert!((0..128).any(|_| {
+            repair::background_for(root.path(), store::Index::Certified, &mut work)
+                .unwrap()
+                .complete
+        }));
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "state::listing_metadata::tests::readers::pinned_reader_fixture",
+                "--ignored",
+                "--test-threads=1",
+            ])
+            .env("ZERUS_PINNED_READER_FIXTURE", root.path())
+            .env("ZERUS_LISTING_PAUSE_POINT", point)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("HGS_") {
+                child.env_remove(key);
+            }
+        }
+        let mut child = child.spawn().unwrap();
+        let marker = root.path().join(format!("reader-{point}"));
+        for _ in 0..2000 {
+            if marker.exists() || child.try_wait().unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !marker.exists() {
+            let output = child.wait_with_output().unwrap();
+            panic!(
+                "reader did not reach {point}: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        value["phase"] = json!("working");
+        write_at(root.path(), &source, &value, |publication| {
+            storage::atomic_observed(&source, &value.to_string(), publication)
+        })
+        .unwrap();
+        for n in 0..256 {
+            let mut added = record();
+            added["name"] = json!(format!("codex/example/reopen-{n}"));
+            storage::atomic(
+                &root.path().join(format!(
+                    "{}.json",
+                    storage::label_key(string(&added, "name"))
+                )),
+                &added.to_string(),
+            )
+            .unwrap();
+        }
+        assert!((0..128).any(|_| {
+            repair::background_for(root.path(), store::Index::Certified, &mut work)
+                .unwrap()
+                .complete
+        }));
+        for round in 0..4 {
+            value["last_event_at"] = json!(round + 1);
+            write_at(root.path(), &source, &value, |publication| {
+                storage::atomic_observed(&source, &value.to_string(), publication)
+            })
+            .unwrap();
+            assert!((0..128).any(|_| {
+                repair::background_for(root.path(), store::Index::Certified, &mut work)
+                    .unwrap()
+                    .complete
+            }));
+        }
+        let unlinked = !root
+            .path()
+            .join("listing-metadata/certified/index.sqlite3-wal")
+            .exists();
+        fs::write(root.path().join(format!("worker-{point}")), []).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(!unlinked, "{point}: worker unlinked a live reader's WAL");
+        assert!(
+            output.status.success(),
+            "{point}: worker unlinked WAL={unlinked}; {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
 fn a_listing_reader_recovers_from_a_brief_exclusive_database_lock() {
     let root = fixture();
     drop(Store::open(root.path()).unwrap());

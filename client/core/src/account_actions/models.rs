@@ -22,6 +22,8 @@ pub struct Catalog {
     pub defaults: Defaults,
     pub provider_defaults: Defaults,
     pub effort_supported: bool,
+    #[serde(default)]
+    pub catalog_unavailable: bool,
 }
 fn short(value: &Value, limit: usize) -> String {
     value
@@ -76,6 +78,7 @@ impl Catalog {
             defaults: defaults(&value["defaults"]),
             provider_defaults: defaults(&value["provider_defaults"]),
             effort_supported: value["effort_supported"] == true,
+            catalog_unavailable: value["catalog_unavailable"] == true,
         })
     }
     pub fn validate(&self, values: &Values) -> Result<(), String> {
@@ -86,7 +89,11 @@ impl Catalog {
                 Err("Choose a model before setting effort.".into())
             };
         }
-        let chosen=self.models.iter().find(|m|m.id==values.model).ok_or("This model is absent from the current account catalog. Choose another model or Provider settings.")?;
+        let chosen=self.models.iter().find(|m|m.id==values.model).ok_or(if self.catalog_unavailable {
+            "The Claude model list is unavailable. Open Terminal, run /model in Claude, then refresh."
+        } else {
+            "This model is absent from the current account catalog. Choose another model or Provider settings."
+        })?;
         if !values.effort.is_empty()
             && (!self.effort_supported || !chosen.effort_options.contains(&values.effort))
         {
@@ -139,6 +146,7 @@ mod tests {
         let parsed = Catalog::parse(&binding, &reply).unwrap();
         assert_eq!(parsed.defaults.model, "missing");
         assert_eq!(parsed.provider_defaults.effort, "low");
+        assert!(!parsed.catalog_unavailable);
         assert!(!serde_json::to_string(&parsed)
             .unwrap()
             .contains("private_unknown"));
@@ -182,6 +190,21 @@ mod tests {
                 ..Default::default()
             })
             .is_err());
+    }
+    #[test]
+    fn unavailable_catalog_keeps_its_default_and_names_terminal_recovery() {
+        let (binding, mut reply) = sample();
+        reply["catalog_unavailable"] = json!(true);
+        let parsed = Catalog::parse(&binding, &reply).unwrap();
+        assert!(parsed.catalog_unavailable);
+        assert_eq!(parsed.defaults.model, "missing");
+        let error = parsed
+            .validate(&Values {
+                model: "missing".into(),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert_eq!(error, "The Claude model list is unavailable. Open Terminal, run /model in Claude, then refresh.");
     }
     #[test]
     fn choices_and_effort_lists_are_bounded() {
