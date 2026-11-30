@@ -73,7 +73,7 @@ fn scan(
     canonical: &str,
     source: &mut Source,
     budget: &mut usize,
-) -> Result<(bool, bool)> {
+) -> Result<(bool, bool, u64)> {
     let key = format!("fork-rollout:{}", source.thread);
     let mut progress = get(db, &key)?
         .and_then(|raw| serde_json::from_str::<Progress>(&raw).ok())
@@ -85,7 +85,7 @@ fn scan(
     {
         // Previously verified rows remain readable. A changed native prefix
         // cannot extend that checkpoint or rotate the child's history epoch.
-        return Ok((true, false));
+        return Ok((true, false, progress.offset));
     }
     let len = source.len;
     let done = |progress: &Progress, end| match end {
@@ -93,19 +93,19 @@ fn scan(
         End::Rows(rows) => progress.rows == rows,
     };
     if done(&progress, source.end) {
-        return Ok((true, true));
+        return Ok((true, true, progress.offset));
     }
     if *budget == 0 {
-        return Ok((false, true));
+        return Ok((false, true, progress.offset));
     }
     let start = progress.offset;
     if source.file.seek(SeekFrom::Start(start)).is_err() {
-        return Ok((true, false));
+        return Ok((true, false, progress.offset));
     }
     let mut limited = (&mut source.file).take(source.len - start);
     let bytes = match source_chunk(&mut limited, *budget, !progress.skipping) {
         Ok(bytes) => bytes,
-        Err(_) => return Ok((true, false)),
+        Err(_) => return Ok((true, false, progress.offset)),
     };
     *budget = budget.saturating_sub(bytes.len());
     let mut available = true;
@@ -156,6 +156,7 @@ fn scan(
     Ok((
         done || tail_unavailable || !available,
         available && !tail_unavailable,
+        progress.offset,
     ))
 }
 
@@ -187,11 +188,17 @@ pub(super) fn index(
     let canonical = key(parent, request);
     let (mut complete, mut unavailable) = (true, chain.unavailable);
     let mut budget = BUDGET;
+    let mut indexed_bytes = 0u64;
     for mut source in chain.sources {
-        let (done, available) = scan(db, &canonical, &mut source, &mut budget)?;
+        let (done, available, offset) = scan(db, &canonical, &mut source, &mut budget)?;
         complete &= done;
         unavailable |= !available;
+        indexed_bytes = indexed_bytes.saturating_add(offset);
     }
+    // Both mobile connectors stop retrying if neither the page nor its
+    // progress changes. The visible page can be full of newer own rows while
+    // the bounded reader makes progress through the ancestor's prefix.
+    status["inherited_provider_bytes"] = json!(indexed_bytes);
     status["inherited_provider"] = json!(if !complete {
         "indexing"
     } else if unavailable {

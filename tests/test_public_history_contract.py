@@ -144,6 +144,8 @@ class PublicHistoryContract(unittest.TestCase):
         self.assertTrue(first["indexing"], first["source_status"])
         self.assertEqual(first["source_status"]["inherited_provider"], "indexing")
         complete = self.complete(limit=2)
+        self.assertGreater(complete["source_status"]["inherited_provider_bytes"],
+                           first["source_status"]["inherited_provider_bytes"])
         self.assertEqual([item["detail"] for item in complete["events"]],
                          ["literal public message 600", "literal public message 700"])
         before = complete["next_before"]
