@@ -772,12 +772,76 @@ pub(super) fn atomic_record(path: &Path, record: &mut Value) -> Result<()> {
             atomic_observed(path, &format!("{record}\n"), publication)
         })
     })?;
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    super::listing_metadata::write_at(&root(), path, record, |publication| {
+        atomic_record_windows(path, &format!("{record}\n"), publication)
+    })?;
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     super::listing_metadata::write_at(&root(), path, record, |publication| {
         atomic_observed(path, &format!("{record}\n"), publication)
     })?;
     super::archive_references::note(path, record);
     Ok(())
+}
+
+#[cfg(windows)]
+fn atomic_record_windows(
+    path: &Path,
+    contents: &str,
+    publication: Option<&mut super::listing_metadata::Publication>,
+) -> Result<()> {
+    let parent = path.parent().ok_or("cannot write file without parent")?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("Invalid session record name")?;
+    cut_write()?;
+    private_dir(parent)?;
+    let parent = crate::platform::canonical(parent).map_err(|e| e.to_string())?;
+    let directory = super::repositories::directory::Directory::open(&parent)?;
+    super::listing_metadata::Publication::replace(
+        publication,
+        &directory,
+        name,
+        contents.as_bytes(),
+    )
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn canonical_record_publication_keeps_the_parent_pinned() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    let temp = tempfile::tempdir().unwrap();
+    let parent = crate::platform::canonical(temp.path()).unwrap();
+    let held = super::repositories::directory::Directory::open(&parent).unwrap();
+    let path = parent.join("record.json");
+    let mut record = json!({"name": "codex/example/session", "label": "original"});
+    assert!(!path.exists());
+    atomic_record(&path, &mut record).unwrap();
+    let original = fs::read(&path).unwrap();
+    assert_eq!(original, format!("{record}\n").as_bytes());
+
+    let reader = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&path)
+        .unwrap();
+    let identity = crate::platform::FileIdentity::of(&reader).unwrap();
+    record["label"] = json!("updated");
+    let error = atomic_record(&path, &mut record).unwrap_err();
+    assert!(error.contains("(os error 32)"), "{error}");
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(
+        crate::platform::FileIdentity::of(&fs::File::open(&path).unwrap()).unwrap(),
+        identity
+    );
+    drop(reader);
+
+    atomic_record(&path, &mut record).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), format!("{record}\n").as_bytes());
+    held.verify().unwrap();
 }
 
 /// Names are mutable; provider hooks and already-running supervisors retain

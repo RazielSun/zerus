@@ -18,7 +18,7 @@ vi.mock("../../i18n", async (original) => {
 });
 vi.mock("@tauri-apps/api/core", async (original) => {
   const core = await original<typeof import("@tauri-apps/api/core")>();
-  return { ...core, invoke: (command: string, args?: Record<string, unknown>) => {
+  return { ...core, convertFileSrc: (path: string, protocol = "asset") => `${protocol}://localhost/${path}`, invoke: (command: string, args?: Record<string, unknown>) => {
     if (transport.composer) return Promise.resolve(transport.composer(command, args));
     if (transport.enablesTeams && (command === "teams_hidden" || command === "teams_follow")) return Promise.resolve(undefined);
     return core.invoke(command, args);
@@ -48,6 +48,8 @@ vi.mock("../../bridge", async (original) => {
     activityPort: { follow: vi.fn(async () => {}), unfollow: vi.fn(async () => {}) },
     terminalStatus: vi.fn(async () => ({ supported: true, available: false, reason: "Private fixture", idle: "Fixture terminal", connecting: "Connecting", disconnected: "Disconnected" })),
     inspectSession: vi.fn(async () => null), composerOpen: vi.fn(async () => null),
+    attachmentFetch: vi.fn<typeof bridge.attachmentFetch>(),
+    attachmentOpen: vi.fn<typeof bridge.attachmentOpen>(),
     sessionFolderStatus: vi.fn(async () => undefined), followTasks: vi.fn(async () => {}),
     reportDetailInvariant: vi.fn(async () => {}),
     archivePage: vi.fn(async () => ({ rows: [], next_cursor: "", previous_cursor: null, total: 0, position: 0 })),
@@ -1494,6 +1496,76 @@ it("shows terminal-only Send recovery in Activity and uses guarded local actions
 });
 
 
+it("reconciles direct Claude terminal receipts with exact native prompts in Activity", async () => {
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.matches(".act-scroll") ? 24_000 : 400;
+  });
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
+  onTestFinished(() => { height.mockRestore(); width.mockRestore(); });
+  const row: ViewRow = { ...fixtureRow("Direct Claude"), name: "claude/example/direct", agent: "claude" };
+  const scope = { run_id: row.run_id!, conversation_id: row.conversation_id! };
+  const detail = "Identical input in two distinct sends";
+  const direct = (index: number) => {
+    const request = uuid(99000 + index), prompt = uuid(99100 + index), native = uuid(99200 + index);
+    return {
+      local: { ...scope, id: request, text: detail, status: "sent", attachments: [],
+        submitted_at: 100, error: "", uncertain: false, message_id: request,
+        submitted_text: detail, source: null, voice: null,
+        claude_native_input: { uuid: native, prompt_id: prompt },
+      } as LocalMessage,
+      hook: { ...scope, seq: index, type: "UserPromptSubmit", at: 101, detail, claude_prompt_id: prompt, agent_id: "" },
+      body: { type: "UserMessageBody", source: "claude_transcript", at: 100.9, detail,
+        conversation_id: scope.conversation_id, message_id: native, claude_prompt_id: prompt },
+    };
+  };
+  const first = direct(1), second = direct(2);
+  const view = { ...sessionComposer(row), available: true, local: [] };
+  vi.mocked(bridge.composerOpen).mockResolvedValue(view);
+  const key = (await open(row)).slice(1);
+  let rev = 1;
+  const frame = async (label: string, locals: LocalMessage[], hooks: (typeof first.hook)[], bodies: (typeof first.body)[], ids: string[]) => {
+    rev++;
+    receive({ ...emptyBatch(), composer: { ...view, local: locals, rev }, activity: [
+      { computer: "", key, kind: "replace", payload: { events: hooks, cursor: Math.max(0, ...hooks.map(hook => hook.seq)) } },
+      { computer: "", key, kind: "state", payload: { rev, value: { ...scope, user_message_bodies: bodies } } },
+    ] });
+    await vi.waitFor(() => {
+      const visible = [...host.querySelectorAll(".activity [id^=item-]")]
+        .filter(item => item.textContent?.includes(detail)).map(item => item.id).sort();
+      expect(visible, label).toEqual(ids.map(id => `item-${id}`).sort());
+    });
+  };
+  const localId = (local: LocalMessage) => `local-${local.id}`;
+  await frame("opening a saved conversation with only its native history", [], [first.hook], [first.body], ["s1"]);
+  await frame("hook exists before the native proof", [first.local], [first.hook], [], [localId(first.local), "s1"]);
+  await frame("the receipt's native prompt arrives", [first.local], [first.hook], [first.body], ["s1"]);
+  expect(host.querySelector("#item-s1 .act-receipt")?.textContent).toBe("Sent");
+  const native = { ...first.hook, seq: 4, source: "claude_transcript", message_id: first.body.message_id };
+  await frame("a scoped native transcript event can stand on its own", [first.local], [native], [], ["s4"]);
+  await frame("two displayed rows claim the same native input", [first.local], [first.hook, native], [first.body],
+    [localId(first.local), "s1", "s4"]);
+  await frame("two transcript bodies claim the same prompt", [first.local], [first.hook],
+    [first.body, { ...second.body, claude_prompt_id: first.body.claude_prompt_id }], [localId(first.local), "s1"]);
+  const conflictingBody = { ...first.body, claude_prompt_id: second.body.claude_prompt_id };
+  await frame("the conflicting claim arrives first", [first.local], [first.hook], [conflictingBody], [localId(first.local), "s1"]);
+  await frame("the exact pair cannot erase the conflicting native UUID", [first.local], [first.hook],
+    [conflictingBody, first.body], [localId(first.local), "s1"]);
+  await frame("a second hook claims the same prompt", [first.local],
+    [first.hook, { ...first.hook, seq: 3 }], [first.body], [localId(first.local), "s1", "s3"]);
+  await frame("a matching prompt from a previous run", [first.local], [{ ...first.hook, run_id: uuid(99301) }],
+    [first.body], [localId(first.local), "s1"]);
+  await frame("a matching outbox hook cannot claim a direct send", [first.local],
+    [{ ...first.hook, claude_outbox_request_id: uuid(99302) } as typeof first.hook], [first.body], [localId(first.local), "s1"]);
+  const unknown = { ...first.local, status: "error", uncertain: true, error: "Delivery not confirmed" } as LocalMessage;
+  await frame("an ambiguous delivery remains separately visible", [unknown], [first.hook], [first.body], [localId(unknown), "s1"]);
+  expect(host.querySelector(`#item-${localId(unknown)} .act-stamp`)?.textContent).toBe("Delivery not confirmed");
+  await frame("equal but distinct native inputs", [first.local, second.local], [first.hook, second.hook],
+    [first.body, second.body], ["s1", "s2"]);
+  const rival = { ...first.local, id: uuid(99300) };
+  await frame("two receipts claim the same native input", [first.local, second.local, rival], [first.hook, second.hook],
+    [first.body, second.body], [localId(first.local), localId(rival), "s1", "s2"]);
+});
+
 it("shows a busy Codex text match and its native record without confirming delivery", async () => {
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
     return this.matches(".act-scroll") ? 24_000 : 400;
@@ -1691,4 +1763,69 @@ it("Plan queue production Activity reveals the unmounted exact original and canc
   expect(index()).toBeNull();
   expect(writes).toEqual([]);
   console.log("PLAN_QUEUE_PRODUCTION_WITNESS=" + JSON.stringify({ before, revealed: `local-${one}`, duplicate: `local-${duplicate}`, exactAnchorTop: landedAnchorTop, staleJumpCancelled: true, matchingPreviewDisabled: previewDisabled, noDelayedPreviewReveal: true, previewEntryCancelledPendingJump: true, unrelatedPreviewPreserved, ipcWrites: writes.length }));
+});
+
+it.each(["live", "reopened"] as const)("opens the exact images for idle and busy Claude sends in %s Activity", async (mode) => {
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.matches(".act-scroll") ? 24_000 : 400;
+  });
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
+  onTestFinished(() => { height.mockRestore(); width.mockRestore(); });
+  const row: ViewRow = { ...fixtureRow("Claude attachment"), name: "claude/example/attachments", agent: "claude" };
+  const scope = { run_id: row.run_id!, conversation_id: row.conversation_id! };
+  const prompt = uuid(99401), body = "[Image #1] Check this image";
+  const message = (index: number, busy: boolean) => {
+    const request = uuid(99410 + index);
+    const file = { request_id: request, index: 0, name: "pasted-image.png", mime: "image/png", bytes: 68, reference: "[Image #1]" };
+    const raw = body.replace("[Image #1]", `[Image #1] (Inspect the attached image at "/example/attachments/message-N${index}/01-pasted-image.png")`);
+    return {
+      hook: { ...scope, type: "UserPromptSubmit", at: 100 + index, seq: index, detail: raw, message_text: raw,
+        claude_outbox_request_id: request, claude_prompt_id: prompt, agent_id: "" },
+      receipt: { ...scope, type: "UserPromptSubmit", at: 100 + index, source: "hgs_delivery",
+        message_id: request, detail: body, submitted_text: raw, attachments: [file],
+        claude_outbox: true, ...(busy ? { claude_queued_outbox: true } : { claude_prompt_id: prompt }) },
+      transport: { ...scope, request_id: request, queued_at: 100 + index, preview: body, attachments: [file] },
+      ref: { name: row.name, conversation_id: scope.conversation_id, request_id: request, index: 0,
+        archive_id: null, agent_id: null },
+    };
+  };
+  const messages = [message(1, false), message(2, true), message(3, true)];
+  vi.mocked(bridge.attachmentFetch).mockImplementation(async (_computer, file) => ({
+    name: "pasted-image.png", mime: "image/png", bytes: 68, thumbnail: true, path: `cache/${file.request_id}/pasted-image.png`,
+  }));
+  vi.mocked(bridge.attachmentOpen).mockResolvedValue(null);
+  const view = { ...sessionComposer(row), available: true, local: [] };
+  vi.mocked(bridge.composerOpen).mockResolvedValue(view);
+  const key = (await open(row)).slice(1);
+  if (mode === "live") {
+    receive({ ...emptyBatch(), composer: { ...view, rev: 2, terminal_only_outbox: messages.map(({ transport }) => transport) } });
+    await vi.waitFor(() => expect(host.querySelectorAll(".activity .att-card")).toHaveLength(3));
+  }
+  const native = messages.map(message => message.hook);
+  receive({ ...emptyBatch(), activity: [
+    { computer: "", key, kind: "replace", payload: { events: native, cursor: 3 } },
+    { computer: "", key, kind: "state", payload: { rev: 3, value: { ...scope,
+      attachment_messages: messages.map(({ receipt }) => receipt),
+    } } },
+  ] });
+  for (const { ref, hook } of messages) {
+    const id = mode === "live" ? `#item-local-${ref.request_id}` : `#item-s${hook.seq}`;
+    const item = () => host.querySelector(id);
+    await vi.waitFor(() => {
+      const card = item()?.querySelector<HTMLButtonElement>(".att-card");
+      expect(card?.getAttribute("aria-disabled")).toBe("false");
+      expect(item()?.textContent).toContain("Check this image");
+      expect(item()?.textContent).not.toContain("Inspect the attached image at");
+      expect(card?.querySelector("img")?.src).toContain(ref.request_id);
+    });
+    const card = item()!.querySelector<HTMLButtonElement>(".att-card")!;
+    const image = card.querySelector<HTMLImageElement>("img")!;
+    image.dispatchEvent(new Event("load"));
+    expect(image.style.display).not.toBe("none");
+    card.click();
+    await vi.waitFor(() => expect(bridge.attachmentOpen).toHaveBeenCalledWith("", ref));
+  }
+  expect(host.querySelectorAll(".activity .att-card")).toHaveLength(3);
+  expect(vi.mocked(bridge.attachmentFetch).mock.calls.every(([, ref]) =>
+    messages.some(message => ref.request_id === message.ref.request_id && ref.index === message.ref.index && ref.conversation_id === scope.conversation_id))).toBe(true);
 });
