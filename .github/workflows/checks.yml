@@ -128,7 +128,8 @@ jobs:
           persist-credentials: false
       - name: Reclaim unused hosted Ubuntu tools
         run: python3 scripts/ci/ubuntu-disk.py prepare
-      - run: python3 scripts/ci/check-source.py
+      - name: Source and privacy contracts
+        run: python3 scripts/ci/check-source.py
       - name: No dot separators in the web UI
         run: python3 scripts/check-ui-separators.py
       - name: Desktop client measurement page
@@ -225,7 +226,8 @@ jobs:
       - name: Disk usage after cache restore
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/ubuntu-disk.py report after-cache-restore
-      - run: cargo +1.100.1 test --locked
+      - name: Root Rust tests
+        run: cargo +1.100.1 test --locked
       - name: Disk usage after root tests
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/ubuntu-disk.py report after-root-tests
@@ -1126,7 +1128,9 @@ jobs:
     needs: source
     if: needs.source.outputs.run_macos == 'true'
     runs-on: macos-15
-    timeout-minutes: 35
+    # Unit and debug builds ran to the 35-minute cap on the standard runner;
+    # give the larger Python suites headroom.
+    timeout-minutes: 60
     outputs:
       artifact_id: ${{ steps.debug-upload.outputs.artifact-id }}
       manifest_sha256: ${{ steps.seal.outputs.manifest_sha256 }}

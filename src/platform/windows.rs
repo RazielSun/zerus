@@ -1043,7 +1043,11 @@ impl FileIdentity {
     }
     /// The identity of a file this process has open.
     pub fn of(file: &fs::File) -> io::Result<Self> {
-        let info = file_information(file)?;
+        Self::of_handle(file.as_handle())
+    }
+
+    pub(crate) fn of_handle(handle: BorrowedHandle<'_>) -> io::Result<Self> {
+        let info = file_information(handle)?;
         let (modified, modified_nanos) = unix_time(ticks(info.ftLastWriteTime));
         Ok(Self {
             device: info.dwVolumeSerialNumber.into(),
@@ -1053,9 +1057,9 @@ impl FileIdentity {
         })
     }
 }
-fn file_information(file: &fs::File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
+fn file_information(handle: BorrowedHandle<'_>) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle() as HANDLE, &mut info) } == 0 {
+    if unsafe { GetFileInformationByHandle(handle.as_raw_handle() as HANDLE, &mut info) } == 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(info)
@@ -1383,7 +1387,7 @@ mod process {
     /// stays usable as an ancestor of a private record, which itself must
     /// still pass `verify_private_directory`/`verify_private_file`.
     pub fn verify_guarded_directory(file: &fs::File) -> io::Result<bool> {
-        let info = file_information(file)?;
+        let info = file_information(file.as_handle())?;
         let attributes = info.dwFileAttributes;
         if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
             || attributes & FILE_ATTRIBUTE_DIRECTORY == 0
@@ -1469,7 +1473,7 @@ mod process {
         Ok(true)
     }
     fn private_entry(file: &fs::File, kind: Private) -> io::Result<bool> {
-        let info = file_information(file)?;
+        let info = file_information(file.as_handle())?;
         let attributes = info.dwFileAttributes;
         if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             return Ok(false);

@@ -541,6 +541,45 @@ impl FileIdentity {
         let metadata = fs::metadata(path)?;
         Ok((Self::from_metadata(&metadata), metadata))
     }
+    /// Verify identity without opening the file: closing another descriptor
+    /// would release this process's POSIX record locks on the same file.
+    pub fn private_file_at(directory: &fs::File, name: &std::ffi::CStr) -> io::Result<(Self, u64)> {
+        use std::os::fd::AsRawFd;
+        let mut stat = unsafe { std::mem::zeroed::<libc::stat>() };
+        // SAFETY: the directory and name stay alive for this call; stat is valid.
+        if unsafe {
+            libc::fstatat(
+                directory.as_raw_fd(),
+                name.as_ptr(),
+                &mut stat,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } == -1
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if stat.st_mode & libc::S_IFMT != libc::S_IFREG
+            || stat.st_nlink != 1
+            // SAFETY: geteuid only returns this process's effective user ID.
+            || stat.st_uid != unsafe { libc::geteuid() }
+            || stat.st_mode & 0o077 != 0
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "The existing file must be private and regular",
+            ));
+        }
+        let (modified, modified_nanos) = (stat.st_mtime, stat.st_mtime_nsec);
+        Ok((
+            Self {
+                device: stat.st_dev as u64,
+                inode: stat.st_ino as u64,
+                modified,
+                modified_nanos,
+            },
+            stat.st_size as u64,
+        ))
+    }
     fn from_metadata(metadata: &fs::Metadata) -> Self {
         Self {
             device: metadata.dev(),

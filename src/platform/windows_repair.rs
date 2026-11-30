@@ -16,7 +16,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsHandle, AsRawHandle};
 use std::path::{Component, Path, Prefix};
 use windows_sys::Wdk::Storage::FileSystem::{NtSetSecurityObject, FILE_DIRECTORY_FILE, FILE_OPEN};
 use windows_sys::Win32::Foundation::{
@@ -91,7 +91,7 @@ fn repair_private_with(
     // Data-read access makes the leaf participate in the sharing check.
     // Metadata and DACL access alone do not pin a name against deletion.
     let entry = open(READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_READ_DATA)?;
-    let info = file_information(&entry)?;
+    let info = file_information(entry.as_handle())?;
     let attributes = info.dwFileAttributes;
     if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Ok(PrivateRepair::Refused(
@@ -146,7 +146,7 @@ fn repair_private_with(
         }
         Err(error) => return Err(error),
     };
-    let same = file_information(&writer)?;
+    let same = file_information(writer.as_handle())?;
     if (
         same.dwVolumeSerialNumber,
         same.nFileIndexHigh,
@@ -301,7 +301,7 @@ fn pin_parent(path: &Path) -> io::Result<Vec<fs::File>> {
 }
 
 fn check_ancestor(file: &fs::File) -> io::Result<()> {
-    let attributes = file_information(file)?.dwFileAttributes;
+    let attributes = file_information(file.as_handle())?.dwFileAttributes;
     if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 || attributes & FILE_ATTRIBUTE_DIRECTORY == 0
     {
         return Err(io::Error::new(
