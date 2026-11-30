@@ -895,6 +895,23 @@ fn canonical_record_publication_excludes_inherited_foreign_grants() {
     assert!(atomic_record(&inherited, &mut record).is_err());
     assert_eq!(fs::read(&inherited).unwrap(), b"old bytes");
     held.verify().unwrap();
+    drop(named);
+
+    // Records created with the protected DACL remain writable by the owner.
+    // Replace under the same parent pin, then move and retire the result once
+    // the publication handles have closed.
+    record["label"] = json!("updated");
+    atomic_record(&path, &mut record).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), format!("{record}\n").as_bytes());
+    held.verify().unwrap();
+    drop(held);
+    let moved = parent.join("moved.json");
+    fs::rename(&path, &moved).unwrap();
+    assert!(!path.exists());
+    assert_eq!(fs::read(&moved).unwrap(), format!("{record}\n").as_bytes());
+    assert!(crate::platform::verify_private_file(&fs::File::open(&moved).unwrap()).unwrap());
+    fs::remove_file(&moved).unwrap();
+    assert!(!moved.exists());
 }
 
 /// Names are mutable; provider hooks and already-running supervisors retain
