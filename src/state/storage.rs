@@ -844,6 +844,59 @@ fn canonical_record_publication_keeps_the_parent_pinned() {
     held.verify().unwrap();
 }
 
+#[cfg(all(test, windows))]
+#[test]
+fn canonical_record_publication_excludes_inherited_foreign_grants() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_REPARSE_POINT,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let parent = crate::platform::canonical(temp.path()).unwrap();
+    let grant = std::process::Command::new("icacls")
+        .arg(&parent)
+        .args(["/grant", "*S-1-5-32-545:(OI)(CI)RX"])
+        .output()
+        .unwrap();
+    assert!(grant.status.success(), "{grant:?}");
+
+    // A plain CREATE_NEW here has the right file shape, but inherits a grant
+    // for Builtin Users. This is the input that the former publisher refused.
+    let inherited = parent.join("inherited.json");
+    let plain = fs::File::create_new(&inherited).unwrap();
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the file is held and the output struct is writable.
+    assert_ne!(
+        unsafe { GetFileInformationByHandle(plain.as_raw_handle(), &mut info) },
+        0
+    );
+    assert_eq!(info.nNumberOfLinks, 1);
+    assert_eq!(
+        info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT),
+        0
+    );
+    assert!(!crate::platform::verify_private_file(&plain).unwrap());
+    drop(plain);
+    fs::write(&inherited, b"old bytes").unwrap();
+
+    let held = super::repositories::directory::Directory::open(&parent).unwrap();
+    let path = parent.join("record.json");
+    let mut record = json!({"name": "kimi/example/session", "label": "new"});
+    atomic_record(&path, &mut record).expect("create a private file in the pinned parent");
+    let named = held.read_private("record.json").unwrap();
+    assert!(crate::platform::verify_private_file(&named).unwrap());
+    assert_eq!(fs::read(&path).unwrap(), format!("{record}\n").as_bytes());
+
+    // The parent's grant remains in effect. It must not make an existing
+    // nonprivate target eligible for replacement.
+    assert!(!crate::platform::verify_private_file(&fs::File::open(&inherited).unwrap()).unwrap());
+    assert!(atomic_record(&inherited, &mut record).is_err());
+    assert_eq!(fs::read(&inherited).unwrap(), b"old bytes");
+    held.verify().unwrap();
+}
+
 /// Names are mutable; provider hooks and already-running supervisors retain
 /// their original environment. The run token is the immutable binding identity.
 pub(super) fn read_run(name: &str, run_id: &str) -> Result<Option<Value>> {

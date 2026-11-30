@@ -12,6 +12,8 @@ struct Process {
     started: f64,
     command: String,
     executable: String,
+    #[cfg(unix)]
+    tracking_hook_shell: bool,
 }
 
 /// Shells an agent starts for its commands, by `platform::program_name`.
@@ -52,11 +54,37 @@ fn process_table() -> Result<BTreeMap<u32, Process>> {
                     started: 0.,
                     command: String::new(),
                     executable: String::new(),
+                    #[cfg(unix)]
+                    tracking_hook_shell: false,
                 },
             )
         })
         .collect())
 }
+
+#[cfg(unix)]
+fn tracking_hook_shell(
+    argv: Option<&[String]>,
+    expected: &std::cell::OnceCell<Option<String>>,
+) -> bool {
+    let Some([_, flag, command]) = argv else {
+        return false;
+    };
+    if flag != "-c" || !command.ends_with(" __state hook") {
+        return false;
+    }
+    // Shell operators or additional commands do not match the exact command
+    // installed for this CLI. Match the raw kernel argv before display clipping.
+    expected
+        .get_or_init(|| {
+            runner_executable()
+                .ok()
+                .and_then(|program| hooks::fresh_command(&program).ok())
+        })
+        .as_ref()
+        == Some(command)
+}
+
 fn verified_table(
     record: &Value,
     mut rows: BTreeMap<u32, Process>,
@@ -76,6 +104,8 @@ fn verified_table(
         .filter(|&pid| pid == root || descendant(pid, root, &rows))
         .collect();
     rows.retain(|pid, _| eligible.contains(pid));
+    #[cfg(unix)]
+    let expected_hook = std::cell::OnceCell::new();
     rows.retain(|pid, p| {
         if let Some(identity) = crate::platform::process_identity(*pid) {
             if identity.parent == p.parent && identity.group == p.group {
@@ -84,6 +114,11 @@ fn verified_table(
                 // Read executable/argv from the kernel, not newline-delimited `ps` command
                 // text. A command containing newlines must not spoof a process row or helper.
                 if let Some(image) = crate::platform::describe(*pid) {
+                    #[cfg(unix)]
+                    {
+                        p.tracking_hook_shell = p.parent == root
+                            && tracking_hook_shell(image.argv.as_deref(), &expected_hook);
+                    }
                     p.command = match image.argv {
                         Some(argv) => journal::clipped(&json!(argv.join(" ")), 16000),
                         None => image.executable.clone(),
@@ -153,8 +188,12 @@ fn roots(record: &Value, rows: &BTreeMap<u32, Process>) -> Vec<u32> {
             {
                 return false;
             }
-            (p.group == Some(p.pid) && p.group != agent.group)
-                || (p.parent == root && SHELLS.contains(&executable))
+            let direct_shell = p.parent == root && SHELLS.contains(&executable);
+            // A synchronous SessionStart hook can publish the binding before
+            // its shell exits. A separate process group still establishes work.
+            #[cfg(unix)]
+            let direct_shell = direct_shell && !(p.group == agent.group && p.tracking_hook_shell);
+            (p.group == Some(p.pid) && p.group != agent.group) || direct_shell
         })
         .map(|p| p.pid)
         .collect();

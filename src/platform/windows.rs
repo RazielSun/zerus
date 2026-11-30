@@ -44,7 +44,8 @@ use windows_sys::{
             GetAce, GetLengthSid, GetTokenInformation, IsWellKnownSid, TokenUser,
             WinBuiltinAdministratorsSid, WinCreatorOwnerRightsSid, WinLocalSystemSid,
             ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE,
-            OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_QUERY, TOKEN_USER,
+            OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_DESCRIPTOR,
+            TOKEN_QUERY, TOKEN_USER,
         },
         Storage::FileSystem::{
             CreateFileW, GetFileInformationByHandle, GetFileType, BY_HANDLE_FILE_INFORMATION,
@@ -98,6 +99,68 @@ pub(crate) fn open_relative(
     disposition: u32,
     options: u32,
 ) -> io::Result<fs::File> {
+    open_relative_with_descriptor(
+        parent,
+        name,
+        access,
+        disposition,
+        options,
+        std::ptr::null(),
+    )
+}
+
+/// Reserve a new private regular file for synchronous publication. The
+/// configured state tree may inherit grants that do not belong on its files.
+pub(crate) fn create_private_file_at(parent: &fs::File, name: &OsStr) -> io::Result<fs::File> {
+    use windows_sys::{
+        Wdk::Storage::FileSystem::{FILE_CREATE, FILE_NON_DIRECTORY_FILE, FILE_WRITE_THROUGH},
+        Win32::{
+            Security::Authorization::{
+                ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+            },
+            Storage::FileSystem::DELETE,
+        },
+    };
+
+    let user = crate::host::token::user_sid()?;
+    let sddl: Vec<u16> = format!("O:{user}D:P(A;;FA;;;{user})(A;;FA;;;SY)(A;;FA;;;BA)")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut descriptor = std::ptr::null_mut();
+    // SAFETY: the source is NUL-terminated. On success this call owns the result.
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let created = open_relative_with_descriptor(
+        parent,
+        name,
+        GENERIC_READ | GENERIC_WRITE | DELETE,
+        FILE_CREATE,
+        FILE_NON_DIRECTORY_FILE | FILE_WRITE_THROUGH,
+        descriptor.cast(),
+    );
+    // SAFETY: the synchronous create has completed and no longer uses the SD.
+    unsafe { LocalFree(descriptor) };
+    created
+}
+
+fn open_relative_with_descriptor(
+    parent: &fs::File,
+    name: &OsStr,
+    access: u32,
+    disposition: u32,
+    options: u32,
+    security_descriptor: *const SECURITY_DESCRIPTOR,
+) -> io::Result<fs::File> {
     use windows_sys::{
         Wdk::{
             Foundation::OBJECT_ATTRIBUTES,
@@ -133,12 +196,13 @@ pub(crate) fn open_relative(
         RootDirectory: parent.as_raw_handle(),
         ObjectName: &string,
         Attributes: 0x40, // OBJ_CASE_INSENSITIVE
-        SecurityDescriptor: std::ptr::null_mut(),
+        SecurityDescriptor: security_descriptor,
         SecurityQualityOfService: std::ptr::null_mut(),
     };
     let mut handle: HANDLE = std::ptr::null_mut();
     let mut status: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
-    // The parent and single-component name outlive the synchronous NT call.
+    // The parent, optional security descriptor and single-component name
+    // outlive the synchronous NT call.
     let code = unsafe {
         NtCreateFile(
             &mut handle,

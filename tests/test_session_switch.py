@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import time
 import unittest
@@ -123,6 +124,44 @@ class Switch(SwitchFixture):
         self.hgs('fork', name, '-n', 'branch', '-d', '--dry-run')
         self.hgs('pause', name, '--dry-run')
         self.switch(name, '--agent', 'claude')
+
+    def test_synchronous_tracking_hook_shell_does_not_block_pause(self):
+        # Keep the exact shell command alive after its real hook has confirmed
+        # the binding. The EXIT trap prevents Bash replacing itself by exec.
+        (self.root / 'keep-hook-shell').write_text('trap : EXIT\n')
+        original = 'subprocess.run(command, shell=True, input=json.dumps(payload), text=True)'
+        fake = test_fork.AGENT.replace(original,
+            'subprocess.run(command, shell=True, executable="/bin/bash", '
+            'env=dict(os.environ, BASH_ENV=str(home / "keep-hook-shell")), '
+            'input=json.dumps(payload), text=True)', 1)
+        self.assertNotEqual(fake, test_fork.AGENT)
+        self.script('claude', fake)
+        self.env['HGS_EXECUTABLE'] = str(self.bin / 'hgs')
+        cli = shlex.quote(str(test_pause.HGS))
+        self.script('hgs', f'''#!/bin/bash
+if [[ "$*" == "__state hook" && ! -e "$HOME/tracking-shell-pid" ]]; then
+    {cli} "$@" || exit $?
+    printf '%s\\n' "$PPID" > "$HOME/tracking-shell-pid"
+    for ((i=0; i<500; ++i)); do
+        [[ -e "$HOME/release-tracking-shell" ]] && exit 0
+        sleep .02
+    done
+    exit 1
+fi
+exec {cli} "$@"
+''')
+        marker = self.root / 'tracking-shell-pid'
+        try:
+            name = test_pause.Harness.start(self, 'claude', 'tracking-shell')
+            self.wait(lambda: marker.exists() and marker.read_text().strip())
+            shell_pid = int(marker.read_text())
+            agent_pid = self.binding(name)['pid']
+            parent = subprocess.check_output(['ps', '-p', str(shell_pid), '-o', 'ppid='], text=True)
+            self.assertEqual(int(parent), agent_pid)
+            self.assertEqual(os.getpgid(shell_pid), os.getpgid(agent_pid))
+            self.hgs('pause', name, '--dry-run')
+        finally:
+            (self.root / 'release-tracking-shell').touch()
 
     def test_native_background_task_blocks_pause_until_its_process_exits(self):
         name, release = self.start_background_work('kimi', separate_group=False)
