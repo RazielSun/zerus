@@ -153,18 +153,18 @@ pub(super) fn global(root: &Path) -> Scan {
 
 fn scan_with_bindings(root: &Path, bindings: bool) -> Scan {
     let mut scan = Scan::default();
-    scan.folder(
-        root,
-        |name| ROOT_FILES.contains(&name) || bindings && binding(name),
-        bindings,
-    );
+    if bindings {
+        scan.folder(root, |name| ROOT_FILES.contains(&name) || binding(name), true);
+    }
     for folder in FOLDERS {
         if !bindings && INDEXED_FOLDERS.contains(&folder) {
             continue;
         }
         scan.folder(&root.join(folder), ordinary, folder == BINDINGS);
     }
-    for path in PATHS {
+    // Legacy bindings can also live at the root. In indexed mode stat only
+    // the fixed inputs there, so quiet pulses never enumerate those bindings.
+    for path in PATHS.into_iter().chain(ROOT_FILES.into_iter().filter(|_| !bindings)) {
         let path = root.join(path);
         if let Ok(metadata) = fs::symlink_metadata(&path) {
             scan.global.add(&path, &metadata);
@@ -293,5 +293,27 @@ mod tests {
         fs::create_dir(root.join("launches")).unwrap();
         fs::write(root.join("launches/launch.json"), "{}").unwrap();
         assert_ne!(global(root), before);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn indexed_stamps_find_root_inputs_without_reading_the_directory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for name in ROOT_FILES {
+            fs::write(root.join(name), "{}").unwrap();
+        }
+        fs::write(root.join(format!("{}.json", "a".repeat(64))), "{}").unwrap();
+        let before = global(root);
+        assert_eq!(before.global.entries(), ROOT_FILES.len());
+        let permissions = fs::metadata(root).unwrap().permissions();
+        // The file paths are accessible with search permission alone. On a
+        // privileged test runner the mode may also allow directory reads.
+        fs::set_permissions(root, fs::Permissions::from_mode(0o100)).unwrap();
+        let without_directory_read = global(root);
+        fs::set_permissions(root, permissions).unwrap();
+        assert_eq!(without_directory_read, before);
     }
 }
