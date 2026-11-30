@@ -341,6 +341,46 @@ and is not automatically retried. There is no crash-atomic exactly-once promise.
 
 <a id="recovery"></a>
 
+
+## Experimental Claude Code backend
+
+Zerus can store an opt-in OmniRoute profile on this computer. The profile
+contains the loopback port, exact `codex/<model>` and enabled flag. OmniRoute
+is installed and managed independently. The default probe port is `20128`.
+A profile never changes the default Claude account or an existing session.
+A separately installed Zerus adapter could supply route proof in the future.
+It would still leave installation and management of OmniRoute to the owner.
+
+`hgs account claude-gateway status --json` checks the local health and Messages
+endpoints without credentials or an inference request. A detected listener is
+Unconfigured until an exact route is verified or the person confirms it in
+Settings. Choose Confirm route only after configuring the saved loopback
+endpoint and exact model to use OpenAI Responses with fallback disabled.
+Ready (owner-confirmed) reflects that local choice. The public OmniRoute probes
+check availability and the Messages endpoint. They cannot detect a change to
+the gateway's routing policy. Revoke confirmation in Settings before changing
+that policy.
+
+`hgs account claude-gateway set --json` accepts a bounded local change with
+`expected_revision` (null for the first profile) and a `selection` object
+containing `enabled`, `port` and `model`. A test launch would require the
+current Ready revision and a fresh launch ID. Its separate Claude settings
+directory keeps the normal account out of the test. The owner-controlled
+credential reference is `claude-omniroute/credential` under the local hgs
+configuration directory. Only the pinned native child would receive the
+credential at spawn. The Linux path currently accepts the root-owned,
+Arch package-managed Claude Code ELF and verifies its identity again at spawn.
+A project executable, shell wrapper or unverifiable installation cannot
+receive this credential. Test conversations have no saved resume or fork recipe.
+
+Confirmation is available on the supported Linux launch path. Changing the
+enabled flag, endpoint, model or credential file version requires a new
+confirmation. The profile records only the credential file reference.
+`hgs account claude-gateway confirm-route --json` accepts the current profile
+revision as `expected_revision` and a `decision` object. For an explicit
+confirmation, use `action: "confirm"` with the `credential_reference` from
+status. To revoke, use `action: "revoke"`.
+
 ## Pause, resume and reboot
 
 ```sh

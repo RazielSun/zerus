@@ -24,6 +24,9 @@ fn unavailable(record: &Value, live_pane: bool) -> Option<&'static str> {
     if live_pane && string(record, "agent") == "kimi" {
         return Some("Pause or close this Kimi session before forking its saved context");
     }
+    if record.get("claude_gateway").is_some() {
+        return Some("Start a new OmniRoute test session from Settings");
+    }
     if record["base"].as_array().is_none() {
         return Some("Saved launch arguments are unavailable");
     }
