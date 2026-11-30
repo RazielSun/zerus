@@ -237,21 +237,56 @@ class ListingIndex(unittest.TestCase):
     def test_indexed_watch_retains_bounded_damage_across_pages(self):
         from test_watch import Stream
 
-        paths = sorted(self.saved(n)[1] for n in range(530))
+        sources = sorted((self.saved(n) for n in range(530)), key=lambda source: source[1])
         # The first and last sources straddle the watch walk's 512-row page.
-        for path in paths[:8] + paths[-9:]:
+        for _, path in sources[:8] + sources[-9:]:
             path.write_text('{"damaged":')
-        self.ready()
-        ordinary = self.complete()
-        self.assertEqual(len(ordinary['session_issues']), 16)
-        self.assertTrue(ordinary['session_issues_truncated'])
+        record, path = sources[-10]
+        running_launch = str(uuid.uuid4())
+        ended_launch = str(uuid.uuid4())
+        # TMUX_TMPDIR points into this fixture's existing private socket directory.
+        def tmux(*args, check=True):
+            result = subprocess.run(['tmux', '-f', '/dev/null', *args], env=self.env,
+                                    capture_output=True, text=True, timeout=4)
+            if check:
+                self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.strip()
 
-        stream = Stream(self, executable=HGS)
-        self.watch_snapshot(stream)
-        meta = stream.next(lambda frame: frame['t'] == 'snapshot' and frame['topic'] == 'catalog.meta')['value']
-        self.assertEqual(meta['session_issues'], ordinary['session_issues'])
-        self.assertTrue(meta['session_issues_truncated'])
-        self.assertEqual(stream.close(), 0)
+        name = record['name']
+        tmux('new-session', '-d', '-s', name, 'sleep 90')
+        try:
+            record['pane'] = tmux('display-message', '-p', '-t', f'={name}:', '#{pane_id}')
+            tmux('set-option', '-p', '-t', record['pane'], '@hgs_run', record['run_id'])
+            record['launch_id'] = running_launch
+            path.write_text(json.dumps(record))
+            folder = self.state / 'launches'
+            folder.mkdir()
+            started = time.time()
+            (folder / f'{running_launch}.json').write_text(json.dumps(
+                dict(launch_id=running_launch, name=name, started_at=started)))
+            (folder / f'{ended_launch}.end.json').write_text(json.dumps(
+                dict(launch_id=ended_launch, name='codex/example/ended', ended_at=started,
+                     code=7, output='Synthetic exit')))
+
+            self.ready()
+            ordinary = self.complete()
+            self.assertEqual(len(ordinary['session_issues']), 16)
+            self.assertTrue(ordinary['session_issues_truncated'])
+            stream = Stream(self, executable=HGS)
+            _, rows = self.watch_snapshot(stream)
+            meta = stream.next(lambda frame: frame['t'] == 'snapshot' and frame['topic'] == 'catalog.meta')['value']
+            live = [item['row'] for item in rows if item['row'].get('launch_id') == running_launch]
+            self.assertEqual([(row['name'], row['run_id'], row['runtime_state']) for row in live],
+                             [(name, record['run_id'], 'live')])
+            self.assertEqual(meta['session_issues'], ordinary['session_issues'])
+            self.assertTrue(meta['session_issues_truncated'])
+            self.assertEqual(meta['ended_launches'], [
+                dict(launch_id=ended_launch, name='codex/example/ended', code=7, output='Synthetic exit'),
+            ])
+            self.assertEqual(rows[0]['key'], 'run:' + record['run_id'])
+            self.assertEqual(stream.close(), 0)
+        finally:
+            tmux('kill-server', check=False)
 
     def test_large_default_off_preflight_precedes_recovery_body_reads(self):
         directory=self.state/'listing-metadata';directory.mkdir(exist_ok=True);(directory/'disabled').write_text('1\n');(directory/'disabled').chmod(0o600)
@@ -992,6 +1027,31 @@ class LiveListingIndex(test_pause.Harness):
         result=subprocess.run([str(self.bin/'tmux'),*args],env=self.env,capture_output=True,text=True,timeout=4)
         self.assertEqual(result.returncode,0,result.stderr)
         return result.stdout.strip()
+
+    def test_indexed_watch_preserves_the_mixed_terminal_and_saved_frame_order(self):
+        from test_watch import Stream
+
+        live = self.start('claude', 'watch-order-tracked')
+        untracked = 'claude/p/aaa-watch-order-untracked'
+        saved = 'codex/example/watch-order-saved'
+        self.native_mux('new-session', '-d', '-s', untracked, 'sleep 90')
+        self.saved_page_row(saved)
+
+        def frames():
+            stream = Stream(self, executable=HGS)
+            catalog, items = ListingIndex.watch_snapshot(self, stream)
+            self.assertEqual(stream.close(), 0)
+            return [{**frame, 'items': [item['key'] for item in frame['items']]}
+                    for frame in catalog], items
+
+        self.hgs('listing-index', 'disable', '--json')
+        legacy_frames, legacy_items = frames()
+        self.assertEqual([item['row']['name'] for item in legacy_items], [untracked, live, saved])
+        self.hgs('listing-index', 'enable', '--json')
+        self.ready_rows()
+        indexed_frames, indexed_items = frames()
+        self.assertEqual(indexed_frames, legacy_frames)
+        self.assert_rows([item['row'] for item in legacy_items], [item['row'] for item in indexed_items])
 
     def test_id_layout_owner_and_untracked_terminal_each_appear_once(self):
         live=self.start('claude','id-page-owner')
