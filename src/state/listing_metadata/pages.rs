@@ -621,6 +621,15 @@ impl Reader {
 }
 
 impl Cursor {
+    pub(super) fn after_cut(cut: &coverage::Cut, source: &str) -> Self {
+        Self {
+            epoch: cut.epoch.clone(),
+            generation: cut.generation,
+            high_water: cut.high_water,
+            after: source.to_owned(),
+        }
+    }
+
     pub(super) fn encode(&self) -> anyhow::Result<String> {
         use base64::Engine;
         Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(self)?))

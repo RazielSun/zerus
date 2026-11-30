@@ -479,6 +479,81 @@ class ListingIndex(unittest.TestCase):
         self.assertEqual([item['row']['name'] for item in rows], [record['name']])
         self.assertEqual(stream.close(), 0)
 
+    def test_indexed_watch_slices_a_catalog_with_twenty_six_canonical_overlays(self):
+        from test_watch import Stream
+
+        records = [self.saved(n) for n in range(66)]
+        for record, path in records[:26]:
+            record['pausing'] = {}
+            path.write_text(json.dumps(record))
+        parent, _ = max(records[:26], key=lambda item: item[1])
+        child, child_path = min(records, key=lambda item: item[1])
+        self.assertNotEqual(child['name'], parent['name'])
+        child['parent'] = dict(schema=1, machine='11111111-1111-4111-8111-111111111111',
+                               host='example', name=parent['name'], session_id=parent['session_id'],
+                               run_id=parent['run_id'], conversation_id=parent['conversation_id'],
+                               source='manual', at=1)
+        child_path.write_text(json.dumps(child))
+        self.ready()
+
+        expected = []
+        cursor = None
+        for _ in range(10):
+            args = ('--cursor', cursor) if cursor else ()
+            page = self.complete('--paged', '--page-size', '8', *args)
+            expected.extend(page['sessions'])
+            cursor = page['listing_page']['next_cursor']
+            if cursor is None:
+                break
+        self.assertEqual(len(expected), len(records))
+        self.assertIsNone(cursor)
+        self.assertEqual(next(row for row in expected if row['name'] == child['name'])['parent']['state'], 'saved')
+
+        stream = Stream(self, executable=HGS)
+        self.assertEqual(stream.next()['t'], 'hello')
+        received = []
+        while True:
+            frame = stream.next(lambda value: value.get('topic') == 'catalog')
+            self.assertEqual(frame['t'], 'snapshot', frame)
+            received.extend(item['row'] for item in frame['items'])
+            if frame['last']:
+                break
+        self.assertEqual([row['name'] for row in received], [row['name'] for row in expected])
+        self.assert_rows(expected, received)
+
+        record, path = records[0]
+        record['prompt'] = 'A changed overlay on the original Watch'
+        staged = path.with_suffix('.fixture-stage')
+        staged.write_text(json.dumps(record))
+        staged.replace(path)
+
+        def updated(value):
+            if value.get('topic') != 'catalog':
+                return False
+            self.assertEqual(value['t'], 'delta', value)
+            return any(item['row'].get('prompt') == record['prompt'] for item in value['upsert'])
+
+        stream.next(updated, timeout=15)
+        self.assertEqual(stream.close(), 0)
+
+    def test_indexed_watch_slices_canonical_bytes_before_the_next_row(self):
+        from test_watch import Stream
+
+        names = set()
+        for number in range(2):
+            record, path = self.saved(number)
+            record.update(pausing={}, private_blob='x' * (9 << 20))
+            path.write_text(json.dumps(record))
+            names.add(record['name'])
+        self.ready()
+        stream = Stream(self, executable=HGS)
+        self.assertEqual(stream.next()['t'], 'hello')
+        frame = stream.next(lambda value: value.get('topic') == 'catalog')
+        self.assertEqual(frame['t'], 'snapshot', frame)
+        self.assertTrue(frame['last'])
+        self.assertEqual({item['row']['name'] for item in frame['items']}, names)
+        self.assertEqual(stream.close(), 0)
+
     def test_resident_worker_keeps_large_incremental_seed_copy_bounded_and_live(self):
         sources=[]
         for n in range(213):
@@ -1177,6 +1252,8 @@ class LiveListingIndex(test_pause.Harness):
                 os.kill(before['pid'],0)
 
     def test_seventeen_deferred_live_owners_refuse_the_original_overlay_limit(self):
+        from test_watch import Stream
+
         owners=[]
         for n in range(17):
             name=self.start('claude',f'deferred-{n}')
@@ -1195,6 +1272,22 @@ class LiveListingIndex(test_pause.Harness):
         self.assertEqual(result.stdout,'')
         self.assertIn('Selected listing overlays exceeded their file limit',result.stderr)
         for name in owners:os.kill(self.binding(name)['pid'],0)
+
+        # Watch walks the whole cut. Put every verified owner after page one,
+        # where a standalone public page still needs a bounded owner lookup.
+        for n in range(512):
+            self.saved_page_row(f'codex/example/deferred-watch-{n:04}')
+        expected = self.ready_rows()
+        self.assertEqual(len(expected), 530)
+        stream = Stream(self, executable=HGS)
+        _, items = ListingIndex.watch_snapshot(self, stream)
+        actual = [item['row'] for item in items]
+        self.assertEqual(len(actual), len(expected))
+        self.assertEqual({row['name'] for row in actual[:len(owners)]}, set(owners))
+        self.assert_rows(expected, actual)
+        self.assertFalse(any(frame['t'] in ('error', 'gap') and frame.get('topic') == 'catalog'
+                             for frame in stream.seen))
+        self.assertEqual(stream.close(), 0)
 
     def test_slow_provider_and_deferred_live_owner_keep_both_memberships(self):
         import socket,threading

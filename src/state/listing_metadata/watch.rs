@@ -60,6 +60,10 @@ impl WatchCut {
         self.cut.high_water
     }
 
+    pub(super) fn resume_after(&self, source: &str) -> pages::Cursor {
+        pages::Cursor::after_cut(&self.cut, source)
+    }
+
     pub(super) fn reopen(&self, root: &Path) -> anyhow::Result<Store> {
         self.reopen_at(
             root,
