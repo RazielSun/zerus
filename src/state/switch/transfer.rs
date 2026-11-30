@@ -457,7 +457,7 @@ mod tests {
         };
         assert!(!home.exists(), "preflight must not create the target home");
         let original_parent = prepared.directory.anchor().object().unwrap();
-        assert_eq!(copy(&prepared).unwrap(), prepared.target);
+        assert_eq!(copy(&prepared).unwrap().path, prepared.target);
         assert_eq!(
             prepared.directory.anchor().object().unwrap(),
             original_parent
