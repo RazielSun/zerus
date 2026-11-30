@@ -16,10 +16,6 @@ import time
 if os.name == 'posix':
     import fcntl
     import select
-    import struct
-    import threading
-    import ctypes
-    import ctypes.util
 
 REPO=Path(__file__).resolve().parents[1]
 HGS=Path(os.environ.get('HGS_TEST_BIN',REPO/'target/debug/hgs')).resolve()
@@ -63,10 +59,55 @@ class HelperCustody:
                 os.close(reader)
 
 
-def _diagnose_enotempty(root, watcher):
+def _io_report_lines(root):
+    """Each HGS_TEST_IO_REPORT file: name, wall-clock mtime, and its rchar line."""
+    report_dir = root / 'io-reports'
+    if not report_dir.is_dir():
+        return []
+    reports = []
+    for path in sorted(report_dir.iterdir()):
+        try:
+            st = path.stat()
+            rchar = next((line for line in path.read_text(errors='replace').splitlines()
+                          if line.startswith('rchar ')), 'rchar <absent>')
+        except OSError:
+            continue
+        reports.append((path.name, st.st_mtime, rchar))
+    return reports
+
+
+def _subtree_entries(root, rel):
+    """Remaining files under one subtree: rel path, size, mtime_ns, inode."""
+    target = root / rel
+    if not target.is_dir():
+        return []
+    entries = []
+    for p in target.rglob('*'):
+        try:
+            st = p.lstat()
+            entries.append((str(p.relative_to(root)), st.st_size, st.st_mtime_ns, st.st_ino))
+        except OSError:
+            pass
+    return entries
+
+
+def _sqlite_sidecars(root):
+    """Remaining index.sqlite3* sidecars: rel path, size, mtime_ns, inode."""
+    entries = []
+    for p in root.rglob('index.sqlite3*'):
+        try:
+            st = p.lstat()
+            entries.append((str(p.relative_to(root)), st.st_size, st.st_mtime_ns, st.st_ino))
+        except OSError:
+            pass
+    return entries
+
+
+def _diagnose_enotempty(root, teardown_start):
     """Read-only diagnostic for the ENOTEMPTY race: name the surviving entries,
-    the inotify events around the rmtree, and any process holding a path under
-    the root. Never signals and never mutates the tree."""
+    the io-reports written by each hgs child (a report whose mtime is later than
+    the fixture's teardown start is the late opener), and the subtrees a late
+    writer recreates. Never signals and never mutates the tree."""
     entries = []
     for p in root.rglob('*'):
         try:
@@ -74,66 +115,21 @@ def _diagnose_enotempty(root, watcher):
             entries.append((str(p.relative_to(root)), st.st_size, st.st_mtime_ns, st.st_ino))
         except OSError:
             pass
-    holders = []
-    for proc in os.listdir('/proc'):
-        if not proc.isdigit():
-            continue
-        pid = int(proc)
-        fd_dir = f'/proc/{pid}/fd'
-        try:
-            fds = os.listdir(fd_dir)
-        except OSError:
-            continue
-        for fd in fds:
-            try:
-                target = os.readlink(f'{fd_dir}/{fd}')
-            except OSError:
-                continue
-            if str(root) in target:
-                try:
-                    cmdline = Path(f'/proc/{pid}/cmdline').read_bytes().replace(b'\0', b' ').decode(errors='replace')
-                except OSError:
-                    cmdline = '<unreadable>'
-                holders.append((pid, cmdline, target))
-    events = watcher.events if watcher else []
-    print(f'ENOTEMPTY diag root={root}\n  entries={entries!r}\n  holders={holders!r}\n  inotify={events!r}', file=sys.stderr)
-
-
-def _inotify_watch(root):
-    """Return a background watcher recording IN_CREATE|IN_MODIFY under root."""
-    libc = ctypes.CDLL(ctypes.util.find_library('c'), use_errno=True)
-    fd = libc.inotify_init1(0)
-    if fd < 0:
-        return None
-    wd = libc.inotify_add_watch(fd, str(root).encode(), 0x00000100 | 0x00000002)  # IN_CREATE|IN_MODIFY
-    if wd < 0:
-        os.close(fd)
-        return None
-    os.set_blocking(fd, False)
-    events = []
-    stop = threading.Event()
-    def run():
-        while not stop.is_set():
-            ready, _, _ = select.select([fd], [], [], 0.5)
-            if not ready:
-                continue
-            try:
-                data = os.read(fd, 65536)
-            except OSError:
-                break
-            off = 0
-            while off + 16 <= len(data):
-                _, mask, _, length = struct.unpack_from('iIII', data, off)
-                name = data[off + 16:off + 16 + length].split(b'\0')[0].decode(errors='replace')
-                events.append((round(time.monotonic(), 3), mask, name))
-                off += 16 + length
-    thread = threading.Thread(target=run, daemon=True)
-    thread.start()
-    watcher = type('InotifyWatcher', (), {})()
-    watcher.events = events
-    watcher.fd = fd
-    watcher.stop = stop
-    return watcher
+    reports = _io_report_lines(root)
+    late = [name for (name, mtime, _rchar) in reports if mtime > teardown_start]
+    print('ENOTEMPTY diag root={0}\n'
+          '  teardown_start={1}\n'
+          '  entries={2!r}\n'
+          '  io-reports={3!r}\n'
+          '  late-report={4!r}\n'
+          '  listing-metadata={5!r}\n'
+          '  certified={6!r}\n'
+          '  sidecars={7!r}'.format(
+              root, teardown_start, entries, reports, late,
+              _subtree_entries(root, 'state/listing-metadata'),
+              _subtree_entries(root, 'state/certified'),
+              _sqlite_sidecars(root)),
+          file=sys.stderr)
 
 
 class ArchivePages(unittest.TestCase):
@@ -141,6 +137,7 @@ class ArchivePages(unittest.TestCase):
     def setUp(self):
         self.custody=HelperCustody() if os.name=='posix' else None
         self.cleanup_ready=False
+        self._io_seq=0
         # Cleanup owns this root explicitly. An unknown helper lifetime must
         # retain it; TemporaryDirectory's finalizer would delete it anyway.
         self.root=Path(tempfile.mkdtemp(prefix='zerus-archive-pages-'))
@@ -160,6 +157,16 @@ class ArchivePages(unittest.TestCase):
             self.addCleanup(self.launch.close)
             fcntl.flock(self.launch,fcntl.LOCK_EX)
     def command(self,*args,**kwargs):
+        argv = args[0] if args else None
+        if isinstance(argv, (list, tuple)) and argv and str(argv[0]) == str(HGS):
+            self._io_seq += 1
+            report_dir = self.root / 'io-reports'
+            report_dir.mkdir(parents=True, exist_ok=True)
+            first = argv[1] if len(argv) > 1 else 'hgs'
+            safe = ''.join(ch if ch.isalnum() else '_' for ch in str(first))
+            env = dict(kwargs.get('env') or os.environ)
+            env['HGS_TEST_IO_REPORT'] = str(report_dir / f'{self._io_seq:04d}-{safe}')
+            kwargs['env'] = env
         return self.custody.run(*args,**kwargs) if self.custody else subprocess.run(*args,**kwargs)
     def warm_listing(self):
         # Establish the complete ordinary reader before measuring warm I/O.
@@ -195,24 +202,18 @@ class ArchivePages(unittest.TestCase):
         self.assertIsInstance(json.loads(complete.stdout)['sessions'],list)
         remaining()
     def cleanup_fixture(self):
-        watcher = _inotify_watch(self.root) if os.name == 'posix' else None
         try:
             if self.cleanup_ready:
-                # Capture ~1.5s of create/modify events before the rmtree so a
-                # late opener that recreates -wal/-shm is named on the failure.
-                if watcher is not None:
-                    time.sleep(1.5)
+                teardown_start = time.time()
                 try:
                     shutil.rmtree(self.root)
                 except OSError as error:
                     if error.errno == errno.ENOTEMPTY:
-                        _diagnose_enotempty(self.root, watcher)
+                        _diagnose_enotempty(self.root, teardown_start)
                     raise
             else:
                 print(f'Fixture root retained: helper cleanup is unconfirmed: {self.root}',file=sys.stderr)
         finally:
-            if watcher is not None:
-                watcher.stop.set()
             if self.custody:self.custody.close()
     def tearDown(self):
         result=self.command([str(HGS),'listing-index','disable'],env=self.env,

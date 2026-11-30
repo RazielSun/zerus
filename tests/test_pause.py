@@ -26,10 +26,7 @@ import unittest
 from unittest import mock
 import uuid
 if os.name == 'posix':
-    import struct
     import threading
-    import ctypes
-    import ctypes.util
     import errno
 
 REPO = Path(__file__).resolve().parents[1]
@@ -213,68 +210,48 @@ def signal_phase(phase):
     return source
 
 
-def _fd_holders(root):
-    """Read-only scan: (pid, cmdline, path) for any process holding a path
-    under root. Never signals and never mutates the tree."""
-    holders = []
-    for proc in os.listdir('/proc'):
-        if not proc.isdigit():
-            continue
-        pid = int(proc)
-        fd_dir = f'/proc/{pid}/fd'
+def _io_report_lines(root):
+    """Each HGS_TEST_IO_REPORT file: name, wall-clock mtime, and its rchar line."""
+    report_dir = root / 'io-reports'
+    if not report_dir.is_dir():
+        return []
+    reports = []
+    for path in sorted(report_dir.iterdir()):
         try:
-            fds = os.listdir(fd_dir)
+            st = path.stat()
+            rchar = next((line for line in path.read_text(errors='replace').splitlines()
+                          if line.startswith('rchar ')), 'rchar <absent>')
         except OSError:
             continue
-        for fd in fds:
-            try:
-                target = os.readlink(f'{fd_dir}/{fd}')
-            except OSError:
-                continue
-            if str(root) in target:
-                try:
-                    cmdline = Path(f'/proc/{pid}/cmdline').read_bytes().replace(b'\0', b' ').decode(errors='replace')
-                except OSError:
-                    cmdline = '<unreadable>'
-                holders.append((pid, cmdline, target))
-    return holders
+        reports.append((path.name, st.st_mtime, rchar))
+    return reports
 
 
-def _inotify_watch(root):
-    """Background watcher recording IN_CREATE|IN_MODIFY|IN_DELETE|IN_CLOSE_WRITE
-    under root, with timestamps, for the sidecar create/remove race."""
-    libc = ctypes.CDLL(ctypes.util.find_library('c'), use_errno=True)
-    fd = libc.inotify_init1(0)
-    if fd < 0:
-        return None
-    wd = libc.inotify_add_watch(fd, str(root).encode(), 0x100 | 0x2 | 0x200 | 0x8)  # CREATE|MODIFY|DELETE|CLOSE_WRITE
-    if wd < 0:
-        os.close(fd)
-        return None
-    os.set_blocking(fd, False)
-    events = []
-    stop = threading.Event()
-    def run():
-        while not stop.is_set():
-            ready, _, _ = select.select([fd], [], [], 0.5)
-            if not ready:
-                continue
-            try:
-                data = os.read(fd, 65536)
-            except OSError:
-                break
-            off = 0
-            while off + 16 <= len(data):
-                _, mask, _, length = struct.unpack_from('iIII', data, off)
-                name = data[off + 16:off + 16 + length].split(b'\0')[0].decode(errors='replace')
-                events.append((round(time.monotonic(), 3), mask, name))
-                off += 16 + length
-    thread = threading.Thread(target=run, daemon=True)
-    thread.start()
-    watcher = type('InotifyWatcher', (), {})()
-    watcher.events = events
-    watcher.stop = stop
-    return watcher
+def _subtree_entries(root, rel):
+    """Remaining files under one subtree: rel path, size, mtime_ns, inode."""
+    target = root / rel
+    if not target.is_dir():
+        return []
+    entries = []
+    for p in target.rglob('*'):
+        try:
+            st = p.lstat()
+            entries.append((str(p.relative_to(root)), st.st_size, st.st_mtime_ns, st.st_ino))
+        except OSError:
+            pass
+    return entries
+
+
+def _sqlite_sidecars(root):
+    """Remaining index.sqlite3* sidecars: rel path, size, mtime_ns, inode."""
+    entries = []
+    for p in root.rglob('index.sqlite3*'):
+        try:
+            st = p.lstat()
+            entries.append((str(p.relative_to(root)), st.st_size, st.st_mtime_ns, st.st_ino))
+        except OSError:
+            pass
+    return entries
 
 
 class DirectSignalTrace:
@@ -706,6 +683,7 @@ class MacPauseProbe:
 class Harness(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="hgs-pause-"))
+        self._io_seq = 0
         self.bin = self.root / ".local/bin"
         self.bin.mkdir(parents=True)
         self.project = self.root / "project with spaces"
@@ -806,7 +784,7 @@ class Harness(unittest.TestCase):
     def remove_fixture_root(self):
         codex_refusal_artifacts.preserve(self.root, self.id(), REPO / "artifacts/test-results/python")
         wal = self.root / "state" / "delivery-receipts-v1.sqlite3-wal"
-        watcher = _inotify_watch(self.root) if os.name == 'posix' else None
+        teardown_start = time.time()
 
         def failed(function, path, exception):
             # SQLite can remove this sidecar after rmtree enumerates it.
@@ -814,17 +792,26 @@ class Harness(unittest.TestCase):
             error = exception[1]
             if function is os.unlink and Path(path) == wal and isinstance(error, FileNotFoundError):
                 return
-            # Name the racing opener before raising: which pid/cmdline held the
-            # index.sqlite3, and which inotify events created/removed the sidecar.
-            if watcher is not None:
-                print(f'SIDECAR diag path={path!r} error={error!r}\n  holders={_fd_holders(self.root)!r}\n  inotify={watcher.events!r}', file=sys.stderr)
+            # Name the racing opener before raising: the hgs child whose io
+            # report mtime is later than teardown start, and the sidecars or
+            # metadata files it left behind.
+            reports = _io_report_lines(self.root)
+            late = [name for (name, mtime, _rchar) in reports if mtime > teardown_start]
+            print('SIDECAR diag path={0!r} error={1!r}\n'
+                  '  teardown_start={2}\n'
+                  '  io-reports={3!r}\n'
+                  '  late-report={4!r}\n'
+                  '  listing-metadata={5!r}\n'
+                  '  certified={6!r}\n'
+                  '  sidecars={7!r}'.format(
+                      path, error, teardown_start, reports, late,
+                      _subtree_entries(self.root, 'state/listing-metadata'),
+                      _subtree_entries(self.root, 'state/certified'),
+                      _sqlite_sidecars(self.root)),
+                  file=sys.stderr)
             raise error.with_traceback(exception[2])
 
-        try:
-            shutil.rmtree(self.root, onerror=failed)
-        finally:
-            if watcher is not None:
-                watcher.stop.set()
+        shutil.rmtree(self.root, onerror=failed)
 
     def script(self, name, text):
         path = self.bin / name
@@ -833,7 +820,13 @@ class Harness(unittest.TestCase):
 
     def hgs(self, *args, rc=0, cwd=None):
         probe = getattr(self, "mac_pause_probe", None)
-        env = probe.environment(args, self.env, self.binding) if probe is not None else self.env
+        env = dict(probe.environment(args, self.env, self.binding) if probe is not None else self.env)
+        self._io_seq += 1
+        report_dir = self.root / 'io-reports'
+        report_dir.mkdir(parents=True, exist_ok=True)
+        first = args[0] if args else 'hgs'
+        safe = ''.join(ch if ch.isalnum() else '_' for ch in str(first))
+        env['HGS_TEST_IO_REPORT'] = str(report_dir / f'{self._io_seq:04d}-{safe}')
         p = subprocess.run([str(HGS), *args], env=env,
                            capture_output=True, text=True, timeout=20, cwd=cwd)
         stalled = p.returncode != rc and args[:1] == ("pause",) and "did not exit after SIGTERM" in p.stderr
