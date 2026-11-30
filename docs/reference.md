@@ -7625,12 +7625,12 @@ SSH launches; an `opencode` found earlier on PATH keeps precedence.
 ## Official DeepSeek Harness
 
 The native adapter accepts exactly the reviewed `@deepseek-ai/dsh` releases
-`0.2.1-rc.2`, `0.2.1-rc.5` and `0.2.2-rc.1`. Install a reviewed release on the agent host,
+`0.2.1-rc.2`, `0.2.1-rc.5`, `0.2.2-rc.1` and `0.2.2-rc.5`. Install a reviewed release on the agent host,
 apply its reviewed security overrides, sign in and choose **DeepSeek Harness**
 in New session:
 
 ```sh
-npm install -g @deepseek-ai/dsh@0.2.2-rc.1
+npm install -g @deepseek-ai/dsh@0.2.2-rc.5
 npm pkg set --prefix "$(npm root -g)/@deepseek-ai/dsh" \
   'overrides.@modelcontextprotocol/client=2.3.0' 'overrides.fflate=0.8.3'
 npm install --omit=dev --prefix "$(npm root -g)/@deepseek-ai/dsh"
