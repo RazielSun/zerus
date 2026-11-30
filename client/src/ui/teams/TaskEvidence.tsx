@@ -2,6 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from
 import { tr } from "../../i18n";
 import { readTaskEvidence, type EvidencePort, type EvidenceStage, type TaskEvidenceView } from "../../store/teamEvidence";
 import { waitingNote } from "./decisions";
+import { LandReceipt } from "./LandReceipt";
 import type { TaskView } from "./types";
 import "../styles/team-evidence.css";
 
@@ -17,7 +18,8 @@ function stageTitle(stage: EvidenceStage): string {
   switch (stage.kind) {
     case "review": return tr("Review, round %1", stage.round);
     case "test": return tr("Test, round %1", stage.round);
-    case "land": return tr("Landing, round %1", stage.round);
+    case "land": return tr("Legacy landing, round %1", stage.round);
+    case "land_v1": return tr("Landing, round %1", stage.round);
     default: return tr("Stage, round %1", stage.round);
   }
 }
@@ -93,6 +95,7 @@ export function TaskEvidence(props: { team: string; card: TaskView; revision: nu
                           <b data-evidence-stage>{stageTitle(stage)}</b>
                           <span class="team-evidence-verdict" data-evidence-verdict data-pass={stage.verdict ? String(stage.verdict.pass) : undefined}>{verdictLabel(stage)}</span>
                         </header>
+                        <Show when={stage.land_receipt}>{(receipt) => <LandReceipt receipt={receipt()} />}</Show>
                         <Show when={stage.verdict}>
                           {(verdict) => (
                             <>

@@ -19,10 +19,10 @@ export function roleIcon(role: string, lead = false): string {
   if (words.some((word) => ["backend", "server"].includes(word))) return "server";
   return "code";
 }
-export const stageIcon = (stage: Pick<StageView, "kind">) => stage.kind === "test" ? "flask-conical" : stage.kind === "land" ? "git-merge" : stage.kind === "review" ? "search-check" : "workflow";
+export const stageIcon = (stage: Pick<StageView, "kind">) => stage.kind === "test" ? "flask-conical" : (stage.kind === "land" || stage.kind === "land_v1") ? "git-merge" : stage.kind === "review" ? "search-check" : "workflow";
 // A stage chip names the stage as a noun; the shared "Review" and "Test" read
 // as verbs in Russian, so the chip uses its own disambiguation (zerus-rzvct G7).
-export const stageLabel = (stage: Pick<StageView, "kind" | "role">) => stage.kind === "review" ? trc("team stage", "Review") : stage.kind === "test" ? trc("team stage", "Test") : stage.kind === "land" ? tr("Landing") : roleLabel(stage.role);
+export const stageLabel = (stage: Pick<StageView, "kind" | "role">) => stage.kind === "review" ? trc("team stage", "Review") : stage.kind === "test" ? trc("team stage", "Test") : (stage.kind === "land" || stage.kind === "land_v1") ? tr("Landing") : roleLabel(stage.role);
 /** A role chip's words: the built-in roles in the interface language, any
  * other role as its catalog ID. The chip's title keeps the ID. */
 export function roleLabel(role: string): string {

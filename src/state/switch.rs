@@ -206,7 +206,13 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     // same name. A busy agent refuses the ordinary pause and keeps running.
     let archive = if request.keep {
         let _guard = lock(None)?;
-        original.check(&read(name)?)?;
+        let current = read(name)?;
+        original.check(&current)?;
+        if terminal_live(&live()?, &current)? && processes::any_live(&current, None) {
+            return Err(format!(
+                "{name}: wait for background work to finish before switching"
+            ));
+        }
         None
     } else {
         if terminal_live(&live()?, &record)? {
@@ -224,9 +230,19 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     if let Some((prepared, account)) = &moving {
         // Copied after the pause, so the copy holds the conversation's last turn.
         match transfer::copy(prepared) {
-            Ok(_) => {
+            Ok(copied) => {
                 let conversation = string(&record, "conversation_id");
-                let started = fork::start_in_account(name, &tag, archive.as_deref(), string(&record, "run_id"), conversation, account).map_err(fail)?;
+                let started = match fork::start_in_account(name, &tag, archive.as_deref(), string(&record, "run_id"), conversation, account) {
+                    Ok(started) => started,
+                    Err(error) => {
+                        // Remove only this switch's own copy, never a
+                        // pre-existing destination or a replacement that
+                        // arrived after the copy. A retry must not be refused
+                        // by a leftover "different copy" in the target account.
+                        copied.remove_own();
+                        return Err(fail(error));
+                    }
+                };
                 println!("hgs: switched {name} to {started} with its conversation");
                 return Ok(0);
             }

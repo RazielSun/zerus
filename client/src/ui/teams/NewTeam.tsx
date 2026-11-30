@@ -106,7 +106,7 @@ export function pipelineLines(catalog: TeamCatalog, template: TeamCatalogTemplat
   return catalog.pipelines
     .filter((pipeline) => used.has(pipeline.id))
     .map((pipeline) => {
-      const stages = pipeline.stages.map((stage) => `${tr(stage.kind)}: ${stage.role}`).join(" → ");
+      const stages = pipeline.stages.map((stage) => `${stage.kind === "land_v1" ? tr("Qualified landing") : stage.kind === "land" ? tr("Legacy landing") : tr(stage.kind)}: ${stage.role}`).join(" → ");
       const mark = pipeline.id === template.default_pipeline ? ` (${tr("default")})` : "";
       return `${pipeline.name || pipeline.id}${mark}${stages ? ` — ${stages}` : ""} — ${acceptanceWords(pipeline.accept)}`;
     });

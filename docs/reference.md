@@ -341,6 +341,46 @@ and is not automatically retried. There is no crash-atomic exactly-once promise.
 
 <a id="recovery"></a>
 
+
+## Experimental Claude Code backend
+
+Zerus can store an opt-in OmniRoute profile on this computer. The profile
+contains the loopback port, exact `codex/<model>` and enabled flag. OmniRoute
+is installed and managed independently. The default probe port is `20128`.
+A profile never changes the default Claude account or an existing session.
+A separately installed Zerus adapter could supply route proof in the future.
+It would still leave installation and management of OmniRoute to the owner.
+
+`hgs account claude-gateway status --json` checks the local health and Messages
+endpoints without credentials or an inference request. A detected listener is
+Unconfigured until an exact route is verified or the person confirms it in
+Settings. Choose Confirm route only after configuring the saved loopback
+endpoint and exact model to use OpenAI Responses with fallback disabled.
+Ready (owner-confirmed) reflects that local choice. The public OmniRoute probes
+check availability and the Messages endpoint. They cannot detect a change to
+the gateway's routing policy. Revoke confirmation in Settings before changing
+that policy.
+
+`hgs account claude-gateway set --json` accepts a bounded local change with
+`expected_revision` (null for the first profile) and a `selection` object
+containing `enabled`, `port` and `model`. A test launch would require the
+current Ready revision and a fresh launch ID. Its separate Claude settings
+directory keeps the normal account out of the test. The owner-controlled
+credential reference is `claude-omniroute/credential` under the local hgs
+configuration directory. Only the pinned native child would receive the
+credential at spawn. The Linux path currently accepts the root-owned,
+Arch package-managed Claude Code ELF and verifies its identity again at spawn.
+A project executable, shell wrapper or unverifiable installation cannot
+receive this credential. Test conversations have no saved resume or fork recipe.
+
+Confirmation is available on the supported Linux launch path. Changing the
+enabled flag, endpoint, model or credential file version requires a new
+confirmation. The profile records only the credential file reference.
+`hgs account claude-gateway confirm-route --json` accepts the current profile
+revision as `expected_revision` and a `decision` object. For an explicit
+confirmation, use `action: "confirm"` with the `credential_reference` from
+status. To revoke, use `action: "revoke"`.
+
 ## Pause, resume and reboot
 
 ```sh
@@ -6458,12 +6498,14 @@ hgs team status [--team TEAM] [--bundle]
 hgs team inbox|queue|cards|journal [--team TEAM] [--limit 1..200] [--after CURSOR]
 hgs team journal [--team TEAM] [--limit 1..200] [--after CURSOR] --recorded-timings
 hgs team evidence [--team TEAM] --node N
+hgs team land-ready --team TEAM --receipt UUID
 hgs team current
 hgs team settings|pause|resume|stop|archive|decide < request.json
 hgs team admit|route|accept|return|reassign|hold|release|cancel|reply < request.json
 hgs team pause-member|resume-member|stop-member|archive-member < request.json
 hgs team add-member|swap-member|rename-team|set-goal < request.json
 hgs team ask|verdict < request.json
+hgs team record-land|land-verdict < request.json
 ```
 
 `evidence --node N` reads the evidence beside one task's decision: the task's
@@ -6478,6 +6520,12 @@ returned; `more_stages` says whether older ones exist. `revision` is the
 team's revision in the same read as the evidence. A stage node is refused
 with `invalid_state` (its verdict is read with its task) and an unknown task
 with `not_found`. The desktop's task inspector reads it for the task it shows.
+Legacy `land` rows carry `legacy_land:true`. Versioned `land_v1` rows can carry
+`land_receipt`: the immutable qualification, original member session, explicit
+`reported_by` provenance and local main observation time. A passing versioned
+verdict requires its exact recorded receipt. These are historical facts,
+never current readiness or evidence that the engine executed the reported
+gates. Empty receipt fields are omitted; native ownership witnesses stay private.
 
 The optional `journal --recorded-timings` read joins only the effect and stage
 records referenced by that page, using indexed point lookups in the same
@@ -6605,6 +6653,20 @@ its operation: `op`, `actor` and any other foreign field are refused.
 | `set-goal` | yes | | | `goal` |
 | `ask` | | | the attempt's holder | `node`, `generation`, `text` |
 | `verdict` | | | the stage's holder | `node`, `generation`, `pass`, `text` |
+| `record-land` | | | original qualified Land holder | `qualification` |
+| `land-verdict` | | | original receipt's Land holder | `node`, `generation`, `receipt_id`, `text` |
+
+`record-land` accepts `qualification` with `stage` and `target` scopes (each:
+`node`, `generation`, `task:{project,uuid}`, `attempt_id`), `source` with full
+`reported_commit`, `qualified_commit`, `main_ref` and `main_base`, and 1..32
+`gates` (`name`, `pass`, SHA-256 `evidence_sha256`). It accepts no repository
+path, executable, observation timestamp or claimed engine verification. The
+kernel derives the original member session, repository and ownership witnesses.
+`land-verdict` is an explicit passing verdict using that original receipt;
+ordinary `verdict` with `pass:false` still returns findings without claiming
+qualification. [Qualified landing](agent-teams.md) describes the local-only
+freshness and member-reported gate boundary. Neither operation creates a PR,
+updates a Git ref or grants the coordinator merge authority.
 
 Live-team edits use the same receipt and revision rules below. `add-member`
 chooses a role from the team's pinned catalog and reserves a new, never reused
@@ -7563,12 +7625,12 @@ SSH launches; an `opencode` found earlier on PATH keeps precedence.
 ## Official DeepSeek Harness
 
 The native adapter accepts exactly the reviewed `@deepseek-ai/dsh` releases
-`0.2.1-rc.2`, `0.2.1-rc.5` and `0.2.2-rc.1`. Install a reviewed release on the agent host,
+`0.2.1-rc.2`, `0.2.1-rc.5`, `0.2.2-rc.1` and `0.2.2-rc.5`. Install a reviewed release on the agent host,
 apply its reviewed security overrides, sign in and choose **DeepSeek Harness**
 in New session:
 
 ```sh
-npm install -g @deepseek-ai/dsh@0.2.2-rc.1
+npm install -g @deepseek-ai/dsh@0.2.2-rc.5
 npm pkg set --prefix "$(npm root -g)/@deepseek-ai/dsh" \
   'overrides.@modelcontextprotocol/client=2.3.0' 'overrides.fflate=0.8.3'
 npm install --omit=dev --prefix "$(npm root -g)/@deepseek-ai/dsh"

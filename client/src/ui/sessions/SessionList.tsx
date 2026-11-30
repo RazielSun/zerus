@@ -937,8 +937,9 @@ function DropIndicator() {
 type RowSource = ReturnType<typeof useRows>;
 
 /** Child session indentation: 26 px per level, at most three levels (spec 3.3). */
-const indentOf = (depth = 0) => Math.min(Math.max(depth, 1), 3) * 26 - 26;
-const cardLevel = (row: Row | undefined) => row?.type === "card" && row.depth ? row.depth + 1 : undefined;
+const MAX_INDENT_DEPTH = 3;
+const indentOf = (depth = 0) => Math.min(Math.max(depth, 1), MAX_INDENT_DEPTH) * 26 - 26;
+const cardLevel = (row: Row | undefined) => (row?.type === "card" || row?.type === "child") && row.depth ? row.depth + 1 : undefined;
 
 /** Name the tree item itself; webviews do not reliably derive it from the card's groups.
  * Keep the working clock out so every timer tick does not rename the focused item. */
@@ -976,11 +977,21 @@ function cardDescription(row: Row | undefined): string | undefined {
 function ListRow(props: { id: string; list: RowSource }) {
   const row = () => props.list.byId().get(props.id);
   const top = () => props.list.startOf().get(props.id) ?? 0;
+  const expandedParentDepth = () => {
+    const parent = row();
+    return parent?.type === "card" && parent.expanded ? parent.depth ?? 0 : undefined;
+  };
+  const childBranchIndent = () => {
+    const depth = expandedParentDepth();
+    return depth === undefined ? undefined : `${indentOf(depth + 1)}px`;
+  };
   const openActivity = () => { setSelectedKey(props.id); setSubagentOpen(undefined); showLatestActivity(); };
   const pulse = () => listRevealPulse()?.row === props.id ? listRevealPulse() : undefined;
   return (
-    <div class="vrow" data-type={row()?.type} data-key={props.id} style={{ transform: `translateY(${top()}px)`, height: `${props.list.heightOf(props.id)}px` }}
-      classList={{ "locate-pulse-a": !!pulse() && pulse()!.serial % 2 === 0, "locate-pulse-b": !!pulse() && pulse()!.serial % 2 !== 0, "locate-static": !!pulse() && motionReduced() }}
+    <div class="vrow" data-type={row()?.type} data-key={props.id}
+      style={{ transform: `translateY(${top()}px)`, height: `${props.list.heightOf(props.id)}px`, "--child-branch-indent": childBranchIndent() }}
+      classList={{ "has-kids-open": expandedParentDepth() !== undefined, "child-branch-at-cap": (expandedParentDepth() ?? 0) >= MAX_INDENT_DEPTH,
+        "locate-pulse-a": !!pulse() && pulse()!.serial % 2 === 0, "locate-pulse-b": !!pulse() && pulse()!.serial % 2 !== 0, "locate-static": !!pulse() && motionReduced() }}
       role="treeitem" aria-label={sessionRowName(row())} aria-selected={row()?.type === "child"
         ? (row() as Extract<Row, { type: "child" }>).parent.key === selectedKey() && (row() as Extract<Row, { type: "child" }>).child.id === subagentOpen()
         : props.id === selectedKey() && !subagentOpen()} aria-level={cardLevel(row())}
@@ -989,7 +1000,7 @@ function ListRow(props: { id: string; list: RowSource }) {
       <Show when={row()?.type === "header" ? (row() as Extract<Row, { type: "header" }>) : undefined}>{(h) => <Header row={h()} list={props.list} />}</Show>
       <Show when={row()?.type === "child" ? (row() as Extract<Row, { type: "child" }>) : undefined}>
         {(c) => (
-          <div class="rowhit" onClick={() => { setSelectedKey(c().parent.key); setSubagentOpen(c().child.id); }}>
+          <div class="rowhit" style={{ left: `${indentOf(c().depth)}px` }} onClick={() => { setSelectedKey(c().parent.key); setSubagentOpen(c().child.id); }}>
             <ChildCard parent={c().parent} child={c().child} first={c().first} last={c().last} selected={selectedKey() === c().parent.key && subagentOpen() === c().child.id} />
           </div>
         )}
@@ -1018,7 +1029,7 @@ function ListRow(props: { id: string; list: RowSource }) {
           <Show when={(v().depth ?? 0) > 0}>
             <i class="team-tree" classList={{ last: !!v().lastChild, compact: !!v().compactRow }} aria-hidden="true" style={{ "--indent": `${indentOf(v().depth)}px` }} />
           </Show>
-          <div onDragOver={(e) => taskDragOver(e, groupOf(v().session.key), v().session)} onDrop={(e) => taskDrop(e, groupOf(v().session.key), v().session)} class="rowhit" classList={{ "has-kids-open": v().expanded && !v().compactRow, multi: !!multi[v().session.key], dragged: dragItem()?.id === v().session.key, "context-target": visibleMenu()?.sessionKey === v().session.key, nested: (v().depth ?? 0) > 0 }}
+          <div onDragOver={(e) => taskDragOver(e, groupOf(v().session.key), v().session)} onDrop={(e) => taskDrop(e, groupOf(v().session.key), v().session)} class="rowhit" classList={{ multi: !!multi[v().session.key], dragged: dragItem()?.id === v().session.key, "context-target": visibleMenu()?.sessionKey === v().session.key, nested: (v().depth ?? 0) > 0 }}
             style={(v().depth ?? 0) > 0 ? { left: `${indentOf(v().depth) + 26}px` } : undefined}
             draggable={POINTER_DRAG ? undefined : "true"} onDragStart={(e) => startDrag(e, { kind: "session", id: v().session.key })}
             onPointerDown={(e) => pointerOrganize(e, { kind: "session", id: v().session.key }, props.list)}

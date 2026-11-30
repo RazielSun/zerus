@@ -151,7 +151,7 @@ pub(crate) fn host_refusal() -> Option<String> {
 // Resident bridge identity is independent of the installed harness release.
 const ADAPTER_VERSION: &str = "0.2.1-rc.2";
 #[cfg(unix)]
-const REVIEWED_VERSIONS: &[&str] = &["0.2.1-rc.2", "0.2.1-rc.5", "0.2.2-rc.1"];
+const REVIEWED_VERSIONS: &[&str] = &["0.2.1-rc.2", "0.2.1-rc.5", "0.2.2-rc.1", "0.2.2-rc.5"];
 #[cfg(unix)]
 fn reviewed_harness_version(version: &str) -> bool {
     REVIEWED_VERSIONS.contains(&version)
@@ -3695,6 +3695,7 @@ mod compatibility_tests {
         assert!(reviewed_harness_version("0.2.1-rc.2"));
         assert!(reviewed_harness_version("0.2.1-rc.5"));
         assert!(reviewed_harness_version("0.2.2-rc.1"));
+        assert!(reviewed_harness_version("0.2.2-rc.5"));
         for unknown in ["0.2.1-rc.1", "0.2.1-rc.3", "0.2.1-rc.4", "0.2.1-rc.6",
             "0.2.1-rc.50", "0.2.1", "0.2.2", "0.2.2-rc.2", "0.3.0", "0.2.1-rc.5+unreviewed", "0.2.1-rc.5\nother"] {
             assert!(!reviewed_harness_version(unknown), "{unknown}");

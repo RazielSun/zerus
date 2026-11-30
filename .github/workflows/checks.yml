@@ -128,7 +128,8 @@ jobs:
           persist-credentials: false
       - name: Reclaim unused hosted Ubuntu tools
         run: python3 scripts/ci/ubuntu-disk.py prepare
-      - run: python3 scripts/ci/check-source.py
+      - name: Source and privacy contracts
+        run: python3 scripts/ci/check-source.py
       - name: No dot separators in the web UI
         run: python3 scripts/check-ui-separators.py
       - name: Desktop client measurement page
@@ -225,7 +226,8 @@ jobs:
       - name: Disk usage after cache restore
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/ubuntu-disk.py report after-cache-restore
-      - run: cargo +1.100.1 test --locked
+      - name: Root Rust tests
+        run: cargo +1.100.1 test --locked
       - name: Disk usage after root tests
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/ubuntu-disk.py report after-root-tests
@@ -1047,8 +1049,9 @@ jobs:
     needs: source
     if: needs.source.outputs.run_linux == 'true'
     runs-on: ubuntu-24.04
-    # Regular runs take 27-30 minutes; the keyless agent checks need headroom.
-    timeout-minutes: 50
+    # Regular runs take 27-30 minutes; the keyless agent checks and the larger
+    # Python suites need headroom.
+    timeout-minutes: 75
     env:
       CARGO_TERM_COLOR: always
       HOMEBREW_NO_AUTO_UPDATE: 1
@@ -1125,7 +1128,9 @@ jobs:
     needs: source
     if: needs.source.outputs.run_macos == 'true'
     runs-on: macos-15
-    timeout-minutes: 35
+    # Unit and debug builds ran to the 35-minute cap on the standard runner;
+    # give the larger Python suites headroom.
+    timeout-minutes: 60
     outputs:
       artifact_id: ${{ steps.debug-upload.outputs.artifact-id }}
       manifest_sha256: ${{ steps.seal.outputs.manifest_sha256 }}
@@ -1591,11 +1596,34 @@ jobs:
           mkdir -p artifacts/test-results
           cargo test --locked --test mobile_target_contract </dev/null 2>&1 \
             | tee artifacts/test-results/windows-mobile-target.log
-      - name: Root unit tests and pinned lints
+      - name: Pinned all-target lints
         run: |
           mkdir -p artifacts/test-results
-          cargo test --locked </dev/null 2>&1 | tee artifacts/test-results/rust.log
           cargo +1.100.1 clippy --locked --all-targets -- -D warnings 2>&1 | tee artifacts/test-results/clippy.log
+      - name: Root unit tests (notification module excluded)
+        id: root-tests
+        run: |
+          mkdir -p artifacts/test-results
+          cargo test --locked -- --skip desktop::notifications::windows::native::tests </dev/null 2>&1 \
+            | tee artifacts/test-results/rust.log
+      - name: Windows notification tests (isolated process)
+        if: ${{ !cancelled() && steps.root-tests.conclusion != 'skipped' }}
+        run: |
+          mkdir -p artifacts/test-results
+          set +e
+          cargo test --locked --bin hgs desktop::notifications::windows::native::tests -- --nocapture </dev/null 2>&1 \
+            | tee artifacts/test-results/notifications.log
+          status=("${PIPESTATUS[@]}")
+          set -e
+          code=${status[0]}
+          tee_code=${status[1]}
+          if [ "$code" -ne 0 ] || [ "$tee_code" -ne 0 ]; then
+            echo "NOTIFICATION_TESTS exit_code=$code tee_exit=$tee_code last_reported=$(grep -oE '^test [^ ]+' artifacts/test-results/notifications.log | tail -1 || true)"
+            if [ "$code" -ne 0 ]; then
+              exit "$code"
+            fi
+            exit "$tee_code"
+          fi
       - name: Windows connector filesystem contracts
         run: |
           cargo +1.100.1 clippy --locked --manifest-path services/mobile/connector/Cargo.toml --target-dir target --all-targets -- -D warnings

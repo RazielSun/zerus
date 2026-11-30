@@ -237,7 +237,7 @@ function withSession(rows: readonly Row[], s: Session, members: readonly Session
   const kids = s.subagents ?? [];
   const expanded = kids.length > 0 && scope.expanded(s.key);
   const add: Row[] = [{ type: "card", id: s.key, session: s, expandable: kids.length > 0, expanded, compactRow: scope.compact(s.key) }];
-  if (expanded) kids.forEach((child, i) => add.push({ type: "child", id: `${s.key}/${child.id}`, parent: s, child, first: i === 0, last: i === kids.length - 1 }));
+  if (expanded) kids.forEach((child, i) => add.push({ type: "child", id: `${s.key}/${child.id}`, parent: s, child, depth: 1, first: i === 0, last: i === kids.length - 1 }));
   return [...rows.slice(0, at), ...add, ...rows.slice(at)];
 }
 

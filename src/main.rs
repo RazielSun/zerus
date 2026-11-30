@@ -3,6 +3,7 @@ mod agent_guide;
 mod analytics;
 mod approval_log;
 mod caller;
+mod claude_gateway;
 mod cli;
 mod config;
 mod desktop;

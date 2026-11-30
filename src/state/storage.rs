@@ -772,12 +772,146 @@ pub(super) fn atomic_record(path: &Path, record: &mut Value) -> Result<()> {
             atomic_observed(path, &format!("{record}\n"), publication)
         })
     })?;
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    super::listing_metadata::write_at(&root(), path, record, |publication| {
+        atomic_record_windows(path, &format!("{record}\n"), publication)
+    })?;
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     super::listing_metadata::write_at(&root(), path, record, |publication| {
         atomic_observed(path, &format!("{record}\n"), publication)
     })?;
     super::archive_references::note(path, record);
     Ok(())
+}
+
+#[cfg(windows)]
+fn atomic_record_windows(
+    path: &Path,
+    contents: &str,
+    publication: Option<&mut super::listing_metadata::Publication>,
+) -> Result<()> {
+    let parent = path.parent().ok_or("cannot write file without parent")?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("Invalid session record name")?;
+    cut_write()?;
+    private_dir(parent)?;
+    let parent = crate::platform::canonical(parent).map_err(|e| e.to_string())?;
+    let directory = super::repositories::directory::Directory::open(&parent)?;
+    super::listing_metadata::Publication::replace(
+        publication,
+        &directory,
+        name,
+        contents.as_bytes(),
+    )
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn canonical_record_publication_keeps_the_parent_pinned() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    let temp = tempfile::tempdir().unwrap();
+    let parent = crate::platform::canonical(temp.path()).unwrap();
+    let held = super::repositories::directory::Directory::open(&parent).unwrap();
+    let path = parent.join("record.json");
+    let mut record = json!({"name": "codex/example/session", "label": "original"});
+    assert!(!path.exists());
+    atomic_record(&path, &mut record).unwrap();
+    let original = fs::read(&path).unwrap();
+    assert_eq!(original, format!("{record}\n").as_bytes());
+
+    let reader = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&path)
+        .unwrap();
+    let identity = crate::platform::FileIdentity::of(&reader).unwrap();
+    record["label"] = json!("updated");
+    let error = atomic_record(&path, &mut record).unwrap_err();
+    assert!(error.contains("(os error 32)"), "{error}");
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(
+        crate::platform::FileIdentity::of(&fs::File::open(&path).unwrap()).unwrap(),
+        identity
+    );
+    drop(reader);
+
+    atomic_record(&path, &mut record).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), format!("{record}\n").as_bytes());
+    held.verify().unwrap();
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn canonical_record_publication_excludes_inherited_foreign_grants() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_REPARSE_POINT,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let parent = crate::platform::canonical(temp.path()).unwrap();
+    let grant = std::process::Command::new("icacls")
+        .arg(&parent)
+        .args(["/grant", "*S-1-5-32-545:(OI)(CI)RX"])
+        .output()
+        .unwrap();
+    assert!(grant.status.success(), "{grant:?}");
+
+    // A plain CREATE_NEW here has the right file shape, but inherits a grant
+    // for Builtin Users. This is the input that the former publisher refused.
+    let inherited = parent.join("inherited.json");
+    let plain = fs::File::create_new(&inherited).unwrap();
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the file is held and the output struct is writable.
+    assert_ne!(
+        unsafe { GetFileInformationByHandle(plain.as_raw_handle(), &mut info) },
+        0
+    );
+    assert_eq!(info.nNumberOfLinks, 1);
+    assert_eq!(
+        info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT),
+        0
+    );
+    assert!(!crate::platform::verify_private_file(&plain).unwrap());
+    drop(plain);
+    fs::write(&inherited, b"old bytes").unwrap();
+
+    let held = super::repositories::directory::Directory::open(&parent).unwrap();
+    let path = parent.join("record.json");
+    let mut record = json!({"name": "kimi/example/session", "label": "new"});
+    atomic_record(&path, &mut record).expect("create a private file in the pinned parent");
+    let named = held.read_private("record.json").unwrap();
+    assert!(crate::platform::verify_private_file(&named).unwrap());
+    assert_eq!(fs::read(&path).unwrap(), format!("{record}\n").as_bytes());
+
+    // The parent's grant remains in effect. It must not make an existing
+    // nonprivate target eligible for replacement.
+    assert!(!crate::platform::verify_private_file(&fs::File::open(&inherited).unwrap()).unwrap());
+    assert!(atomic_record(&inherited, &mut record).is_err());
+    assert_eq!(fs::read(&inherited).unwrap(), b"old bytes");
+    held.verify().unwrap();
+    drop(named);
+
+    // Records created with the protected DACL remain writable by the owner.
+    // Replace under the same parent pin, then move and retire the result once
+    // the publication handles have closed.
+    record["label"] = json!("updated");
+    atomic_record(&path, &mut record).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), format!("{record}\n").as_bytes());
+    held.verify().unwrap();
+    drop(held);
+    let moved = parent.join("moved.json");
+    fs::rename(&path, &moved).unwrap();
+    assert!(!path.exists());
+    assert_eq!(fs::read(&moved).unwrap(), format!("{record}\n").as_bytes());
+    assert!(crate::platform::verify_private_file(&fs::File::open(&moved).unwrap()).unwrap());
+    fs::remove_file(&moved).unwrap();
+    assert!(!moved.exists());
 }
 
 /// Names are mutable; provider hooks and already-running supervisors retain

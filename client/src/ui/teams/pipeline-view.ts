@@ -22,7 +22,7 @@ export function currentStage(card: TaskView): StageView | undefined {
  * core kept them, or the row's own fields from an older core. */
 export const orphanStage = (card: TaskView): StageView => card.stages.find((stage) => stage.node === card.node)
   ?? { node: card.node, index: 0, role: card.role, state: card.state, assignee: card.assignee, implementer: card.implementer };
-export const stageKey = (stage: Pick<StageView, "kind" | "role">) => stage.kind || `role:${stage.role}`;
+export const stageKey = (stage: Pick<StageView, "kind" | "role">) => stage.kind === "land_v1" ? "land" : stage.kind || `role:${stage.role}`;
 export interface BoardColumn { key: string; kind?: StageKind; role?: string; cards: TaskView[] }
 export function boardColumns(view: TeamView): BoardColumn[] {
   const cards = view.groups.flatMap((group) => group.cards);

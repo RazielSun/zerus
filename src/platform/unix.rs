@@ -1,7 +1,7 @@
 //! Unix (Linux and macOS) process, terminal, clipboard and file primitives.
 use super::{
-    available, capture, silent, ExitInfo, FileIdentity, Presence, Private, ProcessIdentity,
-    ProcessImage, ProcessRow, RunError,
+    available, capture, silent, ExitInfo, FileIdentity, Presence, Private, PrivateRepair,
+    ProcessIdentity, ProcessImage, ProcessRow, RunError,
 };
 use crate::{
     cli::{Error, Result},
@@ -178,12 +178,78 @@ pub fn verify_private_file(file: &fs::File) -> io::Result<bool> {
 pub fn verify_private_directory(file: &fs::File) -> io::Result<bool> {
     Ok(private_metadata(&file.metadata()?, Private::Directory))
 }
+/// The Unix form of the Windows ancestor check stays owner-only.
+pub fn verify_guarded_directory(file: &fs::File) -> io::Result<bool> {
+    verify_private_directory(file)
+}
 fn private_metadata(metadata: &fs::Metadata, kind: Private) -> bool {
     (match kind {
         Private::Directory => metadata.is_dir(),
         Private::File => metadata.is_file() && metadata.nlink() == 1,
     }) && metadata.uid() == unsafe { libc::geteuid() }
         && metadata.mode() & 0o077 == 0
+}
+/// Makes the entry at `path` private when it is this user's and only too
+/// open: its mode becomes 0600 (a file) or 0700 (a folder), set through a
+/// descriptor that never follows a link. Another owner, a link, another kind
+/// of entry or a second link is refused and the entry is left as it is.
+pub fn repair_private(path: &Path, kind: Private) -> io::Result<PrivateRepair> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() {
+        return Ok(PrivateRepair::Refused("it is a symbolic link".into()));
+    }
+    match kind {
+        Private::Directory if !metadata.is_dir() => {
+            return Ok(PrivateRepair::Refused("it is not a folder".into()))
+        }
+        Private::File if !metadata.is_file() => {
+            return Ok(PrivateRepair::Refused("it is not a regular file".into()))
+        }
+        Private::File if metadata.nlink() != 1 => {
+            return Ok(PrivateRepair::Refused(format!(
+                "the file has {} links",
+                metadata.nlink()
+            )));
+        }
+        _ => {}
+    }
+    if metadata.uid() != unsafe { libc::geteuid() } {
+        return Ok(PrivateRepair::Refused(format!(
+            "it is owned by uid {}",
+            metadata.uid()
+        )));
+    }
+    let mode = metadata.mode() & 0o7777;
+    if mode & 0o077 == 0 {
+        return Ok(PrivateRepair::Private);
+    }
+    let wanted = if kind == Private::Directory {
+        0o700
+    } else {
+        0o600
+    };
+    let flags = libc::O_NOFOLLOW
+        | libc::O_NONBLOCK
+        | if kind == Private::Directory {
+            libc::O_DIRECTORY
+        } else {
+            0
+        };
+    let entry = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(path)?;
+    // The entry opened is the one checked: never another one renamed into place.
+    let opened = entry.metadata()?;
+    if opened.ino() != metadata.ino() || opened.dev() != metadata.dev() {
+        return Ok(PrivateRepair::Refused(
+            "it changed while it was checked".into(),
+        ));
+    }
+    entry.set_permissions(fs::Permissions::from_mode(wanted))?;
+    Ok(PrivateRepair::Repaired(vec![format!(
+        "mode {mode:04o} (now {wanted:04o})"
+    )]))
 }
 /// Create files owner-only.
 pub fn private_open(options: &mut fs::OpenOptions) -> &mut fs::OpenOptions {
@@ -474,6 +540,45 @@ impl FileIdentity {
     pub fn at(path: &Path) -> io::Result<(Self, fs::Metadata)> {
         let metadata = fs::metadata(path)?;
         Ok((Self::from_metadata(&metadata), metadata))
+    }
+    /// Verify identity without opening the file: closing another descriptor
+    /// would release this process's POSIX record locks on the same file.
+    pub fn private_file_at(directory: &fs::File, name: &std::ffi::CStr) -> io::Result<(Self, u64)> {
+        use std::os::fd::AsRawFd;
+        let mut stat = unsafe { std::mem::zeroed::<libc::stat>() };
+        // SAFETY: the directory and name stay alive for this call; stat is valid.
+        if unsafe {
+            libc::fstatat(
+                directory.as_raw_fd(),
+                name.as_ptr(),
+                &mut stat,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } == -1
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if stat.st_mode & libc::S_IFMT != libc::S_IFREG
+            || stat.st_nlink != 1
+            // SAFETY: geteuid only returns this process's effective user ID.
+            || stat.st_uid != unsafe { libc::geteuid() }
+            || stat.st_mode & 0o077 != 0
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "The existing file must be private and regular",
+            ));
+        }
+        let (modified, modified_nanos) = (stat.st_mtime, stat.st_mtime_nsec);
+        Ok((
+            Self {
+                device: stat.st_dev as u64,
+                inode: stat.st_ino as u64,
+                modified,
+                modified_nanos,
+            },
+            stat.st_size as u64,
+        ))
     }
     fn from_metadata(metadata: &fs::Metadata) -> Self {
         Self {
