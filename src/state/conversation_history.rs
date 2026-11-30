@@ -121,9 +121,9 @@ fn validate(r: &Request) -> Result<()> {
         return Err("Incoming sequence requires its exact history epoch".into());
     }
     if r.inherited_only
-        && (r.after.is_some() || r.around.is_some() || r.around_incoming_seq.is_some() || r.agent_id.is_some())
+        && (r.around.is_some() || r.around_incoming_seq.is_some() || r.agent_id.is_some())
     {
-        return Err("Inherited history supports only older pages of the conversation".into());
+        return Err("Inherited history requires an older or newer page of the conversation".into());
     }
     if let Some(v) = &r.agent_id {
         if v.is_empty()

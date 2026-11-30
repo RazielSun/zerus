@@ -7,11 +7,11 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { createActivity } from "./activity";
 import { readsOlder } from "../ui/sessions/Activity";
-import { buildTranscript } from "../ui/sessions/transcript";
+import { createTranscriptProjection } from "../ui/sessions/transcript";
 
 const hgs = process.env.HGS_TEST_BIN;
 
-it.skipIf(!hgs)("opens the native parent in desktop Activity and reads earlier with no journal rows", async () => {
+it.skipIf(!hgs).each([240, 620])("pages %i native parent replies in desktop Activity without holes", async (count) => {
   const root = mkdtempSync(join(tmpdir(), "zerus-desktop-fork-"));
   const state = join(root, "state"), home = join(root, "codex"), sessions = join(home, "sessions");
   const socket = join(root, "tmux");
@@ -27,44 +27,89 @@ it.skipIf(!hgs)("opens the native parent in desktop Activity and reads earlier w
   const log = (id: string, rows: unknown[], base?: {thread_id: string; end_byte_offset: number; end_ordinal_exclusive: number}) =>
     [{ type: "session_meta", payload: base ? { id, history_mode: "paginated", history_base: base } : { id } }, ...rows]
       .map(row => JSON.stringify(row) + "\n").join("");
-  const source = log(parent, Array.from({ length: 240 }, (_, index) => reply(index)));
+  const source = log(parent, Array.from({ length: count }, (_, index) => reply(index)));
   const child = join(sessions, `rollout-${conversationId}.jsonl`);
   const run = (args: string[], input?: unknown) => JSON.parse(execFileSync(hgs!, args, {
     env, input: input === undefined ? undefined : JSON.stringify(input), encoding: "utf8", timeout: 10_000, maxBuffer: 2 << 20,
   }));
-  const boundaries: (string | undefined)[] = [];
+  const boundaries: { before?: string; after?: string }[] = [];
   const store = createActivity({
     follow: async () => {}, unfollow: async () => {},
-    inheritedHistory: async (target, before) => {
-      boundaries.push(before);
+    inheritedHistory: async (target, before, after) => {
+      boundaries.push({ before, after });
       return run(["history", target.name, "--json"], { request_id: randomUUID(),
         expected_run_id: target.runId, expected_conversation_id: target.conversationId,
-        limit: 100, inherited_only: true, before });
+        limit: 100, inherited_only: true, before, after });
     },
   });
   try {
-    writeFileSync(join(sessions, `rollout-${parent}.jsonl`), source + JSON.stringify(reply(240)) + "\n", { mode: 0o600 });
-    writeFileSync(child, log(conversationId, [], { thread_id: parent, end_byte_offset: Buffer.byteLength(source),
-      end_ordinal_exclusive: 241 }), { mode: 0o600 });
+    writeFileSync(join(sessions, `rollout-${parent}.jsonl`), source + JSON.stringify(reply(count)) + "\n", { mode: 0o600 });
+    const base = { thread_id: parent, end_byte_offset: Buffer.byteLength(source), end_ordinal_exclusive: count + 1 };
+    writeFileSync(child, log(conversationId, [], base), { mode: 0o600 });
     writeFileSync(join(state, createHash("sha256").update(name).digest("hex") + ".json"),
       JSON.stringify({ version: 1, name, agent: "codex", run_id: runId, conversation_id: conversationId,
-        transcript: child, agent_home: home, state: "stopped", fork_parent_id: parent, created: 1_700_000_241 }), { mode: 0o600 });
+        transcript: child, agent_home: home, state: "stopped", fork_parent_id: parent, created: 1_700_000_000 + count }), { mode: 0o600 });
     store.follow({ id: key, key, name, runId, conversationId, computer: "" });
     const inspection = run(["inspect", name, "--skip-processes"]);
     expect(inspection.events).toEqual([]);
     store.applyActivity([{ computer: "", key, kind: "state", payload: { value: inspection, rev: 1 } }]);
-    const replies = () => buildTranscript(store.events(), store.transcriptSummary())
-      .flatMap(item => item.kind === "agent" && "body" in item ? [item.body] : []);
-    expect(replies()).toEqual(Array.from({ length: 100 }, (_, index) => `Parent reply ${index + 140}`));
+    const projection = createTranscriptProjection();
+    const replies = () => projection.build(store.events(), store.transcriptSummary())
+      .flatMap(item => item.kind === "agent" && "body" in item && item.body?.startsWith("Parent reply ")
+        ? [Number(item.body.slice("Parent reply ".length))] : []);
+    const expectRange = (first: number, end: number) => {
+      expect(replies()).toEqual(Array.from({ length: end - first }, (_, index) => first + index));
+    };
+    expectRange(count - 100, count);
     expect(readsOlder(store)).toBe(true);
+    if (count > 512) {
+      // The first bounded indexing pass cannot yet serve a stable page.
+      await store.loadOlder();
+      expectRange(count - 100, count);
+      expect(readsOlder(store)).toBe(true);
+    }
     await store.loadOlder();
-    expect(replies()).toEqual(Array.from({ length: 200 }, (_, index) => `Parent reply ${index + 40}`));
-    await store.loadOlder();
-    expect(replies()).toEqual(Array.from({ length: 240 }, (_, index) => `Parent reply ${index}`));
+    expectRange(count - 200, count);
+
+    // New own replies advance the actual inspection's 100-row window.
+    // The overlap already visited by Older must remain available.
+    const own = [0, 1, 2].map(index => {
+      const event = reply(count + index + 1);
+      return { ...event, payload: { ...event.payload, message: `Child reply ${index}` } };
+    });
+    writeFileSync(child, log(conversationId, own, base), { mode: 0o600 });
+    const advanced = run(["inspect", name, "--skip-processes"]);
+    expect(advanced.provider_messages[0].detail).toBe(`Parent reply ${count - 97}`);
+    store.applyActivity([{ computer: "", key, kind: "state", payload: { value: advanced, rev: 2 } }]);
+    expectRange(count - 200, count);
+    for (let first = count - 300; readsOlder(store); first -= 100) {
+      expect(first).toBeGreaterThan(-100);
+      await store.loadOlder();
+      const start = Math.max(0, first);
+      expectRange(start, Math.min(start + 400, count));
+    }
     expect(readsOlder(store)).toBe(false);
-    expect(boundaries[0]).toBeUndefined();
-    expect(boundaries.slice(1)).toHaveLength(2);
-    expect(new Set(boundaries.slice(1)).size).toBe(2);
+    expect(boundaries[0]?.before).toBeUndefined();
+    const older = boundaries.flatMap(page => page.before ? [page.before] : []);
+    expect(older).toHaveLength(Math.ceil(count / 100) - 1);
+    expect(new Set(older).size).toBe(older.length);
+    expect(store.hasNewerNative()).toBe(count > 400);
+    if (count > 400) {
+      await store.loadNewerNative();
+      expectRange(100, 500);
+      expect(boundaries.at(-1)?.after).toEqual(expect.any(String));
+      expect(readsOlder(store)).toBe(true);
+      await store.loadNewerNative();
+      expectRange(200, 600);
+      await store.loadNewerNative();
+      expectRange(220, 620);
+      expect(store.hasNewerNative()).toBe(false);
+      await store.loadOlder();
+      expectRange(120, 520);
+      expect(store.hasNewerNative()).toBe(true);
+      store.showLatestNative();
+      expectRange(523, 620);
+    }
   } finally {
     store.follow(undefined);
     rmSync(root, { recursive: true });

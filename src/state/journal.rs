@@ -1495,34 +1495,55 @@ pub(super) fn inspection_with(
         events.push(row.event(&record)?);
     }
     output["events"] = json!(events);
-    let (mut messages, truncated) =
+    let (mut messages, mut truncated) =
         message_events(&db, journal_name, conversation, &scope, &record)?;
     if record["agent"] == "codex" {
-        if let Some(Value::Array(mut providers)) = output.get_mut("provider_messages").map(Value::take) {
-            let mut used = std::collections::BTreeSet::new();
-            providers.retain(|native| {
-                if native.get("inherited_from").is_none() {
-                    return true;
-                }
+        let providers = output.get_mut("provider_messages").and_then(|value| match value.take() {
+            Value::Array(rows) => Some(rows),
+            _ => None,
+        });
+        let mut used = std::collections::BTreeSet::new();
+        let joined: Vec<_> = providers.iter().flatten()
+            .map(|native| {
+                native.get("inherited_from")?;
                 let mut matching = messages.iter_mut().filter(|row| codex_fork_history::matches_journal(native, row));
-                let Some(row) = matching.next() else { return true };
-                let Some(seq) = row["seq"].as_i64() else { return true };
+                let row = matching.next()?;
+                let seq = row["seq"].as_i64()?;
                 if matching.next().is_some() || !used.insert(seq) {
-                    return true;
+                    return None;
                 }
                 codex_fork_history::enrich_journal(row, native);
                 if let Some(event) = output["events"].as_array_mut().into_iter().flatten().find(|event| event["seq"] == seq) {
                     codex_fork_history::enrich_journal(event, native);
                 }
-                false
-            });
+                Some(seq)
+            })
+            .collect();
+        for event in &mut messages {
+            attachments::join_inherited_codex(event);
+        }
+        // Enrichment and receipt joins can grow the serialized rows. Apply
+        // the inspection envelope to the final, newest contiguous window.
+        let mut bytes = 1;
+        let kept = messages.iter().rev().take_while(|event| {
+            bytes += event.to_string().len() + 1;
+            bytes <= MESSAGE_EVENTS_BYTES
+        }).count();
+        truncated |= kept < messages.len() || messages.iter().any(|event| event["detail_truncated"] == true);
+        messages.drain(..messages.len() - kept);
+        if let Some(providers) = providers {
+            // A join only replaces native evidence if its journal row is
+            // still visible in one of the returned windows.
+            let visible: std::collections::BTreeSet<_> = messages.iter()
+                .chain(output["events"].as_array().into_iter().flatten())
+                .filter_map(|row| row["seq"].as_i64()).collect();
+            let mut providers: Vec<_> = providers.into_iter().zip(joined)
+                .filter_map(|(native, seq)| (!seq.is_some_and(|seq| visible.contains(&seq))).then_some(native))
+                .collect();
             for native in providers.iter_mut().filter(|row| row.get("inherited_from").is_some()) {
                 codex_fork_history::wire_row(native);
             }
             output["provider_messages"] = json!(providers);
-        }
-        for event in &mut messages {
-            attachments::join_inherited_codex(event);
         }
     }
     output["message_events"] = json!(messages);

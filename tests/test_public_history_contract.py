@@ -257,6 +257,38 @@ class PublicHistoryContract(unittest.TestCase):
         self.assertEqual([row["detail"] for row in history["events"]], [detail, "Child reply"])
         self.assertEqual(history["events"][0]["seq"], 1)
 
+    def test_paginated_codex_stop_enrichment_obeys_activity_byte_budget(self):
+        parent = str(uuid.uuid4())
+        name = "codex/history-fixture/original"
+        details = [f"Native final reply {index}: " + "猫" * 11_000 for index in range(9)]
+        details[-1] += "猫" * 90_000
+        _, cut = self.paginated_rollout(parent, [
+            self.message(index, text=detail) for index, detail in enumerate(details)
+        ])
+        child, _ = self.paginated_rollout(self.conversation, [], cut)
+        self.parent_journal(name, parent, [
+            dict(type="Stop", detail=f"Native final reply {index}: …", at=1_700_000_000 + index + 0.1, agent_id="")
+            for index in range(len(details))
+        ])
+        self.write_binding(transcript=str(child), fork_parent_id=parent, fork_lineage=[[name, parent, len(details)]],
+                           created=1_700_000_009)
+        activity = self.inspect_activity()
+        messages = activity["message_events"]
+        wire = json.dumps(messages, ensure_ascii=False, separators=(",", ":")).encode()
+        self.assertLessEqual(len(wire), activity["message_events_max_bytes"])
+        self.assertTrue(activity["message_events_truncated"])
+        self.assertLess(len(messages), len(details))
+        latest = messages[-1]
+        self.assertEqual(latest["seq"], len(details))
+        self.assertTrue(latest["detail_truncated"])
+        self.assertGreater(len(latest["detail"]), 10_000)
+        self.assertTrue(details[-1].startswith(latest["detail"].removesuffix("…")))
+        self.assertEqual(activity["events"][-1]["detail"], latest["detail"])
+        history = self.complete()["events"][-1]
+        self.assertEqual(history["seq"], latest["seq"])
+        self.assertLessEqual(len(history["detail"].encode()), 32_768)
+        self.assertEqual(history["detail"], latest["detail"])
+
     def test_paginated_codex_reports_journal_progress_while_a_full_child_page_hides_it(self):
         parent = str(uuid.uuid4())
         name = "codex/history-fixture/original"

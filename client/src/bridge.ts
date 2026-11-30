@@ -244,8 +244,8 @@ export const activityPort: ActivityPort = {
   receiptPage: (target, cursor) => invoke<Record<string, unknown>>("codex_receipt_page", {
     computer: target.computer, key: target.key, run_id: target.runId, conversation_id: target.conversationId, cursor,
   }),
-  inheritedHistory: (target, before) => invoke<Record<string, unknown>>("codex_inherited_history", {
-    computer: target.computer, key: target.key, run_id: target.runId, conversation_id: target.conversationId, before,
+  inheritedHistory: (target, before, after) => invoke<Record<string, unknown>>("codex_inherited_history", {
+    computer: target.computer, key: target.key, run_id: target.runId, conversation_id: target.conversationId, before, after,
   }),
   follow: (request) => source?.follow(request) ?? Promise.resolve(),
   unfollow: (computer, key) => source?.unfollow(computer, key) ?? Promise.resolve(),

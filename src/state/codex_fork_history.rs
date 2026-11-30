@@ -135,11 +135,24 @@ pub(super) fn matches_journal(native: &Value, journal: &Value) -> bool {
     }
 }
 
-pub(super) fn enrich_journal(journal: &mut Value, native: &Value) {
-    if journal["type"] == "Stop" && string(native, "detail").len() > string(journal, "detail").len()
-    {
+pub(super) fn enrich_journal(journal: &mut Value, native: &Value) -> bool {
+    let detail = string(native, "detail");
+    if journal["type"] != "Stop" || detail.len() <= string(journal, "detail").len() {
+        return false;
+    }
+    // Clip by bytes to keep the joined body within the public row contract.
+    let mut end = detail.len().min(journal::REPLY_LIMIT);
+    if end < detail.len() {
+        end -= '…'.len_utf8();
+        while !detail.is_char_boundary(end) {
+            end -= 1;
+        }
+        journal["detail"] = json!(format!("{}…", &detail[..end]));
+        journal["detail_truncated"] = json!(true);
+    } else {
         journal["detail"] = native["detail"].clone();
     }
+    true
 }
 
 #[derive(Default)]

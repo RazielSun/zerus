@@ -955,7 +955,8 @@ export function ActivityView(props: { source?: ActivitySource }) {
   });
   createEffect(() => {
     const items = built(), loaded = source().loaded();
-    const expired = source().olderDone() && source().events().length > 0 && source().summary()?.history_truncated === true;
+    const expired = !source().hasNewerNative?.() && source().olderDone() && source().events().length > 0
+      && source().summary()?.history_truncated === true;
     const pane = paneStates(source(), s());
     const summary = source().summary(), tool = String(summary?.current_tool || summary?.activity_summary || s()?.summary || "");
     resetTarget();
@@ -1136,6 +1137,7 @@ export function ActivityView(props: { source?: ActivitySource }) {
     end.release(); setFollowing(false); reading.remember();
   };
   const latest = () => {
+    source().showLatestNative?.();
     ownNavigation.reset();
     setOwnReveal(undefined); setOwnPivot(undefined);
     setRestoring(undefined);
@@ -1515,7 +1517,7 @@ export function ActivityView(props: { source?: ActivitySource }) {
               placed, so the loading heading was drawn twice (zerus-ig5q). */}
           <div class="act-label eyebrow" style={{ position: "relative", flex: "1", "min-width": "0" }}>
             <span style={{ visibility: source().loadingOlder() ? "hidden" : "inherit" }}>{tr("Recorded activity — messages and tool excerpts")}</span>
-            <span class="act-older hint" style={{ position: "absolute", inset: "0", padding: "0", display: "flex", "align-items": "center", "justify-content": "center", "text-transform": "none", "letter-spacing": "normal", "font-weight": "normal", visibility: source().loadingOlder() ? "inherit" : "hidden" }} aria-hidden={!source().loadingOlder()}>{tr("Reading earlier activity…")}</span>
+            <span class="act-older hint" style={{ position: "absolute", inset: "0", padding: "0", display: "flex", "align-items": "center", "justify-content": "center", "text-transform": "none", "letter-spacing": "normal", "font-weight": "normal", visibility: source().loadingOlder() ? "inherit" : "hidden" }} aria-hidden={!source().loadingOlder()}>{source().hasNewerNative?.() ? tr("Reading activity…") : tr("Reading earlier activity…")}</span>
           </div>
           <Show when={source().receiptError?.()}>{reason => <span role="status">{reason()}</span>}</Show>
           <Show when={source().inheritedError?.()}>{reason => <span role="status">{reason()}</span>}</Show>
@@ -1527,6 +1529,10 @@ export function ActivityView(props: { source?: ActivitySource }) {
           </Show>
           <Show when={!source().olderDone() && (source().events().length > 0 || source().hasEarlierNative?.())}>
             <button type="button" class="btn small ghost act-read-older" disabled={source().loadingOlder()} onClick={() => source().loadOlder()}>{tr("Read earlier activity")}</button>
+          </Show>
+          <Show when={source().hasNewerNative?.()}>
+            <button type="button" class="btn small ghost" disabled={source().loadingOlder()} onClick={() => source().loadNewerNative?.()}>{tr("Read newer activity")}</button>
+            <button type="button" class="btn small ghost" onClick={jumpToLatest}>{tr("Latest")}</button>
           </Show>
           </div>
           <Show when={view.expired}>

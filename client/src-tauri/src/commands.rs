@@ -1207,7 +1207,7 @@ pub async fn codex_receipt_page(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn codex_inherited_history(
     state: State<'_, AppState>, computer: String, key: String, run_id: String,
-    conversation_id: String, before: Option<String>,
+    conversation_id: String, before: Option<String>, after: Option<String>,
 ) -> Result<Value, String> {
     let row = state.pump().row(&computer, &key).ok_or("Session is unavailable")?;
     if row.agent != "codex" || row.run_id.as_ref() != Some(&run_id)
@@ -1216,7 +1216,7 @@ pub async fn codex_inherited_history(
     }
     blocking(move || zerus_client_core::reads::codex_inherited_history(
         &zerus_client_core::default_hgs(), &zerus_client_core::ComputerId::from(computer.as_str()),
-        &row.name, &run_id, &conversation_id, before.as_deref(),
+        &row.name, &run_id, &conversation_id, before.as_deref(), after.as_deref(),
     ).map_err(|error| error.to_string())).await
 }
 

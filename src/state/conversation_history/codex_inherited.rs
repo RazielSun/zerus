@@ -60,8 +60,7 @@ fn known_journal(db: &Connection, canonical: &str, row: &Value) -> Result<bool> 
         return Ok(false);
     }
     let mut expanded: Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
-    codex_fork_history::enrich_journal(&mut expanded, row);
-    if expanded["type"] == "Stop" && expanded["detail"] == row["detail"] {
+    if codex_fork_history::enrich_journal(&mut expanded, row) {
         add(db, canonical, expanded, "inherited")?;
     }
     db.execute(

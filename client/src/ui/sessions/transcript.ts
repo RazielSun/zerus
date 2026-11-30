@@ -822,7 +822,15 @@ export function mergeRoutes(events: readonly ActivityEvent[], routes: readonly R
   return out;
 }
 
+function detachedHistory(summary?: Record<string, unknown>): TranscriptItem[] | undefined {
+  if (summary?.inherited_history_detached === true && Array.isArray(summary.inherited_history)) {
+    return transcriptItems(summary.inherited_history);
+  }
+}
+
 export function buildTranscript(given: readonly ActivityEvent[], summary?: Record<string, unknown>, local: readonly LocalMessage[] = [], routes: readonly RouteActivity[] = []): TranscriptItem[] {
+  const detached = detachedHistory(summary);
+  if (detached) return detached;
   const provider = agyDelivery(mergeAttachmentMessages(mergeProvider(mergeMessages(given, summary), summary), summary));
   const events = mergeRoutes(mergeAttachmentMessages(local.length ? mergeLocal(provider, local) : provider, summary), routes);
   const verified = mergeCodexQueueReceipts(events, summary, local, receiptFiles);
@@ -1303,6 +1311,8 @@ export function createTranscriptProjection() {
     reset() { recent.clear(); bindings.clear(); outboxRequests.clear(); positions.clear(); },
     build(given: readonly ActivityEvent[], summary?: Record<string, unknown>, local: readonly LocalMessage[] = [],
       routes: readonly RouteActivity[] = [], outbox: readonly OutboxItem[] = [], changes: OriginalChanges = {}): TranscriptItem[] {
+      const detached = detachedHistory(summary);
+      if (detached) return detached;
       const discarded = new Set(changes.removed);
       const nativeDiscarded = new Set(changes.removedNative);
       local = local.filter(row => !discarded.has(row.id));
