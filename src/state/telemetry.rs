@@ -69,7 +69,6 @@ pub(super) fn work_remains(record: &Value) -> bool {
         || record["subagents"].as_object().is_some_and(|children| {
             children.values().any(|child| child_working(record, child))
         })
-        || super::processes::any_live(record)
 }
 
 /// Ready as the listing reports it: the saved activity is idle and no work
@@ -77,6 +76,9 @@ pub(super) fn work_remains(record: &Value) -> bool {
 /// of them acts while the listing shows work, and none waits for a Kimi hook
 /// entry the native roster has replaced.
 pub(super) fn settled(record: &Value) -> bool {
+    if work_remains(record) {
+        return false;
+    }
     // zerus-63rru.93 round 3: a busy activity whose every working child is
     // a quiet revived one reads settled too, so the idle-only actions do not
     // wait for an event that will never come. Any other busy with no work
@@ -87,17 +89,14 @@ pub(super) fn settled(record: &Value) -> bool {
             children
                 .values()
                 .any(|child| quiet_revived_child(child, super::now()))
-        })
-        && !work_remains(record);
+        });
     // A Codex turn that ended with a terminal provider failure (usage-limit,
     // quota, rate-limit, capacity) returns the agent to its idle prompt; it
     // reads settled even though the saved phase stays `error`. A genuinely
     // busy turn (no completed native failure) still refuses below.
-    let failed = failed_turn_settled(record);
-    ((string(record, "activity") == "idle" && string(record, "phase") == "idle")
+    (string(record, "activity") == "idle" && string(record, "phase") == "idle")
         || quiet_only
-        || failed)
-        && !work_remains(record)
+        || failed_turn_settled(record)
 }
 
 /// Whether a Codex session whose last turn ended in a terminal provider
@@ -506,13 +505,5 @@ mod tests {
         busy["last_main_progress_at"] = json!(101.0);
         assert!(!settled(&busy));
         assert!(!lifecycle::pausable(&busy, || false));
-        // A live background shell job keeps the session from Ready even after
-        // a completed failure; the action gate must wait for it.
-        let mut background = record.clone();
-        background["shell_jobs"] =
-            json!({"j":{"status":"running","source":"hooks","background":true,"observed":true}});
-        assert!(!failed_turn_settled(&background));
-        assert!(!settled(&background));
-        assert!(!lifecycle::pausable(&background, || false));
     }
 }

@@ -74,22 +74,6 @@ fn active(job: &Value) -> bool {
     )
 }
 
-/// A live shell or native job still holds this session in the Background
-/// state. This is the bounded, authoritative gate for idle-only actions: it
-/// reads only the saved `shell_jobs` rows and rejects stale ones (a different
-/// run, or not observed this run). The listing's live-process evidence stays
-/// in `WorkSample` and is not recomputed here.
-pub(super) fn any_live(record: &Value) -> bool {
-    let jobs: Jobs = serde_json::from_value(record["shell_jobs"].clone()).unwrap_or_default();
-    jobs.values().any(|job| {
-        job["observed"] == true
-            && job["run_id"] == record["run_id"]
-            && matches!(
-                string(job, "status"),
-                "starting" | "approval" | "running" | "stopping"
-            )
-    })
-}
 fn new_job(record: &Value, owner: &str, call: &str, command: &str, at: f64) -> Value {
     let provider =
         record["subagents"][owner]
@@ -366,13 +350,17 @@ pub(super) fn event_job(record: &Value, event: &Value) -> Option<String> {
 }
 
 fn collect(record: &Value, live: bool) -> (Jobs, Vec<String>) {
+    collect_with_owner(record, live, None)
+}
+
+fn collect_with_owner(record: &Value, live: bool, owner_birth: Option<&str>) -> (Jobs, Vec<String>) {
     let mut jobs: Jobs = serde_json::from_value(record["shell_jobs"].clone()).unwrap_or_default();
     let mut notes = Vec::new();
     if let Err(e) = native::collect(record, &mut jobs, live) {
         notes.push(e);
     }
     if live {
-        if let Err(e) = control::collect(record, &mut jobs) {
+        if let Err(e) = control::collect(record, &mut jobs, owner_birth) {
             notes.push(e);
         }
     }
@@ -399,6 +387,23 @@ fn collect(record: &Value, live: bool) -> (Jobs, Vec<String>) {
     }
     (jobs, notes)
 }
+
+/// Recheck the selected live session at the action boundary. Fleet listings
+/// continue to share a WorkSample across rows.
+pub(super) fn any_live(record: &Value, owner_birth: Option<&str>) -> bool {
+    if string(record, "run_id").is_empty() {
+        return false;
+    }
+    let (jobs, _) = collect_with_owner(record, true, owner_birth);
+    jobs.values().any(|job| {
+        job["conversation_id"] == record["conversation_id"]
+            && matches!(
+                string(job, "status"),
+                "starting" | "approval" | "running" | "stopping"
+            )
+    })
+}
+
 fn projection(jobs: &Jobs, mut notes: Vec<String>, complete: bool) -> Value {
     let mut items: Vec<_> = jobs.values().cloned().collect();
     items.sort_by(|a, b| {

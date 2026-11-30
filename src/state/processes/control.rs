@@ -57,11 +57,19 @@ fn process_table() -> Result<BTreeMap<u32, Process>> {
         })
         .collect())
 }
-fn verified_table(record: &Value, mut rows: BTreeMap<u32, Process>) -> Result<BTreeMap<u32, Process>> {
-    if !process_alive(record) {
+fn verified_table(
+    record: &Value,
+    mut rows: BTreeMap<u32, Process>,
+    owner_birth: Option<&str>,
+) -> Result<BTreeMap<u32, Process>> {
+    let root = record["pid"].as_u64().unwrap_or(0) as u32;
+    let owner_current = owner_birth.map_or_else(
+        || process_alive(record),
+        |birth| crate::platform::process_identity(root).is_some_and(|owner| owner.birth == birth),
+    );
+    if !owner_current {
         return Err("The owning agent process changed".into());
     }
-    let root = record["pid"].as_u64().unwrap_or(0) as u32;
     let eligible: Vec<_> = rows
         .keys()
         .copied()
@@ -87,13 +95,10 @@ fn verified_table(record: &Value, mut rows: BTreeMap<u32, Process>) -> Result<BT
         }
         false
     });
-    Ok(rows)
-}
-fn table(record: &Value) -> Result<BTreeMap<u32, Process>> {
-    if !process_alive(record) {
+    if owner_birth.is_some_and(|birth| rows.get(&root).is_none_or(|owner| owner.birth != birth)) {
         return Err("The owning agent process changed".into());
     }
-    verified_table(record, process_table()?)
+    Ok(rows)
 }
 
 // One lazy OS table per fleet listing, with identities revalidated for each
@@ -111,7 +116,7 @@ impl WorkSample {
             return unavailable();
         }
         let Ok(rows) = self.rows.get_or_insert_with(process_table).clone()
-            .and_then(|rows| verified_table(record, rows)) else { return unavailable(); };
+            .and_then(|rows| verified_table(record, rows, None)) else { return unavailable(); };
         let current = roots(record, &rows);
         let first = current.iter().map(|pid| &rows[pid])
             .min_by(|a,b| a.started.total_cmp(&b.started));
@@ -187,8 +192,8 @@ fn job(record: &Value, process: &Process, rows: &BTreeMap<u32, Process>) -> Valu
         "description":format!("PID {} ({} child processes)",process.pid,children),
         "capabilities":{"output":false,"stop":true,"stdin":false}})
 }
-pub(super) fn collect(record: &Value, jobs: &mut Jobs) -> Result<()> {
-    let rows = table(record)?;
+pub(super) fn collect(record: &Value, jobs: &mut Jobs, owner_birth: Option<&str>) -> Result<()> {
+    let rows = verified_table(record, process_table()?, owner_birth)?;
     for pid in roots(record, &rows).into_iter().take(MAX_JOBS) {
         put(jobs, job(record, &rows[&pid], &rows));
     }
@@ -206,7 +211,7 @@ pub(super) fn stop(record: &Value, id: &str) -> Result<Value> {
     {
         return Err("Session changed before stopping the process".into());
     }
-    let rows = table(&current)?;
+    let rows = verified_table(&current, process_table()?, None)?;
     let pid = roots(&current, &rows)
         .into_iter()
         .find(|pid| job(&current, &rows[pid], &rows)["id"] == id)
