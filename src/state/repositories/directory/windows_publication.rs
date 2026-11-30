@@ -37,6 +37,7 @@ pub(super) fn publish(
     name: &str,
     bytes: &[u8],
     replace: bool,
+    observe: Option<&mut dyn FnMut(&File)>,
 ) -> Result<File> {
     phase!("validate_name");
     // A bounded single native component; never accept a path, stream, device
@@ -56,6 +57,9 @@ pub(super) fn publish(
     file.write_all(bytes).map_err(|e| e.to_string())?;
     phase!("flush_source");
     file.sync_all().map_err(|e| e.to_string())?;
+    if let Some(observe) = observe {
+        observe(&file);
+    }
     phase!("verify_parent_before_rename");
     directory.verify()?;
     phase!("guard_target");

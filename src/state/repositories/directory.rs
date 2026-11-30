@@ -627,7 +627,7 @@ impl Directory {
     /// The same publication, retaining the exact file created by this call.
     /// A later pathname open cannot stand in for that original object.
     pub fn write_new_file(&self, name: &str, bytes: &[u8]) -> Result<File> {
-        self.publish_file(name, bytes, false)
+        windows_publication::publish(self, name, bytes, false, None)
     }
 
     pub(in crate::state) fn write_new_file_observed(
@@ -648,11 +648,16 @@ impl Directory {
         self.replace_file_retained(name, bytes).map(drop)
     }
     pub(in crate::state) fn replace_file_retained(&self, name: &str, bytes: &[u8]) -> Result<File> {
-        self.publish_file(name, bytes, true)
+        windows_publication::publish(self, name, bytes, true, None)
     }
 
-    fn publish_file(&self, name: &str, bytes: &[u8], replace: bool) -> Result<File> {
-        windows_publication::publish(self, name, bytes, replace)
+    pub(in crate::state) fn replace_file_observed(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        observe: &mut dyn FnMut(&File),
+    ) -> Result<File> {
+        windows_publication::publish(self, name, bytes, true, Some(observe))
     }
 
     pub fn open(path: &Path) -> Result<Self> {
