@@ -70,6 +70,7 @@ vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 import * as bridge from "../../bridge";
 import { App } from "../../App";
 import { receive, activity } from "../../store/session";
+import { composer } from "../../store/composer";
 import { selected, setSelectedKey, setDetailTab, detailTab, setSubagentOpen, setMenu, menu, setStateFilter, setSearch } from "../../store/ui";
 import { inspectorTab, type InspectorTab } from "../../store/inspector";
 import { settingsReady, setSetting, restoreSettings } from "../../store/settings";
@@ -1554,6 +1555,10 @@ it("reconciles direct Claude terminal receipts with exact native prompts in Acti
     [first.hook, { ...first.hook, seq: 3 }], [first.body], [localId(first.local), "s1", "s3"]);
   await frame("a matching prompt from a previous run", [first.local], [{ ...first.hook, run_id: uuid(99301) }],
     [first.body], [localId(first.local), "s1"]);
+  await frame("a competing prompt from a different run", [first.local],
+    [first.hook, { ...first.hook, seq: 3, run_id: uuid(99301) }], [first.body], [localId(first.local), "s1", "s3"]);
+  await frame("a matching receipt from another conversation", [{ ...first.local, conversation_id: uuid(99303) }],
+    [first.hook], [first.body], [localId(first.local), "s1"]);
   await frame("a matching outbox hook cannot claim a direct send", [first.local],
     [{ ...first.hook, claude_outbox_request_id: uuid(99302) } as typeof first.hook], [first.body], [localId(first.local), "s1"]);
   const unknown = { ...first.local, status: "error", uncertain: true, error: "Delivery not confirmed" } as LocalMessage;
@@ -1564,6 +1569,65 @@ it("reconciles direct Claude terminal receipts with exact native prompts in Acti
   const rival = { ...first.local, id: uuid(99300) };
   await frame("two receipts claim the same native input", [first.local, second.local, rival], [first.hook, second.hook],
     [first.body, second.body], [localId(first.local), localId(rival), "s1", "s2"]);
+});
+
+it.each(["Resume", "Switch"])("keeps a proven Claude send reconciled across %s", async action => {
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(400);
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
+  onTestFinished(() => { height.mockRestore(); width.mockRestore(); });
+  const row: ViewRow = { ...fixtureRow("Claude run handoff"), name: "claude/example/handoff", agent: "claude" };
+  const scope = { run_id: row.run_id!, conversation_id: row.conversation_id! };
+  const id = uuid(99401), prompt = uuid(99402), native = uuid(99403), detail = "One submission before the handoff";
+  const local: LocalMessage = { ...scope, id, text: detail, status: "sent", attachments: [],
+    submitted_at: 100, error: "", uncertain: false, message_id: id, submitted_text: detail,
+    source: null, voice: null, claude_native_input: { uuid: native, prompt_id: prompt },
+  };
+  const hook = { ...scope, seq: 1, at: 101, type: "UserPromptSubmit", detail, claude_prompt_id: prompt, agent_id: "" };
+  const body = { conversation_id: scope.conversation_id, source: "claude_transcript", type: "UserMessageBody",
+    at: 100.9, detail, message_id: native, claude_prompt_id: prompt };
+  const view = { ...sessionComposer(row), available: true, local: [local] };
+  vi.mocked(bridge.composerOpen).mockResolvedValue(view);
+  const key = (await open(row)).slice(1);
+  receive({ ...emptyBatch(), activity: [
+    { computer: "", key, kind: "replace", payload: { events: [hook], cursor: 1 } },
+    { computer: "", key, kind: "state", payload: { rev: 2, value: { ...scope, user_message_bodies: [body] } } },
+  ] });
+  const matchingRows = () => [...host.querySelectorAll(".activity [id^=item-]")]
+    .filter(item => item.textContent?.includes(detail)).map(item => item.id);
+  await vi.waitFor(() => expect(matchingRows()).toEqual(["item-s1"]));
+
+  if (action === "Resume") {
+    receive({ ...emptyBatch(), upserts: [{ computer: "", key, row: { ...row, state: "paused" } }] });
+    await flush();
+  }
+  const successor = { ...row, run_id: uuid(99404) };
+  const nextKey = `run:${successor.run_id}`;
+  const replacement = { computer: "", key: nextKey, row: successor };
+  // Resume can appear as a coalesced catalog, while Switch can explicitly
+  // replace the old run. Both keep the same selected conversation.
+  receive({ ...emptyBatch(), ...(action === "Resume"
+    ? { replaces: [{ computer: "", rows: [replacement] }] }
+    : { removes: [{ computer: "", key, reason: "replaced" as const }], upserts: [replacement] }),
+  });
+  await vi.waitFor(() => expect(activity.target()?.runId).toBe(successor.run_id));
+  expect.soft(matchingRows(), "during the handoff").toEqual(["item-s1"]);
+  receive({ ...emptyBatch(), activity: [
+    { computer: "", key: nextKey, kind: "replace", payload: { events: [
+      { run_id: successor.run_id, seq: 2, at: 102, type: "SessionStart" },
+    ], cursor: 2 } },
+    { computer: "", key: nextKey, kind: "state", payload: { rev: 1, value: {
+      run_id: successor.run_id, conversation_id: scope.conversation_id, user_message_bodies: [body],
+    } } },
+  ] });
+  await vi.waitFor(() => expect(activity.transcriptSummary()?.run_id).toBe(successor.run_id));
+  expect(matchingRows(), "with the old journal prompt in the successor's conversation").toEqual(["item-s1"]);
+  expect(host.querySelector("#item-s1 .act-receipt")?.textContent).toBe("Sent");
+
+  // The renderer can retain the local row after the composer has retired it.
+  receive({ ...emptyBatch(), composer: { ...view, rev: 3, local: [] } });
+  await flush();
+  expect(composer.view()?.local).toEqual([]);
+  expect(matchingRows()).toEqual(["item-s1"]);
 });
 
 it("shows a busy Codex text match and its native record without confirming delivery", async () => {
