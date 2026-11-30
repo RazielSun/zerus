@@ -136,7 +136,8 @@ class Switch(SwitchFixture):
             'input=json.dumps(payload), text=True)', 1)
         self.assertNotEqual(fake, test_fork.AGENT)
         self.script('claude', fake)
-        self.env['HGS_EXECUTABLE'] = str(self.bin / 'hgs')
+        runner = str(self.bin / 'hgs')
+        self.env['HGS_EXECUTABLE'] = runner
         cli = shlex.quote(str(test_pause.HGS))
         self.script('hgs', f'''#!/bin/bash
 if [[ "$*" == "__state hook" && ! -e "$HOME/tracking-shell-pid" ]]; then
@@ -154,11 +155,15 @@ exec {cli} "$@"
         try:
             name = test_pause.Harness.start(self, 'claude', 'tracking-shell')
             self.wait(lambda: marker.exists() and marker.read_text().strip())
+            binding = self.binding(name)
+            self.assertEqual(binding['hgs'], runner)
             shell_pid = int(marker.read_text())
-            agent_pid = self.binding(name)['pid']
+            agent_pid = binding['pid']
             parent = subprocess.check_output(['ps', '-p', str(shell_pid), '-o', 'ppid='], text=True)
             self.assertEqual(int(parent), agent_pid)
             self.assertEqual(os.getpgid(shell_pid), os.getpgid(agent_pid))
+            # An independent observer uses its own CLI without the launch override.
+            del self.env['HGS_EXECUTABLE']
             self.hgs('pause', name, '--dry-run')
         finally:
             (self.root / 'release-tracking-shell').touch()

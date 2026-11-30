@@ -65,6 +65,7 @@ fn process_table() -> Result<BTreeMap<u32, Process>> {
 #[cfg(unix)]
 fn tracking_hook_shell(
     argv: Option<&[String]>,
+    runner: &str,
     expected: &std::cell::OnceCell<Option<String>>,
 ) -> bool {
     let Some([_, flag, command]) = argv else {
@@ -74,12 +75,14 @@ fn tracking_hook_shell(
         return false;
     }
     // Shell operators or additional commands do not match the exact command
-    // installed for this CLI. Match the raw kernel argv before display clipping.
+    // installed for the selected run. Match the raw argv before display clipping.
     expected
         .get_or_init(|| {
-            runner_executable()
-                .ok()
-                .and_then(|program| hooks::fresh_command(&program).ok())
+            if Path::new(runner).is_absolute() {
+                hooks::fresh_command(runner).ok()
+            } else {
+                None
+            }
         })
         .as_ref()
         == Some(command)
@@ -105,6 +108,8 @@ fn verified_table(
         .collect();
     rows.retain(|pid, _| eligible.contains(pid));
     #[cfg(unix)]
+    let runner = string(record, "hgs");
+    #[cfg(unix)]
     let expected_hook = std::cell::OnceCell::new();
     rows.retain(|pid, p| {
         if let Some(identity) = crate::platform::process_identity(*pid) {
@@ -117,7 +122,7 @@ fn verified_table(
                     #[cfg(unix)]
                     {
                         p.tracking_hook_shell = p.parent == root
-                            && tracking_hook_shell(image.argv.as_deref(), &expected_hook);
+                            && tracking_hook_shell(image.argv.as_deref(), runner, &expected_hook);
                     }
                     p.command = match image.argv {
                         Some(argv) => journal::clipped(&json!(argv.join(" ")), 16000),
