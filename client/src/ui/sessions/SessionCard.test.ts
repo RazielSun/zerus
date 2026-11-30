@@ -76,7 +76,7 @@ describe("session tree item names", () => {
 
   it("names native children using their current or recorded status, and names creation rows", () => {
     const parent = row({ title: "Parent", cwd: "/fixture/project", machine: "Fixture PC", activity: "idle" });
-    const child: Row = { type: "child", id: "child", parent, child: { id: "child", name: "Helper", state: "attention", summary: "" }, first: true, last: true };
+    const child: Row = { type: "child", id: "child", parent, child: { id: "child", name: "Helper", state: "attention", summary: "" }, depth: 1, first: true, last: true };
     expect(sessionRowName(child)).toBe("Helper, Needs input, project, Fixture PC");
     expect(sessionRowName(card({ subagents: [child.child] }))).toContain("Subagents: 1");
     mocks.online.mockReturnValue(false);
