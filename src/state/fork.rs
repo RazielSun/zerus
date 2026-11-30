@@ -279,13 +279,15 @@ fn start_in(
     if let Some(reason) = unavailable(&record, live_pane) {
         return Err(reason.into());
     }
-    if live_pane {
-        input::checked_ready(
+    let live_source = if live_pane {
+        Some(input::checked_ready(
             name,
             string(&record, "run_id"),
             string(&record, "conversation_id"),
-        )?;
-    }
+        )?)
+    } else {
+        None
+    };
     // Availability keeps its ordinary current projections. Prepare only from
     // the original raw frame; never fingerprint those derived observations.
     let archived = if source.is_none() { Some(record) } else { drop(record); None };
@@ -410,6 +412,12 @@ fn start_in(
     let source = source.map(source::Selected::into_fence);
     if let Some(source) = &source {
         source.check(name).map_err(kept)?;
+    }
+    if live_source
+        .as_ref()
+        .is_some_and(|current| processes::any_live(current, None))
+    {
+        return Err("Wait for background work to finish before forking the saved context".into());
     }
     if dry {
         if agent == "kimi" {
@@ -582,5 +590,33 @@ mod tests {
         );
         assert!(parse_kimi_id("Forked to session_parent in 1ms", "session_parent").is_err());
         assert!(parse_kimi_id("random output", "session_parent").is_err());
+    }
+
+    #[test]
+    fn a_completed_codex_failure_forks_and_a_busy_turn_does_not() {
+        let temp = tempfile::tempdir().unwrap();
+        let conversation = uuid::Uuid::new_v4().to_string();
+        let path = temp.path().join(format!("rollout-{conversation}.jsonl"));
+        let header = json!({"type":"session_meta","payload":{"id":conversation}});
+        let failure = json!({"type":"event_msg","timestamp":"1970-01-01T00:01:40Z",
+            "payload":{"type":"task_complete","turn_id":"failed-turn","message":"You've hit your usage limit",
+                "error":{"message":"You've hit your usage limit"}}});
+        std::fs::write(&path, format!("{header}\n{failure}\n")).unwrap();
+        let record = json!({"agent":"codex","conversation_id":conversation,"transcript":path,
+            "turn_started":90.0,"last_main_progress_at":90.0,"phase":"error","activity":"attention",
+            "main_done":true,"active_tools":{},"subagents":{},"base":["codex"],"expected_id":"","error":""});
+        // The usage-limit turn forks: neither the confirmed-conversation nor
+        // the Ready check refuses.
+        assert_eq!(unavailable(&record, true), None);
+        // A genuinely busy turn still refuses.
+        let mut busy = record.clone();
+        busy["phase"] = json!("working");
+        busy["activity"] = json!("busy");
+        busy["active_tools"] = json!({"a":{"name":"Bash","started":1.0}});
+        busy["last_main_progress_at"] = json!(101.0);
+        assert_eq!(
+            unavailable(&busy, true),
+            Some("Wait for Ready before forking the saved context")
+        );
     }
 }

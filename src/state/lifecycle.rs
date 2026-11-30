@@ -608,7 +608,10 @@ pub(super) fn pausable(record: &Value, resumed_idle: impl FnOnce() -> bool) -> b
             || unconfirmed_fresh(record)
             // Codex defers SessionStart after resume until the next turn; a
             // verified resume waits at its restored conversation's empty composer.
-            || resumed_idle())
+            || resumed_idle()
+            // A turn that ended in a terminal provider failure returns the
+            // agent to its idle prompt and is pauseable like an idle turn.
+            || telemetry::failed_turn_settled(record))
 }
 
 struct PauseTarget {
@@ -646,6 +649,18 @@ fn pause_check(name: &str, snapshot: &Snapshot, _explicit: bool) -> Result<Pause
     let alive = legacy_alive;
     if !alive {
         return Err(format!("{name}: tracked process is no longer present"));
+    }
+    #[cfg(target_os = "linux")]
+    let owner_birth = witness
+        .as_ref()
+        .map(|witness| native::birth(witness.originals().0))
+        .transpose()?;
+    #[cfg(not(target_os = "linux"))]
+    let owner_birth: Option<String> = None;
+    if processes::any_live(&record, owner_birth.as_deref()) {
+        return Err(format!(
+            "{name}: wait for background work to finish before pausing"
+        ));
     }
     pause_recipe(&record)?;
     Ok(PauseTarget {
@@ -745,6 +760,16 @@ fn pause_one(target: &mut PauseTarget, scope: Option<&session_action::Scope>) ->
             || !alive
         {
             return Err("session changed while pausing".into());
+        }
+        #[cfg(target_os = "linux")]
+        let owner_birth = original
+            .as_ref()
+            .map(native::Original::child_birth)
+            .transpose()?;
+        #[cfg(not(target_os = "linux"))]
+        let owner_birth: Option<String> = None;
+        if processes::any_live(&current, owner_birth.as_deref()) {
+            return Err("wait for background work to finish before pausing".into());
         }
         let pid = current["pid"]
             .as_u64()

@@ -1639,7 +1639,7 @@ fn repair_owned(
 
 /// The command line a hook runs `executable __state hook` with.
 #[cfg(unix)]
-fn fresh_command(executable: &str) -> Result<String> {
+pub(super) fn fresh_command(executable: &str) -> Result<String> {
     Ok(join_command(&[
         executable.to_owned(),
         HOOK_ARGS[0].into(),
