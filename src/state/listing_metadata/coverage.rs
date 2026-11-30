@@ -114,10 +114,9 @@ impl Store {
         );
         let witnessed = serde_json::from_slice(&bytes)?;
         checked(directory.verify())?;
-        // A certificate can cover a point publication only while its
-        // replacement row still exists. Repair uses this same witness before
-        // it can reuse the active cut as a base.
-        point::verify_active_row(self, cut)?;
+        // Repair uses this same witness before reusing the active cut.
+        // Every replacement since the full publication must still exist.
+        point::verify_active_rows(self, cut)?;
         Ok(Some(witnessed))
     }
 

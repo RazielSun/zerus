@@ -8,6 +8,8 @@ const HISTORY_ROWS: i64 = 4096;
 const HISTORY_BYTES: i64 = 16 << 20;
 #[cfg(target_os = "linux")]
 const RECLAIM_BYTES: i64 = 512 << 10;
+const PROOF_ROWS: i64 = 32;
+const PROOF_BYTES: i64 = 512 << 10;
 
 pub(super) fn available(store: &Store) -> anyhow::Result<bool> {
     Ok(store.index == store::Index::Certified
@@ -33,31 +35,85 @@ pub(super) fn retired_through(store: &Store) -> anyhow::Result<i64> {
     Ok(store.db.query_row("SELECT retired_through FROM point_history WHERE id=1", [], |row| row.get(0))?)
 }
 
-pub(super) fn verify_active_row(store: &Store, cut: &Cut) -> anyhow::Result<()> {
+/// The last full publication anchors a bounded interval of point revisions.
+/// The revision log keeps its proof even when predecessor versions are retired.
+fn active_proof(store: &Store, cut: &Cut) -> anyhow::Result<Option<(i64, i64)>> {
     if !published(store, cut)? {
-        return Ok(());
+        return Ok(None);
     }
+    let base: i64 = store.db.query_row(
+        "SELECT base_revision FROM point_frontier WHERE id=1 AND epoch=?1 AND generation=?2",
+        params![cut.epoch, cut.generation],
+        |row| row.get(0),
+    ).optional()?.ok_or_else(|| anyhow::anyhow!("The active display replacement proof is missing"))?;
+    let span = cut.high_water.checked_sub(base)
+        .filter(|span| (0..=PROOF_ROWS).contains(span))
+        .ok_or_else(|| anyhow::anyhow!("Invalid active display replacement interval"))?;
+    if span == 0 {
+        return Ok(Some((0, 0)));
+    }
+    let (rows, revisions, bytes, invalid): (i64, i64, i64, bool) = store.db.query_row(
+        "SELECT count(*),count(DISTINCT revision),
+            coalesce(sum(CASE WHEN bytes BETWEEN 1 AND ?4 THEN bytes ELSE ?4+1 END),0),
+            coalesce(max(invalid),0)
+         FROM (SELECT revision,bytes,
+                   tombstone<>0 OR seed IS NULL OR stamp IS NULL
+                   OR length(CAST(source AS BLOB)) NOT BETWEEN 1 AND 256 AS invalid
+               FROM source_changes
+            WHERE revision>?1 AND revision<=?2 ORDER BY revision,source LIMIT ?3)",
+        params![base, cut.high_water, PROOF_ROWS + 1, PROOF_BYTES],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )?;
+    anyhow::ensure!(rows == span && revisions == span && bytes <= PROOF_BYTES && !invalid,
+        "The active display replacement proof is incomplete");
     let intact: bool = store.db.query_row(
-        "SELECT NOT EXISTS(SELECT 1 FROM point_cuts p
-          WHERE p.position=1 AND p.epoch=?1 AND p.generation=?2
-          AND NOT EXISTS(SELECT 1 FROM snapshots s JOIN sources source ON source.source=s.source
-             WHERE s.generation=p.generation AND s.source=p.overlay
-               AND source.revision=?3 AND source.tombstone=0 AND source.issue IS NULL
-               AND source.seed=s.seed AND source.stamp=s.stamp))",
-        params![cut.epoch, cut.generation, cut.high_water],
+        "SELECT NOT EXISTS(
+            SELECT 1 FROM (SELECT source,max(revision) AS revision FROM source_changes
+                WHERE revision>?1 AND revision<=?2 GROUP BY source) AS expected
+            WHERE NOT EXISTS(SELECT 1 FROM source_changes c CROSS JOIN snapshots s
+                WHERE c.revision=expected.revision AND c.source=expected.source
+                  AND s.generation=?3 AND s.source=expected.source
+                  AND CASE WHEN length(CAST(c.source AS BLOB)) + length(CAST(c.seed AS BLOB))
+                                 + length(CAST(c.stamp AS BLOB)) + 64 = c.bytes
+                       AND length(CAST(s.seed AS BLOB)) = length(CAST(c.seed AS BLOB))
+                       AND length(CAST(s.stamp AS BLOB)) = length(CAST(c.stamp AS BLOB))
+                      THEN s.seed=c.seed AND s.stamp=c.stamp ELSE 0 END))",
+        params![base, cut.high_water, cut.generation],
         |row| row.get(0),
     )?;
     anyhow::ensure!(intact, "The active display replacement row is missing");
+    Ok(Some((rows, bytes)))
+}
+
+pub(super) fn verify_active_rows(store: &Store, cut: &Cut) -> anyhow::Result<()> {
+    active_proof(store, cut)?;
     Ok(())
 }
 
 #[cfg(target_os = "linux")]
+pub(super) fn reserve_proof(store: &Store, cut: &Cut, bytes: i64) -> anyhow::Result<bool> {
+    Ok(active_proof(store, cut)?.is_some_and(|(rows, used)| {
+        rows < PROOF_ROWS && used + bytes <= PROOF_BYTES
+    }))
+}
+
+#[cfg(target_os = "linux")]
 pub(super) fn initialize(store: &Store) -> anyhow::Result<()> {
-    if store.index != store::Index::Certified || available(store)? {
+    if store.index != store::Index::Certified {
+        return Ok(());
+    }
+    let frontier: bool = store.db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='point_frontier')",
+        [],
+        |row| row.get(0),
+    )?;
+    let installed = available(store)?;
+    if frontier && installed {
         return Ok(());
     }
     let tx = store.db.unchecked_transaction()?;
-    tx.execute_batch(
+    if !installed {
+        tx.execute_batch(
         "CREATE TABLE point_cuts(position INTEGER PRIMARY KEY CHECK(position IN(0,1)),
            epoch TEXT NOT NULL,generation INTEGER NOT NULL,revision INTEGER NOT NULL,
            slot INTEGER NOT NULL UNIQUE CHECK(slot BETWEEN 0 AND 2),overlay TEXT,
@@ -75,6 +131,12 @@ pub(super) fn initialize(store: &Store) -> anyhow::Result<()> {
          CREATE TRIGGER point_delete AFTER DELETE ON point_versions BEGIN
            UPDATE point_history SET items=items-1,bytes=bytes-old.bytes WHERE id=1;
          END;",
+        )?;
+    }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS point_frontier(id INTEGER PRIMARY KEY CHECK(id=1),
+           epoch TEXT NOT NULL,generation INTEGER NOT NULL,
+           base_revision INTEGER NOT NULL CHECK(base_revision>=0));",
     )?;
     tx.commit()?;
     Ok(())
@@ -107,6 +169,7 @@ pub(super) fn certificate_slot(store: &Store, cut: &Cut) -> anyhow::Result<usize
 pub(super) fn unbind(store: &Store) -> anyhow::Result<()> {
     if available(store)? {
         store.db.execute("DELETE FROM point_cuts", [])?;
+        store.db.execute("DELETE FROM point_frontier", [])?;
         store.db.execute(
             "UPDATE point_history SET bound=0,
              retired_through=max(retired_through,(SELECT revision FROM meta WHERE id=1)) WHERE id=1",
@@ -161,6 +224,12 @@ pub(super) fn retain(
         store.db.execute(
             "INSERT INTO point_cuts VALUES(1,?1,?2,?3,?4,?5)",
             params![previous.epoch, previous.generation, previous.high_water, previous_slot, overlay.map(|key| &key.0)],
+        )?;
+    }
+    if overlay.is_none() {
+        store.db.execute(
+            "INSERT OR REPLACE INTO point_frontier VALUES(1,?1,?2,?3)",
+            params![cut.epoch, cut.generation, cut.high_water],
         )?;
     }
     // At most the two previously readable generations and the new one can

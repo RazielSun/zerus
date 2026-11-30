@@ -878,6 +878,12 @@ class ListingIndex(unittest.TestCase):
         self.assertEqual(len(value['sessions']),12)
 
     def test_point_replacement_preserves_public_cursor_refusal_and_repairs_a_damaged_base(self):
+        self.assert_point_damage_rebuilds(replacements=1)
+
+    def test_two_point_replacements_cannot_certify_damage_to_the_earlier_row(self):
+        self.assert_point_damage_rebuilds(replacements=2)
+
+    def assert_point_damage_rebuilds(self, *, replacements):
         import sqlite3
         from contextlib import closing
 
@@ -919,35 +925,45 @@ class ListingIndex(unittest.TestCase):
         replace_prompt(records[0], 'First saved replacement')
         first = published_after(original)
         self.assertEqual(first, (*original[:2], original[2] + 1))
+        with closing(sqlite3.connect(index)) as database:
+            self.assertEqual(database.execute(
+                'SELECT epoch,generation,revision FROM point_cuts WHERE position=1'
+            ).fetchone(), original)
+        stale = self.call(*ls, *paged, '--cursor', cursor)
+        self.assertNotEqual(stale.returncode, 0)
+        self.assertEqual(stale.stdout, '')
+        self.assertIn('building, stale or unavailable', stale.stderr)
+
+        latest = first
+        if replacements == 2:
+            replace_prompt(records[1], 'Independent saved replacement')
+            latest = published_after(first)
+            self.assertEqual(latest, (*first[:2], first[2] + 1))
 
         # Hold the worker out of the precisely damaged cut until public ls
-        # has read it. Its resident feed still observes the second replace.
+        # has read it. Its resident feed still observes the next replace.
         with (directory / 'writer.lock').open('rb') as gate:
             fcntl.flock(gate, fcntl.LOCK_EX)
             with closing(sqlite3.connect(index)) as database, database:
                 self.assertEqual(database.execute(
-                    'SELECT epoch,generation,revision FROM point_cuts WHERE position=1'
-                ).fetchone(), original)
-                stale = self.call(*ls, *paged, '--cursor', cursor)
-                self.assertNotEqual(stale.returncode, 0)
-                self.assertEqual(stale.stdout, '')
-                self.assertIn('building, stale or unavailable', stale.stderr)
+                    'SELECT overlay FROM point_cuts WHERE position=1'
+                ).fetchone(), (records[replacements - 1][1].name,))
                 self.assertEqual(database.execute(
                     'DELETE FROM snapshots WHERE generation=? AND source=?',
-                    (first[1], records[0][1].name)
+                    (latest[1], records[0][1].name)
                 ).rowcount, 1)
 
             damaged = self.call(*ls)
-            replace_prompt(records[1], 'Second saved replacement')
+            replace_prompt(records[replacements], 'Replacement after damage')
 
-        rebuilt = published_after(first)
+        rebuilt = published_after(latest)
         complete = self.complete()
         with self.subTest(boundary='public read'):
             self.assertNotEqual(damaged.returncode, 0, 'public ls admitted an incomplete cut')
             self.assertEqual(damaged.stdout, '')
             self.assertIn('The active display replacement row is missing', damaged.stderr)
-        with self.subTest(boundary='second-source publication'):
-            self.assertNotEqual(rebuilt[0], first[0], 'point publication reused the damaged epoch')
+        with self.subTest(boundary='next source publication'):
+            self.assertNotEqual(rebuilt[0], latest[0], 'point publication reused the damaged epoch')
             self.assertEqual(
                 {row['name']: row['prompt'] for row in complete['sessions']},
                 {record['name']: record['prompt'] for record, _ in records},

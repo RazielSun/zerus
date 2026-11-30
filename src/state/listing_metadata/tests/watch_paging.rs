@@ -436,6 +436,48 @@ fn point_publications_retain_one_predecessor_and_restart_a_held_watch_walk() {
 }
 
 #[test]
+fn point_proof_limits_require_a_new_generation_before_more_replacements() {
+    for (extra_bytes, admitted) in [(0, 32), (64 << 10, 7)] {
+        let mut fixture = Fixture::new(1);
+        let name = fixture.names.iter().next().unwrap().clone();
+        let path = fixture.binding(&name);
+        let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        record["recovery_user_text"] = json!("r".repeat(extra_bytes));
+        storage::atomic(&path, &record.to_string()).unwrap();
+        fixture.publish(0);
+        let mut cut = fixture.reader().active_cut().unwrap().unwrap();
+        for replacement in 0..admitted {
+            fixture.replace_prompt(&name, &format!("Replacement {replacement}"));
+            cut = fixture.publish_point(&cut);
+        }
+        fixture.replace_prompt(&name, "Replacement at the proof bound");
+        let (generation, revision) = fixture.publish(cut.generation);
+        assert!(generation > cut.generation);
+        assert_eq!(revision, cut.high_water + 1);
+        let rebuilt = fixture.reader().active_cut().unwrap().unwrap();
+        fixture.replace_prompt(&name, "Replacement after the full publication");
+        fixture.publish_point(&rebuilt);
+    }
+}
+
+#[test]
+fn a_missing_point_revision_is_a_hard_watch_error() {
+    let mut fixture = Fixture::new(2);
+    fixture.publish(0);
+    let original = fixture.reader().active_cut().unwrap().unwrap();
+    let names: Vec<_> = fixture.names.iter().cloned().collect();
+    fixture.replace_prompt(&names[0], "First replacement");
+    let first = fixture.publish_point(&original);
+    fixture.replace_prompt(&names[1], "Second replacement");
+    fixture.publish_point(&first);
+    let db = Connection::open(fixture.index_path()).unwrap();
+    db.execute("DELETE FROM source_changes WHERE revision=?1", [first.high_water]).unwrap();
+    let error = WatchCut::observe(&fixture.state).err().unwrap();
+    assert!(error.to_string().contains("active display replacement proof is incomplete"), "{error}");
+    assert!(!publication_pending(&error));
+}
+
+#[test]
 fn staged_point_rollback_preserves_cuts_and_reclamation_recovers_capacity() {
     let mut fixture = Fixture::new(2);
     let writer = Store::open_index(&fixture.state, store::Index::Certified).unwrap();
