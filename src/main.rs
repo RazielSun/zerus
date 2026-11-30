@@ -147,8 +147,47 @@ fn main() {
             err.code
         }
     };
+    write_test_io_report();
     std::process::exit(code);
 }
+
+// HGS_TEST_IO_REPORT is an internal test-only variable, not part of the
+// user-facing HGS_* surface. After the command returns, write this process's
+// own /proc/self/io counters (rchar, wchar, read_bytes) so tests can measure
+// a child's read volume without the parent reading /proc/PID/io, which hosted
+// runners deny with EACCES. No-op on non-Linux and when the variable is unset.
+#[cfg(target_os = "linux")]
+fn write_test_io_report() {
+    let Some(path) = std::env::var_os("HGS_TEST_IO_REPORT") else {
+        return;
+    };
+    let Ok(io) = std::fs::read_to_string("/proc/self/io") else {
+        return;
+    };
+    let mut lines = Vec::new();
+    for line in io.lines() {
+        if let Some((key, value)) = line.split_once(':') {
+            if matches!(key.trim(), "rchar" | "wchar" | "read_bytes") {
+                lines.push(format!("{} {}", key.trim(), value.trim()));
+            }
+        }
+    }
+    if lines.is_empty() {
+        return;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true); // O_CREAT|O_EXCL
+    crate::platform::private_open(&mut options);
+    crate::platform::refuse_link(&mut options); // O_NOFOLLOW
+    let content = lines.join("\n") + "\n";
+    let _ = options.open(&path).and_then(|mut file| {
+        use std::io::Write;
+        file.write_all(content.as_bytes())
+    });
+}
+
+#[cfg(not(target_os = "linux"))]
+fn write_test_io_report() {}
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "../tests/support/executable.rs"]

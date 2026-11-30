@@ -37,9 +37,11 @@ class TaskListBindingReads(Fixture):
                                                                    "output": "x" * 65536}})))
 
     def measured(self, *args, **extra_env):
-        """Read this child's final I/O before reaping; no host counters/cache drops."""
+        """Read this child's own reported I/O; no host counters/cache drops."""
+        report = self.root / f"io-report-{uuid.uuid4().hex}"
         with (self.root / "stdout").open("w+") as out, (self.root / "stderr").open("w+") as err:
-            child = subprocess.Popen([str(HGS), "task", *args], env=dict(self.env, **extra_env),
+            child = subprocess.Popen([str(HGS), "task", *args],
+                                     env=dict(self.env, HGS_TEST_IO_REPORT=str(report), **extra_env),
                                      stdin=subprocess.DEVNULL, stdout=out, stderr=err)
             try:
                 until = time.monotonic() + 30
@@ -47,15 +49,16 @@ class TaskListBindingReads(Fixture):
                     if time.monotonic() >= until:
                         self.fail("private task read exceeded 30 seconds")
                     time.sleep(.005)
-                counts = dict(line.split(":", 1) for line in Path(f"/proc/{child.pid}/io").read_text().splitlines())
                 code = child.wait()
                 out.seek(0)
                 err.seek(0)
+                counts = dict(line.split(" ", 1) for line in report.read_text().splitlines())
                 return code, out.read(), err.read(), int(counts["rchar"])
             finally:
                 if child.poll() is None:
                     child.kill()
                     child.wait()
+                report.unlink(missing_ok=True)
 
     def test_unassigned_page_reads_no_unrelated_bindings_and_polls_unchanged(self):
         for n in range(4):
