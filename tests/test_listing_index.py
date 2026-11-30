@@ -222,6 +222,45 @@ class ListingIndex(unittest.TestCase):
         self.assertGreater(delta['cursor'],cursor)
         self.assertEqual(indexed.close(),0)
 
+    def test_saved_point_preserves_the_watch_v1_catalog_frame_sequence(self):
+        from test_watch import Stream
+
+        original, path = self.saved(1)
+        changed = dict(original, prompt='A saved prompt replaced in both modes', updated=original['updated'] + 1)
+
+        def capture():
+            stream = Stream(self, executable=HGS)
+            frames, _ = self.watch_snapshot(stream)
+            frames.append(stream.next(lambda frame: frame.get('topic') == 'catalog.meta'))
+            temporary = path.parent / '.fixture-replacement'
+            temporary.write_text(json.dumps(changed))
+            temporary.replace(path)
+            frames.append(stream.next(lambda frame: frame.get('topic') == 'catalog'))
+            self.assertEqual(stream.close(), 0)
+            for frame in frames:
+                # The stream envelope and observation clocks vary by stream.
+                frame.pop('seq', None)
+                frame.pop('stream', None)
+                if frame['topic'] == 'catalog.meta':
+                    frame['value'].pop('metrics', None)
+                    frame['value'].pop('desktop_presence', None)
+                for item in frame.get('items', []) + frame.get('upsert', []):
+                    item['row'].pop('goal_observed_at', None)
+                    item['row'].get('process_work', {}).pop('sampled_at', None)
+            return frames
+
+        self.assertEqual(self.call('listing-index', 'disable', '--json').returncode, 0)
+        legacy = capture()
+        path.write_text(json.dumps(original))
+        self.ready()
+        indexed = capture()
+        self.assertEqual(legacy, indexed)
+        self.assertEqual(legacy[-1]['t'], 'delta')
+        self.assertEqual(legacy[-1]['cursor'], legacy[0]['cursor'] + 1)
+        self.assertEqual(len(legacy[-1]['upsert']), 1)
+        self.assertEqual(legacy[-1]['upsert'][0]['row']['prompt'], changed['prompt'])
+        self.assertEqual(legacy[-1]['remove'], [])
+
     def test_indexed_watch_damaged_revision_refreshes_catalog_meta(self):
         from test_watch import Stream
 

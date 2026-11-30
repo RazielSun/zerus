@@ -403,6 +403,86 @@ fn supersession_waits_for_coverage_of_the_intact_new_generation() {
 }
 
 #[test]
+fn held_watch_recovers_two_replacements_from_its_applied_cut_in_one_delta() {
+    let mut fixture = Fixture::new(2);
+    fixture.publish(0);
+    let original = fixture.reader().active_cut().unwrap().unwrap();
+    fixture.write_gate("armed", "");
+    let mut stream = fixture.stream("point-open");
+    let (cursor, keys) = stream.snapshot(&fixture.names);
+    fixture.held("point-open", &mut stream);
+    let names: Vec<_> = fixture.names.iter().cloned().collect();
+    fixture.replace_prompt(&names[0], "First independent point");
+    let first = fixture.publish_point(&original);
+    fixture.replace_prompt(&names[1], "Second independent point");
+    fixture.publish_point(&first);
+    stream.ping();
+    fixture.write_gate("point-open-release", "");
+    stream.quiescent_through_pong();
+    let frame = stream.frame();
+    assert_eq!(frame["t"], "delta", "{frame}");
+    assert_eq!(frame["cursor"], cursor + 1);
+    assert_eq!(frame["remove"], json!([]));
+    let upserts: BTreeMap<_, _> = frame["upsert"].as_array().unwrap().iter()
+        .map(|item| (string(item, "key"), string(&item["row"], "prompt"))).collect();
+    assert_eq!(upserts, BTreeMap::from([
+        (keys[&names[0]].as_str(), "First independent point"),
+        (keys[&names[1]].as_str(), "Second independent point"),
+    ]));
+}
+
+#[test]
+fn held_point_stamp_recheck_withholds_the_superseded_row() {
+    let mut fixture = Fixture::new(1);
+    fixture.publish(0);
+    let original = fixture.reader().active_cut().unwrap().unwrap();
+    let mut stream = fixture.stream("point-final");
+    let (cursor, _) = stream.snapshot(&fixture.names);
+    let name = fixture.names.iter().next().unwrap().clone();
+    fixture.write_gate("armed", "");
+    fixture.replace_prompt(&name, "Staged replacement");
+    let staged = fixture.publish_point(&original);
+    fixture.held("point-final", &mut stream);
+
+    // Rewrite in place so the source version changes without a directory
+    // membership change. The old certificate alone cannot authorize emission.
+    let path = fixture.binding(&name);
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record["prompt"] = json!("Newer canonical replacement");
+    fs::write(&path, record.to_string()).unwrap();
+    stream.ping();
+    fixture.write_gate("point-final-release", "");
+    stream.quiescent_through_pong();
+    fixture.publish_point(&staged);
+    let frame = stream.frame();
+    assert_eq!(frame["t"], "delta", "{frame}");
+    assert_eq!(frame["cursor"], cursor + 1);
+    assert_eq!(frame["upsert"][0]["row"]["prompt"], "Newer canonical replacement");
+}
+
+#[test]
+fn disable_at_the_held_point_boundary_restarts_with_legacy_on_the_same_stream() {
+    let mut fixture = Fixture::new(1);
+    fixture.publish(0);
+    let original = fixture.reader().active_cut().unwrap().unwrap();
+    let mut stream = fixture.stream("point-final");
+    let (cursor, _) = stream.snapshot(&fixture.names);
+    let name = fixture.names.iter().next().unwrap().clone();
+    fixture.write_gate("armed", "");
+    fixture.replace_prompt(&name, "Staged replacement");
+    fixture.publish_point(&original);
+    fixture.held("point-final", &mut stream);
+    let disabled = fixture.command("disable_index_fixture").output().unwrap();
+    assert!(disabled.status.success(), "{}", String::from_utf8_lossy(&disabled.stderr));
+    fixture.replace_prompt(&name, "Legacy replacement after disable");
+    fixture.write_gate("point-final-release", "");
+    let frame = stream.frame();
+    assert_eq!(frame["t"], "delta", "{frame}");
+    assert_eq!(frame["cursor"], cursor + 1);
+    assert_eq!(frame["upsert"][0]["row"]["prompt"], "Legacy replacement after disable");
+}
+
+#[test]
 fn point_publications_retain_one_predecessor_and_restart_a_held_watch_walk() {
     let mut fixture = Fixture::new(ROWS);
     fixture.publish(0);
