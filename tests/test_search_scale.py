@@ -67,12 +67,26 @@ class SearchScale(unittest.TestCase):
 
     def assert_bounded(self, indexed):
         value, read, rss = self.query(indexed)
-        if read is not None:
+        if self._self_io_readable():
+            # On a runner where /proc/self/io is readable, the child must have
+            # reported a numeric rchar; a missing report means the read-volume
+            # gate regressed silently.
+            self.assertIsInstance(read, int, f'the child did not report its own rchar: {read!r}')
             self.assertLess(read, 12 << 20, f'discovery/fallback read {read} bytes before a bounded result')
+        else:
+            # Truly unsupported: /proc/self/io is not readable even to the
+            # process itself, so the read bound cannot be measured.
+            self.assertIsNone(read, 'the child reported rchar although /proc/self/io is unavailable')
         self.assertLess(rss, 96 << 10, f'discovery retained {rss} KiB of shell-job histories')
         result = value['fallback'] if indexed else value
         self.assertTrue(result['truncated'], 'an incomplete inventory must not claim complete search coverage')
         self.assertTrue(result['results'], 'bounded discovery must still search the records it admitted')
+
+    def _self_io_readable(self):
+        try:
+            return 'rchar' in Path('/proc/self/io').read_text()
+        except OSError:
+            return False
 
     def test_ordinary_search_bounds_discovery_before_loading_saved_histories(self):
         self.assert_bounded(False)
