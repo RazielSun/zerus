@@ -48,6 +48,24 @@ impl BusyAppend {
     pub(in crate::state) fn read(
         &self, record: &Value, digest: &[u8], until: f64,
     ) -> Option<f64> {
+        self.read_bounded(record, digest, until, DEFERRED_APPEND_BYTES)
+    }
+
+    pub(in crate::state) fn precedes(
+        &self, later: &Self, record: &Value, digest: &[u8], until: f64,
+    ) -> bool {
+        if self.path != later.path || (self.device, self.inode) != (later.device, later.inode) {
+            return false;
+        }
+        let Some(length) = later.offset.checked_sub(self.offset) else { return false };
+        // Only a complete user append within the later capture's prefix
+        // separates two equal originals. More tool output alone does not.
+        self.read_bounded(record, digest, until.min(later.enter_at), length.min(DEFERRED_APPEND_BYTES)).is_some()
+    }
+
+    fn read_bounded(
+        &self, record: &Value, digest: &[u8], until: f64, bytes: u64,
+    ) -> Option<f64> {
         let path = Path::new(string(record, "transcript"));
         if self.path != path || !path.is_absolute() || record["agent"] != "codex" {
             return None;
@@ -66,7 +84,7 @@ impl BusyAppend {
             offset: self.offset, active_turn: None, prefix: None,
         };
         let until = until.min(self.enter_at + DEFERRED_WINDOW);
-        original.read_append_with_limit(DEFERRED_APPEND_BYTES, false, |row| {
+        original.read_append_with_limit(bytes, false, |row| {
             busy_prompt(row, &self.turn, self.enter_at, until, |body| {
                 Sha256::digest(body.as_bytes()).as_slice() == digest
             })

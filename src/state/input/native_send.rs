@@ -704,28 +704,42 @@ mod tests {
             "    if let Some(floor) = kimi_turn_floor {\n        receipt[\"kimi_outbox\"] = json!(true);\n        receipt[\"kimi_activity_binding\"] = json!(true);\n        receipt[\"kimi_turn_floor\"] = json!(floor);\n    }\n",
             "    if receipt[\"kimi_outbox\"] == true {\n        record[\"input_pending_kimi_outbox\"] = json!(request_id);\n    }\n",
             "        if string(&record, \"agent\") == \"kimi\" && mode == SendMode::DesktopNativeAccept {\n            mode.check_send_gate(&record).map_err(Gate::reason)?;\n        }\n",
+            "    let previous_equal_codex_input = journal::codex_busy::previous_equal(&record, &receipt);\n",
             r#"        let codex_activity = matches!(origin, Origin::Person)
             .then(|| acceptance::codex_terminal::BeforeEnter::capture(&record))
             .flatten();
+        let cutoff = now();
+        let mut deferred = codex_activity.as_ref().and_then(|witness| witness.deferred(cutoff));
+        let fenced = string(&record, "agent") == "codex"
+            && journal::codex_busy::fence_before_enter(
+                &record, &receipt, cutoff, deferred.as_ref(), previous_equal_codex_input.as_deref(),
+            )
+                .unwrap_or(false);
         let enter_clock = std::time::Instant::now();
         let enter_at = now();
+        if let Some(witness) = &mut deferred {
+            witness.enter_at = enter_at;
+        }
 "#,
             "    let mut codex_append = None;\n",
             r#"            if let Some(mut witness) = codex_activity {
                 if let Some(turn) = witness.turn_after(enter_at, enter_clock) {
                     receipt["codex_terminal_turn_id"] = turn;
-                } else if let Some(turn) = witness.active_turn().cloned() {
+                } else if let Some(turn) = witness.active_turn().filter(|_| fenced).cloned() {
                     codex_append = Some((witness, turn, enter_at, enter_clock));
                 }
+            }
+"#,
+            r#"            if codex_append.is_some() && !deferred.as_ref().is_some_and(|witness| {
+                journal::codex_busy::remember(&record, &receipt, witness).unwrap_or(false)
+            }) {
+                codex_append = None;
             }
 "#,
             r#"    if let Some((witness, turn, enter_at, enter_clock)) = codex_append {
         // Codex's prompt hook takes Root before the in-turn user row appears.
         // The submitted receipt is durable. The match only groups Activity.
         drop(guard.take());
-        if let Some(deferred) = witness.deferred(enter_at) {
-            let _ = journal::codex_busy::remember(&record, &receipt, &deferred);
-        }
         if let Some(append_at) = witness.append_after(&text, enter_at, enter_clock) {
             let _ = journal::codex_busy::record_match(&record, &receipt, &turn, enter_at, append_at);
         }

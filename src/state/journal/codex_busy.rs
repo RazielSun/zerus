@@ -2,7 +2,7 @@
 use super::*;
 use input::acceptance::{BusyAppend, DEFERRED_WINDOW};
 use sha2::{Digest, Sha256};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const PENDING_LIFETIME: f64 = 600.0;
 
@@ -49,18 +49,86 @@ impl Claim {
     }
 }
 
+pub(in crate::state) fn previous_equal(record: &Value, receipt: &Value) -> Option<String> {
+    let at = record["input_pending_at"].as_f64()?;
+    let request = record["input_pending_request"].as_str()?;
+    if record["agent"] != "codex" || request.is_empty() || receipt["request_id"] == request
+        || now() - at >= PENDING_LIFETIME
+    {
+        return None;
+    }
+    let digest = format!("{:x}", Sha256::digest(string(receipt, "submitted_text").as_bytes()));
+    (record["input_pending_text_sha256"] == digest).then(|| request.to_owned())
+}
+
+/// Root is held, and the canonical input reservation is already durable.
+/// Cut off earlier originals before this Enter can reach the prompt hook.
+/// A lost database admission only disables optional presentation evidence.
+pub(in crate::state) fn fence_before_enter(
+    record: &Value, receipt: &Value, enter_at: f64, witness: Option<&BusyAppend>, previous_equal: Option<&str>,
+) -> Result<bool> {
+    let db = event_db_with_timeout(&root(), Duration::ZERO)?;
+    fence_in(&db, record, receipt, enter_at, witness, previous_equal)
+}
+
+fn fence_in(
+    db: &Connection, record: &Value, receipt: &Value, enter_at: f64,
+    witness: Option<&BusyAppend>, previous_equal: Option<&str>,
+) -> Result<bool> {
+    if witness.is_some() {
+        initialize(db)?;
+    }
+    let tx = db.unchecked_transaction().map_err(|error| error.to_string())?;
+    let scope = (journal_name(record), string(record, "conversation_id"), string(record, "run_id"));
+    let mut unambiguous = false;
+    if let Some(witness) = witness {
+        let digest = Sha256::digest(string(receipt, "submitted_text").as_bytes());
+        let mut query = tx.prepare(
+            "SELECT substr(request,1,37),until,CASE WHEN length(CAST(witness AS BLOB))<=8192 THEN witness END
+             FROM codex_busy_pending WHERE name=?1 AND conversation=?2 AND run=?3
+             AND enter_at>=?4 AND enter_at<?5 AND digest=?6 LIMIT 9",
+        ).map_err(|error| error.to_string())?;
+        let rows = query.query_map(
+            params![scope.0, scope.1, scope.2, enter_at - PENDING_LIFETIME, enter_at, digest.as_slice()],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?, row.get::<_, Option<String>>(2)?)),
+        ).map_err(|error| error.to_string())?
+            .collect::<rusqlite::Result<Vec<_>>>().map_err(|error| error.to_string())?;
+        // A previous equal original might have dispatched while SQLite
+        // was unavailable. Its durable reservation still exposes ambiguity.
+        let previous_known = if let Some(previous) = previous_equal.filter(|id| !rows.iter().any(|(id_seen, _, _)| id_seen == id)) {
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM codex_busy_activity WHERE request=?1 AND name=?2 AND conversation=?3 AND run=?4)",
+                params![previous, scope.0, scope.1, scope.2], |row| row.get::<_, bool>(0),
+            ).map_err(|error| error.to_string())?
+        } else {
+            true
+        };
+        unambiguous = previous_known && rows.len() <= 8 && rows.into_iter().all(|(_, until, encoded)| {
+            encoded.as_deref().and_then(|value| serde_json::from_str::<BusyAppend>(value).ok())
+                .is_some_and(|earlier| earlier.precedes(witness, record, digest.as_slice(), until))
+        });
+    }
+    tx.execute(
+        "UPDATE codex_busy_pending SET until=?4 WHERE name=?1 AND conversation=?2 AND run=?3
+         AND enter_at<?4 AND until>?4",
+        params![scope.0, scope.1, scope.2, enter_at],
+    ).map_err(|error| error.to_string())?;
+    tx.commit().map_err(|error| error.to_string())?;
+    Ok(unambiguous)
+}
+
 /// Keep only a short-lived display witness. The already persisted terminal
 /// receipt is still the sole source of submission status.
-pub(in crate::state) fn remember(record: &Value, receipt: &Value, witness: &BusyAppend) -> Result<()> {
-    let db = event_db_with_timeout(&root(), Duration::from_millis(100))?;
+pub(in crate::state) fn remember(record: &Value, receipt: &Value, witness: &BusyAppend) -> Result<bool> {
+    let db = event_db_with_timeout(&root(), Duration::ZERO)?;
     remember_in(&db, record, receipt, witness)
 }
 
-fn remember_in(db: &Connection, record: &Value, receipt: &Value, witness: &BusyAppend) -> Result<()> {
-    let Some(claim) = Claim::submitted(receipt) else { return Ok(()) };
+fn remember_in(db: &Connection, record: &Value, receipt: &Value, witness: &BusyAppend) -> Result<bool> {
+    let Some(claim) = Claim::submitted(receipt) else { return Ok(false) };
     let encoded = serde_json::to_string(witness).map_err(|error| error.to_string())?;
     if encoded.len() > 8192 {
-        return Ok(());
+        return Ok(false);
     }
     initialize(db)?;
     let tx = db.unchecked_transaction().map_err(|err| err.to_string())?;
@@ -72,22 +140,15 @@ fn remember_in(db: &Connection, record: &Value, receipt: &Value, witness: &BusyA
          (SELECT request FROM codex_busy_pending WHERE enter_at<?1 ORDER BY enter_at LIMIT 128)",
         [now() - PENDING_LIFETIME],
     ).map_err(|err| err.to_string())?;
-    // A later original must not let this witness borrow its append, even
-    // if two requests carry identical text.
-    tx.execute(
-        "UPDATE codex_busy_pending SET until=?4 WHERE name=?1 AND conversation=?2 AND run=?3
-         AND enter_at<?4 AND until>?4",
-        params![name, conversation, run, witness.enter_at],
-    ).map_err(|err| err.to_string())?;
-    tx.execute(
+    let saved = tx.execute(
         "INSERT OR IGNORE INTO codex_busy_pending
-         SELECT ?1,?2,?3,?4,?5,?6,?7,?8,min(?9,coalesce(
-           (SELECT min(enter_at) FROM codex_busy_pending WHERE name=?2 AND conversation=?4 AND run=?3 AND enter_at>?8),?9)),?10
+         SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10
          WHERE (SELECT count(*) FROM codex_busy_pending)<4096",
         params![claim.request, name, run, conversation, claim.submitted_at, claim.has_files,
             claim.digest, witness.enter_at, witness.enter_at + DEFERRED_WINDOW, encoded],
     ).map_err(|err| err.to_string())?;
-    tx.commit().map_err(|err| err.to_string())
+    tx.commit().map_err(|err| err.to_string())?;
+    Ok(saved == 1)
 }
 
 pub(super) fn note_turn(record: &Value, hook: &Value, event: &mut Value) {
@@ -111,8 +172,17 @@ pub(in crate::state) fn record_match(
     append_at: f64,
 ) -> Result<()> {
     let Some(claim) = Claim::submitted(receipt) else { return Ok(()) };
+    let Some((_guard, fresh)) = fresh_binding(record) else { return Ok(()) };
     let db = event_db_with_timeout(&root(), Duration::ZERO)?;
-    match_prompt(&db, record, &claim, turn, enter_at, append_at)
+    match_prompt(&db, &fresh, &claim, turn, enter_at, append_at)
+}
+
+fn fresh_binding(original: &Value) -> Option<(storage::Guard, Value)> {
+    let guard = storage::existing_lock_until(&root().join(".lock"), Instant::now()).ok()??;
+    let current = storage::read_bounded(string(original, "name"), storage::ID_RECORD_BYTES).ok()?;
+    (current["agent"] == "codex" && journal_name(original) == journal_name(&current)
+        && ["run_id", "conversation_id", "transcript"].iter().all(|key| current[*key] == original[*key]))
+        .then_some((guard, current))
 }
 
 fn match_prompt(
@@ -156,11 +226,13 @@ fn match_prompt(
     }
     // Both uniqueness constraints apply atomically, including concurrent
     // observations of the same append. Neither original record is changed.
-    initialize(db)?;
-    db.execute(
+    let latest = record["input_pending_request"] == claim.request
+        && record["input_pending_at"].as_f64() == Some(claim.submitted_at);
+    let inserted = db.execute(
         "INSERT OR IGNORE INTO codex_busy_activity
          SELECT ?1,?2,?3,?4,?5,?6,?7 FROM events WHERE seq=?1 AND payload=?8
-         AND NOT EXISTS(SELECT 1 FROM codex_busy_pending WHERE request=?2 AND until<=?9)",
+         AND EXISTS(SELECT 1 FROM codex_busy_pending WHERE request=?2 AND name=?3 AND run=?4
+             AND conversation=?5 AND enter_at=?10 AND until>?9 AND (?11 OR until<enter_at+?12))",
         params![
             seq,
             claim.request,
@@ -170,19 +242,24 @@ fn match_prompt(
             claim.submitted_at,
             claim.has_files,
             payload,
-            append_at
+            append_at,
+            enter_at,
+            latest,
+            DEFERRED_WINDOW
         ],
     )
     .map_err(|error| error.to_string())?;
-    let _ = db.execute("DELETE FROM codex_busy_pending WHERE request=?1", [&claim.request]);
-    let _ = db.execute(
-        "DELETE FROM codex_busy_activity WHERE seq<=?1",
-        [seq - 50000],
-    );
+    if inserted != 0 {
+        let _ = db.execute("DELETE FROM codex_busy_pending WHERE request=?1", [&claim.request]);
+        let _ = db.execute("DELETE FROM codex_busy_activity WHERE seq<=?1", [seq - 50000]);
+    }
     Ok(())
 }
 
-fn resolve_pending(db: &Connection, record: &Value, root: &Path) {
+fn resolve_pending(
+    db: &Connection, record: &Value, root: &Path,
+    mut binding: impl FnMut() -> Option<(storage::Guard, Value)>,
+) {
     let read = || -> rusqlite::Result<_> {
         let mut query = db.prepare(
             "SELECT request,submitted_at,has_files,digest,until,
@@ -207,11 +284,12 @@ fn resolve_pending(db: &Connection, record: &Value, root: &Path) {
             continue;
         };
         let Some(at) = witness.read(record, &claim.digest, until) else { continue };
+        let Some((_guard, fresh)) = binding() else { continue };
         if writer.is_none() {
             let Ok(db) = event_db_with_timeout(root, Duration::ZERO) else { return };
             writer = Some(db);
         }
-        let _ = match_prompt(writer.as_ref().unwrap(), record, &claim, &witness.turn, witness.enter_at, at);
+        let _ = match_prompt(writer.as_ref().unwrap(), &fresh, &claim, &witness.turn, witness.enter_at, at);
     }
 }
 
@@ -222,7 +300,7 @@ pub(super) fn decorate(db: &Connection, record: &Value, output: &mut Value) {
     {
         return;
     }
-    resolve_pending(db, record, &root());
+    resolve_pending(db, record, &root(), || fresh_binding(record));
     let rows = (|| {
         let mut query = db.prepare(
             "SELECT matches.seq, request, submitted_at, has_files
@@ -263,6 +341,18 @@ mod tests {
         writeln!(file, "{}", json!({"type":kind,"timestamp":timestamp,"payload":payload})).unwrap();
     }
 
+    fn reserve(record: &mut Value, receipt: &Value) {
+        record["input_pending_request"] = receipt["request_id"].clone();
+        record["input_pending_at"] = receipt["submitted_at"].clone();
+    }
+
+    fn resolve_fixture(db: &Connection, observed: &Value, current: &Value, root: &Path) {
+        resolve_pending(db, observed, root, || {
+            storage::lock_until(&root.join(".lock"), Instant::now())
+                .unwrap().map(|guard| (guard, current.clone()))
+        });
+    }
+
     #[test]
     fn a_single_turn_recovers_multiple_late_appends_including_distinct_equal_sends() {
         let root = tempfile::tempdir().unwrap();
@@ -271,7 +361,7 @@ mod tests {
         let base = now() - 26.0;
         write_row(rollout.as_file_mut(), "session_meta", base, json!({"id":"conversation"}));
         write_row(rollout.as_file_mut(), "event_msg", base, json!({"type":"task_started","turn_id":"turn"}));
-        let record = json!({"name":"codex/example/same-turn","agent":"codex","activity":"busy",
+        let mut record = json!({"name":"codex/example/same-turn","agent":"codex","activity":"busy",
             "conversation_id":"conversation","run_id":"run","transcript":rollout.path()});
         let mut expected = Vec::new();
         for (index, prompt) in ["Equal message", "Distinct message", "Equal message"].into_iter().enumerate() {
@@ -280,8 +370,10 @@ mod tests {
             let id = uuid::Uuid::new_v4().to_string();
             let receipt = json!({"status":"submitted","transport":"terminal","request_id":id,
                 "submitted_at":enter - 0.1,"attachments":[],"submitted_text":prompt});
+            reserve(&mut record, &receipt);
             let witness = BusyAppend::fixture(&record, enter).unwrap();
-            remember_in(&db, &record, &receipt, &witness).unwrap();
+            assert!(fence_in(&db, &record, &receipt, enter, Some(&witness), None).unwrap());
+            assert!(remember_in(&db, &record, &receipt, &witness).unwrap());
             let event = json!({"type":"UserPromptSubmit","run_id":"run","codex_activity_turn":"turn",
                 "at":enter + 2.8,"message_text":prompt,"message_text_truncated":false});
             db.execute("INSERT INTO events VALUES(?1,?2,'conversation',?3)",
@@ -290,32 +382,59 @@ mod tests {
                 json!({"type":"message","role":"user","content":[{"type":"input_text","text":prompt}]}));
             expected.push((seq, id));
         }
-        resolve_pending(&db, &record, root.path());
+        resolve_fixture(&db, &record, &record, root.path());
         let mut query = db.prepare("SELECT seq,request FROM codex_busy_activity ORDER BY seq").unwrap();
         let matched = query.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))).unwrap()
             .collect::<rusqlite::Result<Vec<_>>>().unwrap();
         assert_eq!(matched, expected);
         assert_eq!(db.query_row("SELECT count(*) FROM codex_busy_pending", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
-        drop(query);
+    }
 
-        // Two originals saw the same rollout offset. The older candidate
-        // must never claim the newer equal append across its Enter boundary.
-        let earlier = now() - 7.0;
-        let later = earlier + 1.0;
-        let body = "Equal overlapping input";
-        let request = uuid::Uuid::new_v4().to_string();
-        let receipt = |id: &str, at: f64| json!({"status":"submitted","transport":"terminal",
-            "request_id":id,"submitted_at":at - 0.1,"attachments":[],"submitted_text":body});
-        for (id, enter) in [(&uuid::Uuid::new_v4().to_string(), earlier), (&request, later)] {
-            remember_in(&db, &record, &receipt(id, enter), &BusyAppend::fixture(&record, enter).unwrap()).unwrap();
+    #[test]
+    fn later_equal_append_cannot_be_claimed_while_registration_is_held() {
+        for fence_available in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let db = event_db_at(root.path()).unwrap();
+            let mut rollout = tempfile::NamedTempFile::new_in(root.path()).unwrap();
+            let earlier = now() - 7.0;
+            let later = earlier + 1.0;
+            let body = "Equal overlapping input";
+            write_row(rollout.as_file_mut(), "session_meta", earlier - 1.0, json!({"id":"conversation"}));
+            write_row(rollout.as_file_mut(), "event_msg", earlier - 1.0, json!({"type":"task_started","turn_id":"turn"}));
+            let mut record = json!({"name":"codex/example/same-turn","agent":"codex","activity":"busy",
+                "conversation_id":"conversation","run_id":"run","transcript":rollout.path()});
+            let receipt = |at: f64| json!({"status":"submitted","transport":"terminal",
+                "request_id":uuid::Uuid::new_v4(),"submitted_at":at - 0.1,"attachments":[],"submitted_text":body});
+            let first = receipt(earlier);
+            reserve(&mut record, &first);
+            assert!(remember_in(&db, &record, &first, &BusyAppend::fixture(&record, earlier).unwrap()).unwrap());
+
+            let observed = record.clone();
+            let second = receipt(later);
+            reserve(&mut record, &second);
+            let incoming = BusyAppend::fixture(&record, later).unwrap();
+            if fence_available {
+                assert!(!fence_in(&db, &record, &second, later, Some(&incoming), first["request_id"].as_str()).unwrap());
+            }
+            // Both receipts are durable while the later witness is still
+            // absent. A reader can also hold the earlier binding snapshot.
+            let first_path = root.path().join("first.json");
+            let second_path = root.path().join("second.json");
+            let first_bytes = first.to_string();
+            let second_bytes = second.to_string();
+            std::fs::write(&first_path, &first_bytes).unwrap();
+            std::fs::write(&second_path, &second_bytes).unwrap();
+            let event = json!({"type":"UserPromptSubmit","run_id":"run","codex_activity_turn":"turn",
+                "at":later + 2.8,"message_text":body,"message_text_truncated":false});
+            db.execute("INSERT INTO events VALUES(1,?1,'conversation',?2)",
+                params![journal_name(&record), event.to_string()]).unwrap();
+            write_row(rollout.as_file_mut(), "response_item", later + 3.0,
+                json!({"type":"message","role":"user","content":[{"type":"input_text","text":body}]}));
+            resolve_fixture(&db, &observed, &record, root.path());
+            assert_eq!(db.query_row("SELECT count(*) FROM codex_busy_activity", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+            assert_eq!(db.query_row("SELECT count(*) FROM codex_busy_pending", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+            assert_eq!(std::fs::read_to_string(&first_path).unwrap(), first_bytes);
+            assert_eq!(std::fs::read_to_string(&second_path).unwrap(), second_bytes);
         }
-        let event = json!({"type":"UserPromptSubmit","run_id":"run","codex_activity_turn":"turn",
-            "at":later + 2.8,"message_text":body,"message_text_truncated":false});
-        db.execute("INSERT INTO events VALUES(4,?1,'conversation',?2)",
-            params![journal_name(&record), event.to_string()]).unwrap();
-        write_row(rollout.as_file_mut(), "response_item", later + 3.0,
-            json!({"type":"message","role":"user","content":[{"type":"input_text","text":body}]}));
-        resolve_pending(&db, &record, root.path());
-        assert_eq!(db.query_row("SELECT request FROM codex_busy_activity WHERE seq=4", [], |row| row.get::<_, String>(0)).unwrap(), request);
     }
 }
