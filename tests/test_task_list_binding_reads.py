@@ -90,18 +90,24 @@ class TaskListBindingReads(Fixture):
         self.assertIn("only send and cancel take --agent", stderr)
         self.assertLess(read, 2 * 1024 * 1024, f"a refused caller read {read} bytes of unrelated state")
 
+    @unittest.skipUnless(TMUX, 'requires tmux')
     def test_a_nested_command_does_not_inherit_the_io_report(self):
         # HGS_TEST_IO_REPORT is stripped before dispatch, so a child the
-        # measured command spawns cannot inherit it and win the exclusive report.
+        # measured command spawns cannot inherit it and win the exclusive
+        # report. The listing command necessarily reaches the backend tmux shim.
         report = self.root / f"io-report-{uuid.uuid4().hex}"
         probe = self.root / "probe.txt"
         self.script("tmux", '#!/bin/sh\nprintf "%s" "${HGS_TEST_IO_REPORT-unset}" > "' + str(probe) +
                     '"\n[ -d "' + str(self.socket.parent) + '" ] || { echo "private tmux socket directory is gone" >&2; exit 97; }\nexec ' +
                     TMUX + ' -S "' + str(self.socket) + '" -f /dev/null "$@"\n')
-        code, _, stderr, read = self.measured("list", "--project", "orchard", "--stage", "done", "--limit", "1")
-        self.assertEqual(code, 0, stderr)
+        result = subprocess.run([str(HGS), "ls", "--json", "--local", "--no-archives"],
+                                env=dict(self.env, HGS_TEST_IO_REPORT=str(report)),
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(probe.read_text(), "unset", "a nested hgs inherited HGS_TEST_IO_REPORT")
-        self.assertIsInstance(read, int)
+        self.assertTrue(report.exists(), "the measured top-level ls did not write the report")
+        self.assertIn("rchar ", report.read_text())
+        report.unlink(missing_ok=True)
 
     def test_media_metadata_and_legacy_rows_stay_equal_after_routing_cache_warmup(self):
         data = b"synthetic attachment bytes"
