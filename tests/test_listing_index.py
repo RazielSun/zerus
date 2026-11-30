@@ -481,6 +481,60 @@ class ListingIndex(unittest.TestCase):
         self.assertEqual(command.returncode, 0, stderr)
         self.assertEqual(json.loads(stdout)["sessions"], [])
 
+    def test_ordinary_listing_keeps_the_shared_fence_identity_at_the_retry_boundary(self):
+        from contextlib import contextmanager
+
+        self.ready()
+        self.assertEqual(self.complete()["sessions"], [])
+        directory = self.state / "listing-metadata"
+        args = ("ls", "--json", "--local", "--no-archives")
+
+        @contextmanager
+        def held_shared_fence():
+            # Keep the certified cut intact and restore the exact Shared
+            # objects before letting the private publisher take its gate.
+            with (directory / "writer.lock").open("rb") as gate:
+                fcntl.flock(gate, fcntl.LOCK_EX)
+                self.assertTrue((directory / "index.sqlite3").is_file())
+                held = []
+                try:
+                    for suffix in ("", "-wal", "-shm"):
+                        path = directory / ("index.sqlite3" + suffix)
+                        if path.exists():
+                            parked = path.with_name(path.name + ".fixture-held")
+                            path.rename(parked)
+                            held.append((parked, path))
+                    yield
+                finally:
+                    for parked, path in reversed(held):
+                        parked.rename(path)
+
+        with self.subTest(shared="absent through the deadline"):
+            with held_shared_fence():
+                started = time.monotonic()
+                refused = self.call(*args)
+            self.assertGreaterEqual(time.monotonic() - started, 1.8)
+            self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+            self.assertEqual(refused.stderr.strip(),
+                             "hgs: Shared listing write fence is unavailable: "
+                             "The session listing index is still being built. Try again shortly.")
+
+        with self.subTest(shared="restored at 400 ms"):
+            command = None
+            try:
+                with held_shared_fence():
+                    command = subprocess.Popen([str(HGS), *args], env=self.env,
+                                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        command.communicate(timeout=.4)
+                stdout, stderr = command.communicate(timeout=5)
+                self.assertEqual(command.returncode, 0, stderr)
+                self.assertEqual(json.loads(stdout)["sessions"], [])
+            finally:
+                if command is not None and command.poll() is None:
+                    command.kill()
+                    command.communicate()
+
     def test_indexed_watch_cold_coverage_keeps_one_stream_until_the_first_complete_catalog(self):
         from test_watch import Stream
 

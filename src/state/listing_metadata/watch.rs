@@ -57,7 +57,7 @@ pub(super) fn check_disable_marker(root: &Path) -> anyhow::Result<()> {
 }
 
 fn pending() -> anyhow::Error {
-    PublicationPending("Watch listing coverage is still settling").into()
+    PublicationPending::Listing("Watch listing coverage is still settling").into()
 }
 
 pub(super) fn require_bound_store<T>(result: anyhow::Result<T>) -> anyhow::Result<T> {

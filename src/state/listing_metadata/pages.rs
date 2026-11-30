@@ -71,7 +71,7 @@ impl Store {
         )?;
         let generation = cursor.map_or(active, |c| c.generation);
         if generation <= 0 {
-            return Err(PublicationPending("Listing metadata is still rebuilding").into());
+            return Err(PublicationPending::Listing("Listing metadata is still rebuilding").into());
         }
         if let Some(c) = cursor {
             anyhow::ensure!(
@@ -189,7 +189,7 @@ impl Reader {
         let key = Key(source.into());
         key.validate()?;
         if stamp.len() > 1024 || self.0.source_stamp(&key)?.as_deref() != Some(stamp) {
-            return Err(PublicationPending(source!("Public listing source changed before publication")).into());
+            return Err(PublicationPending::Listing(source!("Public listing source changed before publication")).into());
         }
         Ok(())
     }
@@ -324,7 +324,7 @@ impl Reader {
         self.0.verify()?;
         let version: i64 = self.0.db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version != 4 {
-            return Err(PublicationPending("Listing revision history is still being prepared").into());
+            return Err(PublicationPending::Listing("Listing revision history is still being prepared").into());
         }
         let (epoch, generation, current): (String, i64, i64) = self.0.db.query_row(
             "SELECT epoch,generation,revision FROM meta WHERE id=1",
