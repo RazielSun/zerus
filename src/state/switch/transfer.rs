@@ -183,8 +183,13 @@ fn regular_at(
 ) -> Result<(std::fs::File, Stamp)> {
     time_left(until)?;
     let file = destination::open(directory, name, false)?;
+    let stamp = regular_stamp(&file, until)?;
+    Ok((file, stamp))
+}
+
+fn regular_stamp(file: &std::fs::File, until: Instant) -> Result<Stamp> {
     let (identity, metadata) =
-        crate::platform::FileIdentity::with_metadata(&file).map_err(|e| e.to_string())?;
+        crate::platform::FileIdentity::with_metadata(file).map_err(|e| e.to_string())?;
     if !metadata.is_file()
         || metadata.file_type().is_symlink()
         || metadata.len() > CONVERSATION_BYTES
@@ -194,13 +199,10 @@ fn regular_at(
         );
     }
     time_left(until)?;
-    Ok((
-        file,
-        Stamp {
-            identity,
-            bytes: metadata.len(),
-        },
-    ))
+    Ok(Stamp {
+        identity,
+        bytes: metadata.len(),
+    })
 }
 fn digest_at(
     directory: &crate::state::repositories::directory::Directory,
@@ -315,7 +317,9 @@ pub(in crate::state) struct Copy {
     pub path: PathBuf,
     created: bool,
     identity: Stamp,
+    #[cfg(windows)]
     directory: crate::state::repositories::directory::Directory,
+    #[cfg(windows)]
     name: String,
 }
 
@@ -331,23 +335,27 @@ impl std::fmt::Debug for Copy {
 
 impl Copy {
     /// Remove only the copy this switch itself created, never a pre-existing
-    /// destination or a replacement that arrived after the copy. The mutation
-    /// is bound to the retained object (Unix `O_PATH` + `AT_EMPTY_PATH`,
-    /// Windows DELETE + delete-on-close), never to the pathname; if custody is
-    /// unavailable the copy is retained.
+    /// destination or a replacement that arrived after the copy. Windows
+    /// verifies and disposes of the file through one handle. Unix retains the
+    /// copy because unlinking would resolve the name again.
+    #[cfg(windows)]
     pub(in crate::state) fn remove_own(self) {
         if !self.created {
             return;
         }
         let until = Instant::now() + IO_TIME;
-        let Ok((_, stamp)) = regular_at(&self.directory, &self.name, until) else {
+        let Ok(file) = destination::open_for_removal(&self.directory, &self.name) else {
             return;
         };
-        if stamp != self.identity {
-            return;
+        if regular_stamp(&file, until) == Ok(self.identity)
+            && crate::platform::verify_private_file(&file).is_ok_and(|private| private)
+        {
+            let _ = destination::remove(file);
         }
-        let _ = destination::remove(&self.directory, &self.name);
     }
+
+    #[cfg(unix)]
+    pub(in crate::state) fn remove_own(self) {}
 }
 
 #[cfg(test)]
@@ -447,12 +455,13 @@ fn copy_prepared(
     drop(retained);
 
     time_left(until)?;
-    let directory = crate::state::repositories::directory::Directory::open(&directory.path)?;
     Ok(Copy {
         path: target.clone(),
         created: prepared.destination.is_none(),
         identity: expected,
-        directory,
+        #[cfg(windows)]
+        directory: crate::state::repositories::directory::Directory::open(&directory.path)?,
+        #[cfg(windows)]
         name: name.to_owned(),
     })
 }
@@ -832,21 +841,21 @@ mod tests {
         let record =
             json!({"agent":"claude","conversation_id":"c1","launch_dir":"/w","transcript":source});
         let next = root.path().join("next");
-        // A fresh copy is removed on Windows (delete-on-close); on Unix the
-        // object custody is unavailable so the copy is retained.
+        // A second switch reuses the first copy. Its cleanup has no authority.
         let created = copy_checked(&record, &next).unwrap();
         assert!(created.created);
         let created_path = created.path.clone();
+        let preexisting = copy_checked(&record, &next).unwrap();
+        assert!(!preexisting.created);
+        preexisting.remove_own();
+        assert!(created_path.exists());
+
+        // Windows deletes its own unchanged copy. Unix retains it.
         created.remove_own();
         #[cfg(windows)]
         assert!(!created_path.exists());
         #[cfg(unix)]
         assert!(created_path.exists());
-        // A pre-existing (already matching) destination is never removed.
-        let preexisting = copy_checked(&record, &next).unwrap();
-        let preexisting_path = preexisting.path.clone();
-        preexisting.remove_own();
-        assert!(preexisting_path.exists());
         // A genuinely new replacement at the same path (a different object)
         // is never removed, even though the pathname matches. Use a fresh
         // destination so the copy is actually created, not reused.
@@ -854,9 +863,11 @@ mod tests {
         let fresh = copy_checked(&record, &elsewhere).unwrap();
         assert!(fresh.created);
         let fresh_path = fresh.path.clone();
-        std::fs::remove_file(&fresh_path).unwrap();
+        let original_path = fresh_path.with_extension("original");
+        std::fs::rename(&fresh_path, &original_path).unwrap();
         std::fs::write(&fresh_path, "replacement").unwrap();
         fresh.remove_own();
         assert_eq!(std::fs::read(&fresh_path).unwrap(), b"replacement");
+        assert_eq!(std::fs::read(&original_path).unwrap(), b"{\"turn\":1}\n");
     }
 }

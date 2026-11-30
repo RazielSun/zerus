@@ -650,6 +650,18 @@ fn pause_check(name: &str, snapshot: &Snapshot, _explicit: bool) -> Result<Pause
     if !alive {
         return Err(format!("{name}: tracked process is no longer present"));
     }
+    #[cfg(target_os = "linux")]
+    let owner_birth = witness
+        .as_ref()
+        .map(|witness| native::birth(witness.originals().0))
+        .transpose()?;
+    #[cfg(not(target_os = "linux"))]
+    let owner_birth: Option<String> = None;
+    if processes::any_live(&record, owner_birth.as_deref()) {
+        return Err(format!(
+            "{name}: wait for background work to finish before pausing"
+        ));
+    }
     pause_recipe(&record)?;
     Ok(PauseTarget {
         record,
@@ -748,6 +760,16 @@ fn pause_one(target: &mut PauseTarget, scope: Option<&session_action::Scope>) ->
             || !alive
         {
             return Err("session changed while pausing".into());
+        }
+        #[cfg(target_os = "linux")]
+        let owner_birth = original
+            .as_ref()
+            .map(native::Original::child_birth)
+            .transpose()?;
+        #[cfg(not(target_os = "linux"))]
+        let owner_birth: Option<String> = None;
+        if processes::any_live(&current, owner_birth.as_deref()) {
+            return Err("wait for background work to finish before pausing".into());
         }
         let pid = current["pid"]
             .as_u64()

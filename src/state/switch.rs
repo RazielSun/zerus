@@ -206,7 +206,13 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     // same name. A busy agent refuses the ordinary pause and keeps running.
     let archive = if request.keep {
         let _guard = lock(None)?;
-        original.check(&read(name)?)?;
+        let current = read(name)?;
+        original.check(&current)?;
+        if terminal_live(&live()?, &current)? && processes::any_live(&current, None) {
+            return Err(format!(
+                "{name}: wait for background work to finish before switching"
+            ));
+        }
         None
     } else {
         if terminal_live(&live()?, &record)? {

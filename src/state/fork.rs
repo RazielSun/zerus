@@ -279,13 +279,15 @@ fn start_in(
     if let Some(reason) = unavailable(&record, live_pane) {
         return Err(reason.into());
     }
-    if live_pane {
-        input::checked_ready(
+    let live_source = if live_pane {
+        Some(input::checked_ready(
             name,
             string(&record, "run_id"),
             string(&record, "conversation_id"),
-        )?;
-    }
+        )?)
+    } else {
+        None
+    };
     // Availability keeps its ordinary current projections. Prepare only from
     // the original raw frame; never fingerprint those derived observations.
     let archived = if source.is_none() { Some(record) } else { drop(record); None };
@@ -410,6 +412,12 @@ fn start_in(
     let source = source.map(source::Selected::into_fence);
     if let Some(source) = &source {
         source.check(name).map_err(kept)?;
+    }
+    if live_source
+        .as_ref()
+        .is_some_and(|current| processes::any_live(current, None))
+    {
+        return Err("Wait for background work to finish before forking the saved context".into());
     }
     if dry {
         if agent == "kimi" {

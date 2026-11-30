@@ -77,6 +77,86 @@ class Switch(SwitchFixture):
         self.assertTrue(self.binding(name))
         self.assertEqual((self.archives(), self.launches()), ({}, launches))
 
+    def start_background_work(self, agent, *, separate_group):
+        # Keep the worker in the source's tree without emitting a tool hook.
+        release = self.root / 'release-background'
+        worker = ('import os, pathlib, sys, time\n'
+                  'parent, deadline = os.getppid(), time.monotonic() + 60\n'
+                  'while os.getppid() == parent and time.monotonic() < deadline:\n'
+                  '    if pathlib.Path(sys.argv[1]).exists(): break\n'
+                  '    time.sleep(0.03)')
+        fake = test_fork.AGENT.replace('    elif line.strip() == "busy":', f'''    elif line.strip() == "start-work":
+        work = subprocess.Popen([sys.executable, "-c", {worker!r}, {str(release)!r}],
+                                start_new_session={separate_group!r})
+        (home / "background-pid").write_text(str(work.pid))
+    elif line.strip() == "busy":''', 1)
+        self.assertNotEqual(fake, test_fork.AGENT)
+        self.script(agent, fake)
+        name = self.start(agent, 'background')
+        self.t('send-keys', '-t', '=' + name + ':', 'start-work', 'Enter')
+        return name, release
+
+    def test_unrecorded_background_work_blocks_live_pause_switch_and_fork(self):
+        name, release = self.start_background_work('codex', separate_group=True)
+        source = self.binding(name)
+
+        def live_count():
+            return json.loads(self.hgs('processes', name))['live_count']
+
+        try:
+            self.wait(lambda: live_count() == 1)
+            self.assertFalse(self.binding(name).get('shell_jobs'))
+            for args in [('pause', name), ('switch', name, '--agent', 'claude'),
+                         ('switch', name, '--agent', 'claude', '--keep'),
+                         ('fork', name, '-n', 'branch', '-d')]:
+                with self.subTest(args=args):
+                    result = subprocess.run([str(test_pause.HGS), *args], env=self.env,
+                                            text=True, capture_output=True, timeout=20)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn('background work', result.stderr)
+            self.assertEqual(self.binding(name)['run_id'], source['run_id'])
+            self.assertEqual(self.archives(), {})
+            self.assertEqual([row['agent'] for row in self.launches()], ['codex'])
+        finally:
+            release.touch()
+        self.wait(lambda: live_count() == 0)
+        self.hgs('fork', name, '-n', 'branch', '-d', '--dry-run')
+        self.hgs('pause', name, '--dry-run')
+        self.switch(name, '--agent', 'claude')
+
+    def test_native_background_task_blocks_pause_until_its_process_exits(self):
+        name, release = self.start_background_work('kimi', separate_group=False)
+        source = self.binding(name)
+        pid_file = self.root / 'background-pid'
+        self.wait(lambda: pid_file.exists() and pid_file.read_text().strip())
+        conversation = source['conversation_id']
+        home = Path(source.get('agent_home') or self.root / '.kimi-code')
+        session = home / 'sessions/workspace' / conversation
+        wire = session / 'agents/main/wire.jsonl'
+        wire.parent.mkdir(parents=True, exist_ok=True)
+        wire.touch()
+        tasks = session / 'tasks'
+        tasks.mkdir(exist_ok=True)
+        (tasks / 'live-job.json').write_text(json.dumps(dict(
+            id='live-job', kind='process', status='running', detached=True, session_id=conversation,
+            pid=int(pid_file.read_text()), startedAt=int(time.time() * 1000))))
+
+        def jobs():
+            return json.loads(self.hgs('processes', name))
+
+        try:
+            self.assertEqual(jobs()['live_count'], 0)
+            self.assertEqual(jobs()['active_count'], 1)
+            self.assertFalse(self.binding(name).get('shell_jobs'))
+            result = subprocess.run([str(test_pause.HGS), 'pause', name], env=self.env,
+                                    text=True, capture_output=True, timeout=20)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn('background work', result.stderr)
+        finally:
+            release.touch()
+        self.wait(lambda: jobs()['active_count'] == 0)
+        self.hgs('pause', name)
+
     def test_a_restarted_source_is_refused_before_pause_or_archive(self):
         self.restarted_source_refuses(keep=False)
 
