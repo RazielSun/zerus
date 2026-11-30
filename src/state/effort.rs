@@ -1212,6 +1212,18 @@ fn kimi_command_ready(record: &Value) -> Result<bool> {
         && row.chars().skip(12).collect::<String>().trim() == "│")
 }
 
+fn wait_for_kimi_command(mut observe: impl FnMut() -> Result<Option<Value>>) -> Result<Value> {
+    wait_until(|| {
+        if observe()?.is_none() {
+            return Ok(None);
+        }
+        // Kimi can redraw the composer as its completion menu settles.
+        // Recheck the exact command with a fresh terminal guard.
+        // A missed frame remains pending within the original deadline.
+        observe()
+    })
+}
+
 fn kimi_effort_confirmation(screen: &str, from: &str, to: &str) -> bool {
     let title = format!("Switch effort from {from} to {to}?");
     let lines: Vec<_> = screen.lines().map(str::trim).filter(|s| !s.is_empty()).collect();
@@ -1239,14 +1251,10 @@ fn kimi_change(name: &str, request: &Request, current: &Settings) -> Result<()> 
     }
     sent_keys();
     backend::current().send(string(&record, "pane"), &[backend::Key::Literal("/effort")])?;
-    wait_until(|| {
+    let record = wait_for_kimi_command(|| {
         let record = checked(name, request, false)?;
-        Ok(kimi_command_ready(&record)?.then_some(()))
+        Ok(kimi_command_ready(&record)?.then_some(record))
     })?;
-    let record = checked(name, request, false)?;
-    if !kimi_command_ready(&record)? {
-        return Err("terminal changed before opening effort picker".into());
-    }
     send_key(&record, "Enter")?;
     let (levels, mut index) = wait_until(|| {
         let record = checked(name, request, false)?;
@@ -2743,6 +2751,36 @@ mod tests {
 
     fn kimi_model_row(screen: &str) -> Option<String> {
         kimi_model_list(screen).map(|list| list.selected().raw.clone())
+    }
+
+    #[test]
+    fn kimi_command_wait_keeps_a_redraw_pending_until_a_fresh_recheck() {
+        let mut frames = [
+            Some(json!("first frame")),
+            None,
+            Some(json!("settled frame")),
+            Some(json!("verified frame")),
+        ]
+        .into_iter();
+        assert_eq!(
+            wait_for_kimi_command(|| Ok(frames.next().expect("unexpected observation"))).unwrap(),
+            json!("verified frame")
+        );
+        assert!(frames.next().is_none());
+    }
+
+    #[test]
+    fn kimi_command_wait_propagates_a_fresh_guard_refusal() {
+        let mut frames = [
+            Ok(Some(json!("first frame"))),
+            Err("terminal ownership changed".into()),
+        ]
+        .into_iter();
+        assert_eq!(
+            wait_for_kimi_command(|| frames.next().expect("unexpected observation")).unwrap_err(),
+            "terminal ownership changed"
+        );
+        assert!(frames.next().is_none());
     }
 
     /// #1317 R6: a failed settings receipt writes the previous record back
