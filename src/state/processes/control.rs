@@ -306,6 +306,8 @@ mod tests {
             started: 1.,
             command: "spoofed\n999 1 999 sh".into(),
             executable: exe.into(),
+            #[cfg(unix)]
+            tracking_hook_shell: false,
         };
         let rows: BTreeMap<_, _> = [
             make(10, 1, 10, "/bin/agent"),
