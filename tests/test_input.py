@@ -64,7 +64,7 @@ signal.signal(signal.SIGUSR2, launch)
 # images; 'claude-swallow' ignores every Enter.
 composer, pasting, processing = '', None, False
 def claude(text):
-    rule = '\u2500' * 40
+    rule = '\u2500' * 200
     paths = [line for line in text.splitlines() if line.startswith('/') and line.endswith('.png')]
     if paths:
         text = '\n'.join(line for line in text.splitlines() if line.strip() and line not in paths)
@@ -260,6 +260,10 @@ class InputTransport(unittest.TestCase):
             self.record['transcript'] = str(self.root / 'claude-transcript.jsonl')
             self.write_record()
         (self.root / 'claude-composer').write_text(self.record['transcript'])
+        # The recovery continuation is one long line. Make the pane wide enough
+        # for it to fit on a single row, so the settle matcher's single-row
+        # path (cursor at the end of the text) holds without wrap geometry.
+        self.tmux("resize-window", "-t", self.pane, "-x", "240", "-y", "30")
 
     def composer_for(self, agent):
         if agent == 'claude':
