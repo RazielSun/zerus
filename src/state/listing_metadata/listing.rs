@@ -551,7 +551,7 @@ pub(in crate::state) fn merge(
                     reader.page_limit(cursor.as_ref(), limit)?
                 };
                 if !page.fresh {
-                    return Err(PublicationPending(
+                    return Err(PublicationPending::Listing(
                         "Session listing is building, stale or unavailable; no complete body returned",
                     ).into());
                 }
@@ -943,7 +943,7 @@ pub(in crate::state) fn merge(
                 }) {
                     worker::request(&root);
                 } else {
-                    return Err(PublicationPending(
+                    return Err(PublicationPending::Listing(
                         "Session listing changed before publication; no complete body returned",
                     )
                     .into());

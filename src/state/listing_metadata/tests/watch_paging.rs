@@ -575,7 +575,7 @@ fn cold_shared_write_fence_preserves_publication_pending() {
     let fixture = Fixture::new(0);
     drop(Store::open_index(&fixture.state, store::Index::Certified).unwrap());
     let error = pages::Reader::open_certified(&fixture.state).err().unwrap();
-    assert!(error.is::<PublicationPending>(), "{error}");
+    assert!(matches!(error.downcast_ref::<PublicationPending>(), Some(PublicationPending::SharedFence(_))), "{error}");
 }
 
 #[test]

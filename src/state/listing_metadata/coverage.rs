@@ -52,12 +52,11 @@ impl Store {
     pub fn canonical_writes(&self) -> anyhow::Result<Option<CanonicalWrites>> {
         // A cold shared index can still settle within the listing retry.
         // Shared database faults cannot authorize companion recovery.
-        self.read_canonical_writes().map_err(|error| {
-            if error.is::<PublicationPending>() {
-                error
-            } else {
-                anyhow::anyhow!("Shared listing write fence is unavailable: {error}")
+        self.read_canonical_writes().map_err(|error| match error.downcast::<PublicationPending>() {
+            Ok(PublicationPending::Listing(reason) | PublicationPending::SharedFence(reason)) => {
+                PublicationPending::SharedFence(reason).into()
             }
+            Err(error) => anyhow::anyhow!("{SHARED_FENCE_UNAVAILABLE}: {error}"),
         })
     }
 

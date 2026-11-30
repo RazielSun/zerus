@@ -30,7 +30,7 @@ pub(super) fn verification_index_metadata(
 }
 
 fn index_pending() -> anyhow::Error {
-    PublicationPending("The session listing index is still being built. Try again shortly.").into()
+    PublicationPending::Listing("The session listing index is still being built. Try again shortly.").into()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -48,7 +48,7 @@ impl Index {
             Self::Certified => {
                 match std::fs::symlink_metadata(directory.path.join(Self::CERTIFIED)) {
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(
-                        PublicationPending("The session listing index is still being built. Try again shortly.").into(),
+                        PublicationPending::Listing("The session listing index is still being built. Try again shortly.").into(),
                     ),
                     Err(error) => Err(error.into()),
                     Ok(_) => checked(directory.child(Self::CERTIFIED)),
@@ -316,7 +316,7 @@ impl Store {
         db.execute_batch("BEGIN DEFERRED")?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version == 0 {
-            return Err(PublicationPending("Listing metadata is still rebuilding").into());
+            return Err(PublicationPending::Listing("Listing metadata is still rebuilding").into());
         }
         anyhow::ensure!(matches!(version, 3 | 4), "Display snapshot requires metadata repair");
         let identity: String =
