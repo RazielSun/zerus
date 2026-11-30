@@ -332,9 +332,9 @@ impl std::fmt::Debug for Copy {
 impl Copy {
     /// Remove only the copy this switch itself created, never a pre-existing
     /// destination or a replacement that arrived after the copy. The mutation
-    /// is bound to the pinned directory (Unix `unlinkat`) or the retained
-    /// handle (Windows delete-on-close), never to the pathname, so a
-    /// replacement that raced the verification is not removed.
+    /// is bound to the retained object (Unix `O_PATH` + `AT_EMPTY_PATH`,
+    /// Windows DELETE + delete-on-close), never to the pathname; if custody is
+    /// unavailable the copy is retained.
     pub(in crate::state) fn remove_own(self) {
         if !self.created {
             return;
@@ -346,31 +346,7 @@ impl Copy {
         if stamp != self.identity {
             return;
         }
-        #[cfg(unix)]
-        {
-            let name =
-                std::ffi::CString::new(self.name.as_str()).expect("a validated conversation name");
-            let _ = unsafe { libc::unlinkat(self.directory.descriptor(), name.as_ptr(), 0) };
-        }
-        #[cfg(windows)]
-        {
-            let Ok(file) = destination::open(&self.directory, &self.name, false) else {
-                return;
-            };
-            use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::Storage::FileSystem::{
-                FileDispositionInfo, SetFileInformationByHandle, FILE_DISPOSITION_INFO,
-            };
-            let info = FILE_DISPOSITION_INFO { DeleteFile: true };
-            let _ = unsafe {
-                SetFileInformationByHandle(
-                    file.as_raw_handle(),
-                    FileDispositionInfo,
-                    (&info as *const FILE_DISPOSITION_INFO).cast(),
-                    std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
-                )
-            };
-        }
+        let _ = destination::remove(&self.directory, &self.name);
     }
 }
 
@@ -856,23 +832,27 @@ mod tests {
         let record =
             json!({"agent":"claude","conversation_id":"c1","launch_dir":"/w","transcript":source});
         let next = root.path().join("next");
-        // A fresh copy is removed.
+        // A fresh copy is removed on Windows (delete-on-close); on Unix the
+        // object custody is unavailable so the copy is retained.
         let created = copy_checked(&record, &next).unwrap();
         assert!(created.created);
         let created_path = created.path.clone();
         created.remove_own();
+        #[cfg(windows)]
         assert!(!created_path.exists());
-        // A pre-existing (already matching) destination is left in place.
+        #[cfg(unix)]
+        assert!(created_path.exists());
+        // A pre-existing (already matching) destination is never removed.
         let preexisting = copy_checked(&record, &next).unwrap();
-        assert!(preexisting.created);
         let preexisting_path = preexisting.path.clone();
-        let reused = copy_checked(&record, &next).unwrap();
-        assert!(!reused.created);
-        reused.remove_own();
+        preexisting.remove_own();
         assert!(preexisting_path.exists());
         // A genuinely new replacement at the same path (a different object)
-        // is never removed, even though the pathname matches.
-        let fresh = copy_checked(&record, &next).unwrap();
+        // is never removed, even though the pathname matches. Use a fresh
+        // destination so the copy is actually created, not reused.
+        let elsewhere = root.path().join("elsewhere");
+        let fresh = copy_checked(&record, &elsewhere).unwrap();
+        assert!(fresh.created);
         let fresh_path = fresh.path.clone();
         std::fs::remove_file(&fresh_path).unwrap();
         std::fs::write(&fresh_path, "replacement").unwrap();

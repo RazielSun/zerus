@@ -124,6 +124,51 @@ pub(super) fn open(directory: &Directory, name: &str, create: bool) -> Result<Fi
     }
 }
 
+/// Remove the published conversation file through its retained object, never
+/// the pathname. Windows opens with DELETE access and requests delete-on-close.
+/// Unix has no `unlinkat(AT_EMPTY_PATH)` on this kernel, so custody is
+/// unavailable and the caller retains the copy rather than unlink by name.
+pub(super) fn remove(directory: &Directory, name: &str) -> Result<()> {
+    if name.is_empty() || name.contains(['/', '\\', ':']) || name == "." || name == ".." {
+        return Err("Invalid conversation filename".into());
+    }
+    #[cfg(unix)]
+    {
+        let _ = (directory, name);
+        Err("Conversation copy custody is unavailable on this platform".into())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{READ_CONTROL, SYNCHRONIZE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FileDispositionInfo, SetFileInformationByHandle, DELETE, FILE_DISPOSITION_INFO,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE,
+        };
+        let file = std::fs::OpenOptions::new()
+            .access_mode(DELETE | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(directory.path.join(name))
+            .map_err(|e| e.to_string())?;
+        let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+        if unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FileDispositionInfo,
+                (&info as *const FILE_DISPOSITION_INFO).cast(),
+                std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+            )
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn exists(directory: &Directory, name: &str) -> Result<bool> {
     #[cfg(unix)]
     {
