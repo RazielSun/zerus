@@ -44,9 +44,11 @@ class SearchScale(unittest.TestCase):
             path.write_text(json.dumps(value), encoding='utf-8')
 
     def query(self, indexed=False, query='synthetic'):
+        report = self.root / f'io-report-{uuid.uuid4().hex}'
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-            process = subprocess.Popen([str(HGS), '__state', 'search', '--query', query, '--limit', '20', '--report-io'] +
-                                       (['--indexed'] if indexed else []), env=self.env,
+            process = subprocess.Popen([str(HGS), '__state', 'search', '--query', query, '--limit', '20'] +
+                                       (['--indexed'] if indexed else []),
+                                       env=dict(self.env, HGS_TEST_IO_REPORT=str(report)),
                                        stdin=subprocess.DEVNULL, stdout=out, stderr=err)
             until = time.monotonic() + 30
             try:
@@ -63,7 +65,14 @@ class SearchScale(unittest.TestCase):
             out.seek(0); err.seek(0)
             self.assertEqual(process.returncode, 0, err.read().decode())
             value = json.load(out)
-        return value, value.get('rchar'), usage.ru_maxrss
+            read = None
+            if report.exists():
+                try:
+                    read = int(dict(line.split(' ', 1) for line in report.read_text().splitlines())['rchar'])
+                except (KeyError, ValueError):
+                    pass
+            report.unlink(missing_ok=True)
+        return value, read, usage.ru_maxrss
 
     def assert_bounded(self, indexed):
         value, read, rss = self.query(indexed)
