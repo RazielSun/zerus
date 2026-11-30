@@ -1055,7 +1055,7 @@ class LiveListingIndex(test_pause.Harness):
         command=[str(HGS),'ls','--json','--local','--no-archives']
         process=subprocess.Popen(command,env=dict(self.env,HGS_TEST_IO_REPORT=str(report)),stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         directory=os.open(f'/proc/{process.pid}',os.O_RDONLY|os.O_DIRECTORY)
-        done=threading.Event();measure=dict(peak_fds=0,peak_rss_kib=0,read_chars=0,read_bytes=0)
+        done=threading.Event();measure=dict(peak_fds=0,peak_rss_kib=0,read_chars=None,read_bytes=None)
         def sample():
             while not done.is_set():
                 try:

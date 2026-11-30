@@ -10,7 +10,7 @@ import time
 import unittest
 import uuid
 
-from test_tasks import Fixture, HGS, agent_record
+from test_tasks import Fixture, HGS, TMUX, agent_record
 from test_watch import Stream
 
 
@@ -89,6 +89,19 @@ class TaskListBindingReads(Fixture):
         self.assertNotEqual(code, 0)
         self.assertIn("only send and cancel take --agent", stderr)
         self.assertLess(read, 2 * 1024 * 1024, f"a refused caller read {read} bytes of unrelated state")
+
+    def test_a_nested_command_does_not_inherit_the_io_report(self):
+        # HGS_TEST_IO_REPORT is stripped before dispatch, so a child the
+        # measured command spawns cannot inherit it and win the exclusive report.
+        report = self.root / f"io-report-{uuid.uuid4().hex}"
+        probe = self.root / "probe.txt"
+        self.script("tmux", '#!/bin/sh\nprintf "%s" "${HGS_TEST_IO_REPORT-unset}" > "' + str(probe) +
+                    '"\n[ -d "' + str(self.socket.parent) + '" ] || { echo "private tmux socket directory is gone" >&2; exit 97; }\nexec ' +
+                    TMUX + ' -S "' + str(self.socket) + '" -f /dev/null "$@"\n')
+        code, _, stderr, read = self.measured("list", "--project", "orchard", "--stage", "done", "--limit", "1")
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(probe.read_text(), "unset", "a nested hgs inherited HGS_TEST_IO_REPORT")
+        self.assertIsInstance(read, int)
 
     def test_media_metadata_and_legacy_rows_stay_equal_after_routing_cache_warmup(self):
         data = b"synthetic attachment bytes"

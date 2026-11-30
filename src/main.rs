@@ -41,6 +41,10 @@ mod test_process;
 mod watch;
 
 fn main() {
+    // Capture and strip the internal test-only report variable before any
+    // descendant can inherit it; only the measured top-level process writes.
+    let io_report = std::env::var_os("HGS_TEST_IO_REPORT");
+    std::env::remove_var("HGS_TEST_IO_REPORT");
     // A native context callback is an optional bounded read, never ordinary
     // CLI dispatch (which can prepare managers, peers and live-session work).
     if std::env::args().nth(1).as_deref() == Some("--opencode-agent-hint") {
@@ -147,7 +151,7 @@ fn main() {
             err.code
         }
     };
-    write_test_io_report();
+    write_test_io_report(io_report.as_deref());
     std::process::exit(code);
 }
 
@@ -157,8 +161,8 @@ fn main() {
 // a child's read volume without the parent reading /proc/PID/io, which hosted
 // runners deny with EACCES. No-op on non-Linux and when the variable is unset.
 #[cfg(target_os = "linux")]
-fn write_test_io_report() {
-    let Some(path) = std::env::var_os("HGS_TEST_IO_REPORT") else {
+fn write_test_io_report(path: Option<&std::ffi::OsStr>) {
+    let Some(path) = path else {
         return;
     };
     let Ok(io) = std::fs::read_to_string("/proc/self/io") else {
@@ -187,7 +191,7 @@ fn write_test_io_report() {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn write_test_io_report() {}
+fn write_test_io_report(_path: Option<&std::ffi::OsStr>) {}
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "../tests/support/executable.rs"]
