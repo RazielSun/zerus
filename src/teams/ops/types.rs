@@ -526,6 +526,17 @@ pub enum Operation {
         pass: bool,
         text: String,
     },
+    /// Audit only: this operation records evidence and advances no stage.
+    RecordLand {
+        qualification: Box<zerus_team_plan::land::Qualification>,
+    },
+    /// Explicit passing verdict, independently rechecking the recorded tuple.
+    LandVerdict {
+        node: NodeId,
+        generation: u32,
+        receipt_id: String,
+        text: String,
+    },
     Accept {
         node: NodeId,
     },
@@ -779,4 +790,6 @@ pub struct Reply {
     pub node: Option<NodeId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub land_receipt: Option<Box<zerus_team_plan::land::Receipt>>,
 }

@@ -31,7 +31,7 @@ export function MemberCard(props: { member: MemberView; teamStatus: string; card
       if (target === undefined || target === null) return tr("Stage #%1", item.stage.node);
       if (item.stage.state === "in_progress") return item.stage.kind === "review" ? tr("Reviewing #%1", target)
         : item.stage.kind === "test" ? tr("Testing #%1", target)
-        : item.stage.kind === "land" ? tr("Landing #%1", target) : tr("Stage work on #%1", target);
+        : (item.stage.kind === "land" || item.stage.kind === "land_v1") ? tr("Landing #%1", target) : tr("Stage work on #%1", target);
       return item.stage.state === "reported" ? tr("Stage reported for #%1", target) : tr("Queued for #%1", target);
     }
     if (item.card.held) return tr("Task #%1 is held", item.card.node);

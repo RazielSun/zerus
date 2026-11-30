@@ -218,6 +218,17 @@ pub(crate) fn team_worktree_ownership(
 ) -> std::result::Result<Option<Value>, worktree_lifecycle::OwnershipUnavailable> {
     worktree_lifecycle::owned_in(state, common, path)
 }
+/// Same ownership guards, using the native caller's admitted read-only Git.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn team_worktree_ownership_with(
+    state: &Path,
+    common: &Path,
+    path: &Path,
+    read_git: &impl Fn(&Path) -> std::result::Result<Vec<u8>, ()>,
+) -> std::result::Result<Option<Value>, worktree_lifecycle::OwnershipUnavailable> {
+    worktree_lifecycle::owned_in_with(state, common, path, read_git)
+}
+
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn team_worktree_receipt_path(state: &Path, common: &Path, path: &Path) -> PathBuf {
     worktree_lifecycle::receipt_path_in(state, common, path)
