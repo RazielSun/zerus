@@ -540,7 +540,7 @@ pub(in crate::state) fn merge(
                         let stamp = seed["native_stamp"].as_str().ok_or_else(|| anyhow::anyhow!("Missing damaged source version"))?;
                         reader.verify_source(&source, stamp)?;
                         witness_bytes += source.len() + stamp.len();
-                        anyhow::ensure!(witness_bytes <= if query.paged { PAGE_BYTES } else { BODY_BYTES },
+                        anyhow::ensure!(witness_bytes <= if query.paged { query.page_bytes() } else { BODY_BYTES },
                                         "Damaged display witnesses exceeded their bound");
                         public_witnesses.push((source.clone(), stamp.to_owned()));
                     }

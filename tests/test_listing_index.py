@@ -234,6 +234,25 @@ class ListingIndex(unittest.TestCase):
         self.assertGreater(damaged['cursor'],initial['cursor'])
         self.assertEqual(stream.close(),0)
 
+    def test_indexed_watch_retains_bounded_damage_across_pages(self):
+        from test_watch import Stream
+
+        paths = sorted(self.saved(n)[1] for n in range(530))
+        # The first and last sources straddle the watch walk's 512-row page.
+        for path in paths[:8] + paths[-9:]:
+            path.write_text('{"damaged":')
+        self.ready()
+        ordinary = self.complete()
+        self.assertEqual(len(ordinary['session_issues']), 16)
+        self.assertTrue(ordinary['session_issues_truncated'])
+
+        stream = Stream(self, executable=HGS)
+        self.watch_snapshot(stream)
+        meta = stream.next(lambda frame: frame['t'] == 'snapshot' and frame['topic'] == 'catalog.meta')['value']
+        self.assertEqual(meta['session_issues'], ordinary['session_issues'])
+        self.assertTrue(meta['session_issues_truncated'])
+        self.assertEqual(stream.close(), 0)
+
     def test_large_default_off_preflight_precedes_recovery_body_reads(self):
         directory=self.state/'listing-metadata';directory.mkdir(exist_ok=True);(directory/'disabled').write_text('1\n');(directory/'disabled').chmod(0o600)
         for n in range(300):self.saved(n)

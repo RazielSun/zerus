@@ -2972,6 +2972,8 @@ pub(crate) fn local_indexed_listing(config: &Config) -> Result<(Value, i64)> {
         .map_err(|error| Error::new(1, state::listing_public_error(&error)))?;
     let mut cursor = None;
     let mut result: Option<Value> = None;
+    let mut issues = Vec::new();
+    let mut issues_truncated = false;
     let mut bytes = 0usize;
     let profile = std::env::var_os("ZERUS_WATCH_PROFILE").is_some();
     let profile_started = Instant::now();
@@ -3004,6 +3006,13 @@ pub(crate) fn local_indexed_listing(config: &Config) -> Result<(Value, i64)> {
         if bytes > MAX_BYTES {
             return Err(Error::new(1, "Indexed watch listing exceeds its 512-MiB bound"));
         }
+        let page_meta = page.as_object_mut().unwrap();
+        issues_truncated |= page_meta.remove("session_issues_truncated") == Some(Value::Bool(true));
+        if let Some(Value::Array(page_issues)) = page_meta.remove("session_issues") {
+            let remaining = state::DISPLAY_ISSUE_LIMIT - issues.len();
+            issues_truncated |= page_issues.len() > remaining;
+            issues.extend(page_issues.into_iter().take(remaining));
+        }
         if let Some(result) = result.as_mut() {
             result["sessions"].as_array_mut().unwrap().extend(rows);
         } else {
@@ -3024,6 +3033,12 @@ pub(crate) fn local_indexed_listing(config: &Config) -> Result<(Value, i64)> {
             None => {
                 let mut result = result.expect("one indexed page is always present");
                 result.as_object_mut().unwrap().remove("listing_page");
+                if !issues.is_empty() {
+                    result["session_issues"] = Value::Array(issues);
+                }
+                if issues_truncated {
+                    result["session_issues_truncated"] = Value::Bool(true);
+                }
                 return Ok((result, revision));
             }
         }
