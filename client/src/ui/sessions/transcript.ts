@@ -1,5 +1,5 @@
 import type { ActivityEvent, EventAttachment, LocalMessage, TerminalOutboxReceipt, Reply } from "../../types";
-import { eventKey, opencodePromptId } from "../../store/activity";
+import { eventKey, inheritedEvent, opencodePromptId } from "../../store/activity";
 import type { ActivityItem, InboxItem, LocalItem, MediaMessage, OutboxItem, RouteLine, ToolEvent, TranscriptItem, VoiceState } from "./types";
 import type { RouteActivity } from "../../store/questionRouteActivity";
 import { imageSize } from "./attachment-image";
@@ -599,20 +599,36 @@ const MESSAGE_TYPES = new Set(["SessionCleared", "UserPromptSubmit", "UserPrompt
  * tool-event tail. Merge that bounded window for display only; tool cursors and
  * older-page requests continue to use the source's original journal events. */
 export function mergeMessages(given: readonly ActivityEvent[], summary?: Record<string, unknown>): readonly ActivityEvent[] {
-  if (!Array.isArray(summary?.message_events) || !summary.message_events.length) return given;
+  const recent = Array.isArray(summary?.message_events) ? summary.message_events.slice(-100) : [];
+  const earlier = Array.isArray(summary?.inherited_history) ? summary.inherited_history as ActivityEvent[] : [];
+  if (!recent.length && !earlier.length) return given;
   const events = [...given];
-  const known = new Set(given.map(eventKey));
-  for (const value of summary.message_events.slice(-100)) {
+  const known = new Map(given.map((event, index) => [eventKey(event), index]));
+  let changed = false;
+  const merge = (message: ActivityEvent) => {
+    if (!MESSAGE_TYPES.has(message.type ?? "") || childEvent(message)) return;
+    const key = eventKey(message);
+    const prior = known.get(key);
+    if (prior === undefined) {
+      known.set(key, events.length);
+      events.push(message);
+      changed = true;
+    } else if (message.inherited_from && message.inherited_from === events[prior].inherited_from
+      && message.type === "Stop" && events[prior].type === "Stop"
+      && (message.detail?.length ?? 0) > (events[prior].detail?.length ?? 0)) {
+      // The exact journal row can also arrive as a shorter Watch excerpt.
+      // The inherited native join carries its fuller display body.
+      events[prior] = { ...events[prior], detail: message.detail };
+      changed = true;
+    }
+  };
+  for (const value of recent) {
     if (!value || typeof value !== "object") continue;
     const message = value as ActivityEvent;
-    if (!MESSAGE_TYPES.has(message.type ?? "") || childEvent(message)
-      || typeof message.seq !== "number" || !Number.isSafeInteger(message.seq) || message.seq <= 0) continue;
-    const key = eventKey(message);
-    if (known.has(key)) continue;
-    known.add(key);
-    events.push(message);
+    if (typeof message.seq === "number" && Number.isSafeInteger(message.seq) && message.seq > 0) merge(message);
   }
-  if (events.length === given.length) return given;
+  for (const message of earlier) if (message?.inherited_from) merge(message);
+  if (!changed) return given;
   if (events.every(event => typeof event.seq === "number" && event.seq > 0)) events.sort((a, b) => a.seq! - b.seq!);
   else if (events.every(event => typeof event.at === "number" && Number.isFinite(event.at) && event.at > 0)) events.sort((a, b) => a.at! - b.at!);
   return events;
@@ -699,7 +715,8 @@ export function mergeProvider(given: readonly ActivityEvent[], summary?: Record<
   const matchedStops = new Set<number>();
   const identities = new Set<string>();
   const seconds = new Map<number, number[]>();
-  const nativeKey = (e: ActivityEvent) => e.message_id ? `${e.source}:${e.type}:${e.message_id}` : "";
+  const nativeKey = (e: ActivityEvent) => e.message_id
+    ? `${e.inherited_from ? e.conversation_id ?? e.inherited_from : ""}:${e.source}:${e.type}:${e.message_id}` : "";
   const claudeReplies: ClaudeReply[] = [];
   // Index only matching candidates once, rather than scanning every loaded
   // journal page for each provider row on every streaming rebuild.
@@ -714,9 +731,11 @@ export function mergeProvider(given: readonly ActivityEvent[], summary?: Record<
   events.forEach(index);
   for (const value of summary.provider_messages.slice(-100)) {
     if (!value || typeof value !== "object") continue;
-    const message = value as ActivityEvent;
+    const message = inheritedEvent(value) ?? value as ActivityEvent;
+    const inheritedCodexPrompt = message.type === "UserPromptSubmit" && message.source === "codex_transcript" && !!message.inherited_from;
     if (!PROVIDER_SOURCES.has(message.source ?? "") || childEvent(message)
-      || (message.type !== "AgentMessage" && !(message.type === "AgentThinking" && message.source === "claude_transcript"))) continue;
+      || (message.type !== "AgentMessage" && !inheritedCodexPrompt
+        && !(message.type === "AgentThinking" && message.source === "claude_transcript"))) continue;
     // Even a provider copy already visible in the journal can be evidence
     // of a later reply. Record it before the display deduplication checks.
     const claudeReply: ClaudeReply | undefined = message.type === "AgentMessage" && message.source === "claude_transcript"
@@ -733,6 +752,8 @@ export function mergeProvider(given: readonly ActivityEvent[], summary?: Record<
     const same = nearby.some((i) => {
       const e = events[i];
       return e.type === message.type && e.source === message.source
+        && e.inherited_from === message.inherited_from
+        && (!message.inherited_from || e.conversation_id === message.conversation_id)
         && !(message.message_id && e.message_id && message.message_id !== e.message_id)
         && e.detail === message.detail && Math.abs(eventAt(e) - when) < 3;
     });
@@ -740,6 +761,8 @@ export function mergeProvider(given: readonly ActivityEvent[], summary?: Record<
     // The hook's final excerpt and the provider's full response are one row.
     // An empty Stop never absorbs commentary immediately before completion.
     const stop = message.type === "AgentMessage" ? nearby.find((i) => !matchedStops.has(i) && events[i].type === "Stop"
+      && events[i].inherited_from === message.inherited_from
+      && (!message.inherited_from || events[i].conversation_id === message.conversation_id)
       && Math.abs(eventAt(events[i]) - when) <= NEARBY_STOP_SECONDS
       && (events[i].detail ? isExcerpt(events[i].detail!, message.detail ?? "") : message.message_phase !== "commentary")) : undefined;
     if (stop !== undefined) {
@@ -799,7 +822,15 @@ export function mergeRoutes(events: readonly ActivityEvent[], routes: readonly R
   return out;
 }
 
+function detachedHistory(summary?: Record<string, unknown>): TranscriptItem[] | undefined {
+  if (summary?.inherited_history_detached === true && Array.isArray(summary.inherited_history)) {
+    return transcriptItems(summary.inherited_history);
+  }
+}
+
 export function buildTranscript(given: readonly ActivityEvent[], summary?: Record<string, unknown>, local: readonly LocalMessage[] = [], routes: readonly RouteActivity[] = []): TranscriptItem[] {
+  const detached = detachedHistory(summary);
+  if (detached) return detached;
   const provider = agyDelivery(mergeAttachmentMessages(mergeProvider(mergeMessages(given, summary), summary), summary));
   const events = mergeRoutes(mergeAttachmentMessages(local.length ? mergeLocal(provider, local) : provider, summary), routes);
   const verified = mergeCodexQueueReceipts(events, summary, local, receiptFiles);
@@ -996,7 +1027,8 @@ function codexTerminalReceiptId(event: ActivityEvent): string | undefined {
 }
 
 function outboxReceiptId(event: ActivityEvent): string | undefined {
-  if (event.inherited_from || childEvent(event) || !ordinaryTurn(event) || messageRole(event) !== "user" || !PROMPTS.has(event.type ?? "")) return undefined;
+  if (event.inherited_from) return codexTerminalReceiptId(event);
+  if (childEvent(event) || !ordinaryTurn(event) || messageRole(event) !== "user" || !PROMPTS.has(event.type ?? "")) return undefined;
   const id = codexTerminalReceiptId(event) ?? (opencodePromptId(event) ? event.request_id
     : event.source === "hgs_delivery" ? event.message_id
     : event.type === "TurnStarted" && event.turn_origin === "user" && typeof event.kimi_request_id === "string"
@@ -1279,6 +1311,8 @@ export function createTranscriptProjection() {
     reset() { recent.clear(); bindings.clear(); outboxRequests.clear(); positions.clear(); },
     build(given: readonly ActivityEvent[], summary?: Record<string, unknown>, local: readonly LocalMessage[] = [],
       routes: readonly RouteActivity[] = [], outbox: readonly OutboxItem[] = [], changes: OriginalChanges = {}): TranscriptItem[] {
+      const detached = detachedHistory(summary);
+      if (detached) return detached;
       const discarded = new Set(changes.removed);
       const nativeDiscarded = new Set(changes.removedNative);
       local = local.filter(row => !discarded.has(row.id));
