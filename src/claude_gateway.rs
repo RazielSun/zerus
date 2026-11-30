@@ -54,6 +54,16 @@ impl Selection {
     fn endpoint(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
     }
+
+    fn confirmation(&self, credential_reference: &str) -> String {
+        let binding = format!(
+            "zerus-claude-omniroute-v1\n{}\n{}\n{}\n{credential_reference}",
+            self.enabled,
+            self.endpoint(),
+            self.model,
+        );
+        format!("{:x}", Sha256::digest(binding))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -61,6 +71,8 @@ impl Selection {
 struct Profile {
     revision: Uuid,
     selection: Selection,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner_confirmation: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -68,6 +80,20 @@ struct Profile {
 struct Change {
     expected_revision: Option<Uuid>,
     selection: Selection,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Confirmation {
+    expected_revision: Uuid,
+    decision: ConfirmationDecision,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum ConfirmationDecision {
+    Confirm { credential_reference: String },
+    Revoke,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -87,7 +113,9 @@ enum Reason {
     MessagesUnavailable,
     RouteUnverified,
     CredentialUnavailable,
+    ClaudeUnavailable,
     Verified,
+    OwnerConfirmed,
 }
 
 #[derive(Serialize)]
@@ -96,8 +124,26 @@ struct View {
     reason: Reason,
     profile: Option<Profile>,
     default_port: u16,
+    confirmation_reference: Option<String>,
     #[serde(skip)]
-    credential_digest: Option<[u8; 32]>,
+    authorization: Option<CredentialAuthorization>,
+}
+
+impl View {
+    fn require_approved_claude(mut self, available: impl FnOnce() -> bool) -> Self {
+        if (self.authorization.is_some() || self.confirmation_reference.is_some()) && !available() {
+            self.status = Status::Unconfigured;
+            self.reason = Reason::ClaudeUnavailable;
+            self.authorization = None;
+            self.confirmation_reference = None;
+        }
+        self
+    }
+}
+
+enum CredentialAuthorization {
+    Verified([u8; 32]),
+    OwnerConfirmed(String),
 }
 
 /// A gateway adapter must establish this from effective policy for this exact
@@ -153,6 +199,32 @@ fn private_file(path: &Path) -> io::Result<File> {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     Ok(file)
+}
+
+#[cfg(target_os = "linux")]
+fn credential_reference(file: &File) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = file.metadata().ok()?;
+    if !(1..=MAX_TOKEN).contains(&metadata.len()) {
+        return None;
+    }
+    // Fingerprint only the local file object and its version. Its contents
+    // are first read in the verified native spawn path.
+    let reference = format!(
+        "{}:{}:{}:{}:{}",
+        metadata.dev(),
+        metadata.ino(),
+        metadata.ctime(),
+        metadata.ctime_nsec(),
+        metadata.len(),
+    );
+    Some(format!("{:x}", Sha256::digest(reference)))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn credential_reference(_: &File) -> Option<String> {
+    // These platforms do not have the verified launch path yet.
+    None
 }
 
 struct Store(PathBuf);
@@ -213,12 +285,62 @@ impl Store {
         change.selection.validate()?;
         platform::private_dir(&self.0)?;
         let _guard = self.lock()?;
-        if self.load()?.map(|profile| profile.revision) != change.expected_revision {
+        let previous = self.load()?;
+        if previous.as_ref().map(|profile| profile.revision) != change.expected_revision {
             return Err(error("OmniRoute settings changed. Refresh before saving."));
         }
+        let confirmation = previous
+            .filter(|profile| profile.selection == change.selection)
+            .and_then(|profile| profile.owner_confirmation);
+        self.persist(change.selection, confirmation)
+    }
+
+    fn confirm(&self, change: Confirmation) -> Result<Profile> {
+        self.confirm_with(change, approved_claude_available)
+    }
+
+    fn confirm_with(
+        &self,
+        change: Confirmation,
+        available: impl FnOnce() -> bool,
+    ) -> Result<Profile> {
+        let _guard = self.lock()?;
+        let Some(profile) = self
+            .load()?
+            .filter(|p| p.revision == change.expected_revision)
+        else {
+            return Err(error(
+                "OmniRoute settings changed. Refresh before confirming.",
+            ));
+        };
+        let confirmation = match change.decision {
+            ConfirmationDecision::Revoke => None,
+            ConfirmationDecision::Confirm {
+                credential_reference,
+            } => {
+                let (_, _, current) =
+                    self.probe(profile.selection.port, Some(&profile), effective_policy);
+                if current.as_ref() != Some(&credential_reference) {
+                    return Err(error(
+                        "The OmniRoute route or credential reference changed. Refresh before confirming.",
+                    ));
+                }
+                if !available() {
+                    return Err(error(
+                        "The approved Claude Code installation for OmniRoute is unavailable",
+                    ));
+                }
+                Some(profile.selection.confirmation(&credential_reference))
+            }
+        };
+        self.persist(profile.selection, confirmation)
+    }
+
+    fn persist(&self, selection: Selection, owner_confirmation: Option<String>) -> Result<Profile> {
         let profile = Profile {
             revision: Uuid::new_v4(),
-            selection: change.selection,
+            selection,
+            owner_confirmation,
         };
         let mut output = tempfile::NamedTempFile::new_in(&self.0)?;
         platform::make_private(output.as_file())?;
@@ -233,16 +355,19 @@ impl Store {
     }
 
     fn view(&self) -> Result<View> {
-        self.view_with(effective_policy)
+        Ok(self
+            .view_with(effective_policy)?
+            .require_approved_claude(approved_claude_available))
     }
 
     fn view_with(&self, policy: impl Fn(&str, &Path) -> Option<RoutePolicy>) -> Result<View> {
         let profile = self.load()?;
         let port = profile.as_ref().map_or(DEFAULT_PORT, |p| p.selection.port);
-        let (reason, credential_digest) = self.probe(port, profile.as_ref(), policy);
+        let (reason, authorization, confirmation_reference) =
+            self.probe(port, profile.as_ref(), policy);
         let status = match reason {
             Reason::NoListener => Status::NotDetected,
-            Reason::Verified => Status::Ready,
+            Reason::Verified | Reason::OwnerConfirmed => Status::Ready,
             _ => Status::Unconfigured,
         };
         Ok(View {
@@ -250,7 +375,8 @@ impl Store {
             reason,
             profile,
             default_port: DEFAULT_PORT,
-            credential_digest,
+            authorization,
+            confirmation_reference,
         })
     }
 
@@ -259,7 +385,7 @@ impl Store {
         port: u16,
         profile: Option<&Profile>,
         policy: impl Fn(&str, &Path) -> Option<RoutePolicy>,
-    ) -> (Reason, Option<[u8; 32]>) {
+    ) -> (Reason, Option<CredentialAuthorization>, Option<String>) {
         let endpoint = format!("http://127.0.0.1:{port}");
         let agent = ureq::Agent::config_builder()
             .proxy(None)
@@ -275,13 +401,13 @@ impl Store {
             .and_then(|body| serde_json::from_slice::<serde_json::Value>(&body).ok())
             .is_some_and(|body| body["status"] == "ok" && body["latencyMs"].is_number());
         if !ok {
-            return (Reason::NoListener, None);
+            return (Reason::NoListener, None, None);
         }
         let Some(profile) = profile else {
-            return (Reason::MissingProfile, None);
+            return (Reason::MissingProfile, None, None);
         };
         if !profile.selection.enabled {
-            return (Reason::Disabled, None);
+            return (Reason::Disabled, None, None);
         }
         let messages = agent
             .options(format!("{endpoint}/v1/messages"))
@@ -298,36 +424,47 @@ impl Store {
             })
             .unwrap_or(false);
         if !messages {
-            return (Reason::MessagesUnavailable, None);
+            return (Reason::MessagesUnavailable, None, None);
         }
         let credential = self.0.join(TOKEN_FILE);
-        let Some(policy) = policy(&endpoint, &credential).filter(|policy| {
-            policy.model == profile.selection.model && policy.responses && policy.no_fallback
-        }) else {
-            return (Reason::RouteUnverified, None);
+        let Ok(file) = private_file(&credential) else {
+            return (Reason::CredentialUnavailable, None, None);
         };
-        if !matches!(
-            platform::verify_private(&credential, platform::Private::File),
-            Ok(true)
-        ) {
-            return (Reason::CredentialUnavailable, None);
+        let reference = credential_reference(&file);
+        if let Some(policy) = policy(&endpoint, &credential).filter(|policy| {
+            policy.model == profile.selection.model && policy.responses && policy.no_fallback
+        }) {
+            return (
+                Reason::Verified,
+                Some(CredentialAuthorization::Verified(policy.credential_digest)),
+                None,
+            );
         }
-        (Reason::Verified, Some(policy.credential_digest))
+        if let Some(reference) = reference.as_ref().filter(|reference| {
+            profile.owner_confirmation.as_ref() == Some(&profile.selection.confirmation(reference))
+        }) {
+            return (
+                Reason::OwnerConfirmed,
+                Some(CredentialAuthorization::OwnerConfirmed(reference.clone())),
+                None,
+            );
+        }
+        (Reason::RouteUnverified, None, reference)
     }
 }
 
-fn verified_profile(view: View, expected: Uuid) -> Result<(Profile, [u8; 32])> {
+fn verified_profile(view: View, expected: Uuid) -> Result<(Profile, CredentialAuthorization)> {
     let Some(profile) = view.profile.filter(|profile| profile.revision == expected) else {
         return Err(error(
             "OmniRoute settings changed. Refresh before starting a test session.",
         ));
     };
-    let Some(digest) = view.credential_digest else {
+    let Some(authorization) = view.authorization else {
         return Err(error(
             "OmniRoute is not ready for this test session. Check its status in Settings.",
         ));
     };
-    Ok((profile, digest))
+    Ok((profile, authorization))
 }
 
 pub fn status_or_save(config: &Config, args: &[String]) -> Result<i32> {
@@ -341,9 +478,16 @@ pub fn status_or_save(config: &Config, args: &[String]) -> Result<i32> {
                 .map_err(|_| error("Invalid OmniRoute profile change"))?;
             store.save(change)?;
         }
+        [op, format] if op == "confirm-route" && format == "--json" => {
+            let input = bounded(io::stdin().lock(), MAX_DOCUMENT)
+                .map_err(|_| error("Could not read the OmniRoute confirmation"))?;
+            let change = serde_json::from_slice(&input)
+                .map_err(|_| error("Invalid OmniRoute confirmation"))?;
+            store.confirm(change)?;
+        }
         _ => {
             return Err(error(
-                "Use account claude-gateway status or set with --json",
+                "Use account claude-gateway status, set or confirm-route with --json",
             ))
         }
     }
@@ -370,10 +514,28 @@ pub fn is_recipe(argv: &[String]) -> bool {
     argv.first().is_some_and(|word| word == "/") && argv.get(1).is_some_and(|word| word == RECIPE)
 }
 
+fn approved_claude(
+    installed: impl FnOnce() -> Result<installation::Claude>,
+) -> Result<installation::Claude> {
+    // The current adapter has no verified Windows/macOS managed-policy
+    // reader. A future effective-policy adapter must also clear this gate.
+    if !cfg!(target_os = "linux") {
+        return Err(error(
+            "OmniRoute launch policy could not be verified on this computer",
+        ));
+    }
+    managed_settings_are_absent(Path::new("/etc/claude-code"))?;
+    installed()
+}
+
+fn approved_claude_available() -> bool {
+    approved_claude(installation::Claude::discover).is_ok()
+}
+
 pub struct Launch {
     store: Store,
     profile: Profile,
-    credential_digest: [u8; 32],
+    authorization: CredentialAuthorization,
     pub home: PathBuf,
     installed: installation::Claude,
 }
@@ -402,16 +564,8 @@ impl Launch {
         policy: impl Fn(&str, &Path) -> Option<RoutePolicy>,
         installed: impl FnOnce() -> Result<installation::Claude>,
     ) -> Result<Self> {
-        let (profile, credential_digest) = verified_profile(store.view_with(policy)?, revision)?;
-        // The current adapter has no verified Windows/macOS managed-policy
-        // reader. A future effective-policy adapter must also clear this gate.
-        if !cfg!(target_os = "linux") {
-            return Err(error(
-                "OmniRoute launch policy could not be verified on this computer",
-            ));
-        }
-        managed_settings_are_absent(Path::new("/etc/claude-code"))?;
-        let installed = installed()?;
+        let (profile, authorization) = verified_profile(store.view_with(policy)?, revision)?;
+        let installed = approved_claude(installed)?;
         let id = Uuid::parse_str(session)
             .map_err(|_| error("Missing new OmniRoute session identity"))?;
         let homes = store.0.join("sessions");
@@ -428,7 +582,7 @@ impl Launch {
         Ok(Self {
             store,
             profile,
-            credential_digest,
+            authorization,
             home,
             installed,
         })
@@ -478,8 +632,17 @@ impl Launch {
 
     fn command(&self) -> Result<Command> {
         let mut command = self.installed.command()?;
-        let credential = private_file(&self.store.0.join(TOKEN_FILE))
-            .and_then(|file| bounded(file, MAX_TOKEN))
+        let path = self.store.0.join(TOKEN_FILE);
+        let file = private_file(&path)
+            .map_err(|_| error("The local OmniRoute credential could not be read privately"))?;
+        if let CredentialAuthorization::OwnerConfirmed(expected) = &self.authorization {
+            if credential_reference(&file).as_ref() != Some(expected) {
+                return Err(error(
+                    "The local OmniRoute credential reference changed before launch",
+                ));
+            }
+        }
+        let credential = bounded(&file, MAX_TOKEN)
             .map_err(|_| error("The local OmniRoute credential could not be read privately"))?;
         let token = std::str::from_utf8(&credential)
             .map_err(|_| error("The local OmniRoute credential is invalid"))?;
@@ -491,7 +654,21 @@ impl Launch {
         {
             return Err(error("The local OmniRoute credential is invalid"));
         }
-        if Sha256::digest(token.as_bytes())[..] != self.credential_digest {
+        let verified = match &self.authorization {
+            CredentialAuthorization::Verified(digest) => {
+                Sha256::digest(token.as_bytes())[..] == *digest
+            }
+            CredentialAuthorization::OwnerConfirmed(expected) => {
+                credential_reference(&file).as_ref() == Some(expected)
+                    && private_file(&path)
+                        .ok()
+                        .as_ref()
+                        .and_then(credential_reference)
+                        .as_ref()
+                        == Some(expected)
+            }
+        };
+        if !verified {
             return Err(error(
                 "The local OmniRoute credential changed before launch",
             ));

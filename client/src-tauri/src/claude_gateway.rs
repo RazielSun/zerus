@@ -19,6 +19,13 @@ pub struct Selection {
     model: String,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ConfirmationDecision {
+    Confirm { credential_reference: String },
+    Revoke,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -26,6 +33,10 @@ pub enum Request {
     Set {
         expected_revision: Option<String>,
         selection: Selection,
+    },
+    ConfirmRoute {
+        expected_revision: String,
+        decision: ConfirmationDecision,
     },
     Launch {
         revision: String,
@@ -61,6 +72,20 @@ fn call(request: Request) -> Result<Value, String> {
             let data = json!({ "expected_revision": expected_revision, "selection": selection });
             (
                 vec!["set".into(), "--json".into()],
+                Some(data.to_string().into_bytes()),
+                None,
+            )
+        }
+        Request::ConfirmRoute {
+            expected_revision,
+            decision,
+        } => {
+            if !exact_uuid(&expected_revision) {
+                return Err("Refresh the OmniRoute settings to verify their current state.".into());
+            }
+            let data = json!({ "expected_revision": expected_revision, "decision": decision });
+            (
+                vec!["confirm-route".into(), "--json".into()],
                 Some(data.to_string().into_bytes()),
                 None,
             )

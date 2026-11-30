@@ -73,6 +73,13 @@ impl Fixture {
             .unwrap()
     }
 
+    fn view(&self) -> View {
+        self.store
+            .view_with(effective_policy)
+            .unwrap()
+            .require_approved_claude(|| true)
+    }
+
     fn launch(&self, profile: Profile, executable: &str) -> Launch {
         Launch::prepare_with(
             Store(self.store.0.clone()),
@@ -123,10 +130,7 @@ fn unauthenticated_discovery_and_exact_route_control() {
         })
         .is_err());
 
-    assert_eq!(
-        fixture.store.view().unwrap().reason,
-        Reason::RouteUnverified
-    );
+    assert_eq!(fixture.view().reason, Reason::RouteUnverified);
     for (model, responses, no_fallback) in [
         (MODEL, true, false),
         (MODEL, false, true),
@@ -165,7 +169,171 @@ fn unauthenticated_discovery_and_exact_route_control() {
         Some(enabled.revision),
     );
     drop(listener);
-    assert_eq!(fixture.store.view().unwrap().status, Status::NotDetected);
+    assert_eq!(fixture.view().status, Status::NotDetected);
+}
+
+#[test]
+fn an_unavailable_approved_claude_refuses_confirmation_and_hides_ready() {
+    let fixture = Fixture::start();
+    let unavailable = || {
+        approved_claude(|| {
+            installation::Claude::fixture(&fixture.dir.path().join("missing-claude"))
+        })
+        .is_ok()
+    };
+    let original = fixture.save(enabled(fixture.port), None);
+    let credential_reference = fixture.view().confirmation_reference.unwrap();
+    let confirmation = || Confirmation {
+        expected_revision: original.revision,
+        decision: ConfirmationDecision::Confirm {
+            credential_reference: credential_reference.clone(),
+        },
+    };
+    let waiting = || {
+        fixture
+            .store
+            .view_with(effective_policy)
+            .unwrap()
+            .require_approved_claude(unavailable)
+    };
+    let check = |view: View| {
+        assert_eq!(
+            (view.status, view.reason),
+            (Status::Unconfigured, Reason::ClaudeUnavailable)
+        );
+        assert!(view.confirmation_reference.is_none());
+        assert!(view.authorization.is_none());
+    };
+    check(waiting());
+    assert!(fixture
+        .store
+        .confirm_with(confirmation(), unavailable)
+        .is_err());
+    assert_eq!(fixture.store.load().unwrap(), Some(original.clone()));
+    check(
+        fixture
+            .store
+            .view_with(proof)
+            .unwrap()
+            .require_approved_claude(unavailable),
+    );
+
+    fixture.store.confirm_with(confirmation(), || true).unwrap();
+    assert_eq!(fixture.view().reason, Reason::OwnerConfirmed);
+    check(waiting());
+}
+
+#[test]
+fn owner_confirmation_is_explicit_revocable_and_pinned_to_the_saved_profile_and_file() {
+    let fixture = Fixture::start();
+    let original = fixture.save(enabled(fixture.port), None);
+    let route = fixture.view();
+    assert_eq!(route.reason, Reason::RouteUnverified);
+    let old_reference = route.confirmation_reference.unwrap();
+    let confirm = |profile: &Profile, credential_reference| {
+        fixture.store.confirm_with(
+            Confirmation {
+                expected_revision: profile.revision,
+                decision: ConfirmationDecision::Confirm {
+                    credential_reference,
+                },
+            },
+            || true,
+        )
+    };
+    let confirmed = confirm(&original, old_reference.clone()).unwrap();
+    let view = fixture.view();
+    assert_eq!(
+        (view.status, view.reason),
+        (Status::Ready, Reason::OwnerConfirmed)
+    );
+    let mut copied = confirmed.clone();
+    copied.selection.model = "codex/replacement".into();
+    assert_eq!(
+        fixture
+            .store
+            .probe(fixture.port, Some(&copied), effective_policy)
+            .0,
+        Reason::RouteUnverified
+    );
+    assert!(confirm(&original, old_reference.clone()).is_err());
+    let stored = fs::read_to_string(fixture.store.0.join("profile.json")).unwrap();
+    assert!(!stored.contains(TOKEN));
+
+    let launch = Launch::prepare_with(
+        Store(fixture.store.0.clone()),
+        confirmed.revision,
+        &Uuid::new_v4().to_string(),
+        effective_policy,
+        || installation::Claude::fixture(Path::new("/usr/bin/true")),
+    )
+    .unwrap();
+    let command = launch.command().unwrap();
+    assert!(command
+        .get_args()
+        .all(|arg| !arg.to_string_lossy().contains(TOKEN)));
+    assert!(command
+        .get_envs()
+        .any(|(key, value)| key == "ANTHROPIC_AUTH_TOKEN"
+            && value == Some(std::ffi::OsStr::new(TOKEN))));
+
+    assert!(launch.spawn().unwrap().wait().unwrap().success());
+
+    // Replacing the reference with a new file bearing the same bytes still
+    // invalidates both a prepared launch and a Settings confirmation.
+    let replacement = fixture.store.0.join("replacement");
+    write_private(&replacement, TOKEN);
+    fs::rename(replacement, fixture.store.0.join(TOKEN_FILE)).unwrap();
+    assert_eq!(fixture.view().reason, Reason::RouteUnverified);
+    assert!(launch
+        .spawn()
+        .err()
+        .unwrap()
+        .message
+        .contains("credential reference changed"));
+    assert!(confirm(&confirmed, old_reference).is_err());
+
+    let reference = fixture.view().confirmation_reference.unwrap();
+    let confirmed = confirm(&confirmed, reference.clone()).unwrap();
+    let model = fixture.save(
+        Selection {
+            model: "codex/other".into(),
+            ..confirmed.selection.clone()
+        },
+        Some(confirmed.revision),
+    );
+    assert!(model.owner_confirmation.is_none());
+    assert!(confirm(&confirmed, reference.clone()).is_err());
+    let confirmed = confirm(&model, reference).unwrap();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let endpoint = fixture.save(
+        Selection {
+            port,
+            ..confirmed.selection.clone()
+        },
+        Some(confirmed.revision),
+    );
+    assert!(endpoint.owner_confirmation.is_none());
+    assert!(verified_profile(fixture.view(), endpoint.revision).is_err());
+
+    let restored = fixture.save(confirmed.selection, Some(endpoint.revision));
+    let reference = fixture.view().confirmation_reference.unwrap();
+    let confirmed = confirm(&restored, reference).unwrap();
+    let revoked = fixture
+        .store
+        .confirm(Confirmation {
+            expected_revision: confirmed.revision,
+            decision: ConfirmationDecision::Revoke,
+        })
+        .unwrap();
+    assert!(revoked.owner_confirmation.is_none());
+    assert_eq!(fixture.view().reason, Reason::RouteUnverified);
+    assert!(verified_profile(fixture.view(), confirmed.revision).is_err());
+    assert!(!fixture.dir.path().join("inference.jsonl").exists());
 }
 
 #[test]
