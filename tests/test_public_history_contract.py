@@ -137,7 +137,7 @@ class PublicHistoryContract(unittest.TestCase):
         ancestor, parent = (str(uuid.uuid4()) for _ in range(2))
         older, cut = self.paginated_rollout(ancestor, [self.message(i) for i in range(520)])
         middle, middle_cut = self.paginated_rollout(parent, [self.message(600, message_id="shared")], cut)
-        middle_cut.pop("end_byte_offset")  # Older metadata has only a physical row cut.
+        middle_cut["end_byte_offset"] = None  # Older metadata has only a physical row cut.
         child, _ = self.paginated_rollout(self.conversation, [self.message(700, message_id="shared")], middle_cut)
         self.write_binding(transcript=str(child), fork_parent_id=parent, created=1_700_000_700)
         first = self.history(limit=2)
@@ -160,6 +160,17 @@ class PublicHistoryContract(unittest.TestCase):
         activity = self.inspect_activity()["provider_messages"]
         self.assertTrue(any(row["detail"] == "literal public message 600" for row in activity))
         self.assertFalse(any(row["detail"] in ["literal public message 521", "literal public message 601"] for row in activity))
+
+    def test_paginated_codex_empty_cut_excludes_the_whole_parent_chain(self):
+        thread = str(uuid.uuid4())
+        _, grandparent_cut = self.paginated_rollout(str(uuid.uuid4()), [self.message(0)])
+        self.paginated_rollout(thread, [self.message(1)], grandparent_cut)
+        child, _ = self.paginated_rollout(self.conversation, [self.message(2)],
+                                         dict(thread_id=thread, end_ordinal_exclusive=0, end_byte_offset=0))
+        self.write_binding(transcript=str(child), fork_parent_id=thread, created=1_700_000_002)
+        self.assertEqual([row["detail"] for row in self.inspect_activity()["provider_messages"]],
+                         ["literal public message 2"])
+        self.assertEqual([row["detail"] for row in self.complete()["events"]], ["literal public message 2"])
 
     def test_paginated_codex_unavailable_ancestor_keeps_readable_history_and_notice(self):
         missing, parent = (str(uuid.uuid4()) for _ in range(2))

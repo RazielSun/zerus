@@ -28,8 +28,15 @@ pub(super) fn paginated(header: &Value) -> bool {
 
 fn base(header: &Value) -> Result<Option<Base<'_>>> {
     let meta = &header["payload"];
-    if !paginated(header) || meta["history_base"].is_null() {
+    if !paginated(header) {
         return Ok(None);
+    }
+    if meta["history_base"].is_null() {
+        return if string(meta, "forked_from_id").is_empty() {
+            Ok(None)
+        } else {
+            Err(NOTICE.into())
+        };
     }
     let base = &meta["history_base"];
     let thread = string(base, "thread_id");
@@ -49,7 +56,7 @@ fn base(header: &Value) -> Result<Option<Base<'_>>> {
     }
     // The byte boundary is the native physical cut when supplied. With older
     // ordinal-only metadata, count complete physical JSONL rows, including meta.
-    let end = if let Some(bytes) = base.get("end_byte_offset") {
+    let end = if let Some(bytes) = base.get("end_byte_offset").filter(|bytes| !bytes.is_null()) {
         End::Bytes(bytes.as_u64().ok_or(NOTICE)?)
     } else {
         End::Rows(base["end_ordinal_exclusive"].as_u64().ok_or(NOTICE)?)
@@ -309,6 +316,9 @@ pub(super) fn chain(record: &Value, path: &Path, first: &[u8]) -> Chain {
         };
         let mut canonical_home = None;
         while let Some(base) = base(&header)? {
+            if matches!(base.end, End::Bytes(0) | End::Rows(0)) {
+                break;
+            }
             if seen.len() > DEPTH || !seen.insert(base.thread.to_owned()) || Instant::now() >= until
             {
                 return Err(NOTICE.into());
