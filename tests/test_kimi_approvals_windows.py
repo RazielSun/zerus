@@ -189,7 +189,20 @@ class NativeWindowsKimiApprovals(approvals.ApprovalCases, approvals.GoalCases, a
 
     def binding(self, name):
         path = self.state / (hashlib.sha256(name.encode()).hexdigest() + '.json')
-        return json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+        start = time.monotonic()
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                return json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+            except PermissionError as error:
+                winerror = getattr(error, 'winerror', None)
+                if winerror not in (5, 32) or time.monotonic() - start >= 1.0:
+                    raise
+                print('ZERUS_KIMI_BINDING_RETRY=' + json.dumps(dict(case=self.id(), path=path.name,
+                      winerror=winerror, attempt=attempt, elapsed=round(time.monotonic() - start, 3))),
+                      flush=True)
+                time.sleep(0.1)
 
     def inspect(self):
         return json.loads(self.hgs('inspect', self.name))
