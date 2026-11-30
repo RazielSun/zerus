@@ -723,6 +723,9 @@ mod tests {
         // Codex's prompt hook takes Root before the in-turn user row appears.
         // The submitted receipt is durable. The match only groups Activity.
         drop(guard.take());
+        if let Some(deferred) = witness.deferred(enter_at) {
+            let _ = journal::codex_busy::remember(&record, &receipt, &deferred);
+        }
         if let Some(append_at) = witness.append_after(&text, enter_at, enter_clock) {
             let _ = journal::codex_busy::record_match(&record, &receipt, &turn, enter_at, append_at);
         }
