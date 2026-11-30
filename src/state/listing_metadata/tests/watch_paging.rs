@@ -482,11 +482,76 @@ fn staged_point_rollback_preserves_cuts_and_reclamation_recovers_capacity() {
     assert!(page.rows.iter().any(|(_, row)| row["record"]["prompt"] == "Previous"));
     assert!(reader.page_limit(Some(&pages::Cursor::after_cut(&original, "")), 128).is_err());
     drop(reader);
+    let coverage = fixture.state.join("listing-coverage-v1");
+    let orphan = point::CERTIFICATES.iter().find_map(|name| {
+        let path = coverage.join(name);
+        let bytes = fs::read(&path).ok()?;
+        let cut: Value = serde_json::from_slice(&bytes).ok()?;
+        (cut["generation"] == committed.generation && cut["high_water"] == committed.high_water + 1)
+            .then_some((path, bytes))
+    }).expect("rollback fixture never staged a certificate");
 
     fixture.publish(committed.generation);
+    match fs::read(orphan.0) {
+        Ok(bytes) => assert_ne!(bytes, orphan.1),
+        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
+    }
     let recovered = fixture.reader().active_cut().unwrap().unwrap();
     fixture.replace_prompt(&name, "Point path after restart");
     fixture.publish_point(&recovered);
+}
+
+#[test]
+fn idle_reclamation_obeys_the_history_byte_reservation() {
+    let mut fixture = Fixture::new(1);
+    let writer = Store::open_index(&fixture.state, store::Index::Certified).unwrap();
+    writer.db.execute("UPDATE meta SET revision=80 WHERE id=1", []).unwrap();
+    drop(writer);
+    fixture.publish(0);
+    let mut writer = Store::open_index(&fixture.state, store::Index::Certified).unwrap();
+    let tx = writer.db.transaction().unwrap();
+    let seed = "a".repeat((256 << 10) - "retired".len() - "stamp".len() - 64);
+    for rev in 1..=64 {
+        tx.execute(
+            "INSERT INTO point_versions VALUES(?1,1,'retired',?2,?3,'stamp',262144)",
+            params![rev, rev - 1, seed],
+        ).unwrap();
+    }
+    tx.commit().unwrap();
+    assert!(!point::reserve(&writer, 1024).unwrap());
+    drop(writer);
+    let step = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
+    assert!(step.complete && step.published_cut.is_none());
+    let reader = fixture.reader();
+    let bytes: i64 = reader.db.query_row("SELECT bytes FROM point_history", [], |row| row.get(0)).unwrap();
+    assert!((1..=512 << 10).contains(&((16 << 20) - bytes)));
+    assert!(point::reserve(&reader, 1024).unwrap());
+}
+
+#[test]
+fn missing_manifest_or_active_replacement_row_is_a_hard_watch_error() {
+    for remove_manifest in [false, true] {
+        let mut fixture = Fixture::new(2);
+        fixture.publish(0);
+        let original = fixture.reader().active_cut().unwrap().unwrap();
+        let name = fixture.names.iter().next().unwrap().clone();
+        fixture.replace_prompt(&name, "A new saved prompt");
+        let current = fixture.publish_point(&original);
+        let db = Connection::open(fixture.index_path()).unwrap();
+        let diagnostic = if remove_manifest {
+            db.execute("DELETE FROM point_cuts WHERE position=0", []).unwrap();
+            "certificate slot is missing"
+        } else {
+            db.execute(
+                "DELETE FROM snapshots WHERE generation=?1 AND source=(SELECT overlay FROM point_cuts WHERE position=1)",
+                [current.generation],
+            ).unwrap();
+            "active display replacement row is missing"
+        };
+        let error = WatchCut::observe(&fixture.state).err().unwrap();
+        assert!(error.to_string().contains(diagnostic), "{error}");
+        assert!(!publication_pending(&error));
+    }
 }
 
 #[test]

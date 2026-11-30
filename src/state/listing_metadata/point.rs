@@ -33,6 +33,24 @@ pub(super) fn retired_through(store: &Store) -> anyhow::Result<i64> {
     Ok(store.db.query_row("SELECT retired_through FROM point_history WHERE id=1", [], |row| row.get(0))?)
 }
 
+pub(super) fn verify_active_row(store: &Store, cut: &Cut) -> anyhow::Result<()> {
+    if !published(store, cut)? {
+        return Ok(());
+    }
+    let intact: bool = store.db.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM point_cuts p
+          WHERE p.position=1 AND p.epoch=?1 AND p.generation=?2
+          AND NOT EXISTS(SELECT 1 FROM snapshots s JOIN sources source ON source.source=s.source
+             WHERE s.generation=p.generation AND s.source=p.overlay
+               AND source.revision=?3 AND source.tombstone=0 AND source.issue IS NULL
+               AND source.seed=s.seed AND source.stamp=s.stamp))",
+        params![cut.epoch, cut.generation, cut.high_water],
+        |row| row.get(0),
+    )?;
+    anyhow::ensure!(intact, "The active display replacement row is missing");
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 pub(super) fn initialize(store: &Store) -> anyhow::Result<()> {
     if store.index != store::Index::Certified || available(store)? {
@@ -42,10 +60,11 @@ pub(super) fn initialize(store: &Store) -> anyhow::Result<()> {
     tx.execute_batch(
         "CREATE TABLE point_cuts(position INTEGER PRIMARY KEY CHECK(position IN(0,1)),
            epoch TEXT NOT NULL,generation INTEGER NOT NULL,revision INTEGER NOT NULL,
-           slot INTEGER NOT NULL CHECK(slot BETWEEN 0 AND 2),overlay TEXT);
+           slot INTEGER NOT NULL UNIQUE CHECK(slot BETWEEN 0 AND 2),overlay TEXT,
+           UNIQUE(epoch,generation,revision));
          CREATE TABLE point_history(id INTEGER PRIMARY KEY CHECK(id=1),retired_through INTEGER NOT NULL,
-           items INTEGER NOT NULL,bytes INTEGER NOT NULL);
-         INSERT INTO point_history VALUES(1,0,0,0);
+           items INTEGER NOT NULL,bytes INTEGER NOT NULL,bound INTEGER NOT NULL CHECK(bound IN(0,1)));
+         INSERT INTO point_history VALUES(1,0,0,0,0);
          CREATE TABLE point_versions(until_revision INTEGER PRIMARY KEY,generation INTEGER NOT NULL,
            source TEXT NOT NULL,from_revision INTEGER NOT NULL,
            seed TEXT NOT NULL,stamp TEXT NOT NULL,bytes INTEGER NOT NULL,
@@ -69,13 +88,45 @@ pub(super) fn certificate_slot(store: &Store, cut: &Cut) -> anyhow::Result<usize
     if !available(store)? {
         return Ok(0);
     }
-    let slot = store.db.query_row(
+    let slot: Option<usize> = store.db.query_row(
         "SELECT slot FROM point_cuts WHERE epoch=?1 AND generation=?2 AND revision=?3",
         params![cut.epoch, cut.generation, cut.high_water],
         |row| row.get(0),
-    ).optional()?.unwrap_or(0);
-    anyhow::ensure!(slot < CERTIFICATES.len(), "Invalid listing certificate slot");
-    Ok(slot)
+    ).optional()?;
+    if let Some(slot) = slot {
+        anyhow::ensure!(slot < CERTIFICATES.len(), "Invalid listing certificate slot");
+        return Ok(slot);
+    }
+    let bound: bool = store.db.query_row("SELECT bound FROM point_history WHERE id=1", [], |row| row.get(0))?;
+    anyhow::ensure!(!bound, "The advertised Watch listing certificate slot is missing");
+    // The existing certified index can still have a pre-migration cut.
+    Ok(0)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn unbind(store: &Store) -> anyhow::Result<()> {
+    if available(store)? {
+        store.db.execute("DELETE FROM point_cuts", [])?;
+        store.db.execute(
+            "UPDATE point_history SET bound=0,
+             retired_through=max(retired_through,(SELECT revision FROM meta WHERE id=1)) WHERE id=1",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn committed_slots(store: &Store, active: &Cut) -> anyhow::Result<[bool; 3]> {
+    let mut retained = [false; 3];
+    retained[certificate_slot(store, active)?] = true;
+    let mut query = store.db.prepare("SELECT slot FROM point_cuts WHERE epoch=?1")?;
+    for slot in query.query_map([&active.epoch], |row| row.get::<_, usize>(0))? {
+        let slot = slot?;
+        anyhow::ensure!(slot < retained.len(), "Invalid listing certificate slot");
+        retained[slot] = true;
+    }
+    Ok(retained)
 }
 
 /// Select the spare certificate slot and stage the corresponding SQLite
@@ -121,7 +172,7 @@ pub(super) fn retain(
     )?;
     let floor = previous.map_or(cut.high_water, |cut| cut.high_water);
     store.db.execute(
-        "UPDATE point_history SET retired_through=max(retired_through,?1) WHERE id=1",
+        "UPDATE point_history SET retired_through=max(retired_through,?1),bound=1 WHERE id=1",
         [floor],
     )?;
     Ok(slot)

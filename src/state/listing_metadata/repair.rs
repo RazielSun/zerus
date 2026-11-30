@@ -724,6 +724,7 @@ impl Background {
             )?;
             #[cfg(target_os = "linux")]
             {
+                point::unbind(&store)?;
                 reset.execute("DELETE FROM source_changes", [])?;
                 reset.execute(
                     "UPDATE source_change_state SET floor=(SELECT revision FROM meta WHERE id=1) WHERE id=1",
@@ -735,6 +736,8 @@ impl Background {
         }
         let index = (epoch, store.object()?);
         if self.index.as_ref() != Some(&index) {
+            #[cfg(target_os = "linux")]
+            store.discard_staged(&coverage)?;
             self.reset_feed();
             self.changes = match changes::Changes::new(&store.root.path) {
                 Ok(changes) => changes,

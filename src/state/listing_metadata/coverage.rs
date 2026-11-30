@@ -123,6 +123,7 @@ impl Store {
             // The certificate is published separately from the SQLite cut.
             return Ok(false);
         };
+        point::verify_active_row(self, cut)?;
         Ok(witness.cut == *cut
             && witness.canonical.as_ref().is_some_and(|state| !state.pending)
             && self.read_canonical_writes()? == witness.canonical)
@@ -178,6 +179,38 @@ impl Store {
             }
             Err(error) => Err(error.into()),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn discard_staged(&self, directory: &Directory) -> anyhow::Result<()> {
+        if !point::available(self)? {
+            return Ok(());
+        }
+        let Some(active) = self.active_cut()? else { return Ok(()) };
+        let retained = point::committed_slots(self, &active)?;
+        for (name, referenced) in point::CERTIFICATES.into_iter().zip(retained) {
+            if referenced {
+                continue;
+            }
+            let Some(mut file) = checked(directory.read_private_optional(name))? else { continue };
+            let identity = crate::platform::FileIdentity::of(&file)?;
+            let mut bytes = Vec::new();
+            (&mut file).take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+            let Ok(candidate) = serde_json::from_slice::<Witness>(&bytes) else { continue };
+            if bytes.len() as u64 > MAX_BYTES || candidate.cut.database != active.database
+                || candidate.cut.epoch != active.epoch
+                || (candidate.cut.generation, candidate.cut.high_water) <= (active.generation, active.high_water)
+            {
+                continue;
+            }
+            self.verify()?;
+            checked(directory.verify())?;
+            anyhow::ensure!(checked(directory.private_file_metadata(name))?.is_some_and(|(current, _)| current == identity),
+                "Staged display certificate changed");
+            std::fs::remove_file(directory.path.join(name))?;
+            crate::platform::sync_dir(&directory.path)?;
+        }
+        Ok(())
     }
 
     pub fn certify(
