@@ -864,8 +864,31 @@ mod tests {
         assert!(fresh.created);
         let fresh_path = fresh.path.clone();
         let original_path = fresh_path.with_extension("original");
-        std::fs::rename(&fresh_path, &original_path).unwrap();
-        std::fs::write(&fresh_path, "replacement").unwrap();
+        #[cfg(windows)]
+        {
+            // The parent pin denies path-based rename sharing. Move the exact
+            // private leaf by handle and publish the replacement under that pin.
+            let reader = fresh.directory.read_private(&fresh.name).unwrap();
+            assert_eq!(
+                regular_stamp(&reader, Instant::now() + IO_TIME).unwrap(),
+                fresh.identity
+            );
+            let moved = fresh
+                .directory
+                .move_private_for_fault(
+                    &reader,
+                    &fresh.name,
+                    original_path.file_name().unwrap().to_str().unwrap(),
+                )
+                .unwrap();
+            fresh.directory.write_new(&fresh.name, b"replacement").unwrap();
+            moved.verify_replacement().unwrap();
+        }
+        #[cfg(unix)]
+        {
+            std::fs::rename(&fresh_path, &original_path).unwrap();
+            std::fs::write(&fresh_path, "replacement").unwrap();
+        }
         fresh.remove_own();
         assert_eq!(std::fs::read(&fresh_path).unwrap(), b"replacement");
         assert_eq!(std::fs::read(&original_path).unwrap(), b"{\"turn\":1}\n");
