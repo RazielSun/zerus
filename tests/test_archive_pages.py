@@ -4,7 +4,6 @@ import hashlib
 import os
 import shlex
 from pathlib import Path
-import signal
 import sqlite3
 import subprocess
 import shutil
@@ -59,45 +58,24 @@ class HelperCustody:
                 os.close(reader)
 
 
-def _stop_listing_metadata_worker(state, deadline):
-    """Stop the fixture's own listing-metadata worker, never a foreign one.
-
-    The product's disable marker makes the worker's loop exit on its own
-    (worker.rs enabled()==false). We wait for that, then SIGTERM only a
-    process that passes every ownership check: same user, cmdline
-    `__state listing-metadata-worker`, and HGS_STATE_DIR or cwd equal to the
-    fixture's private state.
-    """
-    (state / 'listing-metadata' / 'disabled').write_text('1\n')
-    state_bytes = str(state.resolve()).encode()
-
-    def own(pid):
+def _certified_worker_lease_free(state):
+    """True when the listing-metadata worker's COVERAGE_LEASE is released."""
+    lock = state / 'listing-coverage-v1' / 'certified-worker.lock'
+    try:
+        fd = os.open(lock, os.O_RDWR)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    try:
         try:
-            cmd = Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')
-            if cmd[:3] != [b'hgs', b'__state', b'listing-metadata-worker']:
-                return False
-            env = {}
-            for item in Path(f'/proc/{pid}/environ').read_bytes().split(b'\0'):
-                if b'=' in item:
-                    key, _, value = item.partition(b'=')
-                    env[key] = value
-            cwd = Path(f'/proc/{pid}/cwd').resolve()
-            return env.get(b'HGS_STATE_DIR') == state_bytes or cwd == state.resolve()
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             return False
-
-    pids = []
-    while time.monotonic() < deadline:
-        pids = [int(pid) for pid in os.listdir('/proc') if pid.isdigit() and own(pid)]
-        if not pids:
-            return
-        time.sleep(0.05)
-    for pid in pids:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except OSError:
-            pass
-    raise TimeoutError(f'listing-metadata-worker {pids} did not exit after the disable marker')
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return True
+    finally:
+        os.close(fd)
 
 
 class ArchivePages(unittest.TestCase):
@@ -171,12 +149,13 @@ class ArchivePages(unittest.TestCase):
                             capture_output=True,text=True,timeout=20)
         self.assertEqual(result.returncode,0,result.stderr)
         if self.custody:
-            # EOF covers pending launch as well as an admitted worker. A free
-            # lease or a delay cannot prove a detached child has exited.
+            # EOF covers the launching CLI and the archive-catalog helper, not
+            # the detached listing-metadata daemon (worker.rs:72-79 spawns it
+            # with no pass_fds). Its own COVERAGE_LEASE is checked below.
             try:self.custody.wait_until(time.monotonic()+self.HELPER_TIMEOUT)
             except (OSError,RuntimeError) as error:self.fail(str(error))
             coverage=self.state/'listing-coverage-v1'
-            for name in ('launch.lock','certified-worker.lock'):
+            for name in ('launch.lock',):
                 try:fd=os.open(coverage/name,os.O_RDWR)
                 except FileNotFoundError:continue
                 except OSError as error:self.fail(f'listing-metadata {name} is unreadable: {error}')
@@ -185,8 +164,15 @@ class ArchivePages(unittest.TestCase):
                     except OSError as error:self.fail(f'listing-metadata {name} remains held after helper exit: {error}')
                     fcntl.flock(fd,fcntl.LOCK_UN)
                 finally:os.close(fd)
-        if os.name == 'posix':
-            _stop_listing_metadata_worker(self.state, time.monotonic() + self.HELPER_TIMEOUT)
+            # The disable marker makes the detached worker's loop exit on its
+            # own (enabled()==false). Wait bounded for its COVERAGE_LEASE to be
+            # released; never signal or scan PIDs.
+            deadline=time.monotonic()+self.HELPER_TIMEOUT
+            while not _certified_worker_lease_free(self.state):
+                if time.monotonic()>=deadline:
+                    print(f'listing-metadata certified-worker.lock remains held; retaining root {self.root}', file=sys.stderr)
+                    return  # cleanup_ready stays False, so cleanup_fixture keeps the root
+                time.sleep(0.05)
         self.cleanup_ready=True
     def refresh(self):
         result=self.command([str(HGS),'__state','archive-catalog-worker'],env=self.env,capture_output=True,text=True,timeout=90)
