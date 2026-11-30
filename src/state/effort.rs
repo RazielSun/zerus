@@ -1091,21 +1091,31 @@ fn cursor(record: &Value) -> Result<backend::PaneInfo> {
     )
 }
 
+const PICKER_REACTION_TIMEOUT: Duration = Duration::from_secs(2);
+const PICKER_TIMEOUT: &str = "provider did not confirm the expected change; inspect Terminal";
+
 fn wait_until<T>(read: impl FnMut() -> Result<Option<T>>) -> Result<T> {
-    wait_until_for(Duration::from_secs(2), read)
+    wait_until_for(PICKER_REACTION_TIMEOUT, read)
 }
 
-fn wait_until_for<T>(timeout: Duration, mut read: impl FnMut() -> Result<Option<T>>) -> Result<T> {
-    let deadline = Instant::now() + timeout;
+fn picker_observation_deadline(deadline: Instant) -> Result<Instant> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let deadline = picker_scope::deadline(deadline)?;
+    Ok(deadline)
+}
+
+fn wait_until_for<T>(timeout: Duration, read: impl FnMut() -> Result<Option<T>>) -> Result<T> {
+    wait_until_deadline(picker_observation_deadline(Instant::now() + timeout)?, read)
+}
+
+fn wait_until_deadline<T>(deadline: Instant, mut read: impl FnMut() -> Result<Option<T>>) -> Result<T> {
     loop {
         if let Some(value) = read()? {
             reacted();
             return Ok(value);
         }
         if Instant::now() >= deadline {
-            return Err("provider did not confirm the expected change; inspect Terminal".into());
+            return Err(PICKER_TIMEOUT.into());
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -1212,6 +1222,36 @@ fn kimi_command_ready(record: &Value) -> Result<bool> {
         && row.chars().skip(12).collect::<String>().trim() == "│")
 }
 
+fn open_kimi_effort_picker(
+    mut observe: impl FnMut() -> Result<Option<Value>>,
+    enter: impl FnOnce(&Value) -> Result<()>,
+    now: impl Fn() -> Instant,
+) -> Result<()> {
+    let deadline = picker_observation_deadline(now() + PICKER_REACTION_TIMEOUT)?;
+    let check_deadline = || {
+        if now() < deadline { Ok(()) } else { Err(PICKER_TIMEOUT.to_owned()) }
+    };
+    let record = wait_until_deadline(deadline, || {
+        check_deadline()?;
+        let first = observe()?;
+        if first.is_some() {
+            reacted();
+        }
+        check_deadline()?;
+        if first.is_none() {
+            return Ok(None);
+        }
+        // Kimi can redraw the composer as its completion menu settles.
+        // Recheck the exact command with a fresh terminal guard.
+        // A missed frame remains pending within the original deadline.
+        let fresh = observe()?;
+        check_deadline()?;
+        Ok(fresh)
+    })?;
+    check_deadline()?;
+    enter(&record)
+}
+
 fn kimi_effort_confirmation(screen: &str, from: &str, to: &str) -> bool {
     let title = format!("Switch effort from {from} to {to}?");
     let lines: Vec<_> = screen.lines().map(str::trim).filter(|s| !s.is_empty()).collect();
@@ -1239,15 +1279,14 @@ fn kimi_change(name: &str, request: &Request, current: &Settings) -> Result<()> 
     }
     sent_keys();
     backend::current().send(string(&record, "pane"), &[backend::Key::Literal("/effort")])?;
-    wait_until(|| {
-        let record = checked(name, request, false)?;
-        Ok(kimi_command_ready(&record)?.then_some(()))
-    })?;
-    let record = checked(name, request, false)?;
-    if !kimi_command_ready(&record)? {
-        return Err("terminal changed before opening effort picker".into());
-    }
-    send_key(&record, "Enter")?;
+    open_kimi_effort_picker(
+        || {
+            let record = checked(name, request, false)?;
+            Ok(kimi_command_ready(&record)?.then_some(record))
+        },
+        |record| send_key(record, "Enter"),
+        Instant::now,
+    )?;
     let (levels, mut index) = wait_until(|| {
         let record = checked(name, request, false)?;
         Ok(kimi_picker(&capture(&record)?))
@@ -2743,6 +2782,77 @@ mod tests {
 
     fn kimi_model_row(screen: &str) -> Option<String> {
         kimi_model_list(screen).map(|list| list.selected().raw.clone())
+    }
+
+    #[test]
+    fn kimi_command_wait_keeps_a_redraw_pending_until_a_fresh_recheck() {
+        let mut frames = [
+            Some(json!("first frame")),
+            None,
+            Some(json!("settled frame")),
+            Some(json!("verified frame")),
+        ]
+        .into_iter();
+        let mut entered = None;
+        open_kimi_effort_picker(
+            || Ok(frames.next().expect("unexpected observation")),
+            |record| {
+                entered = Some(record.clone());
+                Ok(())
+            },
+            Instant::now,
+        )
+        .unwrap();
+        assert_eq!(entered, Some(json!("verified frame")));
+        assert!(frames.next().is_none());
+    }
+
+    #[test]
+    fn kimi_command_wait_propagates_a_fresh_guard_refusal() {
+        let mut frames = [
+            Ok(Some(json!("first frame"))),
+            Err("terminal ownership changed".into()),
+        ]
+        .into_iter();
+        assert_eq!(
+            open_kimi_effort_picker(
+                || frames.next().expect("unexpected observation"),
+                |_| panic!("ownership refusal admitted Enter"),
+                Instant::now,
+            )
+            .unwrap_err(),
+            "terminal ownership changed"
+        );
+        assert!(frames.next().is_none());
+    }
+
+    #[test]
+    fn kimi_command_wait_refuses_enter_when_either_frame_crosses_its_deadline() {
+        use std::cell::Cell;
+
+        for late_read in [1, 2] {
+            let start = Instant::now();
+            let clock = Cell::new(start);
+            let mut reads = 0;
+            let mut enters = 0;
+            let result = open_kimi_effort_picker(
+                || {
+                    reads += 1;
+                    if reads == late_read {
+                        clock.set(start + PICKER_REACTION_TIMEOUT + Duration::from_millis(50));
+                    }
+                    Ok(Some(json!("exact command frame")))
+                },
+                |_| {
+                    enters += 1;
+                    Ok(())
+                },
+                || clock.get(),
+            );
+            assert_eq!(result.unwrap_err(), PICKER_TIMEOUT);
+            assert_eq!(reads, late_read, "another read started after expiry");
+            assert_eq!(enters, 0, "a late frame admitted Enter");
+        }
     }
 
     /// #1317 R6: a failed settings receipt writes the previous record back
