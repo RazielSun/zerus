@@ -154,6 +154,10 @@ pub(in crate::state) fn entry() -> Result<i32> {
         let mut compatibility = None;
         let mut reconciliation = reconcile::Reconcile::default();
         let mut last_state = String::new();
+        let mut cloned_rows = std::env::var_os("ZERUS_WATCH_PROFILE").map(|_| {
+            eprintln!("ZERUS_LISTING_CLONED_ROWS=0");
+            0usize
+        });
         loop {
             checked(root.verify())?;
             checked(coverage.verify())?;
@@ -176,6 +180,12 @@ pub(in crate::state) fn entry() -> Result<i32> {
                             && stats.seed_bytes <= 512 << 10,
                         "Metadata worker step exceeded its bound"
                     );
+                    if stats.cloned_rows != 0 {
+                        if let Some(total) = &mut cloned_rows {
+                            *total = total.saturating_add(stats.cloned_rows);
+                            eprintln!("ZERUS_LISTING_CLONED_ROWS={total}");
+                        }
+                    }
                     let state = if stats.complete {
                         "ready"
                     } else if stats.done {

@@ -20,6 +20,7 @@ pub(in crate::state) struct Stats {
     pub entries: usize,
     pub bytes: usize,
     pub rows: usize,
+    pub cloned_rows: usize,
     pub seed_bytes: usize,
     pub done: bool,
     pub complete: bool,
@@ -860,6 +861,7 @@ impl Background {
                             s.after = source;
                             stats.entries += 1;
                             stats.rows += 1;
+                            stats.cloned_rows += 1;
                         }
                         if !found && stats.rows < STEP_ROWS && Instant::now() < until {
                             s.phase = 5;
