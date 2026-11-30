@@ -215,6 +215,9 @@ impl Reader {
         self.page_limit(cursor, ROWS)
     }
     pub(super) fn page_limit(&self, cursor: Option<&Cursor>, limit: usize) -> anyhow::Result<Page> {
+        if let Some(active) = self.0.active_cut()? {
+            point::verify_active_row(&self.0, &active)?;
+        }
         let mut page = self.0.page_limit(cursor, limit)?;
         // The retained RO transaction pins generation data, not current readiness.
         // Read current metadata separately without taking the publisher gate.

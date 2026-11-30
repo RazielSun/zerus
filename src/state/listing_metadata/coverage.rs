@@ -50,10 +50,15 @@ impl Store {
     /// touching a binding. A certified companion must see those reservations
     /// even when its own change feed has yet to observe the binding.
     pub fn canonical_writes(&self) -> anyhow::Result<Option<CanonicalWrites>> {
-        // A fault in the shared database cannot authorize recovering or
-        // replacing the companion database.
-        self.read_canonical_writes()
-            .map_err(|error| anyhow::anyhow!("Shared listing write fence is unavailable: {error}"))
+        // A cold shared index can still settle within the listing retry.
+        // Shared database faults cannot authorize companion recovery.
+        self.read_canonical_writes().map_err(|error| {
+            if error.is::<PublicationPending>() {
+                error
+            } else {
+                anyhow::anyhow!("Shared listing write fence is unavailable: {error}")
+            }
+        })
     }
 
     fn read_canonical_writes(&self) -> anyhow::Result<Option<CanonicalWrites>> {
@@ -109,6 +114,10 @@ impl Store {
         );
         let witnessed = serde_json::from_slice(&bytes)?;
         checked(directory.verify())?;
+        // A certificate can cover a point publication only while its
+        // replacement row still exists. Repair uses this same witness before
+        // it can reuse the active cut as a base.
+        point::verify_active_row(self, cut)?;
         Ok(Some(witnessed))
     }
 
@@ -123,7 +132,6 @@ impl Store {
             // The certificate is published separately from the SQLite cut.
             return Ok(false);
         };
-        point::verify_active_row(self, cut)?;
         Ok(witness.cut == *cut
             && witness.canonical.as_ref().is_some_and(|state| !state.pending)
             && self.read_canonical_writes()? == witness.canonical)

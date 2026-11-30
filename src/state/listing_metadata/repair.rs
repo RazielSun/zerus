@@ -590,6 +590,8 @@ fn try_point(
     let Some(canonical) = store.point_fence(&cut, &key, &stamp)? else { return Ok(false) };
     let next = revision.checked_add(1).ok_or_else(|| anyhow::anyhow!("Display revision is exhausted"))?;
     let tx = store.db.unchecked_transaction()?;
+    // Keep the base proof in the same SQLite view as the replacement.
+    point::verify_active_row(store, &cut)?;
     tx.execute(
         "INSERT INTO point_versions VALUES(?1,?2,?3,?4,?5,?6,?7)",
         params![next, cut.generation, key.0, from_revision, old_seed, old_stamp, charge],

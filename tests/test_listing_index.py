@@ -877,6 +877,82 @@ class ListingIndex(unittest.TestCase):
         self.assertIsNone(value['listing_page']['next_cursor'])
         self.assertEqual(len(value['sessions']),12)
 
+    def test_point_replacement_preserves_public_cursor_refusal_and_repairs_a_damaged_base(self):
+        import sqlite3
+        from contextlib import closing
+
+        records = [self.saved(number) for number in range(3)]
+        directory = self.state / 'listing-metadata'
+        index = directory / 'certified/index.sqlite3'
+        ls = ('ls', '--json', '--local', '--no-archives')
+        paged = ('--paged', '--page-size', '1')
+
+        def active():
+            with closing(sqlite3.connect(index)) as database:
+                return database.execute(
+                    'SELECT m.epoch,m.generation,g.high_water FROM meta m JOIN generations g '
+                    'ON g.generation=m.generation WHERE m.ready=1 AND g.complete=1'
+                ).fetchone()
+
+        def published_after(previous):
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                current = active()
+                if current is not None and current != previous:
+                    return current
+                time.sleep(.02)
+            self.fail('the private worker did not publish a successor cut')
+
+        def replace_prompt(entry, prompt):
+            record, path = entry
+            record['prompt'] = prompt
+            temporary = path.parent / '.fixture-replacement'
+            temporary.write_text(json.dumps(record))
+            temporary.replace(path)
+
+        self.ready()
+        page = self.complete(*paged)['listing_page']
+        original = active()
+        self.assertEqual(page['generation'], original[1])
+        cursor = page['next_cursor']
+        self.assertIsNotNone(cursor)
+        replace_prompt(records[0], 'First saved replacement')
+        first = published_after(original)
+        self.assertEqual(first, (*original[:2], original[2] + 1))
+
+        # Hold the worker out of the precisely damaged cut until public ls
+        # has read it. Its resident feed still observes the second replace.
+        with (directory / 'writer.lock').open('rb') as gate:
+            fcntl.flock(gate, fcntl.LOCK_EX)
+            with closing(sqlite3.connect(index)) as database, database:
+                self.assertEqual(database.execute(
+                    'SELECT epoch,generation,revision FROM point_cuts WHERE position=1'
+                ).fetchone(), original)
+                stale = self.call(*ls, *paged, '--cursor', cursor)
+                self.assertNotEqual(stale.returncode, 0)
+                self.assertEqual(stale.stdout, '')
+                self.assertIn('building, stale or unavailable', stale.stderr)
+                self.assertEqual(database.execute(
+                    'DELETE FROM snapshots WHERE generation=? AND source=?',
+                    (first[1], records[0][1].name)
+                ).rowcount, 1)
+
+            damaged = self.call(*ls)
+            replace_prompt(records[1], 'Second saved replacement')
+
+        rebuilt = published_after(first)
+        complete = self.complete()
+        with self.subTest(boundary='public read'):
+            self.assertNotEqual(damaged.returncode, 0, 'public ls admitted an incomplete cut')
+            self.assertEqual(damaged.stdout, '')
+            self.assertIn('The active display replacement row is missing', damaged.stderr)
+        with self.subTest(boundary='second-source publication'):
+            self.assertNotEqual(rebuilt[0], first[0], 'point publication reused the damaged epoch')
+            self.assertEqual(
+                {row['name']: row['prompt'] for row in complete['sessions']},
+                {record['name']: record['prompt'] for record, _ in records},
+            )
+
     def test_worker_coalesces_releases_native_fds_and_resumes_after_crash(self):
         self.saved(1)
         directory=self.state/'listing-metadata';directory.mkdir(mode=0o700)

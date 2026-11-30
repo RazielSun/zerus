@@ -529,6 +529,14 @@ fn idle_reclamation_obeys_the_history_byte_reservation() {
 }
 
 #[test]
+fn cold_shared_write_fence_preserves_publication_pending() {
+    let fixture = Fixture::new(0);
+    drop(Store::open_index(&fixture.state, store::Index::Certified).unwrap());
+    let error = pages::Reader::open_certified(&fixture.state).err().unwrap();
+    assert!(error.is::<PublicationPending>(), "{error}");
+}
+
+#[test]
 fn missing_manifest_or_active_replacement_row_is_a_hard_watch_error() {
     for remove_manifest in [false, true] {
         let mut fixture = Fixture::new(2);
