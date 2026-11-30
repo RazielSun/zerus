@@ -12,6 +12,7 @@ Session names look like provider/project/tag. [@h] marks an optional @alias.
   hgs guide wait              wait for a result another session owes you
   hgs guide advisor           consult your assigned Advisor
   hgs guide launch            start a session, here or on a peer
+  hgs guide delegate          another model
   hgs guide stop              interrupt, pause, kill or archive
   hgs guide tasks             the project's task list: file, report, send
   hgs guide team              your part in an Agent Teams team
@@ -35,4 +36,4 @@ Rules
   the person asks. Prefer pause.
 - Retire finished sub-sessions you started. See hgs guide stop.
 - An older peer may lack a command: check hgs @alias -h first.
-- Contracts: docs/reference.md and docs/agent-coordination.md (Zerus repository).
+- Contracts: docs/reference.md and docs/agent-coordination.md (Zerus repo).
