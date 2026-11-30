@@ -2929,6 +2929,7 @@ fn submit_core(
     // Any input from anyone ends the person turn; the person's own next
     // message starts a new one at its own prompt (zerus-46l1q).
     super::person_turn::end(&mut record);
+    let previous_codex_input = journal::codex_busy::previous_input(&record, &receipt);
     record["input_pending_at"] = json!(submitted_at);
     // Clear input reads this send's receipt to tell an input still in its proof
     // window from one left uncertain or stuck (zerus-wkj9l.1).
@@ -3080,19 +3081,34 @@ fn submit_core(
         let codex_activity = matches!(origin, Origin::Person)
             .then(|| acceptance::codex_terminal::BeforeEnter::capture(&record))
             .flatten();
+        let cutoff = now();
+        let mut deferred = codex_activity.as_ref().and_then(|witness| witness.deferred(cutoff));
+        let fenced = string(&record, "agent") == "codex"
+            && journal::codex_busy::fence_before_enter(
+                &record, &receipt, cutoff, deferred.as_ref(), previous_codex_input.as_ref(),
+            )
+                .unwrap_or(false);
         let enter_clock = std::time::Instant::now();
         let enter_at = now();
+        if let Some(witness) = &mut deferred {
+            witness.enter_at = enter_at;
+        }
         terminal.send(pane, &[backend::Key::Named("Enter")])?;
         if !native {
             if let Some(mut witness) = codex_activity {
                 if let Some(turn) = witness.turn_after(enter_at, enter_clock) {
                     receipt["codex_terminal_turn_id"] = turn;
-                } else if let Some(turn) = witness.active_turn().cloned() {
+                } else if let Some(turn) = witness.active_turn().filter(|_| fenced).cloned() {
                     codex_append = Some((witness, turn, enter_at, enter_clock));
                 }
             }
             receipt["status"] = json!("submitted");
             receipt_index::persist(&receipt_path, &receipt)?;
+            if codex_append.is_some() && !deferred.as_ref().is_some_and(|witness| {
+                journal::codex_busy::remember(&record, &receipt, witness).unwrap_or(false)
+            }) {
+                codex_append = None;
+            }
         }
         Ok(())
     })();
