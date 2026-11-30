@@ -1113,13 +1113,16 @@ function hideProvenClaudeCopies(items: TranscriptItem[], events: readonly Activi
   scope?: OutboxIdentity): TranscriptItem[] {
   const run = summary?.run_id, conversation = summary?.conversation_id;
   if (typeof run !== "string" || !run || typeof conversation !== "string" || !conversation
-    || (scope && (scope.run_id !== run || scope.conversation_id !== conversation))) return items;
+    || (scope && (typeof scope.run_id !== "string" || !scope.run_id || scope.conversation_id !== conversation))) return items;
+  // A resumed conversation keeps its journal and can retain the outgoing
+  // row. The receipt and prompt must agree on their original run.
   const claims = local.flatMap(row => row.claude_native_input && row.status === "sent" && !row.uncertain
-    && !row.source && !row.attachments.length && row.run_id === run && row.conversation_id === conversation
+    && !row.source && !row.attachments.length && typeof row.run_id === "string" && row.run_id
+    && row.conversation_id === conversation
     ? [{ row, ...row.claude_native_input }] : []);
   if (!claims.length) return items;
   const prompts = events.filter(event => event.type === "UserPromptSubmit" && ordinaryTurn(event)
-    && !childEvent(event) && event.run_id === run && event.conversation_id === conversation);
+    && !childEvent(event) && event.conversation_id === conversation);
   const bodies = Array.isArray(summary?.user_message_bodies)
     ? (summary.user_message_bodies as ActivityEvent[]).filter(body => body.type === "UserMessageBody"
       && body.source === "claude_transcript" && ordinaryTurn(body) && !childEvent(body)
@@ -1138,7 +1141,7 @@ function hideProvenClaudeCopies(items: TranscriptItem[], events: readonly Activi
       : (!event.source || event.source === "journal") && event.claude_prompt_id === prompt);
     if (matches.length !== 1) continue;
     const [event] = matches;
-    if (event.claude_outbox_request_id || event.activity_display_key) continue;
+    if (event.run_id !== row.run_id || event.claude_outbox_request_id || event.activity_display_key) continue;
     if (event.source === "claude_transcript"
       ? event.message_id !== uuid || (event.claude_prompt_id !== undefined && event.claude_prompt_id !== prompt)
       : !exactBody) continue;
