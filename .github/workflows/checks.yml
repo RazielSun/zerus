@@ -1601,21 +1601,24 @@ jobs:
           mkdir -p artifacts/test-results
           cargo +1.100.1 clippy --locked --all-targets -- -D warnings 2>&1 | tee artifacts/test-results/clippy.log
       - name: Root unit tests (notification module excluded)
+        id: root-tests
         run: |
           mkdir -p artifacts/test-results
           cargo test --locked -- --skip desktop::notifications::windows::native::tests </dev/null 2>&1 \
             | tee artifacts/test-results/rust.log
       - name: Windows notification tests (isolated process)
+        if: ${{ !cancelled() && steps.root-tests.conclusion != 'skipped' }}
         run: |
           mkdir -p artifacts/test-results
           set +e
           cargo test --locked --bin hgs desktop::notifications::windows::native::tests -- --nocapture </dev/null 2>&1 \
             | tee artifacts/test-results/notifications.log
           code=${PIPESTATUS[0]}
+          tee_code=${PIPESTATUS[1]}
           set -e
-          if [ "$code" -ne 0 ]; then
-            echo "NOTIFICATION_TESTS exit_code=$code last_started=$(grep -oE '^test [^ ]+' artifacts/test-results/notifications.log | tail -1 || true)"
-            exit "$code"
+          if [ "$code" -ne 0 ] || [ "$tee_code" -ne 0 ]; then
+            echo "NOTIFICATION_TESTS exit_code=$code tee_exit=$tee_code last_reported=$(grep -oE '^test [^ ]+' artifacts/test-results/notifications.log | tail -1 || true)"
+            exit "${code:-$tee_code}"
           fi
       - name: Windows connector filesystem contracts
         run: |

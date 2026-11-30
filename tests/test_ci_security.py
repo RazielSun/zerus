@@ -455,7 +455,8 @@ class WorkflowSecurityTests(unittest.TestCase):
         # crash cannot drop the other ~4,700 results. The skip and the separate
         # step stay paired: removing one without the other fails this guard.
         self.assertIn("cargo test --locked --bin hgs desktop::notifications::windows::native::tests -- --nocapture </dev/null", unit)
-        self.assertIn("NOTIFICATION_TESTS exit_code=$code last_started=", unit)
+        self.assertIn("!cancelled() && steps.root-tests.conclusion != 'skipped'", unit)
+        self.assertIn("NOTIFICATION_TESTS exit_code=$code tee_exit=$tee_code last_reported=", unit)
         self.assertIn("desktop::notifications::windows::native::tests", unit)
         for line in ("name: windows-x86_64-${{ needs.source.outputs.commit }}",
                      "retention-days: ${{ github.event_name == 'schedule' && 3 || 7 }}",
