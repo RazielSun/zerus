@@ -17,7 +17,13 @@ impl std::fmt::Display for WatchIndexDisabled {
 
 impl std::error::Error for WatchIndexDisabled {}
 
-fn check_disable_marker(root: &Path) -> anyhow::Result<()> {
+impl WatchIndexDisabled {
+    pub(crate) fn observed(root: &Path) -> bool {
+        check_disable_marker(root).is_err_and(|error| error.is::<Self>())
+    }
+}
+
+pub(super) fn check_disable_marker(root: &Path) -> anyhow::Result<()> {
     match std::fs::symlink_metadata(root.join("listing-metadata/disabled")) {
         Ok(_) => Err(WatchIndexDisabled.into()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),

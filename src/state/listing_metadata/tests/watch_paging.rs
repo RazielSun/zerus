@@ -17,6 +17,14 @@ fn stream_fixture() {
     );
 }
 
+#[test]
+#[ignore = "private listing-index subprocess"]
+fn disable_index_fixture() {
+    assert!(std::env::var_os("ZERUS_WATCH_PAGING_FIXTURE").is_some());
+    let status = control::dispatch(&["disable".into(), "--json".into()]).unwrap();
+    assert_eq!(status["state"], "disabled");
+}
+
 struct Fixture {
     root: tempfile::TempDir,
     state: PathBuf,
@@ -122,21 +130,19 @@ impl Fixture {
         }
     }
 
-    fn stream(&self, point: &str) -> Stream {
+    fn command(&self, fixture: &str) -> Command {
         let mut command = Command::new(std::env::current_exe().unwrap());
         for (key, _) in std::env::vars_os() {
             if key.to_string_lossy().starts_with("HGS_") {
                 command.env_remove(key);
             }
         }
-        let mut child = command
-            .args([
-                "--exact",
-                "state::listing_metadata::tests::watch_paging::stream_fixture",
-                "--ignored",
-                "--quiet",
-                "--nocapture",
-            ])
+        command
+            .arg("--exact")
+            .arg(format!(
+                "state::listing_metadata::tests::watch_paging::{fixture}"
+            ))
+            .args(["--ignored", "--quiet", "--nocapture"])
             .env_remove("TMUX")
             .env_remove("TMUX_PANE")
             .env("HOME", self.root.path())
@@ -148,7 +154,13 @@ impl Fixture {
             .env("HGS_STATE_DIR", &self.state)
             .env("HGS_CONFIG_DIR", self.root.path().join("config"))
             .env("TMUX_TMPDIR", self.root.path().join("tmux"))
-            .env("ZERUS_WATCH_PAGING_FIXTURE", self.root.path())
+            .env("ZERUS_WATCH_PAGING_FIXTURE", self.root.path());
+        command
+    }
+
+    fn stream(&self, point: &str) -> Stream {
+        let mut child = self
+            .command("stream_fixture")
             .env("ZERUS_WATCH_PAGING_PAUSE", point)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -421,16 +433,42 @@ fn cold_missing_empty_busy_and_locked_observations_keep_one_stream() {
 
 #[test]
 fn disabled_index_during_continuation_switches_to_legacy_on_the_same_stream() {
+    for point in ["continuation", "canonical-writer"] {
+        let mut fixture = Fixture::new(ROWS);
+        fixture.publish(0);
+        fixture.write_gate("armed", "");
+        let mut stream = fixture.stream(point);
+        fixture.held(point, &mut stream);
+        fixture.remove_first_source();
+        fixture.add(ROWS);
+
+        let writer = fs::File::open(fixture.state.join(".lock")).unwrap();
+        fs2::FileExt::lock_exclusive(&writer).unwrap();
+        let disable = fixture.command("disable_index_fixture").output().unwrap();
+        assert!(
+            disable.status.success(),
+            "{}",
+            String::from_utf8_lossy(&disable.stderr)
+        );
+        stream.ping();
+        fixture.write_gate(&format!("{point}-release"), "");
+        stream.quiescent_through_pong();
+        drop(writer);
+        stream.snapshot(&fixture.names);
+    }
+}
+
+#[test]
+fn an_enabled_index_still_reports_a_held_canonical_writer() {
     let mut fixture = Fixture::new(ROWS);
     fixture.publish(0);
     fixture.write_gate("armed", "");
     let mut stream = fixture.stream("continuation");
     fixture.held("continuation", &mut stream);
-    storage::atomic(&fixture.state.join("listing-metadata/disabled"), "1\n").unwrap();
-    fixture.remove_first_source();
-    fixture.add(ROWS);
+    let writer = fs::File::open(fixture.state.join(".lock")).unwrap();
+    fs2::FileExt::lock_exclusive(&writer).unwrap();
     fixture.write_gate("continuation-release", "");
-    stream.snapshot(&fixture.names);
+    stream.listing_failure("waiting for the canonical writer");
 }
 
 #[test]

@@ -551,7 +551,11 @@ impl<'a> Watch<'a> {
                     self.source_revision = revision;
                 }
             }
-            Err(error) if self.indexed && error.is::<crate::state::WatchIndexDisabled>() => {
+            Err(error) if self.indexed && (
+                error.is::<crate::state::WatchIndexDisabled>()
+                    || crate::state::WatchIndexDisabled::observed(&self.root)
+            ) => {
+                // Disable can arrive during the bounded canonical writer wait.
                 self.listing_cost = now.elapsed();
                 self.update_mode(now);
                 self.schedule(now + DEBOUNCE);

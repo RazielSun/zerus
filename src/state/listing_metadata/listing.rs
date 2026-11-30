@@ -388,6 +388,13 @@ pub(in crate::state) fn merge(
             "Paged session listing needs an enabled qualified index on this computer"
         );
         let rename_free = query.watch.is_none() && indexed && !repair::rename_pending(&root)?;
+        if query.watch.is_some() {
+            watch::check_disable_marker(&root)?;
+            #[cfg(test)]
+            if query.cursor.is_some() {
+                watch::pause("canonical-writer", None)?;
+            }
+        }
         let _capture = checked(storage::lock_until(
             &root.join(".lock"),
             Instant::now() + Duration::from_millis(250),
