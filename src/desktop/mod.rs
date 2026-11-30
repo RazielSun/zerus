@@ -1338,6 +1338,14 @@ fn serve(config: &Config, location: Location, background_mode: bool) -> Result<(
                                 }
                             }
                         };
+                        if result["op"] == "automatic_approvals"
+                            && result["accepted"] == true
+                            && result["durable"] == true
+                        {
+                            // Publish the committed policy immediately after
+                            // queuing the response on the authenticated lane.
+                            heartbeat = Instant::now();
+                        }
                         frame(&epoch, seq, "response", result)
                     } else if hello.op == "request" {
                         let result = if hello.request.as_ref().is_some_and(|v| {
