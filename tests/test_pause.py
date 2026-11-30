@@ -25,6 +25,12 @@ import time
 import unittest
 from unittest import mock
 import uuid
+if os.name == 'posix':
+    import struct
+    import threading
+    import ctypes
+    import ctypes.util
+    import errno
 
 REPO = Path(__file__).resolve().parents[1]
 # The bounds of the report a missed stop deadline adds to its failure.
@@ -205,6 +211,70 @@ def signal_phase(phase):
             raise AssertionError("direct signal diagnostic source no longer matches AGENT")
         source = source.replace(before, after, 1)
     return source
+
+
+def _fd_holders(root):
+    """Read-only scan: (pid, cmdline, path) for any process holding a path
+    under root. Never signals and never mutates the tree."""
+    holders = []
+    for proc in os.listdir('/proc'):
+        if not proc.isdigit():
+            continue
+        pid = int(proc)
+        fd_dir = f'/proc/{pid}/fd'
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                target = os.readlink(f'{fd_dir}/{fd}')
+            except OSError:
+                continue
+            if str(root) in target:
+                try:
+                    cmdline = Path(f'/proc/{pid}/cmdline').read_bytes().replace(b'\0', b' ').decode(errors='replace')
+                except OSError:
+                    cmdline = '<unreadable>'
+                holders.append((pid, cmdline, target))
+    return holders
+
+
+def _inotify_watch(root):
+    """Background watcher recording IN_CREATE|IN_MODIFY|IN_DELETE|IN_CLOSE_WRITE
+    under root, with timestamps, for the sidecar create/remove race."""
+    libc = ctypes.CDLL(ctypes.util.find_library('c'), use_errno=True)
+    fd = libc.inotify_init1(0)
+    if fd < 0:
+        return None
+    wd = libc.inotify_add_watch(fd, str(root).encode(), 0x100 | 0x2 | 0x200 | 0x8)  # CREATE|MODIFY|DELETE|CLOSE_WRITE
+    if wd < 0:
+        os.close(fd)
+        return None
+    os.set_blocking(fd, False)
+    events = []
+    stop = threading.Event()
+    def run():
+        while not stop.is_set():
+            ready, _, _ = select.select([fd], [], [], 0.5)
+            if not ready:
+                continue
+            try:
+                data = os.read(fd, 65536)
+            except OSError:
+                break
+            off = 0
+            while off + 16 <= len(data):
+                _, mask, _, length = struct.unpack_from('iIII', data, off)
+                name = data[off + 16:off + 16 + length].split(b'\0')[0].decode(errors='replace')
+                events.append((round(time.monotonic(), 3), mask, name))
+                off += 16 + length
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    watcher = type('InotifyWatcher', (), {})()
+    watcher.events = events
+    watcher.stop = stop
+    return watcher
 
 
 class DirectSignalTrace:
@@ -736,6 +806,7 @@ class Harness(unittest.TestCase):
     def remove_fixture_root(self):
         codex_refusal_artifacts.preserve(self.root, self.id(), REPO / "artifacts/test-results/python")
         wal = self.root / "state" / "delivery-receipts-v1.sqlite3-wal"
+        watcher = _inotify_watch(self.root) if os.name == 'posix' else None
 
         def failed(function, path, exception):
             # SQLite can remove this sidecar after rmtree enumerates it.
@@ -743,9 +814,17 @@ class Harness(unittest.TestCase):
             error = exception[1]
             if function is os.unlink and Path(path) == wal and isinstance(error, FileNotFoundError):
                 return
+            # Name the racing opener before raising: which pid/cmdline held the
+            # index.sqlite3, and which inotify events created/removed the sidecar.
+            if watcher is not None:
+                print(f'SIDECAR diag path={path!r} error={error!r}\n  holders={_fd_holders(self.root)!r}\n  inotify={watcher.events!r}', file=sys.stderr)
             raise error.with_traceback(exception[2])
 
-        shutil.rmtree(self.root, onerror=failed)
+        try:
+            shutil.rmtree(self.root, onerror=failed)
+        finally:
+            if watcher is not None:
+                watcher.stop.set()
 
     def script(self, name, text):
         path = self.bin / name
