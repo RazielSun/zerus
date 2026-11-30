@@ -40,22 +40,22 @@ fn public_observation(record: &Value) -> bool {
 }
 
 #[derive(Default)]
-pub(crate) struct Query {
+pub(crate) struct Query<'a> {
     pub paged: bool,
     pub cursor: Option<String>,
     pub page_size: usize,
     pub counts: bool,
-    pub watch: bool,
+    pub watch: Option<&'a WatchCut>,
 }
 
-impl Query {
+impl Query<'_> {
     fn page_bytes(&self) -> usize {
-        if self.watch { 2 << 20 } else { PAGE_BYTES }
+        if self.watch.is_some() { 2 << 20 } else { PAGE_BYTES }
     }
 }
 
 pub(crate) fn retry(
-    query: Option<&Query>,
+    query: Option<&Query<'_>>,
     mut attempt: impl FnMut(Instant) -> anyhow::Result<Value>,
 ) -> anyhow::Result<Value> {
     const BACKOFF: Duration = Duration::from_millis(20);
@@ -351,7 +351,7 @@ fn native_locator(
     ))
 }
 
-fn push_row(rows: &mut Vec<Value>, counts: &mut crate::status::Counts, query: &Query, row: Value) {
+fn push_row(rows: &mut Vec<Value>, counts: &mut crate::status::Counts, query: &Query<'_>, row: Value) {
     if query.counts {
         counts.add(&row);
     } else {
@@ -362,7 +362,7 @@ fn push_row(rows: &mut Vec<Value>, counts: &mut crate::status::Counts, query: &Q
 fn extend_rows(
     rows: &mut Vec<Value>,
     counts: &mut crate::status::Counts,
-    query: &Query,
+    query: &Query<'_>,
     additions: impl IntoIterator<Item = Value>,
 ) {
     for row in additions {
@@ -374,7 +374,7 @@ pub(in crate::state) fn merge(
     mut value: Value,
     ids: &BTreeMap<String, String>,
     archives: bool,
-    query: &Query,
+    query: &Query<'_>,
     until: Instant,
     replies: &ListingReplies,
 ) -> anyhow::Result<Value> {
@@ -382,12 +382,12 @@ pub(in crate::state) fn merge(
         let root = root();
         let observation = storage::listing_scope::Scope::enter(until);
         control::automatic(&root);
-        let indexed = changes::qualified() && enabled(&root);
+        let indexed = query.watch.is_some() || (changes::qualified() && enabled(&root));
         anyhow::ensure!(
             indexed || !query.paged,
             "Paged session listing needs an enabled qualified index on this computer"
         );
-        let rename_free = indexed && !repair::rename_pending(&root)?;
+        let rename_free = query.watch.is_none() && indexed && !repair::rename_pending(&root)?;
         let _capture = checked(storage::lock_until(
             &root.join(".lock"),
             Instant::now() + Duration::from_millis(250),
@@ -402,10 +402,10 @@ pub(in crate::state) fn merge(
         if indexed {
             worker::request(&root);
         }
-        let reader = if indexed {
-            Some(pages::Reader::open_index(&root, store::Index::Certified)?)
-        } else {
-            None
+        let reader = match query.watch {
+            Some(cut) => Some(pages::Reader::open_watch(&root, cut)?),
+            None if indexed => Some(pages::Reader::open_index(&root, store::Index::Certified)?),
+            None => None,
         };
         let mut cursor = query
             .cursor
@@ -517,10 +517,12 @@ pub(in crate::state) fn merge(
                 "Session listing deadline exceeded; use bounded pages"
             );
             let (batch, next) = if let Some(reader) = &reader {
-                let page = reader.page_limit(
-                    cursor.as_ref(),
-                    if query.paged { query.page_size } else { 128 },
-                )?;
+                let limit = if query.paged { query.page_size } else { 128 };
+                let page = if query.watch.is_some() {
+                    reader.watch_page(cursor.as_ref(), limit)?
+                } else {
+                    reader.page_limit(cursor.as_ref(), limit)?
+                };
                 if !page.fresh {
                     return Err(PublicationPending(
                         "Session listing is building, stale or unavailable; no complete body returned",
@@ -871,8 +873,13 @@ pub(in crate::state) fn merge(
                 );
                 reader.verify_source(&source, &stamp)?;
             }
-            let final_page = reader.page_limit(cursor.as_ref(), 1)?;
-            if !final_page.fresh {
+            // Watch verifies the cut after assembling every page.
+            let final_page = if query.watch.is_none() {
+                Some(reader.page_limit(cursor.as_ref(), 1)?)
+            } else {
+                None
+            };
+            if let Some(final_page) = final_page.filter(|page| !page.fresh) {
                 // Only a new transaction's renames-namespace change may retain
                 // the pinned observation. Epoch, generation, source, coverage
                 // and every other namespace must still match their originals.

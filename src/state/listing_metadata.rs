@@ -19,11 +19,15 @@ mod publication;
 mod reconcile;
 mod repair;
 mod store;
+mod watch;
 pub(super) mod worker;
 // Store-side helpers also remain available to private repair controls.
 #[allow(dead_code)]
 mod pages;
 pub(crate) use pages::{Reader as ListingReader, RevisionGap};
+pub(crate) use watch::{WatchCut, WatchIndexDisabled};
+#[cfg(test)]
+pub(crate) use watch::pause as pause_watch_paging;
 use model::{Key, Seed};
 pub(super) use publication::Publication;
 #[cfg(any(test, not(target_os = "linux")))]

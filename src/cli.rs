@@ -2968,8 +2968,7 @@ pub(crate) fn local_indexed_listing(config: &Config) -> anyhow::Result<(Value, i
     const MAX_PAGES: usize = 4096;
     const MAX_BYTES: usize = 512 << 20;
     let root = state::watch_source::state_root();
-    let reader = state::ListingReader::open_certified(&root)?;
-    let revision = reader.revision()?;
+    let cut = state::WatchCut::observe(&root)?;
     let launches = state::launches::Evidence::read();
     let terminal_listing = terminal().listing().map_err(|error| Error::new(1, error))?;
     let mut cursor = None;
@@ -2987,7 +2986,7 @@ pub(crate) fn local_indexed_listing(config: &Config) -> anyhow::Result<(Value, i
             cursor: cursor.clone(),
             page_size: 512,
             counts: false,
-            watch: true,
+            watch: Some(&cut),
         };
         let replies = state::ListingReplies::default();
         let mut page = state::retry_ordinary_listing(Some(&query), |until| {
@@ -3029,7 +3028,11 @@ pub(crate) fn local_indexed_listing(config: &Config) -> anyhow::Result<(Value, i
             );
         }
         match next {
-            Some(next) => cursor = Some(next),
+            Some(next) => {
+                #[cfg(test)]
+                state::pause_watch_paging("continuation", None)?;
+                cursor = Some(next);
+            }
             None => {
                 let mut result = result.expect("one indexed page is always present");
                 result.as_object_mut().unwrap().remove("listing_page");
@@ -3049,6 +3052,7 @@ pub(crate) fn local_indexed_listing(config: &Config) -> anyhow::Result<(Value, i
                 for row in sessions.iter_mut().filter_map(Value::as_object_mut) {
                     row.remove(WATCH_TERMINAL_RANK);
                 }
+                cut.verify(&root)?;
                 let ended = launches.ended(&sessions);
                 if !ended.is_empty() {
                     result["ended_launches"] = json!(ended);
@@ -3060,7 +3064,7 @@ pub(crate) fn local_indexed_listing(config: &Config) -> anyhow::Result<(Value, i
                 if issues_truncated {
                     result["session_issues_truncated"] = Value::Bool(true);
                 }
-                return Ok((result, revision));
+                return Ok((result, cut.revision()));
             }
         }
     }
@@ -3073,7 +3077,7 @@ fn local_json_archives(config: &Config, archives: bool) -> Result<Value> {
 fn local_json_archives_with(
     config: &Config,
     archives: bool,
-    ordinary: Option<&state::ListingQuery>,
+    ordinary: Option<&state::ListingQuery<'_>>,
 ) -> Result<Value> {
     let replies = state::ListingReplies::default();
     state::retry_ordinary_listing(ordinary, |until| {
@@ -3088,7 +3092,7 @@ fn local_json_archives_with(
 fn local_json_archives_attempt(
     config: &Config,
     archives: bool,
-    ordinary: Option<&state::ListingQuery>,
+    ordinary: Option<&state::ListingQuery<'_>>,
     until: Instant,
     replies: &state::ListingReplies,
     watch_terminal: Option<&state::backend::Listing>,
@@ -3246,7 +3250,7 @@ fn list(config: &Config, args: &[String], global_dry: bool) -> Result<i32> {
             cursor,
             page_size,
             counts: false,
-            watch: false,
+            watch: None,
         };
         let local = if cfg!(target_os = "linux") {
             local_json_archives_with(config, archives, Some(&query))?

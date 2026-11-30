@@ -551,6 +551,12 @@ impl<'a> Watch<'a> {
                     self.source_revision = revision;
                 }
             }
+            Err(error) if self.indexed && error.is::<crate::state::WatchIndexDisabled>() => {
+                self.listing_cost = now.elapsed();
+                self.update_mode(now);
+                self.schedule(now + DEBOUNCE);
+                return;
+            }
             Err(error) if self.indexed && crate::state::listing_publication_pending(&error) => {
                 // Expected index preparation does not invalidate a stream.
                 // The first complete snapshot still waits for ready coverage.

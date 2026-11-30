@@ -16,10 +16,10 @@ pub(super) fn directory(root: &Directory, create: bool) -> anyhow::Result<Direct
 
 #[derive(Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct Cut {
-    epoch: String,
-    generation: i64,
-    high_water: i64,
-    database: (u64, u64),
+    pub epoch: String,
+    pub generation: i64,
+    pub high_water: i64,
+    pub database: (u64, u64),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -50,23 +50,25 @@ impl Store {
     /// touching a binding. A certified companion must see those reservations
     /// even when its own change feed has yet to observe the binding.
     pub fn canonical_writes(&self) -> anyhow::Result<Option<CanonicalWrites>> {
+        // A fault in the shared database cannot authorize recovering or
+        // replacing the companion database.
+        self.read_canonical_writes()
+            .map_err(|error| anyhow::anyhow!("Shared listing write fence is unavailable: {error}"))
+    }
+
+    fn read_canonical_writes(&self) -> anyhow::Result<Option<CanonicalWrites>> {
         if self.index == store::Index::Shared {
             return Ok(None);
         }
-        let read = || -> anyhow::Result<_> {
-            let shared = Self::read(&self.root.path)?;
-            let database = shared.object()?;
-            let (epoch, writes, pending) = shared.db.query_row(
-                "SELECT substr(epoch,1,37),writes,EXISTS(SELECT 1 FROM intents) FROM meta WHERE id=1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )?;
-            shared.verify()?;
-            Ok(Some(CanonicalWrites { database, epoch, writes, pending }))
-        };
-        // A fault in the shared database cannot authorize recovering or
-        // replacing the companion database.
-        read().map_err(|error| anyhow::anyhow!("Shared listing write fence is unavailable: {error}"))
+        let shared = Self::read(&self.root.path)?;
+        let database = shared.object()?;
+        let (epoch, writes, pending) = shared.db.query_row(
+            "SELECT substr(epoch,1,37),writes,EXISTS(SELECT 1 FROM intents) FROM meta WHERE id=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        shared.verify()?;
+        Ok(Some(CanonicalWrites { database, epoch, writes, pending }))
     }
 
     pub fn active_cut(&self) -> anyhow::Result<Option<Cut>> {
@@ -89,22 +91,41 @@ impl Store {
             .optional()?)
     }
 
-    fn witness(&self) -> Option<Witness> {
-        let read = || -> anyhow::Result<Witness> {
-            let directory = checked(self.root.child(DIRECTORY))?;
-            let file = checked(directory.read_private(self.witness_name()))?;
-            let mut bytes = Vec::new();
-            file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-            anyhow::ensure!(
-                bytes.len() as u64 <= MAX_BYTES,
-                "Display coverage witness exceeds its bound"
-            );
-            let witnessed = serde_json::from_slice(&bytes)?;
-            checked(directory.verify())?;
-            self.verify()?;
-            Ok(witnessed)
+    fn read_witness(&self) -> anyhow::Result<Option<Witness>> {
+        match std::fs::symlink_metadata(self.root.path.join(DIRECTORY)) {
+            Ok(_) => (),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        }
+        let directory = checked(self.root.child(DIRECTORY))?;
+        let Some(file) = checked(directory.read_private_optional(self.witness_name()))? else {
+            return Ok(None);
         };
-        read().ok()
+        let mut bytes = Vec::new();
+        file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+        anyhow::ensure!(
+            bytes.len() as u64 <= MAX_BYTES,
+            "Display coverage witness exceeds its bound"
+        );
+        let witnessed = serde_json::from_slice(&bytes)?;
+        checked(directory.verify())?;
+        Ok(Some(witnessed))
+    }
+
+    fn witness(&self) -> Option<Witness> {
+        let witness = self.read_witness().ok()??;
+        self.verify().ok()?;
+        Some(witness)
+    }
+
+    pub fn covers_watch(&self, cut: &Cut) -> anyhow::Result<bool> {
+        let Some(witness) = self.read_witness()? else {
+            // The certificate is published separately from the SQLite cut.
+            return Ok(false);
+        };
+        Ok(witness.cut == *cut
+            && witness.canonical.as_ref().is_some_and(|state| !state.pending)
+            && self.read_canonical_writes()? == witness.canonical)
     }
 
     pub fn matches_certificate(&self, cut: &Cut) -> bool {

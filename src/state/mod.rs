@@ -100,8 +100,11 @@ pub(crate) use journal::ListingReplies;
 pub(crate) use listing_metadata::control::MARKER as LISTING_METADATA_MARKER;
 pub(crate) use listing_metadata::{
     publication_pending as listing_publication_pending, repair_watch as repair_listing_watch,
-    watch_enabled as listing_watch_enabled, ListingReader, RevisionGap, DISPLAY_ISSUE_LIMIT,
+    watch_enabled as listing_watch_enabled, ListingReader, RevisionGap, WatchCut,
+    WatchIndexDisabled, DISPLAY_ISSUE_LIMIT,
 };
+#[cfg(test)]
+pub(crate) use listing_metadata::pause_watch_paging;
 pub(crate) use listing_metadata::listing::retry as retry_ordinary_listing;
 pub(crate) use listing_metadata::public_index_error as listing_public_error;
 pub(crate) use listing_metadata::listing::Query as ListingQuery;
@@ -112,7 +115,7 @@ pub(crate) fn merge_ordinary_listing(
     value: Value,
     ids: &BTreeMap<String, String>,
     archives: bool,
-    query: &ListingQuery,
+    query: &ListingQuery<'_>,
     until: std::time::Instant,
     replies: &ListingReplies,
 ) -> anyhow::Result<Value> {

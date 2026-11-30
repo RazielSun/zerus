@@ -248,16 +248,25 @@ impl Store {
     }
 
     pub(super) fn read_index(path: &Path, index: Index) -> anyhow::Result<Self> {
-        Self::read_with_busy_timeout(path, index, Duration::ZERO)
+        Self::read_with_busy_timeout(path, index, Duration::ZERO, None)
     }
 
     pub(super) fn read_listing(path: &Path, index: Index) -> anyhow::Result<Self> {
         // SQLite can briefly hold an exclusive lock during WAL recovery.
         // Give the foreground admission read time to obtain its snapshot.
-        Self::read_with_busy_timeout(path, index, Duration::from_millis(100))
+        Self::read_with_busy_timeout(path, index, Duration::from_millis(100), None)
     }
 
-    fn read_with_busy_timeout(path: &Path, index: Index, timeout: Duration) -> anyhow::Result<Self> {
+    pub(super) fn read_watch_index(path: &Path, object: Option<(u64, u64)>) -> anyhow::Result<Self> {
+        Self::read_with_busy_timeout(path, Index::Certified, Duration::ZERO, object)
+    }
+
+    fn read_with_busy_timeout(
+        path: &Path,
+        index: Index,
+        timeout: Duration,
+        expected: Option<(u64, u64)>,
+    ) -> anyhow::Result<Self> {
         anyhow::ensure!(enabled(path), "Display index is disabled");
         let root = checked(Directory::open(&crate::platform::canonical(path)?))?;
         let dir = index.directory(checked(root.child("listing-metadata"))?)?;
@@ -275,6 +284,11 @@ impl Store {
             let len = file.metadata()?.len();
             (file, object, len)
         };
+        let object = (object.device, object.inode);
+        anyhow::ensure!(
+            expected.is_none_or(|expected| expected == object),
+            "Watch listing store was replaced"
+        );
         // Leave the empty database to its creator. A SQLite reader can hold
         // a lock which prevents that writer from first switching to WAL.
         if len == 0 {
@@ -307,7 +321,7 @@ impl Store {
             index,
             selected: path.to_path_buf(),
             dir,
-            object: (object.device, object.inode),
+            object,
             #[cfg(windows)]
             _file: file,
             _gate: None,

@@ -194,6 +194,12 @@ impl Reader {
     pub fn open_certified(root: &Path) -> anyhow::Result<Self> {
         Self::open_index(root, store::Index::Certified)
     }
+    pub(super) fn open_watch(root: &Path, cut: &WatchCut) -> anyhow::Result<Self> {
+        Ok(Self(cut.reopen(root)?, std::cell::Cell::new(BYTES), None))
+    }
+    pub(super) fn watch_page(&self, cursor: Option<&Cursor>, limit: usize) -> anyhow::Result<Page> {
+        watch::require_bound_store(self.0.page_limit(cursor, limit))
+    }
     #[cfg(test)]
     pub(super) fn open(root: &Path) -> anyhow::Result<Self> {
         Self::open_index(root, store::Index::Shared)
