@@ -142,16 +142,16 @@ impl Scan {
 }
 
 /// The stamps of a state folder.
-pub(super) fn scan(root: &Path) -> Scan {
-    scan_with_bindings(root, true)
+pub(super) fn scan(root: &Path, config_dir: &Path) -> Scan {
+    scan_with_bindings(root, config_dir, true)
 }
 
 /// Only non-record inputs; the metadata reader covers binding/control folders.
-pub(super) fn global(root: &Path) -> Scan {
-    scan_with_bindings(root, false)
+pub(super) fn global(root: &Path, config_dir: &Path) -> Scan {
+    scan_with_bindings(root, config_dir, false)
 }
 
-fn scan_with_bindings(root: &Path, bindings: bool) -> Scan {
+fn scan_with_bindings(root: &Path, config_dir: &Path, bindings: bool) -> Scan {
     let mut scan = Scan::default();
     if bindings {
         scan.folder(root, |name| ROOT_FILES.contains(&name) || binding(name), true);
@@ -164,16 +164,11 @@ fn scan_with_bindings(root: &Path, bindings: bool) -> Scan {
     }
     // Legacy bindings can also live at the root. In indexed mode stat only
     // the fixed inputs there, so quiet pulses never enumerate those bindings.
-    for path in PATHS.into_iter().chain(ROOT_FILES.into_iter().filter(|_| !bindings)) {
-        let path = root.join(path);
-        if let Ok(metadata) = fs::symlink_metadata(&path) {
-            scan.global.add(&path, &metadata);
-        }
-    }
+    let state_paths = PATHS.into_iter().chain(ROOT_FILES.into_iter().filter(|_| !bindings));
     // Account marks decorate every row for a profile and live under config,
     // outside the state root and its listing revision feed.
-    if let Some(home) = crate::platform::home() {
-        let path = crate::config::config_dir(&home).join(crate::accounts::marks::FILE);
+    let marks = config_dir.join(crate::accounts::marks::FILE);
+    for path in state_paths.map(|path| root.join(path)).chain(std::iter::once(marks)) {
         if let Ok(metadata) = fs::symlink_metadata(&path) {
             scan.global.add(&path, &metadata);
         }
@@ -191,6 +186,14 @@ fn scan_with_bindings(root: &Path, bindings: bool) -> Scan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scan(root: &Path) -> Scan {
+        super::scan(root, &root.join("config"))
+    }
+
+    fn global(root: &Path) -> Scan {
+        super::global(root, &root.join("config"))
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

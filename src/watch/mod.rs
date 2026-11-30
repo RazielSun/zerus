@@ -428,7 +428,11 @@ impl<'a> Watch<'a> {
         let root = source::state_root();
         // Stamps are taken before the first listing: a change during it lists again.
         let indexed = crate::state::listing_watch_enabled(&root);
-        let scan = if indexed { stamps::global(&root) } else { stamps::scan(&root) };
+        let scan = if indexed {
+            stamps::global(&root, &config.dir)
+        } else {
+            stamps::scan(&root, &config.dir)
+        };
         let identities = if indexed {
             BTreeMap::new()
         } else {
@@ -1000,7 +1004,11 @@ impl<'a> Watch<'a> {
         self.applied_cut = None;
         self.point_clean = false;
         self.point_pending_since = None;
-        self.scan = if indexed { stamps::global(&self.root) } else { stamps::scan(&self.root) };
+        self.scan = if indexed {
+            stamps::global(&self.root, &self.config.dir)
+        } else {
+            stamps::scan(&self.root, &self.config.dir)
+        };
         self.identities = if indexed {
             BTreeMap::new()
         } else {
@@ -1112,7 +1120,7 @@ impl<'a> Watch<'a> {
             |db| source::data_version(db).ok() != self.data_version,
         );
         if self.structure.is_none() || source::structure_now().ok() != self.structure
-            || stamps::global(&self.root).global != scan.global || journal_changed
+            || stamps::global(&self.root, &self.config.dir).global != scan.global || journal_changed
         {
             return Ok(Some("point_inputs"));
         }
@@ -1133,7 +1141,11 @@ impl<'a> Watch<'a> {
     fn pulse(&mut self, now: Instant) {
         self.update_mode(now);
         let journal = self.poll_journal();
-        let scan = if self.indexed { stamps::global(&self.root) } else { stamps::scan(&self.root) };
+        let scan = if self.indexed {
+            stamps::global(&self.root, &self.config.dir)
+        } else {
+            stamps::scan(&self.root, &self.config.dir)
+        };
         let (changed, removed) = if self.indexed {
             (Vec::new(), false)
         } else {
