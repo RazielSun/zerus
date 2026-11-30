@@ -114,6 +114,7 @@ fn compose(catalogs: &[(Named, ModelCatalog)]) -> (ModelCatalog, Vec<OnSome>) {
         defaults: Defaults::default(),
         provider_defaults: Defaults::default(),
         effort_supported: catalogs.iter().all(|(_, catalog)| catalog.effort_supported),
+        catalog_unavailable: catalogs.iter().any(|(_, catalog)| catalog.catalog_unavailable),
     };
     (catalog, on_some)
 }
@@ -667,5 +668,27 @@ mod tests {
             written,
             "regenerate with ZERUS_UPDATE_MEMBER_MODELS_FIXTURE=1"
         );
+    }
+
+    #[test]
+    fn composed_catalog_retains_any_unavailable_member() {
+        let catalog = |catalog_unavailable| ModelCatalog {
+            models: Vec::new(),
+            defaults: Defaults::default(),
+            provider_defaults: Defaults::default(),
+            effort_supported: true,
+            catalog_unavailable,
+        };
+        let named = |id: &str| Named {
+            id: id.into(),
+            label: id.into(),
+        };
+        let (healthy, _) = compose(&[(named("one"), catalog(false))]);
+        assert!(!healthy.catalog_unavailable);
+        let (degraded, _) = compose(&[
+            (named("one"), catalog(false)),
+            (named("two"), catalog(true)),
+        ]);
+        assert!(degraded.catalog_unavailable);
     }
 }

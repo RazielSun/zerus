@@ -97,9 +97,23 @@ impl Subscription {
     }
 }
 
-/// The stable ID of a provider message in `event` frames: its `message_id`,
-/// or `{type}@{at}#{hash}` of its text when it has none.
+/// The stable ID of a provider message in `event` frames. A Claude prompt
+/// body uses its full pair so neither claim can replace the other in the queue.
 pub(super) fn message_id(message: &Value) -> String {
+    if message["type"] == "UserMessageBody" && message["source"] == "claude_transcript" {
+        let native = message["message_id"]
+            .as_str()
+            .filter(|id| zerus_client_core::creation::canonical_uuid(id));
+        let prompt = message["claude_prompt_id"]
+            .as_str()
+            .filter(|id| zerus_client_core::creation::canonical_uuid(id));
+        let conversation = message["conversation_id"]
+            .as_str()
+            .filter(|id| !id.is_empty());
+        if let (Some(conversation), Some(native), Some(prompt)) = (conversation, native, prompt) {
+            return format!("claude-body:{conversation}:{native}:{prompt}");
+        }
+    }
     match message["message_id"].as_str().filter(|id| !id.is_empty()) {
         Some(id) => id.to_owned(),
         None => {

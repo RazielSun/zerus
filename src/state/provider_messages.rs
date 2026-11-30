@@ -82,6 +82,16 @@ fn line_messages(agent: &str, id: &str, line: &[u8]) -> Vec<Value> {
                     body["message_id"] = json!(format!("codex-client:{client}"));
                 }
             }
+            if agent == "claude"
+                && event["sessionId"] == id
+                && event
+                    .get("promptSource")
+                    .is_none_or(|source| source == "typed")
+                && receipt_index::claude_prompt_uuid(string(&body, "message_id"))
+                && receipt_index::claude_prompt_uuid(string(&event, "promptId"))
+            {
+                body["claude_prompt_id"] = event["promptId"].clone();
+            }
             messages.push(body);
         } else {
             messages.push(message);
@@ -96,6 +106,10 @@ fn line_messages(agent: &str, id: &str, line: &[u8]) -> Vec<Value> {
 fn repeated(recent: &[Value], message: &Value) -> bool {
     if let Some(client) = message.get("codex_client_id") {
         return recent.iter().rev().take(4).any(|row| row.get("codex_client_id") == Some(client));
+    }
+    // A typed Claude row has its own UUID even when two prompts are equal.
+    if message.get("claude_prompt_id").is_some() {
+        return recent.iter().rev().take(4).any(|row| row == message);
     }
     message["type"] != "AgentThinking" && recent.iter().rev().take(4).any(|m| {
         m["type"] == message["type"]
@@ -591,6 +605,29 @@ mod full_own_message {
             assert_eq!(messages[0]["detail"], text);
             assert_eq!(messages[0]["type"], "UserMessageBody");
         }
+    }
+
+    #[test]
+    fn typed_claude_bodies_keep_distinct_prompt_ids_for_equal_sends() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let first_prompt = uuid::Uuid::new_v4().to_string();
+        let other_prompt = uuid::Uuid::new_v4().to_string();
+        let first = json!({"type":"user","sessionId":id,"timestamp":100.0,"promptSource":"typed",
+            "uuid":uuid::Uuid::new_v4(), "promptId": first_prompt,
+            "message":{"role":"user","content":[{"type":"text","text":"same"}]}});
+        let mut other = first.clone();
+        other["uuid"] = json!(uuid::Uuid::new_v4());
+        other["promptId"] = json!(other_prompt);
+        let body = |row: &Value| line_messages("claude", &id, row.to_string().as_bytes()).remove(0);
+        let first_body = body(&first);
+        let other_body = body(&other);
+        assert_eq!(first_body["claude_prompt_id"], first_prompt);
+        assert_eq!(first_body["message_id"], first["uuid"]);
+        assert_eq!(other_body["claude_prompt_id"], other_prompt);
+        assert!(!repeated(std::slice::from_ref(&first_body), &other_body));
+        assert!(repeated(std::slice::from_ref(&first_body), &first_body));
+        other["promptSource"] = json!("queued");
+        assert!(body(&other)["claude_prompt_id"].is_null());
     }
 
     #[test]
