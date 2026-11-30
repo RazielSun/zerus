@@ -205,31 +205,21 @@ class NativeWindowsKimiApprovals(approvals.ApprovalCases, approvals.GoalCases, a
 
     def binding(self, name):
         path = self.state / (hashlib.sha256(name.encode()).hexdigest() + '.json')
-        start = time.monotonic()
-        attempt = 0
-        while True:
-            attempt += 1
-            handle = _KERNEL32.CreateFileW(str(path), _GENERIC_READ,
-                _FILE_SHARE_READ | _FILE_SHARE_WRITE | _FILE_SHARE_DELETE,
-                None, _OPEN_EXISTING, _FILE_ATTRIBUTE_NORMAL, None)
-            if handle == _INVALID_HANDLE:
-                error = ctypes.get_last_error()
-                if error in (2, 3):  # FILE_NOT_FOUND / PATH_NOT_FOUND
-                    return {}
-                if error in (5, 32) and time.monotonic() - start < 1.0:
-                    print('ZERUS_KIMI_BINDING_RETRY=' + json.dumps(dict(case=self.id(), path=path.name,
-                          winerror=error, attempt=attempt, elapsed=round(time.monotonic() - start, 3))),
-                          flush=True)
-                    time.sleep(0.1)
-                    continue
-                raise ctypes.WinError(error)
-            try:
-                fd = msvcrt.open_osfhandle(handle, os.O_RDONLY)
-            except BaseException:
-                _KERNEL32.CloseHandle(handle)
-                raise
-            with os.fdopen(fd, 'r', encoding='utf-8') as file:
-                return json.load(file)
+        handle = _KERNEL32.CreateFileW(str(path), _GENERIC_READ,
+            _FILE_SHARE_READ | _FILE_SHARE_WRITE | _FILE_SHARE_DELETE,
+            None, _OPEN_EXISTING, _FILE_ATTRIBUTE_NORMAL, None)
+        if handle == _INVALID_HANDLE:
+            error = ctypes.get_last_error()
+            if error in (2, 3):  # FILE_NOT_FOUND / PATH_NOT_FOUND
+                return {}
+            raise ctypes.WinError(error)
+        try:
+            fd = msvcrt.open_osfhandle(handle, os.O_RDONLY)
+        except BaseException:
+            _KERNEL32.CloseHandle(handle)
+            raise
+        with os.fdopen(fd, 'r', encoding='utf-8') as file:
+            return json.load(file)
 
     def inspect(self):
         return json.loads(self.hgs('inspect', self.name))
