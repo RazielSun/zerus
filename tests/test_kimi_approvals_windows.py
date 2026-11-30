@@ -10,7 +10,6 @@ layouts; its results are runtime-environment proof, not exec-time capture.
 import ctypes
 import hashlib
 import json
-import msvcrt
 import os
 from pathlib import Path
 import shutil
@@ -32,12 +31,19 @@ WAIT = 120
 # (src/state/repositories/directory/windows_publication.rs:45-50), so a reader
 # that withholds FILE_SHARE_DELETE (Python open() shares only READ|WRITE) hits
 # ERROR_SHARING_VIOLATION (32) in that delete-pending window. Request the full
-# share and the race disappears.
-_KERNEL32 = ctypes.WinDLL('kernel32', use_last_error=True)
-_KERNEL32.CreateFileW.restype = ctypes.c_void_p
-_KERNEL32.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
-                                  ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
-_INVALID_HANDLE = ctypes.c_void_p(-1).value
+# share and the race disappears. The Windows-only import and WinDLL live behind
+# the runtime boundary so Unix import and discovery still work.
+if os.name == 'nt':
+    import msvcrt
+    _KERNEL32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    _KERNEL32.CreateFileW.restype = ctypes.c_void_p
+    _KERNEL32.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+                                      ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+    _KERNEL32.CloseHandle.argtypes = (ctypes.c_void_p,)
+    _KERNEL32.CloseHandle.restype = ctypes.c_int
+    _INVALID_HANDLE = ctypes.c_void_p(-1).value
+else:
+    msvcrt = _KERNEL32 = _INVALID_HANDLE = None
 _GENERIC_READ, _FILE_SHARE_READ = 0x80000000, 0x1
 _FILE_SHARE_WRITE, _FILE_SHARE_DELETE = 0x2, 0x4
 _OPEN_EXISTING, _FILE_ATTRIBUTE_NORMAL = 3, 0x80
