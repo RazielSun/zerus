@@ -71,6 +71,56 @@ class PublicHistoryContract(unittest.TestCase):
             for row in rows:
                 stream.write(json.dumps(row, ensure_ascii=False) + "\n")
 
+    def paginated_rollout(self, thread, rows, base=None):
+        home = Path(self.binding["agent_home"])
+        directory = home / "sessions"
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path = directory / f"rollout-{thread}.jsonl"
+        metadata = dict(id=thread)
+        if base is not None:
+            metadata.update(history_mode="paginated", history_base=base,
+                            forked_from_id=base["thread_id"],
+                            forked_from_ordinal_exclusive=base.get("end_ordinal_exclusive"))
+        with path.open("wb") as stream:
+            for row in [dict(type="session_meta", payload=metadata), *rows]:
+                stream.write((json.dumps(row, ensure_ascii=False) + "\n").encode())
+            cut = dict(thread_id=thread, end_ordinal_exclusive=len(rows) + 1,
+                       end_byte_offset=stream.tell())
+        path.chmod(0o600)
+        with closing(sqlite3.connect(home / "state_5.sqlite")) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY, rollout_path TEXT)")
+            db.execute("INSERT OR REPLACE INTO threads VALUES(?,?)", (thread, str(path)))
+        return path, cut
+
+    def inspect_activity(self):
+        result = subprocess.run([str(HGS), "inspect", self.name, "--skip-processes"], env=self.env,
+                                text=True, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_paginated_codex_fork_inherits_native_history_through_the_cut(self):
+        parent = str(uuid.uuid4())
+        source, cut = self.paginated_rollout(parent, [
+            self.message(0, incoming=False, text="Before the switch"),
+            self.message(1, text="Reply before the switch ✓"),
+        ])
+        with source.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(self.message(2, text="Parent after the cut")) + "\n")
+        child, _ = self.paginated_rollout(self.conversation, [self.message(3, text="Child reply")], cut)
+        self.write_binding(transcript=str(child), fork_parent_id=parent, created=1_700_000_003)
+
+        with self.subTest(path="Activity"):
+            activity = self.inspect_activity()["provider_messages"]
+            self.assertEqual([row["detail"] for row in activity],
+                             ["Before the switch", "Reply before the switch ✓", "Child reply"])
+            self.assertTrue(all(row.get("inherited_from") for row in activity[:2]))
+        with self.subTest(path="history"):
+            history = self.complete()
+            self.assertEqual([row["detail"] for row in history["events"]],
+                             ["Before the switch", "Reply before the switch ✓", "Child reply"])
+            self.assertEqual([row["type"] for row in history["events"]],
+                             ["Inherited", "Inherited", "AgentMessage"])
+
     def journal(self, rows):
         path = self.state / "events.sqlite3"
         with closing(sqlite3.connect(path)) as db, db:
