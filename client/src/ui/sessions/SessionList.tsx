@@ -245,6 +245,8 @@ export function sessionMenu(s: Session, inspected?: import("../../types").Detail
   const cp = copyEntries(s, details);
   const mute = muteEntry(s), mark = markEntry(s), fresh = freshActionEntry(s);
   const archived = s.state === "archived";
+  // A retired provider (Antigravity) offers no lifecycle at all.
+  const saved = (s.state === "paused" || s.state === "stopped") && s.cmd !== "agy";
   const favoriteKey = favoriteIdentity(s), wasFavorite = favorite(s);
   return [
     ...(archived ? [] : [...(mark ? [mark] : []), ...(mute ? [mute] : []), { separator: true } as const]),
@@ -255,6 +257,8 @@ export function sessionMenu(s: Session, inspected?: import("../../types").Detail
       } }]),
     { label: compactRows[s.key] ? tr("Expand session row") : tr("Compact session row"), icon: compactRows[s.key] ? "expand-row" : "compact-row", action: () => setRowCompact(s.key, !compactRows[s.key]) },
     { separator: true },
+    // A saved session resumes in the background, or with its terminal opened.
+    ...(saved ? [act.change] : []),
     ...(archived ? [] : [sessionTerminalEntry(s, details)]),
     cp.command,
     cp.id,
