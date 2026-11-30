@@ -3,9 +3,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 import type { DesktopService } from "../../../types";
-const native = vi.hoisted(() => ({ invoke: vi.fn() }));
+const native = vi.hoisted(() => ({ invoke: vi.fn(), inTauri: false }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: native.invoke }));
-vi.mock("../../../bridge", () => ({ inTauri: () => false }));
+vi.mock("../../../bridge", () => ({ inTauri: () => native.inTauri }));
 import { desktopService } from "../../../store/desktopService";
 import { flag } from "../../../store/settings";
 import { ApprovalsSection } from "./Approvals";
@@ -14,6 +14,7 @@ import { APPROVAL_CATEGORIES } from "./approval-categories";
 let dispose: (() => void) | undefined;
 beforeEach(() => {
   native.invoke.mockReset();
+  native.inTauri = false;
   try { localStorage.clear(); } catch { /* none */ }
 });
 afterEach(() => { dispose?.(); dispose = undefined; document.body.replaceChildren(); });
@@ -70,6 +71,8 @@ const readyPolicy = (enabled: boolean) => serviceState({
   background: { approvals: { ready: true, code: "" } },
 });
 const approvalSwitch = (host: HTMLElement) => host.querySelector<HTMLButtonElement>("#appr-on")!;
+const checkResult = (host: HTMLElement) => [...host.querySelectorAll<HTMLButtonElement>("button")]
+  .find(button => button.textContent === "Check result")!;
 const approvalCalls = () => native.invoke.mock.calls.filter(([command]) => command === "desktop_service_automatic_approvals");
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
@@ -132,8 +135,7 @@ it.each([false, true])("ends saving on a route result with uncertainty %s", asyn
   expect(host.querySelector(".appr-toggle [role=status]")).toBeNull();
   expect(approvalSwitch(host).disabled).toBe(uncertain);
   if (uncertain) {
-    const check = [...host.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Check result")!;
-    check.click();
+    checkResult(host).click();
     await flush();
     expect(native.invoke).toHaveBeenCalledWith("desktop_service_frontend_result", { operation: "automatic_approvals" });
     expect(approvalSwitch(host).disabled).toBe(false);
@@ -156,16 +158,71 @@ it("keeps the original request on Check result after the service connection chan
   await flush();
   expect(host.querySelector(".appr-toggle [role=status]")?.textContent).toBe("Saving…");
 
-  desktopService.apply({ ...readyPolicy(false), epoch: "replacement" });
+  desktopService.apply({ ...readyPolicy(true), epoch: "replacement" });
   expect(host.querySelector(".appr-toggle [role=status]")).toBeNull();
   expect(approvalSwitch(host).disabled).toBe(true);
   approvalSwitch(host).click();
-  const check = [...host.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Check result")!;
-  check.click();
+  checkResult(host).click();
   await flush();
   expect(native.invoke).toHaveBeenCalledWith("desktop_service_frontend_result", { operation: "automatic_approvals" });
+  expect(approvalSwitch(host).getAttribute("aria-checked")).toBe("true");
   expect(approvalSwitch(host).disabled).toBe(false);
   expect(approvalCalls()).toHaveLength(1);
+});
+
+it("ignores a completed old receipt when native Settings remounts after a newer service policy", async () => {
+  native.inTauri = true;
+  let receipt: Record<string, unknown> = { op: "automatic_approvals", pending: false };
+  native.invoke.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+    if (command === "approvals_list") return { entries: [], next: 0, previous: 0 };
+    if (command === "desktop_service_automatic_approvals") {
+      receipt = { ...args, op: "automatic_approvals", accepted: true, durable: true, pending: false };
+      return receipt;
+    }
+    if (command === "desktop_service_frontend_result") return receipt;
+  });
+  desktopService.apply(readyPolicy(true));
+  let host = mount();
+  await flush();
+  approvalSwitch(host).click();
+  await flush();
+  desktopService.apply(readyPolicy(false));
+  expect(approvalSwitch(host).disabled).toBe(false);
+  expect(approvalCalls()).toHaveLength(1);
+
+  dispose?.();
+  host.remove();
+  desktopService.apply({ ...readyPolicy(true), epoch: "replacement" });
+  native.invoke.mockClear();
+  host = mount();
+  await flush();
+  expect(native.invoke).toHaveBeenCalledWith("desktop_service_frontend_result", { operation: "automatic_approvals" });
+  expect(approvalSwitch(host).getAttribute("aria-checked")).toBe("true");
+  expect(approvalSwitch(host).disabled).toBe(false);
+  expect(host.querySelector(".appr-toggle [role=status]")).toBeNull();
+  expect(approvalCalls()).toHaveLength(0);
+});
+
+it("restores an actually pending native request on mount and checks it without sending", async () => {
+  native.inTauri = true;
+  const original = { request_id: "retained-request", op: "automatic_approvals", enabled: false };
+  const receipt = vi.fn()
+    .mockReturnValueOnce({ ...original, pending: true, accepted: null, durable: false })
+    .mockReturnValueOnce({ ...original, pending: false, accepted: true, durable: true });
+  native.invoke.mockImplementation(async (command: string) => {
+    if (command === "approvals_list") return { entries: [], next: 0, previous: 0 };
+    if (command === "desktop_service_frontend_result") return receipt();
+  });
+  desktopService.apply(readyPolicy(true));
+  const host = mount();
+  await flush();
+  expect(approvalSwitch(host).disabled).toBe(true);
+  checkResult(host).click();
+  await flush();
+  expect(receipt).toHaveBeenCalledTimes(2);
+  expect(approvalSwitch(host).getAttribute("aria-checked")).toBe("true");
+  expect(approvalSwitch(host).disabled).toBe(false);
+  expect(approvalCalls()).toHaveLength(0);
 });
 
 it("offers Check result with the original request when the committed snapshot never arrives", async () => {
@@ -187,8 +244,7 @@ it("offers Check result with the original request when the committed snapshot ne
     await vi.advanceTimersByTimeAsync(5_000);
     expect(host.querySelector(".appr-toggle [role=status]")).toBeNull();
     expect(approvalSwitch(host).disabled).toBe(true);
-    const check = [...host.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Check result")!;
-    check.click();
+    checkResult(host).click();
     await vi.advanceTimersByTimeAsync(0);
     expect(native.invoke).toHaveBeenCalledWith("desktop_service_frontend_result", { operation: "automatic_approvals" });
     expect(approvalSwitch(host).disabled).toBe(true);

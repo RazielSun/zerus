@@ -377,7 +377,7 @@ export function createServiceApprovalIntent(
       || (request.categories && !sameIds(result.categories, request.categories))) {
       throw Error("The background service has not confirmed this approval setting.");
     }
-    if (!snapshot || request.categories) {
+    if (!snapshot || !epoch || request.categories) {
       setAttempt(undefined);
       return;
     }
@@ -415,20 +415,25 @@ export function createServiceApprovalIntent(
     async check() {
       if (!read || checking() || busy()) return;
       const original = submissions;
-      const epoch = snapshot?.()?.epoch;
+      const retained = attempt();
       setChecking(true);
       try {
         const result = await read() as Record<string, unknown>;
         if (submissions !== original) return;
-        let request = pending();
-        if (!request && result?.op === "automatic_approvals" && result.pending === false
-          && (result.request_id == null || result.accepted === false)) return;
-        if (!request && result?.op === "automatic_approvals" && typeof result.request_id === "string" && typeof result.enabled === "boolean") {
+        let request = retained?.request;
+        // On mount the native route can return its last completed receipt.
+        // Only an actual pending request restores a missing local attempt.
+        if (!request && result?.op === "automatic_approvals" && result.pending === false) return;
+        if (!request && result?.op === "automatic_approvals" && result.pending === true
+          && typeof result.request_id === "string" && typeof result.enabled === "boolean") {
           request = { id: result.request_id, enabled: result.enabled };
           if (Array.isArray(result.categories) && result.categories.every((c) => typeof c === "string")) request.categories = result.categories as string[];
-          setAttempt({ request, epoch, phase: "unconfirmed" });
+          setAttempt({ request, epoch: undefined, phase: "unconfirmed" });
         }
         if (!request) throw Error("The background service has not confirmed this approval setting.");
+        // Only the original connection's snapshot can reflect this write.
+        const view = snapshot?.();
+        const epoch = view?.connected && view.epoch === retained?.epoch ? retained?.epoch : undefined;
         settle(result, request, epoch);
       } finally { setChecking(false); }
     },
