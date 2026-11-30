@@ -76,10 +76,11 @@ fn active(job: &Value) -> bool {
 
 /// A live shell or native job still holds this session in the Background
 /// state. Idle-only actions must wait for it exactly as the listing's
-/// `active_count`/`live_count` do; a `process_tree` source is live by
-/// presence, any other source by its running status.
+/// `active_count`/`live_count` do: a current-run observed job (including a
+/// real live descendant the process tree found, even without a saved
+/// `shell_jobs` row) counts, and a stale saved row is rejected.
 pub(super) fn any_live(record: &Value) -> bool {
-    let jobs: Jobs = serde_json::from_value(record["shell_jobs"].clone()).unwrap_or_default();
+    let (jobs, _) = collect(record, true);
     jobs.values().any(|job| {
         string(job, "source") == "process_tree"
             || matches!(

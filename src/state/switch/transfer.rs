@@ -311,28 +311,66 @@ pub(in crate::state) fn copy(prepared: &Prepared) -> Result<Copy> {
 /// undo only this switch's own copy. `created` is false when the destination
 /// already existed at preflight (a pre-existing copy is never removed), and
 /// `identity` is the exact object published, so a replacement is never removed.
-#[derive(Debug)]
 pub(in crate::state) struct Copy {
     pub path: PathBuf,
     created: bool,
     identity: Stamp,
+    directory: crate::state::repositories::directory::Directory,
+    name: String,
+}
+
+impl std::fmt::Debug for Copy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Copy")
+            .field("path", &self.path)
+            .field("created", &self.created)
+            .field("identity", &self.identity)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Copy {
     /// Remove only the copy this switch itself created, never a pre-existing
-    /// destination or a replacement that arrived after the copy.
+    /// destination or a replacement that arrived after the copy. The mutation
+    /// is bound to the pinned directory (Unix `unlinkat`) or the retained
+    /// handle (Windows delete-on-close), never to the pathname, so a
+    /// replacement that raced the verification is not removed.
     pub(in crate::state) fn remove_own(self) {
         if !self.created {
             return;
         }
         let until = Instant::now() + IO_TIME;
-        let Ok((_, stamp)) = regular(&self.path, until) else {
+        let Ok((_, stamp)) = regular_at(&self.directory, &self.name, until) else {
             return;
         };
         if stamp != self.identity {
             return;
         }
-        let _ = std::fs::remove_file(&self.path);
+        #[cfg(unix)]
+        {
+            let name =
+                std::ffi::CString::new(self.name.as_str()).expect("a validated conversation name");
+            let _ = unsafe { libc::unlinkat(self.directory.descriptor(), name.as_ptr(), 0) };
+        }
+        #[cfg(windows)]
+        {
+            let Ok(file) = destination::open(&self.directory, &self.name, false) else {
+                return;
+            };
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FileDispositionInfo, SetFileInformationByHandle, FILE_DISPOSITION_INFO,
+            };
+            let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+            let _ = unsafe {
+                SetFileInformationByHandle(
+                    file.as_raw_handle(),
+                    FileDispositionInfo,
+                    (&info as *const FILE_DISPOSITION_INFO).cast(),
+                    std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+                )
+            };
+        }
     }
 }
 
@@ -433,10 +471,13 @@ fn copy_prepared(
     drop(retained);
 
     time_left(until)?;
+    let directory = crate::state::repositories::directory::Directory::open(&directory.path)?;
     Ok(Copy {
         path: target.clone(),
         created: prepared.destination.is_none(),
         identity: expected,
+        directory,
+        name: name.to_owned(),
     })
 }
 
@@ -829,9 +870,11 @@ mod tests {
         assert!(!reused.created);
         reused.remove_own();
         assert!(preexisting_path.exists());
-        // A replacement written after the copy is never removed.
+        // A genuinely new replacement at the same path (a different object)
+        // is never removed, even though the pathname matches.
         let fresh = copy_checked(&record, &next).unwrap();
         let fresh_path = fresh.path.clone();
+        std::fs::remove_file(&fresh_path).unwrap();
         std::fs::write(&fresh_path, "replacement").unwrap();
         fresh.remove_own();
         assert_eq!(std::fs::read(&fresh_path).unwrap(), b"replacement");
