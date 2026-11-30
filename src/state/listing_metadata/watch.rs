@@ -1,0 +1,236 @@
+//! Admission for a complete Watch catalog assembled across short read transactions.
+use super::*;
+
+pub(crate) struct WatchCut {
+    cut: coverage::Cut,
+    writes: i64,
+}
+
+#[derive(Debug)]
+pub(crate) struct WatchIndexDisabled;
+
+impl std::fmt::Display for WatchIndexDisabled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The Watch listing index was disabled")
+    }
+}
+
+impl std::error::Error for WatchIndexDisabled {}
+
+impl WatchIndexDisabled {
+    pub(crate) fn observed(root: &Path) -> bool {
+        check_disable_marker(root).is_err_and(|error| error.is::<Self>())
+    }
+}
+
+pub(super) fn check_disable_marker(root: &Path) -> anyhow::Result<()> {
+    match std::fs::symlink_metadata(root.join("listing-metadata/disabled")) {
+        Ok(_) => Err(WatchIndexDisabled.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn pending() -> anyhow::Error {
+    PublicationPending("Watch listing coverage is still settling").into()
+}
+
+pub(super) fn require_bound_store<T>(result: anyhow::Result<T>) -> anyhow::Result<T> {
+    match result {
+        // Missing or empty is normal only before the walk binds a store.
+        Err(error) if error.is::<PublicationPending>() => {
+            anyhow::bail!("The bound Watch listing store became unavailable: {error}");
+        }
+        result => result,
+    }
+}
+
+impl WatchCut {
+    pub(crate) fn observe(root: &Path) -> anyhow::Result<Self> {
+        let store = Self::read(
+            root,
+            None,
+            #[cfg(test)]
+            Some(("initial", None)),
+        )?;
+        Self::admit(&store, None)
+    }
+
+    pub(crate) fn revision(&self) -> i64 {
+        self.cut.high_water
+    }
+
+    pub(super) fn resume_after(&self, source: &str) -> pages::Cursor {
+        pages::Cursor::after_cut(&self.cut, source)
+    }
+
+    pub(super) fn reopen(&self, root: &Path) -> anyhow::Result<Store> {
+        self.reopen_at(
+            root,
+            #[cfg(test)]
+            None,
+        )
+    }
+
+    pub(crate) fn verify(&self, root: &Path) -> anyhow::Result<()> {
+        self.reopen_at(
+            root,
+            #[cfg(test)]
+            Some(("final", Some(self.revision()))),
+        )?;
+        Ok(())
+    }
+
+    fn reopen_at(
+        &self,
+        root: &Path,
+        #[cfg(test)] gate: Option<(&str, Option<i64>)>,
+    ) -> anyhow::Result<Store> {
+        let store = Self::read(
+            root,
+            Some(self.cut.database),
+            #[cfg(test)]
+            gate,
+        )?;
+        Self::admit(&store, Some(self))?;
+        Ok(store)
+    }
+
+    fn read(
+        root: &Path,
+        object: Option<(u64, u64)>,
+        #[cfg(test)] gate: Option<(&str, Option<i64>)>,
+    ) -> anyhow::Result<Store> {
+        check_disable_marker(root)?;
+        let open = || -> anyhow::Result<Store> {
+            #[cfg(test)]
+            if let Some((point, revision)) = gate {
+                pause(point, revision)?;
+            }
+            Store::read_watch_index(root, object)
+        };
+        let store = open();
+        // Disable may also win between the marker check and the SQLite open.
+        check_disable_marker(root)?;
+        if object.is_some() {
+            require_bound_store(store)
+        } else {
+            store
+        }
+    }
+
+    fn admit(store: &Store, original: Option<&Self>) -> anyhow::Result<Self> {
+        let (epoch, generation, writes, revision, ready): (String, i64, i64, i64, bool) =
+            store.db.query_row(
+                "SELECT epoch,generation,writes,revision,ready FROM meta WHERE id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
+        if let Some(original) = original {
+            anyhow::ensure!(
+                epoch == original.cut.epoch,
+                "Watch listing store epoch changed"
+            );
+            anyhow::ensure!(
+                generation >= original.cut.generation,
+                "Watch listing generation moved backwards"
+            );
+        }
+        if generation == 0 && !ready {
+            return Err(pending());
+        }
+        anyhow::ensure!(generation > 0, "Invalid active Watch listing generation");
+        let cut = store.active_cut()?.ok_or_else(|| {
+            anyhow::anyhow!("The advertised Watch listing generation is missing or incomplete")
+        })?;
+        anyhow::ensure!(
+            revision >= cut.high_water,
+            "Watch listing revision moved backwards"
+        );
+        if let Some(original) = original {
+            anyhow::ensure!(
+                cut.high_water >= original.revision(),
+                "Watch listing cut moved backwards"
+            );
+        }
+        let same_generation = original.filter(|original| generation == original.cut.generation);
+        if let Some(original) = same_generation {
+            anyhow::ensure!(cut == original.cut, "Watch listing generation cut changed");
+        }
+        let (dirs, gap): (String, String) = store.db.query_row(
+            "SELECT dirs,gap FROM generations WHERE generation=?1",
+            [generation],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let covered = || -> anyhow::Result<bool> {
+            Ok(ready
+                && revision == cut.high_water
+                && require_bound_store(repair::directories(store))? == dirs
+                && require_bound_store(repair::gap_stamp(store))? == gap
+                && store.covers_watch(&cut)?)
+        };
+        let covered = covered();
+        check_disable_marker(&store.root.path)?;
+        require_bound_store(store.verify())?;
+        if !covered? {
+            return Err(pending());
+        }
+        if let Some(original) = original {
+            // A certified successor invalidates the whole walk, even if the
+            // old generation could still serve a public listing cursor.
+            if same_generation.is_none() || writes != original.writes {
+                return Err(pending());
+            }
+        }
+        Ok(Self { cut, writes })
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn pause(point: &str, revision: Option<i64>) -> anyhow::Result<()> {
+    let (Some(directory), Ok(selected)) = (
+        std::env::var_os("ZERUS_WATCH_PAGING_FIXTURE"),
+        std::env::var("ZERUS_WATCH_PAGING_PAUSE"),
+    ) else {
+        return Ok(());
+    };
+    if selected != point {
+        return Ok(());
+    }
+    let directory = PathBuf::from(directory);
+    let armed = directory.join("armed");
+    if !armed.exists() {
+        return Ok(());
+    }
+    let minimum = std::fs::read_to_string(armed)?;
+    if !minimum.is_empty() {
+        let minimum = minimum.parse::<i64>()?;
+        if revision.is_none_or(|revision| revision < minimum) {
+            return Ok(());
+        }
+    }
+    let entered = directory.join(format!("{point}-entered"));
+    if entered.exists() {
+        return Ok(());
+    }
+    checked(storage::atomic(
+        &entered,
+        &revision.map_or_else(String::new, |value| value.to_string()),
+    ))?;
+    let release = directory.join(format!("{point}-release"));
+    let until = Instant::now() + Duration::from_secs(20);
+    while !release.exists() {
+        anyhow::ensure!(
+            Instant::now() < until,
+            "Watch paging fixture did not release {point}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let injected = match std::fs::read_to_string(release)?.as_str() {
+        "busy" => rusqlite::ffi::SQLITE_BUSY,
+        "locked" => rusqlite::ffi::SQLITE_LOCKED,
+        "" => return Ok(()),
+        _ => anyhow::bail!("Invalid Watch paging fixture release"),
+    };
+    Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(injected), None).into())
+}

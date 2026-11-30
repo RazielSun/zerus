@@ -2,12 +2,16 @@ use super::*;
 use std::fs;
 mod bench;
 mod child_detail;
+#[cfg(unix)]
+mod damaged;
 mod mobile;
 mod parity;
 // These positive-store contracts require Unix reopening/durability semantics.
 // Windows retains its native publication handle and is tested separately.
 #[cfg(unix)]
 mod readers;
+#[cfg(target_os = "linux")]
+mod watch_paging;
 #[cfg(windows)]
 mod windows;
 #[cfg(unix)]
@@ -814,7 +818,10 @@ fn incomplete_or_unreadable_coverage_retains_last_known_rows_and_never_publishes
     let before = Store::open(root.path()).unwrap().page(None).unwrap();
     assert!(before.fresh);
     assert_eq!(before.rows.len(), 1);
-    storage::atomic(&path, "invalid current record").unwrap();
+    // A stable syntax error is now a known display-only damaged entry. Use
+    // an actually unreadable source here to retain the unknown-I/O contract.
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
     assert!(!repair_to_end(root.path()).complete);
     let store = Store::open(root.path()).unwrap();
     let last = store.page(None).unwrap();
@@ -906,12 +913,15 @@ fn failed_json_reads_are_charged_to_the_same_raw_byte_budget() {
         assert!(step.bytes <= 16 << 20);
         total += step.bytes;
         if step.done {
-            assert!(!step.complete);
+            assert!(step.complete, "every malformed file was completely read and stamped");
             break;
         }
     }
     assert_eq!(total, 24 << 20);
-    assert!(Store::open(root.path()).unwrap().page(None).is_err());
+    let page = Store::open(root.path()).unwrap().page(None).unwrap();
+    assert!(page.fresh);
+    assert_eq!(page.rows.len(), 6);
+    assert!(page.rows.iter().all(|(_, row)| row["damaged"]["code"] == "invalid_json" && row.get("record").is_none()));
 }
 
 #[test]
@@ -1005,6 +1015,22 @@ fn repair_never_waits_for_or_acquires_the_canonical_writer() {
     assert!(repair_to_end(root.path()).complete);
     assert!(Store::open(root.path()).is_ok());
     drop(floor);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn an_existing_rename_namespace_does_not_sync_an_idle_metadata_step() {
+    let root = fixture();
+    let mut work = None;
+    for _ in 0..256 {
+        if background_at(root.path(), &mut work).unwrap().done {
+            break;
+        }
+    }
+    repositories::directory::fail_publication_sync(Some(root.path().to_path_buf()));
+    let step = background_at(root.path(), &mut work);
+    repositories::directory::fail_publication_sync(None);
+    assert!(step.unwrap().done);
 }
 
 #[test]

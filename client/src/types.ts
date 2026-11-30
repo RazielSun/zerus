@@ -560,6 +560,8 @@ export interface MachineMetrics {
 /** This Windows computer's session host. */
 export interface LocalHost { state: string | null; pid: number | null; protocol: number | null; conpty: string | null; integrity: string | null; windows_session: number | null; error: string | null }
 export interface MachineMeta {
+  /** Display-only saved-file diagnostics; never session/action targets. */
+  session_issues?: { file: string; code: "invalid_json" }[];
   machine_id?: string;
   host: string | null;
   hgs_version: string | null;
@@ -939,6 +941,7 @@ export interface ClearControl {
 }
 /** One local message row (core `local_messages::LocalMessage`). */
 export interface LocalMessage {
+  claude_native_input?: { uuid: string; prompt_id: string };
   id: string; text: string; status: "sending" | "sent" | "error"; attachments: Record<string, unknown>[]; run_id: string; conversation_id: string;
   submitted_at: number; error: string; uncertain: boolean; message_id: string | null; submitted_text: string | null; source: string | null; voice: Record<string, unknown> | null;
 }

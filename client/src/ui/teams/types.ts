@@ -2,7 +2,7 @@
 // keeps no parallel schema. Missing/null fields retain the M1 role-name fallback.
 import type { TeamCard, TeamGroup, TeamMember, TeamStage } from "../../store/teams";
 export type { TeamView } from "../../store/teams";
-export type StageKind = "review" | "test" | "land";
+export type StageKind = "review" | "test" | "land" | "land_v1";
 export type StageView = TeamStage;
 export type TaskView = TeamCard;
 export type MemberView = TeamMember;

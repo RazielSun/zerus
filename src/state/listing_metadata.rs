@@ -1,5 +1,5 @@
 //! Advisory card inputs, never action, process or absence authority.
-//! An internal cache accelerates qualified Linux ls; watch and authority stay canonical.
+//! An internal cache accelerates qualified Linux ls and watch; authority stays canonical.
 use super::*;
 use repositories::directory::Directory;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -10,16 +10,24 @@ use std::{
 mod changes;
 pub(super) mod control;
 mod coverage;
+mod damage;
+pub(in crate::state) use damage::Capture as DisplayIssueCapture;
+pub(crate) use damage::LIMIT as DISPLAY_ISSUE_LIMIT;
 pub(super) mod listing;
 mod model;
 mod publication;
 mod reconcile;
 mod repair;
 mod store;
+mod watch;
 pub(super) mod worker;
 // Store-side helpers also remain available to private repair controls.
 #[allow(dead_code)]
 mod pages;
+pub(crate) use pages::{Reader as ListingReader, RevisionGap};
+pub(crate) use watch::{WatchCut, WatchIndexDisabled};
+#[cfg(test)]
+pub(crate) use watch::pause as pause_watch_paging;
 use model::{Key, Seed};
 pub(super) use publication::Publication;
 #[cfg(any(test, not(target_os = "linux")))]
@@ -44,6 +52,21 @@ fn sqlite_busy(error: &anyhow::Error) -> bool {
         Some(rusqlite::Error::SqliteFailure(code, _))
             if matches!(code.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
     )
+}
+
+pub(crate) fn publication_pending(error: &anyhow::Error) -> bool {
+    error.is::<PublicationPending>() || sqlite_busy(error)
+}
+
+pub(super) fn observation_epoch(root: &Path) -> Option<String> {
+    if !enabled(root) {
+        return None;
+    }
+    Store::read_index(root, store::Index::Certified)
+        .ok()?
+        .db
+        .query_row("SELECT epoch FROM meta WHERE id=1", [], |row| row.get(0))
+        .ok()
 }
 
 // Absent opt-in costs one metadata lookup,
@@ -72,6 +95,18 @@ fn enabled(root: &Path) -> bool {
         Ok(bytes == b"1\n")
     };
     inspect().unwrap_or(false)
+}
+
+pub(crate) fn watch_enabled(root: &Path) -> bool {
+    if !changes::qualified() {
+        return false;
+    }
+    control::automatic(root);
+    enabled(root)
+}
+
+pub(crate) fn repair_watch(root: &Path) {
+    worker::request(root);
 }
 
 fn checked<T>(value: Result<T>) -> anyhow::Result<T> {

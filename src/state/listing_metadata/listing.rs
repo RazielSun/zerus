@@ -40,14 +40,22 @@ fn public_observation(record: &Value) -> bool {
 }
 
 #[derive(Default)]
-pub(crate) struct Query {
+pub(crate) struct Query<'a> {
     pub paged: bool,
     pub cursor: Option<String>,
     pub page_size: usize,
+    pub counts: bool,
+    pub watch: Option<&'a WatchCut>,
+}
+
+impl Query<'_> {
+    fn page_bytes(&self) -> usize {
+        if self.watch.is_some() { 2 << 20 } else { PAGE_BYTES }
+    }
 }
 
 pub(crate) fn retry(
-    query: Option<&Query>,
+    query: Option<&Query<'_>>,
     mut attempt: impl FnMut(Instant) -> anyhow::Result<Value>,
 ) -> anyhow::Result<Value> {
     const BACKOFF: Duration = Duration::from_millis(20);
@@ -59,7 +67,7 @@ pub(crate) fn retry(
             Err(error)
                 if query.is_some_and(|query| !query.paged)
                     && Instant::now() + BACKOFF < retry_until
-                    && (error.is::<PublicationPending>() || sqlite_busy(&error)) =>
+                    && publication_pending(&error) =>
             {
                 std::thread::sleep(BACKOFF);
                 if Instant::now() >= retry_until {
@@ -77,6 +85,7 @@ struct Canonical {
     witnesses: Vec<(Key, String)>,
     rows: Vec<(String, Value)>,
 }
+
 impl Canonical {
     fn capture(path: &Path) -> anyhow::Result<Self> {
         let root = checked(Directory::open(&crate::platform::canonical(path)?))?;
@@ -133,7 +142,7 @@ impl Canonical {
         let mut read = 0;
         let mut files = 0;
         for (key, stamp) in &witnesses {
-            let record = selected_record(
+            let record = match selected_record(
                 &root.path,
                 &key.0,
                 &json!({"native_stamp":stamp}),
@@ -141,7 +150,17 @@ impl Canonical {
                 &mut files,
                 COMPAT_ENTRIES,
                 until,
-            )?;
+            ) {
+                Ok(record) => record,
+                Err(error) if damage::invalid_json(&error) => {
+                    damage::legacy_route_absent(&root, key)?;
+                    let mut seed: Value = serde_json::from_str(&damage::encode(key)?)?;
+                    seed["native_stamp"] = json!(stamp);
+                    rows.push((key.0.clone(), seed));
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             // Unsupported private/public shapes refuse before native overlays.
             let _projection = Seed::encode(key, &record)?;
             if !key.0.contains('/') || key.0.starts_with("bindings/") {
@@ -193,6 +212,28 @@ impl Canonical {
     }
 }
 
+#[derive(Debug)]
+struct OverlayLimit(&'static str);
+
+impl std::fmt::Display for OverlayLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for OverlayLimit {}
+
+fn watch_page_boundary(
+    query: &Query<'_>,
+    preceding: Option<&str>,
+    error: anyhow::Error,
+) -> anyhow::Result<pages::Cursor> {
+    if let Some((cut, source)) = query.watch.zip(preceding).filter(|_| error.is::<OverlayLimit>()) {
+        return Ok(cut.resume_after(source));
+    }
+    Err(error)
+}
+
 pub(super) fn selected_record(
     root: &Path,
     source: &str,
@@ -202,10 +243,9 @@ pub(super) fn selected_record(
     max_files: usize,
     until: Instant,
 ) -> anyhow::Result<Value> {
-    anyhow::ensure!(
-        *files < max_files,
-        source!("Selected listing overlays exceeded their file limit")
-    );
+    if *files >= max_files {
+        return Err(OverlayLimit(source!("Selected listing overlays exceeded their file limit")).into());
+    }
     anyhow::ensure!(Instant::now() < until, OVERLAY_DEADLINE);
     let key = Key(source.into());
     key.validate()?;
@@ -233,10 +273,9 @@ pub(super) fn selected_record(
         "Selected listing source changed"
     );
     let length = file.metadata()?.len() as usize;
-    anyhow::ensure!(
-        length <= COMPAT_BYTES as usize - *bytes,
-        "Selected listing overlay exceeds its byte budget"
-    );
+    if length > COMPAT_BYTES as usize - *bytes {
+        return Err(OverlayLimit("Selected listing overlay exceeds its byte budget").into());
+    }
     use std::io::Read;
     let mut raw = Vec::new();
     for _ in 0..length.div_ceil(64 << 10) {
@@ -332,22 +371,50 @@ fn native_locator(
     ))
 }
 
+fn push_row(rows: &mut Vec<Value>, counts: &mut crate::status::Counts, query: &Query<'_>, row: Value) {
+    if query.counts {
+        counts.add(&row);
+    } else {
+        rows.push(row);
+    }
+}
+
+fn extend_rows(
+    rows: &mut Vec<Value>,
+    counts: &mut crate::status::Counts,
+    query: &Query<'_>,
+    additions: impl IntoIterator<Item = Value>,
+) {
+    for row in additions {
+        push_row(rows, counts, query, row);
+    }
+}
+
 pub(in crate::state) fn merge(
     mut value: Value,
     ids: &BTreeMap<String, String>,
     archives: bool,
-    query: &Query,
+    query: &Query<'_>,
     until: Instant,
+    replies: &ListingReplies,
 ) -> anyhow::Result<Value> {
     let run = || -> anyhow::Result<Value> {
         let root = root();
         let observation = storage::listing_scope::Scope::enter(until);
         control::automatic(&root);
-        let indexed = changes::qualified() && enabled(&root);
+        let indexed = query.watch.is_some() || (changes::qualified() && enabled(&root));
         anyhow::ensure!(
             indexed || !query.paged,
             "Paged session listing needs an enabled qualified index on this computer"
         );
+        let rename_free = query.watch.is_none() && indexed && !repair::rename_pending(&root)?;
+        if query.watch.is_some() {
+            watch::check_disable_marker(&root)?;
+            #[cfg(test)]
+            if query.cursor.is_some() {
+                watch::pause("canonical-writer", None)?;
+            }
+        }
         let _capture = checked(storage::lock_until(
             &root.join(".lock"),
             Instant::now() + Duration::from_millis(250),
@@ -362,10 +429,10 @@ pub(in crate::state) fn merge(
         if indexed {
             worker::request(&root);
         }
-        let reader = if indexed {
-            Some(pages::Reader::open_index(&root, store::Index::Certified)?)
-        } else {
-            None
+        let reader = match query.watch {
+            Some(cut) => Some(pages::Reader::open_watch(&root, cut)?),
+            None if indexed => Some(pages::Reader::open_index(&root, store::Index::Certified)?),
+            None => None,
         };
         let mut cursor = query
             .cursor
@@ -409,20 +476,21 @@ pub(in crate::state) fn merge(
                 .unwrap()
                 .extend(telemetry::unavailable().as_object().unwrap().clone());
         }
-        let marks = read_marks::load();
-        let preferences = notifications::load();
-        let warm = keep_warm::load();
-        let routing = question_routing::load();
-        let outcomes = question_route_outcomes::Reader::load();
+        let marks = if query.counts { json!({}) } else { read_marks::load() };
+        let preferences = if query.counts { None } else { notifications::load() };
+        let warm = if query.counts { None } else { keep_warm::load() };
+        let routing = if query.counts { None } else { question_routing::load() };
+        let outcomes = if query.counts { None } else { question_route_outcomes::Reader::load() };
         let shared = Shared {
+            replies,
             marks: &marks,
             preferences: preferences.as_ref(),
             keep_warm: warm.as_ref(),
             question_routing: routing.as_ref(),
             route_outcomes: outcomes.as_ref(),
-            budget: read_marks::question_budget(),
+            budget: if query.counts { until } else { read_marks::question_budget() },
             #[cfg(target_os = "linux")]
-            readiness_until: native_launch::catalog_deadline(),
+            readiness_until: if query.counts { until } else { native_launch::catalog_deadline() },
         };
         let mut archive_page = if archives {
             // Reuse this observation for the archive's advisory Restore hint.
@@ -439,7 +507,11 @@ pub(in crate::state) fn merge(
                             .any(|(_, seed)| seed["record"]["name"] == name),
                     }
             };
-            Some(checked(archive_catalog::preview(&marks, Some(&name_taken)))?)
+            Some(checked(archive_catalog::preview(
+                &marks,
+                Some(&name_taken),
+                replies,
+            ))?)
         } else {
             None
         };
@@ -449,6 +521,7 @@ pub(in crate::state) fn merge(
             .cloned()
             .unwrap_or_default();
         let mut rows = Vec::new();
+        let mut counts = crate::status::Counts::default();
         let mut process_work = processes::WorkSample::default();
         let mut total_bytes = 0;
         let mut canonical_bytes = 0;
@@ -462,17 +535,21 @@ pub(in crate::state) fn merge(
         };
         let mut public_witnesses = Vec::new();
         let mut witness_bytes = 0usize;
+        let mut issues = Vec::new();
+        let mut issues_truncated = false;
         let native_until = until.min(Instant::now() + Duration::from_secs(1));
         loop {
             anyhow::ensure!(
                 Instant::now() < until,
                 "Session listing deadline exceeded; use bounded pages"
             );
-            let (batch, next) = if let Some(reader) = &reader {
-                let page = reader.page_limit(
-                    cursor.as_ref(),
-                    if query.paged { query.page_size } else { 128 },
-                )?;
+            let (batch, mut next) = if let Some(reader) = &reader {
+                let limit = if query.paged { query.page_size } else { 128 };
+                let page = if query.watch.is_some() {
+                    reader.watch_page(cursor.as_ref(), limit)?
+                } else {
+                    reader.page_limit(cursor.as_ref(), limit)?
+                };
                 if !page.fresh {
                     return Err(PublicationPending(
                         "Session listing is building, stale or unavailable; no complete body returned",
@@ -485,8 +562,26 @@ pub(in crate::state) fn merge(
             let mut deepseek = Vec::new();
             let mut opencode = Vec::new();
             let start_count = rows.len();
-            for (source, seed) in batch {
+            let mut last_source = None;
+            for (source, seed) in &batch {
+                let preceding = last_source.replace(source.as_str());
                 anyhow::ensure!(Instant::now() < until, OVERLAY_DEADLINE);
+                if let Some(issue) = seed.get("damaged") {
+                    if let Some(reader) = &reader {
+                        let stamp = seed["native_stamp"].as_str().ok_or_else(|| anyhow::anyhow!("Missing damaged source version"))?;
+                        reader.verify_source(source, stamp)?;
+                        witness_bytes += source.len() + stamp.len();
+                        anyhow::ensure!(witness_bytes <= if query.paged { query.page_bytes() } else { BODY_BYTES },
+                                        "Damaged display witnesses exceeded their bound");
+                        public_witnesses.push((source.clone(), stamp.to_owned()));
+                    }
+                    if issues.len() < damage::LIMIT {
+                        issues.push(issue.clone());
+                    } else {
+                        issues_truncated = true;
+                    }
+                    continue;
+                }
                 let mut record = seed["record"].clone();
                 if source.starts_with("dsh/") {
                     deepseek.push(record);
@@ -497,7 +592,7 @@ pub(in crate::state) fn merge(
                     continue;
                 }
                 if record["backend"] == "agy" {
-                    rows.push(retired_agy::row(&record, None));
+                    push_row(&mut rows, &mut counts, query, retired_agy::row(&record, None));
                     continue;
                 }
                 if archive::equivalent(&record, &archived) {
@@ -511,15 +606,15 @@ pub(in crate::state) fn merge(
                         // One bounded screen observation covers the negative
                         // display precheck and the public row. A positive panel
                         // still takes the original full canonical/identity path.
-                        kimi_tui_choice::observing(|| -> anyhow::Result<()> {
+                        let projected = kimi_tui_choice::observing(|| -> anyhow::Result<()> {
                             let public = indexed
                                 && record["_listing"]["live_public"] == true
                                 && observe_until(until, || Ok(public_observation(&record)))?;
                             if indexed && !public {
                                 record = selected_record(
                                     &root,
-                                    &source,
-                                    &seed,
+                                    source,
+                                    seed,
                                     &mut canonical_bytes,
                                     &mut canonical_files,
                                     overlay_files,
@@ -527,7 +622,7 @@ pub(in crate::state) fn merge(
                                 )?;
                             }
                             let _route = storage::listing_scope::Route::verified(
-                                root.join(&source),
+                                root.join(source),
                                 string(&record, "name"),
                             );
                             let mut row = live.remove(index);
@@ -541,11 +636,11 @@ pub(in crate::state) fn merge(
                                 let stamp = seed["native_stamp"].as_str().ok_or_else(|| {
                                     anyhow::anyhow!(source!("Missing public native version"))
                                 })?;
-                                reader.as_ref().unwrap().verify_source(&source, stamp)?;
+                                reader.as_ref().unwrap().verify_source(source, stamp)?;
                                 witness_bytes += source.len() + stamp.len();
                                 anyhow::ensure!(
                                     witness_bytes
-                                        <= if query.paged { PAGE_BYTES } else { BODY_BYTES },
+                                        <= if query.paged { query.page_bytes() } else { BODY_BYTES },
                                     source!("Public listing witnesses exceeded their bound")
                                 );
                                 public_witnesses.push((source.clone(), stamp.to_owned()));
@@ -558,12 +653,18 @@ pub(in crate::state) fn merge(
                                         &mut process_work,
                                     ))
                                 })?;
+                            } else if query.counts {
+                                checked(count_live_row(&mut row, record))?;
                             } else {
                                 checked(live_row(&mut row, record, &shared, &mut process_work))?;
                             }
-                            rows.push(row);
+                            push_row(&mut rows, &mut counts, query, row);
                             Ok(())
-                        })?;
+                        });
+                        if let Err(error) = projected {
+                            next = Some(watch_page_boundary(query, preceding, error)?);
+                            break;
+                        }
                         continue;
                     }
                 }
@@ -573,20 +674,26 @@ pub(in crate::state) fn merge(
                     continue;
                 }
                 if indexed && record["_listing"]["requires_canonical"] == true {
-                    record = selected_record(
+                    record = match selected_record(
                         &root,
-                        &source,
-                        &seed,
+                        source,
+                        seed,
                         &mut canonical_bytes,
                         &mut canonical_files,
                         overlay_files,
                         until,
-                    )?;
+                    ) {
+                        Ok(record) => record,
+                        Err(error) => {
+                            next = Some(watch_page_boundary(query, preceding, error)?);
+                            break;
+                        }
+                    };
                 }
                 let _route = if indexed && seed["record"]["_listing"]["requires_canonical"] == true
                 {
                     Some(storage::listing_scope::Route::verified(
-                        root.join(&source),
+                        root.join(source),
                         string(&record, "name"),
                     ))
                 } else {
@@ -595,30 +702,39 @@ pub(in crate::state) fn merge(
                 let name = string(&record, "name");
                 let parts: Vec<_> = name.splitn(3, '/').collect();
                 let mut row = json!({"name":name,"cmd":record["agent"],"project":parts.get(1),"tag":parts.get(2),"attached":0,"clients":[],"created":record["created"],"state":if record["paused"]==true {"paused"}else{"stopped"},"resumable":true});
-                row.as_object_mut().unwrap().extend(
-                    journal::summary(&record, false)
-                        .as_object()
-                        .unwrap()
-                        .clone(),
-                );
-                read_marks::enrich_listing(
-                    &mut row,
-                    &marks,
-                    journal::journal_name(&record),
-                    Ok(Some(Vec::new())),
-                );
-                notifications::enrich(
-                    &mut row,
-                    preferences.as_ref(),
-                    journal::journal_name(&record),
-                );
-                keep_warm::enrich(&mut row, warm.as_ref(), &record);
-                question_routing::enrich(&mut row, routing.as_ref());
-                rows.push(row);
+                if query.counts {
+                    row.as_object_mut().unwrap().extend(
+                        journal::normalized_activity(&record, false)
+                            .as_object()
+                            .unwrap()
+                            .clone(),
+                    );
+                } else {
+                    row.as_object_mut().unwrap().extend(
+                        journal::listing_summary(&record, false, None, replies)
+                            .as_object()
+                            .unwrap()
+                            .clone(),
+                    );
+                    read_marks::enrich_listing(
+                        &mut row,
+                        &marks,
+                        journal::journal_name(&record),
+                        Ok(Some(Vec::new())),
+                    );
+                    notifications::enrich(
+                        &mut row,
+                        preferences.as_ref(),
+                        journal::journal_name(&record),
+                    );
+                    keep_warm::enrich(&mut row, warm.as_ref(), &record);
+                    question_routing::enrich(&mut row, routing.as_ref());
+                }
+                push_row(&mut rows, &mut counts, query, row);
             }
             // Resolve deferred terminal membership before a slow provider can
             // consume the shared native observation clock.
-            if query.paged && query.cursor.is_none() {
+            if query.paged && query.cursor.is_none() && query.watch.is_none() {
                 let mut untracked = Vec::new();
                 let reader = reader.as_ref().unwrap();
                 let mut probes = 0;
@@ -676,13 +792,13 @@ pub(in crate::state) fn merge(
                 }
                 live = untracked;
             }
-            rows.extend(checked(dsh::listing_records(&deepseek, native_until))?);
-            rows.extend(checked(opencode::listing_records(&opencode, native_until))?);
+            extend_rows(&mut rows, &mut counts, query, checked(dsh::listing_records(&deepseek, native_until))?);
+            extend_rows(&mut rows, &mut counts, query, checked(opencode::listing_records(&opencode, native_until))?);
             for row in &rows[start_count..] {
                 total_bytes += serde_json::to_vec(row)?.len();
             }
             anyhow::ensure!(
-                total_bytes <= if query.paged { PAGE_BYTES } else { BODY_BYTES },
+                total_bytes <= if query.paged { query.page_bytes() } else { BODY_BYTES },
                 "Session listing response exceeds its bound; choose a smaller --page-size"
             );
             cursor = next;
@@ -693,18 +809,30 @@ pub(in crate::state) fn merge(
         // A late publisher/gap must invalidate the retained transaction's body.
 
         if !query.paged || query.cursor.is_none() {
-            rows.extend(live);
+            if query.watch.is_some() {
+                // The assembled roster resolves which of these terminal rows
+                // have a verified owner on a later page.
+                for row in &mut live {
+                    row[watch_source::UNCLAIMED_TERMINAL] = Value::Bool(true);
+                }
+            }
+            extend_rows(&mut rows, &mut counts, query, live);
         }
         if let Some(page) = archive_page.as_mut() {
-            rows.append(
+            let archived = std::mem::take(
                 page["sessions"]
                     .as_array_mut()
                     .ok_or_else(|| anyhow::anyhow!("Invalid archive preview"))?,
             );
+            extend_rows(&mut rows, &mut counts, query, archived);
             page.as_object_mut().unwrap().remove("sessions");
         }
-        finish_rows(&mut rows, &marks, &names);
-        if query.paged {
+        if !query.counts {
+            finish_rows(&mut rows, &marks, &names);
+        }
+        // For Watch, every published parent is already in the complete walk.
+        // Public pages still need their own off-page lookup.
+        if query.paged && query.watch.is_none() {
             for row in &mut rows {
                 let Some(link) = row
                     .get("parent")
@@ -758,7 +886,22 @@ pub(in crate::state) fn merge(
                 row["parent"] = pair.pop().unwrap()["parent"].clone();
             }
         }
-        value["sessions"] = Value::Array(rows);
+        if query.counts {
+            let mut summary = counts.render();
+            if let Some(total) = archive_page.as_ref().and_then(|page| page["total"].as_u64()) {
+                summary["archived"] = json!(total);
+                summary["archived_total_capped"] = json!(archive_page.as_ref().unwrap()["total_capped"] == true);
+            }
+            value["sessions"] = summary;
+        } else {
+            value["sessions"] = Value::Array(rows);
+        }
+        if !issues.is_empty() {
+            value["session_issues"] = json!(issues);
+            if issues_truncated {
+                value["session_issues_truncated"] = json!(true);
+            }
+        }
         if let Some(page) = archive_page {
             value["archive_page"] = page;
         }
@@ -766,7 +909,7 @@ pub(in crate::state) fn merge(
             value["listing_page"] = json!({"abi":control::MARKER,"complete":cursor.is_none(),"coverage":"ready","generation":reader.as_ref().unwrap().generation()?,"next_cursor":cursor.as_ref().map(pages::Cursor::encode).transpose()?});
         }
         anyhow::ensure!(
-            serde_json::to_vec(&value)?.len() <= if query.paged { PAGE_BYTES } else { BODY_BYTES },
+            serde_json::to_vec(&value)?.len() <= if query.paged { query.page_bytes() } else { BODY_BYTES },
             "Complete session listing exceeds its response bound"
         );
         observation.verify().map_err(anyhow::Error::msg)?;
@@ -778,15 +921,81 @@ pub(in crate::state) fn merge(
                 );
                 reader.verify_source(&source, &stamp)?;
             }
-            if !reader.page_limit(cursor.as_ref(), 1)?.fresh {
-                return Err(PublicationPending(
-                    "Session listing changed before publication; no complete body returned",
-                ).into());
+            // Watch verifies the cut after assembling every page.
+            let final_page = if query.watch.is_none() {
+                Some(reader.page_limit(cursor.as_ref(), 1)?)
+            } else {
+                None
+            };
+            if let Some(final_page) = final_page.filter(|page| !page.fresh) {
+                // Only a new transaction's renames-namespace change may retain
+                // the pinned observation. Epoch, generation, source, coverage
+                // and every other namespace must still match their originals.
+                let active = if rename_free {
+                    repair::rename_writer_active(&root)?
+                } else {
+                    None
+                };
+                if active.as_ref().is_some_and(|rename| {
+                    reader
+                        .unchanged_during_rename(&final_page, &rename.epoch)
+                        .unwrap_or(false)
+                }) {
+                    worker::request(&root);
+                } else {
+                    return Err(PublicationPending(
+                        "Session listing changed before publication; no complete body returned",
+                    )
+                    .into());
+                }
             }
         } else {
             canonical.as_ref().unwrap().verify()?;
         }
+        for issue in &issues {
+            eprintln!("hgs: cannot read session binding {}: invalid JSON", string(issue, "file"));
+        }
         Ok(value)
     };
     run()
+}
+
+#[cfg(test)]
+mod damaged_route_tests {
+    use super::*;
+    use std::fs;
+    #[test]
+    fn a_bounded_canonical_damaged_legacy_row_requires_route_absence() {
+        for namespace in ["", "bindings"] {
+            let root = tempfile::tempdir().unwrap();
+            let key = format!("{}.json", storage::label_key("claude/example/damaged"));
+            let bad = root.path().join(namespace).join(&key);
+            storage::atomic(&bad, "{\"damaged\":").unwrap();
+            assert!(Canonical::capture(root.path()).is_ok());
+            let route = root.path().join("name_routes").join(&key);
+            storage::atomic(&route, "{\"unresolved\":").unwrap();
+            assert!(Canonical::capture(root.path()).is_err(), "{namespace:?} damaged row bypassed its route");
+        }
+    }
+
+    #[test]
+    fn canonical_watch_display_pins_do_not_span_the_original_canonical_write() {
+        let container = tempfile::tempdir().unwrap();
+        let root = container.path().join("state");
+        let name = format!("{}.json", storage::label_key("claude/example/damaged"));
+        storage::atomic(&root.join(&name), "{\"damaged\":").unwrap();
+        let mut capture = damage::Capture::new(&root, Instant::now() + Duration::from_secs(2)).unwrap();
+        capture.begin_records().unwrap();
+        capture.observe(Path::new(&name)).unwrap();
+        capture.end_records().unwrap();
+        // The existing canonical lifecycle may write after its census; display
+        // observation must not retain a Windows deny-write directory handle.
+        storage::atomic(&root.join("canonical.tmp"), "original canonical write").unwrap();
+        let mut body = json!({"sessions":[]});
+        capture.attach(&mut body).unwrap();
+        assert_eq!(body["session_issues"][0]["file"], name);
+        fs::rename(&root, container.path().join("original")).unwrap();
+        storage::atomic(&root.join(&name), "{\"damaged\":").unwrap();
+        assert!(capture.attach(&mut json!({})).is_err(), "a replacement root cannot borrow the original census");
+    }
 }

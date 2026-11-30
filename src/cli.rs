@@ -145,6 +145,9 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
        hgs [@host] wait begin|ack|finish|cancel|list|check-provider --json   explicit independent-agent waits (JSON stdin)
        hgs [@host] terminal <session> --json scoped terminal screen/input
        hgs [@host] AGENT DIRECTORY --new -n TAG -d --launch-id UUID
+       hgs account claude-gateway status|set|confirm-route --json   local experimental OmniRoute profile
+       hgs account claude-gateway launch DIRECTORY --profile-revision UUID --launch-id UUID
+       claude-omniroute-profile-v1
        hgs [@host] session-action <session> --json scoped native lifecycle action
        hgs session-action-status <session> --json read an original exact lifecycle receipt
        hgs @host --expect-machine ID session-action-status <session> --json
@@ -889,11 +892,13 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
     // Existing hooks call this private stable ABI, including hooks installed before migration.
     if args.first().is_some_and(|a| a == "__state") {
         session_process()?;
-        if args
-            .get(1)
-            .is_some_and(|verb| matches!(verb.as_str(), "send" | "send-now"))
-        {
-            check_send_caller()?;
+        let namespace = match args.get(1).map(String::as_str) {
+            Some("send") => check_send_caller(true)?,
+            Some("send-now") => check_send_caller(false)?,
+            _ => None,
+        };
+        if let Some(namespace) = namespace {
+            return state::namespace_send(&args[2..], namespace).map_err(|e| Error::new(1, e));
         }
         return state::dispatch(&args[1..]).map_err(|e| Error::new(1, e));
     }
@@ -948,7 +953,8 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
         }
         if args.get(command_at).is_some_and(|a| a == "__state") {
             session_process()?;
-            return state::dispatch(&args[command_at+1..]).map_err(|e| Error::new(1,e));
+            return state::dispatch_scoped(&args[command_at + 1..], command_at == 0)
+                .map_err(|e| Error::new(1, e));
         }
     }
     // The existing swarm namespace fails closed on unknown operations in older
@@ -984,7 +990,7 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
     }
     let mut target = String::new();
     let mut dry = false;
-    let mut client = "local".to_owned();
+    let mut client = None;
     let mut index = 0;
     while let Some(arg) = args.get(index) {
         if let Some(host) = arg.strip_prefix('@') {
@@ -994,7 +1000,7 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
             dry = true;
             index += 1;
         } else if arg == "--client" {
-            client = require(&args, index + 1, "--client needs a peer name")?.into();
+            client = Some(require(&args, index + 1, "--client needs a peer name")?.to_owned());
             index += 2;
         } else {
             break;
@@ -1006,6 +1012,8 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
     };
     let args = &args[index + 1..];
     let forwarding = !target.is_empty() && !config.is_self(&target);
+    let explicit_client = client.is_some();
+    let client = client.unwrap_or_else(|| "local".to_owned());
     if retired_agy_route(command, args, forwarding) {
         return Err(Error::new(1, state::retired_agy::RETIRED));
     }
@@ -1052,13 +1060,14 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
     // proof (for example an older host's inherited markers), partial markers,
     // or no markers would reach a live target without a sender. Refuse it
     // here, before any reference hop or `@host` forwarding (zerus-ppd26.22).
-    // Only a host actually found refuses: an unverifiable check, such as a
-    // sandboxed agent's sender-less send, keeps working as before.
-    if matches!(routed, Some("send" | "send-now"))
+    // Incomplete native ancestry also refuses before the destination is routed.
+    let namespace_send = if matches!(routed, Some("send" | "send-now"))
         || first.is_some_and(|value| value == "delivery") && then.is_some_and(|value| value == "outbox-offer")
     {
-        check_send_caller()?;
-    }
+        check_send_caller(!forwarding && !explicit_client && command == "send")?
+    } else {
+        None
+    };
     // zerus-ucck P1c: a session reference selects the session it names on every
     // session command, through the same checks as `--session-id`. `inspect`
     // keeps its own read-only reference path below.
@@ -1073,6 +1082,9 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
         }
         let local_id = crate::swarm::local_node_id(&config).map_err(|e| Error::new(1, e.to_string()))?;
         if reference.machine != local_id {
+            if namespace_send.is_some() {
+                return Err(Error::new(1, state::dsh::NAMESPACE_REFUSAL));
+            }
             // A guarded call, including the one hop below, acts only on the
             // machine it verified; it never forwards a reference again.
             if guarded {
@@ -1297,10 +1309,62 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
         }
         return crate::host::admin::dispatch(&config, args, dry);
     }
+    if let Some(namespace) = namespace_send {
+        if dry {
+            return Err(Error::new(1, "message input does not support --dry-run"));
+        }
+        return state::namespace_send(args, namespace).map_err(|e| Error::new(1, e));
+    }
     if command == "send" && args.len() == 2 && args[1] == "--json" && !dry {
         if let Some(origin) = state::session_graph::send_origin() {
             return state::session_graph::forward_send(&target, args, origin);
         }
+    }
+    if command == "account" && args.first().is_some_and(|op| op == "claude-gateway") {
+        let args = &args[1..];
+        if guarded || client != "local" || (!target.is_empty() && !config.is_self(&target)) {
+            return Err(Error::new(
+                1,
+                "Open Settings on this computer to manage its OmniRoute profile",
+            ));
+        }
+        if dry || agent_caller() {
+            return Err(Error::new(
+                1,
+                "An interactive owner must choose the local OmniRoute profile",
+            ));
+        }
+        if let [op, directory, revision_flag, revision, launch_flag, launch_id] = args {
+            if op == "launch"
+                && revision_flag == "--profile-revision"
+                && launch_flag == "--launch-id"
+            {
+                if !Path::new(directory).is_absolute() || !Path::new(directory).is_dir() {
+                    return Err(Error::new(
+                        1,
+                        "Choose an existing local folder for the test session",
+                    ));
+                }
+                local_sessions()?;
+                let id = uuid::Uuid::parse_str(launch_id)
+                    .ok()
+                    .filter(|id| !id.is_nil())
+                    .ok_or_else(|| Error::new(1, "Choose a fresh OmniRoute launch UUID"))?;
+                let recipe = crate::claude_gateway::recipe(&config, revision)?;
+                // A repeated ID in this folder targets the same new-only slot.
+                let arguments = [
+                    directory.clone(),
+                    "--new".into(),
+                    "-d".into(),
+                    "-n".into(),
+                    format!("omniroute-{}", id.simple()),
+                    "--launch-id".into(),
+                    id.to_string(),
+                ];
+                return launch(&config, "claude", &arguments, &client, false, Some(recipe));
+            }
+        }
+        return crate::claude_gateway::status_or_save(&config, args);
     }
     if !target.is_empty() && !config.is_self(&target) {
         return remote(&config, &target, command, args, dry);
@@ -1449,8 +1513,11 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
         "account" => crate::accounts::dispatch(&config, args, dry),
         "project" => project(&config, args, dry),
         "task" => crate::tasks::dispatch(&config, args, dry),
+        "team" if (guarded || explicit_client) && crate::teams::mutation(args) => {
+            Err(local_team_writer())
+        }
         "team" => crate::teams::dispatch(&config, args, dry),
-        _ => launch(&config, command, args, &client, dry),
+        _ => launch(&config, command, args, &client, dry, None),
     }
 }
 
@@ -2170,14 +2237,19 @@ fn names_parent(args: &[String]) -> bool {
 /// Public and private native send entries use the same caller admission.
 /// A proven hosted source may retain its call context in an already-attributed
 /// child; the private state entry skips attribution, never this proof.
-fn check_send_caller() -> Result<()> {
+fn check_send_caller(local_send: bool) -> Result<Option<state::dsh::PidNamespace>> {
     let proven_hosted = crate::state::session_graph::hosted_agent_call()
         && ["HGS_SESSION", "HGS_RUN_ID"]
             .iter()
             .all(|name| env::var(name).is_ok_and(|value| !value.is_empty()));
     let check = crate::state::dsh::host_check();
-    if check == crate::state::dsh::HostCheck::Unregistered {
-        return Err(Error::new(1, crate::state::dsh::UNREGISTERED_HOST));
+    if let (true, state::dsh::HostCheck::NamespaceBoundary(namespace)) =
+        (local_send && !state::dsh::claims_deepseek(), &check)
+    {
+        return Ok(Some(*namespace));
+    }
+    if let Some(reason) = check.ancestry_refusal() {
+        return Err(Error::new(1, reason));
     }
     if check == crate::state::dsh::HostCheck::Under
         && state::session_graph::send_origin().is_none()
@@ -2188,7 +2260,7 @@ fn check_send_caller() -> Result<()> {
     if let Some(reason) = state::session_graph::hosted_proof_refusal() {
         return Err(Error::new(1, hosted_send_refusal(&reason)));
     }
-    Ok(())
+    Ok(None)
 }
 
 /// The refusal of a send by a DeepSeek tool call without its hosted proof.
@@ -2219,25 +2291,28 @@ pub(crate) const PERSON_ONLY_FORWARDED: &[&str] = &["task", "team", "question-ro
 
 /// The command a forwarded call runs: past `--expect-machine ID [--client
 /// C]` and the private `__state` entry.
-fn routed_command<'a>(command: &'a str, args: &'a [String]) -> Option<&'a str> {
-    let (first, then) = if command == "--expect-machine" {
+fn routed_words<'a>(command: &'a str, args: &'a [String]) -> Option<(&'a str, &'a [String])> {
+    let (command, args) = if command == "--expect-machine" {
         let at = if args.get(1).is_some_and(|arg| arg == "--client") {
             3
         } else {
             1
         };
-        (
-            args.get(at).map(String::as_str),
-            args.get(at + 1).map(String::as_str),
-        )
+        let (inner, rest) = args.get(at..)?.split_first()?;
+        (inner.as_str(), rest)
     } else {
-        (Some(command), args.first().map(String::as_str))
+        (command, args)
     };
-    if first == Some("__state") {
-        then
+    if command == "__state" {
+        let (inner, rest) = args.split_first()?;
+        Some((inner.as_str(), rest))
     } else {
-        first
+        Some((command, args))
     }
+}
+
+fn routed_command<'a>(command: &'a str, args: &'a [String]) -> Option<&'a str> {
+    routed_words(command, args).map(|(command, _)| command)
 }
 
 #[cfg(test)]
@@ -2264,6 +2339,13 @@ pub(crate) fn agent_caller() -> bool {
         || state::session_graph::caller_record().is_some()
 }
 
+fn local_team_writer() -> Error {
+    Error::new(
+        1,
+        "Run this Teams command locally on the computer that owns the team.",
+    )
+}
+
 /// The refusal of a person-only command an agent would run on another
 /// computer, before anything is forwarded (zerus-ppd26.9).
 fn person_only_forwarding(command: &str, args: &[String]) -> Result<()> {
@@ -2275,8 +2357,8 @@ fn person_only_forwarding(command: &str, args: &[String]) -> Result<()> {
     else {
         return Ok(());
     };
-    if state::dsh::host_check() == state::dsh::HostCheck::Unregistered {
-        return Err(Error::new(1, state::dsh::UNREGISTERED_HOST));
+    if let Some(reason) = state::dsh::host_check().ancestry_refusal() {
+        return Err(Error::new(1, reason));
     }
     if !agent_caller() {
         // A peer loses readable local ancestry as well as session markers.
@@ -2344,6 +2426,11 @@ const CALLBACK_PORT: u16 = 1455;
 /// local port is busy.
 const CALLBACK_FORWARD: [&str; 6] = ["-o", "ExitOnForwardFailure=no", "-o", "ControlPath=none", "-L", "1455:localhost:1455"];
 
+fn account_uses_terminal(args: &[String]) -> bool {
+    // With no operation, account lists the catalog.
+    matches!(args.first().map(String::as_str), Some("login" | "install"))
+}
+
 /// The account selected for a peer login, with or without a machine guard.
 fn account_sign_in<'a>(command: &str, args: &'a [String]) -> Option<&'a str> {
     let rest = if command == "--expect-machine" {
@@ -2388,6 +2475,11 @@ fn remote_via(
         return Err(Error::new(1, state::retired_agy::RETIRED));
     }
     // Every route to another computer passes here, before any ssh is built.
+    if routed_words(command, args)
+        .is_some_and(|(verb, words)| verb == "team" && crate::teams::mutation(words))
+    {
+        return Err(local_team_writer());
+    }
     person_only_forwarding(command, args)?;
     let login = account_sign_in(command, args);
     let answer_input = forwarded_answer_input(command, args)?;
@@ -2423,7 +2515,7 @@ fn remote_via(
             all.extend(args.clone());
             all
         }
-        "account" if args.first().is_some_and(|s| s != "login" && s != "install") => {
+        "account" if !account_uses_terminal(&args) => {
             flags = vec![
                 "-o".into(),
                 "BatchMode=yes".into(),
@@ -2467,6 +2559,7 @@ fn remote_via(
             let expected = require(&args, 0, "Missing expected machine identity")?;
             let actual = require(&args, 1, "Missing guarded command")?;
             let terminal = !has(&args, "-d")
+                && (actual != "account" || account_uses_terminal(&args[2..]))
                 && !matches!(
                     actual,
                     "dirs"
@@ -2840,19 +2933,169 @@ fn remote_via(
     Ok(rc)
 }
 
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn local_json(config: &Config) -> Result<Value> { local_json_archives(config, true) }
 /// `ls --json --local --no-archives`, which `hgs watch` streams.
 pub(crate) fn local_listing(config: &Config) -> Result<Value> { local_json_archives(config, false) }
+/// Only the status reducer's counts, through the same fresh listing observation.
+#[cfg(target_os = "linux")]
+pub(crate) fn local_status_counts(_config: &Config) -> Result<Value> {
+    if !platform::local_sessions() {
+        return Ok(crate::status::Counts::default().render());
+    }
+    let query = state::ListingQuery { counts: true, ..state::ListingQuery::default() };
+    let replies = state::ListingReplies::default();
+    state::retry_ordinary_listing(Some(&query), |until| {
+        let listing = terminal().listing().map_err(|error| anyhow::anyhow!(error))?;
+        let raw = json!({"sessions":state::listed_rows(&listing)});
+        state::merge_ordinary_listing(
+            raw,
+            &state::listed_ids(&listing),
+            true,
+            &query,
+            until,
+            &replies,
+        )
+        .map(|value| value["sessions"].clone())
+    })
+    .map_err(|error| Error::new(1, state::listing_public_error(&error)))
+}
+
+// This rank rides only the internal page rows. The complete catalog strips it.
+const WATCH_TERMINAL_RANK: &str = "_watch_terminal_rank";
+
+pub(crate) fn local_indexed_listing(config: &Config) -> anyhow::Result<(Value, i64)> {
+    const MAX_PAGES: usize = 4096;
+    const MAX_BYTES: usize = 512 << 20;
+    let root = state::watch_source::state_root();
+    let cut = state::WatchCut::observe(&root)?;
+    let launches = state::launches::Evidence::read();
+    let terminal_listing = terminal().listing().map_err(|error| Error::new(1, error))?;
+    let mut cursor = None;
+    let mut result: Option<Value> = None;
+    let mut sessions = Vec::new();
+    let mut issues = Vec::new();
+    let mut issues_truncated = false;
+    let mut bytes = 0usize;
+    let profile = std::env::var_os("ZERUS_WATCH_PROFILE").is_some();
+    let profile_started = Instant::now();
+    for _ in 0..MAX_PAGES {
+        let page_started = Instant::now();
+        let query = state::ListingQuery {
+            paged: true,
+            cursor: cursor.clone(),
+            page_size: 512,
+            counts: false,
+            watch: Some(&cut),
+        };
+        let replies = state::ListingReplies::default();
+        let mut page = state::retry_ordinary_listing(Some(&query), |until| {
+            local_json_archives_attempt(config, false, Some(&query), until, &replies, Some(&terminal_listing))
+        })?;
+        let next = page["listing_page"]["next_cursor"].as_str().map(str::to_owned);
+        if page["listing_page"]["coverage"] != "ready"
+            || page["listing_page"]["complete"] != next.is_none()
+        {
+            anyhow::bail!("Session listing returned an incomplete replacement");
+        }
+        let rows = page["sessions"]
+            .as_array_mut()
+            .map(std::mem::take)
+            .ok_or_else(|| anyhow::anyhow!("Invalid indexed session listing"))?;
+        let page_rows = rows.len();
+        bytes = bytes.saturating_add(serde_json::to_vec(&rows)?.len());
+        if bytes > MAX_BYTES {
+            anyhow::bail!("Indexed watch listing exceeds its 512-MiB bound");
+        }
+        let page_meta = page.as_object_mut().unwrap();
+        issues_truncated |= page_meta.remove("session_issues_truncated") == Some(Value::Bool(true));
+        if let Some(Value::Array(page_issues)) = page_meta.remove("session_issues") {
+            let remaining = state::DISPLAY_ISSUE_LIMIT - issues.len();
+            issues_truncated |= page_issues.len() > remaining;
+            issues.extend(page_issues.into_iter().take(remaining));
+        }
+        sessions.extend(rows);
+        if result.is_none() {
+            result = Some(page);
+        }
+        if profile {
+            eprintln!(
+                "watch-page rows={} page_ms={} total_ms={} next={}",
+                page_rows,
+                page_started.elapsed().as_millis(),
+                profile_started.elapsed().as_millis(),
+                next.is_some()
+            );
+        }
+        match next {
+            Some(next) => {
+                #[cfg(test)]
+                state::pause_watch_paging("continuation", None)?;
+                cursor = Some(next);
+            }
+            None => {
+                let mut result = result.expect("one indexed page is always present");
+                result.as_object_mut().unwrap().remove("listing_page");
+                let unclaimed = state::watch_source::UNCLAIMED_TERMINAL;
+                let claimed: std::collections::BTreeSet<_> = sessions
+                    .iter()
+                    .filter(|row| row[unclaimed] != true)
+                    .filter_map(|row| row[WATCH_TERMINAL_RANK].as_u64())
+                    .collect();
+                sessions.retain(|row| {
+                    row[unclaimed] != true
+                        || row[WATCH_TERMINAL_RANK].as_u64().is_none_or(|rank| !claimed.contains(&rank))
+                });
+                // Canonical watch visits the terminal roster, saved local
+                // bindings, DeepSeek and OpenCode in that order. Page order
+                // within each group stays stable.
+                sessions.sort_by_key(|row| {
+                    if let Some(rank) = row[WATCH_TERMINAL_RANK].as_u64() {
+                        return (0, rank);
+                    }
+                    match row["backend"].as_str() {
+                        Some("dsh") => (2, 0),
+                        Some("opencode") => (3, 0),
+                        _ => (1, 0),
+                    }
+                });
+                for row in sessions.iter_mut().filter_map(Value::as_object_mut) {
+                    row.remove(WATCH_TERMINAL_RANK);
+                    row.remove(unclaimed);
+                }
+                if sessions.iter().any(|row| row["parent"].is_object()) {
+                    state::parent_link::decorate(&mut sessions);
+                }
+                cut.verify(&root)?;
+                let ended = launches.ended(&sessions);
+                if !ended.is_empty() {
+                    result["ended_launches"] = json!(ended);
+                }
+                result["sessions"] = Value::Array(sessions);
+                if !issues.is_empty() {
+                    result["session_issues"] = Value::Array(issues);
+                }
+                if issues_truncated {
+                    result["session_issues_truncated"] = Value::Bool(true);
+                }
+                return Ok((result, cut.revision()));
+            }
+        }
+    }
+    anyhow::bail!("Indexed watch listing exceeds its 4096-page bound")
+}
+
 fn local_json_archives(config: &Config, archives: bool) -> Result<Value> {
     local_json_archives_with(config, archives, None)
 }
 fn local_json_archives_with(
     config: &Config,
     archives: bool,
-    ordinary: Option<&state::ListingQuery>,
+    ordinary: Option<&state::ListingQuery<'_>>,
 ) -> Result<Value> {
+    let replies = state::ListingReplies::default();
     state::retry_ordinary_listing(ordinary, |until| {
-        local_json_archives_attempt(config, archives, ordinary, until)
+        local_json_archives_attempt(config, archives, ordinary, until, &replies, None)
     })
     .map_err(|error| match error.downcast::<Error>() {
         Ok(error) => error,
@@ -2863,8 +3106,10 @@ fn local_json_archives_with(
 fn local_json_archives_attempt(
     config: &Config,
     archives: bool,
-    ordinary: Option<&state::ListingQuery>,
+    ordinary: Option<&state::ListingQuery<'_>>,
     until: Instant,
+    replies: &state::ListingReplies,
+    watch_terminal: Option<&state::backend::Listing>,
 ) -> anyhow::Result<Value> {
     if !platform::local_sessions() {
         // A control console: no tmux, session state or local projects. Absent
@@ -2886,10 +3131,21 @@ fn local_json_archives_attempt(
     }
     // Before the terminal lists: a launch's session that this listing does not
     // show existed before it began and has ended.
-    let launches = state::launches::Evidence::read();
+    let launches = watch_terminal.is_none().then(state::launches::Evidence::read);
     // A listing that fails is an error: no sessions would show live ones as stopped.
-    let listing = terminal().listing().map_err(|e| Error::new(1, e))?;
-    let sessions = state::listed_rows(&listing);
+    let local_terminal;
+    let listing = if let Some(watch_terminal) = watch_terminal {
+        watch_terminal
+    } else {
+        local_terminal = terminal().listing().map_err(|error| Error::new(1, error))?;
+        &local_terminal
+    };
+    let mut sessions = state::listed_rows(listing);
+    if watch_terminal.is_some() {
+        for (rank, row) in sessions.iter_mut().enumerate() {
+            row[WATCH_TERMINAL_RANK] = json!(rank);
+        }
+    }
     let mut raw = json!({"host":config.host(),"ok":true,"hgs_version":env!("CARGO_PKG_VERSION"),"projects":projects,"sessions":sessions,"peers":config.peers,"metrics":crate::metrics::snapshot(&config.state)});
     // Phone alerts wait while the owner is active here; see src/presence.rs.
     if let Some(presence) = crate::presence::listing(&config.state, crate::presence::now()) {
@@ -2903,16 +3159,19 @@ fn local_json_archives_attempt(
         raw["local_host"] = crate::host::admin::local_host(&config.state);
     }
     // A session renamed before merge_listing reads the panes keeps its ID.
-    let ids = state::listed_ids(&listing);
+    let ids = state::listed_ids(listing);
     let mut merged = match ordinary {
-        Some(query) => state::merge_ordinary_listing(raw, &ids, archives, query, until),
-        None => state::merge_listing_archives(raw, &ids, archives).map_err(anyhow::Error::msg),
+        Some(query) => state::merge_ordinary_listing(raw, &ids, archives, query, until, replies),
+        None => state::merge_canonical_listing(raw, &ids, archives, until, replies)
+            .map_err(anyhow::Error::msg),
     }?;
     merged["archive_paging"] = json!(true);
     merged["archive_revision"] = json!(state::archive_catalog::revision().map_err(|e|Error::new(1,e))?);
-    let ended = launches.ended(merged["sessions"].as_array().map_or(&[], Vec::as_slice));
-    if !ended.is_empty() {
-        merged["ended_launches"] = json!(ended);
+    if let Some(launches) = launches {
+        let ended = launches.ended(merged["sessions"].as_array().map_or(&[], Vec::as_slice));
+        if !ended.is_empty() {
+            merged["ended_launches"] = json!(ended);
+        }
     }
     Ok(merged)
 }
@@ -3004,6 +3263,8 @@ fn list(config: &Config, args: &[String], global_dry: bool) -> Result<i32> {
             paged,
             cursor,
             page_size,
+            counts: false,
+            watch: None,
         };
         let local = if cfg!(target_os = "linux") {
             local_json_archives_with(config, archives, Some(&query))?
@@ -3901,7 +4162,9 @@ fn launch(
     args: &[String],
     client: &str,
     global_dry: bool,
+    gateway_recipe: Option<Vec<String>>,
 ) -> Result<i32> {
+    let experimental = gateway_recipe.is_some();
     let mut options = LaunchOptions::parse(args, global_dry)?;
     if retired_agy_program(command) || options.account.as_deref() == Some(state::retired_agy::ACCOUNT) {
         return Err(Error::new(1, state::retired_agy::RETIRED));
@@ -4047,8 +4310,12 @@ fn launch(
         ));
     }
     // Attaching/restoring a named session keeps its saved account binding.
-    if !explicit_account && options.resume_id.is_none() && !existing
-        && (options.fresh || !binding_exists(config, &session)?) {
+    if !experimental
+        && !explicit_account
+        && options.resume_id.is_none()
+        && !existing
+        && (options.fresh || !binding_exists(config, &session)?)
+    {
         options.account = crate::accounts::default_account(config, &command_name)?;
         if let Some(id) = &options.account {
             account_environment = crate::accounts::select(config, id, &command_name)?;
@@ -4076,8 +4343,19 @@ fn launch(
         _ => (vec![command.into()], Vec::new()),
     };
     let program = if command_name == "sh" && cfg!(windows) { base.len() } else { 1 };
-    crate::project_launcher::apply(&directory, &command_name, options.bare, program, &mut base, &mut resume)
+    if let Some(recipe) = gateway_recipe {
+        base = recipe;
+    } else {
+        crate::project_launcher::apply(
+            &directory,
+            &command_name,
+            options.bare,
+            program,
+            &mut base,
+            &mut resume,
+        )
         .map_err(|error| Error::new(1, error))?;
+    }
     if let Some(id) = &options.resume_id {
         base.extend([
             match command_name.as_str() {
@@ -4135,7 +4413,10 @@ fn launch(
     }
     // Capture the account defaults in the new conversation's launch recipe.
     // Saved resumes/forks and explicit native choices retain their own settings.
-    if !existing && !auto && options.resume_id.is_none()
+    if !experimental
+        && !existing
+        && !auto
+        && options.resume_id.is_none()
         && (options.fresh || !binding_exists(config, &session)?)
         && ["codex", "claude", "kimi"].contains(&command_name.as_str()) {
         crate::accounts::apply_model_defaults(config, options.account.as_deref().unwrap_or(""), &command_name, &mut base)?;
@@ -4150,6 +4431,13 @@ fn launch(
     }
     let executable = executable_path()?.to_string_lossy().into_owned();
     let hint_environment = crate::config::agent_hint_environment(&command_name);
+    if experimental {
+        let config_directory = std::path::absolute(&config.dir)?;
+        let config_directory = config_directory
+            .to_str()
+            .ok_or_else(|| Error::new(1, "The local configuration path must be UTF-8"))?;
+        account_environment.push(format!("HGS_CONFIG_DIR={config_directory}"));
+    }
     #[cfg(unix)]
     let supervisor_environment = account_environment
         .iter().chain(&hint_environment).cloned().collect::<Vec<_>>();
@@ -4215,6 +4503,12 @@ fn launch(
     }
     let tracked = matches!(command_name.as_str(), "claude" | "codex" | "kimi")
         && env::var("HGS_TRACKING").as_deref() != Ok("0");
+    if experimental && !tracked {
+        return Err(Error::new(
+            1,
+            "An OmniRoute test session requires local session tracking",
+        ));
+    }
     let allocation = tracked.then(state::launch_identity::Allocation::fresh);
     let helper = if tracked && !options.dry {
         Some(state::launch_identity::helper::Observed::probe(&executable))

@@ -47,7 +47,7 @@ export interface TeamMember {
 export interface TeamMemberCounts { total: number; not_created: number; active: number; paused: number; removed: number }
 export interface TeamNodeCounts { waiting: number; pending: number; in_progress: number; reported: number; accepted: number; cancelled: number }
 export interface TeamCounts { members: TeamMemberCounts; nodes: TeamNodeCounts; inbox: number; cards: number; lead_notices?: number }
-export interface TeamStage { holder?: string | null; node: number; index: number; role: string; state: string; assignee: string; implementer: string; kind?: "review" | "test" | "land" | null; target?: number | null; round?: number | null }
+export interface TeamStage { holder?: string | null; node: number; index: number; role: string; state: string; assignee: string; implementer: string; kind?: "review" | "test" | "land" | "land_v1" | null; target?: number | null; round?: number | null }
 export interface TeamTaskRef { project: string; uuid: string }
 export interface TeamDependency { node: number; kind?: "hard" | "soft" }
 export interface TeamCard {
@@ -97,6 +97,12 @@ export interface TeamView {
   /** Absent when an older core or an incomplete/unknown read cannot show them whole. */
   settings?: import("./team-settings").TeamSettings | null;
   bar: TeamBar; members: TeamMember[]; groups: TeamGroup[]; truncated: boolean; next: string | null; revision: number;
+  /** Status arrived before the first queue reply; omitted once a page is read. */
+  queue_pending?: boolean | null;
+  /** Fresh first-page recovery; retained when its cursor_reset notice is coalesced. */
+  queue_recovery?: { after: string; id: string } | null;
+  /** The desktop page request that produced these queue rows/recovery. */
+  queue_request?: string | null;
   /** The queue page's cursor; absent or null is the first page. */
   after?: string | null;
 }
@@ -190,7 +196,7 @@ export interface TeamsTransport {
   follow(follow: TeamFollow, refresh?: boolean): Promise<void>;
   hidden(hidden: boolean): Promise<void>;
   tasksChanged(): Promise<void>;
-  page(key: string, cursor: string | null): Promise<void>;
+  page(key: string, cursor: string | null, request?: string): Promise<void>;
   act(call: TeamCall): Promise<TeamOutcome>;
   actAgain(call: TeamCall): Promise<TeamOutcome>;
   dismiss(call: TeamCall): Promise<void>;
@@ -214,7 +220,7 @@ export function tauriTeams(): TeamsTransport {
     async follow(follow, refresh = false) { live(); await invoke("teams_follow", { list: follow.list, waiting: follow.waiting, team: follow.team, refresh }); },
     async hidden(hidden) { live(); await invoke("teams_hidden", { hidden }); },
     async tasksChanged() { live(); await invoke("teams_tasks_changed"); },
-    async page(key, cursor) { live(); await invoke("teams_page", { key, cursor }); },
+    async page(key, cursor, request) { live(); await invoke("teams_page", { key, cursor, ...(request ? { request } : {}) }); },
     async act(call) { live(); return invoke<TeamOutcome>("team_action", { call }); },
     async actAgain(call) { live(); return invoke<TeamOutcome>("team_action_again", { call }); },
     async dismiss(call) { live(); await invoke("team_intent_dismiss", { call }); },
@@ -673,11 +679,11 @@ export function createTeams(transport: TeamsTransport = tauriTeams()) {
     await follow(scope());
   }
   async function tasksChanged() { if (followed() && !stopped) await transport.tasksChanged(); }
-  async function page(key: string, cursor: string | null) {
+  async function page(key: string, cursor: string | null, request?: string) {
     if (stopped) return;
     const before = listSelected;
     if (key === "list") listSelected = cursor;
-    try { await transport.page(key, cursor); }
+    try { await (request === undefined ? transport.page(key, cursor) : transport.page(key, cursor, request)); }
     catch (error) { if (key === "list" && listSelected === cursor) listSelected = before; throw error; }
   }
   /** Browsing and leaving the Teams screen restore the already-followed first page. */

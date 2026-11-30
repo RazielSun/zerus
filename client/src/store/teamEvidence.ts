@@ -7,7 +7,18 @@ import type { ServiceNote } from "./teams";
 // the inspector reads it for the task it shows and reads again when the task or
 // the team's revision changes.
 export interface EvidenceVerdict { generation: number; member: string | null; pass: boolean; text: string; text_truncated: boolean }
-export interface EvidenceStage { node: number; kind: string | null; round: number; state: string; verdict: EvidenceVerdict | null }
+export interface EvidenceStage { node: number; kind: string | null; round: number; state: string; verdict: EvidenceVerdict | null; land_receipt?: LandReceiptView; legacy_land?: boolean }
+export interface LandTaskScope { node: number; generation: number; task: { project: string; uuid: string }; attempt_id: string }
+export interface LandReceiptView {
+  version: number; request_id: string; team: string; member: string;
+  session: { machine: string; session_id: string };
+  main_observed_at_ms: number; reported_by: string;
+  qualification: {
+    stage: LandTaskScope; target: LandTaskScope;
+    source: { reported_commit: string; qualified_commit: string; main_ref: string; main_base: string };
+    gates: { name: string; pass: boolean; evidence_sha256: string }[];
+  };
+}
 export interface EvidenceReport { generation: number; member: string | null; commit: string; text: string; text_truncated: boolean; notes: ServiceNote[] }
 export interface TaskEvidenceView { team: string; node: number; revision: number; report: EvidenceReport | null; stages: EvidenceStage[]; more_stages: boolean }
 export type EvidencePort = (team: string, node: number) => Promise<TaskEvidenceView>;

@@ -44,12 +44,13 @@ describe("Open task (finding 14)", () => {
     const { createSignal } = await import("solid-js");
     const [view, setView] = createSignal<TeamView>({ ...teamView, next: "q1" });
     const pages: (string | null)[] = [];
+    let request: string | undefined;
     const element = host();
-    dispose = render(() => createComponent(TeamWorkspace, { get view() { return view(); }, busy: false, failure: null, onAction: () => {}, onPage: (cursor) => pages.push(cursor), onAddTask: () => {} }), element);
+    dispose = render(() => createComponent(TeamWorkspace, { get view() { return view(); }, busy: false, failure: null, onAction: () => {}, onPage: (cursor, id) => { request = id; pages.push(cursor); }, onAddTask: () => {} }), element);
     setOpenTeamNode({ team: teamView.bar.id, node: 42 });
     expect(pages).toEqual(["q1"]);
     expect(element.querySelector("[data-team-open-notice]")?.textContent).toContain("#42");
-    for (let n = 1; n < OPEN_NODE_PAGES + 2; n++) setView({ ...teamView, after: `q${n}`, next: `q${n + 1}` });
+    for (let n = 1; n < OPEN_NODE_PAGES + 2; n++) setView({ ...teamView, after: `q${n}`, next: `q${n + 1}`, queue_request: request });
     expect(pages).toHaveLength(OPEN_NODE_PAGES);
     expect(element.querySelector("[data-team-open-notice]")?.textContent).toContain("is not on the board's pages");
     expect(openTeamNode()).toBeNull();
@@ -59,15 +60,16 @@ describe("Open task (finding 14)", () => {
     const { createSignal } = await import("solid-js");
     const [view, setView] = createSignal<TeamView>({ ...teamView, after: "q3", next: null });
     const pages: (string | null)[] = [];
+    let request: string | undefined;
     const element = host();
-    dispose = render(() => createComponent(TeamWorkspace, { get view() { return view(); }, busy: false, failure: null, onAction: () => {}, onPage: (cursor) => pages.push(cursor), onAddTask: () => {} }), element);
+    dispose = render(() => createComponent(TeamWorkspace, { get view() { return view(); }, busy: false, failure: null, onAction: () => {}, onPage: (cursor, id) => { request = id; pages.push(cursor); }, onAddTask: () => {} }), element);
     setOpenTeamNode({ team: teamView.bar.id, node: 1 });
     // Task 1 is on this fixture page, so it is selected at once.
     expect(element.querySelector("[data-team-detail] h3")?.textContent).toBe("Task 1");
     setOpenTeamNode({ team: teamView.bar.id, node: 77 });
     expect(pages).toEqual([null]);
     const found = { ...base, node: 77, title: "Task 77" };
-    setView({ ...teamView, after: null, groups: [...teamView.groups, { state: "cancelled", cards: [found] }] });
+    setView({ ...teamView, queue_request: request, after: null, groups: [...teamView.groups, { state: "cancelled", cards: [found] }] });
     expect(element.querySelector("[data-team-detail] h3")?.textContent).toBe("Task 77");
   });
 
@@ -162,11 +164,12 @@ describe("Open task through a page that names itself next (second confirmation, 
     const { createSignal } = await import("solid-js");
     const [view, setView] = createSignal<TeamView>({ ...teamView, next: "q1" });
     const pages: (string | null)[] = [];
+    let request: string | undefined;
     const element = host();
-    dispose = render(() => createComponent(TeamWorkspace, { get view() { return view(); }, busy: false, failure: null, onAction: () => {}, onPage: (cursor) => pages.push(cursor), onAddTask: () => {} }), element);
+    dispose = render(() => createComponent(TeamWorkspace, { get view() { return view(); }, busy: false, failure: null, onAction: () => {}, onPage: (cursor, id) => { request = id; pages.push(cursor); }, onAddTask: () => {} }), element);
     setOpenTeamNode({ team: teamView.bar.id, node: 42 });
     expect(pages).toEqual(["q1"]);
-    setView({ ...teamView, after: "q1", next: "q1" });
+    setView({ ...teamView, after: "q1", next: "q1", queue_request: request });
     expect(pages).toEqual(["q1"]);
     expect(element.querySelector("[data-team-open-notice]")?.textContent).toContain("is not on the board's pages");
     expect(openTeamNode()).toBeNull();

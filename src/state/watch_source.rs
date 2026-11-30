@@ -10,6 +10,9 @@ use std::time::Duration;
 
 pub(crate) use super::provider_messages::{Tail as TranscriptTail, TailRead};
 
+/// Internal first-page terminal rows awaiting ownership resolution by Watch.
+pub(crate) const UNCLAIMED_TERMINAL: &str = "_watch_unclaimed_terminal";
+
 /// The session state folder.
 pub(crate) fn state_root() -> PathBuf {
     root()
@@ -288,7 +291,18 @@ pub(crate) fn rows(wanted: &BTreeSet<String>) -> Result<Option<(Vec<Value>, u64)
     let keep_warm_settings = keep_warm::load();
     let question_routing = question_routing::load();
     let route_outcomes = question_route_outcomes::Reader::load();
-    let shared = Shared { marks: &marks, preferences: preferences.as_ref(), keep_warm: keep_warm_settings.as_ref(), question_routing: question_routing.as_ref(), route_outcomes: route_outcomes.as_ref(), budget: read_marks::question_budget(), #[cfg(target_os = "linux")] readiness_until: native_launch::catalog_deadline() };
+    let replies = ListingReplies::default();
+    let shared = Shared {
+        replies: &replies,
+        marks: &marks,
+        preferences: preferences.as_ref(),
+        keep_warm: keep_warm_settings.as_ref(),
+        question_routing: question_routing.as_ref(),
+        route_outcomes: route_outcomes.as_ref(),
+        budget: read_marks::question_budget(),
+        #[cfg(target_os = "linux")]
+        readiness_until: native_launch::catalog_deadline(),
+    };
     let mut process_work = processes::WorkSample::default();
     let mut rows = Vec::with_capacity(records.len());
     for record in records {
@@ -331,6 +345,13 @@ pub(crate) fn native_rows() -> Result<Vec<Value>> {
     Ok(rows)
 }
 
+#[cfg(target_os = "linux")]
+fn needs_liveness_read(row: &Value) -> bool {
+    row["runtime_state"] != "stopped"
+        || row["attached"].as_i64() != Some(0)
+        || row["process_work"]["count"].as_i64().unwrap_or_default() != 0
+}
+
 /// What a probe between listings found.
 pub(crate) struct Probe {
     /// The terminal's structure (`structure_now`).
@@ -363,6 +384,10 @@ pub(crate) fn probe(rows: &[&Value]) -> Result<Probe> {
     for row in rows {
         let name = string(row, "name");
         if row["tracked"] != true || native(name) {
+            continue;
+        }
+        #[cfg(target_os = "linux")]
+        if !needs_liveness_read(row) {
             continue;
         }
         // A row lists its label; its liveness is its own terminal's (P3b).
@@ -455,6 +480,22 @@ mod tests {
         assert!(rejected_replacement);
         assert!(no_canonical_pin && old_unverified && new_unpinned);
         assert!(!settled, "the original child's actual exit still settles the observation");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_live_or_working_rows_need_a_canonical_liveness_read() {
+        let stopped = json!({"runtime_state":"stopped","attached":0,"process_work":{"count":0}});
+        assert!(!needs_liveness_read(&stopped));
+        for row in [
+            json!({"runtime_state":"live","attached":0,"process_work":{"count":0}}),
+            json!({"runtime_state":"stopped","attached":1,"process_work":{"count":0}}),
+            json!({"runtime_state":"stopped","attached":0,"process_work":{"count":1}}),
+            json!({"attached":0,"process_work":{"count":0}}),
+        ] {
+            assert!(needs_liveness_read(&row), "{row}");
+        }
+        assert!(!needs_liveness_read(&json!({"runtime_state":"stopped","attached":0,"process_work":null})));
     }
 
     #[test]

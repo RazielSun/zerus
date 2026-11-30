@@ -772,12 +772,146 @@ pub(super) fn atomic_record(path: &Path, record: &mut Value) -> Result<()> {
             atomic_observed(path, &format!("{record}\n"), publication)
         })
     })?;
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    super::listing_metadata::write_at(&root(), path, record, |publication| {
+        atomic_record_windows(path, &format!("{record}\n"), publication)
+    })?;
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     super::listing_metadata::write_at(&root(), path, record, |publication| {
         atomic_observed(path, &format!("{record}\n"), publication)
     })?;
     super::archive_references::note(path, record);
     Ok(())
+}
+
+#[cfg(windows)]
+fn atomic_record_windows(
+    path: &Path,
+    contents: &str,
+    publication: Option<&mut super::listing_metadata::Publication>,
+) -> Result<()> {
+    let parent = path.parent().ok_or("cannot write file without parent")?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("Invalid session record name")?;
+    cut_write()?;
+    private_dir(parent)?;
+    let parent = crate::platform::canonical(parent).map_err(|e| e.to_string())?;
+    let directory = super::repositories::directory::Directory::open(&parent)?;
+    super::listing_metadata::Publication::replace(
+        publication,
+        &directory,
+        name,
+        contents.as_bytes(),
+    )
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn canonical_record_publication_keeps_the_parent_pinned() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    let temp = tempfile::tempdir().unwrap();
+    let parent = crate::platform::canonical(temp.path()).unwrap();
+    let held = super::repositories::directory::Directory::open(&parent).unwrap();
+    let path = parent.join("record.json");
+    let mut record = json!({"name": "codex/example/session", "label": "original"});
+    assert!(!path.exists());
+    atomic_record(&path, &mut record).unwrap();
+    let original = fs::read(&path).unwrap();
+    assert_eq!(original, format!("{record}\n").as_bytes());
+
+    let reader = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&path)
+        .unwrap();
+    let identity = crate::platform::FileIdentity::of(&reader).unwrap();
+    record["label"] = json!("updated");
+    let error = atomic_record(&path, &mut record).unwrap_err();
+    assert!(error.contains("(os error 32)"), "{error}");
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(
+        crate::platform::FileIdentity::of(&fs::File::open(&path).unwrap()).unwrap(),
+        identity
+    );
+    drop(reader);
+
+    atomic_record(&path, &mut record).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), format!("{record}\n").as_bytes());
+    held.verify().unwrap();
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn canonical_record_publication_excludes_inherited_foreign_grants() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_REPARSE_POINT,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let parent = crate::platform::canonical(temp.path()).unwrap();
+    let grant = std::process::Command::new("icacls")
+        .arg(&parent)
+        .args(["/grant", "*S-1-5-32-545:(OI)(CI)RX"])
+        .output()
+        .unwrap();
+    assert!(grant.status.success(), "{grant:?}");
+
+    // A plain CREATE_NEW here has the right file shape, but inherits a grant
+    // for Builtin Users. This is the input that the former publisher refused.
+    let inherited = parent.join("inherited.json");
+    let plain = fs::File::create_new(&inherited).unwrap();
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the file is held and the output struct is writable.
+    assert_ne!(
+        unsafe { GetFileInformationByHandle(plain.as_raw_handle(), &mut info) },
+        0
+    );
+    assert_eq!(info.nNumberOfLinks, 1);
+    assert_eq!(
+        info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT),
+        0
+    );
+    assert!(!crate::platform::verify_private_file(&plain).unwrap());
+    drop(plain);
+    fs::write(&inherited, b"old bytes").unwrap();
+
+    let held = super::repositories::directory::Directory::open(&parent).unwrap();
+    let path = parent.join("record.json");
+    let mut record = json!({"name": "kimi/example/session", "label": "new"});
+    atomic_record(&path, &mut record).expect("create a private file in the pinned parent");
+    let named = held.read_private("record.json").unwrap();
+    assert!(crate::platform::verify_private_file(&named).unwrap());
+    assert_eq!(fs::read(&path).unwrap(), format!("{record}\n").as_bytes());
+
+    // The parent's grant remains in effect. It must not make an existing
+    // nonprivate target eligible for replacement.
+    assert!(!crate::platform::verify_private_file(&fs::File::open(&inherited).unwrap()).unwrap());
+    assert!(atomic_record(&inherited, &mut record).is_err());
+    assert_eq!(fs::read(&inherited).unwrap(), b"old bytes");
+    held.verify().unwrap();
+    drop(named);
+
+    // Records created with the protected DACL remain writable by the owner.
+    // Replace under the same parent pin, then move and retire the result once
+    // the publication handles have closed.
+    record["label"] = json!("updated");
+    atomic_record(&path, &mut record).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), format!("{record}\n").as_bytes());
+    held.verify().unwrap();
+    drop(held);
+    let moved = parent.join("moved.json");
+    fs::rename(&path, &moved).unwrap();
+    assert!(!path.exists());
+    assert_eq!(fs::read(&moved).unwrap(), format!("{record}\n").as_bytes());
+    assert!(crate::platform::verify_private_file(&fs::File::open(&moved).unwrap()).unwrap());
+    fs::remove_file(&moved).unwrap();
+    assert!(!moved.exists());
 }
 
 /// Names are mutable; provider hooks and already-running supervisors retain
@@ -851,35 +985,46 @@ fn is_record_path(path: &Path) -> bool {
 }
 
 pub(super) fn records() -> Result<Vec<Value>> {
+    records_inner(None)
+}
+
+pub(super) fn records_display(issues: &mut super::listing_metadata::DisplayIssueCapture) -> Result<Vec<Value>> {
+    issues.begin_records().map_err(|e|e.to_string())?;
+    let records = records_inner(Some(issues))?;
+    issues.end_records().map_err(|e|e.to_string())?;
+    Ok(records)
+}
+
+fn records_inner(mut issues: Option<&mut super::listing_metadata::DisplayIssueCapture>) -> Result<Vec<Value>> {
     if listing_scope::active() {
         return Err(listing_scope::refuse());
     }
     if !root().exists() {
         return Ok(Vec::new());
     }
-    let mut paths: Vec<PathBuf> = fs::read_dir(root())
-        .map_err(|e| e.to_string())?
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| is_record_path(path))
-        .collect();
+    let strict = issues.is_some();
+    let paths_at = |directory: &Path, selected: fn(&Path) -> bool| -> Result<Vec<PathBuf>> {
+        let mut paths = Vec::new();
+        for entry in fs::read_dir(directory).map_err(|e|e.to_string())? {
+            match entry {
+                Ok(entry) if selected(&entry.path()) => paths.push(entry.path()),
+                Ok(_) => (),
+                Err(error) if strict => return Err(error.to_string()),
+                Err(_) => (),
+            }
+        }
+        Ok(paths)
+    };
+    let mut paths = paths_at(&root(), is_record_path)?;
     let bindings = root().join("bindings");
     if bindings.exists() {
-        paths.extend(
-            fs::read_dir(bindings)
-                .map_err(|e| e.to_string())?
-                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-                .filter(|path| is_record_path(path)),
-        );
+        paths.extend(paths_at(&bindings, is_record_path)?);
     }
     paths.sort();
     // Sessions in the ID layout (P3a), read from their own path.
     let sessions = root().join("sessions");
     let mut by_id: Vec<PathBuf> = if sessions.is_dir() {
-        fs::read_dir(&sessions)
-            .map_err(|e| e.to_string())?
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-            .filter(|path| is_id_record_path(path))
-            .collect()
+        paths_at(&sessions, is_id_record_path)?
     } else {
         Vec::new()
     };
@@ -898,14 +1043,24 @@ pub(super) fn records() -> Result<Vec<Value>> {
         match loaded {
             Ok(Some(record)) => result.push(record),
             Ok(None) => {}
-            Err(error) => eprintln!("hgs: cannot read {}: {error}", path.display()),
+            Err(error) => {
+                if let Some(issues) = issues.as_mut() {
+                    issues.observe(path.strip_prefix(root()).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+                }
+                eprintln!("hgs: cannot read {}: {error}", path.display());
+            }
         }
     }
     for path in by_id {
         let id = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
         match read_id(id) {
             Ok(record) => result.push(record),
-            Err(error) => eprintln!("hgs: cannot read {}: {error}", path.display()),
+            Err(error) => {
+                if let Some(issues) = issues.as_mut() {
+                    issues.observe(path.strip_prefix(root()).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+                }
+                eprintln!("hgs: cannot read {}: {error}", path.display());
+            }
         }
     }
     Ok(result)

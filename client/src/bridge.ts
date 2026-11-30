@@ -623,6 +623,7 @@ export type AccountEditKind = "rename" | "default" | "remove" | "permissions" | 
 export interface AccountModelCatalog {
   models: {id:string;label:string;effort_options:string[]}[];
   defaults: {model:string;effort:string}; provider_defaults: {model:string;effort:string}; effort_supported:boolean;
+  catalog_unavailable?: boolean;
 }
 export interface AccountEditValues {label?:string;mode?:string;model?:string;effort?:string;color?:string;emoji?:string}
 export interface AccountEditView { handle: string; kind: AccountEditKind; label: string; machine: string; provider: string; permission_mode?:string; compact_on_expiry?:boolean; permission_detail?:string; models?:AccountModelCatalog|null;
@@ -851,6 +852,25 @@ export const listDirectories = (computer: ComputerId, path: string, hidden: bool
 /** New folder in the folder browser: its receipt. A lost one is read again, never sent again. */
 export const createDirectory = (computer: ComputerId, path: string) => desktopNewSession<Record<string, unknown>>("create_directory", { computer, path });
 /** The system folder dialog on this computer; null when cancelled. */
+type ClaudeGatewaySelection = { enabled: boolean; port: number; model: string };
+export interface ClaudeGatewayView {
+  status: "not_detected" | "unconfigured" | "ready";
+  reason: "no_listener" | "missing_profile" | "disabled" | "messages_unavailable" | "route_unverified" | "credential_unavailable" | "claude_unavailable" | "verified" | "owner_confirmed";
+  profile: { revision: string; selection: ClaudeGatewaySelection; owner_confirmation?: string } | null;
+  default_port: number;
+  confirmation_reference?: string | null;
+}
+type ClaudeGatewayRead = { op: "status" }
+  | { op: "set"; expected_revision: string | null; selection: ClaudeGatewaySelection }
+  | { op: "confirm_route"; expected_revision: string;
+    decision: { action: "confirm"; credential_reference: string } | { action: "revoke" } };
+type ClaudeGatewayLaunch = { op: "launch"; revision: string; directory: string; launch_id: string };
+export function claudeGateway(request: ClaudeGatewayRead): Promise<ClaudeGatewayView>;
+export function claudeGateway(request: ClaudeGatewayLaunch): Promise<{ launch_id: string }>;
+export function claudeGateway(request: ClaudeGatewayRead | ClaudeGatewayLaunch) {
+  return desktop<ClaudeGatewayView | { launch_id: string }>("claude_gateway", { request });
+}
+
 export const pickLocalFolder = (start: string) => desktopNewSession<string | null>("pick_local_folder", { start });
 export const localFolderExists = (path: string) => desktopNewSession<boolean>("local_folder_exists", { path });
 /** The folder's OpenCode model catalog; `name` words an older computer's update text. */

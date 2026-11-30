@@ -341,6 +341,46 @@ and is not automatically retried. There is no crash-atomic exactly-once promise.
 
 <a id="recovery"></a>
 
+
+## Experimental Claude Code backend
+
+Zerus can store an opt-in OmniRoute profile on this computer. The profile
+contains the loopback port, exact `codex/<model>` and enabled flag. OmniRoute
+is installed and managed independently. The default probe port is `20128`.
+A profile never changes the default Claude account or an existing session.
+A separately installed Zerus adapter could supply route proof in the future.
+It would still leave installation and management of OmniRoute to the owner.
+
+`hgs account claude-gateway status --json` checks the local health and Messages
+endpoints without credentials or an inference request. A detected listener is
+Unconfigured until an exact route is verified or the person confirms it in
+Settings. Choose Confirm route only after configuring the saved loopback
+endpoint and exact model to use OpenAI Responses with fallback disabled.
+Ready (owner-confirmed) reflects that local choice. The public OmniRoute probes
+check availability and the Messages endpoint. They cannot detect a change to
+the gateway's routing policy. Revoke confirmation in Settings before changing
+that policy.
+
+`hgs account claude-gateway set --json` accepts a bounded local change with
+`expected_revision` (null for the first profile) and a `selection` object
+containing `enabled`, `port` and `model`. A test launch would require the
+current Ready revision and a fresh launch ID. Its separate Claude settings
+directory keeps the normal account out of the test. The owner-controlled
+credential reference is `claude-omniroute/credential` under the local hgs
+configuration directory. Only the pinned native child would receive the
+credential at spawn. The Linux path currently accepts the root-owned,
+Arch package-managed Claude Code ELF and verifies its identity again at spawn.
+A project executable, shell wrapper or unverifiable installation cannot
+receive this credential. Test conversations have no saved resume or fork recipe.
+
+Confirmation is available on the supported Linux launch path. Changing the
+enabled flag, endpoint, model or credential file version requires a new
+confirmation. The profile records only the credential file reference.
+`hgs account claude-gateway confirm-route --json` accepts the current profile
+revision as `expected_revision` and a `decision` object. For an explicit
+confirmation, use `action: "confirm"` with the `credential_reference` from
+status. To revoke, use `action: "revoke"`.
+
 ## Pause, resume and reboot
 
 ```sh
@@ -3654,8 +3694,8 @@ another signed-in account when there is one. An agent without listed accounts
 uses its default account. Only an account Zerus has read as signed out is marked
 and cannot be chosen. The CLI is `hgs [@host] switch SESSION
 --agent claude|codex|kimi [--account ID] [-n TAG] [--keep] [--expected-run-id
-RUN]`. Unless `--keep`, the session is first stopped with the ordinary bounded
-pause (a busy agent refuses it and keeps running, and nothing changes) and
+RUN] [--expected-conversation-id ID]`. Unless `--keep`, the session is first
+stopped with the ordinary bounded pause (a busy agent refuses it and keeps running, and nothing changes) and
 archived. The new session then starts in the same folder through the ordinary
 launch, `hgs AGENT DIR -n TAG [--account ID] -d -- PROMPT`, so its account,
 permissions and model defaults apply as for any launch. Its first message names
@@ -3677,9 +3717,13 @@ is reused and a different one refuses. A native fork then starts there with the
 session's own recipe (model, permissions and folder stay) and the other
 account, named as `hgs fork` names it, and its Activity shows the earlier
 history as for any fork. The CLI reports `hgs: switched SESSION to TARGET with
-its conversation`. A conversation that cannot be copied falls back to the
-prompt launch above, and the CLI says why. Kimi accounts use the prompt. The
-session's own account is refused before anything changes.
+its conversation`. A missing or unlocatable source conversation found during
+preflight falls back to the prompt launch above, and the CLI says why. Unsafe files, conflicting
+copies and changes after preflight refuse; after archiving the error names the
+original archive to restore. Validation and copying stream at most 256 MiB per
+file within a ten-second operation deadline, with no-follow regular-file checks.
+Publication never replaces a destination that appears meanwhile. Kimi accounts
+use the prompt. The session's own account is refused before anything changes.
 
 <a id="fork-session"></a>
 
@@ -6145,8 +6189,9 @@ unknown protocol. It grants nothing and dispatches
 nothing. `--hold on` sets the project's cutover hold, a replicated value that
 names who set it and when (concurrent changes: the last writer wins). While on,
 no task of the project takes a new floor or a first attempt (the attempt
-writer refuses them as cutting over); it never lowers anything, and a
-task that never cut over keeps the legacy Start. Only a person sets or clears it,
+writer refuses them as cutting over). It never lowers anything. A hold blocks
+the first Start and legacy fallback, not continuation of an already-managed
+attempt (reachable-writer cutover, `dd1fa782c`). Only a person sets or clears it,
 or an agent at the person's own request, which the hold records as
 `person_request`; clearing it takes `--hold off --confirm`. A hold that cannot be read is
 on. Times are in milliseconds.
@@ -6453,12 +6498,14 @@ hgs team status [--team TEAM] [--bundle]
 hgs team inbox|queue|cards|journal [--team TEAM] [--limit 1..200] [--after CURSOR]
 hgs team journal [--team TEAM] [--limit 1..200] [--after CURSOR] --recorded-timings
 hgs team evidence [--team TEAM] --node N
+hgs team land-ready --team TEAM --receipt UUID
 hgs team current
 hgs team settings|pause|resume|stop|archive|decide < request.json
 hgs team admit|route|accept|return|reassign|hold|release|cancel|reply < request.json
 hgs team pause-member|resume-member|stop-member|archive-member < request.json
 hgs team add-member|swap-member|rename-team|set-goal < request.json
 hgs team ask|verdict < request.json
+hgs team record-land|land-verdict < request.json
 ```
 
 `evidence --node N` reads the evidence beside one task's decision: the task's
@@ -6473,6 +6520,12 @@ returned; `more_stages` says whether older ones exist. `revision` is the
 team's revision in the same read as the evidence. A stage node is refused
 with `invalid_state` (its verdict is read with its task) and an unknown task
 with `not_found`. The desktop's task inspector reads it for the task it shows.
+Legacy `land` rows carry `legacy_land:true`. Versioned `land_v1` rows can carry
+`land_receipt`: the immutable qualification, original member session, explicit
+`reported_by` provenance and local main observation time. A passing versioned
+verdict requires its exact recorded receipt. These are historical facts,
+never current readiness or evidence that the engine executed the reported
+gates. Empty receipt fields are omitted; native ownership witnesses stay private.
 
 The optional `journal --recorded-timings` read joins only the effect and stage
 records referenced by that page, using indexed point lookups in the same
@@ -6600,6 +6653,20 @@ its operation: `op`, `actor` and any other foreign field are refused.
 | `set-goal` | yes | | | `goal` |
 | `ask` | | | the attempt's holder | `node`, `generation`, `text` |
 | `verdict` | | | the stage's holder | `node`, `generation`, `pass`, `text` |
+| `record-land` | | | original qualified Land holder | `qualification` |
+| `land-verdict` | | | original receipt's Land holder | `node`, `generation`, `receipt_id`, `text` |
+
+`record-land` accepts `qualification` with `stage` and `target` scopes (each:
+`node`, `generation`, `task:{project,uuid}`, `attempt_id`), `source` with full
+`reported_commit`, `qualified_commit`, `main_ref` and `main_base`, and 1..32
+`gates` (`name`, `pass`, SHA-256 `evidence_sha256`). It accepts no repository
+path, executable, observation timestamp or claimed engine verification. The
+kernel derives the original member session, repository and ownership witnesses.
+`land-verdict` is an explicit passing verdict using that original receipt;
+ordinary `verdict` with `pass:false` still returns findings without claiming
+qualification. [Qualified landing](agent-teams.md) describes the local-only
+freshness and member-reported gate boundary. Neither operation creates a PR,
+updates a Git ref or grants the coordinator merge authority.
 
 Live-team edits use the same receipt and revision rules below. `add-member`
 chooses a role from the team's pinned catalog and reserves a new, never reused
@@ -7558,12 +7625,12 @@ SSH launches; an `opencode` found earlier on PATH keeps precedence.
 ## Official DeepSeek Harness
 
 The native adapter accepts exactly the reviewed `@deepseek-ai/dsh` releases
-`0.2.1-rc.2`, `0.2.1-rc.5` and `0.2.2-rc.1`. Install a reviewed release on the agent host,
+`0.2.1-rc.2`, `0.2.1-rc.5`, `0.2.2-rc.1` and `0.2.2-rc.5`. Install a reviewed release on the agent host,
 apply its reviewed security overrides, sign in and choose **DeepSeek Harness**
 in New session:
 
 ```sh
-npm install -g @deepseek-ai/dsh@0.2.2-rc.1
+npm install -g @deepseek-ai/dsh@0.2.2-rc.5
 npm pkg set --prefix "$(npm root -g)/@deepseek-ai/dsh" \
   'overrides.@modelcontextprotocol/client=2.3.0' 'overrides.fflate=0.8.3'
 npm install --omit=dev --prefix "$(npm root -g)/@deepseek-ai/dsh"
@@ -7744,9 +7811,8 @@ desktop or a plain terminal, gives its tool calls neither markers nor
 
 Under a recorded host, no other identity (zerus-ppd26.15). The process tree and
 the host records decide this, never a marker the caller sets. hgs reads the host
-records first. With no records it still looks for a live host by its own
-arguments, but does not adopt an unreadable or changing walk's refusals. With
-records, those refusals stand. hgs walks a command's ancestry
+records and looks for live hosts by their own arguments regardless of whether
+records exist. hgs walks a command's ancestry
 through processes of the same user, at most 64, up to the first process of
 another user. When that walk contains a DeepSeek host this
 computer records in `dsh/hosts`, matched by process ID and birth, the command is
@@ -7757,9 +7823,9 @@ local and forwarded with `--parent-link`, are left unattributed; `hgs task`,
 `hgs self`, `hgs parent adopt`, question routing (locally and before `@host`
 forwarding) and desktop mode registration refuse. An unmarked `hgs send` or
 `send-now` under a host found is refused too, locally, by reference and before
-`@host` forwarding, because its target would receive it without a sender; an
-unverifiable check refuses no send, so a sandboxed agent's sender-less send
-keeps working. A launch under a host keeps an empty parent. `HGS_AGENT=dsh` stays
+`@host` forwarding, because its target would receive it without a sender.
+An incomplete native ancestry check returns the reason before either send can
+route to a target. A launch under a host keeps an empty parent. `HGS_AGENT=dsh` stays
 an extra guard. The checks also refuse in both directions, the person's commands and
 task reads included, when:
 - a host record cannot be read or is malformed;
@@ -9226,8 +9292,25 @@ worker establishes coverage independently of automatic recovery policy. Ordinary
 unpaged listing retries publication races for up to two seconds, including first
 use. Each attempt observes the terminal and index again. Opening the index allows
 up to 100 ms for SQLite contention. Status distinguishes disabled,
-building, ready and unavailable. macOS/Windows activation and desktop watch
-consumption are separate follow-ups; their existing paths remain in use.
+building, ready and unavailable. macOS/Windows activation remains separate;
+their existing paths remain in use.
+
+A filename-valid binding with completely read, stable malformed JSON is a
+display diagnostic, not an unknown census gap. Other session rows remain
+available. `ls --json` and watch `catalog.meta` include `session_issues`, at most
+16 `{file, code}` entries with a state-relative filename and `invalid_json` code;
+the CLI also names the file on stderr. The desktop shows this notice beside
+the healthy session list. These entries have no session identity or actions,
+never enter canonical admission or reconciliation, and do not repair the file.
+Shared state JSON is not a session binding. Unknown I/O, incomplete membership,
+pending publication and changed or replaced source objects still refuse a
+complete display cut. A damaged legacy key also requires proven absence of its
+matching name route; unresolved or unreadable routes remain a refusal, including
+for cached diagnostics. A stable namespace witness surrounds the entire final
+diagnostic validation, so a route arriving between two file checks refuses the
+whole cut. An ordinary listing with more than 16 diagnostics sets
+`session_issues_truncated`; a canonical watch census exceeding its 16-file
+diagnostic read bound refuses instead of claiming complete coverage.
 
 When explicitly disabled or policy is unavailable, ordinary Linux `ls` accepts only a completely preflighted
 small inventory: at most 256 directory entries and 16 MiB of canonical record
@@ -10119,7 +10202,14 @@ The `catalog` topic is always on. Its rows are exactly the `sessions` of
 a row without a run. The stream starts with a snapshot of them in pages of at
 most 512 KiB, then sends deltas. A rename is an upsert of the same key. A removal
 gives `replaced` (the name lists under a new run), `archived`, `forgotten` or
-`ended`. The listing's other fields arrive as one `catalog.meta` snapshot: at
+`ended`. On qualified Linux with the display cache enabled, watch reads bounded
+generation and revision/tombstone pages instead of preloading every binding
+identity or rescanning binding directories on each pulse. A rebuild retains the
+prior complete catalog, and no replacement page has `last: true` before the new
+catalog is complete. While a publication is pending, watch keeps the stream
+open for the complete catalog. Explicit disable uses the legacy watch path.
+Enabled stale or unavailable coverage never falls back to whole-record rescue. The listing's
+other fields arrive as one `catalog.meta` snapshot: at
 once when a lasting field changes, and at most every 10 s when only `metrics` or
 `desktop_presence` changed. Archives stay outside the stream; page them with
 `archives --json`. A row retains its `launch_id` when it has one. For launch

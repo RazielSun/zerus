@@ -78,6 +78,35 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
     let agent = required_env("HGS_AGENT")?;
     let allocation=launch_identity::Allocation::take()?;
     home_var(&agent)?;
+    let experimental = crate::claude_gateway::is_recipe(&base);
+    let gateway = if experimental {
+        if agent != "claude"
+            || !first.is_empty()
+            || [
+                "HGS_EXPECTED_ID",
+                "HGS_REQUESTED_ID",
+                "HGS_FRESH_REPLACES",
+                "HGS_ARCHIVE_ID",
+                "HGS_RESUME_SESSION_ID",
+                "HGS_FORK_PARENT_ID",
+            ]
+            .iter()
+            .any(|key| nonempty_env(key).is_some())
+        {
+            return Err("OmniRoute can only start a new disposable Claude Code session".into());
+        }
+        let session = allocation
+            .as_ref()
+            .ok_or("Missing new OmniRoute session identity")?
+            .session();
+        let config = crate::config::Config::load().map_err(|e| e.message)?;
+        let launch = crate::claude_gateway::Launch::prepare(&config, &base, session)
+            .map_err(|e| e.message)?;
+        std::env::set_var("CLAUDE_CONFIG_DIR", &launch.home);
+        Some(launch)
+    } else {
+        None
+    };
     // A pane may still hold the context of the agent whose command started
     // its terminal server (zerus-01sz8); no agent starts with another's.
     for key in super::backend::AGENT_COMMAND_CONTEXT {
@@ -123,14 +152,24 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
         // The tmux server may predate this SSH connection and still belong to
         // another security session. Join immediately before the native launch.
         let _ = crate::macos_session::join();
-        crate::accounts::prepare_claude_settings().map_err(|e|e.message)?;
+        if !experimental {
+            crate::accounts::prepare_claude_settings().map_err(|e| e.message)?;
+        }
     }
-    crate::accounts::prepare_mcp_servers(&agent).map_err(|e|e.message)?;
+    if !experimental {
+        crate::accounts::prepare_mcp_servers(&agent).map_err(|e| e.message)?;
+    }
     // A PowerShell interpreter is not an agent version witness. Keep the
     // project script's unknown-version behavior, as for Unix launchers; it is
     // never run again here merely to probe its version.
-    let hook_program = crate::project_launcher::script(&base).unwrap_or(&base[0]);
-    hooks::install_hooks(&agent, hook_program)?;
+    if let Some(launch) = &gateway {
+        hooks::install_gateway_claude_hooks(
+            launch.version_command().map_err(|error| error.message)?,
+        )?;
+    } else {
+        let hook_program = crate::project_launcher::script(&base).unwrap_or(&base[0]);
+        hooks::install_hooks(&agent, hook_program)?;
+    }
     let requested = nonempty_env("HGS_REQUESTED_ID");
     let expected = nonempty_env("HGS_EXPECTED_ID");
     let fresh = nonempty_env("HGS_FRESH").as_deref() == Some("1");
@@ -229,7 +268,10 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
             run: &token,
             pane: &pane,
             cwd: &cwd,
-            base: &base,
+            // An older helper also refuses resume when no native recipe is
+            // available, so it cannot reopen this conversation against a
+            // different model account after a downgrade.
+            base: if experimental { &[] } else { &base },
             hgs: required_env("HGS_EXECUTABLE")?,
             shell: nonempty_env("SHELL").unwrap_or_else(|| "/bin/bash".into()),
             startup_kind,
@@ -238,6 +280,9 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
             home: nonempty_env(home_var(&agent)?),
             session: allocation.as_ref().map(|allocation| allocation.session()),
         });
+        if experimental {
+            record["claude_gateway"] = json!("omniroute");
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if agent == "claude" {
             if let Some(directory) = continuations::launch_registry_home() {
@@ -396,13 +441,21 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
     std::env::set_var("HGS_SESSION_ID", &session_id);
     std::env::set_var("HGS_STATE_DIR", absolute_root()?);
     std::env::remove_var("HGS_EXPECTED_ID");
-    let config = crate::config::Config::load().map_err(|e|e.message)?;
-    let permission_mode = crate::accounts::permission_mode(&config,
-        &nonempty_env("HGS_ACCOUNT_ID").unwrap_or_default(), &agent).map_err(|e|e.message)?;
-    for argv in [&mut base, &mut first] { crate::accounts::apply_permissions(&agent, &permission_mode, argv); }
+    if !experimental {
+        let config = crate::config::Config::load().map_err(|e| e.message)?;
+        let permission_mode = crate::accounts::permission_mode(
+            &config,
+            &nonempty_env("HGS_ACCOUNT_ID").unwrap_or_default(),
+            &agent,
+        )
+        .map_err(|e| e.message)?;
+        for argv in [&mut base, &mut first] {
+            crate::accounts::apply_permissions(&agent, &permission_mode, argv);
+        }
+    }
     // Claude Code reports its context window only to a status line command.
     // The saved base stays as launched; resume adds the settings again.
-    if agent == "claude" {
+    if agent == "claude" && !experimental {
         if let Some(settings) = claude_statusline::launch_settings(&base[0], &cwd, &[&base, &first]) {
             for argv in [&mut base, &mut first] {
                 claude_statusline::add_settings(argv, &settings);
@@ -424,15 +477,23 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
     }
     let theme = claude_theme::Ticket::new(&agent, &session_id, &token);
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if supervisor::ORIGINAL_OWNER {
+    if supervisor::ORIGINAL_OWNER && !experimental {
         return run_agent(supervisor::spawn_owned, first, base, name, token, theme, launch_prompt);
     }
-    run_agent(spawn_agent, first, base, name, token, theme, launch_prompt)
+    run_agent(
+        |argv, name, run_id| spawn_agent(argv, name, run_id, gateway.as_ref()),
+        first,
+        base,
+        name,
+        token,
+        theme,
+        launch_prompt,
+    )
 }
 
 // Static dispatch preserves the legacy spawn/wait operations when the gate is off.
 fn run_agent<C: supervisor::ChildStatus>(
-    spawn: fn(&[String], &str, &str) -> Result<supervisor::Spawned<C>>,
+    spawn: impl Fn(&[String], &str, &str) -> Result<supervisor::Spawned<C>>,
     first: Vec<String>, base: Vec<String>, name: String, token: String,
     mut theme: Option<claude_theme::Ticket>, mut launch_prompt: Option<kimi_launch::Prompt>,
 ) -> Result<i32> {
@@ -514,8 +575,13 @@ fn nonempty_value(record: &Value, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn spawn_agent(argv: &[String], name: &str, run_id: &str) -> Result<supervisor::Spawned> {
-    match supervisor::spawn(argv, name, run_id) {
+fn spawn_agent(
+    argv: &[String],
+    name: &str,
+    run_id: &str,
+    gateway: Option<&crate::claude_gateway::Launch>,
+) -> Result<supervisor::Spawned> {
+    match supervisor::spawn(argv, name, run_id, gateway) {
         Ok(child) => Ok(child),
         Err(error) => {
             let _guard = lock(None)?;
@@ -542,7 +608,10 @@ pub(super) fn pausable(record: &Value, resumed_idle: impl FnOnce() -> bool) -> b
             || unconfirmed_fresh(record)
             // Codex defers SessionStart after resume until the next turn; a
             // verified resume waits at its restored conversation's empty composer.
-            || resumed_idle())
+            || resumed_idle()
+            // A turn that ended in a terminal provider failure returns the
+            // agent to its idle prompt and is pauseable like an idle turn.
+            || telemetry::failed_turn_settled(record))
 }
 
 struct PauseTarget {
@@ -580,6 +649,18 @@ fn pause_check(name: &str, snapshot: &Snapshot, _explicit: bool) -> Result<Pause
     let alive = legacy_alive;
     if !alive {
         return Err(format!("{name}: tracked process is no longer present"));
+    }
+    #[cfg(target_os = "linux")]
+    let owner_birth = witness
+        .as_ref()
+        .map(|witness| native::birth(witness.originals().0))
+        .transpose()?;
+    #[cfg(not(target_os = "linux"))]
+    let owner_birth: Option<String> = None;
+    if processes::any_live(&record, owner_birth.as_deref()) {
+        return Err(format!(
+            "{name}: wait for background work to finish before pausing"
+        ));
     }
     pause_recipe(&record)?;
     Ok(PauseTarget {
@@ -679,6 +760,16 @@ fn pause_one(target: &mut PauseTarget, scope: Option<&session_action::Scope>) ->
             || !alive
         {
             return Err("session changed while pausing".into());
+        }
+        #[cfg(target_os = "linux")]
+        let owner_birth = original
+            .as_ref()
+            .map(native::Original::child_birth)
+            .transpose()?;
+        #[cfg(not(target_os = "linux"))]
+        let owner_birth: Option<String> = None;
+        if processes::any_live(&current, owner_birth.as_deref()) {
+            return Err("wait for background work to finish before pausing".into());
         }
         let pid = current["pid"]
             .as_u64()
