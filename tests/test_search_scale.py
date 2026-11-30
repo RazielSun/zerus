@@ -45,7 +45,7 @@ class SearchScale(unittest.TestCase):
 
     def query(self, indexed=False, query='synthetic'):
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-            process = subprocess.Popen([str(HGS), '__state', 'search', '--query', query, '--limit', '20'] +
+            process = subprocess.Popen([str(HGS), '__state', 'search', '--query', query, '--limit', '20', '--report-io'] +
                                        (['--indexed'] if indexed else []), env=self.env,
                                        stdin=subprocess.DEVNULL, stdout=out, stderr=err)
             until = time.monotonic() + 30
