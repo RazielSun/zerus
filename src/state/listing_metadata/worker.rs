@@ -155,7 +155,7 @@ pub(in crate::state) fn entry() -> Result<i32> {
         let mut reconciliation = reconcile::Reconcile::default();
         let mut last_state = String::new();
         let mut cloned_rows = std::env::var_os("ZERUS_WATCH_PROFILE").map(|_| {
-            eprintln!("ZERUS_LISTING_CLONED_ROWS=0");
+            eprintln!(r#"ZERUS_LISTING_ACCOUNTING={{"cut":null,"cloned_rows":0}}"#);
             0usize
         });
         loop {
@@ -180,10 +180,12 @@ pub(in crate::state) fn entry() -> Result<i32> {
                             && stats.seed_bytes <= 512 << 10,
                         "Metadata worker step exceeded its bound"
                     );
-                    if stats.cloned_rows != 0 {
-                        if let Some(total) = &mut cloned_rows {
-                            *total = total.saturating_add(stats.cloned_rows);
-                            eprintln!("ZERUS_LISTING_CLONED_ROWS={total}");
+                    if let Some(total) = &mut cloned_rows {
+                        *total = total.saturating_add(stats.cloned_rows);
+                        // The cut comes back from the same successful commit
+                        // as this step's counts, including a zero-clone publish.
+                        if let Some(cut) = &stats.published_cut {
+                            eprintln!("ZERUS_LISTING_ACCOUNTING={}", serde_json::json!({"cut": cut, "cloned_rows": total}));
                         }
                     }
                     let state = if stats.complete {

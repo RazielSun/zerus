@@ -17,6 +17,8 @@ import tempfile
 import threading
 import time
 
+WORKER_ACCOUNTING = b"ZERUS_LISTING_ACCOUNTING="
+
 
 def generator(repo):
     spec = importlib.util.spec_from_file_location("search_scale", repo / "scripts/bench/search-scale.py")
@@ -58,14 +60,16 @@ def difference(before, after):
     return result
 
 
-def last_counter(path, prefix):
+def last_counter(path, prefix, *, cut=None):
     with path.open("rb") as log:
         size = log.seek(0, os.SEEK_END)
         log.seek(max(0, size - (64 << 10)))
         lines = log.read(64 << 10).split(b"\n")[:-1]
     for line in reversed(lines):
         if line.startswith(prefix):
-            return json.loads(line[len(prefix):])
+            report = json.loads(line[len(prefix):])
+            if cut is None or report["cut"] == cut:
+                return report
     return None
 
 
@@ -81,6 +85,23 @@ def counter_delta(before, after):
         else:
             result[key] = value - before[key]
     return result
+
+
+def worker_accounting(worker, path, cut, timeout):
+    if not isinstance(cut, dict):
+        raise RuntimeError("Watch did not report an applied listing cut")
+    deadline = time.monotonic() + timeout
+    while True:
+        report = last_counter(path, WORKER_ACCOUNTING, cut=cut)
+        if report is not None:
+            return report
+        if worker.poll() is not None or time.monotonic() >= deadline:
+            raise RuntimeError("Worker did not account for the applied Watch cut")
+        time.sleep(0.02)
+
+
+def point_upsert_passed(counters, clones):
+    return counters["full_walks"] == 0 and not counters["scheduled"] and not counters["coalesced"] and clones == 0
 
 
 def evict(paths):
@@ -138,7 +159,7 @@ def counted_worker(hgs, env, root, timeout):
         )
     try:
         deadline = time.monotonic() + timeout
-        while last_counter(path, b"ZERUS_LISTING_CLONED_ROWS=") is None:
+        while last_counter(path, WORKER_ACCOUNTING) is None:
             if worker.poll() is not None or time.monotonic() >= deadline:
                 raise RuntimeError("private metadata worker did not start its counter stream")
             time.sleep(0.02)
@@ -242,7 +263,7 @@ class Watch:
                 report = last_counter(self.stderr, b"ZERUS_WATCH_COUNTERS=")
                 if report is None or report["indexed"] is not True:
                     raise RuntimeError("Watch did not report indexed counters")
-                return report["counts"]
+                return report
             if frame and frame.get("topic") == "catalog":
                 raise RuntimeError(f"unexpected catalog frame at the counter barrier: {frame['t']}")
 
@@ -306,19 +327,30 @@ def point_upsert_control(hgs, env, root, records, timeout):
             record["updated"] += 1
             record["prompt"] = "Synthetic Watch point-upsert control"
             before = watch.listing_counters("before-replace")
-            clones_before = last_counter(worker_log, b"ZERUS_LISTING_CLONED_ROWS=")
+            worker_before = worker_accounting(worker, worker_log, before["cut"], timeout)
             watch_io = sample(watch.process)
             worker_io = sample(worker)
             watch.replace(path, record)
             result = watch.updated("run:" + record["run_id"], record["prompt"], single_row=True)
             if result["frame_cursor"] != first["cursors"][0] + 1:
                 raise RuntimeError("single-row delta did not advance the catalog cursor once")
+            after = watch.listing_counters("after-upsert")
+            old_cut, new_cut = before["cut"], after["cut"]
+            if (not new_cut or new_cut["database"] != old_cut["database"]
+                    or new_cut["epoch"] != old_cut["epoch"]
+                    or new_cut["high_water"] <= old_cut["high_water"]):
+                raise RuntimeError("single-row delta did not advance the applied Watch cut")
+            worker_after = worker_accounting(worker, worker_log, new_cut, timeout)
+            cloned = worker_after["cloned_rows"] - worker_before["cloned_rows"]
+            if cloned < 0:
+                raise RuntimeError("Worker clone accounting moved backwards")
             result["watch_io"] = difference(watch_io, sample(watch.process))
             result["worker_io"] = difference(worker_io, sample(worker))
             result["combined_rchar"] = sum(result[scope]["process"]["rchar"] for scope in ("watch_io", "worker_io"))
-            result["watch_counters"] = counter_delta(before, watch.listing_counters("after-upsert"))
-            result["committed_cloned_rows"] = last_counter(worker_log, b"ZERUS_LISTING_CLONED_ROWS=") - clones_before
-            result["passed"] = result["watch_counters"]["full_walks"] == 0 and result["committed_cloned_rows"] == 0
+            result["watch_counters"] = counter_delta(before["counts"], after["counts"])
+            result["worker_accounting"] = {"before": worker_before, "after": worker_after}
+            result["committed_cloned_rows"] = cloned
+            result["passed"] = point_upsert_passed(result["watch_counters"], cloned)
             watch.close()
             return result
         finally:
@@ -413,7 +445,7 @@ def main():
             args.output.write_text(json.dumps(report, indent=2) + "\n")
             print(json.dumps(result), flush=True)
     if args.check_point_upsert and any(not item["point_upsert_control"]["passed"] for item in report["results"]):
-        print("Saved-row control observed a full catalog walk or generation clone", file=sys.stderr)
+        print("Saved-row control observed a scheduled or executed full catalog walk, or a generation clone", file=sys.stderr)
         return 1
 
 

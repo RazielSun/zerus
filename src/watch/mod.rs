@@ -380,6 +380,8 @@ struct Watch<'a> {
     listed_at: Option<Instant>,
     listing_cost: Duration,
     listing_counters: Option<ListingCounters>,
+    // The catalog's applied cut, independent of the revision poll cursor.
+    profiled_cut: Option<crate::state::WatchCut>,
     // Row refreshes between listings.
     stale: BTreeSet<String>,
     stale_native: bool,
@@ -448,6 +450,7 @@ impl<'a> Watch<'a> {
             listing_cost: Duration::ZERO,
             listing_counters: std::env::var_os("ZERUS_WATCH_PROFILE")
                 .map(|_| ListingCounters::default()),
+            profiled_cut: None,
             stale: BTreeSet::new(),
             stale_native: false,
             refresh_due: None,
@@ -560,20 +563,23 @@ impl<'a> Watch<'a> {
         // The structure is taken first: a change during the listing lists again.
         self.structure = source::structure_now().ok();
         let result: anyhow::Result<_> = if self.indexed {
-            crate::cli::local_indexed_listing(self.config).map(|(listing, revision)| (listing, Some(revision)))
+            crate::cli::local_indexed_listing(self.config).map(|(listing, cut)| (listing, Some(cut)))
         } else {
             crate::cli::local_listing(self.config).map(|listing| (listing, None)).map_err(Into::into)
         };
         match result {
-            Ok((listing, revision)) => {
+            Ok((listing, cut)) => {
                 let (rows, meta) = catalog::split(listing);
                 self.digests = rows.iter().map(|(_, row)| catalog::row_digest(row)).collect();
                 self.rows = rows;
                 self.meta = meta;
                 self.listed = true;
                 self.pending = true;
-                if let Some(revision) = revision {
-                    self.source_revision = revision;
+                if let Some(cut) = &cut {
+                    self.source_revision = cut.revision();
+                }
+                if self.listing_counters.is_some() {
+                    self.profiled_cut = cut;
                 }
             }
             Err(error) if self.indexed && (
@@ -1805,7 +1811,8 @@ impl<'a> Watch<'a> {
         match operation {
             Control::Ping(ping) => {
                 if let Some(counters) = &self.listing_counters {
-                    eprintln!("ZERUS_WATCH_COUNTERS={}", json!({"indexed": self.indexed, "counts": counters}));
+                    let cut = self.profiled_cut.as_ref().map(crate::state::WatchCut::profile);
+                    eprintln!("ZERUS_WATCH_COUNTERS={}", json!({"indexed": self.indexed, "counts": counters, "cut": cut}));
                 }
                 self.out.put(&Body::Pong(protocol::Pong { id: ping.id }));
             }

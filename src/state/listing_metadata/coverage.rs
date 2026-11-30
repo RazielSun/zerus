@@ -14,7 +14,7 @@ pub(super) fn directory(root: &Directory, create: bool) -> anyhow::Result<Direct
     }
 }
 
-#[derive(Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct Cut {
     pub epoch: String,
     pub generation: i64,
@@ -158,11 +158,12 @@ impl Store {
         &self,
         directory: &Directory,
         canonical: Option<CanonicalWrites>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Cut> {
         let cut = self
             .active_cut()?
             .ok_or_else(|| anyhow::anyhow!("Missing display coverage cut"))?;
         let witness = Witness { cut, canonical };
-        checked(directory.replace_file(self.witness_name(), &serde_json::to_vec(&witness)?))
+        checked(directory.replace_file(self.witness_name(), &serde_json::to_vec(&witness)?))?;
+        Ok(witness.cut)
     }
 }
