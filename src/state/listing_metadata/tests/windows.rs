@@ -27,15 +27,13 @@ fn retained_publication_refuses_a_second_writer_until_the_original_closes() {
         .read(true)
         .write(true)
         .open(&path)
-        .err()
-        .expect("the original denies a second writer");
+        .expect_err("the original denies a second writer");
     assert_eq!(error.raw_os_error(), Some(32), "{error}");
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_NO_MUTEX
         | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let error = Connection::open_with_flags(&path, flags)
-        .err()
-        .expect("SQLite cannot bypass the original share barrier");
+        .expect_err("SQLite cannot bypass the original share barrier");
     cannot_open(&error.into());
     assert_eq!(identity(&path), before);
     assert!(fs::read(&path).unwrap().is_empty());
@@ -351,4 +349,37 @@ fn manual_opt_in_cannot_qualify_a_native_feed_or_namespace_durability() {
         "Native namespace durability is unverified on this computer"
     );
     assert!(!root.path().join("listing-metadata/index.sqlite3").exists());
+}
+
+#[test]
+fn verification_rechecks_the_fresh_named_private_file() {
+    let root = fixture();
+    let root = Directory::open(&crate::platform::canonical(root.path()).unwrap()).unwrap();
+    let cache = root.child("listing-metadata").unwrap();
+    let original = cache
+        .write_new_file("index.sqlite3", b"verification fixture")
+        .unwrap();
+    let index = cache.path.join("index.sqlite3");
+    let alias = cache.path.join("linked.sqlite3");
+    let cache_path = cache.path.clone();
+    let before = crate::platform::FileIdentity::of(&original).unwrap();
+    drop(original);
+    drop(cache);
+    drop(root);
+    fs::hard_link(&index, &alias).unwrap();
+    let cache = Directory::open(&cache_path).unwrap();
+    assert!(store::verification_index_metadata(&cache).is_err());
+    drop(cache);
+    fs::remove_file(alias).unwrap();
+    let cache = Directory::open(&cache_path).unwrap();
+    let after = store::verification_index_metadata(&cache).unwrap();
+    assert_eq!((after.device, after.inode), (before.device, before.inode));
+    drop(cache);
+    fs::remove_file(index).unwrap();
+    let cache = Directory::open(&cache_path).unwrap();
+    assert!(
+        store::verification_index_metadata(&cache)
+            .unwrap_err()
+            .is::<PublicationPending>()
+    );
 }

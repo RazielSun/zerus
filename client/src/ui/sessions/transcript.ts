@@ -15,7 +15,10 @@ const LOCAL_FILES = Symbol("local attachment presentation");
 // Likewise only the service's own route read supplies a route line, never a journal event.
 const ROUTE = Symbol("question route line");
 const TERMINAL_ACK = Symbol("known transport-only acknowledgement");
-type DisplayEvent = ActivityEvent & { [LOCAL_FILES]?: LocalMessage["attachments"]; [ROUTE]?: RouteLine; [TERMINAL_ACK]?: true };
+const CLAUDE_QUEUED_FILES = Symbol("guarded Claude queue attachment match");
+type DisplayEvent = ActivityEvent & {
+  [LOCAL_FILES]?: LocalMessage["attachments"]; [ROUTE]?: RouteLine; [TERMINAL_ACK]?: true; [CLAUDE_QUEUED_FILES]?: true;
+};
 const routeOf = (e: ActivityEvent) => (e as DisplayEvent)[ROUTE];
 
 // Journal events as the Activity items of the approved design, after the
@@ -202,6 +205,15 @@ function mergeCodexTerminalFiles(events: ActivityEvent[], receipt: ActivityEvent
   return true;
 }
 
+function withReceiptFiles(event: ActivityEvent, receipt: ActivityEvent): DisplayEvent {
+  const text = typeof receipt.detail === "string" ? receipt.detail : "";
+  return {
+    ...event, detail: text, message_text: text, message_text_truncated: false,
+    attachments: receipt.attachments, attachment_echo: receipt.submitted_text,
+    attachment_request_id: receipt.message_id, attachment_submitted_text: receipt.submitted_text,
+  };
+}
+
 /**
  * Reconciles a native numbered prompt echo with its one exact delivery receipt.
  * Public receipt metadata supplies the request and index; an echoed host path
@@ -243,13 +255,28 @@ export function mergeAttachmentMessages(given: readonly ActivityEvent[], summary
       || (originals?.has(request) && outboxReceiptId(event) === request
         && exactOutboxScope(event, { run_id: String(summary?.run_id ?? ""),
           conversation_id: String(summary?.conversation_id ?? "") }, summary)) ? [index] : []);
-    if (owners.length > 1) continue;
     if (receipt.claude_outbox === true && receipt.claude_queued_outbox === true) {
-      // A native enqueue has no typed prompt ID. Display its own durable
-      // receipt and keep every native queue or transcript row independent.
-      if (!owners.length && !pending?.has(request) && !receipt.claude_prompt_id
-        && receipt.run_id && receipt.conversation_id && eventAt(receipt) > 0
-        && receipt.run_id === summary?.run_id && receipt.conversation_id === summary?.conversation_id) {
+      if (receipt.claude_prompt_id || !receipt.run_id || !receipt.conversation_id || eventAt(receipt) <= 0
+        || receipt.run_id !== summary?.run_id || receipt.conversation_id !== summary?.conversation_id) continue;
+      // Claude may reuse its active prompt ID when accepting a queued send.
+      // The guarded hook's exact request, run and conversation identify it.
+      const native = events.flatMap((event, index) => (!event.source || event.source === "journal")
+        && claudePromptMatch(event, request, event.claude_prompt_id, receipt.run_id, receipt.conversation_id)
+        ? [index] : []);
+      const copies = owners.filter(index => {
+        const event = events[index];
+        return event.source === "hgs_delivery" && event.message_id === request
+          && event.run_id === receipt.run_id && event.conversation_id === receipt.conversation_id;
+      });
+      const index = native[0];
+      if (native.length === 1 && copies.length <= 1 && requests(events[index]).every(id => id === request)
+        && owners.every(owner => owner === index || copies.includes(owner) || events[owner].type === "LocalMessage")) {
+        events[index] = { ...withReceiptFiles(events[index], receipt), [CLAUDE_QUEUED_FILES]: true } as DisplayEvent;
+        if (copies.length) events.splice(copies[0], 1);
+        changed = true;
+      } else if (!copies.length && !pending?.has(request)
+        && !owners.some(owner => events[owner].type === "LocalMessage")
+        && (!owners.length || !originals?.has(request))) {
         const next = events.findIndex(event => eventAt(event) > eventAt(receipt));
         events.splice(next < 0 ? events.length : next, 0,
           { ...receipt, attachment_request_id: request, activity_display_key: `claude-queued-${request}` });
@@ -257,6 +284,7 @@ export function mergeAttachmentMessages(given: readonly ActivityEvent[], summary
       }
       continue;
     }
+    if (owners.length > 1) continue;
     const nativeMatch = (event: ActivityEvent) => receipt.dsh_outbox === true
       ? dshPromptMatch(event, request, receipt.dsh_message_id, receipt.conversation_id)
       : claudePromptMatch(event, request, receipt.claude_prompt_id, receipt.run_id, receipt.conversation_id);
@@ -267,12 +295,8 @@ export function mergeAttachmentMessages(given: readonly ActivityEvent[], summary
         && !ownMessageTruncated(event) && !requests(event).length && !event.attachments?.length
         && ownMessageText(event).trim() === submitted ? [index] : []);
     if (exact.length !== 1 || !own(events[exact[0]])) continue;
-    const at = exact[0], event = events[at];
-    events[at] = {
-      ...event, detail: typeof receipt.detail === "string" ? receipt.detail : "", attachments: receipt.attachments,
-      message_text: typeof receipt.detail === "string" ? receipt.detail : "", message_text_truncated: false,
-      attachment_echo: receipt.submitted_text, attachment_request_id: receipt.message_id, attachment_submitted_text: receipt.submitted_text,
-    };
+    const index = exact[0];
+    events[index] = withReceiptFiles(events[index], receipt);
     changed = true;
   }
   return changed ? events : given;
@@ -457,6 +481,11 @@ export function mergeLocal(events: readonly ActivityEvent[], local: readonly Loc
       if (append && !source.some((e) => e.source === "hgs_voice" && e.message_id === row.message_id)) appended.push(localEvent(row));
       continue;
     }
+    // Direct Claude proof is resolved from the current displayed frame.
+    if (row.claude_native_input) {
+      if (append) appended.push(localEvent(row));
+      continue;
+    }
     const submitted = submittedOf(row);
     const sent = row.status !== "error";
     const fifo = row.source === OUTBOX_SOURCE;
@@ -491,7 +520,9 @@ export function mergeLocal(events: readonly ActivityEvent[], local: readonly Loc
     }
     if (sent && row.source === CLAUDE_OUTBOX_SOURCE) {
       const matches = source.flatMap((e, i) => eligible(e, i)
-        && claudePromptMatch(e, row.id, row.message_id, row.run_id, row.conversation_id) ? [i] : []);
+        && (claudePromptMatch(e, row.id, row.message_id, row.run_id, row.conversation_id)
+          || (row.status === "sent" && (e as DisplayEvent)[CLAUDE_QUEUED_FILES]
+            && claudePromptMatch(e, row.id, e.claude_prompt_id, row.run_id, row.conversation_id))) ? [i] : []);
       if (matches.length === 1) match = matches[0];
     }
     if (sent && row.source === DSH_OUTBOX_SOURCE) {
@@ -771,7 +802,8 @@ export function mergeRoutes(events: readonly ActivityEvent[], routes: readonly R
 export function buildTranscript(given: readonly ActivityEvent[], summary?: Record<string, unknown>, local: readonly LocalMessage[] = [], routes: readonly RouteActivity[] = []): TranscriptItem[] {
   const provider = agyDelivery(mergeAttachmentMessages(mergeProvider(mergeMessages(given, summary), summary), summary));
   const events = mergeRoutes(mergeAttachmentMessages(local.length ? mergeLocal(provider, local) : provider, summary), routes);
-  return transcriptItems(mergeCodexQueueReceipts(events, summary, local, receiptFiles), summary, !provider.length);
+  const verified = mergeCodexQueueReceipts(events, summary, local, receiptFiles);
+  return hideProvenClaudeCopies(transcriptItems(verified, summary, !provider.length), verified, summary, local);
 }
 
 /** The index of the Stop that ends the keep-warm ping at `from`, or -1 while it runs or a person's prompt comes first. */
@@ -1074,6 +1106,51 @@ function groupCodexBusyActivity(items: TranscriptItem[], events: readonly Activi
   }
   return groups.size ? items.flatMap(item => groups.get(item.id) ?? (consumed.has(item.id) ? [] : [item])) : items;
 }
+/** Resolve the journal prompt through the typed Claude transcript row that
+ * the terminal receipt witnessed. Only the displayed local copy is removed. */
+function hideProvenClaudeCopies(items: TranscriptItem[], events: readonly ActivityEvent[],
+  summary: Record<string, unknown> | undefined, local: readonly LocalMessage[],
+  scope?: OutboxIdentity): TranscriptItem[] {
+  const run = summary?.run_id, conversation = summary?.conversation_id;
+  if (typeof run !== "string" || !run || typeof conversation !== "string" || !conversation
+    || (scope && (scope.run_id !== run || scope.conversation_id !== conversation))) return items;
+  const claims = local.flatMap(row => row.claude_native_input && row.status === "sent" && !row.uncertain
+    && !row.source && !row.attachments.length && row.run_id === run && row.conversation_id === conversation
+    ? [{ row, ...row.claude_native_input }] : []);
+  if (!claims.length) return items;
+  const prompts = events.filter(event => event.type === "UserPromptSubmit" && ordinaryTurn(event)
+    && !childEvent(event) && event.run_id === run && event.conversation_id === conversation);
+  const bodies = Array.isArray(summary?.user_message_bodies)
+    ? (summary.user_message_bodies as ActivityEvent[]).filter(body => body.type === "UserMessageBody"
+      && body.source === "claude_transcript" && ordinaryTurn(body) && !childEvent(body)
+      && body.conversation_id === conversation) : [];
+  const visible = new Map(items.map(item => [item.id, item]));
+  const hidden = new Set<string>();
+  for (const claim of claims) {
+    const { row, uuid, prompt_id: prompt } = claim;
+    if (claims.some(other => other !== claim && (other.uuid === uuid || other.prompt_id === prompt))) continue;
+    const nativeBodies = bodies.filter(body => body.message_id === uuid || body.claude_prompt_id === prompt);
+    const exactBody = nativeBodies.length === 1
+      && nativeBodies[0].message_id === uuid && nativeBodies[0].claude_prompt_id === prompt;
+    if (nativeBodies.length && !exactBody) continue;
+    const matches = prompts.filter(event => event.source === "claude_transcript"
+      ? event.message_id === uuid || event.claude_prompt_id === prompt
+      : (!event.source || event.source === "journal") && event.claude_prompt_id === prompt);
+    if (matches.length !== 1) continue;
+    const [event] = matches;
+    if (event.claude_outbox_request_id || event.activity_display_key) continue;
+    if (event.source === "claude_transcript"
+      ? event.message_id !== uuid || (event.claude_prompt_id !== undefined && event.claude_prompt_id !== prompt)
+      : !exactBody) continue;
+    const native = visible.get(eventKey(event));
+    const id = `local-${row.id}`;
+    const original = visible.get(id);
+    if (native?.kind === "user" && !native.local && !native.outbox
+      && original?.kind === "user" && original.local?.id === row.id) hidden.add(id);
+  }
+  return hidden.size ? items.filter(item => !hidden.has(item.id)) : items;
+}
+
 const terminalReceipt = (item: ActivityItem) => (item as TerminalReceiptItem)[TERMINAL_RECEIPT] === true;
 const evidenceOrder = (item: ActivityItem) => item.outbox ? 0 : item.local || terminalReceipt(item) ? 1 : 2;
 
@@ -1305,7 +1382,8 @@ export function createTranscriptProjection() {
         ? placeOriginals(positions, items, active, discarded, conflicts,
           new Map(verified.map(event => [event.activity_display_key as string || eventKey(event), eventAt(event)])))
         : items;
-      return groupCodexBusyActivity(placed, verified, summary, scope, discarded);
+      const grouped = groupCodexBusyActivity(placed, verified, summary, scope, discarded);
+      return hideProvenClaudeCopies(grouped, verified, summary, [...local, ...waiting], scope);
     },
   };
 }

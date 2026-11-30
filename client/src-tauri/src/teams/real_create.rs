@@ -1,10 +1,5 @@
-//! The ordinary CLI cannot create a team without native Person confirmation,
-//! even with a current template digest and renderer `confirmed: true`.
-//! The source-built `HGS_TEST_BIN` runs only against private fixture data.
-//!
-//! The admitted-writer template and permission positives remain in
-//! `src/teams/cli/tests/create_binding.rs`. No Person-only setup command or
-//! detached process is needed to exercise this production refusal.
+//! Exercise rejection of a claimed session in the source-built CLI.
+//! The renderer's confirmation is not proof of the caller.
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -49,12 +44,11 @@ impl Private {
         for folder in ["config", "state/teams"] {
             std::fs::create_dir_all(dir.path().join(folder)).unwrap();
         }
-        // Input fixture only: enable the private preview without asking a
-        // Person-only setup command to establish the test runner's identity.
+        // Enable preview in the private fixture before testing Create.
         std::fs::write(dir.path().join("state/teams/preview"), "on\n").unwrap();
         let hgs = dir.path().join("hgs-private");
         let script = format!(
-            "#!/bin/sh\nexec env -i PATH=\"$PATH\" HOME={0} HGS_CONFIG_DIR={1} HGS_STATE_DIR={2} HGS_SELF='example-local' HGS_PEERS='' {3} \"$@\"\n",
+            "#!/bin/sh\nexec env -i PATH=\"$PATH\" HOME={0} HGS_CONFIG_DIR={1} HGS_STATE_DIR={2} HGS_SELF='example-local' HGS_PEERS='' HGS_SESSION='codex/teams-fixture/unproved' HGS_RUN_ID='00000000-0000-4000-8000-0000000000c1' {3} \"$@\"\n",
             shell_word(dir.path()),
             shell_word(&dir.path().join("config")),
             shell_word(&dir.path().join("state")),
@@ -81,7 +75,7 @@ impl Private {
 }
 
 #[test]
-fn the_command_line_refuses_creation_without_native_person_confirmation() {
+fn the_command_line_refuses_create_for_an_unproved_session_claim() {
     let hgs = Private::new();
     let stale = "0".repeat(64);
     assert_ne!(SHOWN_DIGEST.trim(), stale);
@@ -90,8 +84,11 @@ fn the_command_line_refuses_creation_without_native_person_confirmation() {
         ("00000000-0000-4000-8000-00000000c0df", SHOWN_DIGEST.trim()),
     ] {
         match hgs.create(team, digest) {
-            TeamOutcome::Failed { code, .. } => assert_eq!(code, "person_gesture_required"),
-            other => panic!("a create without native confirmation was not refused: {other:?}"),
+            TeamOutcome::Failed { code, detail, .. } => {
+                assert_eq!(code, "invalid_state");
+                assert!(detail.contains("claimed agent's process"), "{detail}");
+            }
+            other => panic!("an unproved session could create a team: {other:?}"),
         }
         let entries: Vec<_> = std::fs::read_dir(hgs.dir.path().join("state/teams"))
             .unwrap()

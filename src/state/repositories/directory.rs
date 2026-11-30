@@ -7,6 +7,9 @@ use std::fs::{File, OpenOptions};
 mod windows_publication;
 
 #[cfg(windows)]
+pub(in crate::state) use windows_publication::Staged as WindowsStaging;
+
+#[cfg(windows)]
 #[path = "directory/stop_capture.rs"]
 pub(in crate::state) mod stop_capture;
 
@@ -266,6 +269,22 @@ impl Directory {
             return Err("The existing file must be private and regular".into());
         }
         Ok(Some(file))
+    }
+
+    #[cfg(unix)]
+    pub(in crate::state) fn private_file_metadata(
+        &self,
+        name: &str,
+    ) -> Result<Option<(crate::platform::FileIdentity, u64)>> {
+        if name.is_empty() || name.contains(['/', '\\', ':']) || name == "." || name == ".." {
+            return Err("Invalid existing file name".into());
+        }
+        let name = c_name(std::ffi::OsStr::new(name))?;
+        match crate::platform::FileIdentity::private_file_at(&self.file, &name) {
+            Ok(found) => Ok(Some(found)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     pub fn verify(&self) -> Result<()> {
@@ -608,7 +627,7 @@ impl Directory {
     /// The same publication, retaining the exact file created by this call.
     /// A later pathname open cannot stand in for that original object.
     pub fn write_new_file(&self, name: &str, bytes: &[u8]) -> Result<File> {
-        self.publish_file(name, bytes, false)
+        windows_publication::publish(self, name, bytes, false, None)
     }
 
     pub(in crate::state) fn write_new_file_observed(
@@ -629,11 +648,16 @@ impl Directory {
         self.replace_file_retained(name, bytes).map(drop)
     }
     pub(in crate::state) fn replace_file_retained(&self, name: &str, bytes: &[u8]) -> Result<File> {
-        self.publish_file(name, bytes, true)
+        windows_publication::publish(self, name, bytes, true, None)
     }
 
-    fn publish_file(&self, name: &str, bytes: &[u8], replace: bool) -> Result<File> {
-        windows_publication::publish(self, name, bytes, replace)
+    pub(in crate::state) fn replace_file_observed(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        observe: &mut dyn FnMut(&File),
+    ) -> Result<File> {
+        windows_publication::publish(self, name, bytes, true, Some(observe))
     }
 
     pub fn open(path: &Path) -> Result<Self> {
