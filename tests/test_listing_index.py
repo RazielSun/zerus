@@ -535,6 +535,36 @@ class ListingIndex(unittest.TestCase):
                     command.kill()
                     command.communicate()
 
+    def test_one_ordinary_listing_recovers_from_a_pending_shared_publisher(self):
+        directory = self.state / "listing-metadata"
+        directory.mkdir(mode=0o700)
+        lease = directory / "worker.lock"
+        lease.touch(mode=0o600)
+        status = directory / "certified/worker-status.json"
+        args = (str(HGS), "ls", "--json", "--local", "--no-archives")
+
+        with lease.open("rb") as gate:
+            # Delay Shared alone so Certified observes the pending fence
+            # before the worker can create the Shared index.
+            fcntl.flock(gate, fcntl.LOCK_EX)
+            with subprocess.Popen(args, env=self.env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True) as command:
+                try:
+                    deadline = time.monotonic() + 1.5
+                    while not status.exists() and time.monotonic() < deadline:
+                        time.sleep(.005)
+                    observed = json.loads(status.read_text())
+                    self.assertEqual(observed["state"], "unavailable")
+                    self.assertIn("Shared listing write fence is unavailable", observed["reason"])
+                    self.assertFalse((directory / "index.sqlite3").exists())
+                    fcntl.flock(gate, fcntl.LOCK_UN)
+                    stdout, stderr = command.communicate(timeout=5)
+                finally:
+                    if command.poll() is None:
+                        command.kill()
+        self.assertEqual(command.returncode, 0, stderr)
+        self.assertEqual(json.loads(stdout)["sessions"], [])
+
     def test_indexed_watch_cold_coverage_keeps_one_stream_until_the_first_complete_catalog(self):
         from test_watch import Stream
 
