@@ -335,8 +335,8 @@ class NativeSuiteWorkers(unittest.TestCase):
         assignments = workers.partition(inventory, 3)
         actual = collections.Counter(name for indexes in assignments for index in indexes for name in inventory[index])
         self.assertEqual(actual, original)
-        self.assertEqual(sum(original.values()), 127)
-        self.assertEqual([sum(len(inventory[index]) for index in indexes) for indexes in assignments], [43, 42, 42])
+        self.assertEqual(sum(original.values()), 152)
+        self.assertEqual([sum(len(inventory[index]) for index in indexes) for indexes in assignments], [55, 49, 48])
         for name in ('test_codex_input_native.NativeCodexStartup.test_resumed_and_restored_hook_review_blocks_input_until_the_person_answers',
                      'test_clear_input_native.NativeClearInputCodex.test_clear_input_discards_a_residue_and_codex_keeps_running'):
             self.assertEqual(actual[name], 1)
