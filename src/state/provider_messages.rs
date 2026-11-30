@@ -129,15 +129,15 @@ pub(super) fn read(record: &Value) -> Result<Vec<Value>> {
 }
 
 fn read_activity(record: &Value) -> Result<Vec<Value>> {
-    recent(record).map(|(rows, _)| rows)
+    recent(record).map(|(rows, _, _)| rows)
 }
 
-pub(super) fn recent(record: &Value) -> Result<(Vec<Value>, bool)> {
+pub(super) fn recent(record: &Value) -> Result<(Vec<Value>, bool, bool)> {
     if string(record, "agent") == "kimi" {
-        return kimi_messages::read(record).map(|rows| (rows, false));
+        return kimi_messages::read(record).map(|rows| (rows, false, false));
     }
     let Some((agent, id, path)) = transcript(record) else {
-        return Ok((vec![], false));
+        return Ok((vec![], false, false));
     };
     let mut file = File::open(&path).map_err(|e| e.to_string())?;
     let first = first_line(&mut file, agent, id)?;
@@ -154,6 +154,7 @@ pub(super) fn recent(record: &Value) -> Result<(Vec<Value>, bool)> {
         .map_err(|e| e.to_string())?;
     let mut messages: Vec<Value> = Vec::new();
     let chain = codex_fork_history::chain(record, &path, &first);
+    let fork_history = chain.unavailable || !chain.sources.is_empty();
     let since = if chain.paginated { 0.0 } else { own_since(record) };
     for (index, line) in bytes.split_inclusive(|b| *b == b'\n').enumerate() {
         if (offset > 0 && index == 0) || line.len() > LINE_BYTES || !line.ends_with(b"\n") {
@@ -191,7 +192,7 @@ pub(super) fn recent(record: &Value) -> Result<(Vec<Value>, bool)> {
         *count <= 100
     });
     messages.reverse();
-    Ok((messages, unavailable))
+    Ok((messages, unavailable, fork_history))
 }
 
 fn inherited_tail(source: &mut codex_fork_history::Source, budget: &mut u64) -> Result<(Vec<Value>, bool)> {

@@ -24,7 +24,7 @@ fn boundary(source: &mut Source, offset: u64) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(&bytes[..size])))
 }
 
-fn known_journal(db: &Connection, row: &Value) -> Result<bool> {
+fn known_journal(db: &Connection, canonical: &str, row: &Value) -> Result<bool> {
     let at = at_of(row);
     if at <= 0.0 {
         return Ok(false);
@@ -50,7 +50,7 @@ fn known_journal(db: &Connection, row: &Value) -> Result<bool> {
             .ok()
             .is_some_and(|hook| codex_fork_history::matches_journal(row, &hook))
     });
-    let Some((id, _)) = matching.next().filter(|_| matching.next().is_none()) else {
+    let Some((id, body)) = matching.next().filter(|_| matching.next().is_none()) else {
         return Ok(false);
     };
     let origin =
@@ -58,6 +58,11 @@ fn known_journal(db: &Connection, row: &Value) -> Result<bool> {
     let claim = format!("codex-inherited-claim:{id}");
     if get(db, &claim)?.is_some_and(|old| old != origin) {
         return Ok(false);
+    }
+    let mut expanded: Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
+    codex_fork_history::enrich_journal(&mut expanded, row);
+    if expanded["type"] == "Stop" && expanded["detail"] == row["detail"] {
+        add(db, canonical, expanded, "inherited")?;
     }
     db.execute(
         "INSERT OR IGNORE INTO aliases(original,id) VALUES(?,?)",
@@ -129,7 +134,7 @@ fn scan(
         if let Ok(value) = serde_json::from_slice(line) {
             if let Some((mut row, _)) = search::provider_event("codex", &value) {
                 source.mark(&mut row, offset);
-                if !known_journal(db, &row)? {
+                if !known_journal(db, canonical, &row)? {
                     add(db, canonical, row, "inherited_provider")?;
                 }
             }

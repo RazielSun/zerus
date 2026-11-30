@@ -135,6 +135,13 @@ pub(super) fn matches_journal(native: &Value, journal: &Value) -> bool {
     }
 }
 
+pub(super) fn enrich_journal(journal: &mut Value, native: &Value) {
+    if journal["type"] == "Stop" && string(native, "detail").len() > string(journal, "detail").len()
+    {
+        journal["detail"] = native["detail"].clone();
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Chain {
     /// Immediate parent first, then its ancestors.

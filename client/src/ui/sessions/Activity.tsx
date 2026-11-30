@@ -855,7 +855,8 @@ export function localRows(source: ActivitySource, s: Session | undefined): reado
 }
 
 /** Scrolling near the top reads the previous page, unless one is loading or none is left. */
-export const readsOlder = (source: ActivitySource) => !source.loadingOlder() && !source.olderDone() && source.events().length > 0;
+export const readsOlder = (source: ActivitySource) => !source.loadingOlder() && !source.olderDone()
+  && (source.events().length > 0 || source.hasEarlierNative?.() === true);
 
 /**
  * What the pane shows besides the transcript, for its source and the selected
@@ -1517,13 +1518,14 @@ export function ActivityView(props: { source?: ActivitySource }) {
             <span class="act-older hint" style={{ position: "absolute", inset: "0", padding: "0", display: "flex", "align-items": "center", "justify-content": "center", "text-transform": "none", "letter-spacing": "normal", "font-weight": "normal", visibility: source().loadingOlder() ? "inherit" : "hidden" }} aria-hidden={!source().loadingOlder()}>{tr("Reading earlier activity…")}</span>
           </div>
           <Show when={source().receiptError?.()}>{reason => <span role="status">{reason()}</span>}</Show>
+          <Show when={source().inheritedError?.()}>{reason => <span role="status">{reason()}</span>}</Show>
           <Show when={source().nextReceiptCursor?.()}>
             <button type="button" class="btn small ghost" disabled={source().receiptLoading?.()} onClick={() => void source().loadEarlierReceipts?.()}>{tr("Earlier sent messages")}</button>
           </Show>
           <Show when={source().hasReceiptPage?.()}>
             <button type="button" class="btn small ghost" onClick={() => source().resetReceiptPage?.()}>{tr("Latest sent messages")}</button>
           </Show>
-          <Show when={!source().olderDone() && source().events().length > 0}>
+          <Show when={!source().olderDone() && (source().events().length > 0 || source().hasEarlierNative?.())}>
             <button type="button" class="btn small ghost act-read-older" disabled={source().loadingOlder()} onClick={() => source().loadOlder()}>{tr("Read earlier activity")}</button>
           </Show>
           </div>

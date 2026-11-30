@@ -1,5 +1,5 @@
 import type { ActivityEvent, EventAttachment, LocalMessage, TerminalOutboxReceipt, Reply } from "../../types";
-import { eventKey, opencodePromptId } from "../../store/activity";
+import { eventKey, inheritedEvent, opencodePromptId } from "../../store/activity";
 import type { ActivityItem, InboxItem, LocalItem, MediaMessage, OutboxItem, RouteLine, ToolEvent, TranscriptItem, VoiceState } from "./types";
 import type { RouteActivity } from "../../store/questionRouteActivity";
 import { imageSize } from "./attachment-image";
@@ -599,20 +599,36 @@ const MESSAGE_TYPES = new Set(["SessionCleared", "UserPromptSubmit", "UserPrompt
  * tool-event tail. Merge that bounded window for display only; tool cursors and
  * older-page requests continue to use the source's original journal events. */
 export function mergeMessages(given: readonly ActivityEvent[], summary?: Record<string, unknown>): readonly ActivityEvent[] {
-  if (!Array.isArray(summary?.message_events) || !summary.message_events.length) return given;
+  const recent = Array.isArray(summary?.message_events) ? summary.message_events.slice(-100) : [];
+  const earlier = Array.isArray(summary?.inherited_history) ? summary.inherited_history as ActivityEvent[] : [];
+  if (!recent.length && !earlier.length) return given;
   const events = [...given];
-  const known = new Set(given.map(eventKey));
-  for (const value of summary.message_events.slice(-100)) {
+  const known = new Map(given.map((event, index) => [eventKey(event), index]));
+  let changed = false;
+  const merge = (message: ActivityEvent) => {
+    if (!MESSAGE_TYPES.has(message.type ?? "") || childEvent(message)) return;
+    const key = eventKey(message);
+    const prior = known.get(key);
+    if (prior === undefined) {
+      known.set(key, events.length);
+      events.push(message);
+      changed = true;
+    } else if (message.inherited_from && message.inherited_from === events[prior].inherited_from
+      && message.type === "Stop" && events[prior].type === "Stop"
+      && (message.detail?.length ?? 0) > (events[prior].detail?.length ?? 0)) {
+      // The exact journal row can also arrive as a shorter Watch excerpt.
+      // The inherited native join carries its fuller display body.
+      events[prior] = { ...events[prior], detail: message.detail };
+      changed = true;
+    }
+  };
+  for (const value of recent) {
     if (!value || typeof value !== "object") continue;
     const message = value as ActivityEvent;
-    if (!MESSAGE_TYPES.has(message.type ?? "") || childEvent(message)
-      || typeof message.seq !== "number" || !Number.isSafeInteger(message.seq) || message.seq <= 0) continue;
-    const key = eventKey(message);
-    if (known.has(key)) continue;
-    known.add(key);
-    events.push(message);
+    if (typeof message.seq === "number" && Number.isSafeInteger(message.seq) && message.seq > 0) merge(message);
   }
-  if (events.length === given.length) return given;
+  for (const message of earlier) if (message?.inherited_from) merge(message);
+  if (!changed) return given;
   if (events.every(event => typeof event.seq === "number" && event.seq > 0)) events.sort((a, b) => a.seq! - b.seq!);
   else if (events.every(event => typeof event.at === "number" && Number.isFinite(event.at) && event.at > 0)) events.sort((a, b) => a.at! - b.at!);
   return events;
@@ -715,9 +731,7 @@ export function mergeProvider(given: readonly ActivityEvent[], summary?: Record<
   events.forEach(index);
   for (const value of summary.provider_messages.slice(-100)) {
     if (!value || typeof value !== "object") continue;
-    const raw = value as ActivityEvent & { inherited_type?: string };
-    const message = raw.type === "Inherited" && raw.source === "codex_transcript" && raw.inherited_from
-      ? { ...raw, type: raw.inherited_type } : raw;
+    const message = inheritedEvent(value) ?? value as ActivityEvent;
     const inheritedCodexPrompt = message.type === "UserPromptSubmit" && message.source === "codex_transcript" && !!message.inherited_from;
     if (!PROVIDER_SOURCES.has(message.source ?? "") || childEvent(message)
       || (message.type !== "AgentMessage" && !inheritedCodexPrompt

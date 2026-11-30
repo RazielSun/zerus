@@ -1416,11 +1416,11 @@ pub(super) fn inspection_with(
         kimi_messages::read_with_turns(&record).map(|(messages, turns, complete)| {
             output["kimi_turns"] = json!(turns);
             output["kimi_turns_complete"] = json!(complete);
-            (messages, false)
+            (messages, false, false)
         })
     } else { provider_messages::recent(&record) };
     match messages {
-        Ok((messages, inherited_unavailable)) => {
+        Ok((messages, inherited_unavailable, fork_history)) => {
             // Display-only body candidates never become extra user rows in
             // clients that consume the existing assistant-message window.
             let (bodies, messages): (Vec<_>, Vec<_>) = messages
@@ -1428,6 +1428,9 @@ pub(super) fn inspection_with(
                 .partition(|message| message["type"] == "UserMessageBody");
             output["user_message_bodies"] = json!(bodies);
             output["provider_messages"] = json!(messages);
+            if fork_history {
+                output["codex_inherited_history"] = json!(true);
+            }
             if inherited_unavailable {
                 output["provider_history_notice"] = json!(codex_fork_history::NOTICE);
                 output["provider_messages_error"] = json!(codex_fork_history::NOTICE);
@@ -1495,19 +1498,28 @@ pub(super) fn inspection_with(
     let (mut messages, truncated) =
         message_events(&db, journal_name, conversation, &scope, &record)?;
     if record["agent"] == "codex" {
-        if let Some(providers) = output["provider_messages"].as_array_mut() {
+        if let Some(Value::Array(mut providers)) = output.get_mut("provider_messages").map(Value::take) {
             let mut used = std::collections::BTreeSet::new();
             providers.retain(|native| {
                 if native.get("inherited_from").is_none() {
                     return true;
                 }
-                let mut matching = messages.iter().filter(|row| codex_fork_history::matches_journal(native, row));
-                let Some(seq) = matching.next().and_then(|row| row["seq"].as_i64()) else { return true };
-                matching.next().is_some() || !used.insert(seq)
+                let mut matching = messages.iter_mut().filter(|row| codex_fork_history::matches_journal(native, row));
+                let Some(row) = matching.next() else { return true };
+                let Some(seq) = row["seq"].as_i64() else { return true };
+                if matching.next().is_some() || !used.insert(seq) {
+                    return true;
+                }
+                codex_fork_history::enrich_journal(row, native);
+                if let Some(event) = output["events"].as_array_mut().into_iter().flatten().find(|event| event["seq"] == seq) {
+                    codex_fork_history::enrich_journal(event, native);
+                }
+                false
             });
             for native in providers.iter_mut().filter(|row| row.get("inherited_from").is_some()) {
                 codex_fork_history::wire_row(native);
             }
+            output["provider_messages"] = json!(providers);
         }
         for event in &mut messages {
             attachments::join_inherited_codex(event);

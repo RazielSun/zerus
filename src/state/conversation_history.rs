@@ -57,6 +57,8 @@ struct Request {
     around_incoming_seq: Option<i64>,
     #[serde(default)]
     history_epoch: Option<String>,
+    #[serde(default)]
+    inherited_only: bool,
 }
 /// A `history-projection` request: the history identity, its exact epoch and a
 /// generation range. Integers only: a float, string or boolean is refused.
@@ -117,6 +119,11 @@ fn validate(r: &Request) -> Result<()> {
         || r.around_incoming_seq.is_some() != r.history_epoch.is_some()
     {
         return Err("Incoming sequence requires its exact history epoch".into());
+    }
+    if r.inherited_only
+        && (r.after.is_some() || r.around.is_some() || r.around_incoming_seq.is_some() || r.agent_id.is_some())
+    {
+        return Err("Inherited history supports only older pages of the conversation".into());
     }
     if let Some(v) = &r.agent_id {
         if v.is_empty()
@@ -214,6 +221,7 @@ fn index(parent: &Value, r: &Request) -> Result<(Connection, Guard)> {
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,at REAL NOT NULL,role TEXT NOT NULL,stream TEXT NOT NULL,kind TEXT NOT NULL,ordinal TEXT NOT NULL,body TEXT NOT NULL,incoming INTEGER);
  CREATE INDEX IF NOT EXISTS message_order ON messages(at,ordinal,id); CREATE INDEX IF NOT EXISTS incoming_order ON messages(incoming) WHERE incoming IS NOT NULL;
+ CREATE INDEX IF NOT EXISTS inherited_order ON messages(at,ordinal,id) WHERE role='inherited';
  CREATE INDEX IF NOT EXISTS message_candidates ON messages(role,at);
  CREATE TABLE IF NOT EXISTS aliases(original TEXT PRIMARY KEY,id TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS receipt_seen(name TEXT PRIMARY KEY,stamp TEXT NOT NULL);
@@ -1911,14 +1919,17 @@ fn page(
             .map_err(|e| e.to_string())?;
     }
     let limit = r.limit.unwrap_or(100) as i64;
-    let (sql, position) = if let Some(anchor) = around {
-        ("SELECT id,at,ordinal,body,incoming FROM messages WHERE (at,ordinal,id)>=(?,?,?) ORDER BY at,ordinal,id LIMIT ?",anchor)
+    let scope = if r.inherited_only { "role='inherited' AND " } else { "" };
+    let (predicate, order, position) = if let Some(anchor) = around {
+        (">=", "at,ordinal,id", anchor)
     } else if r.after.is_some() {
-        ("SELECT id,at,ordinal,body,incoming FROM messages WHERE (at,ordinal,id)>(?,?,?) ORDER BY at,ordinal,id LIMIT ?",anchor.unwrap())
+        (">", "at,ordinal,id", anchor.unwrap())
     } else {
-        ("SELECT id,at,ordinal,body,incoming FROM messages WHERE (at,ordinal,id)<(?,?,?) ORDER BY at DESC,ordinal DESC,id DESC LIMIT ?",anchor.unwrap_or((f64::MAX,"~".into(),"~".into())))
+        ("<", "at DESC,ordinal DESC,id DESC", anchor.unwrap_or((f64::MAX,"~".into(),"~".into())))
     };
-    let mut query = db.prepare(sql).map_err(|e| e.to_string())?;
+    let mut query = db.prepare(&format!("SELECT id,at,ordinal,body,incoming FROM messages
+        WHERE {scope}(at,ordinal,id){predicate}(?,?,?) ORDER BY {order} LIMIT ?"))
+        .map_err(|e| e.to_string())?;
     let mut rows = query
         .query_map(params![position.0, position.1, position.2, limit], |row| {
             Ok((
@@ -1939,7 +1950,7 @@ fn page(
     let mut detail_truncated = false;
     // Consume in query direction so a byte-limited older page remains adjacent
     // to its anchor; reverse only the rows actually returned.
-    if sql.contains(" DESC") {
+    if predicate == "<" {
         rows.reverse();
     }
     for (id, at, ordinal, body, incoming) in &rows {
@@ -1963,13 +1974,13 @@ fn page(
         kept.push((id.clone(), *at, ordinal.clone(), body.clone(), *incoming));
     }
     rows = kept;
-    if sql.contains(" DESC") {
+    if predicate == "<" {
         rows.reverse();
         events.reverse();
     }
     let has_before = if let Some((id, at, ordinal, _, _)) = rows.first() {
         db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM messages WHERE (at,ordinal,id)<(?,?,?))",
+            &format!("SELECT EXISTS(SELECT 1 FROM messages WHERE {scope}(at,ordinal,id)<(?,?,?))"),
             params![at, ordinal, id],
             |row| row.get::<_, bool>(0),
         )
@@ -1979,7 +1990,7 @@ fn page(
     };
     let has_after = if let Some((id, at, ordinal, _, _)) = rows.last() {
         db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM messages WHERE (at,ordinal,id)>(?,?,?))",
+            &format!("SELECT EXISTS(SELECT 1 FROM messages WHERE {scope}(at,ordinal,id)>(?,?,?))"),
             params![at, ordinal, id],
             |row| row.get::<_, bool>(0),
         )
@@ -2057,6 +2068,7 @@ fn validate_projection(p: &ProjectionRequest) -> Result<Request> {
         around: None,
         around_incoming_seq: None,
         history_epoch: None,
+        inherited_only: false,
     };
     validate(&request)?;
     if p.history_epoch.is_empty() || p.history_epoch.len() > 128 || p.history_epoch.chars().any(char::is_control) {
@@ -2387,8 +2399,9 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     });
     let mut source_bytes = 0u64;
     let mut known_bytes = 0u64;
+    let mut inherited_journal_seq = 0u64;
     let mut progress = db
-        .prepare("SELECT key,value FROM meta WHERE key LIKE 'offset:%' OR key LIKE 'length:%'")
+        .prepare("SELECT key,value FROM meta WHERE key LIKE 'offset:%' OR key LIKE 'length:%' OR key LIKE 'inherited:%'")
         .map_err(|e| e.to_string())?;
     for entry in progress
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
@@ -2398,11 +2411,14 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
         let value = value.parse::<u64>().unwrap_or(0);
         if name.starts_with("offset:") {
             source_bytes += value;
-        } else {
+        } else if name.starts_with("length:") {
             known_bytes += value;
+        } else {
+            inherited_journal_seq = inherited_journal_seq.saturating_add(value);
         }
     }
     status["progress"] = json!({"source_bytes":source_bytes,"known_source_bytes":known_bytes,"journal_seq":get(&db,"journal_seq")?,"receipt_files":db.query_row("SELECT count(*) FROM receipt_seen",[],|r|r.get::<_,i64>(0)).map_err(|e|e.to_string())?,"canonical_pending":db.query_row("SELECT count(*) FROM reconcile_work",[],|r|r.get::<_,i64>(0)).map_err(|e|e.to_string())?,"assigned_incoming":db.query_row("SELECT count(*) FROM messages WHERE incoming IS NOT NULL",[],|r|r.get::<_,i64>(0)).map_err(|e|e.to_string())?,"reconcile_upgrade_after":get(&db,"reconcile_upgrade_after")?,"reconcile_version":get(&db,"reconcile_version")?});
+    status["progress"]["inherited_journal_seq"] = json!(inherited_journal_seq);
     let complete = source_complete
         && voice_reconcile_complete
         && upgrade_done

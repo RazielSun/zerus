@@ -30,6 +30,7 @@ export interface FollowRequest {
 
 export interface ActivityPort {
   receiptPage?(target: FollowTarget, cursor: string): Promise<Record<string, unknown>>;
+  inheritedHistory?(target: FollowTarget, before?: string): Promise<Record<string, unknown>>;
   follow(request: FollowRequest): Promise<void>;
   unfollow(computer: ComputerId, key: string): Promise<void>;
 }
@@ -47,6 +48,15 @@ export const TAIL = 100;
 const OLDER_SPAN = 200;
 /** A read that brings nothing older within this time counts as empty. */
 const OLDER_TIMEOUT_MS = 4000;
+const INHERITED_WINDOW = 400;
+
+/** Unwrap the shared read-only history envelope for the desktop projection. */
+export function inheritedEvent(value: unknown): ActivityEvent | undefined {
+  if (!value || typeof value !== "object") return;
+  const row = value as ActivityEvent & { inherited_type?: string };
+  if (row.type === "Inherited" && row.inherited_from && typeof row.inherited_type === "string")
+    return { ...row, type: row.inherited_type };
+}
 
 /** An OpenCode user message keeps the same identity from inbox through history. */
 export function opencodePromptId(e: ActivityEvent): string | undefined {
@@ -108,6 +118,80 @@ export function createActivity(port: ActivityPort) {
   const [currentSummary, setCurrentSummary] = createSignal<Record<string, unknown> | undefined>();
   const [transcriptSummary, setTranscriptSummary] = createSignal<Record<string, unknown> | undefined>();
   const [displayKey, setDisplayKey] = createSignal<string | undefined>();
+  const [inheritedRows, setInheritedRows] = createSignal<readonly ActivityEvent[]>([]);
+  const [inheritedLoading, setInheritedLoading] = createSignal(false);
+  const [inheritedDone, setInheritedDone] = createSignal(false);
+  const [inheritedError, setInheritedError] = createSignal<string>();
+  let inheritedBefore: string | undefined;
+  let inheritedEpoch: string | undefined;
+  const hasEarlierNative = () => {
+    const t = target(), state = currentSummary();
+    return !!(port.inheritedHistory && t?.runId && t.conversationId
+      && state?.codex_inherited_history === true && state.run_id === t.runId
+      && state.conversation_id === t.conversationId && !inheritedDone());
+  };
+  function resetInheritedHistory() {
+    inheritedBefore = undefined;
+    inheritedEpoch = undefined;
+    setInheritedRows([]);
+    setInheritedLoading(false);
+    setInheritedDone(false);
+    setInheritedError(undefined);
+  }
+  async function loadInheritedHistory(t: FollowTarget) {
+    const read = port.inheritedHistory;
+    if (!read) return;
+    const sameTarget = () => t === target();
+    setInheritedLoading(true);
+    setInheritedError(undefined);
+    try {
+      // The first page may repeat the recent Watch window. Skip at most one
+      // overlapping page per action to keep the request bounded.
+      for (let step = 0; step < 2; step++) {
+        const page = await read(t, inheritedBefore);
+        if (!sameTarget()) return;
+        if (page.run_id !== t.runId || page.conversation_id !== t.conversationId
+            || typeof page.history_epoch !== "string" || !Array.isArray(page.events)
+            || (inheritedEpoch && inheritedEpoch !== page.history_epoch)) throw new Error("Unbound inherited activity");
+        inheritedEpoch = page.history_epoch;
+        const state = currentSummary();
+        const recent = Array.isArray(state?.provider_messages) ? state.provider_messages : [];
+        const known = new Map(byKey);
+        for (const row of inheritedRows()) known.set(eventKey(row), row);
+        for (const value of recent) {
+          const row = inheritedEvent(value);
+          if (row) known.set(eventKey(row), row);
+        }
+        const older = page.events.flatMap(value => {
+          const row = inheritedEvent(value);
+          if (!row) return [];
+          const key = eventKey(row), previous = known.get(key);
+          if (previous && !(row.type === "Stop" && previous.type === "Stop"
+            && row.inherited_from === previous.inherited_from
+            && (row.detail?.length ?? 0) > (previous.detail?.length ?? 0))) return [];
+          known.set(key, row);
+          return [row];
+        });
+        if (older.length) {
+          setInheritedRows(previous => [...new Map([...previous, ...older].map(row => [eventKey(row), row])).values()]
+            .sort((a, b) => (a.at ?? 0) - (b.at ?? 0)).slice(0, INHERITED_WINDOW));
+        }
+        const status = page.source_status as Record<string, unknown> | undefined;
+        // Until indexing settles a new row may arrive before the provisional
+        // cursor. Re-read this page, retaining any verified rows already seen.
+        if (status?.inherited === "indexing" || status?.inherited_provider === "indexing") return;
+        if (page.has_more_before !== true) { setInheritedDone(true); return; }
+        if (typeof page.next_before !== "string" || page.next_before === inheritedBefore)
+          throw new Error("Inherited activity cursor did not advance");
+        inheritedBefore = page.next_before;
+        if (older.length) return;
+      }
+    } catch {
+      if (sameTarget()) setInheritedError(tr("Could not load earlier activity."));
+    } finally {
+      if (sameTarget()) setInheritedLoading(false);
+    }
+  }
   // Keep at most one earlier receipt page beside the current one.
   const [receiptPage, setReceiptPage] = createSignal<Record<string, unknown>>();
   const [receiptLoading, setReceiptLoading] = createSignal(false);
@@ -149,7 +233,7 @@ export function createActivity(port: ActivityPort) {
     const { native_queue_state, ...receipt } = row;
     return receipt;
   }
-  function displayedTranscript() {
+  function displayedReceipts() {
     const current = transcriptSummary(), page = receiptPage(), t = target();
     const recent = current?.codex_queued_messages;
     if (!current || !Array.isArray(recent)) return current;
@@ -165,6 +249,10 @@ export function createActivity(port: ActivityPort) {
     }
     const ids = new Set(first.map(row => row?.request_id));
     return { ...current, codex_queued_messages: [...first, ...older.filter(row => !ids.has(row?.request_id)).map(historicalReceipt)] };
+  }
+  function displayedTranscript() {
+    const current = displayedReceipts(), older = inheritedRows();
+    return current && older.length ? { ...current, inherited_history: older } : current;
   }
   const [ended, setEnded] = createSignal(false);
   const [loaded, setLoaded] = createSignal(false);
@@ -250,6 +338,7 @@ export function createActivity(port: ActivityPort) {
     const prev = target();
     if (prev?.id === next?.id) return;
     resetReceiptPage();
+    resetInheritedHistory();
     const conversation = summary()?.conversation_id || prev?.conversationId;
     const continuing = !!prev && !!next && prev.computer === next.computer && prev.name === next.name
       && typeof conversation === "string" && !!conversation && next.conversationId === conversation;
@@ -375,7 +464,9 @@ export function createActivity(port: ActivityPort) {
   function loadOlder(savedAfter?: number) {
     const t = target();
     const oldest = oldestSeq();
-    if (!t || subscribed !== t || loadingOlder() || olderDone() || oldest === undefined) return;
+    if (t && subscribed === t && !loadingOlder() && !inheritedLoading() && savedAfter === undefined && hasEarlierNative())
+      return loadInheritedHistory(t);
+    if (!t || subscribed !== t || loadingOlder() || inheritedLoading() || olderDone() || oldest === undefined) return;
     if (oldest <= 1) { setOlderDone(true); return; }
     olderFrom = oldest;
     setLoadingOlder(true);
@@ -503,7 +594,9 @@ export function createActivity(port: ActivityPort) {
     return { computer: t.computer, name: t.name, conversation_id: conversation, archive_id: null };
   };
 
-  return { target, displayKey, events, summary, currentSummary, transcriptSummary: displayedTranscript, nextReceiptCursor, loadEarlierReceipts, receiptLoading, receiptError, hasReceiptPage: () => !!receiptPage(), resetReceiptPage, ended, loaded, loadingOlder, olderDone, error, stalled, retry, refresh, follow, loadOlder, applyActivity, attachmentScope };
+  return { target, displayKey, events, summary, currentSummary, transcriptSummary: displayedTranscript, nextReceiptCursor, loadEarlierReceipts, receiptLoading, receiptError, hasReceiptPage: () => !!receiptPage(), resetReceiptPage, ended, loaded,
+    loadingOlder: () => loadingOlder() || inheritedLoading(), olderDone: () => olderDone() && !hasEarlierNative(),
+    hasEarlierNative, inheritedError, error, stalled, retry, refresh, follow, loadOlder, applyActivity, attachmentScope };
 }
 
 export type ActivityStore = ReturnType<typeof createActivity>;
