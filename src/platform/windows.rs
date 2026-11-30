@@ -88,6 +88,81 @@ use windows_sys::{
     },
 };
 
+/// Open one native name under a retained directory handle. Callers choose the
+/// access and disposition, while this primitive always opens reparse points
+/// themselves and never reinterprets the name as a path or an alternate stream.
+pub(crate) fn open_relative(
+    parent: &fs::File,
+    name: &OsStr,
+    access: u32,
+    disposition: u32,
+    options: u32,
+) -> io::Result<fs::File> {
+    use windows_sys::{
+        Wdk::{
+            Foundation::OBJECT_ATTRIBUTES,
+            Storage::FileSystem::{
+                NtCreateFile, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
+            },
+        },
+        Win32::{
+            Foundation::RtlNtStatusToDosError,
+            Storage::FileSystem::{FILE_ATTRIBUTE_NORMAL, SYNCHRONIZE},
+            System::IO::IO_STATUS_BLOCK,
+        },
+    };
+    let mut wide: Vec<u16> = name.encode_wide().collect();
+    if wide.is_empty()
+        || wide.len() > 255
+        || wide.iter().any(|unit| matches!(*unit, 0 | 47 | 58 | 92))
+        || wide.last().is_some_and(|unit| matches!(*unit, 0x20 | 0x2e))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid native file name",
+        ));
+    }
+    let name_bytes = (wide.len() * 2) as u16;
+    let string = UNICODE_STRING {
+        Length: name_bytes,
+        MaximumLength: name_bytes,
+        Buffer: wide.as_mut_ptr(),
+    };
+    let attributes = OBJECT_ATTRIBUTES {
+        Length: std::mem::size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: parent.as_raw_handle(),
+        ObjectName: &string,
+        Attributes: 0x40, // OBJ_CASE_INSENSITIVE
+        SecurityDescriptor: std::ptr::null_mut(),
+        SecurityQualityOfService: std::ptr::null_mut(),
+    };
+    let mut handle: HANDLE = std::ptr::null_mut();
+    let mut status: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+    // The parent and single-component name outlive the synchronous NT call.
+    let code = unsafe {
+        NtCreateFile(
+            &mut handle,
+            access | SYNCHRONIZE,
+            &attributes,
+            &mut status,
+            std::ptr::null(),
+            FILE_ATTRIBUTE_NORMAL,
+            FILE_SHARE_READ,
+            disposition,
+            options | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
+            std::ptr::null(),
+            0,
+        )
+    };
+    if code < 0 {
+        return Err(io::Error::from_raw_os_error(
+            unsafe { RtlNtStatusToDosError(code) } as i32,
+        ));
+    }
+    // Successful NtCreateFile transfers a new handle to this call.
+    Ok(unsafe { fs::File::from_raw_handle(handle) })
+}
+
 /// The locale and the console code page stay as they are: Rust writes Unicode to
 /// the console itself, and a changed code page would outlive hgs in the user's
 /// shell. PATH gains the stable CLI's folder and the agent installers' folders
@@ -1195,6 +1270,9 @@ fn wait_interactive_from(command: &mut Command, input: Option<fs::File>) -> Resu
 }
 
 pub use self::process::*;
+#[path = "windows_repair.rs"]
+mod repair;
+pub use repair::repair_private;
 /// Process, file and control primitives for `state`.
 mod process {
     use super::*;
@@ -1301,6 +1379,98 @@ mod process {
     /// Owner-only existing directory, checked through its pinned handle.
     pub fn verify_private_directory(file: &fs::File) -> io::Result<bool> {
         private_entry(file, Private::Directory)
+    }
+    /// WhiteWh fork: an existing directory this user owns that nobody else can
+    /// change: every ACE granting another principal access grants only reading
+    /// (no write, append, delete, child delete, attribute, ACL or owner change).
+    /// Codex grants its sandbox group read access on `~/.local`; that folder
+    /// stays usable as an ancestor of a private record, which itself must
+    /// still pass `verify_private_directory`/`verify_private_file`.
+    pub fn verify_guarded_directory(file: &fs::File) -> io::Result<bool> {
+        let info = file_information(file.as_handle())?;
+        let attributes = info.dwFileAttributes;
+        if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || attributes & FILE_ATTRIBUTE_DIRECTORY == 0
+        {
+            return Ok(false);
+        }
+        guarded_security(file.as_raw_handle() as HANDLE)
+    }
+    /// Any access that lets a principal change an entry or the names below it.
+    const CHANGING_ACCESS: u32 = 0x0000_0002 // FILE_WRITE_DATA / FILE_ADD_FILE
+        | 0x0000_0004 // FILE_APPEND_DATA / FILE_ADD_SUBDIRECTORY
+        | 0x0000_0010 // FILE_WRITE_EA
+        | 0x0000_0040 // FILE_DELETE_CHILD
+        | 0x0000_0100 // FILE_WRITE_ATTRIBUTES
+        | 0x0001_0000 // DELETE
+        | 0x0004_0000 // WRITE_DAC
+        | 0x0008_0000 // WRITE_OWNER
+        | 0x0200_0000 // MAXIMUM_ALLOWED
+        | 0x1000_0000 // GENERIC_ALL
+        | 0x4000_0000; // GENERIC_WRITE
+    fn guarded_security(handle: HANDLE) -> io::Result<bool> {
+        let user = current_user()
+            .ok_or_else(|| io::Error::other("this user's identity is unavailable"))?;
+        let mut owner: PSID = std::ptr::null_mut();
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        let code = unsafe {
+            GetSecurityInfo(
+                handle,
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &mut owner,
+                std::ptr::null_mut(),
+                &mut dacl,
+                std::ptr::null_mut(),
+                &mut descriptor,
+            )
+        };
+        if code != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(code as i32));
+        }
+        struct Descriptor(PSECURITY_DESCRIPTOR);
+        impl Drop for Descriptor {
+            fn drop(&mut self) {
+                unsafe {
+                    LocalFree(self.0);
+                }
+            }
+        }
+        let _descriptor = Descriptor(descriptor);
+        if owner.is_null() || unsafe { sid_bytes(owner) } != user {
+            return Ok(false);
+        }
+        if dacl.is_null() {
+            return Ok(false);
+        }
+        for index in 0..u32::from(unsafe { (*dacl).AceCount }) {
+            let mut ace = std::ptr::null_mut();
+            if unsafe { GetAce(dacl, index, &mut ace) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let header = unsafe { &*(ace as *const ACE_HEADER) };
+            if u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0
+                || header.AceType == ACCESS_DENIED_ACE_TYPE
+            {
+                continue;
+            }
+            if header.AceType != ACCESS_ALLOWED_ACE_TYPE {
+                return Ok(false);
+            }
+            let allowed = ace as *const ACCESS_ALLOWED_ACE;
+            let sid = unsafe { std::ptr::addr_of!((*allowed).SidStart) } as PSID;
+            let trusted = unsafe {
+                sid_bytes(sid) == user
+                    || IsWellKnownSid(sid, WinLocalSystemSid) != 0
+                    || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0
+                    || IsWellKnownSid(sid, WinCreatorOwnerRightsSid) != 0
+            };
+            if !trusted && unsafe { (*allowed).Mask } & CHANGING_ACCESS != 0 {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
     fn private_entry(file: &fs::File, kind: Private) -> io::Result<bool> {
         let info = file_information(file.as_handle())?;
@@ -1420,7 +1590,7 @@ mod process {
         let user = unsafe { &*(buffer.as_ptr() as *const TOKEN_USER) };
         Some(unsafe { sid_bytes(user.User.Sid) }.to_vec())
     }
-    fn current_user() -> Option<&'static [u8]> {
+    pub(super) fn current_user() -> Option<&'static [u8]> {
         static USER: OnceLock<Option<Vec<u8>>> = OnceLock::new();
         USER.get_or_init(|| token_user(unsafe { GetCurrentProcess() }))
             .as_deref()

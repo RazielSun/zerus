@@ -688,57 +688,22 @@ impl Directory {
     }
 
     pub fn create(&self, name: &str, _staging: &str) -> Result<Self> {
-        use std::os::windows::io::{AsRawHandle, FromRawHandle};
         use windows_sys::{
-            Wdk::{Foundation::OBJECT_ATTRIBUTES, Storage::FileSystem::*},
-            Win32::{
-                Foundation::{HANDLE, UNICODE_STRING},
-                Storage::FileSystem::*,
-                System::IO::IO_STATUS_BLOCK,
+            Wdk::Storage::FileSystem::{FILE_CREATE, FILE_DIRECTORY_FILE},
+            Win32::Storage::FileSystem::{
+                FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_TRAVERSE, READ_CONTROL,
             },
         };
         self.verify()?;
-        let mut wide: Vec<u16> = name.encode_utf16().collect();
-        let string = UNICODE_STRING {
-            Length: (wide.len() * 2) as u16,
-            MaximumLength: (wide.len() * 2) as u16,
-            Buffer: wide.as_mut_ptr(),
-        };
-        let attrs = OBJECT_ATTRIBUTES {
-            Length: std::mem::size_of::<OBJECT_ATTRIBUTES>() as u32,
-            RootDirectory: self.file.as_raw_handle(),
-            ObjectName: &string,
-            Attributes: 0x40, // OBJ_CASE_INSENSITIVE
-            SecurityDescriptor: std::ptr::null_mut(),
-            SecurityQualityOfService: std::ptr::null_mut(),
-        };
-        let mut handle: HANDLE = std::ptr::null_mut();
-        let mut status: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
-        // FILE_CREATE returns a handle to the new directory atomically. There
-        // is no create/reopen window, nor delete sharing during native Git.
-        let code = unsafe {
-            NtCreateFile(
-                &mut handle,
-                // private() checks owner/DACL through this original handle;
-                // GetSecurityInfo requires READ_CONTROL, not just attributes.
-                FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | READ_CONTROL | 0x100000,
-                &attrs,
-                &mut status,
-                std::ptr::null(),
-                FILE_ATTRIBUTE_NORMAL,
-                FILE_SHARE_READ,
-                FILE_CREATE,
-                FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
-                std::ptr::null(),
-                0,
-            )
-        };
-        if code < 0 {
-            return Err(format!(
-                "Cannot reserve clone directory (NTSTATUS {code:#x})"
-            ));
-        }
-        let file = unsafe { File::from_raw_handle(handle) };
+        // The exclusive creation returns the original pinned directory.
+        let file = crate::platform::open_relative(
+            &self.file,
+            std::ffi::OsStr::new(name),
+            FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | READ_CONTROL,
+            FILE_CREATE,
+            FILE_DIRECTORY_FILE,
+        )
+        .map_err(|error| format!("Cannot reserve clone directory: {error}"))?;
         let directory = Self {
             path: self.path.join(name),
             file,
