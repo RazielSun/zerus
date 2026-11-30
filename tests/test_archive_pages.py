@@ -1,6 +1,7 @@
 """Indexed archive pages on private synthetic records; no agent or live mark is touched."""
 import json
 import hashlib
+import errno
 import os
 import shlex
 from pathlib import Path
@@ -15,6 +16,10 @@ import time
 if os.name == 'posix':
     import fcntl
     import select
+    import struct
+    import threading
+    import ctypes
+    import ctypes.util
 
 REPO=Path(__file__).resolve().parents[1]
 HGS=Path(os.environ.get('HGS_TEST_BIN',REPO/'target/debug/hgs')).resolve()
@@ -58,24 +63,77 @@ class HelperCustody:
                 os.close(reader)
 
 
-def _certified_worker_lease_free(state):
-    """True when the listing-metadata worker's COVERAGE_LEASE is released."""
-    lock = state / 'listing-coverage-v1' / 'certified-worker.lock'
-    try:
-        fd = os.open(lock, os.O_RDWR)
-    except FileNotFoundError:
-        return True
-    except OSError:
-        return False
-    try:
+def _diagnose_enotempty(root, watcher):
+    """Read-only diagnostic for the ENOTEMPTY race: name the surviving entries,
+    the inotify events around the rmtree, and any process holding a path under
+    the root. Never signals and never mutates the tree."""
+    entries = []
+    for p in root.rglob('*'):
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            st = p.lstat()
+            entries.append((str(p.relative_to(root)), st.st_size, st.st_mtime_ns, st.st_ino))
         except OSError:
-            return False
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        return True
-    finally:
+            pass
+    holders = []
+    for proc in os.listdir('/proc'):
+        if not proc.isdigit():
+            continue
+        pid = int(proc)
+        fd_dir = f'/proc/{pid}/fd'
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                target = os.readlink(f'{fd_dir}/{fd}')
+            except OSError:
+                continue
+            if str(root) in target:
+                try:
+                    cmdline = Path(f'/proc/{pid}/cmdline').read_bytes().replace(b'\0', b' ').decode(errors='replace')
+                except OSError:
+                    cmdline = '<unreadable>'
+                holders.append((pid, cmdline, target))
+    events = watcher.events if watcher else []
+    print(f'ENOTEMPTY diag root={root}\n  entries={entries!r}\n  holders={holders!r}\n  inotify={events!r}', file=sys.stderr)
+
+
+def _inotify_watch(root):
+    """Return a background watcher recording IN_CREATE|IN_MODIFY under root."""
+    libc = ctypes.CDLL(ctypes.util.find_library('c'), use_errno=True)
+    fd = libc.inotify_init1(0)
+    if fd < 0:
+        return None
+    wd = libc.inotify_add_watch(fd, str(root).encode(), 0x00000100 | 0x00000002)  # IN_CREATE|IN_MODIFY
+    if wd < 0:
         os.close(fd)
+        return None
+    os.set_blocking(fd, False)
+    events = []
+    stop = threading.Event()
+    def run():
+        while not stop.is_set():
+            ready, _, _ = select.select([fd], [], [], 0.5)
+            if not ready:
+                continue
+            try:
+                data = os.read(fd, 65536)
+            except OSError:
+                break
+            off = 0
+            while off + 16 <= len(data):
+                _, mask, _, length = struct.unpack_from('iIII', data, off)
+                name = data[off + 16:off + 16 + length].split(b'\0')[0].decode(errors='replace')
+                events.append((round(time.monotonic(), 3), mask, name))
+                off += 16 + length
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    watcher = type('InotifyWatcher', (), {})()
+    watcher.events = events
+    watcher.fd = fd
+    watcher.stop = stop
+    return watcher
 
 
 class ArchivePages(unittest.TestCase):
@@ -137,25 +195,36 @@ class ArchivePages(unittest.TestCase):
         self.assertIsInstance(json.loads(complete.stdout)['sessions'],list)
         remaining()
     def cleanup_fixture(self):
+        watcher = _inotify_watch(self.root) if os.name == 'posix' else None
         try:
             if self.cleanup_ready:
-                shutil.rmtree(self.root)
+                # Capture ~1.5s of create/modify events before the rmtree so a
+                # late opener that recreates -wal/-shm is named on the failure.
+                if watcher is not None:
+                    time.sleep(1.5)
+                try:
+                    shutil.rmtree(self.root)
+                except OSError as error:
+                    if error.errno == errno.ENOTEMPTY:
+                        _diagnose_enotempty(self.root, watcher)
+                    raise
             else:
                 print(f'Fixture root retained: helper cleanup is unconfirmed: {self.root}',file=sys.stderr)
         finally:
+            if watcher is not None:
+                watcher.stop.set()
             if self.custody:self.custody.close()
     def tearDown(self):
         result=self.command([str(HGS),'listing-index','disable'],env=self.env,
                             capture_output=True,text=True,timeout=20)
         self.assertEqual(result.returncode,0,result.stderr)
         if self.custody:
-            # EOF covers the launching CLI and the archive-catalog helper, not
-            # the detached listing-metadata daemon (worker.rs:72-79 spawns it
-            # with no pass_fds). Its own COVERAGE_LEASE is checked below.
+            # EOF covers pending launch as well as an admitted worker. A free
+            # lease or a delay cannot prove a detached child has exited.
             try:self.custody.wait_until(time.monotonic()+self.HELPER_TIMEOUT)
             except (OSError,RuntimeError) as error:self.fail(str(error))
             coverage=self.state/'listing-coverage-v1'
-            for name in ('launch.lock',):
+            for name in ('launch.lock','certified-worker.lock'):
                 try:fd=os.open(coverage/name,os.O_RDWR)
                 except FileNotFoundError:continue
                 except OSError as error:self.fail(f'listing-metadata {name} is unreadable: {error}')
@@ -164,15 +233,6 @@ class ArchivePages(unittest.TestCase):
                     except OSError as error:self.fail(f'listing-metadata {name} remains held after helper exit: {error}')
                     fcntl.flock(fd,fcntl.LOCK_UN)
                 finally:os.close(fd)
-            # The disable marker makes the detached worker's loop exit on its
-            # own (enabled()==false). Wait bounded for its COVERAGE_LEASE to be
-            # released; never signal or scan PIDs.
-            deadline=time.monotonic()+self.HELPER_TIMEOUT
-            while not _certified_worker_lease_free(self.state):
-                if time.monotonic()>=deadline:
-                    print(f'listing-metadata certified-worker.lock remains held; retaining root {self.root}', file=sys.stderr)
-                    return  # cleanup_ready stays False, so cleanup_fixture keeps the root
-                time.sleep(0.05)
         self.cleanup_ready=True
     def refresh(self):
         result=self.command([str(HGS),'__state','archive-catalog-worker'],env=self.env,capture_output=True,text=True,timeout=90)
