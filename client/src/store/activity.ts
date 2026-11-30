@@ -156,7 +156,7 @@ export function createActivity(port: ActivityPort) {
         inheritedEpoch = page.history_epoch;
         const state = currentSummary();
         const recent = Array.isArray(state?.provider_messages) ? state.provider_messages : [];
-        const known = new Map(byKey);
+        const known = new Map<string, ActivityEvent>();
         for (const row of inheritedRows()) known.set(eventKey(row), row);
         for (const value of recent) {
           const row = inheritedEvent(value);
@@ -165,7 +165,7 @@ export function createActivity(port: ActivityPort) {
         const older = page.events.flatMap(value => {
           const row = inheritedEvent(value);
           if (!row) return [];
-          const key = eventKey(row), previous = known.get(key);
+          const key = eventKey(row), previous = known.get(key) ?? byKey.get(key);
           if (previous && !(row.type === "Stop" && previous.type === "Stop"
             && row.inherited_from === previous.inherited_from
             && (row.detail?.length ?? 0) > (previous.detail?.length ?? 0))) return [];
