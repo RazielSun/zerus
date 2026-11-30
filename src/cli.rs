@@ -3037,9 +3037,19 @@ pub(crate) fn local_indexed_listing(config: &Config) -> Result<(Value, i64)> {
             None => {
                 let mut result = result.expect("one indexed page is always present");
                 result.as_object_mut().unwrap().remove("listing_page");
-                // Canonical watch leaves live rows in terminal order, even
-                // when binding metadata changes their names on later pages.
-                sessions.sort_by_key(|row| row[WATCH_TERMINAL_RANK].as_u64().unwrap_or(u64::MAX));
+                // Canonical watch visits the terminal roster, saved local
+                // bindings, DeepSeek and OpenCode in that order. Page order
+                // within each group stays stable.
+                sessions.sort_by_key(|row| {
+                    if let Some(rank) = row[WATCH_TERMINAL_RANK].as_u64() {
+                        return (0, rank);
+                    }
+                    match row["backend"].as_str() {
+                        Some("dsh") => (2, 0),
+                        Some("opencode") => (3, 0),
+                        _ => (1, 0),
+                    }
+                });
                 for row in sessions.iter_mut().filter_map(Value::as_object_mut) {
                     row.remove(WATCH_TERMINAL_RANK);
                 }

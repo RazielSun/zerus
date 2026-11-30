@@ -288,6 +288,42 @@ class ListingIndex(unittest.TestCase):
         finally:
             tmux('kill-server', check=False)
 
+    def test_indexed_watch_keeps_native_provider_groups_after_local_pages(self):
+        from test_watch import Stream
+
+        sources = [self.saved(n)[1] for n in range(530)]
+        local, legacy = self.saved(700)
+        legacy.unlink()
+        local['layout'] = 'id'
+        sessions = self.state / 'sessions'
+        sessions.mkdir()
+        (sessions / f"{local['session_id']}.json").write_text(json.dumps(local))
+        for provider in ('dsh', 'opencode'):
+            record, path = self.native(provider)
+            record['run_id'] = f'{provider}-saved'
+            path.write_text(json.dumps(record))
+            sources.append(path)
+
+        def frames():
+            stream = Stream(self, executable=HGS)
+            pages, rows = self.watch_snapshot(stream)
+            self.assertEqual(stream.close(), 0)
+            return [{**page, 'items': [item['key'] for item in page['items']]}
+                    for page in pages], [item['key'] for item in rows]
+
+        # The source walk sees the providers before the ID-layout local row,
+        # and DeepSeek lands before the watch page boundary.
+        self.assertLess(sum(path < self.state / 'dsh' for path in sources), 512)
+        self.assertGreater(len(sources), 512)
+        self.assertEqual(self.call('listing-index', 'disable', '--json').returncode, 0)
+        legacy_frames, legacy_keys = frames()
+        self.assertGreater(len(legacy_frames), 1)
+        self.assertEqual(legacy_keys[-3:], ['run:run-700', 'run:dsh-saved', 'run:opencode-saved'])
+        self.ready()
+        indexed_frames, indexed_keys = frames()
+        self.assertEqual(indexed_keys[-3:], legacy_keys[-3:])
+        self.assertEqual(indexed_frames, legacy_frames)
+
     def test_large_default_off_preflight_precedes_recovery_body_reads(self):
         directory=self.state/'listing-metadata';directory.mkdir(exist_ok=True);(directory/'disabled').write_text('1\n');(directory/'disabled').chmod(0o600)
         for n in range(300):self.saved(n)
