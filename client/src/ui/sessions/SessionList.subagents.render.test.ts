@@ -62,6 +62,7 @@ it("indents native subagents under their own parent, up to the tree's visual cap
     }),
   }] });
   setCompactRows(key(1), true);
+  setCompactRows(key(4), true);
   const host = document.createElement("div");
   document.body.append(host);
   dispose = render(() => createComponent(SessionList, {}), host);
@@ -84,11 +85,14 @@ it("indents native subagents under their own parent, up to the tree's visual cap
     expect(last.querySelector('.child-row.last > .tree[aria-hidden="true"]')).not.toBeNull();
     expect(parent.classList.contains("has-kids-open")).toBe(true);
     expect(parent.style.getPropertyValue("--child-branch-indent")).toBe(childOffset);
+    expect(parent.classList.contains("child-branch-at-cap"), `parent connection at depth ${depth}`).toBe(depth >= 3);
+    if (depth >= 3) expect(parent.querySelector(".team-tree.last")).not.toBeNull();
 
     expect(parent.getAttribute("aria-expanded")).toBe("true");
     toggle().click();
     expect(parent.getAttribute("aria-expanded")).toBe("false");
     expect(parent.classList.contains("has-kids-open")).toBe(false);
+    expect(parent.classList.contains("child-branch-at-cap")).toBe(false);
     expect(item(first.dataset.key!)).toBeNull();
     expect(item(last.dataset.key!)).toBeNull();
     toggle().click();

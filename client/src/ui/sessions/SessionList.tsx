@@ -937,7 +937,8 @@ function DropIndicator() {
 type RowSource = ReturnType<typeof useRows>;
 
 /** Child session indentation: 26 px per level, at most three levels (spec 3.3). */
-const indentOf = (depth = 0) => Math.min(Math.max(depth, 1), 3) * 26 - 26;
+const MAX_INDENT_DEPTH = 3;
+const indentOf = (depth = 0) => Math.min(Math.max(depth, 1), MAX_INDENT_DEPTH) * 26 - 26;
 const cardLevel = (row: Row | undefined) => (row?.type === "card" || row?.type === "child") && row.depth ? row.depth + 1 : undefined;
 
 /** Name the tree item itself; webviews do not reliably derive it from the card's groups.
@@ -976,16 +977,21 @@ function cardDescription(row: Row | undefined): string | undefined {
 function ListRow(props: { id: string; list: RowSource }) {
   const row = () => props.list.byId().get(props.id);
   const top = () => props.list.startOf().get(props.id) ?? 0;
-  const childBranchIndent = () => {
+  const expandedParentDepth = () => {
     const parent = row();
-    return parent?.type === "card" && parent.expanded ? `${indentOf((parent.depth ?? 0) + 1)}px` : undefined;
+    return parent?.type === "card" && parent.expanded ? parent.depth ?? 0 : undefined;
+  };
+  const childBranchIndent = () => {
+    const depth = expandedParentDepth();
+    return depth === undefined ? undefined : `${indentOf(depth + 1)}px`;
   };
   const openActivity = () => { setSelectedKey(props.id); setSubagentOpen(undefined); showLatestActivity(); };
   const pulse = () => listRevealPulse()?.row === props.id ? listRevealPulse() : undefined;
   return (
     <div class="vrow" data-type={row()?.type} data-key={props.id}
       style={{ transform: `translateY(${top()}px)`, height: `${props.list.heightOf(props.id)}px`, "--child-branch-indent": childBranchIndent() }}
-      classList={{ "has-kids-open": !!childBranchIndent(), "locate-pulse-a": !!pulse() && pulse()!.serial % 2 === 0, "locate-pulse-b": !!pulse() && pulse()!.serial % 2 !== 0, "locate-static": !!pulse() && motionReduced() }}
+      classList={{ "has-kids-open": expandedParentDepth() !== undefined, "child-branch-at-cap": (expandedParentDepth() ?? 0) >= MAX_INDENT_DEPTH,
+        "locate-pulse-a": !!pulse() && pulse()!.serial % 2 === 0, "locate-pulse-b": !!pulse() && pulse()!.serial % 2 !== 0, "locate-static": !!pulse() && motionReduced() }}
       role="treeitem" aria-label={sessionRowName(row())} aria-selected={row()?.type === "child"
         ? (row() as Extract<Row, { type: "child" }>).parent.key === selectedKey() && (row() as Extract<Row, { type: "child" }>).child.id === subagentOpen()
         : props.id === selectedKey() && !subagentOpen()} aria-level={cardLevel(row())}

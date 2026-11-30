@@ -307,7 +307,9 @@
   .child-row .tree::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 1px; background: var(--z-list-tree-line); }
   .child-row.last .tree::before { bottom: auto; height: 13px; }
   .child-row .tree::after { content: ""; position: absolute; left: 0; top: 11px; width: 9px; height: 8px; border-left: 1px solid var(--z-list-tree-line); border-bottom: 1px solid var(--z-list-tree-line); border-bottom-left-radius: 6px; }
-  .vrow.has-kids-open::before { content: ""; position: absolute; left: calc(var(--child-branch-indent) + 14px); bottom: 0; height: 6px; width: 1px; background: var(--z-list-tree-line); pointer-events: none; }
+  .vrow.has-kids-open::before { content: ""; position: absolute; left: calc(var(--child-branch-indent) + 14px); bottom: 0; height: 6px; width: 1px; border-left: 1px solid var(--z-list-tree-line); pointer-events: none; }
+  /* At the cap, turn the rail into the parent's left edge above its rounded corner. */
+  .vrow.child-branch-at-cap::before { height: 15px; width: 15px; border-top: 1px solid var(--z-list-tree-line); border-top-left-radius: 6px; }
   :root[data-tree-lines="indent"] .child-row .tree, :root[data-tree-lines="indent"] .vrow.has-kids-open::before { display: none; }
 
   /* Skeleton cards while the first snapshot arrives. */
