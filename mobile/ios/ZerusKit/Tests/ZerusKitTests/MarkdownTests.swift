@@ -75,15 +75,19 @@ final class MarkdownTests: XCTestCase {
     }
 
     func testOrderedListSourceMarkersCoverNestingAndExcludeCode() {
+        // A nested list that starts above 1 needs a blank line after the parent paragraph.
+        // Code inside the second item is indented four spaces beyond its content column.
         let document = parser.parse([
-            "1. Outer", "   10. Nested ten", "   11. Nested eleven", "2. Outer next",
-            "", "    99. Indented code", "", "```", "100. Fenced code", "```",
+            "1. Outer", "", "   10. Nested ten", "   16. Nested sixteen", "2. Outer next",
+            "", "       99. Indented code", "", "```", "100. Fenced code", "```",
         ].joined(separator: "\n"))
         XCTAssertFalse(document.literalFallback)
         guard case .items(_, let outer)? = document.blocks.first else { return XCTFail() }
         XCTAssertEqual([1, 2], outer.map(\.number))
-        guard case .items(_, let nested)? = outer[0].blocks.last else { return XCTFail() }
-        XCTAssertEqual([10, 11], nested.map(\.number))
+        guard case .items(_, let nested)? = outer.first?.blocks.last else { return XCTFail() }
+        XCTAssertEqual([10, 16], nested.map(\.number))
+        XCTAssertEqual(.literal(text: "99. Indented code\n", code: true, language: ""), outer.last?.blocks.last)
+        XCTAssertEqual(.literal(text: "100. Fenced code\n", code: true, language: ""), document.blocks.last)
     }
 
     func testConsecutiveOrderedListsKeepTheirAuthoredNumbers() {
