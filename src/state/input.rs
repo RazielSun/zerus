@@ -2929,7 +2929,7 @@ fn submit_core(
     // Any input from anyone ends the person turn; the person's own next
     // message starts a new one at its own prompt (zerus-46l1q).
     super::person_turn::end(&mut record);
-    let previous_equal_codex_input = journal::codex_busy::previous_equal(&record, &receipt);
+    let previous_codex_input = journal::codex_busy::previous_input(&record, &receipt);
     record["input_pending_at"] = json!(submitted_at);
     // Clear input reads this send's receipt to tell an input still in its proof
     // window from one left uncertain or stuck (zerus-wkj9l.1).
@@ -3085,7 +3085,7 @@ fn submit_core(
         let mut deferred = codex_activity.as_ref().and_then(|witness| witness.deferred(cutoff));
         let fenced = string(&record, "agent") == "codex"
             && journal::codex_busy::fence_before_enter(
-                &record, &receipt, cutoff, deferred.as_ref(), previous_equal_codex_input.as_deref(),
+                &record, &receipt, cutoff, deferred.as_ref(), previous_codex_input.as_ref(),
             )
                 .unwrap_or(false);
         let enter_clock = std::time::Instant::now();

@@ -704,7 +704,7 @@ mod tests {
             "    if let Some(floor) = kimi_turn_floor {\n        receipt[\"kimi_outbox\"] = json!(true);\n        receipt[\"kimi_activity_binding\"] = json!(true);\n        receipt[\"kimi_turn_floor\"] = json!(floor);\n    }\n",
             "    if receipt[\"kimi_outbox\"] == true {\n        record[\"input_pending_kimi_outbox\"] = json!(request_id);\n    }\n",
             "        if string(&record, \"agent\") == \"kimi\" && mode == SendMode::DesktopNativeAccept {\n            mode.check_send_gate(&record).map_err(Gate::reason)?;\n        }\n",
-            "    let previous_equal_codex_input = journal::codex_busy::previous_equal(&record, &receipt);\n",
+            "    let previous_codex_input = journal::codex_busy::previous_input(&record, &receipt);\n",
             r#"        let codex_activity = matches!(origin, Origin::Person)
             .then(|| acceptance::codex_terminal::BeforeEnter::capture(&record))
             .flatten();
@@ -712,7 +712,7 @@ mod tests {
         let mut deferred = codex_activity.as_ref().and_then(|witness| witness.deferred(cutoff));
         let fenced = string(&record, "agent") == "codex"
             && journal::codex_busy::fence_before_enter(
-                &record, &receipt, cutoff, deferred.as_ref(), previous_equal_codex_input.as_deref(),
+                &record, &receipt, cutoff, deferred.as_ref(), previous_codex_input.as_ref(),
             )
                 .unwrap_or(false);
         let enter_clock = std::time::Instant::now();

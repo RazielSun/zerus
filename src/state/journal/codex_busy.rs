@@ -49,31 +49,47 @@ impl Claim {
     }
 }
 
-pub(in crate::state) fn previous_equal(record: &Value, receipt: &Value) -> Option<String> {
-    let at = record["input_pending_at"].as_f64()?;
+pub(in crate::state) struct PriorInput {
+    request: String,
+    submitted_at: f64,
+    equal: bool,
+}
+
+impl PriorInput {
+    fn matches(&self, request: &str, submitted_at: f64) -> bool {
+        self.request == request && self.submitted_at == submitted_at
+    }
+}
+
+pub(in crate::state) fn previous_input(record: &Value, receipt: &Value) -> Option<PriorInput> {
+    let submitted_at = record["input_pending_at"].as_f64()?;
     let request = record["input_pending_request"].as_str()?;
     if record["agent"] != "codex" || request.is_empty() || receipt["request_id"] == request
-        || now() - at >= PENDING_LIFETIME
+        || now() - submitted_at >= PENDING_LIFETIME
     {
         return None;
     }
     let digest = format!("{:x}", Sha256::digest(string(receipt, "submitted_text").as_bytes()));
-    (record["input_pending_text_sha256"] == digest).then(|| request.to_owned())
+    Some(PriorInput {
+        request: request.to_owned(),
+        submitted_at,
+        equal: record["input_pending_text_sha256"] == digest,
+    })
 }
 
 /// Root is held, and the canonical input reservation is already durable.
-/// Cut off earlier originals before this Enter can reach the prompt hook.
+/// Cut off the preceding original before this Enter can reach the prompt hook.
 /// A lost database admission only disables optional presentation evidence.
 pub(in crate::state) fn fence_before_enter(
-    record: &Value, receipt: &Value, enter_at: f64, witness: Option<&BusyAppend>, previous_equal: Option<&str>,
+    record: &Value, receipt: &Value, enter_at: f64, witness: Option<&BusyAppend>, previous: Option<&PriorInput>,
 ) -> Result<bool> {
     let db = event_db_with_timeout(&root(), Duration::ZERO)?;
-    fence_in(&db, record, receipt, enter_at, witness, previous_equal)
+    fence_in(&db, record, receipt, enter_at, witness, previous)
 }
 
 fn fence_in(
     db: &Connection, record: &Value, receipt: &Value, enter_at: f64,
-    witness: Option<&BusyAppend>, previous_equal: Option<&str>,
+    witness: Option<&BusyAppend>, previous: Option<&PriorInput>,
 ) -> Result<bool> {
     if witness.is_some() {
         initialize(db)?;
@@ -84,35 +100,47 @@ fn fence_in(
     if let Some(witness) = witness {
         let digest = Sha256::digest(string(receipt, "submitted_text").as_bytes());
         let mut query = tx.prepare(
-            "SELECT substr(request,1,37),until,CASE WHEN length(CAST(witness AS BLOB))<=8192 THEN witness END
+            "SELECT substr(request,1,37),submitted_at,enter_at,until,
+                    CASE WHEN length(CAST(witness AS BLOB))<=8192 THEN witness END
              FROM codex_busy_pending WHERE name=?1 AND conversation=?2 AND run=?3
              AND enter_at>=?4 AND enter_at<?5 AND digest=?6 LIMIT 9",
         ).map_err(|error| error.to_string())?;
         let rows = query.query_map(
             params![scope.0, scope.1, scope.2, enter_at - PENDING_LIFETIME, enter_at, digest.as_slice()],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?, row.get::<_, Option<String>>(2)?)),
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?, row.get::<_, f64>(2)?,
+                row.get::<_, f64>(3)?, row.get::<_, Option<String>>(4)?)),
         ).map_err(|error| error.to_string())?
             .collect::<rusqlite::Result<Vec<_>>>().map_err(|error| error.to_string())?;
         // A previous equal original might have dispatched while SQLite
         // was unavailable. Its durable reservation still exposes ambiguity.
-        let previous_known = if let Some(previous) = previous_equal.filter(|id| !rows.iter().any(|(id_seen, _, _)| id_seen == id)) {
+        let previous_known = if let Some(previous) = previous.filter(|prior| prior.equal
+            && !rows.iter().any(|(id, at, ..)| prior.matches(id, *at))) {
             tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM codex_busy_activity WHERE request=?1 AND name=?2 AND conversation=?3 AND run=?4)",
-                params![previous, scope.0, scope.1, scope.2], |row| row.get::<_, bool>(0),
+                "SELECT EXISTS(SELECT 1 FROM codex_busy_activity WHERE request=?1 AND name=?2
+                 AND conversation=?3 AND run=?4 AND submitted_at=?5)",
+                params![previous.request, scope.0, scope.1, scope.2, previous.submitted_at],
+                |row| row.get::<_, bool>(0),
             ).map_err(|error| error.to_string())?
         } else {
             true
         };
-        unambiguous = previous_known && rows.len() <= 8 && rows.into_iter().all(|(_, until, encoded)| {
-            encoded.as_deref().and_then(|value| serde_json::from_str::<BusyAppend>(value).ok())
-                .is_some_and(|earlier| earlier.precedes(witness, record, digest.as_slice(), until))
-        });
+        unambiguous = previous_known && rows.len() <= 8
+            && rows.into_iter().all(|(id, submitted_at, entered, until, encoded)| {
+                let bounded = until < entered + DEFERRED_WINDOW
+                    || previous.is_some_and(|prior| prior.matches(&id, submitted_at));
+                bounded && encoded.as_deref().and_then(|value| serde_json::from_str::<BusyAppend>(value).ok())
+                    .is_some_and(|earlier| earlier.precedes(witness, record, digest.as_slice(), until))
+            });
     }
-    tx.execute(
-        "UPDATE codex_busy_pending SET until=?4 WHERE name=?1 AND conversation=?2 AND run=?3
-         AND enter_at<?4 AND until>?4",
-        params![scope.0, scope.1, scope.2, enter_at],
-    ).map_err(|error| error.to_string())?;
+    if let Some(previous) = previous {
+        // A reservation whose cutoff was missed must stay unfenced. The
+        // current Enter cannot retroactively close an earlier reservation.
+        tx.execute(
+            "UPDATE codex_busy_pending SET until=?4 WHERE name=?1 AND conversation=?2 AND run=?3
+             AND enter_at<?4 AND until>?4 AND request=?5 AND submitted_at=?6",
+            params![scope.0, scope.1, scope.2, enter_at, previous.request, previous.submitted_at],
+        ).map_err(|error| error.to_string())?;
+    }
     tx.commit().map_err(|error| error.to_string())?;
     Ok(unambiguous)
 }
@@ -344,6 +372,8 @@ mod tests {
     fn reserve(record: &mut Value, receipt: &Value) {
         record["input_pending_request"] = receipt["request_id"].clone();
         record["input_pending_at"] = receipt["submitted_at"].clone();
+        record["input_pending_text_sha256"] = json!(format!("{:x}",
+            Sha256::digest(string(receipt, "submitted_text").as_bytes())));
     }
 
     fn resolve_fixture(db: &Connection, observed: &Value, current: &Value, root: &Path) {
@@ -370,9 +400,10 @@ mod tests {
             let id = uuid::Uuid::new_v4().to_string();
             let receipt = json!({"status":"submitted","transport":"terminal","request_id":id,
                 "submitted_at":enter - 0.1,"attachments":[],"submitted_text":prompt});
+            let previous = previous_input(&record, &receipt);
             reserve(&mut record, &receipt);
             let witness = BusyAppend::fixture(&record, enter).unwrap();
-            assert!(fence_in(&db, &record, &receipt, enter, Some(&witness), None).unwrap());
+            assert!(fence_in(&db, &record, &receipt, enter, Some(&witness), previous.as_ref()).unwrap());
             assert!(remember_in(&db, &record, &receipt, &witness).unwrap());
             let event = json!({"type":"UserPromptSubmit","run_id":"run","codex_activity_turn":"turn",
                 "at":enter + 2.8,"message_text":prompt,"message_text_truncated":false});
@@ -411,10 +442,11 @@ mod tests {
 
             let observed = record.clone();
             let second = receipt(later);
+            let previous = previous_input(&record, &second);
             reserve(&mut record, &second);
             let incoming = BusyAppend::fixture(&record, later).unwrap();
             if fence_available {
-                assert!(!fence_in(&db, &record, &second, later, Some(&incoming), first["request_id"].as_str()).unwrap());
+                assert!(!fence_in(&db, &record, &second, later, Some(&incoming), previous.as_ref()).unwrap());
             }
             // Both receipts are durable while the later witness is still
             // absent. A reader can also hold the earlier binding snapshot.
