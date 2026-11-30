@@ -10,6 +10,8 @@ mod parity;
 // Windows retains its native publication handle and is tested separately.
 #[cfg(unix)]
 mod readers;
+#[cfg(target_os = "linux")]
+mod watch_paging;
 #[cfg(windows)]
 mod windows;
 #[cfg(unix)]

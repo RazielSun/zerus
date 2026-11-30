@@ -1,7 +1,8 @@
 //! A cheap stamp over the files the live listing reads, compared on every
-//! pulse. Bindings are replaced by rename, so a stamp of name, size, mtime and
-//! inode sees every change; temporary `.hgs-*` files are ignored. Each session
-//! binding has a stamp of its own, so a change re-derives only its row.
+//! pulse. Legacy bindings are replaced by rename, so a stamp of name, size,
+//! mtime and inode sees every change; temporary `.hgs-*` files are ignored.
+//! Indexed mode stamps only non-record inputs and uses metadata revisions for
+//! binding/control namespaces.
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
 use std::fs;
@@ -32,6 +33,17 @@ const FOLDERS: [&str; 10] = [
     "dsh/bindings",
     "opencode/bindings",
     // The ID layout and its label index (zerus-ucck P3a).
+    "sessions",
+    "dsh/sessions",
+    "opencode/sessions",
+    "labels",
+];
+const INDEXED_FOLDERS: [&str; 9] = [
+    BINDINGS,
+    "name_routes",
+    "renames",
+    "dsh/bindings",
+    "opencode/bindings",
     "sessions",
     "dsh/sessions",
     "opencode/sessions",
@@ -131,12 +143,28 @@ impl Scan {
 
 /// The stamps of a state folder.
 pub(super) fn scan(root: &Path) -> Scan {
+    scan_with_bindings(root, true)
+}
+
+/// Only non-record inputs; the metadata reader covers binding/control folders.
+pub(super) fn global(root: &Path) -> Scan {
+    scan_with_bindings(root, false)
+}
+
+fn scan_with_bindings(root: &Path, bindings: bool) -> Scan {
     let mut scan = Scan::default();
-    scan.folder(root, |name| binding(name) || ROOT_FILES.contains(&name), true);
+    if bindings {
+        scan.folder(root, |name| ROOT_FILES.contains(&name) || binding(name), true);
+    }
     for folder in FOLDERS {
+        if !bindings && INDEXED_FOLDERS.contains(&folder) {
+            continue;
+        }
         scan.folder(&root.join(folder), ordinary, folder == BINDINGS);
     }
-    for path in PATHS {
+    // Legacy bindings can also live at the root. In indexed mode stat only
+    // the fixed inputs there, so quiet pulses never enumerate those bindings.
+    for path in PATHS.into_iter().chain(ROOT_FILES.into_iter().filter(|_| !bindings)) {
         let path = root.join(path);
         if let Ok(metadata) = fs::symlink_metadata(&path) {
             scan.global.add(&path, &metadata);
@@ -244,5 +272,48 @@ mod tests {
         fs::create_dir(root.join("archives")).unwrap();
         assert_ne!(scan(root).global, before.global);
         assert_eq!(before.global.entries(), 6);
+    }
+
+    #[test]
+    fn indexed_stamps_skip_binding_namespaces_but_keep_other_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let before = global(root);
+        let record = root.join(format!("{}.json", "a".repeat(64)));
+        fs::write(&record, "{}").unwrap();
+        assert_eq!(global(root), before);
+        for folder in ["bindings", "sessions", "dsh/bindings", "opencode/sessions", "renames", "name_routes", "labels"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+            fs::write(root.join(folder).join("fixture.json"), "{}").unwrap();
+        }
+        assert_eq!(global(root), before);
+        fs::write(root.join("read-marks.json"), "{}").unwrap();
+        assert_ne!(global(root), before);
+        let before = global(root);
+        fs::create_dir(root.join("launches")).unwrap();
+        fs::write(root.join("launches/launch.json"), "{}").unwrap();
+        assert_ne!(global(root), before);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn indexed_stamps_find_root_inputs_without_reading_the_directory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for name in ROOT_FILES {
+            fs::write(root.join(name), "{}").unwrap();
+        }
+        fs::write(root.join(format!("{}.json", "a".repeat(64))), "{}").unwrap();
+        let before = global(root);
+        assert_eq!(before.global.entries(), ROOT_FILES.len());
+        let permissions = fs::metadata(root).unwrap().permissions();
+        // The file paths are accessible with search permission alone. On a
+        // privileged test runner the mode may also allow directory reads.
+        fs::set_permissions(root, fs::Permissions::from_mode(0o100)).unwrap();
+        let without_directory_read = global(root);
+        fs::set_permissions(root, permissions).unwrap();
+        assert_eq!(without_directory_read, before);
     }
 }

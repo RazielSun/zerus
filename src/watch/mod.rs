@@ -3,8 +3,9 @@
 //! carries the rows of `hgs ls --json --local --no-archives`; Activity carries
 //! what `hgs inspect` returns for subscribed sessions, and git what `hgs
 //! git-status --json` returns for subscribed checkout folders. Change detection
-//! is a 250 ms pulse over cheap stamps and the journal's data version, on
-//! `std::thread` only. A changed binding or journal row derives only its
+//! is a 250 ms pulse over cheap stamps, the journal's data version and, where
+//! qualified, bounded metadata revisions, on `std::thread` only. A changed
+//! binding or journal row derives only its
 //! session's row again; a 5 s probe watches what no file shows and the whole
 //! listing runs every 5 s. See "Event stream" in docs/reference.md.
 mod activity;
@@ -359,7 +360,9 @@ struct Watch<'a> {
     meta_sent: Option<(Digest32, Digest32, Instant)>,
     // Listing schedule.
     scan: stamps::Scan,
-    /// Each binding file's session and journal names (None: no binding).
+    indexed: bool,
+    source_revision: i64,
+    /// Legacy mode: each binding file's session and journal names (None: no binding).
     identities: BTreeMap<PathBuf, Option<(String, String)>>,
     /// The terminal's structure when the rows were derived.
     structure: Option<u64>,
@@ -403,8 +406,13 @@ impl<'a> Watch<'a> {
     fn new(config: &'a Config, writer: Writer, git_results: mpsc::Sender<Input>) -> Self {
         let root = source::state_root();
         // Stamps are taken before the first listing: a change during it lists again.
-        let scan = stamps::scan(&root);
-        let identities = scan.bindings.keys().map(|path| (path.clone(), source::binding_identity(path))).collect();
+        let indexed = crate::state::listing_watch_enabled(&root);
+        let scan = if indexed { stamps::global(&root) } else { stamps::scan(&root) };
+        let identities = if indexed {
+            BTreeMap::new()
+        } else {
+            scan.bindings.keys().map(|path| (path.clone(), source::binding_identity(path))).collect()
+        };
         Self {
             config,
             out: Out { writer, reported: BTreeMap::new() },
@@ -420,6 +428,8 @@ impl<'a> Watch<'a> {
             catalog_resync: false,
             meta_sent: None,
             scan,
+            indexed,
+            source_revision: 0,
             identities,
             structure: None,
             listing_due: None,
@@ -513,7 +523,7 @@ impl<'a> Watch<'a> {
         self.refresh_due = Some(self.refresh_due.map_or(due, |current| current.min(due)));
     }
 
-    /// Re-runs the `ls --json --local --no-archives` builder.
+    /// Re-runs the `ls --json --local --no-archives` builder, paged when indexed.
     fn list(&mut self, now: Instant) {
         self.listing_due = None;
         self.listed_at = Some(now);
@@ -524,16 +534,45 @@ impl<'a> Watch<'a> {
         self.refresh_due = None;
         // The structure is taken first: a change during the listing lists again.
         self.structure = source::structure_now().ok();
-        match crate::cli::local_listing(self.config) {
-            Ok(listing) => {
+        let result: anyhow::Result<_> = if self.indexed {
+            crate::cli::local_indexed_listing(self.config).map(|(listing, revision)| (listing, Some(revision)))
+        } else {
+            crate::cli::local_listing(self.config).map(|listing| (listing, None)).map_err(Into::into)
+        };
+        match result {
+            Ok((listing, revision)) => {
                 let (rows, meta) = catalog::split(listing);
                 self.digests = rows.iter().map(|(_, row)| catalog::row_digest(row)).collect();
                 self.rows = rows;
                 self.meta = meta;
                 self.listed = true;
                 self.pending = true;
+                if let Some(revision) = revision {
+                    self.source_revision = revision;
+                }
             }
-            Err(error) => self.out.failure("listing_failed", &error.message, Some(topic::CATALOG), None),
+            Err(error) if self.indexed && (
+                error.is::<crate::state::WatchIndexDisabled>()
+                    || crate::state::WatchIndexDisabled::observed(&self.root)
+            ) => {
+                // Disable can arrive during the bounded canonical writer wait.
+                self.listing_cost = now.elapsed();
+                self.update_mode(now);
+                self.schedule(now + DEBOUNCE);
+                return;
+            }
+            Err(error) if self.indexed && crate::state::listing_publication_pending(&error) => {
+                // Expected index preparation does not invalidate a stream.
+                // The first complete snapshot still waits for ready coverage.
+                crate::state::repair_listing_watch(&self.root);
+                self.listing_cost = now.elapsed();
+                self.schedule(now + DEBOUNCE);
+                return;
+            }
+            Err(error) => {
+                let message = crate::state::listing_public_error(&error);
+                self.out.failure("listing_failed", &message, Some(topic::CATALOG), None);
+            }
         }
         self.listing_cost = now.elapsed();
     }
@@ -876,35 +915,121 @@ impl<'a> Watch<'a> {
         }
     }
 
+    fn update_mode(&mut self, now: Instant) {
+        let indexed = crate::state::listing_watch_enabled(&self.root);
+        if indexed == self.indexed {
+            return;
+        }
+        self.indexed = indexed;
+        self.source_revision = 0;
+        self.scan = if indexed { stamps::global(&self.root) } else { stamps::scan(&self.root) };
+        self.identities = if indexed {
+            BTreeMap::new()
+        } else {
+            self.scan
+                .bindings
+                .keys()
+                .map(|path| (path.clone(), source::binding_identity(path)))
+                .collect()
+        };
+        self.schedule(now);
+    }
+
+    fn indexed_changes(&mut self, journal: &Journal, names: &mut BTreeSet<String>) -> bool {
+        let reader = match crate::state::ListingReader::open_certified(&self.root) {
+            Ok(reader) => reader,
+            Err(_) => {
+                crate::state::repair_listing_watch(&self.root);
+                return true;
+            }
+        };
+        let mut whole = false;
+        let mut cursor = None;
+        let through = loop {
+            match reader.revisions(self.source_revision, cursor.as_ref()) {
+                Ok(page) if page.fresh => {
+                    for item in page.items {
+                        if item.tombstone {
+                            whole = true;
+                            continue;
+                        }
+                        if let Some(value) = item.value {
+                            if value.get("damaged").is_some() {
+                                whole = true;
+                            } else {
+                                names.insert(crate::state::display_name(&value["record"]).to_owned());
+                            }
+                        } else {
+                            whole = true;
+                        }
+                    }
+                    cursor = page.next;
+                    if cursor.is_none() {
+                        break page.through;
+                    }
+                }
+                Ok(_) => {
+                    crate::state::repair_listing_watch(&self.root);
+                    return true;
+                }
+                Err(error) => {
+                    if !error.is::<crate::state::RevisionGap>() {
+                        crate::state::repair_listing_watch(&self.root);
+                    }
+                    return true;
+                }
+            }
+        };
+        self.source_revision = through;
+        if let Journal::Names(journals) = journal {
+            for journal in journals {
+                match reader.journal_identities(journal) {
+                    Ok(found) => names.extend(found),
+                    Err(_) => whole = true,
+                }
+            }
+        }
+        whole
+    }
+
     // ---- Pulse -------------------------------------------------------------
 
     fn pulse(&mut self, now: Instant) {
+        self.update_mode(now);
         let journal = self.poll_journal();
-        let scan = stamps::scan(&self.root);
-        let (changed, removed) = scan.changed_bindings(&self.scan);
+        let scan = if self.indexed { stamps::global(&self.root) } else { stamps::scan(&self.root) };
+        let (changed, removed) = if self.indexed {
+            (Vec::new(), false)
+        } else {
+            scan.changed_bindings(&self.scan)
+        };
         // Inputs other than bindings, and added or removed bindings, change
         // the whole listing; a changed binding changes its own row.
         let mut whole = scan.global != self.scan.global || removed || matches!(journal, Journal::Unknown);
         let mut names = BTreeSet::new();
-        for path in changed {
-            let identity = source::binding_identity(&path);
-            match &identity {
-                Some((name, _)) if self.scan.bindings.contains_key(&path) => {
-                    names.insert(name.clone());
+        if self.indexed {
+            whole |= self.indexed_changes(&journal, &mut names);
+        } else {
+            for path in changed {
+                let identity = source::binding_identity(&path);
+                match &identity {
+                    Some((name, _)) if self.scan.bindings.contains_key(&path) => {
+                        names.insert(name.clone());
+                    }
+                    _ => whole = true,
                 }
-                _ => whole = true,
+                self.identities.insert(path, identity);
             }
-            self.identities.insert(path, identity);
-        }
-        if removed {
-            self.identities.retain(|path, _| scan.bindings.contains_key(path));
-        }
-        // Journal rows change the rows of the sessions they belong to. Rows
-        // of other names belong to no listed binding.
-        if let Journal::Names(journals) = &journal {
-            for (name, journal) in self.identities.values().flatten() {
-                if journals.contains(journal) {
-                    names.insert(name.clone());
+            if removed {
+                self.identities.retain(|path, _| scan.bindings.contains_key(path));
+            }
+            // Journal rows change the rows of the sessions they belong to. Rows
+            // of other names belong to no listed binding.
+            if let Journal::Names(journals) = &journal {
+                for (name, journal) in self.identities.values().flatten() {
+                    if journals.contains(journal) {
+                        names.insert(name.clone());
+                    }
                 }
             }
         }
@@ -1222,21 +1347,48 @@ impl<'a> Watch<'a> {
             Writers::None => {}
             Writers::All => self.git.touch_all(now),
             Writers::Names(journals) => {
-                let journals: BTreeMap<&str, Option<f64>> = journals.iter().map(|(journal, at)| (journal.as_str(), *at)).collect();
-                let names: BTreeMap<&str, Option<f64>> = self
-                    .identities
-                    .values()
-                    .flatten()
-                    .filter_map(|(name, journal)| Some((name.as_str(), *journals.get(journal.as_str())?)))
-                    .collect();
-                for (_, row) in &self.rows {
-                    let Some(at) = row["name"].as_str().and_then(|name| names.get(name)) else { continue };
-                    let dirs: Vec<PathBuf> = ["cwd", "cwd_canonical", "git_root"]
-                        .iter()
-                        .filter_map(|field| row[*field].as_str().filter(|dir| !dir.is_empty()))
-                        .map(PathBuf::from)
+                let mut names = BTreeMap::new();
+                let mut all = false;
+                if self.indexed {
+                    match crate::state::ListingReader::open_certified(&self.root) {
+                        Ok(reader) => {
+                            for (journal, at) in &journals {
+                                match reader.journal_identities(journal) {
+                                    Ok(found) => {
+                                        for name in found {
+                                            names.insert(name, *at);
+                                        }
+                                    }
+                                    Err(_) => {
+                                        all = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        Err(_) => all = true,
+                    }
+                } else {
+                    let journals: BTreeMap<&str, Option<f64>> = journals.iter().map(|(journal, at)| (journal.as_str(), *at)).collect();
+                    names = self
+                        .identities
+                        .values()
+                        .flatten()
+                        .filter_map(|(name, journal)| Some((name.clone(), *journals.get(journal.as_str())?)))
                         .collect();
-                    self.git.touch(&dirs, *at, now);
+                }
+                if all {
+                    self.git.touch_all(now);
+                } else {
+                    for (_, row) in &self.rows {
+                        let Some(at) = row["name"].as_str().and_then(|name| names.get(name)) else { continue };
+                        let dirs: Vec<PathBuf> = ["cwd", "cwd_canonical", "git_root"]
+                            .iter()
+                            .filter_map(|field| row[*field].as_str().filter(|dir| !dir.is_empty()))
+                            .map(PathBuf::from)
+                            .collect();
+                        self.git.touch(&dirs, *at, now);
+                    }
                 }
             }
         }

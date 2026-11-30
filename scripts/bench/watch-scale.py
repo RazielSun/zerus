@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Measure watch-v1 startup and polling with disposable synthetic bindings."""
 import argparse
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -66,6 +67,34 @@ def evict(paths):
             os.close(descriptor)
 
 
+def disable_worker(hgs, env, root):
+    result = subprocess.run(
+        [str(hgs), "listing-index", "disable", "--json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=12,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"private worker disable failed: {result.stderr}")
+    deadline = time.monotonic() + 8
+    leases = [
+        root / "state/listing-coverage-v1/certified-worker.lock",
+        root / "state/listing-metadata/worker.lock",
+    ]
+    while time.monotonic() < deadline:
+        try:
+            for path in leases:
+                with path.open("rb") as handle:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except FileNotFoundError:
+            continue
+        except BlockingIOError:
+            time.sleep(0.02)
+    raise TimeoutError("private metadata worker did not release its lease")
+
+
 class Watch:
     def __init__(self, hgs, env, root, timeout):
         self.process = None
@@ -73,14 +102,16 @@ class Watch:
         self.timeout = timeout
         self.frames = queue.Queue()
         self.output_bytes = 0
-        self.stderr = root / "watch-stderr"
+        self.listing_failures = 0
+        profile_log = os.environ.get("ZERUS_WATCH_PROFILE_LOG")
+        self.stderr = Path(profile_log) if profile_log else root / "watch-stderr"
         self.started = time.monotonic()
         self.process = subprocess.Popen(
             [str(hgs), "watch", "--json"],
             env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=self.stderr.open("wb"),
+            stderr=self.stderr.open("ab" if profile_log else "wb"),
             text=True,
             start_new_session=True,
         )
@@ -106,6 +137,9 @@ class Watch:
         if frame is None:
             raise RuntimeError(f"watch stream ended: {self.stderr.read_text()[:4096]}")
         if frame.get("t") == "error":
+            if frame.get("code") == "listing_failed" and not frame.get("fatal"):
+                self.listing_failures += 1
+                return frame
             raise RuntimeError(f"watch error: {frame}")
         return frame
 
@@ -134,6 +168,7 @@ class Watch:
                     "unique_keys": len(keys),
                     "cursors": sorted(cursors),
                     "output_bytes": self.output_bytes,
+                    "listing_failures": self.listing_failures,
                 }
 
     def updated(self, key, prompt):
@@ -226,6 +261,7 @@ def measure(hgs, root, count, timeout, idle_seconds):
     finally:
         if watch is not None:
             watch.stop()
+        disable_worker(hgs, env, root)
 
 
 def main():

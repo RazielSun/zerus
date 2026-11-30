@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use zerus_client_core::source;
 pub(super) const TERMINAL_CANDIDATES: &str = "SELECT substr(s.source,1,257),CASE WHEN length(CAST(s.seed AS BLOB))<=262144 THEN s.seed ELSE NULL END,substr(s.stamp,1,1025) FROM sources AS locator INDEXED BY sources_name CROSS JOIN snapshots AS s WHERE locator.tombstone=0 AND json_extract(locator.seed,'$.record.name')=?1 AND s.generation=?2 AND s.source=locator.source LIMIT 3";
 const ROWS: usize = 128;
+const WATCH_ROWS: usize = 512;
 const BYTES: usize = 512 << 10;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,7 +22,7 @@ pub(super) struct Page {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct RevisionCursor {
+pub(crate) struct RevisionCursor {
     epoch: String,
     generation: i64,
     since: i64,
@@ -31,7 +32,7 @@ pub(super) struct RevisionCursor {
 }
 
 #[derive(Debug)]
-pub(super) struct SourceRevision {
+pub(crate) struct SourceRevision {
     pub revision: i64,
     pub source: String,
     pub value: Option<Value>,
@@ -40,7 +41,7 @@ pub(super) struct SourceRevision {
 }
 
 #[derive(Debug)]
-pub(super) struct RevisionPage {
+pub(crate) struct RevisionPage {
     pub items: Vec<SourceRevision>,
     pub next: Option<RevisionCursor>,
     pub through: i64,
@@ -49,7 +50,7 @@ pub(super) struct RevisionPage {
 }
 
 #[derive(Debug)]
-pub(super) struct RevisionGap;
+pub(crate) struct RevisionGap;
 impl std::fmt::Display for RevisionGap {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Listing revision history has a retention gap; a new snapshot is required")
@@ -57,11 +58,11 @@ impl std::fmt::Display for RevisionGap {
 }
 impl std::error::Error for RevisionGap {}
 impl Store {
-    pub fn page(&self, cursor: Option<&Cursor>) -> anyhow::Result<Page> {
+    pub(super) fn page(&self, cursor: Option<&Cursor>) -> anyhow::Result<Page> {
         self.page_limit(cursor, ROWS)
     }
-    pub fn page_limit(&self, cursor: Option<&Cursor>, limit: usize) -> anyhow::Result<Page> {
-        anyhow::ensure!((1..=ROWS).contains(&limit), "Invalid display page size");
+    pub(super) fn page_limit(&self, cursor: Option<&Cursor>, limit: usize) -> anyhow::Result<Page> {
+        anyhow::ensure!((1..=WATCH_ROWS).contains(&limit), "Invalid display page size");
         self.verify()?;
         let (epoch, active, ready): (String, i64, bool) = self.db.query_row(
             "SELECT epoch,generation,ready FROM meta WHERE id=1",
@@ -122,7 +123,7 @@ impl Store {
             rows.push((source, value));
         }
         anyhow::ensure!(
-            rows.len() <= ROWS && bytes <= BYTES,
+            rows.len() <= limit && bytes <= BYTES,
             "Display page exceeds its bound"
         );
         let last = rows.last().map(|r| r.0.as_str()).unwrap_or(after);
@@ -145,7 +146,7 @@ impl Store {
 
 /// The public reader surface intentionally exposes no reservation, settlement,
 /// recovery or canonical effect method.
-pub(super) struct Reader(
+pub(crate) struct Reader(
     Store,
     std::cell::Cell<usize>,
     Option<coverage::CanonicalWrites>,
@@ -177,7 +178,7 @@ fn pause_reader(root: &Path, point: &str) {
 }
 
 impl Reader {
-    pub fn verify_source(&self, source: &str, stamp: &str) -> anyhow::Result<()> {
+    pub(super) fn verify_source(&self, source: &str, stamp: &str) -> anyhow::Result<()> {
         let key = Key(source.into());
         key.validate()?;
         if stamp.len() > 1024 || self.0.source_stamp(&key)?.as_deref() != Some(stamp) {
@@ -185,19 +186,28 @@ impl Reader {
         }
         Ok(())
     }
-    pub fn open_index(root: &Path, index: store::Index) -> anyhow::Result<Self> {
+    pub(super) fn open_index(root: &Path, index: store::Index) -> anyhow::Result<Self> {
         let store = Store::read_listing(root, index)?;
         let canonical = store.canonical_writes()?;
         Ok(Self(store, std::cell::Cell::new(BYTES), canonical))
     }
+    pub fn open_certified(root: &Path) -> anyhow::Result<Self> {
+        Self::open_index(root, store::Index::Certified)
+    }
+    pub(super) fn open_watch(root: &Path, cut: &WatchCut) -> anyhow::Result<Self> {
+        Ok(Self(cut.reopen(root)?, std::cell::Cell::new(BYTES), None))
+    }
+    pub(super) fn watch_page(&self, cursor: Option<&Cursor>, limit: usize) -> anyhow::Result<Page> {
+        watch::require_bound_store(self.0.page_limit(cursor, limit))
+    }
     #[cfg(test)]
-    pub fn open(root: &Path) -> anyhow::Result<Self> {
+    pub(super) fn open(root: &Path) -> anyhow::Result<Self> {
         Self::open_index(root, store::Index::Shared)
     }
-    pub fn page(&self, cursor: Option<&Cursor>) -> anyhow::Result<Page> {
+    pub(super) fn page(&self, cursor: Option<&Cursor>) -> anyhow::Result<Page> {
         self.page_limit(cursor, ROWS)
     }
-    pub fn page_limit(&self, cursor: Option<&Cursor>, limit: usize) -> anyhow::Result<Page> {
+    pub(super) fn page_limit(&self, cursor: Option<&Cursor>, limit: usize) -> anyhow::Result<Page> {
         let mut page = self.0.page_limit(cursor, limit)?;
         // The retained RO transaction pins generation data, not current readiness.
         // Read current metadata separately without taking the publisher gate.
@@ -230,7 +240,7 @@ impl Reader {
         Ok(page)
     }
 
-    pub fn unchanged_during_rename(
+    pub(super) fn unchanged_during_rename(
         &self,
         page: &Page,
         transaction_epoch: &str,
@@ -468,7 +478,7 @@ impl Reader {
 impl Reader {
     /// Only for archive display. The caller still verifies the complete
     /// generation before publishing its listing.
-    pub fn has_label(&self, name: &str) -> anyhow::Result<bool> {
+    pub(super) fn has_label(&self, name: &str) -> anyhow::Result<bool> {
         let mut query = self.0.db.prepare_cached(
             "SELECT EXISTS(
                 SELECT 1 FROM sources AS locator INDEXED BY sources_name
@@ -480,7 +490,34 @@ impl Reader {
         Ok(query.query_row(params![name, self.generation()?], |row| row.get(0))?)
     }
 
-    pub fn parent(&self, link: &Value) -> anyhow::Result<Option<(String, Value)>> {
+    pub fn journal_identities(&self, journal: &str) -> anyhow::Result<Vec<String>> {
+        anyhow::ensure!(journal.len() <= 2048, "Journal identity exceeds its bound");
+        let mut query = self.0.db.prepare_cached(
+            "SELECT substr(source,1,257),CASE WHEN length(CAST(seed AS BLOB))<=262144 THEN seed ELSE NULL END,substr(stamp,1,1025)
+             FROM snapshots INDEXED BY snapshots_journal
+             WHERE generation=?1 AND coalesce(json_extract(seed,'$.record.journal_name'),json_extract(seed,'$.record.name'))=?2
+             ORDER BY source LIMIT ?3",
+        )?;
+        let found = query
+            .query_map(params![self.generation()?, journal, ROWS + 1], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        anyhow::ensure!(found.len() <= ROWS, "Journal identity results are ambiguous");
+        found
+            .into_iter()
+            .map(|(source, seed, stamp)| {
+                let (_, value) = self.point_row(source, seed, stamp)?;
+                Ok(string(&value["record"], "name").to_owned())
+            })
+            .collect()
+    }
+
+    pub(super) fn parent(&self, link: &Value) -> anyhow::Result<Option<(String, Value)>> {
         let generation: i64 =
             self.0
                 .db
@@ -521,7 +558,7 @@ impl Reader {
 
     /// A label is only a bounded locator. Read the candidate from this exact
     /// immutable generation, never the mutable locator's seed or stamp.
-    pub fn terminal_candidates(&self, name: &str) -> anyhow::Result<Vec<(String, Value)>> {
+    pub(super) fn terminal_candidates(&self, name: &str) -> anyhow::Result<Vec<(String, Value)>> {
         anyhow::ensure!(name.len() <= 2048, "Native display label exceeds its bound");
         let generation = self.generation()?;
         let mut query = self.0.db.prepare_cached(TERMINAL_CANDIDATES)?;
@@ -569,7 +606,7 @@ impl Reader {
         value["native_stamp"] = json!(stamp);
         Ok((key.0, value))
     }
-    pub fn generation(&self) -> anyhow::Result<i64> {
+    pub(super) fn generation(&self) -> anyhow::Result<i64> {
         Ok(self
             .0
             .db
@@ -584,36 +621,36 @@ impl Reader {
 }
 
 impl Cursor {
-    pub fn encode(&self) -> anyhow::Result<String> {
+    pub(super) fn encode(&self) -> anyhow::Result<String> {
         use base64::Engine;
         Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(self)?))
     }
-    pub fn decode(value: &str) -> anyhow::Result<Self> {
+    pub(super) fn decode(value: &str) -> anyhow::Result<Self> {
         use base64::Engine;
         anyhow::ensure!(value.len() <= 2048, "Display cursor exceeds its bound");
         Ok(serde_json::from_slice(
             &base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(value)?,
         )?)
     }
-    pub fn generation(&self) -> i64 {
+    pub(super) fn generation(&self) -> i64 {
         self.generation
     }
-    pub fn high_water(&self) -> i64 {
+    pub(super) fn high_water(&self) -> i64 {
         self.high_water
     }
 }
 
 impl RevisionCursor {
-    pub fn generation(&self) -> i64 {
+    pub(super) fn generation(&self) -> i64 {
         self.generation
     }
 
-    pub fn encode(&self) -> anyhow::Result<String> {
+    pub(super) fn encode(&self) -> anyhow::Result<String> {
         use base64::Engine;
         Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(self)?))
     }
 
-    pub fn decode(value: &str) -> anyhow::Result<Self> {
+    pub(super) fn decode(value: &str) -> anyhow::Result<Self> {
         use base64::Engine;
         anyhow::ensure!(value.len() <= 2048, "Display revision cursor exceeds its bound");
         Ok(serde_json::from_slice(

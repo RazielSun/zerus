@@ -9292,8 +9292,8 @@ worker establishes coverage independently of automatic recovery policy. Ordinary
 unpaged listing retries publication races for up to two seconds, including first
 use. Each attempt observes the terminal and index again. Opening the index allows
 up to 100 ms for SQLite contention. Status distinguishes disabled,
-building, ready and unavailable. macOS/Windows activation and desktop watch
-consumption are separate follow-ups; their existing paths remain in use.
+building, ready and unavailable. macOS/Windows activation remains separate;
+their existing paths remain in use.
 
 A filename-valid binding with completely read, stable malformed JSON is a
 display diagnostic, not an unknown census gap. Other session rows remain
@@ -10202,7 +10202,14 @@ The `catalog` topic is always on. Its rows are exactly the `sessions` of
 a row without a run. The stream starts with a snapshot of them in pages of at
 most 512 KiB, then sends deltas. A rename is an upsert of the same key. A removal
 gives `replaced` (the name lists under a new run), `archived`, `forgotten` or
-`ended`. The listing's other fields arrive as one `catalog.meta` snapshot: at
+`ended`. On qualified Linux with the display cache enabled, watch reads bounded
+generation and revision/tombstone pages instead of preloading every binding
+identity or rescanning binding directories on each pulse. A rebuild retains the
+prior complete catalog, and no replacement page has `last: true` before the new
+catalog is complete. While a publication is pending, watch keeps the stream
+open for the complete catalog. Explicit disable uses the legacy watch path.
+Enabled stale or unavailable coverage never falls back to whole-record rescue. The listing's
+other fields arrive as one `catalog.meta` snapshot: at
 once when a lasting field changes, and at most every 10 s when only `metrics` or
 `desktop_presence` changed. Archives stay outside the stream; page them with
 `archives --json`. A row retains its `launch_id` when it has one. For launch

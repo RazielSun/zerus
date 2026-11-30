@@ -2960,17 +2960,128 @@ pub(crate) fn local_status_counts(_config: &Config) -> Result<Value> {
     })
     .map_err(|error| Error::new(1, state::listing_public_error(&error)))
 }
+
+// This rank rides only the internal page rows. The complete catalog strips it.
+const WATCH_TERMINAL_RANK: &str = "_watch_terminal_rank";
+
+pub(crate) fn local_indexed_listing(config: &Config) -> anyhow::Result<(Value, i64)> {
+    const MAX_PAGES: usize = 4096;
+    const MAX_BYTES: usize = 512 << 20;
+    let root = state::watch_source::state_root();
+    let cut = state::WatchCut::observe(&root)?;
+    let launches = state::launches::Evidence::read();
+    let terminal_listing = terminal().listing().map_err(|error| Error::new(1, error))?;
+    let mut cursor = None;
+    let mut result: Option<Value> = None;
+    let mut sessions = Vec::new();
+    let mut issues = Vec::new();
+    let mut issues_truncated = false;
+    let mut bytes = 0usize;
+    let profile = std::env::var_os("ZERUS_WATCH_PROFILE").is_some();
+    let profile_started = Instant::now();
+    for _ in 0..MAX_PAGES {
+        let page_started = Instant::now();
+        let query = state::ListingQuery {
+            paged: true,
+            cursor: cursor.clone(),
+            page_size: 512,
+            counts: false,
+            watch: Some(&cut),
+        };
+        let replies = state::ListingReplies::default();
+        let mut page = state::retry_ordinary_listing(Some(&query), |until| {
+            local_json_archives_attempt(config, false, Some(&query), until, &replies, Some(&terminal_listing))
+        })?;
+        let next = page["listing_page"]["next_cursor"].as_str().map(str::to_owned);
+        if page["listing_page"]["coverage"] != "ready"
+            || page["listing_page"]["complete"] != next.is_none()
+        {
+            anyhow::bail!("Session listing returned an incomplete replacement");
+        }
+        let rows = page["sessions"]
+            .as_array_mut()
+            .map(std::mem::take)
+            .ok_or_else(|| anyhow::anyhow!("Invalid indexed session listing"))?;
+        let page_rows = rows.len();
+        bytes = bytes.saturating_add(serde_json::to_vec(&rows)?.len());
+        if bytes > MAX_BYTES {
+            anyhow::bail!("Indexed watch listing exceeds its 512-MiB bound");
+        }
+        let page_meta = page.as_object_mut().unwrap();
+        issues_truncated |= page_meta.remove("session_issues_truncated") == Some(Value::Bool(true));
+        if let Some(Value::Array(page_issues)) = page_meta.remove("session_issues") {
+            let remaining = state::DISPLAY_ISSUE_LIMIT - issues.len();
+            issues_truncated |= page_issues.len() > remaining;
+            issues.extend(page_issues.into_iter().take(remaining));
+        }
+        sessions.extend(rows);
+        if result.is_none() {
+            result = Some(page);
+        }
+        if profile {
+            eprintln!(
+                "watch-page rows={} page_ms={} total_ms={} next={}",
+                page_rows,
+                page_started.elapsed().as_millis(),
+                profile_started.elapsed().as_millis(),
+                next.is_some()
+            );
+        }
+        match next {
+            Some(next) => {
+                #[cfg(test)]
+                state::pause_watch_paging("continuation", None)?;
+                cursor = Some(next);
+            }
+            None => {
+                let mut result = result.expect("one indexed page is always present");
+                result.as_object_mut().unwrap().remove("listing_page");
+                // Canonical watch visits the terminal roster, saved local
+                // bindings, DeepSeek and OpenCode in that order. Page order
+                // within each group stays stable.
+                sessions.sort_by_key(|row| {
+                    if let Some(rank) = row[WATCH_TERMINAL_RANK].as_u64() {
+                        return (0, rank);
+                    }
+                    match row["backend"].as_str() {
+                        Some("dsh") => (2, 0),
+                        Some("opencode") => (3, 0),
+                        _ => (1, 0),
+                    }
+                });
+                for row in sessions.iter_mut().filter_map(Value::as_object_mut) {
+                    row.remove(WATCH_TERMINAL_RANK);
+                }
+                cut.verify(&root)?;
+                let ended = launches.ended(&sessions);
+                if !ended.is_empty() {
+                    result["ended_launches"] = json!(ended);
+                }
+                result["sessions"] = Value::Array(sessions);
+                if !issues.is_empty() {
+                    result["session_issues"] = Value::Array(issues);
+                }
+                if issues_truncated {
+                    result["session_issues_truncated"] = Value::Bool(true);
+                }
+                return Ok((result, cut.revision()));
+            }
+        }
+    }
+    anyhow::bail!("Indexed watch listing exceeds its 4096-page bound")
+}
+
 fn local_json_archives(config: &Config, archives: bool) -> Result<Value> {
     local_json_archives_with(config, archives, None)
 }
 fn local_json_archives_with(
     config: &Config,
     archives: bool,
-    ordinary: Option<&state::ListingQuery>,
+    ordinary: Option<&state::ListingQuery<'_>>,
 ) -> Result<Value> {
     let replies = state::ListingReplies::default();
     state::retry_ordinary_listing(ordinary, |until| {
-        local_json_archives_attempt(config, archives, ordinary, until, &replies)
+        local_json_archives_attempt(config, archives, ordinary, until, &replies, None)
     })
     .map_err(|error| match error.downcast::<Error>() {
         Ok(error) => error,
@@ -2981,9 +3092,10 @@ fn local_json_archives_with(
 fn local_json_archives_attempt(
     config: &Config,
     archives: bool,
-    ordinary: Option<&state::ListingQuery>,
+    ordinary: Option<&state::ListingQuery<'_>>,
     until: Instant,
     replies: &state::ListingReplies,
+    watch_terminal: Option<&state::backend::Listing>,
 ) -> anyhow::Result<Value> {
     if !platform::local_sessions() {
         // A control console: no tmux, session state or local projects. Absent
@@ -3005,10 +3117,21 @@ fn local_json_archives_attempt(
     }
     // Before the terminal lists: a launch's session that this listing does not
     // show existed before it began and has ended.
-    let launches = state::launches::Evidence::read();
+    let launches = watch_terminal.is_none().then(state::launches::Evidence::read);
     // A listing that fails is an error: no sessions would show live ones as stopped.
-    let listing = terminal().listing().map_err(|e| Error::new(1, e))?;
-    let sessions = state::listed_rows(&listing);
+    let local_terminal;
+    let listing = if let Some(watch_terminal) = watch_terminal {
+        watch_terminal
+    } else {
+        local_terminal = terminal().listing().map_err(|error| Error::new(1, error))?;
+        &local_terminal
+    };
+    let mut sessions = state::listed_rows(listing);
+    if watch_terminal.is_some() {
+        for (rank, row) in sessions.iter_mut().enumerate() {
+            row[WATCH_TERMINAL_RANK] = json!(rank);
+        }
+    }
     let mut raw = json!({"host":config.host(),"ok":true,"hgs_version":env!("CARGO_PKG_VERSION"),"projects":projects,"sessions":sessions,"peers":config.peers,"metrics":crate::metrics::snapshot(&config.state)});
     // Phone alerts wait while the owner is active here; see src/presence.rs.
     if let Some(presence) = crate::presence::listing(&config.state, crate::presence::now()) {
@@ -3022,7 +3145,7 @@ fn local_json_archives_attempt(
         raw["local_host"] = crate::host::admin::local_host(&config.state);
     }
     // A session renamed before merge_listing reads the panes keeps its ID.
-    let ids = state::listed_ids(&listing);
+    let ids = state::listed_ids(listing);
     let mut merged = match ordinary {
         Some(query) => state::merge_ordinary_listing(raw, &ids, archives, query, until, replies),
         None => state::merge_canonical_listing(raw, &ids, archives, until, replies)
@@ -3030,9 +3153,11 @@ fn local_json_archives_attempt(
     }?;
     merged["archive_paging"] = json!(true);
     merged["archive_revision"] = json!(state::archive_catalog::revision().map_err(|e|Error::new(1,e))?);
-    let ended = launches.ended(merged["sessions"].as_array().map_or(&[], Vec::as_slice));
-    if !ended.is_empty() {
-        merged["ended_launches"] = json!(ended);
+    if let Some(launches) = launches {
+        let ended = launches.ended(merged["sessions"].as_array().map_or(&[], Vec::as_slice));
+        if !ended.is_empty() {
+            merged["ended_launches"] = json!(ended);
+        }
     }
     Ok(merged)
 }
@@ -3125,6 +3250,7 @@ fn list(config: &Config, args: &[String], global_dry: bool) -> Result<i32> {
             cursor,
             page_size,
             counts: false,
+            watch: None,
         };
         let local = if cfg!(target_os = "linux") {
             local_json_archives_with(config, archives, Some(&query))?
