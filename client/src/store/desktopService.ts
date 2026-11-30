@@ -346,7 +346,6 @@ export function createServiceApprovalIntent(
   const [attempt, setAttempt] = createSignal<ApprovalAttempt>();
   const [checking, setChecking] = createSignal(false);
   let snapshotTimer: ReturnType<typeof setTimeout> | undefined;
-  let submissions = 0;
   const pending = () => {
     const current = attempt();
     return current?.phase === "unconfirmed" ? current.request : undefined;
@@ -392,10 +391,9 @@ export function createServiceApprovalIntent(
     }
   };
   const submit = async (enabled: boolean, categories?: string[]) => {
-    if (attempt()) throw Error("The previous approval setting is unconfirmed. Check the background service before making another change.");
+    if (checking() || attempt()) throw Error("The previous approval setting is unconfirmed. Check the background service before making another change.");
     const request = { id: id(), enabled, ...(categories && { categories: [...categories] }) };
     const saving: ApprovalAttempt = { request, epoch: snapshot?.()?.epoch, phase: "saving" };
-    submissions += 1;
     setAttempt(saving);
     try {
       const result = await (request.categories
@@ -414,12 +412,10 @@ export function createServiceApprovalIntent(
     submitCategories: (enabled: boolean, categories: string[]) => submit(enabled, categories),
     async check() {
       if (!read || checking() || busy()) return;
-      const original = submissions;
       const retained = attempt();
       setChecking(true);
       try {
         const result = await read() as Record<string, unknown>;
-        if (submissions !== original) return;
         let request = retained?.request;
         // On mount the native route can return its last completed receipt.
         // Only an actual pending request restores a missing local attempt.

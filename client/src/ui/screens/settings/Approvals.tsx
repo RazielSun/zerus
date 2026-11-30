@@ -45,7 +45,7 @@ export function ApprovalsSection() {
   const [categoryBusy, setCategoryBusy] = createSignal(false);
   const serviceCategories = () => desktopService.state()?.automatic_approval_categories ?? undefined;
   const serviceSwitch = () => desktopService.state()?.automatic_approvals;
-  const serviceApprovalLocked = () => serviceApprovalIntent.busy() || !!serviceApprovalIntent.pending();
+  const serviceApprovalLocked = () => serviceApprovalIntent.checking() || serviceApprovalIntent.busy() || !!serviceApprovalIntent.pending();
   const switchLocked = () => optIn.busy() || (desktopService.enabled()
     && (!canToggleServiceApproval(desktopService.state()) || serviceApprovalLocked()));
   const categoryOn = (category: ApprovalCategory) => desktopService.enabled()

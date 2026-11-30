@@ -6,7 +6,7 @@ import type { DesktopService } from "../../../types";
 const native = vi.hoisted(() => ({ invoke: vi.fn(), inTauri: false }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: native.invoke }));
 vi.mock("../../../bridge", () => ({ inTauri: () => native.inTauri }));
-import { desktopService } from "../../../store/desktopService";
+import { desktopService, serviceApprovalIntent } from "../../../store/desktopService";
 import { flag } from "../../../store/settings";
 import { ApprovalsSection } from "./Approvals";
 import { APPROVAL_CATEGORIES } from "./approval-categories";
@@ -220,6 +220,48 @@ it("restores an actually pending native request on mount and checks it without s
   checkResult(host).click();
   await flush();
   expect(receipt).toHaveBeenCalledTimes(2);
+  expect(approvalSwitch(host).getAttribute("aria-checked")).toBe("true");
+  expect(approvalSwitch(host).disabled).toBe(false);
+  expect(approvalCalls()).toHaveLength(0);
+});
+
+it("serializes native mount lookup with edits and keeps the original Check result", async () => {
+  native.inTauri = true;
+  const original = { request_id: "retained-request", op: "automatic_approvals", enabled: false };
+  let reportPending!: () => void;
+  const firstLookup = new Promise((resolve) => {
+    reportPending = () => resolve({ ...original, pending: true, accepted: null, durable: false });
+  });
+  const read = vi.fn()
+    .mockReturnValueOnce(firstLookup)
+    .mockResolvedValueOnce({ ...original, pending: false, accepted: true, durable: true });
+  native.invoke.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+    if (command === "approvals_list") return { entries: [], next: 0, previous: 0 };
+    if (command === "desktop_service_frontend_result") return read();
+    if (command === "desktop_service_automatic_approvals") {
+      return { ...args, op: "automatic_approvals", pending: false, accepted: false,
+        durable: false, code: "previous_frontend_request_unconfirmed" };
+    }
+  });
+  desktopService.apply(readyPolicy(true));
+  const host = mount();
+  expect(read).toHaveBeenCalledTimes(1);
+  const switchWasLocked = approvalSwitch(host).disabled;
+  const categoriesWereLocked = switches(host).every(row => row.disabled);
+  approvalSwitch(host).click();
+  await flush();
+  reportPending();
+  await flush();
+
+  expect(approvalSwitch(host).disabled).toBe(true);
+  expect(switchWasLocked).toBe(true);
+  expect(categoriesWereLocked).toBe(true);
+  expect(checkResult(host)).toBeDefined();
+  expect(serviceApprovalIntent.pending()?.id).toBe(original.request_id);
+  expect(approvalCalls()).toHaveLength(0);
+  checkResult(host).click();
+  await flush();
+  expect(read).toHaveBeenCalledTimes(2);
   expect(approvalSwitch(host).getAttribute("aria-checked")).toBe("true");
   expect(approvalSwitch(host).disabled).toBe(false);
   expect(approvalCalls()).toHaveLength(0);
