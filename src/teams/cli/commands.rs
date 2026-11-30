@@ -6,6 +6,7 @@ use super::input;
 use super::{request_input, storage};
 use crate::config::Config;
 use crate::teams::ops::{self, Actor, Reply, Request};
+use crate::teams::person::CliPerson;
 use crate::teams::store::Store;
 use serde_json::{json, Map, Value};
 use zerus_team_plan::problem::code;
@@ -74,6 +75,7 @@ pub(super) fn run(
     command: &str,
     args: &[String],
     provided: Option<&str>,
+    person: Option<&CliPerson>,
 ) -> Result<Value, Problem> {
     let variant = variant(command).ok_or_else(|| super::unknown(command))?;
     if !args.is_empty() {
@@ -81,8 +83,8 @@ pub(super) fn run(
             "{command} takes only its JSON request on stdin"
         )));
     }
-    let mut store = Store::open(&config.state)?;
-    let identity = actor::resolve(&store, caller)?;
+    let mut store = actor::open(config, person)?;
+    let identity = actor::resolve_admitted(&store, caller, person)?;
     if command == "advance-base" {
         actor::person_only(&identity, command)?;
     }
@@ -90,25 +92,25 @@ pub(super) fn run(
         actor::member_session(&identity, command)?;
     }
     let request = build(variant, &request_input(provided)?)?;
-    let reply = ops::apply_with_config(
-        &mut store,
-        &identity.actor,
-        &request,
-        input::now_ms(),
-        Some(config),
-    )?;
+    let reply = apply(&mut store, &identity.actor, &request, config, person)?;
     reply_view(&identity.actor, &request.team, &reply)
 }
 
 /// `hgs team create --template ID`: the template comes from the catalog, the
 /// rest of the team from the request. It records the team and launches nothing.
-pub(super) fn create(
+pub(super) fn apply(
+    store: &mut Store,
+    actor: &Actor,
+    request: &Request,
     config: &Config,
-    caller: &Caller,
-    args: &[String],
-    provided: Option<&str>,
-) -> Result<Value, Problem> {
-    super::create::run(config, caller, args, provided)
+    person: Option<&CliPerson>,
+) -> Result<Reply, Problem> {
+    match person {
+        Some(proof) => {
+            ops::apply_with_cli_person(store, actor, request, input::now_ms(), config, proof)
+        }
+        None => ops::apply_with_config(store, actor, request, input::now_ms(), Some(config)),
+    }
 }
 
 /// The request is the operation's own fields plus the envelope; it never names

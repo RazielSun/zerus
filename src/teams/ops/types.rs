@@ -35,11 +35,12 @@ pub enum Actor {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PersonOrigin {
     DesktopUi,
     CliInterim,
+    AgentRequest(Box<zerus_replica::PersonRequestRef>),
 }
 
 impl Actor {

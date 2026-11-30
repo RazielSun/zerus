@@ -1513,6 +1513,9 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
         "account" => crate::accounts::dispatch(&config, args, dry),
         "project" => project(&config, args, dry),
         "task" => crate::tasks::dispatch(&config, args, dry),
+        "team" if (guarded || explicit_client) && crate::teams::mutation(args) => {
+            Err(local_team_writer())
+        }
         "team" => crate::teams::dispatch(&config, args, dry),
         _ => launch(&config, command, args, &client, dry, None),
     }
@@ -2288,25 +2291,28 @@ pub(crate) const PERSON_ONLY_FORWARDED: &[&str] = &["task", "team", "question-ro
 
 /// The command a forwarded call runs: past `--expect-machine ID [--client
 /// C]` and the private `__state` entry.
-fn routed_command<'a>(command: &'a str, args: &'a [String]) -> Option<&'a str> {
-    let (first, then) = if command == "--expect-machine" {
+fn routed_words<'a>(command: &'a str, args: &'a [String]) -> Option<(&'a str, &'a [String])> {
+    let (command, args) = if command == "--expect-machine" {
         let at = if args.get(1).is_some_and(|arg| arg == "--client") {
             3
         } else {
             1
         };
-        (
-            args.get(at).map(String::as_str),
-            args.get(at + 1).map(String::as_str),
-        )
+        let (inner, rest) = args.get(at..)?.split_first()?;
+        (inner.as_str(), rest)
     } else {
-        (Some(command), args.first().map(String::as_str))
+        (command, args)
     };
-    if first == Some("__state") {
-        then
+    if command == "__state" {
+        let (inner, rest) = args.split_first()?;
+        Some((inner.as_str(), rest))
     } else {
-        first
+        Some((command, args))
     }
+}
+
+fn routed_command<'a>(command: &'a str, args: &'a [String]) -> Option<&'a str> {
+    routed_words(command, args).map(|(command, _)| command)
 }
 
 #[cfg(test)]
@@ -2331,6 +2337,13 @@ pub(crate) fn agent_caller() -> bool {
     (set("HGS_SESSION") && set("HGS_RUN_ID"))
         || env::var_os("HGS_AGENT").is_some_and(|agent| agent == "dsh")
         || state::session_graph::caller_record().is_some()
+}
+
+fn local_team_writer() -> Error {
+    Error::new(
+        1,
+        "Run this Teams command locally on the computer that owns the team.",
+    )
 }
 
 /// The refusal of a person-only command an agent would run on another
@@ -2462,6 +2475,11 @@ fn remote_via(
         return Err(Error::new(1, state::retired_agy::RETIRED));
     }
     // Every route to another computer passes here, before any ssh is built.
+    if routed_words(command, args)
+        .is_some_and(|(verb, words)| verb == "team" && crate::teams::mutation(words))
+    {
+        return Err(local_team_writer());
+    }
     person_only_forwarding(command, args)?;
     let login = account_sign_in(command, args);
     let answer_input = forwarded_answer_input(command, args)?;

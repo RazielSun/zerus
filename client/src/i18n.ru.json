@@ -1065,6 +1065,7 @@
   "Claude loops": "Циклы Claude",
   "Claude re-reads the conversation with the new model on its next turn.": "На следующем ходе Claude перечитает разговор с новой моделью.",
   "Claude uses a 5-minute cache on this account. Keeping it warm would cost about as much as rebuilding it.": "Claude использует 5-минутный кэш на этом аккаунте. Поддерживать его тёплым стоило бы примерно столько же, сколько пересобрать.",
+  "Claude's model list is unavailable. Open Terminal, run /model in Claude, then refresh.": "Список моделей Claude недоступен. Откройте терминал, выполните /model в Claude, затем обновите список.",
   "Clean checkout. Branch matches the verified remote.": "Рабочая копия без изменений. Ветка совпадает с проверенной удалённой.",
   "Clean integrated worktrees after the last session is archived or terminated": "Очищать интегрированные рабочие деревья после архивации или завершения последней сессии",
   "Clean up (%1)…": "Очистить (%1)…",
