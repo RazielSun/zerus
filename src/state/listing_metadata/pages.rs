@@ -79,16 +79,21 @@ impl Store {
                 "Listing metadata cursor is stale"
             );
         }
-        let (dirs, gap, high_water): (String, String, i64) = self.db.query_row(
+        let (dirs, gap, published): (String, String, i64) = self.db.query_row(
             "SELECT dirs,gap,high_water FROM generations WHERE generation=?1 AND complete=1",
             [generation],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        if let Some(c) = cursor {
-            anyhow::ensure!(c.high_water == high_water, "Display snapshot cut changed");
-        }
+        let high_water = cursor.map_or(published, |cursor| cursor.high_water);
+        let previous = if high_water != published {
+            anyhow::ensure!(high_water < published, "Display snapshot cut changed");
+            Some(point::predecessor(self, &epoch, generation, high_water, published)?)
+        } else {
+            None
+        };
         let mut fresh = ready
             && generation == active
+            && previous.is_none()
             && repair::directories(self)? == dirs
             && repair::gap_stamp(self)? == gap;
         let after = cursor.map_or("", |c| c.after.as_str());
@@ -103,8 +108,10 @@ impl Store {
                 "Display page verification timed out"
             );
             let source: String = row.get(0)?;
-            let seed: String = row.get(1)?;
-            let stamp: String = row.get(2)?;
+            let (seed, stamp): (String, String) = match &previous {
+                Some(previous) if previous.source == source => (previous.seed.clone(), previous.stamp.clone()),
+                _ => (row.get(1)?, row.get(2)?),
+            };
             anyhow::ensure!(
                 source.len() <= 256 && seed.len() <= model::SEED_BYTES && stamp.len() <= 1024,
                 "Invalid display page row"
@@ -212,22 +219,22 @@ impl Reader {
         // The retained RO transaction pins generation data, not current readiness.
         // Read current metadata separately without taking the publisher gate.
         let check = || -> anyhow::Result<bool> {
-            let pinned: (String, i64, i64) = self.0.db.query_row(
-                "SELECT epoch,generation,writes FROM meta WHERE id=1",
+            let pinned: (String, i64, i64, i64) = self.0.db.query_row(
+                "SELECT epoch,generation,writes,revision FROM meta WHERE id=1",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )?;
             let current = Store::read_index(&self.0.root.path, self.0.index)?;
             #[cfg(test)]
             pause_reader(&self.0.root.path, "reopened");
-            let (epoch, generation, writes, ready): (String, i64, i64, bool) =
+            let (epoch, generation, writes, revision, ready): (String, i64, i64, i64, bool) =
                 current.db.query_row(
-                    "SELECT epoch,generation,writes,ready FROM meta WHERE id=1",
+                    "SELECT epoch,generation,writes,revision,ready FROM meta WHERE id=1",
                     [],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )?;
             let fresh = ready
-                && pinned == (epoch, generation, writes)
+                && pinned == (epoch, generation, writes, revision)
                 && current
                     .active_cut()?
                     .is_some_and(|cut| current.covers(&cut));
@@ -362,6 +369,9 @@ impl Reader {
         anyhow::ensure!(generation_bound, "Listing revision generation is not bound to its epoch");
         if cursor.generation != 0 {
             let current = Store::read_index(&self.0.root.path, self.0.index)?;
+            if cursor.through < point::retired_through(&current)? {
+                return Err(RevisionGap.into());
+            }
             let admitted: bool = current.db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM generations WHERE generation=?1 AND epoch=?2 AND complete=1)",
                 params![cursor.generation, cursor.epoch],

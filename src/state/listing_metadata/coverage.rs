@@ -39,11 +39,11 @@ pub(super) struct CanonicalWrites {
 }
 
 impl Store {
-    fn witness_name(&self) -> &'static str {
-        match self.index {
+    fn witness_name(&self, cut: &Cut) -> anyhow::Result<&'static str> {
+        Ok(match self.index {
             store::Index::Shared => "cut.json",
-            store::Index::Certified => "certified-cut.json",
-        }
+            store::Index::Certified => point::CERTIFICATES[point::certificate_slot(self, cut)?],
+        })
     }
 
     /// Older binaries reserve canonical writes in the shared index before
@@ -91,14 +91,14 @@ impl Store {
             .optional()?)
     }
 
-    fn read_witness(&self) -> anyhow::Result<Option<Witness>> {
+    fn read_witness(&self, cut: &Cut) -> anyhow::Result<Option<Witness>> {
         match std::fs::symlink_metadata(self.root.path.join(DIRECTORY)) {
             Ok(_) => (),
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         }
         let directory = checked(self.root.child(DIRECTORY))?;
-        let Some(file) = checked(directory.read_private_optional(self.witness_name()))? else {
+        let Some(file) = checked(directory.read_private_optional(self.witness_name(cut)?))? else {
             return Ok(None);
         };
         let mut bytes = Vec::new();
@@ -112,14 +112,14 @@ impl Store {
         Ok(Some(witnessed))
     }
 
-    fn witness(&self) -> Option<Witness> {
-        let witness = self.read_witness().ok()??;
+    fn witness(&self, cut: &Cut) -> Option<Witness> {
+        let witness = self.read_witness(cut).ok()??;
         self.verify().ok()?;
         Some(witness)
     }
 
     pub fn covers_watch(&self, cut: &Cut) -> anyhow::Result<bool> {
-        let Some(witness) = self.read_witness()? else {
+        let Some(witness) = self.read_witness(cut)? else {
             // The certificate is published separately from the SQLite cut.
             return Ok(false);
         };
@@ -129,7 +129,7 @@ impl Store {
     }
 
     pub fn matches_certificate(&self, cut: &Cut) -> bool {
-        self.witness().is_some_and(|witness| {
+        self.witness(cut).is_some_and(|witness| {
             witness.cut == *cut
                 && witness.canonical.is_some() == (self.index == store::Index::Certified)
                 && witness.canonical.as_ref().is_none_or(|state| !state.pending)
@@ -137,11 +137,37 @@ impl Store {
     }
 
     pub fn covers(&self, cut: &Cut) -> bool {
-        self.witness().is_some_and(|witness| {
+        self.witness(cut).is_some_and(|witness| {
             witness.cut == *cut
                 && witness.canonical.as_ref().is_none_or(|state| !state.pending)
                 && self.canonical_writes().is_ok_and(|state| state == witness.canonical)
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn point_fence(&self, cut: &Cut, key: &Key, stamp: &str) -> anyhow::Result<Option<CanonicalWrites>> {
+        let Some(old) = self.witness(cut).filter(|w| w.cut == *cut).and_then(|w| w.canonical) else {
+            return Ok(None);
+        };
+        let Some(current) = self.canonical_writes()? else {
+            return Ok(None);
+        };
+        if current == old && !current.pending {
+            return Ok(Some(current));
+        }
+        if old.pending || current.pending || old.database != current.database
+            || old.epoch != current.epoch || old.writes.checked_add(1) != Some(current.writes)
+        {
+            return Ok(None);
+        }
+        let shared = Self::read(&self.root.path)?;
+        let settled: bool = shared.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sources WHERE source=?1 AND stamp=?2 AND tombstone=0 AND issue IS NULL)",
+            params![key.0, stamp],
+            |row| row.get(0),
+        )?;
+        shared.verify()?;
+        Ok((shared.object()? == current.database && settled).then_some(current))
     }
 
     pub fn coverage_directory(&self) -> anyhow::Result<Directory> {
@@ -158,12 +184,19 @@ impl Store {
         &self,
         directory: &Directory,
         canonical: Option<CanonicalWrites>,
+        previous: Option<&Cut>,
+        overlay: Option<&Key>,
     ) -> anyhow::Result<Cut> {
         let cut = self
             .active_cut()?
             .ok_or_else(|| anyhow::anyhow!("Missing display coverage cut"))?;
+        let name = if point::available(self)? {
+            point::CERTIFICATES[point::retain(self, &cut, previous, overlay)?]
+        } else {
+            self.witness_name(&cut)?
+        };
         let witness = Witness { cut, canonical };
-        checked(directory.replace_file(self.witness_name(), &serde_json::to_vec(&witness)?))?;
+        checked(directory.replace_file(name, &serde_json::to_vec(&witness)?))?;
         Ok(witness.cut)
     }
 }

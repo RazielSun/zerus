@@ -157,9 +157,9 @@ impl WatchCut {
                 "Watch listing cut moved backwards"
             );
         }
-        let same_generation = original.filter(|original| generation == original.cut.generation);
-        if let Some(original) = same_generation {
-            anyhow::ensure!(cut == original.cut, "Watch listing generation cut changed");
+        if let Some(original) = original.filter(|original| generation == original.cut.generation) {
+            anyhow::ensure!(cut == original.cut || point::published(store, &cut)?,
+                "Watch listing generation cut changed");
         }
         let (dirs, gap): (String, String) = store.db.query_row(
             "SELECT dirs,gap FROM generations WHERE generation=?1",
@@ -182,7 +182,7 @@ impl WatchCut {
         if let Some(original) = original {
             // A certified successor invalidates the whole walk, even if the
             // old generation could still serve a public listing cursor.
-            if same_generation.is_none() || writes != original.writes {
+            if cut != original.cut || writes != original.writes {
                 return Err(pending());
             }
         }

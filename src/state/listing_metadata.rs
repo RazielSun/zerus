@@ -15,6 +15,7 @@ pub(in crate::state) use damage::Capture as DisplayIssueCapture;
 pub(crate) use damage::LIMIT as DISPLAY_ISSUE_LIMIT;
 pub(super) mod listing;
 mod model;
+mod point;
 mod publication;
 mod reconcile;
 mod repair;

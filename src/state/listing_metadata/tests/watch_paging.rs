@@ -89,6 +89,32 @@ impl Fixture {
         Store::read_listing(&self.state, store::Index::Certified).unwrap()
     }
 
+    fn certificate(&self) -> PathBuf {
+        let reader = self.reader();
+        let cut = reader.active_cut().unwrap().unwrap();
+        self.state.join("listing-coverage-v1").join(
+            point::CERTIFICATES[point::certificate_slot(&reader, &cut).unwrap()],
+        )
+    }
+
+    fn replace_prompt(&self, name: &str, body: &str) {
+        let path = self.binding(name);
+        let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        record["prompt"] = json!(body);
+        storage::atomic(&path, &record.to_string()).unwrap();
+    }
+
+    fn publish_point(&mut self, before: &coverage::Cut) -> coverage::Cut {
+        let step = repair::background_for(&self.state, store::Index::Certified, &mut self.work)
+            .unwrap();
+        assert_eq!(step.cloned_rows, 0);
+        let cut = step.published_cut.expect("bounded replacement did not publish");
+        assert_eq!(cut.generation, before.generation);
+        assert_eq!(cut.high_water, before.high_water + 1);
+        assert!(self.reader().covers(&cut));
+        cut
+    }
+
     fn publish(&mut self, after: i64) -> (i64, i64) {
         drop(Store::open(&self.state).unwrap());
         for _ in 0..2048 {
@@ -358,7 +384,7 @@ fn retired_and_retained_continuations_restart_with_a_certified_replacement() {
 fn supersession_waits_for_coverage_of_the_intact_new_generation() {
     let mut fixture = Fixture::new(ROWS);
     let (first, _) = fixture.publish(0);
-    let certificate = fixture.state.join("listing-coverage-v1/certified-cut.json");
+    let certificate = fixture.certificate();
     let old = fs::read_to_string(&certificate).unwrap();
     fixture.write_gate("armed", "");
     let mut stream = fixture.stream("continuation");
@@ -366,6 +392,7 @@ fn supersession_waits_for_coverage_of_the_intact_new_generation() {
     fixture.remove_first_source();
     fixture.add(ROWS);
     fixture.publish(first);
+    let certificate = fixture.certificate();
     let certified = fs::read_to_string(&certificate).unwrap();
     storage::atomic(&certificate, &old).unwrap();
     stream.ping();
@@ -373,6 +400,129 @@ fn supersession_waits_for_coverage_of_the_intact_new_generation() {
     stream.quiescent_through_pong();
     storage::atomic(&certificate, &certified).unwrap();
     stream.snapshot(&fixture.names);
+}
+
+#[test]
+fn point_publications_retain_one_predecessor_and_restart_a_held_watch_walk() {
+    let mut fixture = Fixture::new(ROWS);
+    fixture.publish(0);
+    let original = fixture.reader().active_cut().unwrap().unwrap();
+    fixture.write_gate("armed", "");
+    let mut stream = fixture.stream("continuation");
+    fixture.held("continuation", &mut stream);
+    let name = fixture.names.iter().last().unwrap().clone();
+    let source = fixture.binding(&name);
+    let source = source.file_name().unwrap().to_str().unwrap();
+    // Seek immediately before the changed source, regardless of its rank.
+    let seek = &source[..source.len() - 1];
+    fixture.replace_prompt(&name, "First saved prompt");
+    let first = fixture.publish_point(&original);
+    fixture.replace_prompt(&name, "Second saved prompt");
+    let second = fixture.publish_point(&first);
+    let reader = fixture.reader();
+    let retained = reader.page_limit(Some(&pages::Cursor::after_cut(&first, seek)), 1).unwrap();
+    assert!(!retained.fresh);
+    assert_eq!(retained.rows[0].1["record"]["prompt"], "First saved prompt");
+    let current = reader.page_limit(Some(&pages::Cursor::after_cut(&second, seek)), 1).unwrap();
+    assert!(current.fresh);
+    assert_eq!(current.rows[0].1["record"]["prompt"], "Second saved prompt");
+    assert!(reader.page_limit(Some(&pages::Cursor::after_cut(&original, seek)), 1)
+        .err().unwrap().to_string().contains("retired"));
+    drop(reader);
+    stream.ping();
+    fixture.write_gate("continuation-release", "");
+    stream.quiescent_through_pong();
+    stream.snapshot(&fixture.names);
+}
+
+#[test]
+fn staged_point_rollback_preserves_cuts_and_reclamation_recovers_capacity() {
+    let mut fixture = Fixture::new(2);
+    let writer = Store::open_index(&fixture.state, store::Index::Certified).unwrap();
+    writer.db.execute("UPDATE meta SET revision=5000 WHERE id=1", []).unwrap();
+    drop(writer);
+    fixture.publish(0);
+    let name = fixture.names.iter().next().unwrap().clone();
+    let other = fixture.names.iter().last().unwrap().clone();
+    let original = fixture.reader().active_cut().unwrap().unwrap();
+    fixture.replace_prompt(&name, "Previous");
+    let previous = fixture.publish_point(&original);
+    fixture.replace_prompt(&name, "Committed");
+    let committed = fixture.publish_point(&previous);
+    let mut writer = Store::open_index(&fixture.state, store::Index::Certified).unwrap();
+    let count: i64 = writer.db.query_row("SELECT items FROM point_history", [], |row| row.get(0)).unwrap();
+    let tx = writer.db.transaction().unwrap();
+    for rev in 1..=4096 - count {
+        tx.execute(
+            "INSERT INTO point_versions VALUES(?1,1,'retired',?2,'seed','stamp',75)",
+            params![rev, rev - 1],
+        ).unwrap();
+    }
+    tx.commit().unwrap();
+    assert!(!point::reserve(&writer, 1024).unwrap());
+    drop(writer);
+
+    let idle = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
+    assert!(idle.complete && idle.published_cut.is_none());
+    let reader = fixture.reader();
+    let remaining: i64 = reader.db.query_row("SELECT items FROM point_history", [], |row| row.get(0)).unwrap();
+    assert!((1..=128).contains(&(4096 - remaining)));
+    assert!(point::reserve(&reader, 1024).unwrap());
+    drop(reader);
+
+    fixture.replace_prompt(&other, "Never certified");
+    fixture.work.as_mut().unwrap().before_point_commit = Some(Box::new(|| anyhow::bail!("Held point rollback")));
+    let error = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap_err();
+    assert!(error.to_string().contains("Held point rollback"));
+    assert!(fixture.work.is_none());
+    let reader = fixture.reader();
+    assert_eq!(reader.active_cut().unwrap().unwrap(), committed);
+    assert!(reader.matches_certificate(&committed));
+    let page = reader.page_limit(Some(&pages::Cursor::after_cut(&previous, "")), 128).unwrap();
+    assert!(page.rows.iter().any(|(_, row)| row["record"]["prompt"] == "Previous"));
+    assert!(reader.page_limit(Some(&pages::Cursor::after_cut(&original, "")), 128).is_err());
+    drop(reader);
+
+    fixture.publish(committed.generation);
+    let recovered = fixture.reader().active_cut().unwrap().unwrap();
+    fixture.replace_prompt(&name, "Point path after restart");
+    fixture.publish_point(&recovered);
+}
+
+#[test]
+fn a_second_source_or_disable_after_staging_prevents_point_commit() {
+    for disable in [false, true] {
+        let mut fixture = Fixture::new(2);
+        fixture.publish(0);
+        let before = fixture.reader().active_cut().unwrap().unwrap();
+        let name = fixture.names.iter().next().unwrap().clone();
+        let other = fixture.binding(fixture.names.iter().last().unwrap());
+        let marker = fixture.state.join("listing-metadata/disabled");
+        fixture.replace_prompt(&name, "First change under test");
+        fixture.work.as_mut().unwrap().before_point_commit = Some(Box::new(move || {
+            if disable {
+                checked(storage::atomic(&marker, "1"))?;
+            } else {
+                let mut value: Value = serde_json::from_slice(&fs::read(&other)?)?;
+                value["prompt"] = json!("Second source after staging");
+                checked(storage::atomic(&other, &value.to_string()))?;
+            }
+            Ok(())
+        }));
+        let step = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
+        assert!(fixture.work.as_ref().unwrap().before_point_commit.is_none());
+        assert!(step.published_cut.as_ref().is_none_or(|cut| cut.generation != before.generation));
+        if disable {
+            assert!(fixture.state.join("listing-metadata/disabled").is_file());
+            assert!(WatchCut::observe(&fixture.state).err().unwrap().is::<WatchIndexDisabled>());
+        } else {
+            let cut = step.published_cut.unwrap_or_else(|| {
+                fixture.publish(before.generation);
+                fixture.reader().active_cut().unwrap().unwrap()
+            });
+            assert_eq!(cut.high_water, before.high_water + 2);
+        }
+    }
 }
 
 #[test]

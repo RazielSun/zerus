@@ -237,8 +237,20 @@ impl Store {
         };
         store.verify()?;
         #[cfg(target_os = "linux")]
-        Self::trim_changes(&store.db, CHANGE_ITEMS, CHANGE_BYTES)?;
+        {
+            point::initialize(&store)?;
+            Self::trim_changes(&store.db, CHANGE_ITEMS, CHANGE_BYTES)?;
+        }
         Ok(store)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn point_wal_headroom(&self) -> anyhow::Result<bool> {
+        // Reserve room for the snapshot, closed interval, locator, revision
+        // row and its bounded log reclamation before touching any of them.
+        let wal = checked(self.dir.read_private_optional("index.sqlite3-wal"))?;
+        Ok(wal.map(|file| file.metadata().map(|m| m.len())).transpose()?.unwrap_or(0)
+            <= WAL_LIMIT - (4 << 20))
     }
 
     /// A pinned reader never takes the advisory writer gate or initializes
