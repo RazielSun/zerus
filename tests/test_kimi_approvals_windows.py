@@ -10,6 +10,7 @@ layouts; its results are runtime-environment proof, not exec-time capture.
 import ctypes
 import hashlib
 import json
+import msvcrt
 import os
 from pathlib import Path
 import shutil
@@ -25,6 +26,21 @@ import test_kimi_approvals_native as approvals
 
 ROOT = Path(__file__).resolve().parents[1]
 WAIT = 120
+
+# Open the session record the way the product readers do. The host's
+# handle-based rename keeps its source handle for the post-rename sync_all
+# (src/state/repositories/directory/windows_publication.rs:45-50), so a reader
+# that withholds FILE_SHARE_DELETE (Python open() shares only READ|WRITE) hits
+# ERROR_SHARING_VIOLATION (32) in that delete-pending window. Request the full
+# share and the race disappears.
+_KERNEL32 = ctypes.WinDLL('kernel32', use_last_error=True)
+_KERNEL32.CreateFileW.restype = ctypes.c_void_p
+_KERNEL32.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+                                  ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+_INVALID_HANDLE = ctypes.c_void_p(-1).value
+_GENERIC_READ, _FILE_SHARE_READ = 0x80000000, 0x1
+_FILE_SHARE_WRITE, _FILE_SHARE_DELETE = 0x2, 0x4
+_OPEN_EXISTING, _FILE_ATTRIBUTE_NORMAL = 3, 0x80
 
 
 def child_ticks(child):
@@ -193,16 +209,27 @@ class NativeWindowsKimiApprovals(approvals.ApprovalCases, approvals.GoalCases, a
         attempt = 0
         while True:
             attempt += 1
+            handle = _KERNEL32.CreateFileW(str(path), _GENERIC_READ,
+                _FILE_SHARE_READ | _FILE_SHARE_WRITE | _FILE_SHARE_DELETE,
+                None, _OPEN_EXISTING, _FILE_ATTRIBUTE_NORMAL, None)
+            if handle == _INVALID_HANDLE:
+                error = ctypes.get_last_error()
+                if error in (2, 3):  # FILE_NOT_FOUND / PATH_NOT_FOUND
+                    return {}
+                if error in (5, 32) and time.monotonic() - start < 1.0:
+                    print('ZERUS_KIMI_BINDING_RETRY=' + json.dumps(dict(case=self.id(), path=path.name,
+                          winerror=error, attempt=attempt, elapsed=round(time.monotonic() - start, 3))),
+                          flush=True)
+                    time.sleep(0.1)
+                    continue
+                raise ctypes.WinError(error)
             try:
-                return json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
-            except PermissionError as error:
-                winerror = getattr(error, 'winerror', None)
-                if winerror not in (5, 32) or time.monotonic() - start >= 1.0:
-                    raise
-                print('ZERUS_KIMI_BINDING_RETRY=' + json.dumps(dict(case=self.id(), path=path.name,
-                      winerror=winerror, attempt=attempt, elapsed=round(time.monotonic() - start, 3))),
-                      flush=True)
-                time.sleep(0.1)
+                fd = msvcrt.open_osfhandle(handle, os.O_RDONLY)
+            except BaseException:
+                _KERNEL32.CloseHandle(handle)
+                raise
+            with os.fdopen(fd, 'r', encoding='utf-8') as file:
+                return json.load(file)
 
     def inspect(self):
         return json.loads(self.hgs('inspect', self.name))
