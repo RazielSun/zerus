@@ -639,6 +639,40 @@ requalification to a member and a review-PR handoff to a separately authorized
 coordinator. Its template is guidance, not an engine-attested Land receipt.
 It changes no default template, holder authority or service push behavior.
 
+Custom pipelines can instead opt into **Qualified landing** (`land_v1`). This
+versioned stage requires a source-bound receipt; a plain passing verdict cannot
+satisfy it. Older engines refuse the unknown stage kind. Existing `land` stages
+remain legacy landing history and are never upgraded by an audit backfill.
+
+The original Land holder runs requalification in its own owned worktree. With
+`hgs team record-land`, it reports bounded gate names, results and evidence
+digests against the original target and Land task UUIDs, their delivered attempt
+UUIDs and stage generations, the original reported commit, the qualified HEAD,
+and an admitted local main ref and OID. Zerus checks those identities and
+ancestry under native task custody and records an immutable receipt. It does
+not run the reported gates. Every receipt and evidence view identifies the
+claims as **reported by the member session**. Recording advances no stage,
+creates no commit and writes no Git ref.
+
+Freshness is a timestamped observation of `refs/heads/main` or
+`refs/remotes/origin/main` on the recording computer. It is not a GitHub claim;
+Zerus does not fetch. `hgs team land-ready --team ID --receipt UUID` performs a
+new bounded read. Changed main, HEAD, repository ownership, task or attempt
+evidence refuses readiness. A later `hgs team land-verdict` rechecks again
+before the existing pipeline verdict. A duplicate original recording request
+returns its historical receipt, without renewing freshness or repeating work.
+The coordinator still decides PR review and merging; this stage grants neither
+the lead nor the service Git or push authority and never auto-lands a branch.
+
+The optional native proof reads exactly two task documents, at most 32 MiB
+total and 16 MiB per file, and at most 4,096 history entries / 1 MiB
+of copied history metadata per task, plus the existing bounded attempt/event
+collections. It refuses larger or unknown evidence rather than
+claiming a partial proof; ordinary task reads remain available. One original
+ten-second deadline bounds task and source admission. Evidence pages expose
+only the public receipt, with a shared 64 KiB receipt budget; private ownership
+and task-copy witnesses never enter the desktop projection.
+
 ## Doorbells and timers
 
 After its launch and after a delegated resume, a Claude, Codex or Kimi lead gets

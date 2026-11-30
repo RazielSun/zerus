@@ -184,6 +184,8 @@ export function journalSentence(kind: string): string {
     case "reconcile_publication": return tr("Phase publication checked");
     case "publication_task_problem": return tr("Phase task problem recorded");
     case "reconcile_phase": return tr("Phase state checked");
+    case "record_land": return tr("Land receipt recorded");
+    case "land_verdict": return tr("Land verdict recorded");
     // Kinds a writer sets in place of its operation (`ctx.event`).
     case "person_override": return tr("You changed the task outside the team");
     case "accepted_superseded": return tr("Your own run replaced the accepted result");

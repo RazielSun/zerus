@@ -6498,12 +6498,14 @@ hgs team status [--team TEAM] [--bundle]
 hgs team inbox|queue|cards|journal [--team TEAM] [--limit 1..200] [--after CURSOR]
 hgs team journal [--team TEAM] [--limit 1..200] [--after CURSOR] --recorded-timings
 hgs team evidence [--team TEAM] --node N
+hgs team land-ready --team TEAM --receipt UUID
 hgs team current
 hgs team settings|pause|resume|stop|archive|decide < request.json
 hgs team admit|route|accept|return|reassign|hold|release|cancel|reply < request.json
 hgs team pause-member|resume-member|stop-member|archive-member < request.json
 hgs team add-member|swap-member|rename-team|set-goal < request.json
 hgs team ask|verdict < request.json
+hgs team record-land|land-verdict < request.json
 ```
 
 `evidence --node N` reads the evidence beside one task's decision: the task's
@@ -6518,6 +6520,12 @@ returned; `more_stages` says whether older ones exist. `revision` is the
 team's revision in the same read as the evidence. A stage node is refused
 with `invalid_state` (its verdict is read with its task) and an unknown task
 with `not_found`. The desktop's task inspector reads it for the task it shows.
+Legacy `land` rows carry `legacy_land:true`. Versioned `land_v1` rows can carry
+`land_receipt`: the immutable qualification, original member session, explicit
+`reported_by` provenance and local main observation time. A passing versioned
+verdict requires its exact recorded receipt. These are historical facts,
+never current readiness or evidence that the engine executed the reported
+gates. Empty receipt fields are omitted; native ownership witnesses stay private.
 
 The optional `journal --recorded-timings` read joins only the effect and stage
 records referenced by that page, using indexed point lookups in the same
@@ -6645,6 +6653,20 @@ its operation: `op`, `actor` and any other foreign field are refused.
 | `set-goal` | yes | | | `goal` |
 | `ask` | | | the attempt's holder | `node`, `generation`, `text` |
 | `verdict` | | | the stage's holder | `node`, `generation`, `pass`, `text` |
+| `record-land` | | | original qualified Land holder | `qualification` |
+| `land-verdict` | | | original receipt's Land holder | `node`, `generation`, `receipt_id`, `text` |
+
+`record-land` accepts `qualification` with `stage` and `target` scopes (each:
+`node`, `generation`, `task:{project,uuid}`, `attempt_id`), `source` with full
+`reported_commit`, `qualified_commit`, `main_ref` and `main_base`, and 1..32
+`gates` (`name`, `pass`, SHA-256 `evidence_sha256`). It accepts no repository
+path, executable, observation timestamp or claimed engine verification. The
+kernel derives the original member session, repository and ownership witnesses.
+`land-verdict` is an explicit passing verdict using that original receipt;
+ordinary `verdict` with `pass:false` still returns findings without claiming
+qualification. [Qualified landing](agent-teams.md) describes the local-only
+freshness and member-reported gate boundary. Neither operation creates a PR,
+updates a Git ref or grants the coordinator merge authority.
 
 Live-team edits use the same receipt and revision rules below. `add-member`
 chooses a role from the team's pinned catalog and reserves a new, never reused
