@@ -1026,7 +1026,9 @@ pub fn codex_inherited_history(
         || !valid_id(run)
         || !valid_id(conversation)
         || (before.is_some() && after.is_some())
-        || before.or(after).is_some_and(|cursor| cursor.is_empty() || cursor.len() > 2048)
+        || before
+            .or(after)
+            .is_some_and(|cursor| cursor.is_empty() || cursor.len() > 2048)
     {
         return Err(bad("Invalid inherited activity target"));
     }
@@ -1041,16 +1043,28 @@ pub fn codex_inherited_history(
         request_id: None,
     };
     let bytes = output(limited(hgs, &invocation, 1 << 20)?)?;
-    let page: Value = serde_json::from_slice(&bytes).map_err(|_| invalid("invalid inherited activity page"))?;
-    if page["request_id"] != request_id || page["name"] != name
-        || page["run_id"] != run || page["conversation_id"] != conversation
-        || !page["events"].as_array().is_some_and(|rows| rows.len() <= 100 && rows.iter().all(|row| {
-            row["type"] == "Inherited" && row["history_cursor"].as_str().is_some_and(|cursor| !cursor.is_empty() && cursor.len() <= 2048)
-        }))
+    let page: Value =
+        serde_json::from_slice(&bytes).map_err(|_| invalid("invalid inherited activity page"))?;
+    if page["request_id"] != request_id
+        || page["name"] != name
+        || page["run_id"] != run
+        || page["conversation_id"] != conversation
+        || !page["events"].as_array().is_some_and(|rows| {
+            rows.len() <= 100
+                && rows.iter().all(|row| {
+                    row["type"] == "Inherited"
+                        && row["history_cursor"]
+                            .as_str()
+                            .is_some_and(|cursor| !cursor.is_empty() && cursor.len() <= 2048)
+                })
+        })
         || !page["source_status"].is_object()
         || !page["has_more_before"].is_boolean()
         || !page["has_more_after"].is_boolean()
-        || (page["has_more_before"] == true && !page["next_before"].as_str().is_some_and(|cursor| !cursor.is_empty() && cursor.len() <= 2048))
+        || (page["has_more_before"] == true
+            && !page["next_before"]
+                .as_str()
+                .is_some_and(|cursor| !cursor.is_empty() && cursor.len() <= 2048))
     {
         return Err(invalid("unexpected inherited activity target or page"));
     }
