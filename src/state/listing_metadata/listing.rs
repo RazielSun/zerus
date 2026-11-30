@@ -67,7 +67,7 @@ pub(crate) fn retry(
             Err(error)
                 if query.is_some_and(|query| !query.paged)
                     && Instant::now() + BACKOFF < retry_until
-                    && (error.is::<PublicationPending>() || sqlite_busy(&error)) =>
+                    && publication_pending(&error) =>
             {
                 std::thread::sleep(BACKOFF);
                 if Instant::now() >= retry_until {

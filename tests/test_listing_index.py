@@ -442,7 +442,7 @@ class ListingIndex(unittest.TestCase):
         self.assertEqual(command.returncode, 0, stderr)
         self.assertEqual(json.loads(stdout)["sessions"], [])
 
-    def test_indexed_watch_cold_coverage_never_publishes_an_empty_complete_catalog(self):
+    def test_indexed_watch_cold_coverage_keeps_one_stream_until_the_first_complete_catalog(self):
         from test_watch import Stream
 
         for n in range(2):self.saved(n)
@@ -451,14 +451,33 @@ class ListingIndex(unittest.TestCase):
         with lock.open('rb') as gate:
             fcntl.flock(gate,fcntl.LOCK_EX)
             stream=Stream(self,executable=HGS)
-            error=stream.next(lambda frame:frame['t']=='error',timeout=10)
-            self.assertEqual(error['code'],'listing_failed')
-            stream.quiet(lambda frame:frame['t']=='snapshot' and frame['topic']=='catalog',.5)
+            self.assertEqual(stream.next()['t'], 'hello')
+            stream.quiet(lambda frame:frame.get('topic')=='catalog' and frame['t'] in ('error','snapshot'),.5)
             fcntl.flock(gate,fcntl.LOCK_UN)
         frames,rows=self.watch_snapshot(stream)
         self.assertTrue(frames[-1]['last'])
         self.assertEqual({item['row']['name'] for item in rows},{f'codex/example/session-{n:04}' for n in range(2)})
+        self.assertFalse(any(frame['t']=='error' and frame.get('topic')=='catalog' for frame in stream.seen))
         self.assertEqual(stream.close(),0)
+
+    def test_indexed_watch_reports_a_broken_cache_and_honors_explicit_disable(self):
+        from test_watch import Stream
+
+        record, _ = self.saved(1)
+        directory = self.state / 'listing-metadata'
+        directory.mkdir(mode=0o700)
+        enabled = directory / 'enabled'
+        enabled.write_text('1\n')
+        enabled.chmod(0o600)
+        (directory / 'certified').touch(mode=0o600)
+        stream = Stream(self, executable=HGS)
+        failure = stream.next(lambda frame: frame['t'] == 'error')
+        self.assertEqual((failure['code'], failure['topic']), ('listing_failed', 'catalog'))
+        self.assertFalse(any(frame['t'] == 'snapshot' for frame in stream.seen))
+        self.assertEqual(self.call('listing-index', 'disable', '--json').returncode, 0)
+        _, rows = self.watch_snapshot(stream)
+        self.assertEqual([item['row']['name'] for item in rows], [record['name']])
+        self.assertEqual(stream.close(), 0)
 
     def test_resident_worker_keeps_large_incremental_seed_copy_bounded_and_live(self):
         sources=[]

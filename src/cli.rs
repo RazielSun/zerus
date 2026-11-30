@@ -2964,15 +2964,12 @@ pub(crate) fn local_status_counts(_config: &Config) -> Result<Value> {
 // This rank rides only the internal page rows. The complete catalog strips it.
 const WATCH_TERMINAL_RANK: &str = "_watch_terminal_rank";
 
-pub(crate) fn local_indexed_listing(config: &Config) -> Result<(Value, i64)> {
+pub(crate) fn local_indexed_listing(config: &Config) -> anyhow::Result<(Value, i64)> {
     const MAX_PAGES: usize = 4096;
     const MAX_BYTES: usize = 512 << 20;
     let root = state::watch_source::state_root();
-    let reader = state::ListingReader::open_certified(&root)
-        .map_err(|error| Error::new(1, state::listing_public_error(&error)))?;
-    let revision = reader
-        .revision()
-        .map_err(|error| Error::new(1, state::listing_public_error(&error)))?;
+    let reader = state::ListingReader::open_certified(&root)?;
+    let revision = reader.revision()?;
     let launches = state::launches::Evidence::read();
     let terminal_listing = terminal().listing().map_err(|error| Error::new(1, error))?;
     let mut cursor = None;
@@ -2992,25 +2989,24 @@ pub(crate) fn local_indexed_listing(config: &Config) -> Result<(Value, i64)> {
             counts: false,
             watch: true,
         };
-        let mut page = local_json_archives_with(config, false, Some(&query), Some(&terminal_listing))?;
+        let replies = state::ListingReplies::default();
+        let mut page = state::retry_ordinary_listing(Some(&query), |until| {
+            local_json_archives_attempt(config, false, Some(&query), until, &replies, Some(&terminal_listing))
+        })?;
         let next = page["listing_page"]["next_cursor"].as_str().map(str::to_owned);
         if page["listing_page"]["coverage"] != "ready"
             || page["listing_page"]["complete"] != next.is_none()
         {
-            return Err(Error::new(1, "Session listing returned an incomplete replacement"));
+            anyhow::bail!("Session listing returned an incomplete replacement");
         }
         let rows = page["sessions"]
             .as_array_mut()
             .map(std::mem::take)
-            .ok_or_else(|| Error::new(1, "Invalid indexed session listing"))?;
+            .ok_or_else(|| anyhow::anyhow!("Invalid indexed session listing"))?;
         let page_rows = rows.len();
-        bytes = bytes.saturating_add(
-            serde_json::to_vec(&rows)
-                .map_err(|error| Error::new(1, error.to_string()))?
-                .len(),
-        );
+        bytes = bytes.saturating_add(serde_json::to_vec(&rows)?.len());
         if bytes > MAX_BYTES {
-            return Err(Error::new(1, "Indexed watch listing exceeds its 512-MiB bound"));
+            anyhow::bail!("Indexed watch listing exceeds its 512-MiB bound");
         }
         let page_meta = page.as_object_mut().unwrap();
         issues_truncated |= page_meta.remove("session_issues_truncated") == Some(Value::Bool(true));
@@ -3068,21 +3064,20 @@ pub(crate) fn local_indexed_listing(config: &Config) -> Result<(Value, i64)> {
             }
         }
     }
-    Err(Error::new(1, "Indexed watch listing exceeds its 4096-page bound"))
+    anyhow::bail!("Indexed watch listing exceeds its 4096-page bound")
 }
 
 fn local_json_archives(config: &Config, archives: bool) -> Result<Value> {
-    local_json_archives_with(config, archives, None, None)
+    local_json_archives_with(config, archives, None)
 }
 fn local_json_archives_with(
     config: &Config,
     archives: bool,
     ordinary: Option<&state::ListingQuery>,
-    watch_terminal: Option<&state::backend::Listing>,
 ) -> Result<Value> {
     let replies = state::ListingReplies::default();
     state::retry_ordinary_listing(ordinary, |until| {
-        local_json_archives_attempt(config, archives, ordinary, until, &replies, watch_terminal)
+        local_json_archives_attempt(config, archives, ordinary, until, &replies, None)
     })
     .map_err(|error| match error.downcast::<Error>() {
         Ok(error) => error,
@@ -3168,8 +3163,7 @@ fn local_list(config: &Config) -> Result<()> {
         return Ok(());
     }
     if cfg!(target_os = "linux") {
-        let value =
-            local_json_archives_with(config, false, Some(&state::ListingQuery::default()), None)?;
+        let value = local_json_archives_with(config, false, Some(&state::ListingQuery::default()))?;
         let native = terminal()
             .attached_counts()
             .map_err(|error| Error::new(1, error))?;
@@ -3255,7 +3249,7 @@ fn list(config: &Config, args: &[String], global_dry: bool) -> Result<i32> {
             watch: false,
         };
         let local = if cfg!(target_os = "linux") {
-            local_json_archives_with(config, archives, Some(&query), None)?
+            local_json_archives_with(config, archives, Some(&query))?
         } else {
             if paged {
                 return Err(Error::new(

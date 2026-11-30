@@ -534,10 +534,10 @@ impl<'a> Watch<'a> {
         self.refresh_due = None;
         // The structure is taken first: a change during the listing lists again.
         self.structure = source::structure_now().ok();
-        let result = if self.indexed {
+        let result: anyhow::Result<_> = if self.indexed {
             crate::cli::local_indexed_listing(self.config).map(|(listing, revision)| (listing, Some(revision)))
         } else {
-            crate::cli::local_listing(self.config).map(|listing| (listing, None))
+            crate::cli::local_listing(self.config).map(|listing| (listing, None)).map_err(Into::into)
         };
         match result {
             Ok((listing, revision)) => {
@@ -551,7 +551,18 @@ impl<'a> Watch<'a> {
                     self.source_revision = revision;
                 }
             }
-            Err(error) => self.out.failure("listing_failed", &error.message, Some(topic::CATALOG), None),
+            Err(error) if self.indexed && crate::state::listing_publication_pending(&error) => {
+                // Expected index preparation does not invalidate a stream.
+                // The first complete snapshot still waits for ready coverage.
+                crate::state::repair_listing_watch(&self.root);
+                self.listing_cost = now.elapsed();
+                self.schedule(now + DEBOUNCE);
+                return;
+            }
+            Err(error) => {
+                let message = crate::state::listing_public_error(&error);
+                self.out.failure("listing_failed", &message, Some(topic::CATALOG), None);
+            }
         }
         self.listing_cost = now.elapsed();
     }

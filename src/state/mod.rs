@@ -99,8 +99,8 @@ mod listing_metadata;
 pub(crate) use journal::ListingReplies;
 pub(crate) use listing_metadata::control::MARKER as LISTING_METADATA_MARKER;
 pub(crate) use listing_metadata::{
-    repair_watch as repair_listing_watch, watch_enabled as listing_watch_enabled, ListingReader,
-    RevisionGap, DISPLAY_ISSUE_LIMIT,
+    publication_pending as listing_publication_pending, repair_watch as repair_listing_watch,
+    watch_enabled as listing_watch_enabled, ListingReader, RevisionGap, DISPLAY_ISSUE_LIMIT,
 };
 pub(crate) use listing_metadata::listing::retry as retry_ordinary_listing;
 pub(crate) use listing_metadata::public_index_error as listing_public_error;

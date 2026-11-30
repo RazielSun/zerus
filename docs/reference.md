@@ -10206,8 +10206,9 @@ gives `replaced` (the name lists under a new run), `archived`, `forgotten` or
 generation and revision/tombstone pages instead of preloading every binding
 identity or rescanning binding directories on each pulse. A rebuild retains the
 prior complete catalog, and no replacement page has `last: true` before the new
-catalog is complete. Explicit disable uses the legacy watch path; enabled stale
-or unavailable coverage never falls back to whole-record rescue. The listing's
+catalog is complete. While a publication is pending, watch keeps the stream
+open for the complete catalog. Explicit disable uses the legacy watch path.
+Enabled stale or unavailable coverage never falls back to whole-record rescue. The listing's
 other fields arrive as one `catalog.meta` snapshot: at
 once when a lasting field changes, and at most every 10 s when only `metrics` or
 `desktop_presence` changed. Archives stay outside the stream; page them with

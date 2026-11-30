@@ -50,6 +50,10 @@ fn sqlite_busy(error: &anyhow::Error) -> bool {
     )
 }
 
+pub(crate) fn publication_pending(error: &anyhow::Error) -> bool {
+    error.is::<PublicationPending>() || sqlite_busy(error)
+}
+
 pub(super) fn observation_epoch(root: &Path) -> Option<String> {
     if !enabled(root) {
         return None;
