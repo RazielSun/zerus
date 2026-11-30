@@ -3036,6 +3036,16 @@ pub(crate) fn local_indexed_listing(config: &Config) -> anyhow::Result<(Value, i
             None => {
                 let mut result = result.expect("one indexed page is always present");
                 result.as_object_mut().unwrap().remove("listing_page");
+                let unclaimed = state::watch_source::UNCLAIMED_TERMINAL;
+                let claimed: std::collections::BTreeSet<_> = sessions
+                    .iter()
+                    .filter(|row| row[unclaimed] != true)
+                    .filter_map(|row| row[WATCH_TERMINAL_RANK].as_u64())
+                    .collect();
+                sessions.retain(|row| {
+                    row[unclaimed] != true
+                        || row[WATCH_TERMINAL_RANK].as_u64().is_none_or(|rank| !claimed.contains(&rank))
+                });
                 // Canonical watch visits the terminal roster, saved local
                 // bindings, DeepSeek and OpenCode in that order. Page order
                 // within each group stays stable.
@@ -3051,6 +3061,10 @@ pub(crate) fn local_indexed_listing(config: &Config) -> anyhow::Result<(Value, i
                 });
                 for row in sessions.iter_mut().filter_map(Value::as_object_mut) {
                     row.remove(WATCH_TERMINAL_RANK);
+                    row.remove(unclaimed);
+                }
+                if sessions.iter().any(|row| row["parent"].is_object()) {
+                    state::parent_link::decorate(&mut sessions);
                 }
                 cut.verify(&root)?;
                 let ended = launches.ended(&sessions);
