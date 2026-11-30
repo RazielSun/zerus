@@ -170,6 +170,14 @@ fn scan_with_bindings(root: &Path, bindings: bool) -> Scan {
             scan.global.add(&path, &metadata);
         }
     }
+    // Account marks decorate every row for a profile and live under config,
+    // outside the state root and its listing revision feed.
+    if let Some(home) = crate::platform::home() {
+        let path = crate::config::config_dir(&home).join(crate::accounts::marks::FILE);
+        if let Ok(metadata) = fs::symlink_metadata(&path) {
+            scan.global.add(&path, &metadata);
+        }
+    }
     // The service ledger is read once per scan, never once per session.
     // Only a failure revision changes this stamp; ordinary desktop writes do not.
     if let Some(revision) = crate::state::question_route_outcomes::Reader::at(root).and_then(|r| r.revision()) {
