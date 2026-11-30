@@ -383,6 +383,8 @@ struct Watch<'a> {
     listing_due: Option<Instant>,
     listed_at: Option<Instant>,
     listing_cost: Duration,
+    full_emit_pending: bool,
+    full_observed_at: Option<Instant>,
     listing_counters: Option<ListingCounters>,
     // The catalog's applied cut, independent of the revision poll cursor.
     applied_cut: Option<crate::state::WatchCut>,
@@ -456,6 +458,8 @@ impl<'a> Watch<'a> {
             listing_due: None,
             listed_at: None,
             listing_cost: Duration::ZERO,
+            full_emit_pending: false,
+            full_observed_at: None,
             listing_counters: std::env::var_os("ZERUS_WATCH_PROFILE")
                 .map(|_| ListingCounters::default()),
             applied_cut: None,
@@ -589,6 +593,7 @@ impl<'a> Watch<'a> {
                 self.meta = meta;
                 self.listed = true;
                 self.pending = true;
+                self.full_emit_pending = true;
                 if let Some(cut) = &cut {
                     self.source_revision = cut.revision();
                 }
@@ -624,6 +629,7 @@ impl<'a> Watch<'a> {
             }
         }
         self.listing_cost = now.elapsed();
+        self.full_observed_at = Some(Instant::now());
     }
 
     /// Derives again the rows whose inputs changed since they were listed; a
@@ -770,6 +776,11 @@ impl<'a> Watch<'a> {
         self.pending = false;
         self.changed_slot = None;
         self.follow_catalog(&removed);
+        if std::mem::take(&mut self.full_emit_pending) {
+            // Frame assembly is part of the full observation. On a large
+            // catalog it can outlast the safety interval by itself.
+            self.full_observed_at = Some(Instant::now());
+        }
     }
 
     fn item(&self, index: usize) -> Value {
@@ -1202,7 +1213,7 @@ impl<'a> Watch<'a> {
         if self.probed_at.is_none_or(|at| now >= at + PROBE) {
             self.probe(now);
         }
-        if self.listed_at.is_none_or(|at| now >= at + self.listing_cost + FULL) {
+        if !self.full_emit_pending && self.full_observed_at.or(self.listed_at).is_none_or(|at| now >= at + FULL) {
             self.schedule(now, "safety_interval");
         }
         self.activity(now);
