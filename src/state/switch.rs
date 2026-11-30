@@ -229,10 +229,11 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
                 let started = match fork::start_in_account(name, &tag, archive.as_deref(), string(&record, "run_id"), conversation, account) {
                     Ok(started) => started,
                     Err(error) => {
-                        // This copy is the switch's own; a retry must not be
-                        // refused by a leftover "different copy" in the target
-                        // account. Remove it on the failed launch.
-                        let _ = std::fs::remove_file(&copied);
+                        // Remove only this switch's own copy, never a
+                        // pre-existing destination or a replacement that
+                        // arrived after the copy. A retry must not be refused
+                        // by a leftover "different copy" in the target account.
+                        copied.remove_own();
                         return Err(fail(error));
                     }
                 };

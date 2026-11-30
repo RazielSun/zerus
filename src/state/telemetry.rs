@@ -69,6 +69,7 @@ pub(super) fn work_remains(record: &Value) -> bool {
         || record["subagents"].as_object().is_some_and(|children| {
             children.values().any(|child| child_working(record, child))
         })
+        || super::processes::any_live(record)
 }
 
 /// Ready as the listing reports it: the saved activity is idle and no work
@@ -489,7 +490,7 @@ mod tests {
             "payload":{"type":"task_complete","turn_id":"failed-turn","message":"You've hit your usage limit",
                 "error":{"message":"You've hit your usage limit"}}});
         std::fs::write(&path, format!("{header}\n{failure}\n")).unwrap();
-        let mut record = json!({"agent":"codex","conversation_id":conversation,"transcript":path,
+        let record = json!({"agent":"codex","conversation_id":conversation,"transcript":path,
             "turn_started":90.0,"last_main_progress_at":90.0,"phase":"error","activity":"attention",
             "main_done":true,"active_tools":{},"subagents":{}});
         assert!(provider_errors::completed_failure(&record));
@@ -505,5 +506,13 @@ mod tests {
         busy["last_main_progress_at"] = json!(101.0);
         assert!(!settled(&busy));
         assert!(!lifecycle::pausable(&busy, || false));
+        // A live background shell job keeps the session from Ready even after
+        // a completed failure; the action gate must wait for it.
+        let mut background = record.clone();
+        background["shell_jobs"] =
+            json!({"j":{"status":"running","source":"hooks","background":true,"observed":true}});
+        assert!(!failed_turn_settled(&background));
+        assert!(!settled(&background));
+        assert!(!lifecycle::pausable(&background, || false));
     }
 }

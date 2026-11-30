@@ -303,12 +303,41 @@ fn check_until(record: &Value, target_home: &Path, until: Instant) -> Result<Adm
     }))
 }
 
-pub(in crate::state) fn copy(prepared: &Prepared) -> Result<PathBuf> {
+pub(in crate::state) fn copy(prepared: &Prepared) -> Result<Copy> {
     copy_prepared(prepared, |_| Ok(()), |_| Ok(()))
 }
 
+/// The copied conversation in the target account, with the evidence needed to
+/// undo only this switch's own copy. `created` is false when the destination
+/// already existed at preflight (a pre-existing copy is never removed), and
+/// `identity` is the exact object published, so a replacement is never removed.
+#[derive(Debug)]
+pub(in crate::state) struct Copy {
+    pub path: PathBuf,
+    created: bool,
+    identity: Stamp,
+}
+
+impl Copy {
+    /// Remove only the copy this switch itself created, never a pre-existing
+    /// destination or a replacement that arrived after the copy.
+    pub(in crate::state) fn remove_own(self) {
+        if !self.created {
+            return;
+        }
+        let until = Instant::now() + IO_TIME;
+        let Ok((_, stamp)) = regular(&self.path, until) else {
+            return;
+        };
+        if stamp != self.identity {
+            return;
+        }
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 #[cfg(test)]
-fn copy_checked(record: &Value, target_home: &Path) -> Result<PathBuf> {
+fn copy_checked(record: &Value, target_home: &Path) -> Result<Copy> {
     copy_before_publish(record, target_home, |_| Ok(()))
 }
 
@@ -317,7 +346,7 @@ fn copy_before_publish(
     record: &Value,
     target_home: &Path,
     before_publish: impl FnOnce(&Path) -> Result<()>,
-) -> Result<PathBuf> {
+) -> Result<Copy> {
     match check(record, target_home)? {
         Admission::Ready(prepared) => copy_prepared(&prepared, before_publish, |_| Ok(())),
         Admission::Unavailable(reason) => Err(reason.into()),
@@ -328,7 +357,7 @@ fn copy_prepared(
     prepared: &Prepared,
     before_publish: impl FnOnce(&Path) -> Result<()>,
     before_verify: impl FnOnce(&Path) -> Result<()>,
-) -> Result<PathBuf> {
+) -> Result<Copy> {
     let until = Instant::now() + IO_TIME;
     let source = &prepared.source;
     let target = &prepared.target;
@@ -404,7 +433,11 @@ fn copy_prepared(
     drop(retained);
 
     time_left(until)?;
-    Ok(target.clone())
+    Ok(Copy {
+        path: target.clone(),
+        created: prepared.destination.is_none(),
+        identity: expected,
+    })
 }
 
 #[cfg(test)]
@@ -656,10 +689,11 @@ mod tests {
             json!({"agent":"claude","conversation_id":"c1","launch_dir":"/w","transcript":source});
         let next = root.path().join("next");
         let copied = copy_checked(&record, &next).unwrap();
-        assert_eq!(copied, next.join("projects/-w/c1.jsonl"));
-        assert_eq!(std::fs::read(&copied).unwrap(), b"{\"turn\":1}\n");
-        assert_eq!(copy_checked(&record, &next).unwrap(), copied);
-        std::fs::write(&copied, "{\"turn\":2}\n").unwrap();
+        assert_eq!(copied.path, next.join("projects/-w/c1.jsonl"));
+        assert!(copied.created);
+        assert_eq!(std::fs::read(&copied.path).unwrap(), b"{\"turn\":1}\n");
+        assert_eq!(copy_checked(&record, &next).unwrap().path, copied.path);
+        std::fs::write(&copied.path, "{\"turn\":2}\n").unwrap();
         assert_eq!(
             check(&record, &next).unwrap_err(),
             "the target account already has a different copy of this conversation"
@@ -680,5 +714,36 @@ mod tests {
             copy_checked(&same, &home).unwrap_err(),
             "the conversation already belongs to this account"
         );
+    }
+
+    #[test]
+    fn remove_own_removes_only_this_switchs_fresh_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("work/c1.jsonl");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, "{\"turn\":1}\n").unwrap();
+        let record =
+            json!({"agent":"claude","conversation_id":"c1","launch_dir":"/w","transcript":source});
+        let next = root.path().join("next");
+        // A fresh copy is removed.
+        let created = copy_checked(&record, &next).unwrap();
+        assert!(created.created);
+        let created_path = created.path.clone();
+        created.remove_own();
+        assert!(!created_path.exists());
+        // A pre-existing (already matching) destination is left in place.
+        let preexisting = copy_checked(&record, &next).unwrap();
+        assert!(preexisting.created);
+        let preexisting_path = preexisting.path.clone();
+        let reused = copy_checked(&record, &next).unwrap();
+        assert!(!reused.created);
+        reused.remove_own();
+        assert!(preexisting_path.exists());
+        // A replacement written after the copy is never removed.
+        let fresh = copy_checked(&record, &next).unwrap();
+        let fresh_path = fresh.path.clone();
+        std::fs::write(&fresh_path, "replacement").unwrap();
+        fresh.remove_own();
+        assert_eq!(std::fs::read(&fresh_path).unwrap(), b"replacement");
     }
 }

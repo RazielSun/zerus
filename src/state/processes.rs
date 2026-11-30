@@ -73,6 +73,21 @@ fn active(job: &Value) -> bool {
         "starting" | "approval" | "running" | "stopping" | "unknown"
     )
 }
+
+/// A live shell or native job still holds this session in the Background
+/// state. Idle-only actions must wait for it exactly as the listing's
+/// `active_count`/`live_count` do; a `process_tree` source is live by
+/// presence, any other source by its running status.
+pub(super) fn any_live(record: &Value) -> bool {
+    let jobs: Jobs = serde_json::from_value(record["shell_jobs"].clone()).unwrap_or_default();
+    jobs.values().any(|job| {
+        string(job, "source") == "process_tree"
+            || matches!(
+                string(job, "status"),
+                "starting" | "approval" | "running" | "stopping"
+            )
+    })
+}
 fn new_job(record: &Value, owner: &str, call: &str, command: &str, at: f64) -> Value {
     let provider =
         record["subagents"][owner]
