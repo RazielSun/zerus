@@ -218,14 +218,16 @@ pub(in crate::state) fn entry() -> Result<i32> {
                     }));
                 }
                 Err(error) => {
-                    let busy = sqlite_busy(&error);
-                    if last_state != "unavailable" || !busy {
+                    // The writer gate can clear after maintain_shared tried
+                    // it, leaving the first Certified step waiting on Shared.
+                    let pending = publication_pending(&error);
+                    if last_state != "unavailable" || !pending {
                         gap_at(&root.path, index);
                         status(&root.path, index, "unavailable", &public_index_error(&error));
                     }
                     last_state = "unavailable".into();
                     work = None;
-                    thread::sleep(Duration::from_millis(if busy { 20 } else { 2000 }));
+                    thread::sleep(Duration::from_millis(if pending { 20 } else { 2000 }));
                 }
             }
         }
