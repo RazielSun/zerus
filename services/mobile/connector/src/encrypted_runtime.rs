@@ -1046,18 +1046,23 @@ pub async fn run<N: Native + 'static>(
         authorization: tokio::sync::Mutex::new(()),
         native_edits_slot,
     };
-    let requests = async {
+    // Box the large request/heartbeat/monitor futures so their state lives on
+    // the heap; the Windows main thread reserves only 1 MiB of stack.
+    let requests = Box::pin(async {
         let result = engine.requests().await;
         connector.stopping.set();
         result
-    };
-    let heartbeat = runtime::until_stopped(&connector.stopping, async {
-        let result = engine.heartbeats().await;
-        connector.stopping.set();
-        result
     });
+    let heartbeat = runtime::until_stopped(
+        &connector.stopping,
+        Box::pin(async {
+            let result = engine.heartbeats().await;
+            connector.stopping.set();
+            result
+        }),
+    );
     let work = future::join(heartbeat, requests);
-    let monitors = async {
+    let monitors = Box::pin(async {
         let signal = async {
             signals.await;
             connector.stopping.set();
@@ -1066,14 +1071,13 @@ pub async fn run<N: Native + 'static>(
             crate::workspace_lifecycle::monitor(&connector.stopping, &state_dir, &generation);
         let _ = future::select(std::pin::pin!(signal), std::pin::pin!(control)).await;
         connector.stopping.set();
+    });
+    let (heartbeat, requests) = match future::select(std::pin::pin!(work), monitors).await {
+        Either::Left((result, _)) => result,
+        // Stop closes admission and cancels polling. It must not drop a
+        // native mutation or release its journal before its outcome settles.
+        Either::Right(((), work)) => work.await,
     };
-    let (heartbeat, requests) =
-        match future::select(std::pin::pin!(work), std::pin::pin!(monitors)).await {
-            Either::Left((result, _)) => result,
-            // Stop closes admission and cancels polling. It must not drop a
-            // native mutation or release its journal before its outcome settles.
-            Either::Right(((), work)) => work.await,
-        };
     match (heartbeat, requests) {
         (Some(Err(Failure::Fatal(_))), _) | (_, Err(Failure::Fatal(_))) => {
             runtime::log("ERROR", crate::JOURNAL_FAILURE);
