@@ -128,15 +128,19 @@ pub(super) fn read(record: &Value) -> Result<Vec<Value>> {
     })
 }
 
-pub(super) fn read_activity(record: &Value) -> Result<Vec<Value>> {
+fn read_activity(record: &Value) -> Result<Vec<Value>> {
+    recent(record).map(|(rows, _)| rows)
+}
+
+pub(super) fn recent(record: &Value) -> Result<(Vec<Value>, bool)> {
     if string(record, "agent") == "kimi" {
-        return kimi_messages::read(record);
+        return kimi_messages::read(record).map(|rows| (rows, false));
     }
     let Some((agent, id, path)) = transcript(record) else {
-        return Ok(vec![]);
+        return Ok((vec![], false));
     };
-    let mut file = File::open(path).map_err(|e| e.to_string())?;
-    first_line(&mut file, agent, id)?;
+    let mut file = File::open(&path).map_err(|e| e.to_string())?;
+    let first = first_line(&mut file, agent, id)?;
     let offset = file
         .metadata()
         .map_err(|e| e.to_string())?
@@ -149,7 +153,8 @@ pub(super) fn read_activity(record: &Value) -> Result<Vec<Value>> {
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
     let mut messages: Vec<Value> = Vec::new();
-    let since = own_since(record);
+    let chain = codex_fork_history::chain(record, &path, &first);
+    let since = if chain.paginated { 0.0 } else { own_since(record) };
     for (index, line) in bytes.split_inclusive(|b| *b == b'\n').enumerate() {
         if (offset > 0 && index == 0) || line.len() > LINE_BYTES || !line.ends_with(b"\n") {
             continue;
@@ -158,6 +163,17 @@ pub(super) fn read_activity(record: &Value) -> Result<Vec<Value>> {
             if own(&message, since) && !repeated(&messages, &message) {
                 messages.push(message);
             }
+        }
+    }
+    let mut unavailable = chain.unavailable;
+    let mut budget = 8 * 1024 * 1024;
+    for mut source in chain.sources {
+        match inherited_tail(&mut source, &mut budget) {
+            Ok((rows, available)) => {
+                unavailable |= !available;
+                messages.extend(rows);
+            }
+            Err(_) => unavailable = true,
         }
     }
     messages.sort_by(|a,b|a["at"].as_f64().unwrap_or(0.).total_cmp(&b["at"].as_f64().unwrap_or(0.)));
@@ -175,7 +191,49 @@ pub(super) fn read_activity(record: &Value) -> Result<Vec<Value>> {
         *count <= 100
     });
     messages.reverse();
-    Ok(messages)
+    Ok((messages, unavailable))
+}
+
+fn inherited_tail(source: &mut codex_fork_history::Source, budget: &mut u64) -> Result<(Vec<Value>, bool)> {
+    use codex_fork_history::End;
+    let start = match source.end {
+        End::Bytes(_) => source.len.saturating_sub(*budget),
+        End::Rows(_) => 0,
+    };
+    let mut skip = false;
+    if start > 0 {
+        source.file.seek(SeekFrom::Start(start - 1)).map_err(|_| codex_fork_history::NOTICE)?;
+        let mut previous = [0];
+        source.file.read_exact(&mut previous).map_err(|_| codex_fork_history::NOTICE)?;
+        skip = previous != [b'\n'];
+    }
+    source.file.seek(SeekFrom::Start(start)).map_err(|_| codex_fork_history::NOTICE)?;
+    let mut bytes = Vec::new();
+    (&mut source.file).take((*budget).min(source.len - start)).read_to_end(&mut bytes)
+        .map_err(|_| codex_fork_history::NOTICE)?;
+    *budget -= bytes.len() as u64;
+    let mut offset = start;
+    let mut rows = Vec::new();
+    let mut remaining = match source.end { End::Rows(end) => end, End::Bytes(_) => u64::MAX };
+    for part in bytes.split_inclusive(|byte| *byte == b'\n') {
+        if remaining == 0 || !part.ends_with(b"\n") {
+            break;
+        }
+        let position = offset;
+        offset += part.len() as u64;
+        remaining -= 1;
+        if std::mem::take(&mut skip) || part.len() > LINE_BYTES {
+            continue;
+        }
+        let Ok(value) = serde_json::from_slice(part) else { continue };
+        if let Some((mut row, _)) = search::provider_event("codex", &value) {
+            if !repeated(&rows, &row) {
+                source.mark(&mut row, position);
+                rows.push(row);
+            }
+        }
+    }
+    Ok((rows, match source.end { End::Rows(_) => remaining == 0, End::Bytes(_) => *budget > 0 || offset == source.len }))
 }
 
 /// What a [`Tail`] read found.
@@ -218,7 +276,10 @@ impl Tail {
         let (agent, id, path) = transcript(record)?;
         let identity = crate::platform::file_identity(&path)?;
         let mut file = File::open(&path).ok()?;
-        let head: [u8; 32] = Sha256::digest(first_line(&mut file, agent, id).ok()?).into();
+        let first = first_line(&mut file, agent, id).ok()?;
+        let head: [u8; 32] = Sha256::digest(&first).into();
+        let paginated = agent == "codex" && serde_json::from_slice(&first)
+            .is_ok_and(|header| codex_fork_history::paginated(&header));
         let offset = file.metadata().ok()?.len();
         // Opened during a write, the rest of that line is skipped.
         let mut last = [0u8; 1];
@@ -236,7 +297,7 @@ impl Tail {
             partial: Vec::new(),
             skipping,
             recent: Vec::new(),
-            since: own_since(record),
+            since: if paginated { 0.0 } else { own_since(record) },
         })
     }
 

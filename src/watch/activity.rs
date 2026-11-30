@@ -100,6 +100,10 @@ impl Subscription {
 /// The stable ID of a provider message in `event` frames. A Claude prompt
 /// body uses its full pair so neither claim can replace the other in the queue.
 pub(super) fn message_id(message: &Value) -> String {
+    if message.get("inherited_from").is_some() && message["source"] == "codex_transcript" {
+        let text = |key| message[key].as_str().unwrap_or_default();
+        return format!("codex-inherited:{}:{}:{}", text("conversation_id"), text("inherited_type"), text("message_id"));
+    }
     if message["type"] == "UserMessageBody" && message["source"] == "claude_transcript" {
         let native = message["message_id"]
             .as_str()

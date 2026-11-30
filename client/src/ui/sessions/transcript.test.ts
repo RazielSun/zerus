@@ -13,6 +13,35 @@ const local = (status: "sending" | "error" | "sent", uncertain = false, extra: P
   ...extra,
 });
 
+it("keeps a pre-Switch Codex terminal send on its inherited parent row", () => {
+  const request = "78456006-9c7c-4ee9-bab7-893489a3a29a";
+  const parent = { run_id: "parent-run", conversation_id: "parent-conversation" };
+  const child = { run_id: "child-run", conversation_id: "child-conversation" };
+  const hook: ActivityEvent = { ...parent, type: "UserPromptSubmit", seq: 4, at: 100,
+    detail: "Before Switch", codex_terminal_request_id: request };
+  const sent = local("sent", false, { ...parent, id: request, text: hook.detail, submitted_at: 99 });
+  const projection = createTranscriptProjection();
+  expect(projection.build([hook], parent, [sent]).filter(item => item.kind === "user"))
+    .toMatchObject([{ id: `local-${request}`, body: "Before Switch" }]);
+  const inherited = { ...hook, inherited_from: "codex/example/parent" };
+  expect(projection.build([inherited], child, [sent]).filter(item => item.kind === "user"))
+    .toMatchObject([{ id: `local-${request}`, body: "Before Switch" }]);
+  const foreign = { ...sent, run_id: "different-parent-run" };
+  expect(createTranscriptProjection().build([inherited], child, [foreign]).filter(item => item.kind === "user"))
+    .toHaveLength(2);
+});
+
+it("displays inherited Codex prompts and keeps a reused native ID scoped to its thread", () => {
+  const source: ActivityEvent = { type: "UserPromptSubmit", at: 100, source: "codex_transcript",
+    inherited_from: "codex/example/parent", conversation_id: "parent", message_id: "reused", detail: "Parent prompt" };
+  const parentReply: ActivityEvent = { ...source, type: "AgentMessage", at: 101, detail: "Parent reply" };
+  const childReply: ActivityEvent = { ...parentReply, inherited_from: undefined, conversation_id: "child", at: 102, detail: "Child reply" };
+  const inherited = (event: ActivityEvent) => ({ ...event, inherited_type: event.type, type: "Inherited" });
+  expect(buildTranscript([], { provider_messages: [inherited(source), inherited(parentReply), childReply] }).filter(item => item.kind !== "context"))
+    .toMatchObject([{ kind: "user", body: "Parent prompt" }, { kind: "agent", body: "Parent reply" },
+      { kind: "agent", body: "Child reply" }]);
+});
+
 it("keeps Claude's queued file receipt across reload without matching equal native text", () => {
   const request = "78456006-9c7c-4ee9-bab7-893489a3a29a";
   const file = { request_id: request, index: 0, name: "changes.txt", mime: "text/plain", bytes: 12, reference: "[File #1]" };

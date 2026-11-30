@@ -8,6 +8,8 @@ use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 
+mod codex_inherited;
+
 const PUBLIC: &[&str] = &[
     "UserPromptSubmit",
     "UserPromptQueued",
@@ -315,7 +317,11 @@ fn original(event: &Value, stream: &str) -> Option<String> {
     } else {
         id.to_string()
     };
-    Some(format!("{stream}:{source}:{role}:native:{text}"))
+    Some(if stream == "inherited_provider" {
+        codex_fork_history::origin(event, &text, role)
+    } else {
+        format!("{stream}:{source}:{role}:native:{text}")
+    })
 }
 fn add(db: &Connection, canonical: &str, mut row: Value, stream: &str) -> Result<()> {
     if !PUBLIC.contains(&string(&row, "type"))
@@ -359,6 +365,10 @@ fn add(db: &Connection, canonical: &str, mut row: Value, stream: &str) -> Result
         "codex_client_id",
         "voice",
         "inherited_from",
+        "conversation_id",
+        "run_id",
+        "codex_terminal_request_id",
+        "message_text",
     ] {
         if let Some(v) = row.get(field) {
             public[field] = v.clone();
@@ -374,7 +384,7 @@ fn add(db: &Connection, canonical: &str, mut row: Value, stream: &str) -> Result
     let incoming = ["AgentMessage", "Stop"].contains(&string(&row, "type"));
     // A fork's inherited rows are read-only history: never incoming (read
     // marks) and never outgoing (voice and attachment matching).
-    let role = if stream == "inherited" {
+    let role = if matches!(stream, "inherited" | "inherited_provider") {
         "inherited"
     } else if incoming {
         "incoming"
@@ -394,7 +404,7 @@ fn add(db: &Connection, canonical: &str, mut row: Value, stream: &str) -> Result
         let owner: String = db.query_row("SELECT stream FROM messages WHERE id=?", [&id], |r| r.get(0))
             .map_err(|e| e.to_string())?;
         if (owner == "voice" && stream != "voice") || (owner == "attachment" && stream != "attachment") { return Ok(()); }
-        if stream == "provider" || stream == "attachment" || stream == "voice" {
+        if matches!(stream, "provider" | "attachment" | "voice") || (stream == "inherited" && owner == stream) {
             let old_body: String = db
                 .query_row(
                     "SELECT body FROM messages WHERE id=?",
@@ -422,7 +432,9 @@ fn add(db: &Connection, canonical: &str, mut row: Value, stream: &str) -> Result
                 // Repeated unchanged provider windows must not starve a sweep.
                 advance_voice_generation(db)?;
             }
-            queue(db, &id, at_of(&row))?;
+            if stream != "inherited" {
+                queue(db, &id, at_of(&row))?;
+            }
         }
         return Ok(());
     }
@@ -430,6 +442,9 @@ fn add(db: &Connection, canonical: &str, mut row: Value, stream: &str) -> Result
     let at = row["at"].as_f64().filter(|v| v.is_finite()).unwrap_or(0.);
     let ordinal = if stream == "journal" || stream == "inherited" {
         format!("0:{:020}", row["seq"].as_i64().unwrap_or(0))
+    } else if stream == "inherited_provider" {
+        let (thread, byte) = string(&row, "source_offset").split_once(':').ok_or("Missing inherited source position")?;
+        format!("1:{thread}:{:020}", byte.parse::<u64>().map_err(|e| e.to_string())?)
     } else if stream == "provider" {
         let offset = string(&row, "source_offset");
         let (file, byte) = offset.split_once(':').unwrap_or(("0", "0"));
@@ -473,7 +488,7 @@ fn add(db: &Connection, canonical: &str, mut row: Value, stream: &str) -> Result
     set(db, "bytes", &(used + cost).to_string())?;
     if stream != "voice" && role == "outgoing" { advance_voice_generation(db)?; }
     // Reconciliation matches a session's own rows; inherited rows never do.
-    if stream != "inherited" {
+    if !matches!(stream, "inherited" | "inherited_provider") {
         queue(db, &id, at)?;
     }
     Ok(())
@@ -516,7 +531,7 @@ fn paths(record: &Value) -> Result<Vec<PathBuf>> {
     }
     Ok(vec![path])
 }
-fn source_chunk(file: &mut File, budget: usize, extend_row: bool) -> Result<Vec<u8>> {
+fn source_chunk(file: &mut impl Read, budget: usize, extend_row: bool) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     (&mut *file).take(budget as u64).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     if extend_row && budget > 0 && bytes.len() == budget && !bytes.contains(&b'\n') {
@@ -532,6 +547,7 @@ fn sources(db: &Connection, parent: &Value, r: &Request, native: &Value) -> Resu
     }
     let mut descriptors = Vec::new();
     let mut files = Vec::new();
+    let mut paginated = false;
     for path in paths {
         let mut file = match File::open(&path) {
             Ok(file) => file,
@@ -551,6 +567,7 @@ fn sources(db: &Connection, parent: &Value, r: &Request, native: &Value) -> Resu
             {
                 return Err("Provider transcript identity mismatch".into());
             }
+            paginated = codex_fork_history::paginated(&first);
         }
         descriptors.push(json!([
             path,
@@ -575,6 +592,9 @@ fn sources(db: &Connection, parent: &Value, r: &Request, native: &Value) -> Resu
     set(db, "sources", &descriptor)?;
     let repair = get(db, "source_reader_version")?.as_deref() != Some(SOURCE_READER_VERSION)
         && get(db, "gap")?.as_deref() == Some("oversized_source_line");
+    // Older indexes could mistake these physically owned rows for copied
+    // history based on their timestamp. Replay through the existing aliases.
+    let replay_owned = paginated && get(db, "paginated_owned")?.is_none();
     let canonical = key(parent, r);
     let mut budget = BUDGET;
     let mut complete = true;
@@ -606,15 +626,15 @@ fn sources(db: &Connection, parent: &Value, r: &Request, native: &Value) -> Resu
         // old reader discarded oversized rows, including private tool noise.
         // Stable provenance makes replay idempotent; retain message IDs,
         // aliases and read sequences, and keep the head incomplete until EOF.
-        if repair {
+        if repair || replay_owned {
             offset = 0;
-            if number == 0 {
+            if repair && number == 0 {
                 db.execute("DELETE FROM meta WHERE key='gap'", []).map_err(|e| e.to_string())?;
             }
         }
         file.seek(SeekFrom::Start(offset))
             .map_err(|e| e.to_string())?;
-        let mut skipping = !repair && get(db, &format!("skip:{number}"))?.as_deref() == Some("1");
+        let mut skipping = !(repair || replay_owned) && get(db, &format!("skip:{number}"))?.as_deref() == Some("1");
         let bytes = source_chunk(&mut file, budget, !skipping)?;
         budget = budget.saturating_sub(bytes.len());
         let mut consumed = 0;
@@ -639,7 +659,7 @@ fn sources(db: &Connection, parent: &Value, r: &Request, native: &Value) -> Resu
                             {
                                 row["source_offset"] =
                                     json!(format!("{number}:{}", offset + consumed as u64));
-                                if !fork_copy(parent, &row) {
+                                if paginated || !fork_copy(parent, &row) {
                                     add(db, &canonical, row, "provider")?;
                                 }
                             }
@@ -670,7 +690,7 @@ fn sources(db: &Connection, parent: &Value, r: &Request, native: &Value) -> Resu
             }
             if let Some((mut row, _)) = search::provider_event(string(native, "agent"), &value) {
                 row["source_offset"] = json!(format!("{number}:{position}"));
-                if !fork_copy(parent, &row) {
+                if paginated || !fork_copy(parent, &row) {
                     add(db, &canonical, row, "provider")?;
                 }
             }
@@ -704,6 +724,9 @@ fn sources(db: &Connection, parent: &Value, r: &Request, native: &Value) -> Resu
         complete &= offset == len && !skipping;
     }
     set(db, "source_reader_version", SOURCE_READER_VERSION)?;
+    if paginated {
+        set(db, "paginated_owned", "1")?;
+    }
     Ok((
         complete,
         json!({"provider":if complete{"complete"}else if partial_final{"partial_final_line"}else{"indexing"}}),
@@ -779,11 +802,11 @@ fn fork_copy(parent: &Value, row: &Value) -> bool {
 /// public journal rows up to where the fork began, as rows of their own
 /// read-only stream marked `inherited_from`, at most 1000 per call across
 /// the whole lineage (read through the main-message index). They sort before
-/// the fork's own rows, never count as incoming for read marks, never match
-/// voice or attachments and are never queued for reconciliation. An index
+/// the fork's own rows, never count as incoming for read marks, and are
+/// excluded from the child's voice and attachment reconciliation. An index
 /// that had rows before gains them with one epoch reset, dropping the fork's
 /// own provider copies of that history. A child view inherits nothing.
-fn inherited(db: &Connection, parent: &Value, r: &Request, existed: bool) -> Result<bool> {
+fn inherited(db: &Connection, parent: &Value, r: &Request, existed: bool, paginated: bool) -> Result<bool> {
     let path = root().join("events.sqlite3");
     // DeepSeek and OpenCode forks carry their copied history natively.
     if r.agent_id.is_some()
@@ -833,7 +856,7 @@ fn inherited(db: &Connection, parent: &Value, r: &Request, existed: bool) -> Res
             .map_err(|e| e.to_string())?;
         if !rows.is_empty() && get(db, "inherited_added")?.is_none() {
             set(db, "inherited_added", "1")?;
-            if existed {
+            if existed && !paginated {
                 backfill(db, parent)?;
             }
         }
@@ -846,6 +869,7 @@ fn inherited(db: &Connection, parent: &Value, r: &Request, existed: bool) -> Res
             }
             row["seq"] = json!(seq);
             row["inherited_from"] = json!(journal::lineage_label(parent, name));
+            row["conversation_id"] = json!(conversation);
             add(db, &canonical, row, "inherited")?;
         }
         if let Some((seq, _)) = rows.last() {
@@ -1835,6 +1859,7 @@ fn public_row(db: &Connection, secret: &str, epoch: &str, complete: bool,
     // `inherited_type`: an app that does not know it drops the row (as it
     // drops any unknown type) instead of counting a source reply as unread.
     if value.get("inherited_from").is_some() {
+        attachments::join_inherited_codex(&mut value);
         value["inherited_type"] = value["type"].take();
         value["type"] = json!("Inherited");
     }
@@ -1964,7 +1989,7 @@ fn page(
     };
     Ok(
         json!({"history_epoch":epoch,"events":events,"next_before":if has_before{rows.first().map(|(id,at,ordinal,_,_)|cursor(&secret,&epoch,*at,ordinal,id))}else{None},"next_after":if has_after{rows.last().map(|(id,at,ordinal,_,_)|cursor(&secret,&epoch,*at,ordinal,id))}else{None},"has_more_before":has_before,"has_more_after":has_after,
-  "head":{"incoming_seq":total,"total_incoming":total,"complete":complete},"indexing":!complete&&get(db,"gap")?.is_none()&&(status["provider"]=="indexing"||status["provider"]=="source_reset"||status["journal"]=="indexing"||status["attachments"]=="indexing"||status["canonical"]=="indexing"||status["inherited"]=="indexing"),"truncated":detail_truncated||!complete,"source_status":status}),
+  "head":{"incoming_seq":total,"total_incoming":total,"complete":complete},"indexing":!complete&&get(db,"gap")?.is_none()&&(status["provider"]=="indexing"||status["provider"]=="source_reset"||status["journal"]=="indexing"||status["attachments"]=="indexing"||status["canonical"]=="indexing"||status["inherited"]=="indexing"||status["inherited_provider"]=="indexing"),"truncated":detail_truncated||!complete||status["notice"].is_string(),"source_status":status}),
     )
 }
 /// Opens the history index of `parent` in `directory` for a projection read,
@@ -2305,8 +2330,24 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     } else {
         journal(&db, &parent, &request)?
     };
-    let inherited_complete = inherited(&db, &parent, &request, existed)?;
+    let fork = if request.agent_id.is_none() {
+        codex_inherited::open(&native)?
+    } else {
+        codex_fork_history::Chain::default()
+    };
+    if (fork.unavailable || !fork.sources.is_empty()) && get(&db, "codex_inherited_journal")?.is_none() {
+        // Enrich existing journal rows in bounded batches through their
+        // original aliases, retaining their IDs and the published epoch.
+        db.execute("DELETE FROM meta WHERE key LIKE 'inherited:%'", []).map_err(|e| e.to_string())?;
+        set(&db, "codex_inherited_journal", "1")?;
+    }
+    let inherited_complete = inherited(&db, &parent, &request, existed, fork.paginated)?;
     status["inherited"] = json!(if inherited_complete {"complete"} else {"indexing"});
+    let inherited_provider_complete = if inherited_complete {
+        codex_inherited::index(&db, &parent, &request, fork, &mut status)?
+    } else {
+        false
+    };
     let receipts_complete = receipts(&db, &parent, &request)?;
     let voice_after = get(&db,"voice_seq")?.and_then(|seq|seq.parse::<i64>().ok()).unwrap_or(0);
     let (voice_rows,voice_seq,voice_complete) = voice::history_page(&parent,request.agent_id.as_deref(),voice_after)?;
@@ -2315,7 +2356,8 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     }
     set(&db,"voice_seq",&voice_seq.to_string())?;
     status["voice"] = json!(if voice_complete {"complete"} else {"indexing"});
-    let source_complete = provider_complete && journal_complete && inherited_complete && receipts_complete && voice_complete;
+    let source_complete = provider_complete && journal_complete && inherited_complete
+        && inherited_provider_complete && receipts_complete && voice_complete;
     status["projection_upgrade"] = advance_projection_upgrade(&db, &key(&parent, &request), &native)?;
     let upgrade_scan_done = advance_reconcile_upgrade(&db)?;
     let mut voice_reconcile_complete = false;

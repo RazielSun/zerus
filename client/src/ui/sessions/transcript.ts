@@ -699,7 +699,8 @@ export function mergeProvider(given: readonly ActivityEvent[], summary?: Record<
   const matchedStops = new Set<number>();
   const identities = new Set<string>();
   const seconds = new Map<number, number[]>();
-  const nativeKey = (e: ActivityEvent) => e.message_id ? `${e.source}:${e.type}:${e.message_id}` : "";
+  const nativeKey = (e: ActivityEvent) => e.message_id
+    ? `${e.inherited_from ? e.conversation_id ?? e.inherited_from : ""}:${e.source}:${e.type}:${e.message_id}` : "";
   const claudeReplies: ClaudeReply[] = [];
   // Index only matching candidates once, rather than scanning every loaded
   // journal page for each provider row on every streaming rebuild.
@@ -714,9 +715,13 @@ export function mergeProvider(given: readonly ActivityEvent[], summary?: Record<
   events.forEach(index);
   for (const value of summary.provider_messages.slice(-100)) {
     if (!value || typeof value !== "object") continue;
-    const message = value as ActivityEvent;
+    const raw = value as ActivityEvent & { inherited_type?: string };
+    const message = raw.type === "Inherited" && raw.source === "codex_transcript" && raw.inherited_from
+      ? { ...raw, type: raw.inherited_type } : raw;
+    const inheritedCodexPrompt = message.type === "UserPromptSubmit" && message.source === "codex_transcript" && !!message.inherited_from;
     if (!PROVIDER_SOURCES.has(message.source ?? "") || childEvent(message)
-      || (message.type !== "AgentMessage" && !(message.type === "AgentThinking" && message.source === "claude_transcript"))) continue;
+      || (message.type !== "AgentMessage" && !inheritedCodexPrompt
+        && !(message.type === "AgentThinking" && message.source === "claude_transcript"))) continue;
     // Even a provider copy already visible in the journal can be evidence
     // of a later reply. Record it before the display deduplication checks.
     const claudeReply: ClaudeReply | undefined = message.type === "AgentMessage" && message.source === "claude_transcript"
@@ -733,6 +738,8 @@ export function mergeProvider(given: readonly ActivityEvent[], summary?: Record<
     const same = nearby.some((i) => {
       const e = events[i];
       return e.type === message.type && e.source === message.source
+        && e.inherited_from === message.inherited_from
+        && (!message.inherited_from || e.conversation_id === message.conversation_id)
         && !(message.message_id && e.message_id && message.message_id !== e.message_id)
         && e.detail === message.detail && Math.abs(eventAt(e) - when) < 3;
     });
@@ -740,6 +747,8 @@ export function mergeProvider(given: readonly ActivityEvent[], summary?: Record<
     // The hook's final excerpt and the provider's full response are one row.
     // An empty Stop never absorbs commentary immediately before completion.
     const stop = message.type === "AgentMessage" ? nearby.find((i) => !matchedStops.has(i) && events[i].type === "Stop"
+      && events[i].inherited_from === message.inherited_from
+      && (!message.inherited_from || events[i].conversation_id === message.conversation_id)
       && Math.abs(eventAt(events[i]) - when) <= NEARBY_STOP_SECONDS
       && (events[i].detail ? isExcerpt(events[i].detail!, message.detail ?? "") : message.message_phase !== "commentary")) : undefined;
     if (stop !== undefined) {
@@ -996,7 +1005,8 @@ function codexTerminalReceiptId(event: ActivityEvent): string | undefined {
 }
 
 function outboxReceiptId(event: ActivityEvent): string | undefined {
-  if (event.inherited_from || childEvent(event) || !ordinaryTurn(event) || messageRole(event) !== "user" || !PROMPTS.has(event.type ?? "")) return undefined;
+  if (event.inherited_from) return codexTerminalReceiptId(event);
+  if (childEvent(event) || !ordinaryTurn(event) || messageRole(event) !== "user" || !PROMPTS.has(event.type ?? "")) return undefined;
   const id = codexTerminalReceiptId(event) ?? (opencodePromptId(event) ? event.request_id
     : event.source === "hgs_delivery" ? event.message_id
     : event.type === "TurnStarted" && event.turn_origin === "user" && typeof event.kimi_request_id === "string"

@@ -114,12 +114,111 @@ class PublicHistoryContract(unittest.TestCase):
             self.assertEqual([row["detail"] for row in activity],
                              ["Before the switch", "Reply before the switch ✓", "Child reply"])
             self.assertTrue(all(row.get("inherited_from") for row in activity[:2]))
+            self.assertEqual([row["type"] for row in activity], ["Inherited", "Inherited", "AgentMessage"])
         with self.subTest(path="history"):
             history = self.complete()
             self.assertEqual([row["detail"] for row in history["events"]],
                              ["Before the switch", "Reply before the switch ✓", "Child reply"])
             self.assertEqual([row["type"] for row in history["events"]],
                              ["Inherited", "Inherited", "AgentMessage"])
+            for recent, paged in zip(activity[:2], history["events"][:2]):
+                self.assertIn(recent["original_id"], paged["original_ids"])
+
+    def test_paginated_codex_fork_finds_copied_parent_before_native_indexing(self):
+        thread = str(uuid.uuid4())
+        _, cut = self.paginated_rollout(thread, [self.message(0)])
+        child, _ = self.paginated_rollout(self.conversation, [self.message(1)], cut)
+        (Path(self.binding["agent_home"]) / "state_5.sqlite").unlink()
+        self.write_binding(transcript=str(child), fork_parent_id=thread, created=1_700_000_001)
+        self.assertEqual([row["detail"] for row in self.complete()["events"]],
+                         ["literal public message 0", "literal public message 1"])
+
+    def test_paginated_codex_chain_keeps_paging_cursor_after_parent_and_child_appends(self):
+        ancestor, parent = (str(uuid.uuid4()) for _ in range(2))
+        older, cut = self.paginated_rollout(ancestor, [self.message(i) for i in range(520)])
+        middle, middle_cut = self.paginated_rollout(parent, [self.message(600, message_id="shared")], cut)
+        middle_cut.pop("end_byte_offset")  # Older metadata has only a physical row cut.
+        child, _ = self.paginated_rollout(self.conversation, [self.message(700, message_id="shared")], middle_cut)
+        self.write_binding(transcript=str(child), fork_parent_id=parent, created=1_700_000_700)
+        first = self.history(limit=2)
+        self.assertTrue(first["indexing"], first["source_status"])
+        self.assertEqual(first["source_status"]["inherited_provider"], "indexing")
+        complete = self.complete(limit=2)
+        self.assertEqual([item["detail"] for item in complete["events"]],
+                         ["literal public message 600", "literal public message 700"])
+        before = complete["next_before"]
+        for path, index in [(older, 521), (middle, 601), (child, 701)]:
+            with path.open("a", encoding="utf-8") as file:
+                file.write(json.dumps(self.message(index)) + "\n")
+        after = self.complete(limit=2)
+        self.assertEqual(after["history_epoch"], complete["history_epoch"])
+        self.assertEqual(after["events"][0]["history_id"], complete["events"][1]["history_id"])
+        self.assertEqual([row["detail"] for row in self.history(before=before, limit=2)["events"]],
+                         ["literal public message 518", "literal public message 519"])
+        self.assertEqual([row["detail"] for row in self.history(after=complete["events"][-1]["history_cursor"])["events"]],
+                         ["literal public message 701"])
+        activity = self.inspect_activity()["provider_messages"]
+        self.assertTrue(any(row["detail"] == "literal public message 600" for row in activity))
+        self.assertFalse(any(row["detail"] in ["literal public message 521", "literal public message 601"] for row in activity))
+
+    def test_paginated_codex_unavailable_ancestor_keeps_readable_history_and_notice(self):
+        missing, parent = (str(uuid.uuid4()) for _ in range(2))
+        source, cut = self.paginated_rollout(missing, [self.message(0)])
+        _, middle_cut = self.paginated_rollout(parent, [self.message(1)], cut)
+        child, _ = self.paginated_rollout(self.conversation, [self.message(2)], middle_cut)
+        self.write_binding(transcript=str(child), fork_parent_id=parent, created=1_700_000_002)
+        source.unlink()
+        for status in ("missing", "unreadable as a regular file"):
+            with self.subTest(status=status):
+                activity = self.inspect_activity()
+                self.assertIn("inherited Codex history", activity["provider_history_notice"])
+                self.assertEqual([row["detail"] for row in activity["provider_messages"]],
+                                 ["literal public message 1", "literal public message 2"])
+                history = self.complete()
+                self.assertTrue(history["truncated"])
+                self.assertEqual(history["source_status"]["notice"], activity["provider_history_notice"])
+                self.assertEqual([row["detail"] for row in history["events"]],
+                                 ["literal public message 1", "literal public message 2"])
+            if status == "missing":
+                source.mkdir()
+
+    def test_paginated_codex_parent_terminal_send_keeps_its_original_receipt_once(self):
+        parent, parent_run, request_id = (str(uuid.uuid4()) for _ in range(3))
+        parent_name = "codex/history-fixture/original"
+        text = "Review [File #1] before the switch"
+        submitted = text + '\n\nRead the attached file at "/fixture/attachments/01-note.txt"'
+        _, cut = self.paginated_rollout(parent, [self.message(0, incoming=False, text=submitted)])
+        child, _ = self.paginated_rollout(self.conversation, [self.message(2, text="Child reply")], cut)
+        self.journal([])
+        with closing(sqlite3.connect(self.state / "events.sqlite3")) as db, db:
+            hook = dict(type="UserPromptSubmit", detail=submitted, at=1_700_000_000.1, run_id=parent_run,
+                        conversation_id=parent, agent_id="", codex_terminal_request_id=request_id)
+            db.execute("INSERT INTO events VALUES(1,?,?,?)", (parent_name, parent, json.dumps(hook)))
+        directory = self.state / "input_receipts"
+        directory.mkdir(mode=0o700)
+        receipt = directory / f"{request_id}.json"
+        value = dict(status="submitted", request_id=request_id, transport="terminal",
+                     conversation_id=parent, run_id=parent_run, text=text, submitted_text=submitted,
+                     attachments=[dict(name="note.txt", mime="text/plain", bytes=11, reference="[File #1]")])
+        receipt.write_text(json.dumps(value), encoding="utf-8")
+        receipt.chmod(0o600)
+        self.write_binding(transcript=str(child), fork_parent_id=parent, fork_lineage=[[parent_name, parent, 1]],
+                           created=1_700_000_002)
+
+        activity = self.inspect_activity()
+        self.assertEqual([row["detail"] for row in activity["provider_messages"]], ["Child reply"])
+        [send] = [row for row in activity["message_events"] if row["type"] == "UserPromptSubmit"]
+        self.assertEqual((send["run_id"], send["conversation_id"]), (parent_run, parent))
+        self.assertEqual(send["detail"], text)
+        self.assertEqual(send["attachments"][0]["request_id"], request_id)
+        self.assertFalse(activity["attachment_messages"])
+        history = self.complete()
+        self.assertEqual([row["detail"] for row in history["events"]], [text, "Child reply"])
+        send = history["events"][0]
+        self.assertEqual(send["type"], "Inherited")
+        self.assertEqual(send["inherited_type"], "UserPromptSubmit")
+        self.assertEqual(send["attachments"][0]["request_id"], request_id)
+        self.assertIsNone(send["incoming_seq"])
 
     def journal(self, rows):
         path = self.state / "events.sqlite3"

@@ -27,6 +27,7 @@ pub(crate) mod voice;
 mod interrupt;
 mod clear_context;
 mod codex_clear_recovery;
+mod codex_fork_history;
 mod codex_sqlite;
 mod codex_tasks;
 mod compact_context;

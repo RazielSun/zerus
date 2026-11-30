@@ -868,12 +868,12 @@ fn source_range(index: usize) -> String {
     )
 }
 
-/// `seq, payload, own, name` of the Activity rows that also match `extra`,
+/// `seq, payload, own, name, conversation` of the Activity rows that also match `extra`,
 /// by `seq` (descending when `newest`), at most `limit` of them.
 fn activity_query(extra: &str, newest: bool, limit: &str) -> String {
     let order = if newest { "DESC" } else { "ASC" };
     let branch = |own: u8, range: &str| {
-        format!("SELECT * FROM (SELECT seq, payload, {own} AS own, name FROM events WHERE {range}{extra} ORDER BY seq {order} LIMIT {limit})")
+        format!("SELECT * FROM (SELECT seq, payload, {own} AS own, name, conversation FROM events WHERE {range}{extra} ORDER BY seq {order} LIMIT {limit})")
     };
     let mut branches = vec![branch(1, OWN_RANGE)];
     branches.extend((0..LINEAGE).map(|index| branch(0, &source_range(index))));
@@ -1120,16 +1120,19 @@ fn message_events(db: &Connection, name: &str, conversation: Option<&str>, scope
         AND json_extract(payload, '$.type') IN ('SessionCleared','UserPromptSubmit','UserPromptQueued','UserMessage','TurnStarted','QuestionAnswered','AgentMessage','Stop')", true, "101"));
     let mut query = db.prepare(query).map_err(|e| e.to_string())?;
     let rows = query.query_map(params![name, conversation, scope], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?, row.get::<_, String>(3)?))
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?, row.get::<_, String>(3)?, row.get::<_, Option<String>>(4)?))
         })
         .map_err(|e| e.to_string())?;
     let (mut events, mut bytes, mut truncated) = (Vec::new(), 2, false);
     for row in rows {
-        let (seq, payload, own, source) = row.map_err(|e| e.to_string())?;
+        let (seq, payload, own, source, conversation) = row.map_err(|e| e.to_string())?;
         if events.len() == MESSAGE_EVENTS_LIMIT { truncated = true; break; }
         let mut event: Value = serde_json::from_str(&payload).map_err(|e| e.to_string())?;
         event["seq"] = json!(seq);
         mark_inherited(&mut event, own, lineage_label(record, &source));
+        if !own && record["agent"] == "codex" {
+            event["conversation_id"] = json!(conversation);
+        }
         let size = event.to_string().len() + usize::from(!events.is_empty());
         if bytes + size > MESSAGE_EVENTS_BYTES { truncated = true; break; }
         bytes += size;
@@ -1413,11 +1416,11 @@ pub(super) fn inspection_with(
         kimi_messages::read_with_turns(&record).map(|(messages, turns, complete)| {
             output["kimi_turns"] = json!(turns);
             output["kimi_turns_complete"] = json!(complete);
-            messages
+            (messages, false)
         })
-    } else { provider_messages::read_activity(&record) };
+    } else { provider_messages::recent(&record) };
     match messages {
-        Ok(messages) => {
+        Ok((messages, inherited_unavailable)) => {
             // Display-only body candidates never become extra user rows in
             // clients that consume the existing assistant-message window.
             let (bodies, messages): (Vec<_>, Vec<_>) = messages
@@ -1425,6 +1428,10 @@ pub(super) fn inspection_with(
                 .partition(|message| message["type"] == "UserMessageBody");
             output["user_message_bodies"] = json!(bodies);
             output["provider_messages"] = json!(messages);
+            if inherited_unavailable {
+                output["provider_history_notice"] = json!(codex_fork_history::NOTICE);
+                output["provider_messages_error"] = json!(codex_fork_history::NOTICE);
+            }
         }
         Err(error) => output["provider_messages_error"] = json!(error),
     }
@@ -1485,8 +1492,27 @@ pub(super) fn inspection_with(
         events.push(row.event(&record)?);
     }
     output["events"] = json!(events);
-    let (messages, truncated) =
+    let (mut messages, truncated) =
         message_events(&db, journal_name, conversation, &scope, &record)?;
+    if record["agent"] == "codex" {
+        if let Some(providers) = output["provider_messages"].as_array_mut() {
+            let mut used = std::collections::BTreeSet::new();
+            providers.retain(|native| {
+                if native.get("inherited_from").is_none() {
+                    return true;
+                }
+                let mut matching = messages.iter().filter(|row| codex_fork_history::matches_journal(native, row));
+                let Some(seq) = matching.next().and_then(|row| row["seq"].as_i64()) else { return true };
+                matching.next().is_some() || !used.insert(seq)
+            });
+            for native in providers.iter_mut().filter(|row| row.get("inherited_from").is_some()) {
+                codex_fork_history::wire_row(native);
+            }
+        }
+        for event in &mut messages {
+            attachments::join_inherited_codex(event);
+        }
+    }
     output["message_events"] = json!(messages);
     output["message_events_truncated"] = json!(truncated);
     output["message_events_limit"] = json!(MESSAGE_EVENTS_LIMIT);
@@ -1518,6 +1544,7 @@ pub(super) struct TimelineRow {
     pub(super) seq: i64,
     payload: String,
     inherited_from: Option<String>,
+    inherited_conversation: Option<String>,
 }
 
 impl TimelineRow {
@@ -1526,6 +1553,10 @@ impl TimelineRow {
         let mut event = timeline_event(record, self.seq, &self.payload)?;
         if let Some(source) = &self.inherited_from {
             mark_inherited(&mut event, false, lineage_label(record, source));
+            if record["agent"] == "codex" {
+                event["conversation_id"] = json!(self.inherited_conversation);
+                attachments::join_inherited_codex(&mut event);
+            }
         }
         Ok(event)
     }
@@ -1555,6 +1586,7 @@ pub(super) fn timeline_rows(
                     seq: row.get(0)?,
                     payload: row.get(1)?,
                     inherited_from: (!own).then(|| row.get(3)).transpose()?,
+                    inherited_conversation: if own { None } else { row.get(4)? },
                 })
             },
         )

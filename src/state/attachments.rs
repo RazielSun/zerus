@@ -307,6 +307,35 @@ pub(super) fn history_receipt_value(record:&Value,agent:&str,receipt:&Value)->Op
         "at":receipt.get("submitted_at").unwrap_or(&receipt["at"]),"detail":text,"submitted_text":text,"attachments":public_files(receipt)}),string(receipt,"submitted_text").to_owned()))
 }
 
+/// An inherited hook names the original terminal send. Look up only that
+/// receipt and require its run and conversation, which can both differ from
+/// the child being displayed. The receipt contributes no separate message.
+pub(super) fn join_inherited_codex(row: &mut Value) {
+    let request = string(row, "codex_terminal_request_id");
+    if row["type"] != "UserPromptSubmit" || row.get("inherited_from").is_none()
+        || !session_id::canonical(request) || string(row, "run_id").is_empty()
+        || !session_id::canonical(string(row, "conversation_id"))
+    {
+        return;
+    }
+    let record = json!({"agent":"codex","run_id":row["run_id"],"conversation_id":row["conversation_id"]});
+    let Ok(receipt) = receipt(&directory(&record).join(format!("{request}.json"))) else { return };
+    if receipt["request_id"] != request || receipt["run_id"] != row["run_id"]
+        || receipt["transport"] != "terminal"
+        || receipt.get("resolved_conversation_id").unwrap_or(&receipt["conversation_id"]) != &row["conversation_id"]
+    {
+        return;
+    }
+    if let Some((mut message, _)) = history_receipt_value(&record, "", &receipt) {
+        let request = json!(request);
+        let body = journal::clipped(&message["detail"], journal::MESSAGE_TEXT_LIMIT);
+        row["detail"] = json!(body);
+        row["message_text"] = json!(body);
+        row["attachments"] = message["attachments"].take();
+        row["attachment_request_id"] = request;
+    }
+}
+
 /// Explicitly requested Graph evidence from one exact durable send. It does
 /// not enumerate receipts, fetch attachment bytes or acknowledge any message.
 pub(super) fn graph_receipt(record: &Value, id: &str) -> Result<Value> {

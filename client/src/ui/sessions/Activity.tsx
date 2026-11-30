@@ -1486,6 +1486,9 @@ export function ActivityView(props: { source?: ActivitySource }) {
         onTouchStart={() => { scrollIntent(); motion.hold(); }} onTouchMove={scrollIntent} onTouchEnd={() => motion.release()} onTouchCancel={() => motion.release()}>
         <div class="act-col" style={{ visibility: placed() ? "visible" : "hidden" }}>
           <Show when={!fullWidth()}><ColumnEdge /><ColumnEdge right /></Show>
+          <Show when={source().summary()?.provider_history_notice === "Some inherited Codex history is unavailable."}>
+            <div class="act-older hint">{tr("Some inherited Codex history is unavailable.")}</div>
+          </Show>
           <Show when={subagentOpen()}>
             <div class="subagent-bar">
               <button class="btn small" onClick={() => setSubagentOpen(undefined)}><Icon name="arrow-right" size={12} style={{ rotate: "180deg" }} />{tr("Main activity")}</button>
