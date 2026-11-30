@@ -17,7 +17,7 @@ export type Row =
       team?: Team;
       /** A child whose parent is not shown above it: the parent's name. */
       fromParent?: { name: string; key?: string } }
-  | { type: "child"; id: string; parent: Session; child: Subagent; first: boolean; last: boolean }
+  | { type: "child"; id: string; parent: Session; child: Subagent; depth: number; first: boolean; last: boolean }
   | { type: "creation"; id: string; creation: CreationCard }
   /**
    * An ended parent that still has live child sessions (zerus-sa9qn.17): a
@@ -212,7 +212,9 @@ export function groupRows(input: ListInput): Row[] {
       const shown = changed ? { ...presentation, subagents: kids } : presentation;
       const row: Extract<Row, { type: "card" }> = { type: "card", id: s.key, session: shown, expandable: false, expanded, compactRow: input.compact(s.key), agentTeamRole: member?.role, agentTeamName: member?.lead ? member.name : undefined, agentTeamSummary: member?.lead && member.summary?.progress ? member.summary : undefined, ...extra, team };
       out.push(row);
-      if (expanded) kids.forEach((child, i) => out.push({ type: "child", id: `${s.key}/${child.id}`, parent: shown, child, first: i === 0, last: i === kids.length - 1 }));
+      if (expanded) kids.forEach((child, i) => out.push({
+        type: "child", id: `${s.key}/${child.id}`, parent: shown, child, depth: (row.depth ?? 0) + 1, first: i === 0, last: i === kids.length - 1,
+      }));
       return row;
   };
   // One project group's visible cards in rank order, child sessions nested
