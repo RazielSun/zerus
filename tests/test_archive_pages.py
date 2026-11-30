@@ -4,6 +4,7 @@ import hashlib
 import os
 import shlex
 from pathlib import Path
+import signal
 import sqlite3
 import subprocess
 import shutil
@@ -56,6 +57,47 @@ class HelperCustody:
             if self.reader is not None:
                 reader,self.reader=self.reader,None
                 os.close(reader)
+
+
+def _stop_listing_metadata_worker(state, deadline):
+    """Stop the fixture's own listing-metadata worker, never a foreign one.
+
+    The product's disable marker makes the worker's loop exit on its own
+    (worker.rs enabled()==false). We wait for that, then SIGTERM only a
+    process that passes every ownership check: same user, cmdline
+    `__state listing-metadata-worker`, and HGS_STATE_DIR or cwd equal to the
+    fixture's private state.
+    """
+    (state / 'listing-metadata' / 'disabled').write_text('1\n')
+    state_bytes = str(state.resolve()).encode()
+
+    def own(pid):
+        try:
+            cmd = Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')
+            if cmd[:3] != [b'hgs', b'__state', b'listing-metadata-worker']:
+                return False
+            env = {}
+            for item in Path(f'/proc/{pid}/environ').read_bytes().split(b'\0'):
+                if b'=' in item:
+                    key, _, value = item.partition(b'=')
+                    env[key] = value
+            cwd = Path(f'/proc/{pid}/cwd').resolve()
+            return env.get(b'HGS_STATE_DIR') == state_bytes or cwd == state.resolve()
+        except OSError:
+            return False
+
+    pids = []
+    while time.monotonic() < deadline:
+        pids = [int(pid) for pid in os.listdir('/proc') if pid.isdigit() and own(pid)]
+        if not pids:
+            return
+        time.sleep(0.05)
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    raise TimeoutError(f'listing-metadata-worker {pids} did not exit after the disable marker')
 
 
 class ArchivePages(unittest.TestCase):
@@ -143,6 +185,8 @@ class ArchivePages(unittest.TestCase):
                     except OSError as error:self.fail(f'listing-metadata {name} remains held after helper exit: {error}')
                     fcntl.flock(fd,fcntl.LOCK_UN)
                 finally:os.close(fd)
+        if os.name == 'posix':
+            _stop_listing_metadata_worker(self.state, time.monotonic() + self.HELPER_TIMEOUT)
         self.cleanup_ready=True
     def refresh(self):
         result=self.command([str(HGS),'__state','archive-catalog-worker'],env=self.env,capture_output=True,text=True,timeout=90)
