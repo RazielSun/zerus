@@ -23,7 +23,7 @@ class Recovery(unittest.TestCase):
     claude_composer=fixtures.InputTransport.claude_composer
 
     def command(self,*args,payload=None,ok=True):
-        result=subprocess.run([str(fixtures.HGS),*args],env=self.env,text=True,capture_output=True,
+        result=fixtures._command(self, [str(fixtures.HGS),*args],env=self.env,text=True,capture_output=True,
                               input=json.dumps(payload) if payload is not None else None,timeout=15)
         if ok:self.assertEqual(result.returncode,0,result.stderr)
         else:self.assertNotEqual(result.returncode,0)
@@ -529,7 +529,7 @@ class Recovery(unittest.TestCase):
 
     def test_rename_preserves_budget_deadline_and_episode(self):
         self.prepare();self.tick();original=self.inspect()['recovery']
-        subprocess.run([str(fixtures.HGS),'rename',self.name,'codex/input-test/renamed'],env=self.env,text=True,capture_output=True,check=True)
+        fixtures._command(self, [str(fixtures.HGS),'rename',self.name,'codex/input-test/renamed'],env=self.env,text=True,capture_output=True,check=True)
         self.name='codex/input-test/renamed';self.tick();renamed=self.inspect()['recovery']
         self.assertEqual(renamed['name'],self.name)
         for key in ('id','due_at','attempt','delays','identity'):self.assertEqual(renamed[key],original[key])
@@ -661,7 +661,7 @@ class WorkerOwnership(unittest.TestCase):
         before=self.children()
         self.assertEqual(prctl(36,1,0,0,0),0,'PR_SET_CHILD_SUBREAPER')
         try:
-            result=subprocess.run([str(fixtures.HGS),'recovery','get'],env=self.env,text=True,capture_output=True,timeout=15)
+            result=fixtures._command(self, [str(fixtures.HGS),'recovery','get'],env=self.env,text=True,capture_output=True,timeout=15)
             spawned=self.children()-before
         finally:
             prctl(36,0,0,0,0)
@@ -684,7 +684,7 @@ class WorkerOwnership(unittest.TestCase):
         held.close()
         self.hold('service.lock')
         self.assertEqual(self.refresh(),0)
-        result=subprocess.run([str(fixtures.HGS),'recovery','get'],env=self.env,text=True,capture_output=True,timeout=15)
+        result=fixtures._command(self, [str(fixtures.HGS),'recovery','get'],env=self.env,text=True,capture_output=True,timeout=15)
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertTrue(json.loads(result.stdout)['policy']['enabled'])
         time.sleep(1.5)

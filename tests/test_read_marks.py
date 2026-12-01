@@ -32,7 +32,7 @@ class ReadMarks(unittest.TestCase):
         fixtures.InputTransport.setUp(self)
         self.custody = helper_custody.HelperCustody() if os.name == 'posix' else None
 
-    def run(self, *args, **kwargs):
+    def _run(self, *args, **kwargs):
         if self.custody is not None:
             return self.custody.run(*args, **kwargs)
         return subprocess.run(*args, **kwargs)
@@ -67,7 +67,7 @@ class ReadMarks(unittest.TestCase):
     def listing(self):
         until = time.monotonic() + 2
         while True:
-            result = self.run([str(HGS), 'ls', '--json', '--local'], env=self.env,
+            result = self._run([str(HGS), 'ls', '--json', '--local'], env=self.env,
                               text=True, capture_output=True, timeout=10)
             if result.returncode == 0:
                 return next(row for row in json.loads(result.stdout)['sessions'] if row['name'] == self.name)
@@ -104,7 +104,7 @@ class ReadMarks(unittest.TestCase):
         signature = self.listing()['attention_signature']
         written = self.mark(reply_id=first, attention_signature=signature)['read']
         self.reply(200.5)
-        uri_result = self.run([str(HGS), 'reference', self.name, '--json'], env=self.env,
+        uri_result = self._run([str(HGS), 'reference', self.name, '--json'], env=self.env,
                               text=True, capture_output=True, timeout=10)
         self.assertEqual(uri_result.returncode, 0, uri_result.stderr)
         uri = json.loads(uri_result.stdout)['uri']
@@ -112,7 +112,7 @@ class ReadMarks(unittest.TestCase):
         original = path.read_bytes()
         for target in ([self.name, '--read-observation'],
                        [self.name, '--after', '0', '--skip-processes', '--read-observation'], [uri]):
-            result = self.run([str(HGS), 'inspect', *target], env=self.env,
+            result = self._run([str(HGS), 'inspect', *target], env=self.env,
                               text=True, capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             row = json.loads(result.stdout)
@@ -130,7 +130,7 @@ class ReadMarks(unittest.TestCase):
     def test_inspection_distinguishes_absent_from_invalid_raw_mark_source(self):
         self.record_path.chmod(0o600)
         def inspect():
-            result = self.run([str(HGS), 'inspect', self.name, '--read-observation'], env=self.env,
+            result = self._run([str(HGS), 'inspect', self.name, '--read-observation'], env=self.env,
                               text=True, capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
@@ -163,7 +163,7 @@ class ReadMarks(unittest.TestCase):
                      ['--after', '1', '--skip-processes'],
                      ['--after', str(2**63 - 1)]):
             with self.subTest(args=args):
-                result = self.run([str(HGS), 'inspect', self.name, *args], env=self.env,
+                result = self._run([str(HGS), 'inspect', self.name, *args], env=self.env,
                                   text=True, capture_output=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 row = json.loads(result.stdout)
@@ -172,7 +172,7 @@ class ReadMarks(unittest.TestCase):
         self.assertEqual(path.read_bytes(), original)
 
     def inspect(self, *args):
-        result = self.run([str(HGS), 'inspect', self.name, *args], env=self.env,
+        result = self._run([str(HGS), 'inspect', self.name, *args], env=self.env,
                           text=True, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
@@ -269,7 +269,7 @@ class ReadMarks(unittest.TestCase):
     def read(self, name=None, remote=False, **fields):
         payload = {'run_id': self.run_id, 'conversation_id': self.conversation_id,
                    'reply_id': None, 'attention_signature': None, **fields}
-        return self.run([str(HGS), *(['@remote'] if remote else []), 'read', name or self.name, '--json'],
+        return self._run([str(HGS), *(['@remote'] if remote else []), 'read', name or self.name, '--json'],
                         input=json.dumps(payload), env=self.env, text=True, capture_output=True, timeout=10)
 
     def mark(self, **fields):
@@ -390,11 +390,11 @@ class ReadMarks(unittest.TestCase):
                              (before.st_ino, before.st_mtime_ns))
 
     def warm_archive_metadata(self):
-        result = self.run([str(HGS), '__state', 'archive-catalog-worker'], env=self.env,
+        result = self._run([str(HGS), '__state', 'archive-catalog-worker'], env=self.env,
                           text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         def ready():
-            page = self.run([str(HGS), 'archives', '--json', '--bounded'], env=self.env,
+            page = self._run([str(HGS), 'archives', '--json', '--bounded'], env=self.env,
                             input='{"limit":1}', text=True, capture_output=True, timeout=10)
             if page.returncode:
                 self.assertEqual(page.stdout, '')
@@ -408,7 +408,7 @@ class ReadMarks(unittest.TestCase):
         self.wait_for(ready)
 
     def listing_index_control(self, operation):
-        result = self.run([str(HGS), 'listing-index', operation, '--json'], env=self.env,
+        result = self._run([str(HGS), 'listing-index', operation, '--json'], env=self.env,
                           capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
@@ -528,7 +528,7 @@ class ReadMarks(unittest.TestCase):
         event = dict(session_id=session_id or self.conversation_id, hook_event_name=kind, **fields)
         import hook_caller_fixtures
         env=dict(self.env, HGS_SESSION=self.name, HGS_RUN_ID=self.run_id)
-        result = hook_caller_fixtures.run(self,event,env) if self.record['agent']=='claude' else self.run(
+        result = hook_caller_fixtures.run(self,event,env) if self.record['agent']=='claude' else self._run(
             [str(HGS),'__state','hook'],input=json.dumps(event),text=True,capture_output=True,env=env,timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -696,7 +696,7 @@ class ReadMarks(unittest.TestCase):
     def test_marks_follow_a_renamed_session(self):
         reply = self.reply(100.5)
         self.mark(reply_id=reply)
-        self.run([str(HGS), 'rename', self.name, 'codex/input-test/renamed'], env=self.env,
+        self._run([str(HGS), 'rename', self.name, 'codex/input-test/renamed'], env=self.env,
                  text=True, capture_output=True, check=True, timeout=10)
         self.name = 'codex/input-test/renamed'
         row = self.listing()
