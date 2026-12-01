@@ -198,11 +198,12 @@ export function launchSummary(usage: Usage, now: number): string {
 }
 
 /** The row's texts (updateUsage 1002-1023). */
-function texts(profile: Profile, usage: Usage | undefined, choice: AccountChoice) {
-  let name = usage?.identity.email ?? "";
+export function launchAccountText(profile: Pick<Profile, "provider" | "id" | "label">, usage: Usage | undefined,
+  choice: Pick<AccountChoice, "now" | "cachedEmail"> & { visibleName?: string }) {
+  let name = choice.visibleName ?? usage?.identity.email ?? "";
   if (!name) name = choice.cachedEmail?.(profile.provider, profile.id) ?? "";
   if (!name) name = profile.label;
-  if (UNNAMED.has(name)) name = tr("Account n/a");
+  if (choice.visibleName === undefined && UNNAMED.has(name)) name = tr("Account n/a");
   const summary = usage ? launchSummary(usage, choice.now) : tr("limits n/a");
   // A terse balance ("$6.20") is named in full for the tooltip and assistive technology.
   const title = usage && balanceCompact(usage) ? balanceTitle(usage) : "";
@@ -248,7 +249,7 @@ export function accountRows(groups: Account[], choice: AccountChoice): { rows: A
     if (!chosen) continue;
     rows.push({
       key: `${chosen.provider}\n${chosen.id}`, id: chosen.id, provider: chosen.provider, host: choice.host, shell: false,
-      profile: chosen, members: group.members, usage: group.usage, ...texts(chosen, group.usage, choice),
+      profile: chosen, members: group.members, usage: group.usage, ...launchAccountText(chosen, group.usage, choice),
     });
   }
   let defaultIndex = -1, lastIndex = -1, explicitIndex = -1, currentIndex = -1;
@@ -278,6 +279,6 @@ export function refreshRows(rows: AccountRow[], groups: Account[], choice: Accou
     const group = groups.find((g) => g.members.some((m) => m.provider === row.provider && m.id === row.id));
     if (!group) return row;
     const profile = group.members.find((m) => m.provider === row.provider && m.id === row.id) ?? row.profile;
-    return { ...row, profile, members: group.members, usage: group.usage, ...texts(profile, group.usage, choice) };
+    return { ...row, profile, members: group.members, usage: group.usage, ...launchAccountText(profile, group.usage, choice) };
   });
 }
