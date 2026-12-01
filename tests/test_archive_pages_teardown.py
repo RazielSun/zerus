@@ -1,5 +1,6 @@
 """Fixture exit custody, including a real helper delayed before lease admission."""
 import errno
+import gc
 import os
 from pathlib import Path
 import shutil
@@ -10,6 +11,7 @@ import threading
 import time
 import unittest
 from unittest import mock
+import weakref
 import test_archive_pages as pages
 import helper_custody
 
@@ -133,6 +135,76 @@ class ArchiveTeardown(unittest.TestCase):
                 for fd in (release,release_reader,ready_writer,ready):
                     if fd is not None:os.close(fd)
                 if thread is not None:thread.join(35)
+
+
+@unittest.skipUnless(os.name == "posix" and shutil.which("tmux"), "Private Unix tmux fixtures are required")
+class ListingTeardown(unittest.TestCase):
+    def test_native_loops_borrowed_command_and_teardown_share_custody(self):
+        import test_claude_loops_native as loops
+        import test_pause as pause
+
+        with tempfile.TemporaryDirectory(prefix="borrowed-listing-") as parent:
+            with mock.patch.object(tempfile, "tempdir", parent):
+                case = loops.NativeClaudeLoops()
+                # The borrowed setup uses a scripted agent. This control does
+                # not start Claude or the native case's loopback model.
+                pause.Harness.setUp(case)
+            custody = case.custody
+            writer = custody.writer
+            commands = []
+            real_run = subprocess.run
+
+            def observe(argv, **kwargs):
+                if argv[0] == str(pause.HGS):
+                    commands.append((tuple(argv[1:]), kwargs.get("pass_fds")))
+                return real_run(argv, **kwargs)
+
+            try:
+                with mock.patch.object(subprocess, "run", side_effect=observe):
+                    self.assertIn("hgs", case.hgs("--version"))
+                    case.tearDown()
+                self.assertEqual(commands, [
+                    (("--version",), (writer,)),
+                    (("listing-index", "disable"), (writer,)),
+                ])
+                self.assertTrue(custody.settled)
+                self.assertFalse(case.root.exists())
+            finally:
+                custody.close()
+
+    def test_read_marks_timeout_preserves_root_after_fixture_release_and_closes_pipe(self):
+        import test_read_marks as marks
+
+        with tempfile.TemporaryDirectory(prefix="held-read-marks-") as parent:
+            with mock.patch.object(tempfile, "tempdir", parent):
+                case = marks.ReadMarks()
+                case.setUp()
+            root = case.root
+            custody = case.custody
+            reader, writer = custody.reader, custody.writer
+            held = os.dup(writer)
+            case.HELPER_TIMEOUT = .05
+            try:
+                try:
+                    with self.assertRaisesRegex(AssertionError, "did not exit before teardown"):
+                        case.tearDown()
+                finally:
+                    case.doCleanups()
+                released = weakref.ref(case)
+                del case
+                gc.collect()
+                self.assertIsNone(released())
+                os.fstat(held)
+                with self.subTest("fixture root"):
+                    self.assertTrue(root.is_dir())
+                for fd in (reader, writer):
+                    with self.subTest(fd=fd):
+                        with self.assertRaises(OSError) as closed:
+                            os.fstat(fd)
+                        self.assertEqual(closed.exception.errno, errno.EBADF)
+            finally:
+                os.close(held)
+                custody.close()
 
 
 if __name__=='__main__':unittest.main()

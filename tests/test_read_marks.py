@@ -9,6 +9,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import threading
 import unittest
@@ -29,7 +30,9 @@ class ReadMarks(unittest.TestCase):
     write_record = fixtures.InputTransport.write_record
 
     def setUp(self):
-        fixtures.InputTransport.setUp(self)
+        # Only the successful, post-EOF teardown may remove this root.
+        root = Path(tempfile.mkdtemp(prefix="hgs-read-marks-"))
+        fixtures.InputTransport.setUp(self, root=root)
         self.custody = helper_custody.HelperCustody() if os.name == 'posix' else None
 
     def _run(self, *args, **kwargs):
@@ -39,6 +42,11 @@ class ReadMarks(unittest.TestCase):
 
     def tearDown(self):
         if self.custody is not None:
+            self._settle_listing_helpers()
+        fixtures.InputTransport.tearDown(self)
+
+    def _settle_listing_helpers(self):
+        try:
             self.listing_index_control('disable')
             try:
                 self.custody.wait_until(time.monotonic() + self.HELPER_TIMEOUT)
@@ -61,8 +69,8 @@ class ReadMarks(unittest.TestCase):
                     fcntl.flock(fd, fcntl.LOCK_UN)
                 finally:
                     os.close(fd)
+        finally:
             self.custody.close()
-        fixtures.InputTransport.tearDown(self)
 
     def listing(self):
         until = time.monotonic() + 2

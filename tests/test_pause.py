@@ -784,10 +784,12 @@ class Harness(unittest.TestCase):
             if time.monotonic() >= deadline:
                 self.fail(f"private tmux processes did not exit: {remaining}; preserved fixtures: {self.root}")
             time.sleep(0.02)
-        if self.custody is not None:
+        custody = getattr(self, "custody", None)
+        if custody is not None:
             self.hgs("listing-index", "disable")
+            timeout = getattr(self, "HELPER_TIMEOUT", Harness.HELPER_TIMEOUT)
             try:
-                self.custody.wait_until(time.monotonic() + self.HELPER_TIMEOUT)
+                custody.wait_until(time.monotonic() + timeout)
             except (OSError, RuntimeError) as error:
                 self.fail(str(error))
             coverage = self.root / 'state' / 'listing-coverage-v1'
@@ -807,7 +809,7 @@ class Harness(unittest.TestCase):
                     fcntl.flock(fd, fcntl.LOCK_UN)
                 finally:
                     os.close(fd)
-            self.custody.close()
+            custody.close()
         self.remove_fixture_root()
 
     def remove_fixture_root(self):
@@ -856,16 +858,17 @@ class Harness(unittest.TestCase):
         first = args[0] if args else 'hgs'
         safe = ''.join(ch if ch.isalnum() else '_' for ch in str(first))
         env['HGS_TEST_IO_REPORT'] = str(report_dir / f'{self._io_seq:04d}-{safe}')
+        custody = getattr(self, "custody", None)
         p = subprocess.run([str(HGS), *args], env=env,
                            capture_output=True, text=True, timeout=20, cwd=cwd,
-                           pass_fds=self._listing_custody_fds())
+                           pass_fds=(custody.writer,) if custody is not None else ())
         stalled = p.returncode != rc and args[:1] == ("pause",) and "did not exit after SIGTERM" in p.stderr
-        self.assertEqual(p.returncode, rc, p.stdout + p.stderr + (self.stop_report() if stalled else ""))
+        diagnostics = ""
+        if stalled:
+            report = getattr(self, "stop_report", None)
+            diagnostics = report() if report is not None else Harness.stop_report(self)
+        self.assertEqual(p.returncode, rc, p.stdout + p.stderr + diagnostics)
         return p.stdout
-
-    def _listing_custody_fds(self):
-        custody = getattr(self, "custody", None)
-        return (custody.writer,) if custody is not None else ()
 
     def stop_report(self):
         """What still runs once a stop has missed its deadline, and where: the
@@ -5501,7 +5504,6 @@ class StopReportControls(unittest.TestCase):
     verified processes, reaps every command and never replaces the failure."""
     hgs = Harness.hgs
     stop_report = Harness.stop_report
-    _listing_custody_fds = Harness._listing_custody_fds
     real_popen = subprocess.Popen
 
     def setUp(self):
