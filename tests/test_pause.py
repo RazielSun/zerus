@@ -4521,9 +4521,12 @@ while True:
         name, old, archived = self.save_archive()
         archive_id = archived["archive_id"]
         before = self.archive_info(name, archive_id)
+        archive_path = self.root / "state" / "archives" / (archive_id + ".json")
+        archive_bytes = archive_path.read_bytes()
         self.hgs("resume", "claude/p/other", "--archive", archive_id, "-d", rc=1)
         self.hgs("kill", "claude/p/other", "--archive", archive_id, rc=1)
         self.assertInspectionEqual(self.archive_info(name, archive_id), before)
+        self.assertEqual(archive_path.read_bytes(), archive_bytes)
         Path(old["transcript"]).unlink()
         without_history = self.archive_info(name, archive_id)
         self.assertEqual(without_history["processes"]["notes"], ["Native process history is unavailable"])
@@ -4531,6 +4534,8 @@ while True:
         self.assertInspectionEqual(self.archive_info(name, archive_id), without_history)
         expected = json.loads(json.dumps(before))
         expected["processes"]["notes"] = without_history["processes"]["notes"]
+        self.assertEqual(expected.pop("user_message_bodies"), [])
+        self.assertNotIn("user_message_bodies", without_history)
         # #2162 / zerus-wyrqg: a missing saved conversation also removes the
         # Restore offer. Failed actions still leave the archive unchanged.
         self.assertIn("restore", expected["allowed_actions"])
@@ -4538,6 +4543,7 @@ while True:
         expected["action_reasons"]["restore"] = (
             "This session ended before its first message, so it saved no conversation to restore")
         self.assertInspectionEqual(without_history, expected)
+        self.assertEqual(archive_path.read_bytes(), archive_bytes)
         self.assertFalse(self.binding(name))
 
     def test_new_session_can_reuse_a_name_that_exists_only_in_archive(self):
