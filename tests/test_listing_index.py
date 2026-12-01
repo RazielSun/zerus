@@ -222,6 +222,98 @@ class ListingIndex(unittest.TestCase):
         self.assertGreater(delta['cursor'],cursor)
         self.assertEqual(indexed.close(),0)
 
+    def test_saved_point_preserves_the_watch_v1_catalog_frame_sequence(self):
+        from test_watch import Stream
+
+        original, path = self.saved(1)
+        changed = dict(original, prompt='A saved prompt replaced in both modes', updated=original['updated'] + 1)
+
+        def capture():
+            stream = Stream(self, executable=HGS)
+            frames, _ = self.watch_snapshot(stream)
+            frames.append(stream.next(lambda frame: frame.get('topic') == 'catalog.meta'))
+            temporary = path.parent / '.fixture-replacement'
+            temporary.write_text(json.dumps(changed))
+            temporary.replace(path)
+            frames.append(stream.next(lambda frame: frame.get('topic') == 'catalog'))
+            self.assertEqual(stream.close(), 0)
+            for frame in frames:
+                # The stream envelope and observation clocks vary by stream.
+                frame.pop('seq', None)
+                frame.pop('stream', None)
+                if frame['topic'] == 'catalog.meta':
+                    frame['value'].pop('metrics', None)
+                    frame['value'].pop('desktop_presence', None)
+                for item in frame.get('items', []) + frame.get('upsert', []):
+                    item['row'].pop('goal_observed_at', None)
+                    item['row'].get('process_work', {}).pop('sampled_at', None)
+            return frames
+
+        self.assertEqual(self.call('listing-index', 'disable', '--json').returncode, 0)
+        legacy = capture()
+        path.write_text(json.dumps(original))
+        self.ready()
+        indexed = capture()
+        self.assertEqual(legacy, indexed)
+        self.assertEqual(legacy[-1]['t'], 'delta')
+        self.assertEqual(legacy[-1]['cursor'], legacy[0]['cursor'] + 1)
+        self.assertEqual(len(legacy[-1]['upsert']), 1)
+        self.assertEqual(legacy[-1]['upsert'][0]['row']['prompt'], changed['prompt'])
+        self.assertEqual(legacy[-1]['remove'], [])
+
+    def test_saved_point_and_account_mark_change_share_the_first_legacy_delta(self):
+        from test_watch import Stream, steady
+
+        original, path = self.saved(1)
+        other, other_path = self.saved(2)
+        account = 'native-codex'
+        original['account_id'] = other['account_id'] = account
+        other_path.write_text(json.dumps(other))
+        changed = dict(original, prompt='Changed prompt on the shared account', updated=original['updated'] + 1)
+        marks = self.root / 'config' / 'account-marks.json'
+        old_color = '#2b97ff'
+        new_color = '#8796aa'
+
+        def replace(destination, value):
+            staged = destination.with_name('.fixture-replacement')
+            staged.write_text(json.dumps(value))
+            staged.replace(destination)
+
+        def change_color(color):
+            replace(marks, {'marks': {account: {'color': color}}})
+
+        def capture():
+            stream = Stream(self, executable=HGS)
+            frames, rows = self.watch_snapshot(stream)
+            self.assertEqual(len(rows), 2)
+            self.assertEqual([item['row']['account_mark']['color'] for item in rows], [old_color, old_color])
+            change_color(new_color)
+            replace(path, changed)
+            first = stream.next(lambda frame: frame.get('topic') == 'catalog', timeout=20)
+            self.assertEqual(stream.close(), 0)
+            self.assertEqual(first['t'], 'delta')
+            self.assertEqual(first['cursor'], frames[-1]['cursor'] + 1)
+            self.assertEqual(first['remove'], [])
+            rows = {item['key']: steady(item['row']) for item in first['upsert']}
+            self.assertEqual(set(rows), {'run:run-1', 'run:run-2'})
+            self.assertEqual([row['account_mark']['color'] for row in rows.values()], [new_color, new_color])
+            self.assertEqual(rows['run:run-1']['prompt'], changed['prompt'])
+            self.assertEqual(rows['run:run-2']['prompt'], other['prompt'])
+            first.pop('seq')
+            first.pop('stream', None)
+            for item in first['upsert']:
+                item['row'] = rows[item['key']]
+            return first
+
+        replace(path, original)
+        change_color(old_color)
+        self.assertEqual(self.call('listing-index', 'disable', '--json').returncode, 0)
+        legacy = capture()
+        replace(path, original)
+        change_color(old_color)
+        self.ready()
+        self.assertEqual(capture(), legacy)
+
     def test_indexed_watch_damaged_revision_refreshes_catalog_meta(self):
         from test_watch import Stream
 

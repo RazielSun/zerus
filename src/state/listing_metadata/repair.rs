@@ -517,8 +517,7 @@ fn same_point_namespace(old: &str, new: &str, key: &Key) -> anyhow::Result<bool>
         }))
 }
 
-#[cfg(target_os = "linux")]
-fn saved_prompt_change(key: &Key, old: &str, new: &str) -> anyhow::Result<bool> {
+pub(super) fn saved_prompt_change(key: &Key, old: &str, new: &str) -> anyhow::Result<bool> {
     let mut before = Seed::decode(key, old)?;
     let mut after = Seed::decode(key, new)?;
     let record = &before["record"];
