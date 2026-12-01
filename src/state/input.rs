@@ -2997,6 +2997,8 @@ fn submit_core(
     let mut residue: Option<String> = None;
     let mut pasted_at = now();
     let mut codex_append = None;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let mut claude_outbox_window = None;
     let result: Result<()> = (|| {
         if let Some(queue) = &mut queue {
             let id = queue.offer()?;
@@ -3123,6 +3125,13 @@ fn submit_core(
             witness.enter_at = enter_at;
         }
         terminal.send(pane, &[backend::Key::Named("Enter")])?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if receipt["claude_outbox"] == true {
+            // Put the existing monotonic proof deadline on Claude's clock
+            // using the wall-clock observation taken at this Enter.
+            claude_outbox_window = deadline.checked_duration_since(enter_clock)
+                .map(|remaining| (enter_at, enter_at + remaining.as_secs_f64()));
+        }
         if !native {
             if let Some(mut witness) = codex_activity {
                 if let Some(turn) = witness.turn_after(enter_at, enter_clock) {
@@ -3195,9 +3204,15 @@ fn submit_core(
                 receipt_index::persist(&receipt_path, &receipt).map_err(unknown)?;
             }
             Err(composer) => {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if let Some(anchor) = claude_outbox_window.and_then(|(enter_at, deadline_at)| {
+                    transcript.as_ref()?.outbox_anchor(enter_at, deadline_at)
+                }) {
+                    receipt["claude_outbox_transcript"] = anchor;
+                }
                 return Err(uncertain(
                     &mut receipt,
-                    "Claude recorded no submission of this message".into(),
+                    settle::NO_SUBMISSION.into(),
                     composer,
                 ))
             }

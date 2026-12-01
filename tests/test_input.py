@@ -1401,6 +1401,53 @@ while True: signal.pause()
         self.assertEqual((receipt["status"], receipt["delivery"]), ("in_progress", "uncertain"))
         self.assertEqual(self.received().count(b"\r"), 1)
 
+    def test_claude_does_not_confirm_a_split_queued_offer_during_send(self):
+        from datetime import datetime, timezone
+
+        self.claude_ready()
+        transcript = Path(self.record["transcript"])
+        transcript.touch()
+        (self.root / "claude-swallow").touch()
+        payload = self.payload(text="One guarded Claude offer", only_when_idle=True)
+        proc = self.background_send(payload)
+        self.wait_until(lambda: self.received().endswith(b"\r") or proc.poll() is not None, 5)
+        self.assertTrue(self.received().endswith(b"\r"), proc.stderr.read() if proc.poll() is not None else "")
+        arrived = time.time()
+        millis = int(arrived * 1000)
+
+        def append(*rows):
+            with transcript.open("a") as file:
+                for row in rows:
+                    file.write(json.dumps(dict(row, sessionId=self.conversation_id)) + "\n")
+
+        def stamp(unix):
+            return datetime.fromtimestamp(unix, timezone.utc).isoformat(timespec="milliseconds")
+
+        append(dict(type="queue-operation", operation="enqueue", timestamp=stamp(arrived)),
+               dict(type="user", promptSource="queued", sentAtMs=millis, timestamp=stamp(arrived),
+                    origin={"kind": "human"}, uuid=str(uuid.uuid4()), promptId=str(uuid.uuid4()),
+                    message={"role": "user", "content": payload["text"]}))
+        try:
+            proc.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            pass
+        second_enqueue = time.time()
+        append(dict(type="queue-operation", operation="enqueue", timestamp=stamp(second_enqueue)))
+
+        out, err = proc.communicate(timeout=10)
+        self.assertNotEqual(proc.returncode, 0, out)
+        self.assertIn("Claude recorded no submission", err)
+        receipt = self.receipt_file(payload)
+        self.assertEqual((receipt["status"], receipt["delivery"]), ("in_progress", "uncertain"))
+        anchor = receipt["claude_outbox_transcript"]
+        self.assertLessEqual(receipt["submitted_at"], anchor["enter_at"])
+        self.assertLessEqual(anchor["enter_at"], arrived)
+        self.assertLess(second_enqueue, anchor["deadline_at"])
+        self.assertLessEqual(anchor["deadline_at"], anchor["enter_at"] + 8)
+        self.assertEqual(anchor["path"], str(transcript))
+        self.assertIn("delivery uncertain", self.send(payload, success=False))
+        self.assertEqual(self.received().count(b"\r"), 1)
+
     def test_claude_nbsp_prompt_accepts_docx_without_overwriting_drafts(self):
         self.record['agent']='claude';self.write_record()
         self.screen('\x1b[2J\x1b[H❯\u00a0existing\r\n──────────────\x1b[1;3H','2:0')
