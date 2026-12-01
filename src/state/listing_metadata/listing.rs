@@ -1032,13 +1032,14 @@ mod damaged_route_tests {
     #[test]
     fn malformed_overlay_data_is_not_a_source_version_race() {
         let root = tempfile::tempdir().unwrap();
+        let canonical_root = crate::platform::canonical(root.path()).unwrap();
         let source = format!("{}.json", storage::label_key("kimi/example/damaged"));
-        let path = root.path().join(&source);
+        let path = canonical_root.join(&source);
         fs::write(&path, "{").unwrap();
         let stamp = store::version(&fs::File::open(path).unwrap()).unwrap();
         let read = |stamp| {
             selected_record(
-                root.path(),
+                &canonical_root,
                 &source,
                 &json!({"native_stamp":stamp}),
                 &mut 0,
