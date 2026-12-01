@@ -7,6 +7,7 @@ const COMPAT_BYTES: u64 = 16 << 20;
 const BODY_BYTES: usize = 64 << 20;
 const PAGE_BYTES: usize = 512 << 10;
 const OVERLAY_DEADLINE: &str = source!("Selected listing overlay deadline exceeded");
+const OVERLAY_SOURCE_CHANGED: &str = "Selected listing source changed";
 
 // One original request clock surrounds each public observation. The operating
 // system call may overrun cooperatively; no following observation may start.
@@ -230,6 +231,17 @@ impl std::fmt::Display for OverlayLimit {
 
 impl std::error::Error for OverlayLimit {}
 
+#[derive(Debug)]
+struct OverlaySourceChanged;
+
+impl std::fmt::Display for OverlaySourceChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(OVERLAY_SOURCE_CHANGED)
+    }
+}
+
+impl std::error::Error for OverlaySourceChanged {}
+
 fn watch_page_boundary(
     query: &Query<'_>,
     preceding: Option<&str>,
@@ -268,6 +280,8 @@ pub(super) fn selected_record(
         )?;
     }
     let path = directory.path.join(Path::new(source).file_name().unwrap());
+    #[cfg(test)]
+    super::watch::pause("overlay", None)?;
     let mut file =
         crate::platform::no_follow(std::fs::OpenOptions::new().read(true)).open(&path)?;
     anyhow::ensure!(
@@ -275,10 +289,11 @@ pub(super) fn selected_record(
         "Selected listing source is not regular"
     );
     let stamp = store::version(&file)?;
-    anyhow::ensure!(
-        seed["native_stamp"].as_str() == Some(stamp.as_str()),
-        "Selected listing source changed"
-    );
+    let expected = seed["native_stamp"].as_str();
+    if expected != Some(stamp.as_str()) {
+        anyhow::ensure!(expected.is_some_and(store::valid_version), OVERLAY_SOURCE_CHANGED);
+        return Err(OverlaySourceChanged.into());
+    }
     let length = file.metadata()?.len() as usize;
     if length > COMPAT_BYTES as usize - *bytes {
         return Err(OverlayLimit("Selected listing overlay exceeds its byte budget").into());
@@ -998,13 +1013,46 @@ pub(in crate::state) fn merge(
         }
         Ok(value)
     };
-    run()
+    run().map_err(|error| {
+        // A certified row was superseded before its canonical overlay was
+        // opened. Watch discards the staged walk and retries from a fresh cut.
+        if query.watch.is_some() && error.is::<OverlaySourceChanged>() {
+            PublicationPending::Listing(OVERLAY_SOURCE_CHANGED).into()
+        } else {
+            error
+        }
+    })
 }
 
 #[cfg(test)]
 mod damaged_route_tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn malformed_overlay_data_is_not_a_source_version_race() {
+        let root = tempfile::tempdir().unwrap();
+        let canonical_root = crate::platform::canonical(root.path()).unwrap();
+        let source = format!("{}.json", storage::label_key("kimi/example/damaged"));
+        let path = canonical_root.join(&source);
+        fs::write(&path, "{").unwrap();
+        let stamp = store::version(&fs::File::open(path).unwrap()).unwrap();
+        let read = |stamp| {
+            selected_record(
+                &canonical_root,
+                &source,
+                &json!({"native_stamp":stamp}),
+                &mut 0,
+                &mut 0,
+                16,
+                Instant::now() + Duration::from_secs(2),
+            )
+            .unwrap_err()
+        };
+        assert!(damage::invalid_json(&read(stamp.as_str())));
+        assert!(!read("invalid stamp").is::<OverlaySourceChanged>());
+    }
+
     #[test]
     fn a_bounded_canonical_damaged_legacy_row_requires_route_absence() {
         for namespace in ["", "bindings"] {

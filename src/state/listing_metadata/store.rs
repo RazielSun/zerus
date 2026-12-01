@@ -500,6 +500,13 @@ pub(super) fn version(file: &File) -> anyhow::Result<String> {
     let (id, m) = crate::platform::FileIdentity::with_metadata(file)?;
     stamp(&id, &m)
 }
+
+type NativeStamp = (u64, u64, i64, i64, u64, (i64, i64));
+
+pub(super) fn valid_version(stamp: &str) -> bool {
+    stamp.len() <= 1024 && serde_json::from_str::<NativeStamp>(stamp).is_ok()
+}
+
 pub(super) fn publication_version(file: &File) -> anyhow::Result<(String, String)> {
     let (id, m) = crate::platform::FileIdentity::with_metadata(file)?;
     let stamp = stamp(&id, &m)?;
@@ -519,14 +526,15 @@ fn stamp(id: &crate::platform::FileIdentity, m: &std::fs::Metadata) -> anyhow::R
     };
     #[cfg(not(unix))]
     let changed = (0, 0);
-    Ok(serde_json::to_string(&(
+    let version: NativeStamp = (
         id.device,
         id.inode,
         id.modified,
         id.modified_nanos,
         m.len(),
         changed,
-    ))?)
+    );
+    Ok(serde_json::to_string(&version)?)
 }
 
 impl Store {

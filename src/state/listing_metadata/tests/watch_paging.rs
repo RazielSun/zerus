@@ -60,8 +60,12 @@ impl Fixture {
     }
 
     fn add(&mut self, number: usize) -> String {
-        let name = format!("codex/example/row-{number:04}");
-        let value = json!({"version":1,"name":name,"agent":"codex",
+        self.add_agent(number, "codex")
+    }
+
+    fn add_agent(&mut self, number: usize, agent: &str) -> String {
+        let name = format!("{agent}/example/row-{number:04}");
+        let value = json!({"version":1,"name":name,"agent":agent,
             "session_id":uuid::Uuid::new_v4(),"run_id":uuid::Uuid::new_v4(),
             "conversation_id":uuid::Uuid::new_v4(),"phase":"interrupted","activity":"idle"});
         storage::atomic(&self.binding(&name), &value.to_string()).unwrap();
@@ -342,6 +346,55 @@ impl Stream {
 fn damage_database(fixture: &Fixture) {
     let index = fixture.index_path();
     fs::write(&index, vec![b'x'; 4096]).unwrap();
+}
+
+#[test]
+fn selected_overlay_change_restarts_on_the_same_watch_stream() {
+    let mut fixture = Fixture::new(1);
+    // Kimi's saved rows always require the canonical overlay.
+    let name = fixture.add_agent(1, "kimi");
+    let (generation, _) = fixture.publish(0);
+    fixture.write_gate("armed", "");
+    let mut stream = fixture.stream("overlay");
+    fixture.held("overlay", &mut stream);
+    fixture.replace_prompt(&name, "New canonical overlay");
+    stream.ping();
+    fixture.write_gate("overlay-release", "");
+    stream.quiescent_through_pong();
+
+    fixture.publish(generation);
+    let frame = loop {
+        let frame = stream.frame();
+        if frame["t"] != "heartbeat" {
+            break frame;
+        }
+    };
+    assert_eq!(frame["t"], "snapshot", "{frame}");
+    assert_eq!(frame["topic"], "catalog");
+    assert_eq!(frame["cursor"], 1);
+    assert_eq!(frame["last"], true);
+    let rows: BTreeMap<_, _> = frame["items"].as_array().unwrap().iter()
+        .map(|item| (string(&item["row"], "name"), string(&item["row"], "prompt"))).collect();
+    assert!(rows.keys().copied().eq(fixture.names.iter().map(String::as_str)), "{frame}");
+    assert_eq!(rows[&name.as_str()], "New canonical overlay");
+    let meta = stream.frame();
+    assert_eq!(meta["topic"], "catalog.meta");
+    assert_eq!(meta["cursor"], frame["cursor"]);
+}
+
+#[test]
+fn a_nonregular_selected_overlay_is_a_hard_watch_error() {
+    let mut fixture = Fixture::new(0);
+    let name = fixture.add_agent(0, "kimi");
+    fixture.publish(0);
+    fixture.write_gate("armed", "");
+    let mut stream = fixture.stream("overlay");
+    fixture.held("overlay", &mut stream);
+    let path = fixture.binding(&name);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    fixture.write_gate("overlay-release", "");
+    stream.listing_failure("Selected listing source is not regular");
 }
 
 #[test]
