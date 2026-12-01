@@ -850,7 +850,7 @@ class Harness(unittest.TestCase):
     def hgs(self, *args, rc=0, cwd=None):
         probe = getattr(self, "mac_pause_probe", None)
         env = dict(probe.environment(args, self.env, self.binding) if probe is not None else self.env)
-        self._io_seq += 1
+        self._io_seq = getattr(self, '_io_seq', 0) + 1
         report_dir = self.root / 'io-reports'
         report_dir.mkdir(parents=True, exist_ok=True)
         first = args[0] if args else 'hgs'
@@ -5501,6 +5501,7 @@ class StopReportControls(unittest.TestCase):
     verified processes, reaps every command and never replaces the failure."""
     hgs = Harness.hgs
     stop_report = Harness.stop_report
+    _listing_custody_fds = Harness._listing_custody_fds
     real_popen = subprocess.Popen
 
     def setUp(self):
