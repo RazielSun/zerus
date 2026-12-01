@@ -11,6 +11,7 @@ import time
 import unittest
 from unittest import mock
 import test_archive_pages as pages
+import helper_custody
 
 
 @unittest.skipUnless(os.name=='posix','Detached archive fixture helpers are Unix-only')
@@ -61,7 +62,7 @@ class ArchiveTeardown(unittest.TestCase):
         self.remove_stand_in_root(case)
     def test_lifetime_read_error_retains_the_root(self):
         case=self.case()
-        with mock.patch.object(pages.select,'select',side_effect=OSError(errno.EIO,'fixture lifetime read failed')):
+        with mock.patch.object(helper_custody.select,'select',side_effect=OSError(errno.EIO,'fixture lifetime read failed')):
             with self.assertRaisesRegex(AssertionError,'fixture lifetime read failed'):case.tearDown()
         case.doCleanups();self.assertTrue(case.root.exists())
         self.remove_stand_in_root(case)
@@ -101,10 +102,10 @@ class ArchiveTeardown(unittest.TestCase):
                     self.assertIn('coverage is incomplete',result.stderr)
                 os.close(ready_writer);ready_writer=None
                 os.close(release_reader);release_reader=None
-                self.assertTrue(pages.select.select([ready],[],[],10)[0],'Real helper never reached its pre-entry barrier')
+                self.assertTrue(helper_custody.select.select([ready],[],[],10)[0],'Real helper never reached its pre-entry barrier')
                 self.assertEqual(os.read(ready,1),b'R')
-                self.assertFalse(pages.select.select([case.custody.reader],[],[],0)[0])
-                native_select=pages.select.select
+                self.assertFalse(helper_custody.select.select([case.custody.reader],[],[],0)[0])
+                native_select=helper_custody.select.select
                 def observe_wait(readers,writers,errors,timeout):
                     if readers==[case.custody.reader]:
                         self.assertIsNone(case.custody.writer)
@@ -115,7 +116,7 @@ class ArchiveTeardown(unittest.TestCase):
                     try:case.tearDown()
                     except BaseException as error:errors.append(error)
                     finally:finished.set()
-                with mock.patch.object(pages.select,'select',side_effect=observe_wait):
+                with mock.patch.object(helper_custody.select,'select',side_effect=observe_wait):
                     thread=threading.Thread(target=teardown,daemon=True);thread.start()
                     self.assertTrue(waiting.wait(10),'Teardown never waited on real helper exit')
                     self.assertFalse(finished.is_set(),'Pre-entry helper was mistaken for a settled scope')
