@@ -100,9 +100,9 @@ mod listing_metadata;
 pub(crate) use journal::ListingReplies;
 pub(crate) use listing_metadata::control::MARKER as LISTING_METADATA_MARKER;
 pub(crate) use listing_metadata::{
-    publication_pending as listing_publication_pending, repair_watch as repair_listing_watch,
-    watch_enabled as listing_watch_enabled, ListingReader, RevisionGap, WatchCut,
-    WatchIndexDisabled, DISPLAY_ISSUE_LIMIT,
+    canonical_publication_pending, publication_pending as listing_publication_pending,
+    repair_watch as repair_listing_watch, watch_enabled as listing_watch_enabled, ListingReader,
+    RevisionGap, WatchCut, WatchIndexDisabled, DISPLAY_ISSUE_LIMIT,
 };
 #[cfg(test)]
 pub(crate) use listing_metadata::pause_watch_paging;
@@ -565,6 +565,7 @@ pub fn merge_listing_archives(
         None,
         &ListingReplies::default(),
     )
+    .map_err(|error| error.to_string())
 }
 
 pub(crate) fn merge_canonical_listing(
@@ -573,9 +574,9 @@ pub(crate) fn merge_canonical_listing(
     include_archives: bool,
     until: std::time::Instant,
     replies: &ListingReplies,
-) -> Result<Value> {
+) -> anyhow::Result<Value> {
     let issues = if root().exists() {
-        Some(listing_metadata::DisplayIssueCapture::new(&root(), until).map_err(|e| e.to_string())?)
+        Some(listing_metadata::DisplayIssueCapture::new(&root(), until)?)
     } else { None };
     merge_listing_archives_inner(box_value, ids, include_archives, issues, replies)
 }
@@ -586,8 +587,9 @@ fn merge_listing_archives_inner(
     include_archives: bool,
     mut issues: Option<listing_metadata::DisplayIssueCapture>,
     replies: &ListingReplies,
-) -> Result<Value> {
-    local_sessions()?;
+) -> anyhow::Result<Value> {
+    use anyhow::Context as _;
+    local_sessions().map_err(anyhow::Error::msg)?;
     // A rename renames the terminal session and moves its binding under the
     // state lock. Read the panes and the saved records under it as well, so a
     // listing sees a rename before it began or after it finished, never a
@@ -596,16 +598,17 @@ fn merge_listing_archives_inner(
     // bindings under this lock; summaries and the bounded archive preview
     // are read after releasing it.
     let ((snapshot, mut names), bindings) = if root().exists() {
-        let _guard = lock(None)?;
-        let (snapshot, names) = live_sessions()?;
+        let _guard = lock(None).map_err(anyhow::Error::msg)?;
+        let (snapshot, names) = live_sessions().map_err(anyhow::Error::msg)?;
         let saved = if let Some(issues) = issues.as_mut() {
-            archive::reconcile_active_records_locked(&snapshot, storage::records_display(issues)?)?
+            archive::reconcile_active_records_locked(&snapshot, storage::records_display(issues)?)
         } else {
-            archive::reconcile_active_locked(&snapshot)?
-        };
+            archive::reconcile_active_locked(&snapshot)
+        }
+        .map_err(anyhow::Error::msg)?;
         ((snapshot, names), saved)
     } else {
-        (live_sessions()?, Default::default())
+        (live_sessions().map_err(anyhow::Error::msg)?, Default::default())
     };
     let marks = read_marks::load();
     let notification_preferences = notifications::load();
@@ -615,7 +618,7 @@ fn merge_listing_archives_inner(
     let sessions = box_value
         .get_mut("sessions")
         .and_then(Value::as_array_mut)
-        .ok_or("invalid session snapshot")?;
+        .context("invalid session snapshot")?;
     // The terminal listed these sessions before `snapshot`. Every live session
     // has a pane, so one that the later snapshot lacks ended in between: it is
     // not live, and its saved binding lists below with a state instead of as
@@ -651,11 +654,11 @@ fn merge_listing_archives_inner(
     for session in sessions.iter_mut() {
         session
             .as_object_mut()
-            .ok_or("invalid session")?
+            .context("invalid session")?
             .extend(telemetry::unavailable().as_object().unwrap().clone());
     }
     let mut archive_page = if include_archives {
-        Some(archive_catalog::preview(&marks, None, replies)?)
+        Some(archive_catalog::preview(&marks, None, replies).map_err(anyhow::Error::msg)?)
     } else {
         None
     };
@@ -693,7 +696,8 @@ fn merge_listing_archives_inner(
             if matches(&record, panes_of(&snapshot, &record)) {
                 label_row(&mut sessions[*index], &record);
                 workspace::relabel(&mut names, terminal_name(&record), name);
-                live_row(&mut sessions[*index], record, &shared, &mut process_work)?;
+                live_row(&mut sessions[*index], record, &shared, &mut process_work)
+                    .map_err(anyhow::Error::msg)?;
                 continue;
             }
         }
@@ -724,14 +728,14 @@ fn merge_listing_archives_inner(
         sessions.push(session);
     }
     if let Some(page) = archive_page.as_mut() {
-        sessions.append(page["sessions"].as_array_mut().ok_or("invalid archive page")?);
+        sessions.append(page["sessions"].as_array_mut().context("invalid archive page")?);
         page.as_object_mut().unwrap().remove("sessions");
     }
-    sessions.extend(dsh::snapshots()?);
-    sessions.extend(opencode::snapshots()?);
+    sessions.extend(dsh::snapshots().map_err(anyhow::Error::msg)?);
+    sessions.extend(opencode::snapshots().map_err(anyhow::Error::msg)?);
     finish_rows(sessions, &marks, &names);
     if let Some(page) = archive_page { box_value["archive_page"] = page; }
-    if let Some(issues) = issues { issues.attach(&mut box_value).map_err(|e|e.to_string())?; }
+    if let Some(issues) = issues { issues.attach(&mut box_value)?; }
     Ok(box_value)
 }
 

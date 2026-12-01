@@ -988,10 +988,10 @@ pub(super) fn records() -> Result<Vec<Value>> {
     records_inner(None)
 }
 
-pub(super) fn records_display(issues: &mut super::listing_metadata::DisplayIssueCapture) -> Result<Vec<Value>> {
-    issues.begin_records().map_err(|e|e.to_string())?;
-    let records = records_inner(Some(issues))?;
-    issues.end_records().map_err(|e|e.to_string())?;
+pub(super) fn records_display(issues: &mut super::listing_metadata::DisplayIssueCapture) -> anyhow::Result<Vec<Value>> {
+    issues.begin_records()?;
+    let records = records_inner(Some(issues)).map_err(anyhow::Error::msg)?;
+    issues.end_records()?;
     Ok(records)
 }
 

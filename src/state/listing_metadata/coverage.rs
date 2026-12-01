@@ -55,6 +55,7 @@ impl Store {
         self.read_canonical_writes().map_err(|error| match error.downcast::<PublicationPending>() {
             Ok(
                 PublicationPending::Listing(reason)
+                | PublicationPending::Canonical(reason)
                 | PublicationPending::Rebuilding(reason)
                 | PublicationPending::SharedFence(reason),
             ) => PublicationPending::SharedFence(reason).into(),

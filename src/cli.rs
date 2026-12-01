@@ -2936,7 +2936,9 @@ fn remote_via(
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn local_json(config: &Config) -> Result<Value> { local_json_archives(config, true) }
 /// `ls --json --local --no-archives`, which `hgs watch` streams.
-pub(crate) fn local_listing(config: &Config) -> Result<Value> { local_json_archives(config, false) }
+pub(crate) fn local_listing(config: &Config) -> anyhow::Result<Value> {
+    read_local_json_archives(config, false, None)
+}
 /// Only the status reducer's counts, through the same fresh listing observation.
 #[cfg(target_os = "linux")]
 pub(crate) fn local_status_counts(_config: &Config) -> Result<Value> {
@@ -3093,14 +3095,23 @@ fn local_json_archives_with(
     archives: bool,
     ordinary: Option<&state::ListingQuery<'_>>,
 ) -> Result<Value> {
+    read_local_json_archives(config, archives, ordinary).map_err(|error| {
+        match error.downcast::<Error>() {
+            Ok(error) => error,
+            Err(error) if ordinary.is_some() => Error::new(1, state::listing_public_error(&error)),
+            Err(error) => Error::new(1, error.to_string()),
+        }
+    })
+}
+
+fn read_local_json_archives(
+    config: &Config,
+    archives: bool,
+    ordinary: Option<&state::ListingQuery<'_>>,
+) -> anyhow::Result<Value> {
     let replies = state::ListingReplies::default();
     state::retry_ordinary_listing(ordinary, |until| {
         local_json_archives_attempt(config, archives, ordinary, until, &replies, None)
-    })
-    .map_err(|error| match error.downcast::<Error>() {
-        Ok(error) => error,
-        Err(error) if ordinary.is_some() => Error::new(1, state::listing_public_error(&error)),
-        Err(error) => Error::new(1, error.to_string()),
     })
 }
 fn local_json_archives_attempt(
@@ -3162,8 +3173,7 @@ fn local_json_archives_attempt(
     let ids = state::listed_ids(listing);
     let mut merged = match ordinary {
         Some(query) => state::merge_ordinary_listing(raw, &ids, archives, query, until, replies),
-        None => state::merge_canonical_listing(raw, &ids, archives, until, replies)
-            .map_err(anyhow::Error::msg),
+        None => state::merge_canonical_listing(raw, &ids, archives, until, replies),
     }?;
     merged["archive_paging"] = json!(true);
     merged["archive_revision"] = json!(state::archive_catalog::revision().map_err(|e|Error::new(1,e))?);
