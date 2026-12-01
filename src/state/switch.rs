@@ -8,7 +8,7 @@
 use super::*;
 use std::process::Command;
 
-mod transfer;
+pub(super) mod transfer;
 
 const USAGE: &str =
     "usage: hgs switch <session> --agent claude|codex|kimi [--account ID] [-n TAG] [--keep] [--expected-run-id RUN] [--expected-conversation-id ID]";
@@ -192,11 +192,16 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     if target == *name && request.keep {
         return Err(format!("{target}: the kept session already uses this name; choose another name"));
     }
-    let snapshot = live()?;
+    if target != *name && (live()?.contains_key(&target) || storage::label_taken(&target)) {
+        return Err(format!("{target}: a live or saved session already uses this name; choose another name"));
+    }
     {
         let _guard = lock(None)?;
         let current = read(name)?;
         original.check(&current)?;
+        // Resume can publish a terminal before its supervisor changes the
+        // saved binding. Sample both under the same lock used to launch it.
+        let snapshot = live()?;
         let live_pane = terminal_live(&snapshot, &current)?;
         if !fork::confirmed_conversation(&current, live_pane) {
             return Err(format!("{name}: wait for a confirmed conversation before switching"));
@@ -243,29 +248,16 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
         .unwrap_or_default();
     let fail = |error: String| format!("{target} did not start: {error}{restore}");
     if let Some((prepared, account)) = &moving {
-        // Copied after the pause, so the copy holds the conversation's last turn.
-        match transfer::copy(prepared) {
-            Ok(copied) => {
-                let conversation = string(&record, "conversation_id");
-                let started = match fork::start_in_account(
-                    name, &tag, archive.as_deref(), string(&record, "run_id"),
-                    conversation, account, &project_placement,
-                ) {
-                    Ok(started) => started,
-                    Err(error) => {
-                        // Remove only this switch's own copy, never a
-                        // pre-existing destination or a replacement that
-                        // arrived after the copy. A retry must not be refused
-                        // by a leftover "different copy" in the target account.
-                        copied.remove_own();
-                        return Err(fail(error));
-                    }
-                };
-                println!("hgs: switched {name} to {started} with its conversation");
-                return Ok(0);
-            }
-            Err(reason) => return Err(fail(reason)),
-        }
+        let started = fork::start_in_account(
+            name,
+            &tag,
+            archive.as_deref(),
+            string(&record, "run_id"),
+            string(&record, "conversation_id"),
+            fork::Switch { account, project: &project_placement, transfer: prepared },
+        ).map_err(fail)?;
+        println!("hgs: switched {name} to {started} with its conversation");
+        return Ok(0);
     }
     let label = crate::accounts::label(&config, &previous_account).unwrap_or(previous_account);
     let text = prompt(&record, &label, archive.as_deref());

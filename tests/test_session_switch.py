@@ -9,6 +9,7 @@ import shlex
 import subprocess
 import time
 import unittest
+import uuid
 
 import test_fork
 import test_pause
@@ -494,13 +495,17 @@ class Transfer(SwitchFixture):
         self.assertTrue(self.binding(name))
         self.assertEqual(self.archives(), {})
 
-    def pending_resume(self, name, *, different=False):
-        record = self.binding(name)
+    def binding_file(self, record):
         state = self.root / 'state'
-        key = hashlib.sha256(name.encode()).hexdigest() + '.json'
+        key = hashlib.sha256(record['name'].encode()).hexdigest() + '.json'
         [path] = [path for path in (state / key, state / 'bindings' / key,
                                     state / 'sessions' / (record['session_id'] + '.json'))
                   if path.exists() and json.loads(path.read_text()) == record]
+        return path
+
+    def pending_resume(self, name, *, different=False):
+        record = self.binding(name)
+        path = self.binding_file(record)
         expected = 'different-pending-conversation' if different else record['conversation_id']
         record.update(expected_id=expected, startup_kind='resume', conversation_state='unknown')
         path.write_text(json.dumps(record) + '\n')
@@ -566,6 +571,119 @@ class Transfer(SwitchFixture):
                         self.assertEqual(set(destination.rglob('*.jsonl')), copies)
                         self.assertEqual(self.launches(), launches)
                         self.assertFalse(self.binding(f'{agent}/p/refused'))
+
+    def test_keep_refuses_resume_between_terminal_sample_and_binding_publication(self):
+        self.accounts('codex')
+        name = self.start('codex', 'resume-race', '--account', 'work')
+        self.hgs('pause', name)
+        self.converse(name, 'saved history at the first Switch sample')
+        record, path = self.pending_resume(name)
+        before = path.read_bytes()
+        target = self.root / 'cfg/accounts/next'
+        launches = self.launches()
+        self.script('tmux', f'''#!/usr/bin/env python3
+import os, pathlib, subprocess, sys, time
+args = [{test_pause.TMUX!r}, '-S', {self.socket!r}, '-f', '/dev/null', *sys.argv[1:]]
+gate = os.environ.get('SWITCH_SNAPSHOT_GATE')
+if gate and sys.argv[1:2] == ['list-panes'] and not pathlib.Path(gate + '.sampled').exists():
+    snapshot = subprocess.run(args, capture_output=True, timeout=5)
+    pathlib.Path(gate + '.sampled').touch()
+    deadline = time.monotonic() + 20
+    while not pathlib.Path(gate + '.release').exists():
+        if time.monotonic() >= deadline: sys.exit(98)
+        time.sleep(0.01)
+    sys.stdout.buffer.write(snapshot.stdout)
+    sys.stderr.buffer.write(snapshot.stderr)
+    sys.exit(snapshot.returncode)
+os.execv(args[0], args)
+''')
+        gate = self.root / 'switch-snapshot'
+        supervisor = self.root / 'supervisor-entered'
+        release = self.root / 'supervisor-release'
+        self.script('held-hgs', f'''#!/usr/bin/env python3
+import os, pathlib, sys, time
+if sys.argv[1:2] == ['--run']:
+    pathlib.Path({str(supervisor)!r}).touch()
+    deadline = time.monotonic() + 20
+    while not pathlib.Path({str(release)!r}).exists():
+        if time.monotonic() >= deadline: sys.exit(98)
+        time.sleep(0.01)
+os.execv({str(test_pause.HGS)!r}, [{str(test_pause.HGS)!r}, *sys.argv[1:]])
+''')
+        process = subprocess.Popen([str(test_pause.HGS), 'switch', name, '--agent', 'codex',
+                                    '--account', 'next', '--keep', '-n', 'refused'],
+                                   env=dict(self.env, SWITCH_SNAPSHOT_GATE=str(gate)),
+                                   text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            self.wait(lambda: gate.with_suffix('.sampled').exists())
+            resume = subprocess.run([str(test_pause.HGS), 'resume', name, '-d'],
+                                    env=dict(self.env, HGS_EXECUTABLE=str(self.bin / 'held-hgs')),
+                                    text=True, capture_output=True, timeout=10)
+            self.assertEqual(resume.returncode, 0, resume.stdout + resume.stderr)
+            self.wait(supervisor.exists)
+            self.assertEqual(path.read_bytes(), before)
+            self.assertIn(name, self.t('list-sessions', '-F', '#{session_name}'))
+            gate.with_suffix('.release').touch()
+            stdout, stderr = process.communicate(timeout=10)
+            self.assertEqual(process.returncode, 1, stdout + stderr)
+            self.assertEqual(list(target.rglob('*.jsonl')), [])
+            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(self.archives(), {})
+            self.assertEqual(self.launches(), launches)
+            self.assertEqual(self.binding(name)['run_id'], record['run_id'])
+        finally:
+            gate.with_suffix('.release').touch()
+            release.touch()
+            if process.poll() is None:
+                process.kill()
+                process.communicate(timeout=5)
+
+    def test_switch_refusal_and_dry_run_do_not_publish_codex_queue_acceptance(self):
+        self.accounts('codex')
+        self.start('codex', 'occupied')
+        name = self.start('codex', 'queued', '--account', 'work')
+        record = self.binding(name)
+        path = self.binding_file(record)
+        request = str(uuid.uuid4())
+        submitted_at = time.time() - 10
+        digest = hashlib.sha256(b'queued fixture').hexdigest()
+        record.update(input_pending_request=request, input_pending_at=submitted_at,
+                      input_pending_digest=digest, input_seen_at=0)
+        path.write_text(json.dumps(record) + '\n')
+        receipts = self.root / 'state/input_receipts'
+        receipts.mkdir(mode=0o700, exist_ok=True)
+        receipt = receipts / f'{request}.json'
+        receipt.write_text(json.dumps(dict(request_id=request, name=name, run_id=record['run_id'],
+                                           conversation_id=record['conversation_id'], digest=digest,
+                                           submitted_text='queued fixture', submitted_at=submitted_at,
+                                           status='submitted', transport='codex_queue', codex_outbox=True,
+                                           native_queued_message_id=str(uuid.uuid4()))))
+        receipt.chmod(0o600)
+        original, submitted = path.read_bytes(), receipt.read_bytes()
+        transcript = Path(record['transcript'])
+        history = transcript.read_bytes()
+        destination = self.root / 'cfg/accounts/next'
+        def contents():
+            return {file.relative_to(destination): file.read_bytes() if file.is_file() else None
+                    for file in destination.rglob('*')}
+        original_destination = contents()
+        captures = self.launches()
+        for dry in (False, True):
+            with self.subTest(dry=dry):
+                path.write_bytes(original)
+                args = ('free', '--dry-run') if dry else ('occupied',)
+                result = self.switch(name, '--agent', 'codex', '--account', 'next', '--keep',
+                                     '-n', *args, rc=0 if dry else 1)
+                if dry:
+                    self.assertIn('would switch', result.stdout)
+                else:
+                    self.assertIn('already uses this name', result.stderr)
+                self.assertEqual(path.read_bytes(), original)
+                self.assertEqual(receipt.read_bytes(), submitted)
+                self.assertEqual(transcript.read_bytes(), history)
+                self.assertEqual(contents(), original_destination)
+                self.assertEqual(self.archives(), {})
+                self.assertEqual(self.launches(), captures)
 
     def test_a_copy_refusal_after_pause_names_the_original_archive_without_launching(self):
         # This fixture's agent creates a legitimate destination only when the

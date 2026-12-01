@@ -41,7 +41,12 @@ fn unavailable(record: &Value, live_pane: bool) -> Option<&'static str> {
     None
 }
 
-fn check_source(record: &Value, snapshot: &Snapshot, live_pane: bool) -> Result<Option<Value>> {
+fn check_source(
+    record: &Value,
+    snapshot: &Snapshot,
+    live_pane: bool,
+    observe: bool,
+) -> Result<Option<Value>> {
     if live_pane && (!matches(record, panes_of(snapshot, record)) || !process_alive(record)) {
         return Err("source process no longer matches its tracked session".into());
     }
@@ -50,6 +55,9 @@ fn check_source(record: &Value, snapshot: &Snapshot, live_pane: bool) -> Result<
     }
     if !live_pane {
         return Ok(None);
+    }
+    if observe {
+        return input::observe_fork(record).map(Some);
     }
     input::checked_fork(string(record, "name"), string(record, "run_id"),
                         string(record, "conversation_id")).map(Some)
@@ -65,7 +73,7 @@ fn check_background_work(live_source: Option<&Value>) -> Result<()> {
 /// A continuing Switch uses the same source admission before it changes the binding.
 pub(super) fn switch_preflight(record: &Value, snapshot: &Snapshot, live_pane: bool) -> Result<()> {
     terminating::check_mutation(record)?;
-    let live_source = check_source(record, snapshot, live_pane)?;
+    let live_source = check_source(record, snapshot, live_pane, true)?;
     check_background_work(live_source.as_ref())?;
     recipes::verify_history(record, false)?;
     fork_argv(record, None)?;
@@ -258,6 +266,12 @@ pub(super) struct Account {
     pub recorded_home: String,
 }
 
+pub(super) struct Switch<'a> {
+    pub account: &'a Account,
+    pub project: &'a crate::swarm::SwitchProject,
+    pub transfer: &'a switch::transfer::Prepared,
+}
+
 /// A switch's native fork of `name`'s conversation `conversation`, started
 /// with `account` instead of the source's own; it prints nothing.
 pub(super) fn start_in_account(
@@ -266,10 +280,9 @@ pub(super) fn start_in_account(
     archive_id: Option<&str>,
     run: &str,
     conversation: &str,
-    account: &Account,
-    project: &crate::swarm::SwitchProject,
+    switch: Switch<'_>,
 ) -> Result<String> {
-    start_in(name, Some(tag), archive_id, Some(run), Some(conversation), false, None, Some((account, project)))
+    start_in(name, Some(tag), archive_id, Some(run), Some(conversation), false, None, Some(switch))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -281,9 +294,9 @@ fn start_in(
     expected_conversation: Option<&str>,
     dry: bool,
     scope: Option<&session_action::Scope>,
-    switch: Option<(&Account, &crate::swarm::SwitchProject)>,
+    switch: Option<Switch<'_>>,
 ) -> Result<String> {
-    let account = switch.map(|(account, _)| account);
+    let account = switch.as_ref().map(|switch| switch.account);
     if archive_id.is_none() && dsh::exists(name) {
         if account.is_some() {
             return Err("this agent cannot continue its conversation with another account".into());
@@ -314,7 +327,7 @@ fn start_in(
     }
     let snapshot = live()?;
     let live_pane = archive_id.is_none() && terminal_live(&snapshot, &record)?;
-    let live_source = check_source(&record, &snapshot, live_pane)?;
+    let live_source = check_source(&record, &snapshot, live_pane, dry || switch.is_some())?;
     // Availability keeps its ordinary current projections. Prepare only from
     // the original raw frame; never fingerprint those derived observations.
     let archived = if source.is_none() { Some(record) } else { drop(record); None };
@@ -416,8 +429,8 @@ fn start_in(
             nonempty_env("HGS_CLIENT").unwrap_or_else(|| "local".into()),
         ),
     ]);
-    if let Some((_, project)) = switch {
-        environment.insert(crate::swarm::SWITCH_PROJECT_ENV, project.encode());
+    if let Some(switch) = &switch {
+        environment.insert(crate::swarm::SWITCH_PROJECT_ENV, switch.project.encode());
     }
     environment.extend(helper.as_ref().map_or_else(
         || allocation.environment(),
@@ -459,9 +472,20 @@ fn start_in(
         }
         println!("{}", backend::current().describe(&backend::DryRun::Start(&spec)));
     } else {
+        // A kept source can resume after Switch's preflight. Publish history
+        // only after the actual fork has rechecked the source under Root.
+        let copied = switch.as_ref().map(|switch| switch::transfer::copy(switch.transfer)).transpose()?;
         if let Some(scope)=scope {scope.changing();}
-        if let Err(error) = backend::current().start(&spec) {
-        return Err(kept(error));
+        let started = if copied.is_some() {
+            check_background_work(live_source.as_ref()).and_then(|()| backend::current().start(&spec))
+        } else {
+            backend::current().start(&spec)
+        };
+        if let Err(error) = started {
+            if let Some(copied) = copied {
+                copied.remove_own();
+            }
+            return Err(kept(error));
         } else if scope.is_none() && account.is_none() {println!("hgs: forked {name} as {target}");}
         if let (Some(scope),Some(id))=(scope,new_id.as_deref()) {scope.result(&target,&new_run,id,None);}
     }
