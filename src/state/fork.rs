@@ -472,16 +472,13 @@ fn start_in(
         }
         println!("{}", backend::current().describe(&backend::DryRun::Start(&spec)));
     } else {
-        // A kept source can resume after Switch's preflight. Publish history
-        // only after the actual fork has rechecked the source under Root.
-        let copied = switch.as_ref().map(|switch| switch::transfer::copy(switch.transfer)).transpose()?;
+        // A live agent can start a job while history is being staged, even
+        // under Root. Refuse while only the private staging file exists.
+        let copied = switch.as_ref().map(|switch| {
+            switch::transfer::copy(switch.transfer, || check_background_work(live_source.as_ref()))
+        }).transpose()?;
         if let Some(scope)=scope {scope.changing();}
-        let started = if copied.is_some() {
-            check_background_work(live_source.as_ref()).and_then(|()| backend::current().start(&spec))
-        } else {
-            backend::current().start(&spec)
-        };
-        if let Err(error) = started {
+        if let Err(error) = backend::current().start(&spec) {
             if let Some(copied) = copied {
                 copied.remove_own();
             }

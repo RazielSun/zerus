@@ -5,8 +5,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import select
 import shlex
 import subprocess
+import sys
 import time
 import unittest
 import uuid
@@ -41,6 +43,23 @@ class SwitchFixture(test_fork.Base, test_fork.ProjectFixture):
 
     def archives(self):
         return {path.stem: json.loads(path.read_text()) for path in (self.root / 'state/archives').glob('*.json')}
+
+    def install_background_agent(self, agent, source, *, separate_group):
+        # Keep the worker in the source's tree without emitting a tool hook.
+        release = self.root / 'release-background'
+        worker = ('import os, pathlib, sys, time\n'
+                  'parent, deadline = os.getppid(), time.monotonic() + 60\n'
+                  'while os.getppid() == parent and time.monotonic() < deadline:\n'
+                  '    if pathlib.Path(sys.argv[1]).exists(): break\n'
+                  '    time.sleep(0.03)')
+        fake = source.replace('    elif line.strip() == "busy":', f'''    elif line.strip() == "start-work":
+        work = subprocess.Popen([sys.executable, "-c", {worker!r}, {str(release)!r}],
+                                start_new_session={separate_group!r})
+        (home / "background-pid").write_text(str(work.pid))
+    elif line.strip() == "busy":''', 1)
+        self.assertNotEqual(fake, source)
+        self.script(agent, fake)
+        return release
 
     def check_project_switch(self, name, node, agent, account, keep, continued):
         source = self.binding(name)
@@ -156,20 +175,7 @@ class Switch(SwitchFixture):
         self.wait(lambda: self.binding('kimi/p/limited').get('conversation_id'))
 
     def start_background_work(self, agent, *, separate_group):
-        # Keep the worker in the source's tree without emitting a tool hook.
-        release = self.root / 'release-background'
-        worker = ('import os, pathlib, sys, time\n'
-                  'parent, deadline = os.getppid(), time.monotonic() + 60\n'
-                  'while os.getppid() == parent and time.monotonic() < deadline:\n'
-                  '    if pathlib.Path(sys.argv[1]).exists(): break\n'
-                  '    time.sleep(0.03)')
-        fake = test_fork.AGENT.replace('    elif line.strip() == "busy":', f'''    elif line.strip() == "start-work":
-        work = subprocess.Popen([sys.executable, "-c", {worker!r}, {str(release)!r}],
-                                start_new_session={separate_group!r})
-        (home / "background-pid").write_text(str(work.pid))
-    elif line.strip() == "busy":''', 1)
-        self.assertNotEqual(fake, test_fork.AGENT)
-        self.script(agent, fake)
+        release = self.install_background_agent(agent, test_fork.AGENT, separate_group=separate_group)
         name = self.start(agent, 'background')
         self.t('send-keys', '-t', '=' + name + ':', 'start-work', 'Enter')
         return name, release
@@ -684,6 +690,62 @@ os.execv({str(test_pause.HGS)!r}, [{str(test_pause.HGS)!r}, *sys.argv[1:]])
                 self.assertEqual(contents(), original_destination)
                 self.assertEqual(self.archives(), {})
                 self.assertEqual(self.launches(), captures)
+
+    @unittest.skipUnless(sys.platform == 'linux', 'holds Linux staging fsync')
+    def test_keep_refuses_background_work_started_during_conversation_staging(self):
+        self.accounts('claude')
+        release_work = self.install_background_agent('claude', TRANSFER_AGENT, separate_group=True)
+        name = self.start('claude', 'live-staging', '--account', 'work')
+        record = self.binding(name)
+        transcript = Path(record['transcript'])
+        destination = self.root / 'cfg/accounts/next'
+        slug = ''.join(char if char.isascii() and char.isalnum() else '-' for char in record['launch_dir'])
+        parent = destination / 'projects' / slug
+        parent.mkdir(parents=True, mode=0o700)
+        before = set(destination.rglob('*'))
+        history = transcript.read_bytes()
+        captures = self.launches()
+        library = self.root / 'stage-fsync.so'
+        gate = Path(__file__).parent / 'fixtures/opencode-fsync-gate.c'
+        subprocess.run(['cc', '-std=c11', '-O2', '-shared', '-fPIC', str(gate), '-ldl',
+                        '-o', str(library)], capture_output=True, check=True, timeout=30)
+        witness_read, witness_write = os.pipe()
+        release_read, release_write = os.pipe()
+        try:
+            entry = ('import os,sys; env=dict(os.environ,ZERUS_FSYNC_OWNER_PID=str(os.getpid()));'
+                     'os.execve(sys.argv[1],sys.argv[1:],env)')
+            args = [sys.executable, '-c', entry, str(test_pause.HGS), 'switch', name,
+                    '--agent', 'claude', '--account', 'next', '--keep', '-n', 'refused']
+            env = dict(self.env, LD_PRELOAD=str(library),
+                       ZERUS_FSYNC_PREFIX=str(parent.resolve()) + '/.zerus-conversation-',
+                       ZERUS_FSYNC_WITNESS_FD=str(witness_write), ZERUS_FSYNC_RELEASE_FD=str(release_read))
+            process = subprocess.Popen(args, env=env, pass_fds=(witness_write, release_read),
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                self.assertTrue(select.select([witness_read], [], [], 10)[0], 'Switch never staged history')
+                self.assertEqual(os.read(witness_read, 32), f'{process.pid}\n'.encode())
+                self.assertFalse((parent / transcript.name).exists())
+                self.t('send-keys', '-t', '=' + name + ':', 'start-work', 'Enter')
+                pid = self.root / 'background-pid'
+                self.wait(lambda: pid.exists() and pid.read_text().isdigit())
+                os.write(release_write, b'r')
+                stdout, stderr = process.communicate(timeout=10)
+                self.assertEqual(process.returncode, 1, stdout + stderr)
+                self.assertIn('background work', stderr)
+                self.assertEqual(set(destination.rglob('*')), before)
+                self.assertEqual(self.launches(), captures)
+                self.assertFalse(self.binding('claude/p/refused'))
+                self.assertEqual(self.archives(), {})
+                self.assertEqual(self.binding(name), record)
+                self.assertEqual(transcript.read_bytes(), history)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate(timeout=5)
+        finally:
+            release_work.touch()
+            for fd in (witness_read, witness_write, release_read, release_write):
+                os.close(fd)
 
     def test_a_copy_refusal_after_pause_names_the_original_archive_without_launching(self):
         # This fixture's agent creates a legitimate destination only when the

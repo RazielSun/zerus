@@ -305,8 +305,15 @@ fn check_until(record: &Value, target_home: &Path, until: Instant) -> Result<Adm
     })))
 }
 
-pub(in crate::state) fn copy(prepared: &Prepared) -> Result<Copy> {
-    copy_prepared(prepared, |_| Ok(()), |_| Ok(()))
+pub(in crate::state) fn copy(prepared: &Prepared, admit: impl FnOnce() -> Result<()>) -> Result<Copy> {
+    if prepared.destination.is_some() {
+        // Reuse has no publication. Finish verifying the existing copy
+        // before admitting the launch.
+        let copied = copy_prepared(prepared, |_| Ok(()), |_| Ok(()))?;
+        admit()?;
+        return Ok(copied);
+    }
+    copy_prepared(prepared, |_| admit(), |_| Ok(()))
 }
 
 /// The copied conversation in the target account, with the evidence needed to
@@ -427,6 +434,7 @@ fn copy_prepared(
             directory.verify()?;
         }
         before_publish(target)?;
+        time_left(until)?;
         staging.publish(name)?;
         retained = Some(staging);
         original
@@ -483,7 +491,7 @@ mod tests {
         };
         assert!(!home.exists(), "preflight must not create the target home");
         let original_parent = prepared.directory.anchor().object().unwrap();
-        assert_eq!(copy(&prepared).unwrap().path, prepared.target);
+        assert_eq!(copy(&prepared, || Ok(())).unwrap().path, prepared.target);
         assert_eq!(
             prepared.directory.anchor().object().unwrap(),
             original_parent
@@ -591,7 +599,7 @@ mod tests {
         };
         std::fs::create_dir_all(prepared.target.parent().unwrap()).unwrap();
         std::fs::write(&prepared.target, "original").unwrap();
-        assert!(copy(&prepared)
+        assert!(copy(&prepared, || Ok(()))
             .unwrap_err()
             .contains("appeared after preflight"));
         assert_eq!(std::fs::read(&prepared.target).unwrap(), b"original");
@@ -655,7 +663,7 @@ mod tests {
         let moved = root.path().join("original-directory");
         std::fs::rename(parent, &moved).unwrap();
         std::fs::create_dir(parent).unwrap();
-        assert!(copy(&prepared).is_err(), "redirected directory must refuse");
+        assert!(copy(&prepared, || Ok(())).is_err(), "redirected directory must refuse");
         assert!(!target.exists(), "replacement directory received a copy");
         assert_eq!(std::fs::read(&source).unwrap(), b"original");
     }
