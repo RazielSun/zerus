@@ -588,6 +588,54 @@ class ListingIndex(unittest.TestCase):
                     command.kill()
                     command.communicate()
 
+    def test_ordinary_listing_waits_for_shared_sqlite_contention(self):
+        from contextlib import closing, contextmanager
+        import sqlite3
+
+        record, _ = self.saved(1)
+        expected = [record["name"]]
+        self.ready()
+        self.assertEqual([row["name"] for row in self.complete()["sessions"]], expected)
+        directory = self.state / "listing-metadata"
+        args = (str(HGS), "ls", "--json", "--local", "--no-archives")
+
+        @contextmanager
+        def held_shared_database():
+            with (directory / "writer.lock").open("rb") as gate:
+                # Leave Certified readable and prevent the worker changing the
+                # cut while the private connection holds Shared exclusively.
+                fcntl.flock(gate, fcntl.LOCK_EX)
+                with closing(sqlite3.connect(directory / "index.sqlite3", timeout=1, isolation_level=None)) as db:
+                    self.assertEqual(db.execute("PRAGMA locking_mode=EXCLUSIVE").fetchone()[0], "exclusive")
+                    db.execute("BEGIN EXCLUSIVE")
+                    db.execute("SELECT writes FROM meta WHERE id=1").fetchone()
+                    yield
+
+        with self.subTest(shared="unlocked at 400 ms"):
+            command = None
+            try:
+                with held_shared_database():
+                    command = subprocess.Popen(args, env=self.env, stdout=subprocess.PIPE,
+                                               stderr=subprocess.PIPE, text=True)
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        command.communicate(timeout=.4)
+                stdout, stderr = command.communicate(timeout=5)
+                self.assertEqual(command.returncode, 0, stderr)
+                self.assertEqual([row["name"] for row in json.loads(stdout)["sessions"]], expected)
+            finally:
+                if command is not None and command.poll() is None:
+                    command.kill()
+                    command.communicate()
+
+        with self.subTest(shared="locked through the deadline"):
+            with held_shared_database():
+                started = time.monotonic()
+                refused = subprocess.run(args, env=self.env, capture_output=True, text=True, timeout=5)
+                elapsed = time.monotonic() - started
+            self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+            self.assertEqual(refused.stderr.strip(), "hgs: Shared listing write fence is unavailable: database is locked")
+            self.assertGreaterEqual(elapsed, 1.8)
+
     def test_one_ordinary_listing_recovers_from_a_pending_shared_publisher(self):
         directory = self.state / "listing-metadata"
         directory.mkdir(mode=0o700)
