@@ -145,13 +145,13 @@ class ClearContext(unittest.TestCase):
   path.write_text(json.dumps(dict(type='session_meta',payload=dict(id=sid)))+'\n'+json.dumps(dict(type='event_msg',payload=dict(type='token_count',info=dict(model_context_window=258400,total_token_usage=dict(input_tokens=tokens,cached_input_tokens=cache,output_tokens=0,total_tokens=tokens),last_token_usage=dict(input_tokens=tokens,cached_input_tokens=cache,output_tokens=0,total_tokens=tokens)))))+'\n')
   return str(path)
 
- def failed_native_turn(self,kind='task_complete',newer=False):
+ def failed_native_turn(self,kind='task_complete',newer=False,message='Synthetic fixture request rejected'):
   from datetime import datetime,timezone
   now=time.time();at=lambda value:datetime.fromtimestamp(value,timezone.utc).isoformat()
   path=self.root/('rollout-'+self.conversation_id+'.jsonl')
   rows=[dict(type='session_meta',payload=dict(id=self.conversation_id)),
         dict(type='event_msg',timestamp=at(now-1),payload=dict(type=kind,turn_id='fixture-failed-turn',
-          message='Synthetic fixture request rejected',error=dict(message='Synthetic fixture request rejected')))]
+          message=message,error=dict(message=message)))]
   if newer:rows.append(dict(type='event_msg',timestamp=at(now),payload=dict(type='task_started',turn_id='newer-turn')))
   path.write_text(''.join(json.dumps(row)+'\n' for row in rows))
   self.record.update(activity='busy',phase='working',main_done=False,active_tools={},
@@ -164,6 +164,18 @@ class ClearContext(unittest.TestCase):
   self.assertEqual(before['phase'],'error')
   self.assertTrue(before['clear_context_supported'],before['clear_context_reason'])
   self.assertFalse(before['compact_context_supported'])
+  self.assertEqual(self.clear()['status'],'confirmed')
+  self.assertEqual(self.received(),b'/clear\r')
+
+ def test_a_completed_usage_limit_turn_refuses_compact_and_confirms_clear(self):
+  self.failed_native_turn(message="You've hit your usage limit")
+  request=dict(request_id=str(uuid.uuid4()),expected_run_id=self.run_id,expected_conversation_id=self.conversation_id)
+  compact=subprocess.run([str(test_input.HGS),'compact-context',self.name,'--json'],env=self.env,
+                         input=json.dumps(request),text=True,capture_output=True,timeout=12)
+  self.assertNotEqual(compact.returncode,0,compact.stdout)
+  self.assertIn('wait for Ready',compact.stderr)
+  self.assertEqual(self.received(),b'')
+  self.assertFalse((self.state/'compact_receipts'/f"{request['request_id']}.json").exists())
   self.assertEqual(self.clear()['status'],'confirmed')
   self.assertEqual(self.received(),b'/clear\r')
 

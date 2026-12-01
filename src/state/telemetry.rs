@@ -72,7 +72,7 @@ pub(super) fn work_remains(record: &Value) -> bool {
 }
 
 /// Ready as the listing reports it: the saved activity is idle and no work
-/// remains. Clear, compaction, settings and forks share this check, so none
+/// remains. Clear, compaction and settings share this check, so none
 /// of them acts while the listing shows work, and none waits for a Kimi hook
 /// entry the native roster has replaced.
 pub(super) fn settled(record: &Value) -> bool {
@@ -90,13 +90,12 @@ pub(super) fn settled(record: &Value) -> bool {
                 .values()
                 .any(|child| quiet_revived_child(child, super::now()))
         });
-    // A Codex turn that ended with a terminal provider failure (usage-limit,
-    // quota, rate-limit, capacity) returns the agent to its idle prompt; it
-    // reads settled even though the saved phase stays `error`. A genuinely
-    // busy turn (no completed native failure) still refuses below.
-    (string(record, "activity") == "idle" && string(record, "phase") == "idle")
-        || quiet_only
-        || failed_turn_settled(record)
+    (string(record, "activity") == "idle" && string(record, "phase") == "idle") || quiet_only
+}
+
+/// A live fork can also leave a completed provider failure behind.
+pub(super) fn fork_settled(record: &Value) -> bool {
+    settled(record) || failed_turn_settled(record)
 }
 
 /// Whether a Codex session whose last turn ended in a terminal provider
@@ -480,7 +479,7 @@ mod tests {
     }
 
     #[test]
-    fn a_completed_codex_failure_reads_settled_but_a_busy_turn_does_not() {
+    fn a_completed_codex_failure_allows_lifecycle_actions_without_ready() {
         let temp = tempfile::tempdir().unwrap();
         let conversation = uuid::Uuid::new_v4().to_string();
         let path = temp.path().join(format!("rollout-{conversation}.jsonl"));
@@ -494,7 +493,8 @@ mod tests {
             "main_done":true,"active_tools":{},"subagents":{}});
         assert!(provider_errors::completed_failure(&record));
         assert!(failed_turn_settled(&record));
-        assert!(settled(&record));
+        assert!(!settled(&record));
+        assert!(fork_settled(&record));
         assert!(lifecycle::pausable(&record, || false));
         // A genuinely busy turn (running a tool, no completed native failure)
         // still refuses pause and the idle-only actions.
@@ -504,6 +504,7 @@ mod tests {
         busy["active_tools"] = json!({"a":{"name":"Bash","started":1.0}});
         busy["last_main_progress_at"] = json!(101.0);
         assert!(!settled(&busy));
+        assert!(!fork_settled(&busy));
         assert!(!lifecycle::pausable(&busy, || false));
     }
 }
