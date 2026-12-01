@@ -2,6 +2,7 @@
 """Message transport tests. Private tmux socket + scripted raw-terminal agent only."""
 import base64
 import hashlib
+import helper_custody
 import hook_caller_fixtures
 import codex_refusal_artifacts
 import json
@@ -18,6 +19,9 @@ import uuid
 REPO = Path(__file__).resolve().parents[1]
 HGS = Path(os.environ.get("HGS_TEST_BIN", REPO / "target/debug/hgs")).resolve()
 TMUX = shutil.which("tmux")
+
+if os.name == 'posix':
+    import fcntl
 
 # Fixture agents redraw from Python signal handlers, which run between
 # bytecodes. A signal that lands after the agent last checked for one and
@@ -135,8 +139,20 @@ finally:
 '''
 
 
+HELPER_TIMEOUT = 30
+
+
+def _command(test, *args, **kwargs):
+    """Run an hgs subprocess under the fixture lifetime custody, when present."""
+    custody = getattr(test, 'custody', None)
+    return custody.run(*args, **kwargs) if custody else subprocess.run(*args, **kwargs)
+
+
 class InputTransport(unittest.TestCase):
     def setUp(self, *, agent_name="agent.py"):
+        self.custody = helper_custody.HelperCustody() if os.name == 'posix' else None
+        if self.custody is not None:
+            self.addCleanup(self.custody.close)
         self.temp = tempfile.TemporaryDirectory(prefix="hgs-input-")
         self.root = Path(self.temp.name)
         self.bin = self.root / ".local/bin"
@@ -200,6 +216,31 @@ class InputTransport(unittest.TestCase):
             time.sleep(.02)
         self.assertFalse(pids, 'owned fixture panes survived tmux shutdown')
         codex_refusal_artifacts.preserve(self.root, self.id(), REPO / "artifacts/test-results/python")
+        if self.custody is not None and not self.custody.settled:
+            result = _command(self, [str(HGS), 'listing-index', 'disable'], env=self.env,
+                                  capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            try:
+                self.custody.wait_until(time.monotonic() + HELPER_TIMEOUT)
+            except (OSError, RuntimeError) as error:
+                self.fail(str(error))
+            coverage = self.state / 'listing-coverage-v1'
+            name = 'certified-worker.lock'
+            try:
+                fd = os.open(coverage / name, os.O_RDWR)
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                self.fail(f'listing-metadata {name} is unreadable: {error}')
+            else:
+                try:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except OSError as error:
+                        self.fail(f'listing-metadata {name} remains held after helper exit: {error}')
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                finally:
+                    os.close(fd)
         self.temp.cleanup()
         if hook_error: raise hook_error
 
@@ -242,7 +283,7 @@ class InputTransport(unittest.TestCase):
 
     def send(self, payload=None, remote=False, success=True):
         payload = payload or self.payload()
-        result = subprocess.run([str(HGS), *( ["@remote"] if remote else []), "send", self.name, "--json"],
+        result = _command(self, [str(HGS), *( ["@remote"] if remote else []), "send", self.name, "--json"],
                                 input=json.dumps(payload), text=True, capture_output=True,
                                 env=self.env, timeout=10)
         if success:
@@ -474,7 +515,7 @@ int main(int argc,char **argv) {
         # never manufactures SessionStart from a history file.
         event = dict(hook_event_name='SessionStart', session_id=self.conversation_id,
                      transcript_path=str(self.rollout))
-        result = subprocess.run([str(HGS), '__state', 'hook'], env=dict(self.env, HGS_SESSION=self.name, HGS_RUN_ID=self.run_id),
+        result = _command(self, [str(HGS), '__state', 'hook'], env=dict(self.env, HGS_SESSION=self.name, HGS_RUN_ID=self.run_id),
                                 input=json.dumps(event), capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         confirmed = self.inspect()
@@ -561,7 +602,7 @@ int main(int argc,char **argv) {
                 payload = dict(request_id=str(uuid.uuid4()), expected_run_id=self.run_id,
                                expected_conversation_id=self.conversation_id, queue_id=queue['id'])
                 def send(value):
-                    return subprocess.run([str(HGS), 'send-now', self.name, '--json'], input=json.dumps(value),
+                    return _command(self, [str(HGS), 'send-now', self.name, '--json'], input=json.dumps(value),
                                           text=True, capture_output=True, env=self.env, timeout=10)
                 before = self.received()
                 rejected = send(dict(payload, queue_id='stale'))
@@ -601,7 +642,7 @@ int main(int argc,char **argv) {
 
         push = dict(request_id=str(uuid.uuid4()), expected_run_id=self.run_id,
                     expected_conversation_id=self.conversation_id, queue_id=queue["id"])
-        result = subprocess.run([str(HGS), "send-now", self.name, "--json"], input=json.dumps(push),
+        result = _command(self, [str(HGS), "send-now", self.name, "--json"], input=json.dumps(push),
                                 text=True, capture_output=True, env=self.env, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.wait_for(lambda: self.received() == b"\x13")
@@ -643,7 +684,7 @@ int main(int argc,char **argv) {
         self.assertEqual(json.loads(self.record_path.read_text())['expected_id'],self.conversation_id)
         env=dict(self.env,HGS_SESSION=self.name,HGS_RUN_ID=self.run_id)
         event=dict(hook_event_name='SessionStart',session_id=self.conversation_id,transcript_path=str(self.rollout))
-        hook=subprocess.run([str(HGS),'__state','hook'],env=env,input=json.dumps(event),capture_output=True,text=True)
+        hook=_command(self, [str(HGS),'__state','hook'],env=env,input=json.dumps(event),capture_output=True,text=True)
         self.assertEqual(hook.returncode,0,hook.stderr)
         self.assertNotIn('expected_id',self.inspect())
 
@@ -651,7 +692,7 @@ int main(int argc,char **argv) {
         self.resumed_unconfirmed()
         self.record.update(base=['codex'], launch_dir=str(self.root)); self.write_record()
         initial = self.record.copy()
-        pause = lambda: subprocess.run([str(HGS), 'pause', self.name], env=self.env, capture_output=True, text=True, timeout=20)
+        pause = lambda: _command(self, [str(HGS), 'pause', self.name], env=self.env, capture_output=True, text=True, timeout=20)
         # A sent message may have started a turn, an archive restore commits only
         # on its hook, and a draft or dialog is not the verified empty composer.
         for patch, screen in [(dict(input_pending_at=time.time()), None),
@@ -697,7 +738,7 @@ int main(int argc,char **argv) {
         self.assertEqual(self.received(),b'')
 
     def inspect(self):
-        r=subprocess.run([str(HGS),'inspect',self.name],env=self.env,capture_output=True,text=True,timeout=10)
+        r=_command(self, [str(HGS),'inspect',self.name],env=self.env,capture_output=True,text=True,timeout=10)
         self.assertEqual(r.returncode,0,r.stderr)
         return json.loads(r.stdout)
 
@@ -722,7 +763,7 @@ int main(int argc,char **argv) {
         # The real provider emits SessionStart only after receiving that first turn.
         event=dict(hook_event_name='SessionStart',session_id=self.conversation_id)
         env=dict(self.env,HGS_SESSION=self.name,HGS_RUN_ID=self.run_id)
-        hook=subprocess.run([str(HGS),'__state','hook'],env=env,input=json.dumps(event),capture_output=True,text=True,timeout=10)
+        hook=_command(self, [str(HGS),'__state','hook'],env=env,input=json.dumps(event),capture_output=True,text=True,timeout=10)
         self.assertEqual(hook.returncode,0,hook.stderr)
         confirmed=self.inspect()
         self.assertEqual(confirmed['conversation_id'],self.conversation_id)
@@ -741,7 +782,7 @@ int main(int argc,char **argv) {
             for kind in ['SessionStart','PreToolUse','PostToolUse','Stop','SessionEnd']:
                 event=dict(hook_event_name=kind,session_id=sid,transcript_path=path,cwd='/tmp',
                            model='child-model',tool_name='Bash',last_assistant_message='Only child response')
-                done=subprocess.run([str(HGS),'__state','hook'],env=env,input=json.dumps(event),capture_output=True,text=True,timeout=10)
+                done=_command(self, [str(HGS),'__state','hook'],env=env,input=json.dumps(event),capture_output=True,text=True,timeout=10)
                 self.assertEqual(done.returncode,0,done.stderr)
             current=self.inspect()
             self.assertEqual(current['conversation_id'],self.conversation_id)
@@ -750,7 +791,7 @@ int main(int argc,char **argv) {
             child_id,child=next(iter(children.items()));self.assertEqual(child['provider'],provider)
             self.assertEqual(child['state'],'finished')
             raw=json.loads(self.record_path.read_text());self.assertFalse(raw['main_done'])
-            result=subprocess.run([str(HGS),'inspect',self.name,'--agent',child_id],env=self.env,capture_output=True,text=True,timeout=10)
+            result=_command(self, [str(HGS),'inspect',self.name,'--agent',child_id],env=self.env,capture_output=True,text=True,timeout=10)
             self.assertEqual(result.returncode,0,result.stderr)
             child_view=json.loads(result.stdout);self.assertEqual(child_view['provider'],provider)
             self.assertTrue(child_view['read_only']);self.assertTrue(any(e.get('detail')=='Only child response' for e in child_view['events']))
@@ -791,7 +832,7 @@ for kind in ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'S
                 self.assertEqual(child['conversation_id'], sid)
                 self.assertEqual(child['provider'], 'codex')
                 self.assertEqual(child['state'], 'finished')
-                result = subprocess.run([str(HGS), 'inspect', self.name, '--agent', child_id],
+                result = _command(self, [str(HGS), 'inspect', self.name, '--agent', child_id],
                     env=self.env, capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 view = json.loads(result.stdout)
@@ -842,7 +883,7 @@ while True: signal.pause()
                        expected_conversation_id=self.conversation_id, agent_id=child_id,
                        expected_updated=child['updated'])
         def retire(payload):
-            return subprocess.run([str(HGS), 'subagent', 'retire', self.name, '--json'],
+            return _command(self, [str(HGS), 'subagent', 'retire', self.name, '--json'],
                                   input=json.dumps(payload), env=self.env, text=True,
                                   capture_output=True, timeout=5)
         preserved = self.record_path.read_bytes()
@@ -917,7 +958,7 @@ while True: signal.pause()
         self.assertEqual(self.inspect()['subagent_active_count'], 1)
         self.assertEqual(retire(request).returncode, 0)
         self.assertEqual(self.inspect()['subagent_active_count'], 1)
-        view = subprocess.run([str(HGS), 'inspect', self.name, '--agent', child_id],
+        view = _command(self, [str(HGS), 'inspect', self.name, '--agent', child_id],
                               env=self.env, capture_output=True, text=True, timeout=5)
         self.assertEqual(view.returncode, 0, view.stderr)
         self.assertFalse(any(event.get('type') in ('Stop', 'SubagentStop') for event in json.loads(view.stdout)['events']))
@@ -925,7 +966,7 @@ while True: signal.pause()
     def test_unknown_foreign_session_start_cannot_rebind_parent(self):
         env = dict(self.env, HGS_SESSION=self.name, HGS_RUN_ID=self.run_id)
         event = dict(hook_event_name='SessionStart', session_id=str(uuid.uuid4()), model='foreign-model')
-        result = subprocess.run([str(HGS), '__state', 'hook'], env=env,
+        result = _command(self, [str(HGS), '__state', 'hook'], env=env,
             input=json.dumps(event), capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(self.record_path.read_text()), self.record)
@@ -938,7 +979,7 @@ while True: signal.pause()
                        expected_conversation_id=self.conversation_id, agent_id='stale', expected_updated=2.0)
         def refused(payload, reason):
             before = self.record_path.read_bytes()
-            result = subprocess.run([str(HGS), 'subagent', 'retire', self.name, '--json'],
+            result = _command(self, [str(HGS), 'subagent', 'retire', self.name, '--json'],
                                     input=json.dumps(payload), env=self.env, text=True,
                                     capture_output=True, timeout=5)
             self.assertNotEqual(result.returncode, 0)
@@ -1062,7 +1103,7 @@ while True: signal.pause()
 
     def slow_send(self, payload):
         """hgs send with room for the whole settle and proof window (8 s)."""
-        return subprocess.run([str(HGS), "send", self.name, "--json"], input=json.dumps(payload), text=True,
+        return _command(self, [str(HGS), "send", self.name, "--json"], input=json.dumps(payload), text=True,
                               capture_output=True, env=self.env, timeout=30)
 
     def receipt_file(self, payload):
@@ -1150,7 +1191,7 @@ while True: signal.pause()
         self.send(self.payload(text="first queued message"))
         def hook(kind):
             event = dict(hook_event_name=kind, session_id=self.conversation_id, tool_name="Bash", tool_use_id="t2")
-            result = subprocess.run([str(HGS), "__state", "hook"], env=dict(self.env, HGS_SESSION=self.name, HGS_RUN_ID=self.run_id),
+            result = _command(self, [str(HGS), "__state", "hook"], env=dict(self.env, HGS_SESSION=self.name, HGS_RUN_ID=self.run_id),
                                     input=json.dumps(event), capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
         hook("PreToolUse")
@@ -1197,7 +1238,7 @@ while True: signal.pause()
     def terminal_request(self, **values):
         payload = dict(request_id=str(uuid.uuid4()), expected_run_id=self.run_id,
                        expected_conversation_id=self.conversation_id, **values)
-        result = subprocess.run([str(HGS), "terminal", self.name, "--json"], input=json.dumps(payload), text=True,
+        result = _command(self, [str(HGS), "terminal", self.name, "--json"], input=json.dumps(payload), text=True,
                                 capture_output=True, env=self.env, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
@@ -1513,7 +1554,7 @@ while True: signal.pause()
         payload=self.payload(text="",attachments=[dict(name="file.txt",mime="text/plain",data_base64=base64.b64encode(data).decode())])
         receipt=self.send(payload)
         def fetch(conversation=None):
-            return subprocess.run([str(HGS),"attachment",self.name,"--request",receipt["request_id"],"--index","0","--conversation",conversation or self.conversation_id],env=self.env,capture_output=True,text=True,timeout=5)
+            return _command(self, [str(HGS),"attachment",self.name,"--request",receipt["request_id"],"--index","0","--conversation",conversation or self.conversation_id],env=self.env,capture_output=True,text=True,timeout=5)
         result=fetch();self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(base64.b64decode(json.loads(result.stdout)["data_base64"]),data)
         self.assertNotIn("path",json.loads(result.stdout))
@@ -1625,7 +1666,7 @@ os.execv('/bin/sh', ['sh', '-c', sys.argv[-1]])
         # bindings, so a slow runner needs several snapshots for full coverage.
         deadline=time.monotonic()+60
         while True:
-            graph = subprocess.run([str(HGS),'graph','snapshot','--json'],env=self.env,
+            graph = _command(self, [str(HGS),'graph','snapshot','--json'],env=self.env,
                                    capture_output=True,text=True,timeout=5)
             self.assertEqual(graph.returncode,0,graph.stderr)
             snapshot=json.loads(graph.stdout)
@@ -1641,7 +1682,7 @@ os.execv('/bin/sh', ['sh', '-c', sys.argv[-1]])
         read=dict(name=self.name,expected_run_id=self.run_id,expected_conversation_id=self.conversation_id,
                   message_request_id=payload['request_id'])
         def evidence(value):
-            return subprocess.run([str(HGS),'graph','receipt','--json'],input=json.dumps(value),env=self.env,
+            return _command(self, [str(HGS),'graph','receipt','--json'],input=json.dumps(value),env=self.env,
                                   capture_output=True,text=True,timeout=5)
         opened=evidence(read)
         self.assertEqual(opened.returncode,0,opened.stderr)
@@ -1790,7 +1831,7 @@ os.execv('/bin/sh',['sh','-c',sys.argv[-1]])
 
     def interrupted_turn(self):
         event = dict(hook_event_name='Interrupt', session_id=self.conversation_id)
-        hook = subprocess.run([str(HGS), '__state', 'hook'],
+        hook = _command(self, [str(HGS), '__state', 'hook'],
                               env=dict(self.env, HGS_SESSION=self.name, HGS_RUN_ID=self.run_id),
                               input=json.dumps(event), capture_output=True, text=True, timeout=10)
         self.assertEqual(hook.returncode, 0, hook.stderr)
@@ -1824,7 +1865,7 @@ os.execv('/bin/sh',['sh','-c',sys.argv[-1]])
         empty = '\x1b[2J\x1b[27;1H' + placeholder + footer + '\x1b[27;3H'
         def attempt(**changes):
             payload = self.payload(only_when_idle=True, **changes)
-            result = subprocess.run([str(HGS), 'send', self.name, '--when-idle', '--json'], env=self.env,
+            result = _command(self, [str(HGS), 'send', self.name, '--when-idle', '--json'], env=self.env,
                                     input=json.dumps(payload), text=True, capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)['status']
@@ -1972,12 +2013,12 @@ os.execv('/bin/sh',['sh','-c',sys.argv[-1]])
         self.assertIn("previous input", self.send(success=False))
 
     def test_existing_attach_never_resumes_missing_or_replaced_session(self):
-        wrong = subprocess.run([str(HGS), "a", self.name, "--existing", "--run-id", "wrong"],
+        wrong = _command(self, [str(HGS), "a", self.name, "--existing", "--run-id", "wrong"],
                                env=self.env, text=True, capture_output=True, timeout=5)
         self.assertNotEqual(wrong.returncode, 0)
         self.assertIn("session run changed", wrong.stderr)
         self.tmux("kill-session", "-t", "=" + self.name)
-        missing = subprocess.run([str(HGS), "a", self.name, "--existing"],
+        missing = _command(self, [str(HGS), "a", self.name, "--existing"],
                                  env=self.env, text=True, capture_output=True, timeout=5)
         self.assertNotEqual(missing.returncode, 0)
         self.assertIn("no longer running", missing.stderr)
