@@ -586,7 +586,7 @@ impl<'a> Watch<'a> {
         let result: anyhow::Result<_> = if self.indexed {
             crate::cli::local_indexed_listing(self.config).map(|(listing, cut)| (listing, Some(cut)))
         } else {
-            crate::cli::local_listing(self.config).map(|listing| (listing, None)).map_err(Into::into)
+            crate::cli::local_listing(self.config).map(|listing| (listing, None))
         };
         match result {
             Ok((listing, cut)) => {
@@ -616,10 +616,12 @@ impl<'a> Watch<'a> {
                 self.schedule(now + DEBOUNCE, "index_disabled");
                 return;
             }
-            Err(error) if self.indexed && crate::state::listing_publication_pending(&error) => {
-                // Expected index preparation does not invalidate a stream.
-                // The first complete snapshot still waits for ready coverage.
-                crate::state::repair_listing_watch(&self.root);
+            Err(error) if (self.indexed && crate::state::listing_publication_pending(&error))
+                || crate::state::canonical_publication_pending(&error) => {
+                // Retry a fresh observation while preserving the last complete catalog.
+                if self.indexed {
+                    crate::state::repair_listing_watch(&self.root);
+                }
                 if let Some(counters) = &mut self.listing_counters {
                     counters.publication_retries = counters.publication_retries.saturating_add(1);
                 }

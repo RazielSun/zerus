@@ -39,6 +39,7 @@ use store::Store;
 #[derive(Debug)]
 enum PublicationPending {
     Listing(&'static str),
+    Canonical(&'static str),
     Rebuilding(&'static str),
     SharedFence(&'static str),
 }
@@ -48,7 +49,9 @@ const SHARED_FENCE_UNAVAILABLE: &str = "Shared listing write fence is unavailabl
 impl std::fmt::Display for PublicationPending {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Listing(reason) | Self::Rebuilding(reason) => f.write_str(reason),
+            Self::Listing(reason) | Self::Canonical(reason) | Self::Rebuilding(reason) => {
+                f.write_str(reason)
+            }
             Self::SharedFence(reason) => write!(f, "{SHARED_FENCE_UNAVAILABLE}: {reason}"),
         }
     }
@@ -79,6 +82,10 @@ pub(super) fn wait_for_publication(until: Instant) -> bool {
 
 pub(crate) fn publication_pending(error: &anyhow::Error) -> bool {
     error.is::<PublicationPending>() || sqlite_busy(error)
+}
+
+pub(crate) fn canonical_publication_pending(error: &anyhow::Error) -> bool {
+    matches!(error.downcast_ref::<PublicationPending>(), Some(PublicationPending::Canonical(_)))
 }
 
 pub(super) fn observation_epoch(root: &Path) -> Option<String> {

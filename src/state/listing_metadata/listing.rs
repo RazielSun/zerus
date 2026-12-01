@@ -72,7 +72,7 @@ pub(crate) fn retry(
                     && publication_pending(&error) =>
             {
                 let retry_before = match error.downcast_ref::<PublicationPending>() {
-                    Some(PublicationPending::Rebuilding(_)) => until,
+                    Some(PublicationPending::Canonical(_) | PublicationPending::Rebuilding(_)) => until,
                     Some(PublicationPending::SharedFence(_)) => *shared_until
                         .get_or_insert_with(|| until.min(Instant::now() + short_retry)),
                     _ => retry_until,
@@ -206,10 +206,11 @@ impl Canonical {
             );
             let file = crate::platform::no_follow(std::fs::OpenOptions::new().read(true))
                 .open(self.root.path.join(&key.0))?;
-            anyhow::ensure!(
-                store::version(&file)? == *stamp,
-                "Session listing changed before publication"
-            );
+            if store::version(&file)? != *stamp {
+                return Err(PublicationPending::Canonical(
+                    "Session listing changed before publication",
+                ).into());
+            }
         }
         anyhow::ensure!(
             repair::directories_at(&self.root)? == self.dirs,
@@ -991,6 +992,8 @@ pub(in crate::state) fn merge(
                 }
             }
         } else {
+            #[cfg(test)]
+            watch::pause("canonical-publication", None)?;
             canonical.as_ref().unwrap().verify()?;
         }
         for issue in &issues {

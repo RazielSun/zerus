@@ -25,6 +25,17 @@ fn disable_index_fixture() {
     assert_eq!(status["state"], "disabled");
 }
 
+#[test]
+#[ignore = "private ordinary listing subprocess"]
+fn ordinary_listing_fixture() {
+    assert!(std::env::var_os("ZERUS_WATCH_PAGING_FIXTURE").is_some());
+    assert_eq!(
+        crate::cli::dispatch(["ls", "--json", "--local", "--no-archives"].map(str::to_owned).to_vec())
+            .unwrap(),
+        0
+    );
+}
+
 struct Fixture {
     root: tempfile::TempDir,
     state: PathBuf,
@@ -141,6 +152,10 @@ impl Fixture {
     }
 
     fn held(&self, point: &str, stream: &mut Stream) -> String {
+        self.held_child(point, &mut stream.child)
+    }
+
+    fn held_child(&self, point: &str, child: &mut Child) -> String {
         let gate = self.root.path().join(format!("{point}-entered"));
         let until = Instant::now() + Duration::from_secs(20);
         loop {
@@ -149,8 +164,8 @@ impl Fixture {
             }
             assert!(Instant::now() < until, "stream never reached {point}");
             assert!(
-                stream.child.try_wait().unwrap().is_none(),
-                "stream exited before {point}"
+                child.try_wait().unwrap().is_none(),
+                "fixture exited before {point}"
             );
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -878,4 +893,42 @@ fn final_reopen_preserves_the_published_catalog_on_contention_or_hard_error() {
             stream.quiescent_through_pong();
         }
     }
+}
+
+#[test]
+fn legacy_watch_retries_a_changed_census_on_the_same_stream() {
+    let mut fixture = Fixture::new(1);
+    assert!(fixture.command("disable_index_fixture").status().unwrap().success());
+    fixture.write_gate("armed", "");
+    let mut stream = fixture.stream("legacy-census");
+    fixture.held("legacy-census", &mut stream);
+    fixture.add(1);
+    stream.ping();
+    fixture.write_gate("legacy-census-release", "");
+    stream.quiescent_through_pong();
+    stream.snapshot(&fixture.names);
+}
+
+#[test]
+fn ordinary_listing_retries_a_changed_canonical_source_before_publication() {
+    let fixture = Fixture::new(1);
+    assert!(fixture.command("disable_index_fixture").status().unwrap().success());
+    fixture.write_gate("armed", "");
+    let mut child = fixture.command("ordinary_listing_fixture")
+        .env("ZERUS_WATCH_PAGING_PAUSE", "canonical-publication")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn().unwrap();
+    fixture.held_child("canonical-publication", &mut child);
+    let name = fixture.names.iter().next().unwrap();
+    fixture.replace_prompt(name, "Replacement before publication");
+    fixture.write_gate("canonical-publication-release", "");
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let body: Value = stdout.lines().find_map(|line| serde_json::from_str(line).ok()).unwrap();
+    let rows = body["sessions"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["name"], name.as_str());
+    assert_eq!(rows[0]["prompt"], "Replacement before publication");
 }
