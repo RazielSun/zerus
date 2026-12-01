@@ -87,7 +87,10 @@ export default function SwitchDialog(props: { row: ActionRow; close(): void }) {
     shell: false,
     usage: account.usage,
     disabled: account.signedOut,
-    mark: account.current ? tr("Current account") : account.signedOut ? tr("Signed out") : undefined,
+    mark: [
+      account.current ? tr("Current account") : "",
+      account.signedOut ? tr("Signed out") : "",
+    ].filter(Boolean).join("\n"),
     ...launchAccountText(account, account.usage, {
       now: minute(), visibleName: !account.id || account.useLabel ? account.label : undefined,
     }),

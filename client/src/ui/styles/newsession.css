@@ -72,7 +72,7 @@
   .ns-acc-logo { display: grid; place-items: center; width: 34px; height: 34px; flex: none; color: var(--z-color-muted); }
   .ns-acc-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
   .ns-acc-text b { font-weight: 600; }
-  .ns-acc-mark { max-width: 40%; font-size: var(--fs-xs); color: var(--z-color-muted); text-align: end; }
+  .ns-acc-mark { max-width: 40%; font-size: var(--fs-xs); color: var(--z-color-muted); text-align: end; white-space: pre-line; }
   .ns-usage { font-size: var(--fs-xs); color: var(--z-color-muted); white-space: pre; }
   .ns-usage.selected { color: var(--z-color-text); }
   .ns-usage.tone-warning { color: var(--z-list-usage-warning); }

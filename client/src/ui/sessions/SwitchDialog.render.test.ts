@@ -123,6 +123,32 @@ describe("the Switch window", () => {
     expect(submit().disabled).toBe(true);
   });
 
+  it("shows both states and skips the signed-out current account", async () => {
+    vi.mocked(launchAccounts).mockResolvedValueOnce({
+      loaded: true, error: null, profiles: [], groups: groups("ready", "signed-out"),
+    } as never);
+    await open({ key: "kimi-row", name: "kimi/zerus/review", cmd: "kimi" });
+    const current = option("Kimi");
+    const marks = current.querySelector(".ns-acc-mark");
+    expect(marks?.textContent).toContain("Current account");
+    expect(marks?.textContent).toContain("Signed out");
+    expect(current.getAttribute("aria-label")).toContain("Current account");
+    expect(current.getAttribute("aria-label")).toContain("Signed out");
+    expect(current.getAttribute("aria-disabled")).toBe("true");
+
+    expect(selected()).toBe(current);
+    expect(submit().disabled).toBe(true);
+    list().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    send();
+    expect(perform).not.toHaveBeenCalled();
+
+    list().dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    await flush();
+    expect(selected()).toBe(option("work@example.invalid"));
+    await choose("Kimi");
+    expect(selected()).toBe(option("work@example.invalid"));
+  });
+
   it("keeps an unavailable account catalog blocked until an explicit retry succeeds", async () => {
     vi.mocked(launchAccounts).mockRejectedValueOnce(new Error("synthetic catalog unavailable"));
     await open();
