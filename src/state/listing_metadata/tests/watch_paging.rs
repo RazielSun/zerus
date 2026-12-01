@@ -579,6 +579,21 @@ fn cold_shared_write_fence_preserves_publication_pending() {
 }
 
 #[test]
+fn shared_sqlite_contention_preserves_publication_pending() {
+    let mut fixture = Fixture::new(1);
+    fixture.publish(0);
+    let shared = Connection::open(fixture.state.join("listing-metadata/index.sqlite3")).unwrap();
+    shared.execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE").unwrap();
+    let error = Store::read(&fixture.state).err().unwrap();
+    assert!(sqlite_busy(&error), "{error}");
+    let error = pages::Reader::open_certified(&fixture.state).err().unwrap();
+    assert!(
+        matches!(error.downcast_ref::<PublicationPending>(), Some(PublicationPending::SharedFence("database is locked"))),
+        "{error}"
+    );
+}
+
+#[test]
 fn missing_manifest_or_active_replacement_row_is_a_hard_watch_error() {
     for remove_manifest in [false, true] {
         let mut fixture = Fixture::new(2);
