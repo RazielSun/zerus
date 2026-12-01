@@ -16,7 +16,7 @@ fn unavailable(record: &Value, live_pane: bool) -> Option<&'static str> {
     {
         return Some("Wait for a confirmed conversation before forking");
     }
-    if live_pane && (!telemetry::settled(record) || pause_active(record)) {
+    if live_pane && (!telemetry::fork_settled(record) || pause_active(record)) {
         return Some("Wait for Ready before forking the saved context");
     }
     // Kimi's external fork utility requires the source instance lock closed;
@@ -42,7 +42,7 @@ pub(super) fn summary(record: &Value, live_pane: bool) -> Value {
 
 /// A live session's summary while a chooser that only the terminal shows
 /// waits for an answer. Its saved record stays idle, but the fork's
-/// `input::checked_ready` refuses the chooser, so the fork and the listed fork
+/// `input::checked_fork` refuses the chooser, so the fork and the listed fork
 /// action wait for it. An earlier reason keeps its precedence.
 pub(super) fn wait_for_chooser(output: &mut Value, reason: &str) {
     if output["fork_supported"] != true {
@@ -280,7 +280,7 @@ fn start_in(
         return Err(reason.into());
     }
     let live_source = if live_pane {
-        Some(input::checked_ready(
+        Some(input::checked_fork(
             name,
             string(&record, "run_id"),
             string(&record, "conversation_id"),

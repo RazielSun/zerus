@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """`hgs switch`: a new session on another agent or account studies the old one's work."""
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -77,6 +78,27 @@ class Switch(SwitchFixture):
         self.assertIn('busy', self.switch(name, '--agent', 'kimi', rc=1).stderr)
         self.assertTrue(self.binding(name))
         self.assertEqual((self.archives(), self.launches()), ({}, launches))
+
+    def test_completed_codex_usage_limit_allows_live_fork_and_switch(self):
+        name = self.start('codex', 'limited')
+        self.send_event(name, 'UserPromptSubmit', prompt='Working on it')
+        record = self.binding(name)
+        sid = record['conversation_id']
+        message = "You've hit your usage limit"
+        rows = [
+            dict(type='session_meta', payload=dict(id=sid)),
+            dict(type='event_msg', timestamp=datetime.now(timezone.utc).isoformat(),
+                 payload=dict(type='task_complete', turn_id='failed-turn',
+                              message=message, error=dict(message=message))),
+        ]
+        Path(record['transcript']).write_text(''.join(json.dumps(row) + '\n' for row in rows))
+        self.assertEqual(json.loads(self.hgs('inspect', name))['phase'], 'error')
+        self.assertIn(f'codex fork {sid}', self.hgs('fork', name, '-d', '--dry-run'))
+        self.assertEqual(self.binding(name)['run_id'], record['run_id'])
+        self.assertIn(f'hgs: paused {name}', self.switch(name, '--agent', 'kimi').stdout)
+        [archived] = self.archives().values()
+        self.assertEqual(archived['conversation_id'], sid)
+        self.wait(lambda: self.binding('kimi/p/limited').get('conversation_id'))
 
     def start_background_work(self, agent, *, separate_group):
         # Keep the worker in the source's tree without emitting a tool hook.
