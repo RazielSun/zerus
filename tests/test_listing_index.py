@@ -534,6 +534,54 @@ class ListingIndex(unittest.TestCase):
         self.assertEqual(command.returncode, 0, stderr)
         self.assertEqual(json.loads(stdout)["sessions"], [])
 
+    def test_ordinary_listing_uses_its_deadline_for_a_certified_rebuild(self):
+        from contextlib import closing, contextmanager
+        import sqlite3
+
+        record, _ = self.saved(1)
+        expected = [record["name"]]
+        self.ready()
+        self.assertEqual([row["name"] for row in self.complete()["sessions"]], expected)
+        cache = self.state / "listing-metadata"
+        command = [str(HGS), "ls", "--json", "--local", "--no-archives"]
+
+        @contextmanager
+        def held_rebuild():
+            with (cache / "writer.lock").open("rb") as gate:
+                fcntl.flock(gate, fcntl.LOCK_EX)
+                with closing(sqlite3.connect(cache / "certified/index.sqlite3")) as db, db:
+                    db.execute("UPDATE meta SET generation=0,ready=0 WHERE id=1")
+                yield
+
+        with self.subTest(publisher="released after the short retry budget"):
+            listing = None
+            try:
+                with held_rebuild():
+                    listing = subprocess.Popen(
+                        command, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                    try:
+                        stdout, stderr = listing.communicate(timeout=2.6)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    else:
+                        self.fail(f"Listing returned during the held rebuild: {stderr or stdout}")
+                stdout, stderr = listing.communicate(timeout=12)
+                self.assertEqual(listing.returncode, 0, stderr)
+                self.assertEqual([row["name"] for row in json.loads(stdout)["sessions"]], expected)
+            finally:
+                if listing is not None and listing.poll() is None:
+                    listing.kill()
+                    listing.communicate()
+
+        with self.subTest(publisher="held through the deadline"), held_rebuild():
+            started = time.monotonic()
+            result = subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=13)
+            self.assertEqual((result.returncode, result.stdout), (1, ""))
+            self.assertEqual(result.stderr.strip(), "hgs: Listing metadata is still rebuilding")
+            self.assertGreaterEqual(time.monotonic() - started, 9.8)
+
     def test_ordinary_listing_keeps_the_shared_fence_identity_at_the_retry_boundary(self):
         from contextlib import contextmanager
 
@@ -587,6 +635,57 @@ class ListingIndex(unittest.TestCase):
                 if command is not None and command.poll() is None:
                     command.kill()
                     command.communicate()
+
+    def test_ordinary_listing_waits_for_shared_after_certified_bootstrap(self):
+        from contextlib import closing
+        import sqlite3
+
+        record, _ = self.saved(1)
+        self.ready()
+        self.assertEqual([row["name"] for row in self.complete()["sessions"]], [record["name"]])
+        cache = self.state / "listing-metadata"
+        args = (str(HGS), "ls", "--json", "--local", "--no-archives")
+
+        for cold_time, recover in [(2.6, True), (9.1, False)]:
+            with self.subTest(cold_time=cold_time, recover=recover):
+                with (cache / "writer.lock").open("rb") as gate, \
+                        closing(sqlite3.connect(cache / "certified/index.sqlite3")) as certified:
+                    fcntl.flock(gate, fcntl.LOCK_EX)
+                    active = certified.execute("SELECT generation FROM meta WHERE id=1").fetchone()[0]
+                    self.assertGreater(active, 0)
+                    with certified:
+                        certified.execute("UPDATE meta SET generation=0,ready=0 WHERE id=1")
+                    with subprocess.Popen(args, env=self.env, stdout=subprocess.PIPE,
+                                          stderr=subprocess.PIPE, text=True) as listing:
+                        try:
+                            started = time.monotonic()
+                            with self.assertRaises(subprocess.TimeoutExpired):
+                                listing.communicate(timeout=cold_time)
+                            with closing(sqlite3.connect(cache / "index.sqlite3", timeout=1,
+                                                         isolation_level=None)) as shared:
+                                shared.execute("PRAGMA locking_mode=EXCLUSIVE")
+                                shared.execute("BEGIN EXCLUSIVE")
+                                shared.execute("SELECT writes FROM meta WHERE id=1").fetchone()
+                                with certified:
+                                    certified.execute("UPDATE meta SET generation=?,ready=1 WHERE id=1", (active,))
+                                if recover:
+                                    with self.assertRaises(subprocess.TimeoutExpired):
+                                        listing.communicate(timeout=.4)
+                                else:
+                                    stdout, stderr = listing.communicate(timeout=10.6 - cold_time)
+                                    self.assertEqual((listing.returncode, stdout), (1, ""))
+                                    self.assertEqual(stderr.strip(),
+                                                     "hgs: Shared listing write fence is unavailable: database is locked")
+                                    self.assertGreaterEqual(time.monotonic() - started, 9.8)
+                            if recover:
+                                stdout, stderr = listing.communicate(timeout=5)
+                                self.assertEqual(listing.returncode, 0, stderr)
+                                self.assertEqual([row["name"] for row in json.loads(stdout)["sessions"]],
+                                                 [record["name"]])
+                        finally:
+                            if listing.poll() is None:
+                                listing.kill()
+                                listing.communicate()
 
     def test_ordinary_listing_waits_for_shared_sqlite_contention(self):
         from contextlib import closing, contextmanager

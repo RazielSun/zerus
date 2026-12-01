@@ -58,19 +58,26 @@ pub(crate) fn retry(
     query: Option<&Query<'_>>,
     mut attempt: impl FnMut(Instant) -> anyhow::Result<Value>,
 ) -> anyhow::Result<Value> {
-    const BACKOFF: Duration = Duration::from_millis(20);
     let started = Instant::now();
     let until = started + Duration::from_secs(10);
-    let retry_until = started + Duration::from_secs(2);
+    let short_retry = Duration::from_secs(2);
+    let retry_until = started + short_retry;
+    // A cold Certified store can defer the first Shared check. Start its
+    // short window on first observation and keep the original outer deadline.
+    let mut shared_until = None;
     loop {
         match attempt(until) {
             Err(error)
                 if query.is_some_and(|query| !query.paged)
-                    && Instant::now() + BACKOFF < retry_until
                     && publication_pending(&error) =>
             {
-                std::thread::sleep(BACKOFF);
-                if Instant::now() >= retry_until {
+                let retry_before = match error.downcast_ref::<PublicationPending>() {
+                    Some(PublicationPending::Rebuilding(_)) => until,
+                    Some(PublicationPending::SharedFence(_)) => *shared_until
+                        .get_or_insert_with(|| until.min(Instant::now() + short_retry)),
+                    _ => retry_until,
+                };
+                if !wait_for_publication(retry_before) {
                     return Err(error);
                 }
             }
@@ -491,6 +498,7 @@ pub(in crate::state) fn merge(
         }
         let reader = match query.watch {
             Some(cut) => Some(pages::Reader::open_watch(&root, cut)?),
+            None if indexed && !query.paged => Some(pages::Reader::open_unpaged(&root)?),
             None if indexed => Some(pages::Reader::open_index(&root, store::Index::Certified)?),
             None => None,
         };

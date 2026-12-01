@@ -156,6 +156,109 @@ class ArchivePages(unittest.TestCase):
         r=self.command([str(HGS),'archives','--json']+(['--bounded'] if bounded else []),input=json.dumps(query or {}),capture_output=True,text=True,env=self.env,timeout=30)
         if fail:self.assertNotEqual(r.returncode,0,r.stdout);return r
         self.assertEqual(r.returncode,0,r.stderr);return json.loads(r.stdout)
+
+    @unittest.skipUnless(os.name == "posix", "private archive helper custody uses a Unix pipe")
+    def test_explicit_archive_page_waits_for_sqlite_contention(self):
+        record = self.record(0)
+        self.refresh()
+        self.assert_archive_sqlite_contention(
+            self.state / "archive-catalog-v1.sqlite3", [record["archive_id"]], "archive metadata index",
+        )
+
+    @unittest.skipUnless(os.name == "posix", "private archive helper custody uses a Unix pipe")
+    def test_explicit_archive_page_waits_for_an_attached_native_store(self):
+        from contextlib import closing
+
+        path = self.state / "dsh/archives-v1.sqlite3"
+        path.parent.mkdir(mode=0o700)
+        archive_id = str(uuid.uuid4())
+        record = dict(version=1, name="dsh/example/archived", agent="dsh", backend="dsh",
+                      archive_id=archive_id, session_id=str(uuid.uuid4()), run_id=str(uuid.uuid4()),
+                      conversation_id=str(uuid.uuid4()), state="archived", archived_at=200, created=1)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.executescript("""
+                CREATE TABLE archive_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE archive_rows(id TEXT PRIMARY KEY, name TEXT, at REAL, search TEXT, body TEXT);
+                INSERT INTO archive_meta VALUES ('id', 'native-catalog');
+            """)
+            db.execute("INSERT INTO archive_rows VALUES (?, ?, ?, ?, ?)",
+                       (archive_id, record["name"], 200, record["name"], json.dumps(record)))
+        with self.subTest(catalog="native only"):
+            self.assertFalse((self.state / "archive-catalog-v1.sqlite3").exists())
+            self.assert_archive_sqlite_contention(path, [archive_id], "Native archive")
+        with self.subTest(catalog="native and terminal"):
+            terminal = self.record(0)
+            self.refresh()
+            self.assert_archive_sqlite_contention(
+                path, [archive_id, terminal["archive_id"]], "Native archive",
+            )
+
+        cases = [
+            ("", "Native archive: Invalid column type Null at index: 0, name: substr(CAST(body AS BLOB), 1, ?2)"),
+            ("{", "EOF while parsing an object at line 1 column 1"),
+        ]
+        for body, reason in cases:
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("UPDATE archive_rows SET body = ? WHERE id = ?", (body, archive_id))
+            for options in ([], ["--bounded"]):
+                with self.subTest(malformed_native_body=body, options=options):
+                    refused = self.command(
+                        [str(HGS), "archives", "--json", *options], input="{}", env=self.env,
+                        capture_output=True, text=True, timeout=5,
+                    )
+                    self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+                    self.assertEqual(
+                        refused.stderr.strip(),
+                        f'hgs: {record["name"]}: cannot read archive {archive_id}: {reason}',
+                    )
+
+    def assert_archive_sqlite_contention(self, path, archive_ids, error_prefix):
+        from contextlib import closing, contextmanager
+
+        command = [str(HGS), "archives", "--json"]
+
+        @contextmanager
+        def held_database():
+            with closing(sqlite3.connect(path, isolation_level=None)) as db:
+                self.assertEqual(db.execute("PRAGMA journal_mode=DELETE").fetchone()[0], "delete")
+                db.execute("BEGIN EXCLUSIVE")
+                yield
+
+        with self.subTest(lock="released at 400 ms"):
+            listing = None
+            try:
+                with held_database():
+                    listing = subprocess.Popen(
+                        command, env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE, text=True, pass_fds=(self.custody.writer,),
+                    )
+                    try:
+                        stdout, stderr = listing.communicate("{}", timeout=.4)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    else:
+                        self.fail(f"Archive page returned while SQLite was held: {stderr or stdout}")
+                stdout, stderr = listing.communicate(timeout=5)
+                self.assertEqual(listing.returncode, 0, stderr)
+                page = json.loads(stdout)
+                self.assertEqual(page["total"], len(archive_ids))
+                self.assertEqual([row["archive_id"] for row in page["sessions"]], archive_ids)
+            finally:
+                if listing is not None and listing.poll() is None:
+                    listing.kill()
+                    listing.communicate()
+
+        with self.subTest(lock="held through the deadline"), held_database():
+            started = time.monotonic()
+            result = self.command(
+                command + ["--bounded"], input="{}", env=self.env, capture_output=True, text=True, timeout=7,
+            )
+            self.assertEqual((result.returncode, result.stdout), (1, ""))
+            self.assertEqual(result.stderr.strip(), f"hgs: {error_prefix}: database is locked")
+            elapsed = time.monotonic() - started
+            self.assertGreaterEqual(elapsed, 1.8)
+            self.assertLess(elapsed, 3.0)
+
     @unittest.skipUnless(os.name=='posix','Private native worker exclusion uses flock')
     def test_cold_requests_report_unknown_and_a_detached_worker_publishes_ready_coverage(self):
         records=[self.record(i,100+i) for i in range(128)]

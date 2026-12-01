@@ -84,7 +84,7 @@ fn directory_for(state: &RootPin) -> Result<String> {
     state.verify()?;
     result
 }
-fn meta(db: &Connection, key: &str) -> Result<String> {
+fn meta(db: &Connection, key: &str) -> IndexResult<String> {
     sql(db.query_row(
         "SELECT COALESCE((SELECT substr(value,1,2049) FROM catalog_meta WHERE key=?),'')",
         [key],
@@ -97,6 +97,7 @@ fn put_meta(db: &Connection, key: &str, value: &str) -> Result<()> {
         params![key, value],
     ))
     .map(drop)
+    .map_err(Into::into)
 }
 fn schema(db: &Connection) -> Result<()> {
     sql(db.execute_batch("PRAGMA temp_store=MEMORY;
@@ -114,11 +115,11 @@ fn schema(db: &Connection) -> Result<()> {
     ))?;
     Ok(())
 }
-fn open(writable: bool, until: Instant) -> Result<Connection> {
+fn open(writable: bool, until: Instant) -> IndexResult<Connection> {
     open_in(Arc::new(RootPin::capture()?), writable, until)
 }
 
-fn open_in(state: Arc<RootPin>, writable: bool, until: Instant) -> Result<Connection> {
+fn open_in(state: Arc<RootPin>, writable: bool, until: Instant) -> IndexResult<Connection> {
     state.verify()?;
     let path = state.directory.path.join(DATABASE);
     match fs::symlink_metadata(&path) {
@@ -139,7 +140,7 @@ fn open_in(state: Arc<RootPin>, writable: bool, until: Instant) -> Result<Connec
                             return Err(INCOMPLETE.into());
                         }
                     }
-                    Err(error) => return Err(fail(error)),
+                    Err(error) => return Err(fail(error).into()),
                 }
             }
         }
@@ -180,9 +181,9 @@ fn open_in(state: Arc<RootPin>, writable: bool, until: Instant) -> Result<Connec
     Ok(db)
 }
 pub(super) fn existing() -> Result<Connection> {
-    open(false, Instant::now() + Duration::from_secs(2))
+    Ok(open(false, Instant::now() + PAGE_BUDGET)?)
 }
-pub(super) fn ready(db: &Connection) -> Result<bool> {
+pub(super) fn ready(db: &Connection) -> IndexResult<bool> {
     Ok(meta(db, "archive_scan_complete_v2")? == "1"
         && meta(db, "archive_directory_v2")? == directory()?)
 }
@@ -190,11 +191,14 @@ fn ready_for(db: &Connection, state: &RootPin) -> Result<bool> {
     Ok(meta(db, "archive_scan_complete_v2")? == "1"
         && meta(db, "archive_directory_v2")? == directory_for(state)?)
 }
-pub(super) fn search_complete(db: &Connection) -> Result<bool> {
+pub(super) fn search_complete(db: &Connection) -> IndexResult<bool> {
     Ok(ready(db)? && meta(db, "archive_search_errors_v2")? == "0")
 }
-fn empty(directory: &str) -> Result<Connection> {
+fn empty(directory: &str, until: Instant) -> IndexResult<Connection> {
     let db = sql(Connection::open_in_memory())?;
+    // This view can still attach and read the native providers' databases.
+    sql(db.busy_timeout(Duration::ZERO))?;
+    db.progress_handler(1000, Some(move || Instant::now() >= until));
     schema(&db)?;
     put_meta(&db, "archive_scan_complete_v2", "1")?;
     put_meta(&db, "archive_directory_v2", directory)?;
@@ -203,21 +207,21 @@ fn empty(directory: &str) -> Result<Connection> {
     put_meta(&db, "archive_identity_errors_v2", "0")?;
     Ok(db)
 }
-pub(super) fn catalog() -> Result<Connection> {
-    read_catalog(true)
+pub(super) fn catalog(until: Instant) -> IndexResult<Connection> {
+    read_catalog(true, until)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn catalog_without_request() -> Result<Connection> {
-    read_catalog(false)
+    Ok(read_catalog(false, Instant::now() + PAGE_BUDGET)?)
 }
 
-fn read_catalog(schedule: bool) -> Result<Connection> {
+fn read_catalog(schedule: bool, until: Instant) -> IndexResult<Connection> {
     let source = directory()?;
     if source == "absent" {
-        return empty(&source);
+        return empty(&source, until);
     }
-    let result = open(false, Instant::now() + Duration::from_secs(2)).and_then(|db| {
+    let result = open(false, until).and_then(|db| {
         if ready(&db)? {
             Ok(db)
         } else {
@@ -227,10 +231,10 @@ fn read_catalog(schedule: bool) -> Result<Connection> {
     if result.is_err() {
         let mut entries = fs::read_dir(root().join("archives")).map_err(fail)?;
         if entries.next().transpose().map_err(fail)?.is_none() && directory()? == source {
-            return empty(&source);
+            return empty(&source, until);
         }
     }
-    if schedule {
+    if schedule && !result.as_ref().is_err_and(IndexError::contended) {
         request();
     }
     result
