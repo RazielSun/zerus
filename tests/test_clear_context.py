@@ -167,17 +167,30 @@ class ClearContext(unittest.TestCase):
   self.assertEqual(self.clear()['status'],'confirmed')
   self.assertEqual(self.received(),b'/clear\r')
 
- def test_a_completed_usage_limit_turn_refuses_compact_and_confirms_clear(self):
-  self.failed_native_turn(message="You've hit your usage limit")
+ def assert_usage_limit_allows_clear_only(self,reason):
+  before=self.inspect()
+  self.assertEqual(before['phase'],'error')
+  self.assertFalse(before['compact_context_supported'])
+  self.assertTrue(before['clear_context_supported'],before['clear_context_reason'])
   request=dict(request_id=str(uuid.uuid4()),expected_run_id=self.run_id,expected_conversation_id=self.conversation_id)
   compact=subprocess.run([str(test_input.HGS),'compact-context',self.name,'--json'],env=self.env,
                          input=json.dumps(request),text=True,capture_output=True,timeout=12)
   self.assertNotEqual(compact.returncode,0,compact.stdout)
-  self.assertIn('wait for Ready',compact.stderr)
+  self.assertIn(reason,compact.stderr)
   self.assertEqual(self.received(),b'')
   self.assertFalse((self.state/'compact_receipts'/f"{request['request_id']}.json").exists())
   self.assertEqual(self.clear()['status'],'confirmed')
   self.assertEqual(self.received(),b'/clear\r')
+
+ def test_a_completed_usage_limit_turn_refuses_compact_and_confirms_clear(self):
+  self.failed_native_turn(message="You've hit your usage limit")
+  self.assert_usage_limit_allows_clear_only('wait for Ready')
+
+ def test_a_completed_usage_limit_turn_overrides_saved_idle_for_compaction(self):
+  self.failed_native_turn(message="You've hit your usage limit")
+  self.record.update(activity='idle',phase='idle')
+  self.write_record()
+  self.assert_usage_limit_allows_clear_only('Wait for the agent to become idle before compacting context')
 
  def test_clear_fixture_changes_only_its_bound_session_record(self):
   metadata=self.state/'receipt-index-attempt.json'
