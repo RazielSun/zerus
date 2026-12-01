@@ -15,6 +15,7 @@ pub(in crate::state) use damage::Capture as DisplayIssueCapture;
 pub(crate) use damage::LIMIT as DISPLAY_ISSUE_LIMIT;
 pub(super) mod listing;
 mod model;
+mod point;
 mod publication;
 mod reconcile;
 mod repair;
@@ -36,11 +37,19 @@ use store::Store;
 
 /// A reader can try a new observation while a publication settles.
 #[derive(Debug)]
-struct PublicationPending(&'static str);
+enum PublicationPending {
+    Listing(&'static str),
+    SharedFence(&'static str),
+}
+
+const SHARED_FENCE_UNAVAILABLE: &str = "Shared listing write fence is unavailable";
 
 impl std::fmt::Display for PublicationPending {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.0)
+        match self {
+            Self::Listing(reason) => f.write_str(reason),
+            Self::SharedFence(reason) => write!(f, "{SHARED_FENCE_UNAVAILABLE}: {reason}"),
+        }
     }
 }
 

@@ -442,6 +442,90 @@ class ListingIndex(unittest.TestCase):
         self.assertEqual(command.returncode, 0, stderr)
         self.assertEqual(json.loads(stdout)["sessions"], [])
 
+    def test_ordinary_listing_keeps_the_shared_fence_identity_at_the_retry_boundary(self):
+        from contextlib import contextmanager
+
+        self.ready()
+        self.assertEqual(self.complete()["sessions"], [])
+        directory = self.state / "listing-metadata"
+        args = ("ls", "--json", "--local", "--no-archives")
+
+        @contextmanager
+        def held_shared_fence():
+            # Keep the certified cut intact and restore the exact Shared
+            # objects before letting the private publisher take its gate.
+            with (directory / "writer.lock").open("rb") as gate:
+                fcntl.flock(gate, fcntl.LOCK_EX)
+                self.assertTrue((directory / "index.sqlite3").is_file())
+                held = []
+                try:
+                    for suffix in ("", "-wal", "-shm"):
+                        path = directory / ("index.sqlite3" + suffix)
+                        if path.exists():
+                            parked = path.with_name(path.name + ".fixture-held")
+                            path.rename(parked)
+                            held.append((parked, path))
+                    yield
+                finally:
+                    for parked, path in reversed(held):
+                        parked.rename(path)
+
+        with self.subTest(shared="absent through the deadline"):
+            with held_shared_fence():
+                started = time.monotonic()
+                refused = self.call(*args)
+            self.assertGreaterEqual(time.monotonic() - started, 1.8)
+            self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+            self.assertEqual(refused.stderr.strip(),
+                             "hgs: Shared listing write fence is unavailable: "
+                             "The session listing index is still being built. Try again shortly.")
+
+        with self.subTest(shared="restored at 400 ms"):
+            command = None
+            try:
+                with held_shared_fence():
+                    command = subprocess.Popen([str(HGS), *args], env=self.env,
+                                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        command.communicate(timeout=.4)
+                stdout, stderr = command.communicate(timeout=5)
+                self.assertEqual(command.returncode, 0, stderr)
+                self.assertEqual(json.loads(stdout)["sessions"], [])
+            finally:
+                if command is not None and command.poll() is None:
+                    command.kill()
+                    command.communicate()
+
+    def test_one_ordinary_listing_recovers_from_a_pending_shared_publisher(self):
+        directory = self.state / "listing-metadata"
+        directory.mkdir(mode=0o700)
+        lease = directory / "worker.lock"
+        lease.touch(mode=0o600)
+        status = directory / "certified/worker-status.json"
+        args = (str(HGS), "ls", "--json", "--local", "--no-archives")
+
+        with lease.open("rb") as gate:
+            # Delay Shared alone so Certified observes the pending fence
+            # before the worker can create the Shared index.
+            fcntl.flock(gate, fcntl.LOCK_EX)
+            with subprocess.Popen(args, env=self.env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True) as command:
+                try:
+                    deadline = time.monotonic() + 1.5
+                    while not status.exists() and time.monotonic() < deadline:
+                        time.sleep(.005)
+                    observed = json.loads(status.read_text())
+                    self.assertEqual(observed["state"], "unavailable")
+                    self.assertIn("Shared listing write fence is unavailable", observed["reason"])
+                    self.assertFalse((directory / "index.sqlite3").exists())
+                    fcntl.flock(gate, fcntl.LOCK_UN)
+                    stdout, stderr = command.communicate(timeout=5)
+                finally:
+                    if command.poll() is None:
+                        command.kill()
+        self.assertEqual(command.returncode, 0, stderr)
+        self.assertEqual(json.loads(stdout)["sessions"], [])
+
     def test_indexed_watch_cold_coverage_keeps_one_stream_until_the_first_complete_catalog(self):
         from test_watch import Stream
 
@@ -876,6 +960,98 @@ class ListingIndex(unittest.TestCase):
         self.assertTrue(value['listing_page']['complete'])
         self.assertIsNone(value['listing_page']['next_cursor'])
         self.assertEqual(len(value['sessions']),12)
+
+    def test_point_replacement_preserves_public_cursor_refusal_and_repairs_a_damaged_base(self):
+        self.assert_point_damage_rebuilds(replacements=1)
+
+    def test_two_point_replacements_cannot_certify_damage_to_the_earlier_row(self):
+        self.assert_point_damage_rebuilds(replacements=2)
+
+    def assert_point_damage_rebuilds(self, *, replacements):
+        import sqlite3
+        from contextlib import closing
+
+        records = [self.saved(number) for number in range(3)]
+        directory = self.state / 'listing-metadata'
+        index = directory / 'certified/index.sqlite3'
+        ls = ('ls', '--json', '--local', '--no-archives')
+        paged = ('--paged', '--page-size', '1')
+
+        def active():
+            with closing(sqlite3.connect(index)) as database:
+                return database.execute(
+                    'SELECT m.epoch,m.generation,g.high_water FROM meta m JOIN generations g '
+                    'ON g.generation=m.generation WHERE m.ready=1 AND g.complete=1'
+                ).fetchone()
+
+        def published_after(previous):
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                current = active()
+                if current is not None and current != previous:
+                    return current
+                time.sleep(.02)
+            self.fail('the private worker did not publish a successor cut')
+
+        def replace_prompt(entry, prompt):
+            record, path = entry
+            record['prompt'] = prompt
+            temporary = path.parent / '.fixture-replacement'
+            temporary.write_text(json.dumps(record))
+            temporary.replace(path)
+
+        self.ready()
+        page = self.complete(*paged)['listing_page']
+        original = active()
+        self.assertEqual(page['generation'], original[1])
+        cursor = page['next_cursor']
+        self.assertIsNotNone(cursor)
+        replace_prompt(records[0], 'First saved replacement')
+        first = published_after(original)
+        self.assertEqual(first, (*original[:2], original[2] + 1))
+        with closing(sqlite3.connect(index)) as database:
+            self.assertEqual(database.execute(
+                'SELECT epoch,generation,revision FROM point_cuts WHERE position=1'
+            ).fetchone(), original)
+        stale = self.call(*ls, *paged, '--cursor', cursor)
+        self.assertNotEqual(stale.returncode, 0)
+        self.assertEqual(stale.stdout, '')
+        self.assertIn('building, stale or unavailable', stale.stderr)
+
+        latest = first
+        if replacements == 2:
+            replace_prompt(records[1], 'Independent saved replacement')
+            latest = published_after(first)
+            self.assertEqual(latest, (*first[:2], first[2] + 1))
+
+        # Hold the worker out of the precisely damaged cut until public ls
+        # has read it. Its resident feed still observes the next replace.
+        with (directory / 'writer.lock').open('rb') as gate:
+            fcntl.flock(gate, fcntl.LOCK_EX)
+            with closing(sqlite3.connect(index)) as database, database:
+                self.assertEqual(database.execute(
+                    'SELECT overlay FROM point_cuts WHERE position=1'
+                ).fetchone(), (records[replacements - 1][1].name,))
+                self.assertEqual(database.execute(
+                    'DELETE FROM snapshots WHERE generation=? AND source=?',
+                    (latest[1], records[0][1].name)
+                ).rowcount, 1)
+
+            damaged = self.call(*ls)
+            replace_prompt(records[replacements], 'Replacement after damage')
+
+        rebuilt = published_after(latest)
+        complete = self.complete()
+        with self.subTest(boundary='public read'):
+            self.assertNotEqual(damaged.returncode, 0, 'public ls admitted an incomplete cut')
+            self.assertEqual(damaged.stdout, '')
+            self.assertIn('The active display replacement row is missing', damaged.stderr)
+        with self.subTest(boundary='next source publication'):
+            self.assertNotEqual(rebuilt[0], latest[0], 'point publication reused the damaged epoch')
+            self.assertEqual(
+                {row['name']: row['prompt'] for row in complete['sessions']},
+                {record['name']: record['prompt'] for record, _ in records},
+            )
 
     def test_worker_coalesces_releases_native_fds_and_resumes_after_crash(self):
         self.saved(1)
