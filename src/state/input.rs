@@ -3195,9 +3195,16 @@ fn submit_core(
                 receipt_index::persist(&receipt_path, &receipt).map_err(unknown)?;
             }
             Err(composer) => {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if receipt["claude_outbox"] == true {
+                    receipt["claude_outbox_transcript"] = transcript
+                        .as_ref()
+                        .and_then(|transcript| transcript.outbox_anchor(pasted_at))
+                        .unwrap_or(Value::Null);
+                }
                 return Err(uncertain(
                     &mut receipt,
-                    "Claude recorded no submission of this message".into(),
+                    settle::NO_SUBMISSION.into(),
                     composer,
                 ))
             }
