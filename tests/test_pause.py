@@ -684,6 +684,7 @@ class MacPauseProbe:
 @unittest.skipUnless(TMUX, "tmux is required")
 class Harness(unittest.TestCase):
     HELPER_TIMEOUT = 30
+    _io_seq = 0
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="hgs-pause-"))
         self._io_seq = 0
