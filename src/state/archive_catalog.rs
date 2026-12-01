@@ -113,14 +113,14 @@ pub(super) fn search_text(record: &Value) -> String {
     .to_lowercase()
 }
 #[derive(Debug)]
-enum IndexError {
-    Sqlite(rusqlite::Error),
+pub(super) enum IndexError {
+    Sqlite(&'static str, rusqlite::Error),
     Other(String),
 }
 
 impl IndexError {
     fn contended(&self) -> bool {
-        matches!(self, Self::Sqlite(error) if listing_metadata::sqlite_contended(error))
+        matches!(self, Self::Sqlite(_, error) if listing_metadata::sqlite_contended(error))
     }
 }
 
@@ -139,16 +139,16 @@ impl From<&str> for IndexError {
 impl From<IndexError> for String {
     fn from(error: IndexError) -> Self {
         match error {
-            IndexError::Sqlite(error) => format!("archive metadata index: {error}"),
+            IndexError::Sqlite(source, error) => format!("{source}: {error}"),
             IndexError::Other(error) => error,
         }
     }
 }
 
-type IndexResult<T> = std::result::Result<T, IndexError>;
+pub(super) type IndexResult<T> = std::result::Result<T, IndexError>;
 
 fn sql<T>(r: rusqlite::Result<T>) -> IndexResult<T> {
-    r.map_err(IndexError::Sqlite)
+    r.map_err(|error| IndexError::Sqlite("archive metadata index", error))
 }
 
 #[cfg(all(test, unix))]
@@ -301,7 +301,7 @@ pub(crate) fn revision() -> Result<String> {
         _ => return Err(INCOMPLETE.into()),
     };
     let mut revision = format!("{directory}\n{published}");
-    for (provider, store) in native_stores() {
+    for (_, provider, store) in native_stores() {
         if let Some(stamp) = store.revision()? {
             if provider == "dsh_archive" {
                 revision.push_str(&format!("\n{stamp}"));
@@ -544,11 +544,23 @@ fn encode_cursor(q: &Query, catalog: &str, at: f64, id: &str, newer: bool) -> Re
 }
 
 /// The archive records of listed rows: read under the catalog lock.
-fn records_of(rows: &[Listed], limit: u64) -> Result<Vec<Value>> {
+fn records_of(db: &Connection, rows: &[Listed], limit: u64) -> IndexResult<Vec<Value>> {
     rows.iter()
         .take(limit as usize)
-        .map(|(id, name, _)| archive::read_archive(name, id))
-        .collect::<Result<Vec<_>>>()
+        .map(|(id, name, _)| {
+            let attached = name.split_once('/').and_then(|(provider, _)| {
+                native_stores()
+                    .into_iter()
+                    .find(|(kind, _, _)| *kind == provider)
+            });
+            if let Some((_, alias, store)) = attached {
+                let row = store.attached_by_id(db, alias, id)?;
+                return Ok(archive::validate_native_body(name, row)
+                    .map_err(|error| format!("{name}: cannot read archive {id}: {error}"))?);
+            }
+            Ok(archive::read_archive(name, id)?)
+        })
+        .collect()
 }
 
 const SUMMARY_PAGE_BYTES: usize = 250_000;
@@ -662,11 +674,11 @@ pub(super) fn preview(
     Ok(page)
 }
 
-fn native_stores() -> [(&'static str, native_archive_store::Store); 3] {
+fn native_stores() -> [(&'static str, &'static str, native_archive_store::Store); 3] {
     [
-        ("dsh_archive", dsh::native_archives::STORE),
-        ("opencode_archive", opencode::archives::STORE),
-        ("agy_archive", native_archive_store::RETIRED_AGY),
+        ("dsh", "dsh_archive", dsh::native_archives::STORE),
+        ("opencode", "opencode_archive", opencode::archives::STORE),
+        ("agy", "agy_archive", native_archive_store::RETIRED_AGY),
     ]
 }
 
@@ -675,7 +687,7 @@ fn native_stores() -> [(&'static str, native_archive_store::Store); 3] {
 fn attach_native(db: &Connection, mut catalog: String) -> IndexResult<String> {
     let mut select = String::from("SELECT id, name, at, search FROM main.archive_rows");
     let mut changed = false;
-    for (alias, store) in native_stores() {
+    for (_, alias, store) in native_stores() {
         if let Some(id) = store.attach(db, alias)? {
             select.push_str(&format!(" UNION ALL SELECT id, name, at, search FROM {alias}.archive_rows"));
             catalog = if alias == "dsh_archive" && db.path().is_none_or(str::is_empty) {
@@ -740,7 +752,7 @@ fn page_with_bounds(
         } else {
             w.rows.clone()
         };
-        let records = records_of(&nearest, q.limit)?;
+        let records = records_of(&db, &nearest, q.limit)?;
         drop(db);
         drop(_guard); // Journal summaries never block live hooks or lifecycle writers.
         let mut sessions = sessions_of(&nearest, &records, marks, name_taken, replies)?;
@@ -815,7 +827,7 @@ fn page_with_bounds(
     } else {
         total
     };
-    let records = records_of(&rows, q.limit)?;
+    let records = records_of(&db, &rows, q.limit)?;
     drop(db);
     drop(_guard); // Journal summaries never block live hooks or lifecycle writers.
     let sessions = sessions_of(&rows, &records, marks, name_taken, replies)?;

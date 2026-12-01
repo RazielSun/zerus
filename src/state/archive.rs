@@ -10,16 +10,18 @@ pub(super) fn path(id: &str) -> Result<PathBuf> {
 pub(super) fn read_archive(name: &str, id: &str) -> Result<Value> {
     if let Some(store) = native_archive_store::named(name) {
         return store.by_id(id)
-            .and_then(|row| {
-                let row = row.filter(|row| row["name"] == name).ok_or("no such native archive")?;
-                session_id::verify(&row)?;
-                Ok(row)
-            })
+            .and_then(|row| validate_native_body(name, row))
             .map_err(|error| format!("{name}: cannot read archive {id}: {error}"));
     }
     let record = archive_references::read_metadata(&path(id)?)
         .map_err(|error| format!("{name}: cannot read archive {id}: {error}"))?;
     validated_record(name, id, record)
+}
+
+pub(super) fn validate_native_body(name: &str, row: Option<Value>) -> Result<Value> {
+    let row = row.filter(|row| row["name"] == name).ok_or("no such native archive")?;
+    session_id::verify(&row)?;
+    Ok(row)
 }
 
 /// Validate an already captured native body without reopening its pathname.

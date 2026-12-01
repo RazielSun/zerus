@@ -194,8 +194,11 @@ fn ready_for(db: &Connection, state: &RootPin) -> Result<bool> {
 pub(super) fn search_complete(db: &Connection) -> IndexResult<bool> {
     Ok(ready(db)? && meta(db, "archive_search_errors_v2")? == "0")
 }
-fn empty(directory: &str) -> IndexResult<Connection> {
+fn empty(directory: &str, until: Instant) -> IndexResult<Connection> {
     let db = sql(Connection::open_in_memory())?;
+    // This view can still attach and read the native providers' databases.
+    sql(db.busy_timeout(Duration::ZERO))?;
+    db.progress_handler(1000, Some(move || Instant::now() >= until));
     schema(&db)?;
     put_meta(&db, "archive_scan_complete_v2", "1")?;
     put_meta(&db, "archive_directory_v2", directory)?;
@@ -216,7 +219,7 @@ pub(super) fn catalog_without_request() -> Result<Connection> {
 fn read_catalog(schedule: bool, until: Instant) -> IndexResult<Connection> {
     let source = directory()?;
     if source == "absent" {
-        return empty(&source);
+        return empty(&source, until);
     }
     let result = open(false, until).and_then(|db| {
         if ready(&db)? {
@@ -228,7 +231,7 @@ fn read_catalog(schedule: bool, until: Instant) -> IndexResult<Connection> {
     if result.is_err() {
         let mut entries = fs::read_dir(root().join("archives")).map_err(fail)?;
         if entries.next().transpose().map_err(fail)?.is_none() && directory()? == source {
-            return empty(&source);
+            return empty(&source, until);
         }
     }
     if schedule && !result.as_ref().is_err_and(IndexError::contended) {
