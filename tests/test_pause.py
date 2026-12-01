@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end lifecycle tests: private tmux socket, fake agents, no model calls."""
 import hashlib
+import helper_custody
 import hook_command_fixtures as shell_probes
 import receipt_locator
 from concurrent.futures import ThreadPoolExecutor
@@ -28,6 +29,7 @@ import uuid
 if os.name == 'posix':
     import threading
     import errno
+    import fcntl
 
 REPO = Path(__file__).resolve().parents[1]
 # The bounds of the report a missed stop deadline adds to its failure.
@@ -681,9 +683,11 @@ class MacPauseProbe:
 
 @unittest.skipUnless(TMUX, "tmux is required")
 class Harness(unittest.TestCase):
+    HELPER_TIMEOUT = 30
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="hgs-pause-"))
         self._io_seq = 0
+        self.custody = helper_custody.HelperCustody() if os.name == 'posix' else None
         self.bin = self.root / ".local/bin"
         self.bin.mkdir(parents=True)
         self.project = self.root / "project with spaces"
@@ -779,6 +783,30 @@ class Harness(unittest.TestCase):
             if time.monotonic() >= deadline:
                 self.fail(f"private tmux processes did not exit: {remaining}; preserved fixtures: {self.root}")
             time.sleep(0.02)
+        if self.custody is not None:
+            self.hgs("listing-index", "disable")
+            try:
+                self.custody.wait_until(time.monotonic() + self.HELPER_TIMEOUT)
+            except (OSError, RuntimeError) as error:
+                self.fail(str(error))
+            coverage = self.root / 'state' / 'listing-coverage-v1'
+            name = 'certified-worker.lock'
+            try:
+                fd = os.open(coverage / name, os.O_RDWR)
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                self.fail(f'listing-metadata {name} is unreadable: {error}')
+            else:
+                try:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except OSError as error:
+                        self.fail(f'listing-metadata {name} remains held after helper exit: {error}')
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                finally:
+                    os.close(fd)
+            self.custody.close()
         self.remove_fixture_root()
 
     def remove_fixture_root(self):
@@ -828,10 +856,15 @@ class Harness(unittest.TestCase):
         safe = ''.join(ch if ch.isalnum() else '_' for ch in str(first))
         env['HGS_TEST_IO_REPORT'] = str(report_dir / f'{self._io_seq:04d}-{safe}')
         p = subprocess.run([str(HGS), *args], env=env,
-                           capture_output=True, text=True, timeout=20, cwd=cwd)
+                           capture_output=True, text=True, timeout=20, cwd=cwd,
+                           pass_fds=self._listing_custody_fds())
         stalled = p.returncode != rc and args[:1] == ("pause",) and "did not exit after SIGTERM" in p.stderr
         self.assertEqual(p.returncode, rc, p.stdout + p.stderr + (self.stop_report() if stalled else ""))
         return p.stdout
+
+    def _listing_custody_fds(self):
+        custody = getattr(self, "custody", None)
+        return (custody.writer,) if custody is not None else ()
 
     def stop_report(self):
         """What still runs once a stop has missed its deadline, and where: the

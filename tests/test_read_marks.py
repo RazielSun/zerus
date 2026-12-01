@@ -1,7 +1,9 @@
 """Shared read marks on the session's host: `hgs ls --json` fields and `hgs read`."""
 import fcntl
 import hashlib
+import helper_custody
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -20,18 +22,53 @@ HEX = re.compile(r'[0-9a-f]{64}')
 
 
 class ReadMarks(unittest.TestCase):
-    setUp = fixtures.InputTransport.setUp
-    tearDown = fixtures.InputTransport.tearDown
+    HELPER_TIMEOUT = 30
     script = fixtures.InputTransport.script
     tmux = fixtures.InputTransport.tmux
     wait_for = fixtures.InputTransport.wait_for
     write_record = fixtures.InputTransport.write_record
 
+    def setUp(self):
+        fixtures.InputTransport.setUp(self)
+        self.custody = helper_custody.HelperCustody() if os.name == 'posix' else None
+
+    def run(self, *args, **kwargs):
+        if self.custody is not None:
+            return self.custody.run(*args, **kwargs)
+        return subprocess.run(*args, **kwargs)
+
+    def tearDown(self):
+        if self.custody is not None:
+            self.listing_index_control('disable')
+            try:
+                self.custody.wait_until(time.monotonic() + self.HELPER_TIMEOUT)
+            except (OSError, RuntimeError) as error:
+                self.fail(str(error))
+            coverage = self.state / 'listing-coverage-v1'
+            name = 'certified-worker.lock'
+            try:
+                fd = os.open(coverage / name, os.O_RDWR)
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                self.fail(f'listing-metadata {name} is unreadable: {error}')
+            else:
+                try:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except OSError as error:
+                        self.fail(f'listing-metadata {name} remains held after helper exit: {error}')
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                finally:
+                    os.close(fd)
+            self.custody.close()
+        fixtures.InputTransport.tearDown(self)
+
     def listing(self):
         until = time.monotonic() + 2
         while True:
-            result = subprocess.run([str(HGS), 'ls', '--json', '--local'], env=self.env,
-                                    text=True, capture_output=True, timeout=10)
+            result = self.run([str(HGS), 'ls', '--json', '--local'], env=self.env,
+                              text=True, capture_output=True, timeout=10)
             if result.returncode == 0:
                 return next(row for row in json.loads(result.stdout)['sessions'] if row['name'] == self.name)
             self.assertEqual(result.stdout, '')
@@ -67,16 +104,16 @@ class ReadMarks(unittest.TestCase):
         signature = self.listing()['attention_signature']
         written = self.mark(reply_id=first, attention_signature=signature)['read']
         self.reply(200.5)
-        uri_result = subprocess.run([str(HGS), 'reference', self.name, '--json'], env=self.env,
-                                    text=True, capture_output=True, timeout=10)
+        uri_result = self.run([str(HGS), 'reference', self.name, '--json'], env=self.env,
+                              text=True, capture_output=True, timeout=10)
         self.assertEqual(uri_result.returncode, 0, uri_result.stderr)
         uri = json.loads(uri_result.stdout)['uri']
         path = self.state / 'read-marks.json'
         original = path.read_bytes()
         for target in ([self.name, '--read-observation'],
                        [self.name, '--after', '0', '--skip-processes', '--read-observation'], [uri]):
-            result = subprocess.run([str(HGS), 'inspect', *target], env=self.env,
-                                    text=True, capture_output=True, timeout=10)
+            result = self.run([str(HGS), 'inspect', *target], env=self.env,
+                              text=True, capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             row = json.loads(result.stdout)
             self.assertEqual(row['read'], written)
@@ -93,8 +130,8 @@ class ReadMarks(unittest.TestCase):
     def test_inspection_distinguishes_absent_from_invalid_raw_mark_source(self):
         self.record_path.chmod(0o600)
         def inspect():
-            result = subprocess.run([str(HGS), 'inspect', self.name, '--read-observation'], env=self.env,
-                                    text=True, capture_output=True, timeout=10)
+            result = self.run([str(HGS), 'inspect', self.name, '--read-observation'], env=self.env,
+                              text=True, capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
         row = inspect()
@@ -126,8 +163,8 @@ class ReadMarks(unittest.TestCase):
                      ['--after', '1', '--skip-processes'],
                      ['--after', str(2**63 - 1)]):
             with self.subTest(args=args):
-                result = subprocess.run([str(HGS), 'inspect', self.name, *args], env=self.env,
-                                        text=True, capture_output=True, timeout=10)
+                result = self.run([str(HGS), 'inspect', self.name, *args], env=self.env,
+                                  text=True, capture_output=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 row = json.loads(result.stdout)
                 self.assertNotIn('read', row)
@@ -135,8 +172,8 @@ class ReadMarks(unittest.TestCase):
         self.assertEqual(path.read_bytes(), original)
 
     def inspect(self, *args):
-        result = subprocess.run([str(HGS), 'inspect', self.name, *args], env=self.env,
-                                text=True, capture_output=True, timeout=30)
+        result = self.run([str(HGS), 'inspect', self.name, *args], env=self.env,
+                          text=True, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -232,8 +269,8 @@ class ReadMarks(unittest.TestCase):
     def read(self, name=None, remote=False, **fields):
         payload = {'run_id': self.run_id, 'conversation_id': self.conversation_id,
                    'reply_id': None, 'attention_signature': None, **fields}
-        return subprocess.run([str(HGS), *(['@remote'] if remote else []), 'read', name or self.name, '--json'],
-                              input=json.dumps(payload), env=self.env, text=True, capture_output=True, timeout=10)
+        return self.run([str(HGS), *(['@remote'] if remote else []), 'read', name or self.name, '--json'],
+                        input=json.dumps(payload), env=self.env, text=True, capture_output=True, timeout=10)
 
     def mark(self, **fields):
         result = self.read(**fields)
@@ -353,12 +390,12 @@ class ReadMarks(unittest.TestCase):
                              (before.st_ino, before.st_mtime_ns))
 
     def warm_archive_metadata(self):
-        result = subprocess.run([str(HGS), '__state', 'archive-catalog-worker'], env=self.env,
-                                text=True, capture_output=True, timeout=10)
+        result = self.run([str(HGS), '__state', 'archive-catalog-worker'], env=self.env,
+                          text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         def ready():
-            page = subprocess.run([str(HGS), 'archives', '--json', '--bounded'], env=self.env,
-                                  input='{"limit":1}', text=True, capture_output=True, timeout=10)
+            page = self.run([str(HGS), 'archives', '--json', '--bounded'], env=self.env,
+                            input='{"limit":1}', text=True, capture_output=True, timeout=10)
             if page.returncode:
                 self.assertEqual(page.stdout, '')
                 self.assertEqual(page.stderr.strip(),
@@ -371,8 +408,8 @@ class ReadMarks(unittest.TestCase):
         self.wait_for(ready)
 
     def listing_index_control(self, operation):
-        result = subprocess.run([str(HGS), 'listing-index', operation, '--json'], env=self.env,
-                                capture_output=True, text=True, timeout=10)
+        result = self.run([str(HGS), 'listing-index', operation, '--json'], env=self.env,
+                          capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -491,7 +528,7 @@ class ReadMarks(unittest.TestCase):
         event = dict(session_id=session_id or self.conversation_id, hook_event_name=kind, **fields)
         import hook_caller_fixtures
         env=dict(self.env, HGS_SESSION=self.name, HGS_RUN_ID=self.run_id)
-        result = hook_caller_fixtures.run(self,event,env) if self.record['agent']=='claude' else subprocess.run(
+        result = hook_caller_fixtures.run(self,event,env) if self.record['agent']=='claude' else self.run(
             [str(HGS),'__state','hook'],input=json.dumps(event),text=True,capture_output=True,env=env,timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -659,8 +696,8 @@ class ReadMarks(unittest.TestCase):
     def test_marks_follow_a_renamed_session(self):
         reply = self.reply(100.5)
         self.mark(reply_id=reply)
-        subprocess.run([str(HGS), 'rename', self.name, 'codex/input-test/renamed'], env=self.env,
-                       text=True, capture_output=True, check=True, timeout=10)
+        self.run([str(HGS), 'rename', self.name, 'codex/input-test/renamed'], env=self.env,
+                 text=True, capture_output=True, check=True, timeout=10)
         self.name = 'codex/input-test/renamed'
         row = self.listing()
         self.assertEqual((row['reply_id'], row['read']['reply_id']), (reply, reply))

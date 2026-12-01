@@ -1,6 +1,7 @@
 """Indexed archive pages on private synthetic records; no agent or live mark is touched."""
 import json
 import hashlib
+import helper_custody
 import errno
 import os
 import shlex
@@ -15,48 +16,9 @@ import uuid
 import time
 if os.name == 'posix':
     import fcntl
-    import select
 
 REPO=Path(__file__).resolve().parents[1]
 HGS=Path(os.environ.get('HGS_TEST_BIN',REPO/'target/debug/hgs')).resolve()
-
-class HelperCustody:
-    """An inherited lifetime channel for this fixture's commands and helpers.
-
-    Only the private command receives the writer. The unchanged Unix launcher
-    passes it to detached helpers, including those not yet at lease admission.
-    No helper writes to or explicitly closes it: kernel EOF follows their exit.
-    """
-    def __init__(self):
-        self.reader,self.writer=os.pipe()
-        self.settled=False
-    def run(self,*args,**kwargs):
-        if self.writer is None:
-            raise RuntimeError('The fixture helper scope is already closing')
-        kwargs['pass_fds']=(*kwargs.get('pass_fds',()),self.writer)
-        return subprocess.run(*args,**kwargs)
-    def close_writer(self):
-        if self.writer is not None:
-            writer,self.writer=self.writer,None
-            os.close(writer)
-    def wait_until(self,deadline):
-        self.close_writer()
-        remaining=deadline-time.monotonic()
-        if remaining<=0:
-            raise TimeoutError('Fixture helpers did not exit before teardown')
-        readable,_,_=select.select([self.reader],[],[],remaining)
-        if not readable or time.monotonic()>deadline:
-            raise TimeoutError('Fixture helpers did not exit before teardown')
-        if os.read(self.reader,1)!=b'':
-            raise RuntimeError('The fixture helper lifetime channel is not EOF')
-        self.settled=True
-    def close(self):
-        try:
-            self.close_writer()
-        finally:
-            if self.reader is not None:
-                reader,self.reader=self.reader,None
-                os.close(reader)
 
 
 def _io_report_lines(root):
@@ -135,7 +97,7 @@ def _diagnose_enotempty(root, teardown_start):
 class ArchivePages(unittest.TestCase):
     HELPER_TIMEOUT=30
     def setUp(self):
-        self.custody=HelperCustody() if os.name=='posix' else None
+        self.custody=helper_custody.HelperCustody() if os.name=='posix' else None
         self.cleanup_ready=False
         self._io_seq=0
         # Cleanup owns this root explicitly. An unknown helper lifetime must
