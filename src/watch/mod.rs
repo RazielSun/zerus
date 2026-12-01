@@ -349,6 +349,8 @@ struct ListingCounters {
     publication_retries: u64,
     revision_batches: u64,
     row_refreshes: u64,
+    point_upserts: u64,
+    point_retries: u64,
     scheduled: BTreeMap<&'static str, u64>,
     coalesced: BTreeMap<&'static str, u64>,
 }
@@ -360,6 +362,8 @@ struct Watch<'a> {
     // The latest listing, and what the client holds of it.
     rows: Vec<(String, Value)>,
     digests: Vec<Digest32>,
+    slots: BTreeMap<String, catalog::Slot>,
+    changed_slot: Option<usize>,
     meta: Value,
     listed: bool,
     pending: bool,
@@ -379,9 +383,13 @@ struct Watch<'a> {
     listing_due: Option<Instant>,
     listed_at: Option<Instant>,
     listing_cost: Duration,
+    full_emit_pending: bool,
+    full_observed_at: Option<Instant>,
     listing_counters: Option<ListingCounters>,
     // The catalog's applied cut, independent of the revision poll cursor.
-    profiled_cut: Option<crate::state::WatchCut>,
+    applied_cut: Option<crate::state::WatchCut>,
+    point_clean: bool,
+    point_pending_since: Option<Instant>,
     // Row refreshes between listings.
     stale: BTreeSet<String>,
     stale_native: bool,
@@ -420,7 +428,11 @@ impl<'a> Watch<'a> {
         let root = source::state_root();
         // Stamps are taken before the first listing: a change during it lists again.
         let indexed = crate::state::listing_watch_enabled(&root);
-        let scan = if indexed { stamps::global(&root) } else { stamps::scan(&root) };
+        let scan = if indexed {
+            stamps::global(&root, &config.dir)
+        } else {
+            stamps::scan(&root, &config.dir)
+        };
         let identities = if indexed {
             BTreeMap::new()
         } else {
@@ -432,6 +444,8 @@ impl<'a> Watch<'a> {
             root,
             rows: Vec::new(),
             digests: Vec::new(),
+            slots: BTreeMap::new(),
+            changed_slot: None,
             meta: json!({}),
             listed: false,
             pending: false,
@@ -448,9 +462,13 @@ impl<'a> Watch<'a> {
             listing_due: None,
             listed_at: None,
             listing_cost: Duration::ZERO,
+            full_emit_pending: false,
+            full_observed_at: None,
             listing_counters: std::env::var_os("ZERUS_WATCH_PROFILE")
                 .map(|_| ListingCounters::default()),
-            profiled_cut: None,
+            applied_cut: None,
+            point_clean: false,
+            point_pending_since: None,
             stale: BTreeSet::new(),
             stale_native: false,
             refresh_due: None,
@@ -528,6 +546,7 @@ impl<'a> Watch<'a> {
     // ---- Catalog -----------------------------------------------------------
 
     fn schedule(&mut self, at: Instant, cause: &'static str) {
+        self.point_clean = false;
         if let Some(counters) = &mut self.listing_counters {
             let counts = if self.listing_due.is_some() {
                 &mut counters.coalesced
@@ -543,6 +562,7 @@ impl<'a> Watch<'a> {
     }
 
     fn schedule_refresh(&mut self, at: Instant) {
+        self.point_clean = false;
         let gap = LISTING_GAP.max(self.refresh_cost * 4);
         let due = self.refreshed_at.map_or(at, |started| at.max(started + gap));
         self.refresh_due = Some(self.refresh_due.map_or(due, |current| current.min(due)));
@@ -550,6 +570,7 @@ impl<'a> Watch<'a> {
 
     /// Re-runs the `ls --json --local --no-archives` builder, paged when indexed.
     fn list(&mut self, now: Instant) {
+        self.point_clean = false;
         if let Some(counters) = &mut self.listing_counters {
             counters.full_walks = counters.full_walks.saturating_add(1);
         }
@@ -569,18 +590,21 @@ impl<'a> Watch<'a> {
         };
         match result {
             Ok((listing, cut)) => {
-                let (rows, meta) = catalog::split(listing);
+                let (mut rows, meta) = catalog::split(listing);
+                self.slots = catalog::slots(&mut rows);
                 self.digests = rows.iter().map(|(_, row)| catalog::row_digest(row)).collect();
                 self.rows = rows;
                 self.meta = meta;
                 self.listed = true;
                 self.pending = true;
+                self.full_emit_pending = true;
                 if let Some(cut) = &cut {
                     self.source_revision = cut.revision();
                 }
-                if self.listing_counters.is_some() {
-                    self.profiled_cut = cut;
-                }
+                self.point_clean = cut.is_some();
+                self.applied_cut = cut;
+                self.changed_slot = None;
+                self.point_pending_since = None;
             }
             Err(error) if self.indexed && (
                 error.is::<crate::state::WatchIndexDisabled>()
@@ -609,6 +633,7 @@ impl<'a> Watch<'a> {
             }
         }
         self.listing_cost = now.elapsed();
+        self.full_observed_at = Some(Instant::now());
     }
 
     /// Derives again the rows whose inputs changed since they were listed; a
@@ -677,6 +702,10 @@ impl<'a> Watch<'a> {
             updated.insert(index);
         }
         catalog::redecorate(&mut self.rows, &mut self.digests, &updated);
+        if !updated.is_empty() {
+            self.point_clean = false;
+            self.changed_slot = None;
+        }
         self.pending = true;
         Ok(true)
     }
@@ -734,14 +763,28 @@ impl<'a> Watch<'a> {
             self.snapshot();
             self.snapshot_sent = true;
         } else {
-            let change = catalog::diff(&self.sent, &self.rows, &self.digests);
+            let change = if let Some(index) = self.changed_slot {
+                let mut change = catalog::Change::default();
+                if self.sent.get(&self.rows[index].0).is_none_or(|old| old.digest != self.digests[index]) {
+                    change.upsert.push(index);
+                }
+                change
+            } else {
+                catalog::diff(&self.sent, &self.rows, &self.digests)
+            };
             if !change.is_empty() {
                 removed = self.delta(change);
             }
             self.send_meta(false);
         }
         self.pending = false;
+        self.changed_slot = None;
         self.follow_catalog(&removed);
+        if std::mem::take(&mut self.full_emit_pending) {
+            // Frame assembly is part of the full observation. On a large
+            // catalog it can outlast the safety interval by itself.
+            self.full_observed_at = Some(Instant::now());
+        }
     }
 
     fn item(&self, index: usize) -> Value {
@@ -807,7 +850,9 @@ impl<'a> Watch<'a> {
             Remove(String, &'static str),
             Upsert(usize),
         }
-        let listed: BTreeSet<&str> = self.rows.iter().filter_map(|(_, row)| row["name"].as_str()).collect();
+        let listed: BTreeSet<&str> = if change.remove.is_empty() { BTreeSet::new() } else {
+            self.rows.iter().filter_map(|(_, row)| row["name"].as_str()).collect()
+        };
         let mut entries = Vec::new();
         let mut removed = BTreeMap::new();
         for key in change.remove {
@@ -906,19 +951,19 @@ impl<'a> Watch<'a> {
     /// Activity subscriptions follow their catalog rows: a rename changes the
     /// name, a changed row refreshes the summary, a removed row ends them.
     fn follow_catalog(&mut self, removed: &BTreeMap<String, &'static str>) {
-        let rows: BTreeMap<&str, usize> = self.rows.iter().enumerate().map(|(index, (key, _))| (key.as_str(), index)).collect();
         let mut ended = Vec::new();
         for (position, sub) in self.subs.iter_mut().enumerate() {
-            match rows.get(sub.key.as_str()) {
-                Some(index) => {
-                    let row = &self.rows[*index].1;
+            match self.slots.get(sub.key.as_str()) {
+                Some(slot) => {
+                    let index = slot.index;
+                    let row = &self.rows[index].1;
                     sub.listed = true;
                     if let Some(name) = row["name"].as_str().filter(|name| *name != sub.name) {
                         sub.name = name.to_owned();
                         sub.dirty = true;
                     }
-                    if sub.row != Some(self.digests[*index]) {
-                        sub.row = Some(self.digests[*index]);
+                    if sub.row != Some(self.digests[index]) {
+                        sub.row = Some(self.digests[index]);
                         sub.dirty = true;
                     }
                     sub.busy = activity::busy(row);
@@ -939,13 +984,10 @@ impl<'a> Watch<'a> {
         // Processes subscriptions follow their rows the same way; a changed
         // row reads the session again.
         if !self.processes.is_empty() {
-            let rows: BTreeMap<&str, (String, Digest32)> = self
-                .rows
-                .iter()
-                .zip(&self.digests)
-                .map(|((key, row), digest)| (key.as_str(), (row["name"].as_str().unwrap_or_default().to_owned(), *digest)))
-                .collect();
-            for (key, name) in self.processes.follow(|key| rows.get(key).cloned(), Instant::now()) {
+            for (key, name) in self.processes.follow(|key| {
+                let slot = self.slots.get(key)?;
+                Some((self.rows[slot.index].1["name"].as_str().unwrap_or_default().to_owned(), self.digests[slot.index]))
+            }, Instant::now()) {
                 let why = removed.get(&key).copied().unwrap_or(reason::ENDED);
                 self.out.error("subscription_ended", &format!("{name} left the catalog ({why})"), Some(topic::PROCESSES), Some(&key));
             }
@@ -959,7 +1001,14 @@ impl<'a> Watch<'a> {
         }
         self.indexed = indexed;
         self.source_revision = 0;
-        self.scan = if indexed { stamps::global(&self.root) } else { stamps::scan(&self.root) };
+        self.applied_cut = None;
+        self.point_clean = false;
+        self.point_pending_since = None;
+        self.scan = if indexed {
+            stamps::global(&self.root, &self.config.dir)
+        } else {
+            stamps::scan(&self.root, &self.config.dir)
+        };
         self.identities = if indexed {
             BTreeMap::new()
         } else {
@@ -1045,10 +1094,58 @@ impl<'a> Watch<'a> {
 
     // ---- Pulse -------------------------------------------------------------
 
+    fn apply_saved_change(&mut self, scan: &stamps::Scan, names: &mut BTreeSet<String>) -> anyhow::Result<Option<&'static str>> {
+        use crate::state::WatchSavedChange;
+        let applied = self.applied_cut.as_ref().expect("point changes need an applied cut");
+        let replacement = match applied.saved_change(&self.root)? {
+            WatchSavedChange::Unchanged => return Ok(None),
+            WatchSavedChange::Regular => return Ok(self.indexed_changes(&Journal::Unchanged, names)),
+            WatchSavedChange::Rebuild => return Ok(Some("point_interval")),
+            WatchSavedChange::Replace(replacement) => replacement,
+        };
+        let key = catalog::key(&replacement.row);
+        let Some(slot) = self.slots.get(&key) else { return Ok(Some("point_slot")) };
+        let old = &self.rows[slot.index].1;
+        let stable = ["name", "state", "process_state", "session_id", "conversation_id", "launch_id", "parent"];
+        if slot.saved_source.as_deref() != Some(&replacement.source)
+            || old["cwd_source"] != "saved" || old["parent"].is_object()
+            || stable.iter().any(|field| old[*field] != replacement.row[*field])
+        {
+            return Ok(Some("point_slot"));
+        }
+        #[cfg(test)]
+        crate::state::pause_watch_paging("point-final", Some(replacement.cut.revision()))?;
+        let journal_changed = self.journal.as_ref().map_or_else(
+            || self.root.join("events.sqlite3").exists(),
+            |db| source::data_version(db).ok() != self.data_version,
+        );
+        if self.structure.is_none() || source::structure_now().ok() != self.structure
+            || stamps::global(&self.root, &self.config.dir).global != scan.global || journal_changed
+        {
+            return Ok(Some("point_inputs"));
+        }
+        replacement.verify(&self.root)?;
+        let index = slot.index;
+        self.digests[index] = catalog::row_digest(&replacement.row);
+        self.rows[index].1 = replacement.row;
+        self.source_revision = replacement.cut.revision();
+        self.applied_cut = Some(replacement.cut);
+        self.changed_slot = Some(index);
+        self.pending = true;
+        if let Some(counters) = &mut self.listing_counters {
+            counters.point_upserts = counters.point_upserts.saturating_add(1);
+        }
+        Ok(None)
+    }
+
     fn pulse(&mut self, now: Instant) {
         self.update_mode(now);
         let journal = self.poll_journal();
-        let scan = if self.indexed { stamps::global(&self.root) } else { stamps::scan(&self.root) };
+        let scan = if self.indexed {
+            stamps::global(&self.root, &self.config.dir)
+        } else {
+            stamps::scan(&self.root, &self.config.dir)
+        };
         let (changed, removed) = if self.indexed {
             (Vec::new(), false)
         } else {
@@ -1066,7 +1163,33 @@ impl<'a> Watch<'a> {
             None
         };
         let mut names = BTreeSet::new();
-        if self.indexed {
+        if self.indexed && whole.is_none() && matches!(journal, Journal::Unchanged)
+            && self.point_clean && self.listing_due.is_none() && self.refresh_due.is_none()
+            && !self.pending && !self.catalog_resync
+        {
+            match self.apply_saved_change(&scan, &mut names) {
+                Ok(cause) => {
+                    self.point_pending_since = None;
+                    whole = cause;
+                }
+                Err(error) if error.is::<crate::state::WatchIndexDisabled>()
+                    || crate::state::WatchIndexDisabled::observed(&self.root) => {
+                    self.update_mode(now);
+                    return;
+                }
+                Err(error) if crate::state::listing_publication_pending(&error) => {
+                    crate::state::repair_listing_watch(&self.root);
+                    let started = *self.point_pending_since.get_or_insert(now);
+                    if now.duration_since(started) >= Duration::from_secs(1) {
+                        whole = Some("point_pending");
+                    }
+                    if let Some(counters) = &mut self.listing_counters {
+                        counters.point_retries = counters.point_retries.saturating_add(1);
+                    }
+                }
+                Err(_) => whole = Some("point_read_failed"),
+            }
+        } else if self.indexed {
             whole = whole.or(self.indexed_changes(&journal, &mut names));
         } else {
             for path in changed {
@@ -1102,7 +1225,7 @@ impl<'a> Watch<'a> {
         if self.probed_at.is_none_or(|at| now >= at + PROBE) {
             self.probe(now);
         }
-        if self.listed_at.is_none_or(|at| now >= at + FULL) {
+        if !self.full_emit_pending && self.full_observed_at.or(self.listed_at).is_none_or(|at| now >= at + FULL) {
             self.schedule(now, "safety_interval");
         }
         self.activity(now);
@@ -1811,7 +1934,7 @@ impl<'a> Watch<'a> {
         match operation {
             Control::Ping(ping) => {
                 if let Some(counters) = &self.listing_counters {
-                    let cut = self.profiled_cut.as_ref().map(crate::state::WatchCut::profile);
+                    let cut = self.applied_cut.as_ref().map(crate::state::WatchCut::profile);
                     eprintln!("ZERUS_WATCH_COUNTERS={}", json!({"indexed": self.indexed, "counts": counters, "cut": cut}));
                 }
                 self.out.put(&Body::Pong(protocol::Pong { id: ping.id }));

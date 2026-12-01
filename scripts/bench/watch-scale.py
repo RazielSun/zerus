@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import queue
@@ -101,7 +102,8 @@ def worker_accounting(worker, path, cut, timeout):
 
 
 def point_upsert_passed(counters, clones):
-    return counters["full_walks"] == 0 and not counters["scheduled"] and not counters["coalesced"] and clones == 0
+    return (counters.get("point_upserts") == 1 and counters["full_walks"] == 0
+            and not counters["scheduled"] and not counters["coalesced"] and clones == 0)
 
 
 def evict(paths):
@@ -253,10 +255,10 @@ class Watch:
                     "listing_failures": self.listing_failures,
                 }
 
-    def listing_counters(self, barrier):
+    def listing_counters(self, barrier, deadline=None):
         self.process.stdin.write(json.dumps({"op": "ping", "id": barrier}) + "\n")
         self.process.stdin.flush()
-        deadline = time.monotonic() + self.timeout
+        deadline = deadline if deadline is not None else time.monotonic() + self.timeout
         while True:
             frame = self.next(deadline)
             if frame and frame.get("t") == "pong" and frame.get("id") == barrier:
@@ -357,7 +359,162 @@ def point_upsert_control(hgs, env, root, records, timeout):
             watch.stop()
 
 
-def measure(hgs, root, count, timeout, idle_seconds, check_point_upsert):
+QUALIFICATION_ATTEMPTS = 20
+QUALIFICATION_DEADLINE = 180.0
+OUTCOMES = ("point_upsert", "fallback", "failure", "timeout")
+
+
+@contextmanager
+def index_peaks(root):
+    state = root / "state/listing-metadata"
+    paths = [state / directory / name for directory in ("", "certified")
+             for name in ("index.sqlite3", "index.sqlite3-wal")]
+    peaks = {str(path.relative_to(state)): 0 for path in paths}
+    stop = threading.Event()
+
+    def observe():
+        while True:
+            for path in paths:
+                try:
+                    size = path.stat().st_size
+                except FileNotFoundError:
+                    continue
+                key = str(path.relative_to(state))
+                peaks[key] = max(peaks[key], size)
+            if stop.wait(.02):
+                return
+
+    sampler = threading.Thread(target=observe, daemon=True)
+    sampler.start()
+    try:
+        yield peaks
+    finally:
+        stop.set()
+        sampler.join()
+
+
+def qualify_attempt(watch, worker, worker_log, path, number, cursor):
+    record = json.loads(path.read_text())
+    record["updated"] += 1
+    record["prompt"] = f"Synthetic saved replacement {number:02d}"
+    before = watch.listing_counters(f"before-{number}")
+    worker_before = worker_accounting(worker, worker_log, before["cut"], watch.timeout)
+    watch_before, worker_io = sample(watch.process), sample(worker)
+    watch.replace(path, record)
+    deadline = watch.update_started + QUALIFICATION_DEADLINE
+    attempt = {"number": number, "key": "run:" + record["run_id"]}
+    frame = None
+    try:
+        while True:
+            frame = watch.next(deadline)
+            if not frame or frame.get("topic") != "catalog":
+                continue
+            if frame["t"] in ("error", "gap", "snapshot"):
+                raise RuntimeError(f"catalog {frame['t']} before the matching delta")
+            if frame["t"] == "delta" and any(
+                item["key"] == attempt["key"] and item["row"].get("prompt") == record["prompt"]
+                for item in frame["upsert"]
+            ):
+                break
+    except (TimeoutError, RuntimeError) as error:
+        attempt.update(outcome="timeout" if isinstance(error, TimeoutError) else "failure", error=str(error))
+    elapsed = time.monotonic() - watch.update_started
+    try:
+        watch_after, worker_after_io = sample(watch.process), sample(worker)
+        attempt["combined_rchar"] = (watch_after["process"]["rchar"] - watch_before["process"]["rchar"]
+                                     + worker_after_io["process"]["rchar"] - worker_io["process"]["rchar"])
+    except (OSError, ValueError, StopIteration, KeyError) as error:
+        attempt.setdefault("outcome", "failure")
+        attempt.update(combined_rchar=None, io_error=f"missing terminal I/O sample: {error}")
+    if "outcome" not in attempt:
+        try:
+            after = watch.listing_counters(f"after-{number}", deadline)
+            worker_after = worker_accounting(worker, worker_log, after["cut"], max(0, deadline - time.monotonic()))
+            clones = worker_after["cloned_rows"] - worker_before["cloned_rows"]
+            counters = counter_delta(before["counts"], after["counts"])
+            old, new = before["cut"], after["cut"]
+            exact = (new["database"] == old["database"] and new["epoch"] == old["epoch"]
+                     and new["generation"] == old["generation"]
+                     and new["high_water"] == old["high_water"] + 1 and frame["cursor"] == cursor + 1
+                     and len(frame["upsert"]) == 1 and not frame["remove"])
+            attempt.update(watch_counters=counters, committed_cloned_rows=clones,
+                           outcome="point_upsert" if exact and point_upsert_passed(counters, clones) else "fallback")
+        except (OSError, RuntimeError, TimeoutError) as error:
+            attempt.update(outcome="failure", error=f"cut accounting failed: {error}")
+    if "watch_counters" not in attempt:
+        # Sample counters separately. The terminal I/O and latency samples
+        # above exclude this diagnostic and keep their original boundary.
+        try:
+            after = watch.listing_counters(f"terminal-{number}", time.monotonic() + .2)
+            attempt["watch_counters"] = counter_delta(before["counts"], after["counts"])
+        except (OSError, RuntimeError, TimeoutError) as error:
+            attempt["counter_error"] = str(error)
+    attempt["seconds"] = elapsed if attempt["outcome"] in ("point_upsert", "fallback") else QUALIFICATION_DEADLINE
+    return attempt, frame["cursor"] if attempt["outcome"] in ("point_upsert", "fallback") else None
+
+
+def aggregate_attempts(attempts):
+    def stats(values):
+        if not values or any(value is None for value in values):
+            return {"total": None, "p95": None, "max": None}
+        return {"total": sum(values), "p95": sorted(values)[math.ceil(.95 * len(values)) - 1],
+                "max": max(values)}
+
+    outcomes = {name: sum(item["outcome"] == name for item in attempts) for name in OUTCOMES}
+    counts = {"point_retries": 0, "publication_retries": 0, "scheduled": {}, "coalesced": {}}
+    for attempt in attempts:
+        for field, counts_for_field in attempt.get("watch_counters", {}).items():
+            if field in ("scheduled", "coalesced"):
+                for reason, count in counts_for_field.items():
+                    counts[field][reason] = counts[field].get(reason, 0) + count
+            elif field in ("point_retries", "publication_retries"):
+                counts[field] += counts_for_field
+    return {
+        "outcomes": outcomes,
+        "counters": counts,
+        "counter_samples_missing": sum("counter_error" in item for item in attempts),
+        "latency_seconds": stats([item["seconds"] for item in attempts]),
+        "combined_rchar": stats([item["combined_rchar"] for item in attempts]),
+    }
+
+
+def qualify_point_upserts(hgs, env, root, records, timeout):
+    attempts = []
+    warmups = []
+    with index_peaks(root) as peaks, counted_worker(hgs, dict(env, ZERUS_WATCH_PROFILE="1"), root, timeout) as (worker, log):
+        watch = None
+        try:
+            for i in range(QUALIFICATION_ATTEMPTS):
+                # Four submissions per warmed stream keep the periodic safety
+                # census independent of warmup. Any work during a submission
+                # is still included in that submission's outcome and reads.
+                if i % 4 == 0 or watch is None:
+                    if watch is not None:
+                        watch.close()
+                    watch = Watch(hgs, dict(env, ZERUS_WATCH_PROFILE="1"), root, timeout, private_log=True)
+                    first = watch.first_catalog()
+                    warmups.append(first)
+                    if (first["rows"] != len(records) or first["unique_keys"] != len(records)
+                            or len(first["cursors"]) != 1 or first["listing_failures"]):
+                        raise RuntimeError("Qualification did not receive a complete starting catalog")
+                    cursor = first["cursors"][0]
+                path = records[len(records) * (i + 1) // (QUALIFICATION_ATTEMPTS + 1)]
+                attempt, cursor = qualify_attempt(watch, worker, log, path, i + 1, cursor)
+                attempts.append(attempt)
+                print(json.dumps({"records": len(records), "attempt": attempt}), flush=True)
+                if cursor is None:
+                    watch.stop()
+                    watch = None
+            if watch is not None:
+                watch.close()
+        finally:
+            if watch is not None:
+                watch.stop()
+    return {"attempts": attempts, "warmups": warmups, "peak_index_bytes_sampled_20ms": peaks,
+            **aggregate_attempts(attempts)}
+
+
+def measure(hgs, root, count, timeout, idle_seconds, check_point_upsert, qualify):
     module = generator(Path(__file__).resolve().parents[2])
     metadata = module.generate(root, count, 0)
     env = module.environment(root)
@@ -366,6 +523,9 @@ def measure(hgs, root, count, timeout, idle_seconds, check_point_upsert):
     records = sorted((root / "state").glob("*.json"))
     assert len(records) == count
     result = {"records": count, "fixture": metadata}
+    if qualify:
+        result["qualification"] = qualify_point_upserts(hgs, env, root, records, timeout)
+        return result
     if check_point_upsert:
         result["point_upsert_control"] = point_upsert_control(hgs, env, root, records, timeout)
         return result
@@ -418,8 +578,11 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--source", required=True)
     parser.add_argument("--small", action="store_true")
-    parser.add_argument("--check-point-upsert", action="store_true",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check-point-upsert", action="store_true",
                         help="require a saved-row upsert without a full walk or generation clone")
+    mode.add_argument("--qualify-point-upserts", action="store_true",
+                      help="qualify 20 saved replacements at each scale, with a 180-second submission deadline")
     parser.add_argument("--timeout", type=float, default=300)
     parser.add_argument("--idle-seconds", type=float, default=2.0)
     args = parser.parse_args()
@@ -440,13 +603,21 @@ def main():
     for count in counts:
         with tempfile.TemporaryDirectory(prefix="zerus-watch-scale-", dir=args.scratch_parent) as temporary:
             result = measure(args.hgs.resolve(), Path(temporary), count, args.timeout, args.idle_seconds,
-                             args.check_point_upsert)
+                             args.check_point_upsert, args.qualify_point_upserts)
             report["results"].append(result)
             args.output.write_text(json.dumps(report, indent=2) + "\n")
             print(json.dumps(result), flush=True)
     if args.check_point_upsert and any(not item["point_upsert_control"]["passed"] for item in report["results"]):
         print("Saved-row control observed a scheduled or executed full catalog walk, or a generation clone", file=sys.stderr)
         return 1
+    if args.qualify_point_upserts:
+        result = report["results"][-1]["qualification"]
+        counts = result["outcomes"]
+        latency, reads = result["latency_seconds"]["p95"], result["combined_rchar"]["p95"]
+        if (counts["point_upsert"] < 19 or counts["failure"] or counts["timeout"]
+                or latency is None or latency >= 1.0 or reads is None or reads >= 100_000_000):
+            print("Saved-replacement qualification missed its rate, latency or read target", file=sys.stderr)
+            return 1
 
 
 if __name__ == "__main__":

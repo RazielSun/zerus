@@ -6,6 +6,31 @@ pub(crate) struct WatchCut {
     writes: i64,
 }
 
+pub(crate) enum SavedChange {
+    Unchanged,
+    Regular,
+    Rebuild,
+    Replace(SavedReplacement),
+}
+
+pub(crate) struct SavedReplacement {
+    pub(crate) cut: WatchCut,
+    pub(crate) source: String,
+    pub(crate) row: Value,
+    stamp: String,
+}
+
+impl SavedReplacement {
+    pub(crate) fn verify(&self, root: &Path) -> anyhow::Result<()> {
+        let store = self.cut.reopen(root)?;
+        if store.source_stamp(&Key(self.source.clone()))?.as_deref() != Some(&self.stamp) {
+            return Err(pending());
+        }
+        check_disable_marker(root)?;
+        store.verify()
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct WatchIndexDisabled;
 
@@ -46,6 +71,53 @@ pub(super) fn require_bound_store<T>(result: anyhow::Result<T>) -> anyhow::Resul
 }
 
 impl WatchCut {
+    /// Resolve exactly one committed replacement from the cut Watch applied.
+    /// The active proof authenticates the log and the retained predecessor
+    /// binds the earlier seed independently of the polling cursor.
+    pub(crate) fn saved_change(&self, root: &Path) -> anyhow::Result<SavedChange> {
+        #[cfg(test)]
+        pause("point-open", Some(self.revision()))?;
+        let store = Self::read(
+            root,
+            Some(self.cut.database),
+            #[cfg(test)]
+            None,
+        )?;
+        let cut = Self::admit(&store, None)?;
+        if cut.cut == self.cut && cut.writes == self.writes {
+            return Ok(SavedChange::Unchanged);
+        }
+        if cut.cut.epoch == self.cut.epoch && cut.cut.generation > self.cut.generation {
+            return Ok(SavedChange::Regular);
+        }
+        if cut.cut.epoch != self.cut.epoch || cut.cut.generation != self.cut.generation
+            || self.revision().checked_add(1) != Some(cut.revision())
+            || cut.writes != self.writes || !point::published(&store, &cut.cut)?
+        {
+            return Ok(SavedChange::Rebuild);
+        }
+        let old = point::predecessor(&store, &cut.cut.epoch, cut.cut.generation, self.revision(), cut.revision())?;
+        let key = Key(old.source);
+        key.validate()?;
+        let (seed, stamp): (String, String) = store.db.query_row(
+            "SELECT seed,stamp FROM source_changes WHERE revision=?1 AND source=?2
+             AND tombstone=0 AND length(CAST(seed AS BLOB))<=262144
+             AND length(CAST(stamp AS BLOB))<=1024",
+            params![cut.revision(), key.0],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if !repair::saved_prompt_change(&key, &old.seed, &seed)? {
+            return Ok(SavedChange::Rebuild);
+        }
+        if store.source_stamp(&key)?.as_deref() != Some(&stamp) {
+            return Err(pending());
+        }
+        let record = Seed::decode(&key, &seed)?;
+        let row = listing::project_saved_point(&record["record"])?;
+        store.verify()?;
+        Ok(SavedChange::Replace(SavedReplacement { cut, source: key.0, row, stamp }))
+    }
+
     pub(crate) fn observe(root: &Path) -> anyhow::Result<Self> {
         let store = Self::read(
             root,

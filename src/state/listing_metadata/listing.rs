@@ -378,6 +378,66 @@ fn native_locator(
     ))
 }
 
+pub(crate) const WATCH_SAVED_SOURCE: &str = "_watch_saved_source";
+
+fn saved_row(record: &Value, shared: &Shared<'_>, counts: bool) -> Value {
+    let name = string(record, "name");
+    let parts: Vec<_> = name.splitn(3, '/').collect();
+    let mut row = json!({"name":name,"cmd":record["agent"],"project":parts.get(1),"tag":parts.get(2),"attached":0,"clients":[],"created":record["created"],"state":if record["paused"]==true {"paused"}else{"stopped"},"resumable":true});
+    if counts {
+        row.as_object_mut().unwrap().extend(
+            journal::normalized_activity(record, false)
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+    } else {
+        row.as_object_mut().unwrap().extend(
+            journal::listing_summary(record, false, None, shared.replies)
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        read_marks::enrich_listing(
+            &mut row,
+            shared.marks,
+            journal::journal_name(record),
+            Ok(Some(Vec::new())),
+        );
+        notifications::enrich(
+            &mut row,
+            shared.preferences,
+            journal::journal_name(record),
+        );
+        keep_warm::enrich(&mut row, shared.keep_warm, record);
+        question_routing::enrich(&mut row, shared.question_routing);
+    }
+    row
+}
+
+pub(super) fn project_saved_point(record: &Value) -> anyhow::Result<Value> {
+    let until = Instant::now() + Duration::from_millis(250);
+    let observation = storage::listing_scope::Scope::enter(until);
+    let marks = read_marks::load();
+    let preferences = notifications::load();
+    let warm = keep_warm::load();
+    let routing = question_routing::load();
+    let mut row = saved_row(record, &Shared {
+        replies: &ListingReplies::default(),
+        marks: &marks,
+        preferences: preferences.as_ref(),
+        keep_warm: warm.as_ref(),
+        question_routing: routing.as_ref(),
+        route_outcomes: None,
+        budget: until,
+        #[cfg(target_os = "linux")]
+        readiness_until: until,
+    }, false);
+    finish_rows(std::slice::from_mut(&mut row), &marks, &BTreeMap::new());
+    observation.verify().map_err(anyhow::Error::msg)?;
+    Ok(row)
+}
+
 fn push_row(rows: &mut Vec<Value>, counts: &mut crate::status::Counts, query: &Query<'_>, row: Value) {
     if query.counts {
         counts.add(&row);
@@ -707,36 +767,9 @@ pub(in crate::state) fn merge(
                 } else {
                     None
                 };
-                let name = string(&record, "name");
-                let parts: Vec<_> = name.splitn(3, '/').collect();
-                let mut row = json!({"name":name,"cmd":record["agent"],"project":parts.get(1),"tag":parts.get(2),"attached":0,"clients":[],"created":record["created"],"state":if record["paused"]==true {"paused"}else{"stopped"},"resumable":true});
-                if query.counts {
-                    row.as_object_mut().unwrap().extend(
-                        journal::normalized_activity(&record, false)
-                            .as_object()
-                            .unwrap()
-                            .clone(),
-                    );
-                } else {
-                    row.as_object_mut().unwrap().extend(
-                        journal::listing_summary(&record, false, None, replies)
-                            .as_object()
-                            .unwrap()
-                            .clone(),
-                    );
-                    read_marks::enrich_listing(
-                        &mut row,
-                        &marks,
-                        journal::journal_name(&record),
-                        Ok(Some(Vec::new())),
-                    );
-                    notifications::enrich(
-                        &mut row,
-                        preferences.as_ref(),
-                        journal::journal_name(&record),
-                    );
-                    keep_warm::enrich(&mut row, warm.as_ref(), &record);
-                    question_routing::enrich(&mut row, routing.as_ref());
+                let mut row = saved_row(&record, &shared, query.counts);
+                if query.watch.is_some() && seed["record"]["_listing"]["requires_canonical"] == false {
+                    row[WATCH_SAVED_SOURCE] = json!(source);
                 }
                 push_row(&mut rows, &mut counts, query, row);
             }
