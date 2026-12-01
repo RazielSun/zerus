@@ -59,7 +59,17 @@ class ProjectFixture:
     def project_of(self, name, node):
         return self.swarm('session-project', '--json', request=self.project_request(name, node))['current_project_id']
 
-    def project_by_id(self, name):
+    def assign_project(self, name, node, project):
+        request = self.project_request(name, node)
+        current = self.swarm('session-project', '--json', request=request)
+        self.assertEqual(current['status'], 'ok', current)
+        change = dict(request, request_id=str(uuid.uuid4()), swarm_id=current['swarm_id'],
+                      catalog_epoch=current['catalog_epoch'], membership_token=current['membership_token'],
+                      project_id=project)
+        assigned = self.swarm('assign-session', '--json', request=change)
+        self.assertEqual(assigned['status'], 'assigned', assigned)
+
+    def project_by_id(self, name, extra_projects=()):
         node = self.swarm('hello')['node_id']
         record = self.binding(name)
         # The tracked folder points to another project, so folder inference
@@ -68,15 +78,9 @@ class ProjectFixture:
             dict(id='logical', name='Logical', color='#123456', folders=[], sessions=[]),
             dict(id='physical', name='Physical', color='#654321', sessions=[],
                  folders=[dict(id='folder', machine=node, path=record['launch_dir'], name='')]),
+            *extra_projects,
         ]})
-        request = self.project_request(name, node)
-        current = self.swarm('session-project', '--json', request=request)
-        self.assertEqual(current['status'], 'ok', current)
-        change = dict(request, request_id=str(uuid.uuid4()), swarm_id=current['swarm_id'],
-                      catalog_epoch=current['catalog_epoch'], membership_token=current['membership_token'],
-                      project_id='logical')
-        assigned = self.swarm('assign-session', '--json', request=change)
-        self.assertEqual(assigned['status'], 'assigned', assigned)
+        self.assign_project(name, node, 'logical')
         renamed = name + '-renamed'
         self.hgs('rename', name, '--session-id', record['session_id'], renamed)
         self.assertEqual(self.project_of(renamed, node), 'logical')

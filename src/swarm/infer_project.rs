@@ -101,12 +101,8 @@ impl SwitchProject {
             if Instant::now() >= end || !project_alive(&store.data, &project) {
                 return None;
             }
-            let prior_target_head = if target == source {
-                let key = local_key(&store.data, target);
-                one_head(&store.data.catalog.heads(), &key).map(|op| op.id.clone())
-            } else {
-                None
-            };
+            let key = local_key(&store.data, target);
+            let prior_target_head = one_head(&store.data.catalog.heads(), &key).map(|op| op.id.clone());
             Some(SwitchChoice {
                 swarm: store.data.catalog.swarm_id.clone(),
                 project,
@@ -184,8 +180,9 @@ fn switch_destination(
     }
     let key = local_key(store, name);
     let heads = store.catalog.heads();
-    // A same-label Switch can replace the archived original's unchanged
-    // compatibility head. Any later choice belongs to the new binding.
+    // The target label was free for this launch. Its unchanged compatibility
+    // head predates this binding, including when a different session freed
+    // the label by archiving. A later choice must stay in place.
     if heads.contains_key(&key)
         && (choice.prior_target_head.is_none()
             || one_head(&heads, &key).map(|op| &op.id) != choice.prior_target_head.as_ref())
@@ -828,10 +825,7 @@ mod tests {
             .catalog
             .set(&store.node_id, alive.clone(), json!(true))
             .unwrap();
-        store
-            .catalog
-            .set(&store.node_id, key.clone(), json!("work"))
-            .unwrap();
+        store.catalog.set(&store.node_id, key.clone(), json!("prior")).unwrap();
         let choice = SwitchChoice {
             swarm: store.catalog.swarm_id.clone(),
             project: "work".into(),
@@ -854,6 +848,8 @@ mod tests {
             .unwrap();
         assert_eq!(target(&legacy_move), None);
 
+        // A primary-only move of the new binding still wins even while the
+        // compatibility head belongs to the archived occupant.
         let graph = store.id_memberships.as_mut().unwrap();
         graph
             .set(

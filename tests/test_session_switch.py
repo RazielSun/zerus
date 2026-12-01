@@ -42,6 +42,7 @@ class SwitchFixture(test_fork.Base, test_fork.ProjectFixture):
 
     def check_project_switch(self, name, node, agent, account, keep, continued):
         source = self.binding(name)
+        archives_before = self.archives()
         tag = 'kept-result' if keep else name.rsplit('/', 1)[-1]
         args = ['--agent', agent, '-n', tag]
         if account:
@@ -58,7 +59,7 @@ class SwitchFixture(test_fork.Base, test_fork.ProjectFixture):
         if keep:
             self.assertEqual(self.binding(name)['session_id'], source['session_id'])
             self.assertEqual(self.project_of(name, node), 'logical')
-            self.assertEqual(self.archives(), {})
+            self.assertEqual(self.archives(), archives_before)
         else:
             [archived] = self.archives().values()
             for key in ('name', 'run_id', 'session_id', 'conversation_id'):
@@ -77,6 +78,22 @@ class Switch(SwitchFixture):
     def test_studying_switch_keeps_live_sources_logical_project(self):
         name, node = self.project_by_id(self.start('claude', 'project-source'))
         self.check_project_switch(name, node, 'kimi', None, True, False)
+
+    def test_switch_uses_sources_project_when_reusing_an_archived_label(self):
+        target = self.start('kimi', 'kept-result')
+        previous = self.binding(target)
+        name, node = self.project_by_id(self.start('claude', 'project-source'), [
+            dict(id='prior', name='Prior', color='#345678', folders=[], sessions=[]),
+        ])
+        self.assign_project(target, node, 'prior')
+        self.hgs('pause', target)
+        self.hgs('archive', target)
+        [path] = (self.root / 'state/archives').glob('*.json')
+        archived = path.read_bytes()
+        self.assertEqual(json.loads(archived)['session_id'], previous['session_id'])
+        self.check_project_switch(name, node, 'kimi', None, True, False)
+        self.assertNotEqual(self.binding(target)['session_id'], previous['session_id'])
+        self.assertEqual(path.read_bytes(), archived)
 
     def test_switch_starts_the_new_agent_with_the_study_prompt_and_archives_the_old(self):
         name = self.start('claude', 'one')
