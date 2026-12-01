@@ -202,6 +202,7 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
                  if request.keep { "" } else { " and archive it" });
         return Ok(0);
     }
+    let project_placement = crate::swarm::SwitchProject::capture(&config, name, &target, &record);
     // Archived first: the new session names the archive and may take the
     // same name. A busy agent refuses the ordinary pause and keeps running.
     let archive = if request.keep {
@@ -232,7 +233,10 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
         match transfer::copy(prepared) {
             Ok(copied) => {
                 let conversation = string(&record, "conversation_id");
-                let started = match fork::start_in_account(name, &tag, archive.as_deref(), string(&record, "run_id"), conversation, account) {
+                let started = match fork::start_in_account(
+                    name, &tag, archive.as_deref(), string(&record, "run_id"),
+                    conversation, account, &project_placement,
+                ) {
                     Ok(started) => started,
                     Err(error) => {
                         // Remove only this switch's own copy, never a
@@ -255,6 +259,7 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     let mut launch = Command::new(executable);
     // --new: a name held meanwhile refuses; it never attaches or resumes.
     launch.args([request.agent.as_str(), directory.as_str(), "--new", "-n", tag.as_str()]);
+    launch.env(crate::swarm::SWITCH_PROJECT_ENV, project_placement.encode());
     if let Some(account) = &request.account {
         launch.args(["--account", account.as_str()]);
     }

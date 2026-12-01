@@ -1931,7 +1931,7 @@ pub(super) fn fork(
     // after the bindings lock is released (zerus-wx3k).
     drop(_guard);
     if let Ok(config) = crate::config::Config::load() {
-        crate::swarm::inherit_fork_project(&config, &target, name, None, &run, &json!(child));
+        crate::swarm::inherit_fork_project(&config, &target, name, None, record["session_id"].as_str(), &run, &json!(child));
     }
     match scope {
         Some(scope) => scope.result(&target, &run, child, None),

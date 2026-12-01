@@ -13,7 +13,7 @@ import test_fork
 import test_pause
 
 
-class SwitchFixture(test_fork.Base):
+class SwitchFixture(test_fork.Base, test_fork.ProjectFixture):
     def start(self, *args):
         # A fake's SessionStart hook may still run as the session's child.
         name = super().start(*args)
@@ -40,8 +40,61 @@ class SwitchFixture(test_fork.Base):
     def archives(self):
         return {path.stem: json.loads(path.read_text()) for path in (self.root / 'state/archives').glob('*.json')}
 
+    def check_project_switch(self, name, node, agent, account, keep, continued):
+        source = self.binding(name)
+        archives_before = self.archives()
+        tag = 'kept-result' if keep else name.rsplit('/', 1)[-1]
+        args = ['--agent', agent, '-n', tag]
+        if account:
+            args.extend(['--account', account])
+        if keep:
+            args.append('--keep')
+        self.switch(name, *args)
+        target = f'{agent}/p/{tag}'
+        self.wait(lambda: self.binding(target).get('conversation_id')
+                  and self.binding(target).get('run_id') != source['run_id'])
+        result = self.binding(target)
+        self.assertNotEqual(result['session_id'], source['session_id'])
+        self.assertEqual(result.get('fork_parent_id'), source['conversation_id'] if continued else None)
+        if keep:
+            self.assertEqual(self.binding(name)['session_id'], source['session_id'])
+            self.assertEqual(self.project_of(name, node), 'logical')
+            self.assertEqual(self.archives(), archives_before)
+        else:
+            [archived] = self.archives().values()
+            for key in ('name', 'run_id', 'session_id', 'conversation_id'):
+                self.assertEqual(archived[key], source[key])
+        self.assertEqual(self.project_of(target, node), 'logical')
+        primary = json.loads((self.root / 'cfg/swarm/session-id-memberships.json').read_text())
+        self.assertTrue(any(op['key'].get('session') == result['session_id'] and op['value'] == 'logical'
+                            for op in primary['operations'].values()))
+
 
 class Switch(SwitchFixture):
+    def test_studying_switch_keeps_archived_sources_logical_project(self):
+        name, node = self.project_by_id(self.start('claude', 'project-source'))
+        self.check_project_switch(name, node, 'kimi', None, False, False)
+
+    def test_studying_switch_keeps_live_sources_logical_project(self):
+        name, node = self.project_by_id(self.start('claude', 'project-source'))
+        self.check_project_switch(name, node, 'kimi', None, True, False)
+
+    def test_switch_uses_sources_project_when_reusing_an_archived_label(self):
+        target = self.start('kimi', 'kept-result')
+        previous = self.binding(target)
+        name, node = self.project_by_id(self.start('claude', 'project-source'), [
+            dict(id='prior', name='Prior', color='#345678', folders=[], sessions=[]),
+        ])
+        self.assign_project(target, node, 'prior')
+        self.hgs('pause', target)
+        self.hgs('archive', target)
+        [path] = (self.root / 'state/archives').glob('*.json')
+        archived = path.read_bytes()
+        self.assertEqual(json.loads(archived)['session_id'], previous['session_id'])
+        self.check_project_switch(name, node, 'kimi', None, True, False)
+        self.assertNotEqual(self.binding(target)['session_id'], previous['session_id'])
+        self.assertEqual(path.read_bytes(), archived)
+
     def test_switch_starts_the_new_agent_with_the_study_prompt_and_archives_the_old(self):
         name = self.start('claude', 'one')
         record = self.binding(name)
@@ -362,6 +415,19 @@ class Transfer(SwitchFixture):
     def accounts(self, agent, ids=('work', 'next')):
         for account in ids:
             self.hgs('account', 'add', account, '--provider', agent)
+
+    def check_continued_project(self, keep):
+        self.accounts('codex')
+        name, node = self.project_by_id(self.start('codex', 'project-source', '--account', 'work'))
+        self.hgs('pause', name)
+        self.converse(name, 'project context')
+        self.check_project_switch(name, node, 'codex', 'next', keep, True)
+
+    def test_continuing_switch_keeps_archived_sources_logical_project(self):
+        self.check_continued_project(False)
+
+    def test_continuing_switch_keeps_saved_sources_logical_project(self):
+        self.check_continued_project(True)
 
     def converse(self, name, *turns):
         # A fake rewrites its transcript when it stops: add to the stopped one.

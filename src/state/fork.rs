@@ -228,8 +228,9 @@ pub(super) fn start_in_account(
     run: &str,
     conversation: &str,
     account: &Account,
+    project: &crate::swarm::SwitchProject,
 ) -> Result<String> {
-    start_in(name, Some(tag), archive_id, Some(run), Some(conversation), false, None, Some(account))
+    start_in(name, Some(tag), archive_id, Some(run), Some(conversation), false, None, Some((account, project)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -241,8 +242,9 @@ fn start_in(
     expected_conversation: Option<&str>,
     dry: bool,
     scope: Option<&session_action::Scope>,
-    account: Option<&Account>,
+    switch: Option<(&Account, &crate::swarm::SwitchProject)>,
 ) -> Result<String> {
+    let account = switch.map(|(account, _)| account);
     if archive_id.is_none() && dsh::exists(name) {
         if account.is_some() {
             return Err("this agent cannot continue its conversation with another account".into());
@@ -370,6 +372,7 @@ fn start_in(
             string(record, "conversation_id").into(),
         ),
         ("HGS_FORK_SOURCE_NAME", name.into()),
+        ("HGS_FORK_SOURCE_SESSION_ID", string(record, "session_id").into()),
         // The archived source's own identity, so the fork can inherit its project.
         ("HGS_FORK_SOURCE_ARCHIVE", archive_id.unwrap_or_default().into()),
         // The source history the fork's Activity shows (zerus-b4qk).
@@ -388,6 +391,9 @@ fn start_in(
             nonempty_env("HGS_CLIENT").unwrap_or_else(|| "local".into()),
         ),
     ]);
+    if let Some((_, project)) = switch {
+        environment.insert(crate::swarm::SWITCH_PROJECT_ENV, project.encode());
+    }
     environment.extend(helper.as_ref().map_or_else(
         || allocation.environment(),
         |helper| helper.environment(&allocation),
