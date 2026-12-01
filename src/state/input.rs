@@ -165,7 +165,7 @@ pub(super) fn first_message_summary(record: &Value, live_pane: bool) -> Value {
     } else if !live_pane {
         "The agent is not running. Open Terminal to finish startup.".to_owned()
     } else {
-        checked_input(string(record, "name"), string(record, "run_id"), "", true)
+        checked_input(string(record, "name"), string(record, "run_id"), "", InputAdmission::Working)
             .and_then(|r| checked_terminal(&r, true))
             .err()
             .unwrap_or_default()
@@ -182,7 +182,7 @@ fn checked_record_gate(
         name,
         &request.expected_run_id,
         &request.expected_conversation_id,
-        true,
+        InputAdmission::Working,
         process,
     )?;
     if matches!(process, ProcessCheck::Namespace(..)) {
@@ -278,17 +278,28 @@ impl SendMode {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputAdmission {
+    Working,
+    Ready,
+    Fork,
+}
+
 pub(super) fn checked_ready(name: &str, run_id: &str, conversation_id: &str) -> Result<Value> {
-    checked_input(name, run_id, conversation_id, false)
+    checked_input(name, run_id, conversation_id, InputAdmission::Ready)
+}
+
+pub(super) fn checked_fork(name: &str, run_id: &str, conversation_id: &str) -> Result<Value> {
+    checked_input(name, run_id, conversation_id, InputAdmission::Fork)
 }
 
 pub(super) fn launch_ready(name: &str, run_id: &str, conversation_id: &str) -> Result<()> {
-    checked_terminal(&checked_input(name, run_id, conversation_id, true)?, true)
+    checked_terminal(&checked_input(name, run_id, conversation_id, InputAdmission::Working)?, true)
 }
 
 /// A resume before its deferred SessionStart, verified as for its first message.
 pub(super) fn checked_resumed(name: &str, run_id: &str, conversation_id: &str) -> Result<Value> {
-    let record = checked_input(name, run_id, conversation_id, true)?;
+    let record = checked_input(name, run_id, conversation_id, InputAdmission::Working)?;
     if !clear_context::resume_clearable(&record) {
         return Err("The agent is no longer waiting for its resumed conversation; refresh".into());
     }
@@ -297,7 +308,7 @@ pub(super) fn checked_resumed(name: &str, run_id: &str, conversation_id: &str) -
 
 /// A Claude turn stopped with Esc, whose prompt may take /clear before Ready.
 pub(super) fn checked_interrupted(name: &str, run_id: &str, conversation_id: &str) -> Result<Value> {
-    let record = checked_input(name, run_id, conversation_id, true)?;
+    let record = checked_input(name, run_id, conversation_id, InputAdmission::Working)?;
     if !clear_context::stopped(&record) {
         return Err("The session is no longer interrupted; refresh before clearing".into());
     }
@@ -307,7 +318,7 @@ pub(super) fn checked_interrupted(name: &str, run_id: &str, conversation_id: &st
 /// Explicit reset after a typed native failed-turn completion. This checks the
 /// same live identity again immediately before the sole /clear submission.
 pub(super) fn checked_failed(name: &str, run_id: &str, conversation_id: &str) -> Result<Value> {
-    let record = checked_input(name, run_id, conversation_id, true)?;
+    let record = checked_input(name, run_id, conversation_id, InputAdmission::Working)?;
     if !clear_context::failed_turn(&record) {
         return Err("The failed native turn is no longer settled; refresh before clearing".into());
     }
@@ -318,7 +329,7 @@ pub(super) fn checked_failed(name: &str, run_id: &str, conversation_id: &str) ->
 /// not created a conversation yet. Other idle-only actions keep checked_ready.
 pub(super) fn checked_settings(name: &str, run_id: &str, conversation_id: &str) -> Result<Value> {
     if !conversation_id.is_empty() { return checked_ready(name, run_id, conversation_id); }
-    let record = checked_input(name, run_id, conversation_id, true)?;
+    let record = checked_input(name, run_id, conversation_id, InputAdmission::Working)?;
     if !first_message_ready(&record) {
         return Err("The new session is not ready for model settings; refresh or open Terminal".into());
     }
@@ -331,10 +342,13 @@ pub(crate) fn first_message_ready(record: &Value) -> bool {
     first_message_candidate(record) && !telemetry::work_remains(record)
 }
 
-/// Settings changes, clear and compaction require an entirely idle session:
-/// Ready as the listing reports it, which also gates forks.
-fn idle_only(record: &Value) -> Result<()> {
-    if telemetry::settled(record) {
+fn idle_only(record: &Value, admission: InputAdmission) -> Result<()> {
+    let settled = match admission {
+        InputAdmission::Working => return Ok(()),
+        InputAdmission::Ready => telemetry::settled(record),
+        InputAdmission::Fork => telemetry::fork_settled(record),
+    };
+    if settled {
         return Ok(());
     }
     Err("agent is busy or waiting for approval; wait for Ready or use Terminal".into())
@@ -355,7 +369,7 @@ pub(super) fn attention_message_summary(record: &Value, output: &mut Value, live
             string(record, "name"),
             string(record, "run_id"),
             string(record, "conversation_id"),
-            true,
+            InputAdmission::Working,
         )
         .and_then(|current| {
             checked_terminal(&current, true).map_err(|error| {
@@ -660,9 +674,9 @@ fn checked_input(
     name: &str,
     run_id: &str,
     conversation_id: &str,
-    allow_working: bool,
+    admission: InputAdmission,
 ) -> Result<Value> {
-    checked_input_gate(name, run_id, conversation_id, allow_working, &mut ProcessCheck::Legacy)
+    checked_input_gate(name, run_id, conversation_id, admission, &mut ProcessCheck::Legacy)
         .map_err(Gate::reason)
 }
 
@@ -674,7 +688,7 @@ fn checked_input_gate(
     name: &str,
     run_id: &str,
     conversation_id: &str,
-    allow_working: bool,
+    admission: InputAdmission,
     process: &mut ProcessCheck,
 ) -> std::result::Result<Value, Gate> {
     // zerus-ucck P3c: the request's identities select among sessions that
@@ -682,7 +696,7 @@ fn checked_input_gate(
     expect(name, run_id, conversation_id)?;
     let mut record = read(name)?;
     acceptance::reconcile_locked(&mut record)?;
-    checked_bound_record_gate(record, run_id, conversation_id, allow_working, process)
+    checked_bound_record_gate(record, run_id, conversation_id, admission, process)
 }
 
 /// The keeper already holds the exact record, Root and SID. Reuse the native
@@ -691,12 +705,13 @@ fn checked_input_gate(
 pub(in crate::state) fn checked_bound_record(
     record: Value, run_id: &str, conversation_id: &str, allow_working: bool,
 ) -> Result<Value> {
-    checked_bound_record_gate(record, run_id, conversation_id, allow_working, &mut ProcessCheck::Legacy)
+    let admission = if allow_working { InputAdmission::Working } else { InputAdmission::Ready };
+    checked_bound_record_gate(record, run_id, conversation_id, admission, &mut ProcessCheck::Legacy)
         .map_err(Gate::reason)
 }
 
 fn checked_bound_record_gate(
-    record: Value, run_id: &str, conversation_id: &str, allow_working: bool,
+    record: Value, run_id: &str, conversation_id: &str, admission: InputAdmission,
     process: &mut ProcessCheck,
 ) -> std::result::Result<Value, Gate> {
     terminating::check_mutation(&record)?;
@@ -746,6 +761,7 @@ fn checked_bound_record_gate(
     if kimi_trust::current(&record).is_some() {
         return Err(Gate::Waiting { reason: "Kimi is waiting for folder trust approval. Choose an option in Activity or Terminal before sending a message.".into(), dialog: Some(Dialog::KimiTrust) });
     }
+    let allow_working = admission == InputAdmission::Working;
     let first_message =
         allow_working && conversation_id.is_empty() && first_message_candidate(&record);
     if first_message && !string(&record, "fork_parent_id").is_empty() {
@@ -790,9 +806,7 @@ fn checked_bound_record_gate(
     }
     // Text can be submitted to a working agent's native composer. The terminal
     // checks below still require an empty recognized prompt, never a dialog.
-    if !allow_working {
-        idle_only(&record)?;
-    }
+    idle_only(&record, admission)?;
     if ordinary_typing(&record).is_some() {
         return Err(Gate::PendingInput("previous input has not been confirmed yet: another message is being entered into this session; try again in a few seconds".into()));
     }
@@ -2000,7 +2014,7 @@ fn observe(name: &str, request: &ObserveRequest, mut process: ProcessCheck) -> R
     let conversation = &request.expected_conversation_id;
     let mut record = observe_record(name, run, conversation, &process)?;
     acceptance::reconcile_observed(&mut record)?;
-    let record = checked_bound_record_gate(record, run, conversation, true, &mut process)
+    let record = checked_bound_record_gate(record, run, conversation, InputAdmission::Working, &mut process)
         .map_err(Gate::reason)?;
     checked_terminal(&record, true)?;
     if process.pinned() && !process.recheck(&record) {
@@ -3554,10 +3568,10 @@ mod tests {
             record
         };
         let stale = telemetry::stale_hook_child();
-        assert!(idle_only(&stale).is_ok());
+        assert!(idle_only(&stale, InputAdmission::Ready).is_ok());
         assert!(first_message_candidate(&first(&stale)) && first_message_ready(&first(&stale)));
         for (case, record) in telemetry::remaining_work() {
-            assert_eq!(idle_only(&record).unwrap_err(),
+            assert_eq!(idle_only(&record, InputAdmission::Ready).unwrap_err(),
                 "agent is busy or waiting for approval; wait for Ready or use Terminal", "{case}");
             assert!(!first_message_ready(&first(&record)), "{case}");
         }

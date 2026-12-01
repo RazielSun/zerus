@@ -373,6 +373,13 @@ fn blocked(record: &Value) -> Option<String> {
 pub(super) fn available(record: &Value, live: bool) -> bool {
     unavailable(record, live).is_none()
 }
+
+/// A newer native failed completion overrides saved Ready for ordinary
+/// context actions. Explicit Clear has its own verified failed-turn path.
+pub(super) fn ready_for_context(record: &Value) -> bool {
+    telemetry::settled(record) && !provider_errors::completed_failure(record)
+}
+
 /// Why native clear and compaction are unavailable, in the person's words;
 /// `None` exactly when `available`. A busy session names the work that keeps
 /// it from Ready, as the session tree lists it: the main agent's turn and
@@ -385,7 +392,7 @@ pub(super) fn unavailable(record: &Value, live: bool) -> Option<String> {
     if !string(record,"expected_id").is_empty() { return Some("The agent has not confirmed the resumed conversation yet".into()); }
     // Kimi profile groups can outlast the main turn's Stop, which records the
     // session idle; like the listing, wait for them and other remaining work.
-    if telemetry::settled(record) { return None; }
+    if ready_for_context(record) { return None; }
     Some(waiting(record, string(record,"phase")))
 }
 /// `unavailable` as an inspection reports it. A native chooser recognized
