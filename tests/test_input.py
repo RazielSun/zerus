@@ -136,9 +136,10 @@ finally:
 
 
 class InputTransport(unittest.TestCase):
-    def setUp(self, *, agent_name="agent.py"):
-        self.temp = tempfile.TemporaryDirectory(prefix="hgs-input-")
-        self.root = Path(self.temp.name)
+    def setUp(self, *, agent_name="agent.py", root=None):
+        # A caller with its own teardown gate can supply a manually managed root.
+        self.temp = tempfile.TemporaryDirectory(prefix="hgs-input-") if root is None else None
+        self.root = Path(self.temp.name) if self.temp is not None else root
         self.bin = self.root / ".local/bin"
         self.bin.mkdir(parents=True)
         self.socket = self.root / "socket"
@@ -200,7 +201,10 @@ class InputTransport(unittest.TestCase):
             time.sleep(.02)
         self.assertFalse(pids, 'owned fixture panes survived tmux shutdown')
         codex_refusal_artifacts.preserve(self.root, self.id(), REPO / "artifacts/test-results/python")
-        self.temp.cleanup()
+        if self.temp is not None:
+            self.temp.cleanup()
+        else:
+            shutil.rmtree(self.root)
         if hook_error: raise hook_error
 
     def script(self, name, value):

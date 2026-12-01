@@ -1,6 +1,8 @@
 """Indexed archive pages on private synthetic records; no agent or live mark is touched."""
 import json
 import hashlib
+import helper_custody
+import errno
 import os
 import shlex
 from pathlib import Path
@@ -14,55 +16,90 @@ import uuid
 import time
 if os.name == 'posix':
     import fcntl
-    import select
 
 REPO=Path(__file__).resolve().parents[1]
 HGS=Path(os.environ.get('HGS_TEST_BIN',REPO/'target/debug/hgs')).resolve()
 
-class HelperCustody:
-    """An inherited lifetime channel for this fixture's commands and helpers.
 
-    Only the private command receives the writer. The unchanged Unix launcher
-    passes it to detached helpers, including those not yet at lease admission.
-    No helper writes to or explicitly closes it: kernel EOF follows their exit.
-    """
-    def __init__(self):
-        self.reader,self.writer=os.pipe()
-        self.settled=False
-    def run(self,*args,**kwargs):
-        if self.writer is None:
-            raise RuntimeError('The fixture helper scope is already closing')
-        kwargs['pass_fds']=(*kwargs.get('pass_fds',()),self.writer)
-        return subprocess.run(*args,**kwargs)
-    def close_writer(self):
-        if self.writer is not None:
-            writer,self.writer=self.writer,None
-            os.close(writer)
-    def wait_until(self,deadline):
-        self.close_writer()
-        remaining=deadline-time.monotonic()
-        if remaining<=0:
-            raise TimeoutError('Fixture helpers did not exit before teardown')
-        readable,_,_=select.select([self.reader],[],[],remaining)
-        if not readable or time.monotonic()>deadline:
-            raise TimeoutError('Fixture helpers did not exit before teardown')
-        if os.read(self.reader,1)!=b'':
-            raise RuntimeError('The fixture helper lifetime channel is not EOF')
-        self.settled=True
-    def close(self):
+def _io_report_lines(root):
+    """Each HGS_TEST_IO_REPORT file: name, wall-clock mtime, and its rchar line."""
+    report_dir = root / 'io-reports'
+    if not report_dir.is_dir():
+        return []
+    reports = []
+    for path in sorted(report_dir.iterdir()):
         try:
-            self.close_writer()
-        finally:
-            if self.reader is not None:
-                reader,self.reader=self.reader,None
-                os.close(reader)
+            st = path.stat()
+            rchar = next((line for line in path.read_text(errors='replace').splitlines()
+                          if line.startswith('rchar ')), 'rchar <absent>')
+        except OSError:
+            continue
+        reports.append((path.name, st.st_mtime, rchar))
+    return reports
+
+
+def _subtree_entries(root, rel):
+    """Remaining files under one subtree: rel path, size, mtime_ns, inode."""
+    target = root / rel
+    if not target.is_dir():
+        return []
+    entries = []
+    for p in target.rglob('*'):
+        try:
+            st = p.lstat()
+            entries.append((str(p.relative_to(root)), st.st_size, st.st_mtime_ns, st.st_ino))
+        except OSError:
+            pass
+    return entries
+
+
+def _sqlite_sidecars(root):
+    """Remaining index.sqlite3* sidecars: rel path, size, mtime_ns, inode."""
+    entries = []
+    for p in root.rglob('index.sqlite3*'):
+        try:
+            st = p.lstat()
+            entries.append((str(p.relative_to(root)), st.st_size, st.st_mtime_ns, st.st_ino))
+        except OSError:
+            pass
+    return entries
+
+
+def _diagnose_enotempty(root, teardown_start):
+    """Read-only diagnostic for the ENOTEMPTY race: name the surviving entries,
+    the io-reports written by each hgs child (a report whose mtime is later than
+    the fixture's teardown start is the late opener), and the subtrees a late
+    writer recreates. Never signals and never mutates the tree."""
+    entries = []
+    for p in root.rglob('*'):
+        try:
+            st = p.lstat()
+            entries.append((str(p.relative_to(root)), st.st_size, st.st_mtime_ns, st.st_ino))
+        except OSError:
+            pass
+    reports = _io_report_lines(root)
+    late = [name for (name, mtime, _rchar) in reports if mtime > teardown_start]
+    print('ENOTEMPTY diag root={0}\n'
+          '  teardown_start={1}\n'
+          '  entries={2!r}\n'
+          '  io-reports={3!r}\n'
+          '  late-report={4!r}\n'
+          '  listing-metadata={5!r}\n'
+          '  certified={6!r}\n'
+          '  sidecars={7!r}'.format(
+              root, teardown_start, entries, reports, late,
+              _subtree_entries(root, 'state/listing-metadata'),
+              _subtree_entries(root, 'state/certified'),
+              _sqlite_sidecars(root)),
+          file=sys.stderr)
 
 
 class ArchivePages(unittest.TestCase):
     HELPER_TIMEOUT=30
     def setUp(self):
-        self.custody=HelperCustody() if os.name=='posix' else None
+        self.custody=helper_custody.HelperCustody() if os.name=='posix' else None
         self.cleanup_ready=False
+        self._io_seq=0
         # Cleanup owns this root explicitly. An unknown helper lifetime must
         # retain it; TemporaryDirectory's finalizer would delete it anyway.
         self.root=Path(tempfile.mkdtemp(prefix='zerus-archive-pages-'))
@@ -82,6 +119,16 @@ class ArchivePages(unittest.TestCase):
             self.addCleanup(self.launch.close)
             fcntl.flock(self.launch,fcntl.LOCK_EX)
     def command(self,*args,**kwargs):
+        argv = args[0] if args else None
+        if isinstance(argv, (list, tuple)) and argv and str(argv[0]) == str(HGS):
+            self._io_seq += 1
+            report_dir = self.root / 'io-reports'
+            report_dir.mkdir(parents=True, exist_ok=True)
+            first = argv[1] if len(argv) > 1 else 'hgs'
+            safe = ''.join(ch if ch.isalnum() else '_' for ch in str(first))
+            env = dict(kwargs.get('env') or os.environ)
+            env['HGS_TEST_IO_REPORT'] = str(report_dir / f'{self._io_seq:04d}-{safe}')
+            kwargs['env'] = env
         return self.custody.run(*args,**kwargs) if self.custody else subprocess.run(*args,**kwargs)
     def warm_listing(self):
         # Establish the complete ordinary reader before measuring warm I/O.
@@ -119,7 +166,13 @@ class ArchivePages(unittest.TestCase):
     def cleanup_fixture(self):
         try:
             if self.cleanup_ready:
-                shutil.rmtree(self.root)
+                teardown_start = time.time()
+                try:
+                    shutil.rmtree(self.root)
+                except OSError as error:
+                    if error.errno == errno.ENOTEMPTY:
+                        _diagnose_enotempty(self.root, teardown_start)
+                    raise
             else:
                 print(f'Fixture root retained: helper cleanup is unconfirmed: {self.root}',file=sys.stderr)
         finally:
