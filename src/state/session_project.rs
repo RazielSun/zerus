@@ -75,7 +75,7 @@ pub(crate) fn with_pinned_session_binding<T>(
     run_id: &str,
     conversation: &Value,
     deadline: std::time::Instant,
-    write: impl FnOnce() -> T,
+    write: impl FnOnce(&Value) -> T,
 ) -> anyhow::Result<Pinned<T>> {
     let Some(_writer) = super::storage::writer_until(deadline).map_err(anyhow::Error::msg)? else {
         return Ok(Pinned::Busy);
@@ -98,7 +98,7 @@ pub(crate) fn with_pinned_session_binding<T>(
     if string(&record, "run_id") != run_id || record["conversation_id"] != *conversation {
         return Ok(Pinned::Changed);
     }
-    Ok(Pinned::Written(write()))
+    Ok(Pinned::Written(write(&record)))
 }
 /// A binding's provider (none for a terminal session) and its record path.
 fn binding_location(name: &str) -> (Option<&'static str>, PathBuf) {
@@ -286,7 +286,7 @@ mod tests {
         }
         let soon = || Instant::now() + Duration::from_millis(300);
         let pinned = |name: &str, run: &str, conversation: &Value| {
-            with_pinned_session_binding(name, run, conversation, soon(), || "written").unwrap()
+            with_pinned_session_binding(name, run, conversation, soon(), |_| "written").unwrap()
         };
         let free = |lock: &std::path::Path| {
             super::super::storage::lock_until(lock, Instant::now()).unwrap().is_some()
@@ -307,7 +307,7 @@ mod tests {
         assert_eq!(pinned(terminal, "run-1", &Value::Null), Pinned::Written("written"));
         assert_eq!(pinned(deepseek, "run-2", &json!("session-2")), Pinned::Written("written"));
         // Both locks are held while `write` runs (Z6, Z7).
-        let held = with_pinned_session_binding(deepseek, "run-2", &json!("session-2"), soon(), || {
+        let held = with_pinned_session_binding(deepseek, "run-2", &json!("session-2"), soon(), |_| {
             (free(&writer), free(&provider))
         });
         assert_eq!(held.unwrap(), Pinned::Written((false, false)));
@@ -323,7 +323,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(2));
         // Lock order: waiting for the writer, it holds no provider lock (X4).
         let waiting = std::thread::spawn(|| {
-            with_pinned_session_binding(deepseek, "run-2", &json!("session-2"), Instant::now() + Duration::from_secs(5), || "written",
+            with_pinned_session_binding(deepseek, "run-2", &json!("session-2"), Instant::now() + Duration::from_secs(5), |_| "written",
             )
                 .unwrap()
         });
@@ -342,7 +342,7 @@ mod tests {
         // attempt waited for the writer writes nothing (PW, X6).
         let guard = super::super::storage::lock_until(&writer, soon()).unwrap().unwrap();
         let waiting = std::thread::spawn(|| {
-            with_pinned_session_binding(terminal, "run-1", &Value::Null, Instant::now() + Duration::from_secs(5), || "written",
+            with_pinned_session_binding(terminal, "run-1", &Value::Null, Instant::now() + Duration::from_secs(5), |_| "written",
             )
                 .unwrap()
         });

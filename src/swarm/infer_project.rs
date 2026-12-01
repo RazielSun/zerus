@@ -6,6 +6,7 @@ use super::{
 };
 use crate::config::Config;
 use crate::state::Pinned;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -14,6 +15,8 @@ use std::{
 };
 
 const INBOX: &str = "ungrouped";
+pub(crate) const SWITCH_PROJECT_ENV: &str = "HGS_SWITCH_PROJECT";
+const SWITCH_PROJECT_BYTES: usize = 4096;
 
 /// Called only after a genuinely new native binding was created, never resume,
 /// fork, listing, GUI inspection or adoption. Failures leave normal launch alone.
@@ -55,23 +58,163 @@ pub(crate) fn inherit_fork_project(
     name: &str,
     source: &str,
     archive: Option<&str>,
+    source_id: Option<&str>,
     run_id: &str,
     conversation: &Value,
+) {
+    place_inherited(config, name, run_id, conversation, |store, _, end| {
+        if let Some(project) = inherited(&store.data, name, source, archive, source_id)
+            .filter(|_| Instant::now() < end)
+        {
+            write_membership(store, name, &project)?;
+        }
+        Ok(())
+    });
+}
+
+/// One Switch launch's placement, captured before it can archive its source.
+/// A captured absence suppresses inference from the working directory.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SwitchProject {
+    target: String,
+    choice: Option<SwitchChoice>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SwitchChoice {
+    swarm: String,
+    project: String,
+    prior_target_head: Option<String>,
+}
+
+impl SwitchProject {
+    pub(crate) fn capture(config: &Config, source: &str, target: &str, record: &Value) -> Self {
+        let capture = || -> Option<SwitchChoice> {
+            if !config.dir.join("swarm/catalog.json").is_file() {
+                return None;
+            }
+            let end = Instant::now() + Duration::from_secs(3);
+            let store = LockedStore::load_scoped_until(config, end).ok()??;
+            let project = source_project(&store.data, source, None, record["session_id"].as_str())?;
+            if Instant::now() >= end || !project_alive(&store.data, &project) {
+                return None;
+            }
+            let prior_target_head = if target == source {
+                let key = local_key(&store.data, target);
+                one_head(&store.data.catalog.heads(), &key).map(|op| op.id.clone())
+            } else {
+                None
+            };
+            Some(SwitchChoice {
+                swarm: store.data.catalog.swarm_id.clone(),
+                project,
+                prior_target_head,
+            })
+        };
+        Self {
+            target: target.into(),
+            choice: capture(),
+        }
+    }
+
+    pub(crate) fn encode(&self) -> String {
+        serde_json::to_string(self).expect("serializable Switch placement")
+    }
+
+    pub(crate) fn take_env() -> Option<String> {
+        let value = std::env::var(SWITCH_PROJECT_ENV).ok();
+        std::env::remove_var(SWITCH_PROJECT_ENV);
+        value.filter(|value| value.len() <= SWITCH_PROJECT_BYTES)
+    }
+
+    pub(crate) fn take(target: &str) -> Option<Self> {
+        serde_json::from_str::<Self>(&Self::take_env()?)
+            .ok()
+            .filter(|project| project.target == target)
+    }
+
+    pub(crate) fn place(&self, config: &Config, name: &str, run_id: &str, conversation: &Value) {
+        let Some(choice) = self.choice.as_ref().filter(|_| name == self.target) else {
+            return;
+        };
+        place_inherited(config, name, run_id, conversation, |store, binding, end| {
+            let Some(id) = binding["session_id"].as_str() else {
+                return Ok(());
+            };
+            let Some(key) = switch_destination(&store.data, choice, name, id)? else {
+                return Ok(());
+            };
+            if Instant::now() < end {
+                super::session_project::assign_project(
+                    &mut store.data,
+                    &key,
+                    name,
+                    Some(id),
+                    &choice.project,
+                )?;
+                store.save_catalog_only()?;
+            }
+            Ok(())
+        });
+    }
+}
+
+fn switch_destination(
+    store: &Store,
+    choice: &SwitchChoice,
+    name: &str,
+    id: &str,
+) -> anyhow::Result<Option<Key>> {
+    if !store.imported
+        || store.catalog.swarm_id != choice.swarm
+        || !project_alive(store, &choice.project)
+    {
+        return Ok(None);
+    }
+    let Some(primary) = &store.id_memberships else {
+        return Ok(None);
+    };
+    if primary
+        .resolve(&store.catalog, &store.node_id, id)?
+        .is_some()
+    {
+        return Ok(None);
+    }
+    let key = local_key(store, name);
+    let heads = store.catalog.heads();
+    // A same-label Switch can replace the archived original's unchanged
+    // compatibility head. Any later choice belongs to the new binding.
+    if heads.contains_key(&key)
+        && (choice.prior_target_head.is_none()
+            || one_head(&heads, &key).map(|op| &op.id) != choice.prior_target_head.as_ref())
+    {
+        return Ok(None);
+    }
+    Ok(Some(key))
+}
+
+fn place_inherited(
+    config: &Config,
+    name: &str,
+    run_id: &str,
+    conversation: &Value,
+    place: impl Fn(&mut LockedStore, &Value, Instant) -> anyhow::Result<()>,
 ) {
     if !config.dir.join("swarm/catalog.json").is_file() {
         return;
     }
     let end = Instant::now() + Duration::from_secs(3);
     loop {
-        let attempt = crate::state::with_pinned_session_binding(name, run_id, conversation, end, || {
-            let Ok(mut store) = LockedStore::try_load_scoped(config) else {
-                return Ok(false);
-            };
-            if let Some(project) = inherited(&store.data, name, source, archive) {
-                write_membership(&mut store, name, &project)?;
-            }
-            anyhow::Ok(true)
-        });
+        let attempt =
+            crate::state::with_pinned_session_binding(name, run_id, conversation, end, |binding| {
+                let Ok(mut store) = LockedStore::try_load_scoped(config) else {
+                    return Ok(false);
+                };
+                place(&mut store, binding, end)?;
+                anyhow::Ok(true)
+            });
         if !retry(&attempt) || Instant::now() >= end {
             return;
         }
@@ -125,7 +268,7 @@ pub(crate) fn place_child_session(
     let end = Instant::now() + Duration::from_secs(3);
     loop {
         let attempt =
-            crate::state::with_pinned_session_binding(name, run_id, conversation, end, || {
+            crate::state::with_pinned_session_binding(name, run_id, conversation, end, |_| {
                 let Ok(mut store) = LockedStore::try_load_scoped(config) else {
                     return Ok(false);
                 };
@@ -296,38 +439,111 @@ fn retry(attempt: &anyhow::Result<Pinned<anyhow::Result<bool>>>) -> bool {
 /// membership (or explicitly unassigned) leaves the fork without one, so both
 /// follow the same default project. Inbox, a project that no longer exists and
 /// an unresolved concurrent choice all become an explicit Inbox membership.
-fn inherited(store: &Store, name: &str, source: &str, archive: Option<&str>) -> Option<String> {
+fn inherited(
+    store: &Store,
+    name: &str,
+    source: &str,
+    archive: Option<&str>,
+    source_id: Option<&str>,
+) -> Option<String> {
+    if store.catalog.heads().contains_key(&local_key(store, name)) {
+        return None;
+    }
+    let project = source_project(store, source, archive, source_id)?;
+    Some(if project_alive(store, &project) {
+        project
+    } else {
+        INBOX.into()
+    })
+}
+
+fn source_project(
+    store: &Store,
+    source: &str,
+    archive: Option<&str>,
+    id: Option<&str>,
+) -> Option<String> {
     if !store.imported {
         return None;
     }
+    let heads = store.catalog.effective_heads();
+    let archive = archive.filter(|id| !id.is_empty());
+    if let Some(versions) =
+        archive.and_then(|id| heads.get(&local_key(store, &format!("archive\n{id}"))))
+    {
+        return project_from_heads(versions);
+    }
+    let id = id.filter(|id| {
+        uuid::Uuid::parse_str(id).is_ok_and(|value| !value.is_nil() && value.to_string() == *id)
+    });
+    if let Some(id) = id {
+        if let Some(record) = store
+            .id_memberships
+            .as_ref()?
+            .resolve(&store.catalog, &store.node_id, id)
+            .ok()?
+        {
+            return if record.conflict {
+                Some(INBOX.into())
+            } else {
+                record.value.as_str().map(str::to_owned)
+            };
+        }
+    }
+    let key = local_key(store, source);
+    let versions = heads.get(&key)?;
     let machine = store.catalog.machine(&store.node_id);
-    let key = Key::Session {
-        machine: machine.clone(),
-        session: name.into(),
-    };
-    if store.catalog.heads().contains_key(&key) {
+    let twins = store.twins.entries.values().filter(|twin| {
+        twin.label == source
+            && store.catalog.machine(&twin.machine) == machine
+            && versions.iter().any(|op| op.id == twin.op)
+    });
+    let mut matched = false;
+    if let Some(id) = id {
+        for twin in twins {
+            if twin.session_id != id {
+                return None;
+            }
+            matched = true;
+        }
+    }
+    // An archive owns its ID, not its former label. Use a legacy label
+    // only when the corresponding operation has its exact ID twin.
+    if archive.is_some() && !matched {
         return None;
     }
-    let from = Key::Session {
-        machine,
-        session: match archive.filter(|id| !id.is_empty()) {
-            Some(id) => format!("archive\n{id}"),
-            None => source.into(),
-        },
-    };
-    let heads = store.catalog.effective_heads();
-    let [only] = heads.get(&from)?.as_slice() else {
-        return Some(INBOX.into());
-    };
-    let project = only.value.as_str()?;
-    let alive = |id: &str| {
-        let key = Key::project(id, "alive");
-        heads
-            .get(&key)
-            .and_then(|versions| Catalog::selected(&key, versions))
-            .is_some_and(|op| op.value == true)
-    };
-    Some(if alive(project) { project } else { INBOX }.into())
+    project_from_heads(versions)
+}
+
+fn project_from_heads(versions: &[&Operation]) -> Option<String> {
+    match versions {
+        [only] => only.value.as_str().map(str::to_owned),
+        _ => Some(INBOX.into()),
+    }
+}
+
+fn project_alive(store: &Store, project: &str) -> bool {
+    let key = Key::project(project, "alive");
+    store
+        .catalog
+        .heads()
+        .get(&key)
+        .and_then(|versions| Catalog::selected(&key, versions))
+        .is_some_and(|op| op.value == true)
+}
+
+fn local_key(store: &Store, name: &str) -> Key {
+    Key::Session {
+        machine: store.catalog.machine(&store.node_id),
+        session: name.into(),
+    }
+}
+
+fn one_head<'a>(heads: &BTreeMap<Key, Vec<&'a Operation>>, key: &Key) -> Option<&'a Operation> {
+    match heads.get(key)?.as_slice() {
+        [only] => Some(*only),
+        _ => None,
+    }
 }
 
 /// An additive hint for `dirs`: optional read of an existing catalog, never
@@ -529,7 +745,7 @@ mod tests {
             )
             .unwrap();
         let from = |store: &Store, source: &str, archive: Option<&str>| {
-            inherited(store, "codex/p/fork", source, archive)
+            inherited(store, "codex/p/fork", source, archive, None)
         };
         let work = Some("work".to_owned());
         let inbox = Some("ungrouped".to_owned());
@@ -543,6 +759,7 @@ mod tests {
             assert_eq!(from(&store, source, None), None, "{source}");
         }
         assert_eq!(from(&store, "codex/p/gone", Some("archive-2")), None);
+        assert_eq!(from(&store, "codex/p/source", Some("archive-2")), None);
         // An explicit membership of the fork, even Inbox or a tombstone, stays.
         for value in [json!("ungrouped"), Value::Null, json!("other")] {
             let mut explicit = store.clone();
@@ -556,6 +773,98 @@ mod tests {
         // An uninitialized catalog is never written.
         store.imported = false;
         assert_eq!(from(&store, "codex/p/source", None), None);
+    }
+
+    #[test]
+    fn fork_prefers_exact_archive_placement_to_the_sources_durable_project() {
+        let mut store = store();
+        store.id_memberships = Some(super::super::session_memberships::Memberships::empty(
+            &store.catalog,
+        ));
+        let source = "codex/p/source";
+        let id = new_id();
+        for project in ["work", "archive-work"] {
+            store
+                .catalog
+                .set(&store.node_id, Key::project(project, "alive"), json!(true))
+                .unwrap();
+        }
+        let graph = store.id_memberships.as_mut().unwrap();
+        graph
+            .set(
+                &store.catalog,
+                &store.node_id,
+                &store.node_id,
+                &id,
+                json!("work"),
+            )
+            .unwrap();
+        let archive_key = local_key(&store, "archive\narchive-1");
+        store
+            .catalog
+            .set(&store.node_id, archive_key, json!("archive-work"))
+            .unwrap();
+        assert_eq!(
+            source_project(&store, source, Some("archive-1"), Some(&id)).as_deref(),
+            Some("archive-work")
+        );
+        assert_eq!(
+            source_project(&store, source, Some("archive-2"), Some(&id)).as_deref(),
+            Some("work")
+        );
+    }
+
+    #[test]
+    fn switch_respects_later_destination_placement_and_project_removal() {
+        let mut store = store();
+        store.id_memberships = Some(super::super::session_memberships::Memberships::empty(
+            &store.catalog,
+        ));
+        let name = "codex/p/switched";
+        let key = local_key(&store, name);
+        let id = new_id();
+        let alive = Key::project("work", "alive");
+        store
+            .catalog
+            .set(&store.node_id, alive.clone(), json!(true))
+            .unwrap();
+        store
+            .catalog
+            .set(&store.node_id, key.clone(), json!("work"))
+            .unwrap();
+        let choice = SwitchChoice {
+            swarm: store.catalog.swarm_id.clone(),
+            project: "work".into(),
+            prior_target_head: one_head(&store.catalog.heads(), &key).map(|op| op.id.clone()),
+        };
+        let target = |store: &Store| switch_destination(store, &choice, name, &id).unwrap();
+        assert_eq!(target(&store), Some(key.clone()));
+
+        let mut retired = store.clone();
+        retired
+            .catalog
+            .set(&retired.node_id, alive, json!(false))
+            .unwrap();
+        assert_eq!(target(&retired), None);
+
+        let mut legacy_move = store.clone();
+        legacy_move
+            .catalog
+            .set(&legacy_move.node_id, key, Value::Null)
+            .unwrap();
+        assert_eq!(target(&legacy_move), None);
+
+        let graph = store.id_memberships.as_mut().unwrap();
+        graph
+            .set(
+                &store.catalog,
+                &store.node_id,
+                &store.node_id,
+                &id,
+                json!("ungrouped"),
+            )
+            .unwrap();
+        assert_eq!(target(&store), None);
     }
 
     /// zerus-d5twt: a child its proven parent launched takes the parent's

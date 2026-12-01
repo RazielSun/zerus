@@ -77,6 +77,7 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
     let mut name = required_env("HGS_SESSION")?;
     let agent = required_env("HGS_AGENT")?;
     let allocation=launch_identity::Allocation::take()?;
+    let switch_project = crate::swarm::SwitchProject::take(&name).filter(|_| allocation.is_some());
     home_var(&agent)?;
     let experimental = crate::claude_gateway::is_recipe(&base);
     let gateway = if experimental {
@@ -210,7 +211,7 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     // The launch's binding is written under the state lock; a fork's inherited
     // project waits until after it.
-    let (fork_project, child_project, session_id) = {
+    let (switch_project, fork_project, child_project, session_id) = {
         let _guard = lock(None)?;
         let actual_name = backend::current()
             .pane_info(
@@ -260,7 +261,8 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
         } else {
             "new"
         };
-        let infer_project = startup_kind == "new" && replaced.is_none()
+        let switch_project = switch_project.filter(|_| replaced.is_none() && expected.is_none() && requested.is_none());
+        let infer_project = startup_kind == "new" && replaced.is_none() && switch_project.is_none()
             && nonempty_env("HGS_FORK_PARENT_ID").is_none();
         let mut record = started_record(Started {
             name: &name,
@@ -303,7 +305,8 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
             record.as_object_mut().unwrap().remove("launch_id");
             let source = nonempty_env("HGS_FORK_SOURCE_NAME").unwrap_or_default();
             record["fork_source_name"] = json!(source);
-            fork_source = Some((source, nonempty_env("HGS_FORK_SOURCE_ARCHIVE")));
+            fork_source = Some((source, nonempty_env("HGS_FORK_SOURCE_ARCHIVE"),
+                nonempty_env("HGS_FORK_SOURCE_SESSION_ID")));
             // The source rows its Activity shows, up to where the fork began.
             if let Some(lineage) = nonempty_env("HGS_FORK_LINEAGE")
                 .and_then(|lineage| serde_json::from_str::<Value>(&lineage).ok())
@@ -320,6 +323,7 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
         }
         std::env::remove_var("HGS_FORK_PARENT_ID");
         std::env::remove_var("HGS_FORK_SOURCE_NAME");
+        std::env::remove_var("HGS_FORK_SOURCE_SESSION_ID");
         std::env::remove_var("HGS_FORK_SOURCE_ARCHIVE");
         std::env::remove_var("HGS_FORK_LINEAGE");
         std::env::remove_var("HGS_FORK_LINEAGE_LABELS");
@@ -414,14 +418,20 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
             }
         }
         let fork_project = fork_source
-            .filter(|(source, _)| !source.is_empty())
-            .map(|(source, archive)| (source, archive, record["conversation_id"].clone()));
+            .filter(|(source, _, _)| switch_project.is_none() && !source.is_empty())
+            .map(|(source, archive, id)| (source, archive, id, record["conversation_id"].clone()));
         (
+            switch_project.map(|project| (project, record["conversation_id"].clone())),
             fork_project,
             child_project,
             string(&record, "session_id").to_owned(),
         )
     };
+    if let Some((project, conversation)) = switch_project {
+        if let Ok(config) = crate::config::Config::load() {
+            project.place(&config, &name, &token, &conversation);
+        }
+    }
     // A child starts in its parent's project, waiting for a busy catalog
     // outside the state lock while this run still holds its binding.
     if let Some((parent, conversation)) = child_project {
@@ -431,9 +441,9 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
     }
     // A fork's inherited project waits for a busy catalog outside the state
     // lock, writing only while this run still holds its binding (zerus-wx3k).
-    if let Some((source, archive, conversation)) = fork_project {
+    if let Some((source, archive, id, conversation)) = fork_project {
         if let Ok(config) = crate::config::Config::load() {
-            crate::swarm::inherit_fork_project(&config, &name, &source, archive.as_deref(), &token, &conversation);
+            crate::swarm::inherit_fork_project(&config, &name, &source, archive.as_deref(), id.as_deref(), &token, &conversation);
         }
     }
     std::env::set_var("HGS_RUN_ID", &token);

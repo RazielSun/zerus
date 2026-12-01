@@ -4164,6 +4164,7 @@ fn launch(
     global_dry: bool,
     gateway_recipe: Option<Vec<String>>,
 ) -> Result<i32> {
+    let switch_project = crate::swarm::SwitchProject::take_env();
     let experimental = gateway_recipe.is_some();
     let mut options = LaunchOptions::parse(args, global_dry)?;
     if retired_agy_program(command) || options.account.as_deref() == Some(state::retired_agy::ACCOUNT) {
@@ -4593,6 +4594,11 @@ fn launch(
             "HGS_TRACKING=1".into(),
         ]);
         let allocation = allocation.as_ref().expect("tracked launch allocation");
+        if options.new_only {
+            if let Some(project) = switch_project {
+                spec.env.push(format!("{}={project}", crate::swarm::SWITCH_PROJECT_ENV));
+            }
+        }
         let handoff = helper.as_ref().map_or_else(
             || allocation.environment(),
             |helper| helper.environment(allocation),
