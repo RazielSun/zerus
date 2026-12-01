@@ -184,7 +184,7 @@ fn write_test_io_report(path: Option<&std::ffi::OsStr>) {
     crate::platform::private_open(&mut options);
     crate::platform::refuse_link(&mut options); // O_NOFOLLOW
     let content = lines.join("\n") + "\n";
-    let _ = options.open(&path).and_then(|mut file| {
+    let _ = options.open(path).and_then(|mut file| {
         use std::io::Write;
         file.write_all(content.as_bytes())
     });
