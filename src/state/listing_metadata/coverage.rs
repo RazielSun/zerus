@@ -14,7 +14,7 @@ pub(super) fn directory(root: &Directory, create: bool) -> anyhow::Result<Direct
     }
 }
 
-#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct Cut {
     pub epoch: String,
     pub generation: i64,

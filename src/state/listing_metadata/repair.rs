@@ -14,7 +14,7 @@ pub(in crate::state) struct Background {
     index: Option<(String, (u64, u64))>,
     iterator: Option<(i64, i64, fs::ReadDir)>,
     changes: Option<changes::Changes>,
-    covered: bool,
+    covered_cut: Option<coverage::Cut>,
     deferred_rename: Option<PendingRename>,
     #[cfg(all(test, target_os = "linux"))]
     pub(super) before_point_commit: Option<PointCommitHook>,
@@ -648,7 +648,7 @@ impl Background {
     fn reset_feed(&mut self) {
         self.iterator = None;
         self.changes = None;
-        self.covered = false;
+        self.covered_cut = None;
         self.index = None;
         self.deferred_rename = None;
     }
@@ -706,7 +706,14 @@ impl Background {
         };
         store.verify()?;
         checked(store.root.ensure_listing_metadata_child("renames"))?;
-        if self.deferred_rename.is_some() {
+        let active = store.active_cut()?;
+        // A retained cut can still have a valid certificate after an in-place
+        // rollback. The feed has only covered the cut it actually published.
+        let coverage_mismatch = self
+            .covered_cut
+            .as_ref()
+            .is_some_and(|covered| active.as_ref() != Some(covered));
+        if self.deferred_rename.is_some() && !coverage_mismatch {
             return self.deferred_step(&store);
         }
         // Initialize the separate directory before capturing the root's
@@ -717,7 +724,7 @@ impl Background {
         let mut epoch: String = store
             .db
             .query_row("SELECT epoch FROM meta WHERE id=1", [], |r| r.get(0))?;
-        if store.active_cut()?.is_some_and(|cut| !store.matches_certificate(&cut)) {
+        if coverage_mismatch || active.as_ref().is_some_and(|cut| !store.matches_certificate(cut)) {
             // An unverified base must never be cloned or re-certified using
             // events already consumed by a resident feed. Change the cursor
             // epoch before any generation number can be reused.
@@ -764,7 +771,7 @@ impl Background {
         let pending_scan = scan(&store.db)?.is_some();
         #[allow(unused_mut)]
         let mut point_stats = Stats::default();
-        let idle = if !pending_scan && self.covered {
+        let idle = if !pending_scan && self.covered_cut.is_some() {
             let changes = self.changes.as_mut().unwrap();
             #[allow(unused_mut)]
             let mut batch = changes.drain(STEP_ENTRIES)?;
@@ -774,6 +781,7 @@ impl Background {
                 #[cfg(test)]
                 &mut self.before_point_commit,
             )? {
+                self.covered_cut = point_stats.published_cut.clone();
                 return Ok(point_stats);
             }
             if store.index == store::Index::Certified && watch::WatchIndexDisabled::observed(&self.root) {
@@ -828,13 +836,7 @@ impl Background {
             let mut s = match scan(&store.db)? {
                 Some(s) => s,
                 None => {
-                    let base = if self.covered {
-                        store
-                            .db
-                            .query_row("SELECT generation FROM meta WHERE id=1", [], |r| r.get(0))?
-                    } else {
-                        0
-                    };
+                    let base = self.covered_cut.as_ref().map_or(0, |cut| cut.generation);
                     begin(&store, base)?
                 }
             };
@@ -1110,7 +1112,6 @@ impl Background {
                         }
                         store.db.execute("DELETE FROM scan WHERE id=1", [])?;
                         stats.done = true;
-                        self.covered = stats.complete && native;
                         break;
                     }
                     _ => anyhow::bail!("Unknown display repair phase"),
@@ -1128,6 +1129,9 @@ impl Background {
                     .db
                     .execute_batch("COMMIT")
                     .context("Display repair COMMIT failed")?;
+                if stats.done {
+                    self.covered_cut = stats.published_cut.clone().filter(|_| self.changes.is_some());
+                }
                 Ok(stats)
             }
             Err(error) => {
@@ -1161,7 +1165,7 @@ pub(super) fn background_for(
             index: None,
             iterator: None,
             changes: None,
-            covered: false,
+            covered_cut: None,
             deferred_rename: None,
             #[cfg(all(test, target_os = "linux"))]
             before_point_commit: None,

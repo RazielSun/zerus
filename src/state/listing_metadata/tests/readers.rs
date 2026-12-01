@@ -2,6 +2,108 @@ use super::*;
 
 #[test]
 #[cfg(target_os = "linux")]
+fn resident_repair_rebuilds_an_in_place_rollback_to_the_retained_cut() {
+    let root = fixture();
+    let root = root.path();
+    let index = store::Index::Certified;
+    drop(Store::open(root).unwrap());
+    let mut work = None;
+    let publish = |work: &mut Option<repair::Background>| {
+        (0..256)
+            .find_map(|_| {
+                repair::background_for(root, index, work)
+                    .unwrap()
+                    .published_cut
+            })
+            .expect("resident worker did not certify")
+    };
+    let page = || {
+        pages::Reader::open_index(root, index)
+            .unwrap()
+            .page(None)
+            .unwrap()
+    };
+    let checkpoint = || {
+        let store = Store::open_index(root, index).unwrap();
+        let busy: i64 = store
+            .db
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(busy, 0);
+    };
+
+    let older = publish(&mut work);
+    assert!(page().rows.is_empty());
+    let database = root.join("listing-metadata/certified/index.sqlite3");
+    checkpoint();
+    let backup = fs::read(&database).unwrap();
+
+    let source = path(root);
+    let mut occupant = record();
+    occupant["paused"] = json!(true);
+    write_at(root, &source, &occupant, |publication| {
+        storage::atomic_observed(&source, &occupant.to_string(), publication)
+    })
+    .unwrap();
+    let applied = publish(&mut work);
+    assert_eq!(
+        (applied.database, &applied.epoch),
+        (older.database, &older.epoch)
+    );
+    assert!(applied.generation > older.generation);
+    let current = page();
+    assert!(current.fresh);
+    assert_eq!(current.rows.len(), 1);
+    let store = Store::read_listing(root, index).unwrap();
+    assert!(
+        store.matches_certificate(&older),
+        "the previous cut must still be certified"
+    );
+    let (dirs, gap): (String, String) = store
+        .db
+        .query_row(
+            "SELECT dirs,gap FROM generations WHERE generation=?1",
+            [applied.generation],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    drop(store);
+
+    // Both worker steps are explicit. Restore the original SQLite image into
+    // the same file while the resident feed still describes the applied cut.
+    checkpoint();
+    fs::write(&database, backup).unwrap();
+    let store = Store::open_index(root, index).unwrap();
+    store
+        .db
+        .execute(
+            "UPDATE generations SET dirs=?1,gap=?2 WHERE generation=?3",
+            params![dirs, gap, older.generation],
+        )
+        .unwrap();
+    assert_eq!(store.active_cut().unwrap(), Some(older));
+    drop(store);
+    assert!(
+        !page().fresh,
+        "the current Shared fence must refuse the rollback"
+    );
+
+    let recovered = publish(&mut work);
+    let current = page();
+    assert!(current.fresh, "the recovered roster must be certified");
+    let key = Key::at(root, &source).unwrap();
+    assert_eq!(
+        current.rows.len(),
+        1,
+        "certified rollback recovery omitted the saved occupant"
+    );
+    assert_eq!(current.rows[0].0, key.0);
+    assert_ne!(recovered.epoch, applied.epoch);
+    assert!(Store::read_listing(root, index).unwrap().covers(&recovered));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 fn certified_reads_refuse_a_shared_write_before_the_native_record_changes() {
     let root = fixture();
     let source = path(root.path());
