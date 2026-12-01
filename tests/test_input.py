@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -64,7 +65,7 @@ signal.signal(signal.SIGUSR2, launch)
 # images; 'claude-swallow' ignores every Enter.
 composer, pasting, processing = '', None, False
 def claude(text):
-    rule = '\u2500' * 40
+    rule = '\u2500' * 200
     paths = [line for line in text.splitlines() if line.startswith('/') and line.endswith('.png')]
     if paths:
         text = '\n'.join(line for line in text.splitlines() if line.strip() and line not in paths)
@@ -254,12 +255,108 @@ class InputTransport(unittest.TestCase):
         path = self.root / "received"
         return path.read_bytes() if path.exists() else b""
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "uses the Linux rollout object identity")
+    def test_codex_busy_cutoff_cannot_skip_an_unfenced_intervening_send(self):
+        from contextlib import closing
+        from datetime import datetime, timezone
+        import sqlite3
+
+        body = "Two equal inputs in one native turn"
+        earlier = time.time() - 7
+        intervening = earlier + 1
+        def append(path, kind, at, payload):
+            with path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(dict(type=kind, timestamp=datetime.fromtimestamp(at, timezone.utc).isoformat(),
+                                             payload=payload)) + "\n")
+
+        rollout = self.root / "codex-rollout.jsonl"
+        append(rollout, "session_meta", earlier - 1, dict(id=self.conversation_id))
+        append(rollout, "event_msg", earlier - 1, dict(type="task_started", turn_id="same-turn"))
+        prefix = rollout.read_bytes()
+        identity = rollout.stat()
+        witness = dict(path=str(rollout), device=identity.st_dev, inode=identity.st_ino,
+                       offset=len(prefix), prefix=list(hashlib.sha256(prefix[-4096:]).digest()),
+                       turn="same-turn", enter_at=earlier)
+
+        receipts = self.state / "input_receipts"
+        receipts.mkdir(mode=0o700)
+        originals = {}
+        first, second = str(uuid.uuid4()), str(uuid.uuid4())
+        for request, entered in [(first, earlier), (second, intervening)]:
+            path = receipts / f"{request}.json"
+            original = json.dumps(dict(request_id=request, submitted_at=entered - 0.1, text=body,
+                                       submitted_text=body, status="submitted", transport="terminal",
+                                       attachments=[], name=self.name, run_id=self.run_id,
+                                       conversation_id=self.conversation_id)).encode()
+            path.write_bytes(original)
+            path.chmod(0o600)
+            originals[path] = original
+        self.record.update(transcript=str(rollout), input_pending_request=second,
+                           input_pending_at=intervening - 0.1,
+                           input_pending_text_sha256=hashlib.sha256(body.encode()).hexdigest(),
+                           activity="busy", phase="tool", active_tools={"private-tool": {}})
+        self.write_record()
+        self.screen("\x1b[0m\x1b[2J\x1b[27;1H\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m"
+                    "\r\n\r\n  GPT-6-Astra xhigh · /project · Session title"
+                    "\r\n  \x1b[1m?\x1b[0m for shortcuts\x1b[27;3H", "2:26")
+        journal = self.state / "events.sqlite3"
+        with closing(sqlite3.connect(journal)) as db, db:
+            db.execute("CREATE TABLE events(seq INTEGER PRIMARY KEY,name TEXT,conversation TEXT,payload TEXT)")
+            db.execute("CREATE TABLE codex_busy_pending (request TEXT PRIMARY KEY, name TEXT, run TEXT, "
+                       "conversation TEXT, submitted_at REAL, has_files INTEGER, digest BLOB, enter_at REAL, "
+                       "until REAL, witness TEXT)")
+            db.execute("CREATE TABLE codex_busy_activity (seq INTEGER PRIMARY KEY, request TEXT UNIQUE, "
+                       "name TEXT, run TEXT, conversation TEXT, submitted_at REAL, has_files INTEGER)")
+            db.execute("INSERT INTO codex_busy_pending VALUES(?,?,?,?,?,?,?,?,?,?)",
+                       (first, self.name, self.run_id, self.conversation_id, earlier - 0.1, 0,
+                        hashlib.sha256(body.encode()).digest(), earlier, earlier + 30, json.dumps(witness)))
+            db.execute("INSERT INTO events VALUES(1,?,?,?)",
+                       (self.name, self.conversation_id, json.dumps(dict(type="UserPromptSubmit",
+                        at=intervening + 2.8, run_id=self.run_id, codex_activity_turn="same-turn",
+                        message_text=body, message_text_truncated=False))))
+        # B's append completed while its optional cutoff was unavailable.
+        append(rollout, "response_item", intervening + 3, dict(type="message", role="user",
+               content=[dict(type="input_text", text=body)]))
+
+        def inspect():
+            return json.loads(subprocess.check_output([str(HGS), "inspect", self.name, "--skip-processes"],
+                                                     env=self.env, timeout=15))
+
+        self.assertEqual(inspect()["codex_busy_activity_matches"], [])
+        # Exercise the actual terminal Send path for C and its successful
+        # cutoff. C's different body cannot disambiguate the first two sends.
+        third = self.send(self.payload(text="A different third input"))
+        self.assertEqual(third["status"], "submitted")
+        third_path = receipts / f"{third['request_id']}.json"
+        originals[third_path] = third_path.read_bytes()
+        self.assertEqual(inspect()["codex_busy_activity_matches"], [])
+        appended = time.time()
+        with closing(sqlite3.connect(journal)) as db, db:
+            self.assertEqual(db.execute("SELECT until FROM codex_busy_pending WHERE request=?", (first,)).fetchone(),
+                             (earlier + 30,))
+            self.assertIsNotNone(db.execute("SELECT 1 FROM codex_busy_pending WHERE request=?",
+                                            (third["request_id"],)).fetchone())
+            db.execute("INSERT INTO events VALUES(2,?,?,?)",
+                       (self.name, self.conversation_id, json.dumps(dict(type="UserPromptSubmit",
+                        at=appended, run_id=self.run_id, codex_activity_turn="same-turn",
+                        message_text=third["submitted_text"], message_text_truncated=False))))
+        append(rollout, "response_item", appended + 0.000001, dict(type="message", role="user",
+               content=[dict(type="input_text", text=third["submitted_text"])]))
+        self.assertEqual(inspect()["codex_busy_activity_matches"],
+                         [dict(native_seq=2, request_id=third["request_id"],
+                               submitted_at=third["submitted_at"], has_files=False)])
+        self.assertEqual({path: path.read_bytes() for path in originals}, originals)
+
     def claude_composer(self):
         """The fake agent shows pastes in a Claude composer and records Enter in the transcript (zerus-iitw8)."""
         if not self.record.get('transcript'):
             self.record['transcript'] = str(self.root / 'claude-transcript.jsonl')
             self.write_record()
         (self.root / 'claude-composer').write_text(self.record['transcript'])
+        # The recovery continuation is one long line. Make the pane wide enough
+        # for it to fit on a single row, so the settle matcher's single-row
+        # path (cursor at the end of the text) holds without wrap geometry.
+        self.tmux("resize-window", "-t", self.pane, "-x", "240", "-y", "30")
 
     def composer_for(self, agent):
         if agent == 'claude':

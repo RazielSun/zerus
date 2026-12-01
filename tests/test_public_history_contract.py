@@ -6,12 +6,15 @@ exercise indexing and wire identity, not lifecycle execution or model traffic.
 import base64
 import hashlib
 from contextlib import closing
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import sqlite3
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 import uuid
 
@@ -103,6 +106,56 @@ class PublicHistoryContract(unittest.TestCase):
         with closing(sqlite3.connect(self.state / "events.sqlite3")) as db, db:
             db.executemany("INSERT INTO events(name,conversation,payload) VALUES(?,?,?)",
                            [(name, thread, json.dumps(row)) for row in rows])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "uses the Linux rollout object identity")
+    def test_activity_does_not_claim_a_later_equal_append_while_registration_is_held(self):
+        body = "Equal input in a held turn"
+        earlier = time.time() - 7
+        later = earlier + 1
+        def stamp(at):
+            return datetime.fromtimestamp(at, timezone.utc).isoformat()
+
+        self.write_source([dict(type="event_msg", timestamp=stamp(earlier - 1),
+                                payload=dict(type="task_started", turn_id="same-turn"))])
+        prefix = self.transcript.read_bytes()
+        identity = self.transcript.stat()
+        witness = dict(path=str(self.transcript), device=identity.st_dev, inode=identity.st_ino,
+                       offset=len(prefix), prefix=list(hashlib.sha256(prefix[-4096:]).digest()),
+                       turn="same-turn", enter_at=earlier)
+        first, second = str(uuid.uuid4()), str(uuid.uuid4())
+        receipts = self.state / "input_receipts"
+        receipts.mkdir(mode=0o700)
+        originals = {}
+        for request, entered in [(first, earlier), (second, later)]:
+            path = receipts / f"{request}.json"
+            original = json.dumps(dict(request_id=request, submitted_at=entered - 0.1, text=body,
+                                       submitted_text=body, status="submitted", transport="terminal",
+                                       attachments=[], name=self.name, run_id=self.run,
+                                       conversation_id=self.conversation)).encode()
+            path.write_bytes(original)
+            path.chmod(0o600)
+            originals[path] = original
+        # The newer reservation and receipts are durable. The auxiliary
+        # cutoff and later witness are absent, as after SQLite contention.
+        self.write_binding(input_pending_request=second, input_pending_at=later - 0.1)
+        self.journal([dict(type="UserPromptSubmit", at=later + 2.8, run_id=self.run,
+                          codex_activity_turn="same-turn", message_text=body, message_text_truncated=False)])
+        self.append_source([dict(type="response_item", timestamp=stamp(later + 3),
+                                 payload=dict(type="message", role="user",
+                                              content=[dict(type="input_text", text=body)]))])
+        with closing(sqlite3.connect(self.state / "events.sqlite3")) as db, db:
+            db.execute("CREATE TABLE codex_busy_pending (request TEXT PRIMARY KEY, name TEXT, run TEXT, "
+                       "conversation TEXT, submitted_at REAL, has_files INTEGER, digest BLOB, enter_at REAL, "
+                       "until REAL, witness TEXT)")
+            db.execute("CREATE TABLE codex_busy_activity (seq INTEGER PRIMARY KEY, request TEXT UNIQUE, "
+                       "name TEXT, run TEXT, conversation TEXT, submitted_at REAL, has_files INTEGER)")
+            db.execute("INSERT INTO codex_busy_pending VALUES(?,?,?,?,?,?,?,?,?,?)",
+                       (first, self.name, self.run, self.conversation, earlier - 0.1, 0,
+                        hashlib.sha256(body.encode()).digest(), earlier, earlier + 30, json.dumps(witness)))
+        activity = self.inspect_activity()
+        self.assertEqual(activity["message_events"][0]["message_text"], body)
+        self.assertEqual(activity["codex_busy_activity_matches"], [])
+        self.assertEqual({path: path.read_bytes() for path in originals}, originals)
 
     def test_paginated_codex_fork_inherits_native_history_through_the_cut(self):
         parent = str(uuid.uuid4())
