@@ -5,6 +5,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::fs;
 use std::time::{Duration, Instant};
 
@@ -114,13 +115,20 @@ pub(super) fn search_text(record: &Value) -> String {
 }
 #[derive(Debug)]
 pub(super) enum IndexError {
-    Sqlite(&'static str, rusqlite::Error),
+    Sqlite(Cow<'static, str>, rusqlite::Error),
     Other(String),
 }
 
 impl IndexError {
     fn contended(&self) -> bool {
         matches!(self, Self::Sqlite(_, error) if listing_metadata::sqlite_contended(error))
+    }
+
+    fn with_context(self, context: impl std::fmt::Display) -> Self {
+        match self {
+            Self::Sqlite(source, error) => Self::Sqlite(format!("{context}: {source}").into(), error),
+            Self::Other(error) => Self::Other(format!("{context}: {error}")),
+        }
     }
 }
 
@@ -148,7 +156,7 @@ impl From<IndexError> for String {
 pub(super) type IndexResult<T> = std::result::Result<T, IndexError>;
 
 fn sql<T>(r: rusqlite::Result<T>) -> IndexResult<T> {
-    r.map_err(|error| IndexError::Sqlite("archive metadata index", error))
+    r.map_err(|error| IndexError::Sqlite("archive metadata index".into(), error))
 }
 
 #[cfg(all(test, unix))]
@@ -554,9 +562,10 @@ fn records_of(db: &Connection, rows: &[Listed], limit: u64) -> IndexResult<Vec<V
                     .find(|(kind, _, _)| *kind == provider)
             });
             if let Some((_, alias, store)) = attached {
-                let row = store.attached_by_id(db, alias, id)?;
-                return Ok(archive::validate_native_body(name, row)
-                    .map_err(|error| format!("{name}: cannot read archive {id}: {error}"))?);
+                return store
+                    .attached_by_id(db, alias, id)
+                    .and_then(|row| archive::validate_native_body(name, row).map_err(Into::into))
+                    .map_err(|error| error.with_context(format_args!("{name}: cannot read archive {id}")));
             }
             Ok(archive::read_archive(name, id)?)
         })

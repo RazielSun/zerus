@@ -37,7 +37,7 @@ fn sql<T>(result: rusqlite::Result<T>) -> Result<T> {
 }
 
 fn page_sql<T>(result: rusqlite::Result<T>) -> IndexResult<T> {
-    result.map_err(|error| IndexError::Sqlite("Native archive", error))
+    result.map_err(|error| IndexError::Sqlite("Native archive".into(), error))
 }
 
 pub(super) struct Store {

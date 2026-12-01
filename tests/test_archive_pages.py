@@ -193,6 +193,25 @@ class ArchivePages(unittest.TestCase):
                 path, [archive_id, terminal["archive_id"]], "Native archive",
             )
 
+        cases = [
+            ("", "Native archive: Invalid column type Null at index: 0, name: substr(CAST(body AS BLOB), 1, ?2)"),
+            ("{", "EOF while parsing an object at line 1 column 1"),
+        ]
+        for body, reason in cases:
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("UPDATE archive_rows SET body = ? WHERE id = ?", (body, archive_id))
+            for options in ([], ["--bounded"]):
+                with self.subTest(malformed_native_body=body, options=options):
+                    refused = self.command(
+                        [str(HGS), "archives", "--json", *options], input="{}", env=self.env,
+                        capture_output=True, text=True, timeout=5,
+                    )
+                    self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+                    self.assertEqual(
+                        refused.stderr.strip(),
+                        f'hgs: {record["name"]}: cannot read archive {archive_id}: {reason}',
+                    )
+
     def assert_archive_sqlite_contention(self, path, archive_ids, error_prefix):
         from contextlib import closing, contextmanager
 
