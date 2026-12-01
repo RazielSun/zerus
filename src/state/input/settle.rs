@@ -10,9 +10,9 @@
 //! So for Claude the one Enter waits until the composer shows the paste
 //! settled (content, no `Pasting…`, the same content on two reads), and the
 //! submission counts only once Claude's own transcript records exactly this
-//! message: a typed user row, a contentful `enqueue`, or an exact queued
-//! user row tied to its enqueue after the paste. Both waits share one deadline
-//! set after the paste; only the composer is read before Enter, and
+//! message: a typed user row or a contentful `enqueue` after the paste.
+//! Both waits share one deadline set after the paste. Only the composer is
+//! read before Enter, and
 //! neither wait holds the state lock (zerus-iitw8.5). Anything else is delivery
 //! uncertain, with the composer's bounded text as evidence, and is never
 //! replayed.
@@ -62,6 +62,7 @@ const TRANSCRIPT_BYTES: u64 = 16 * 1024 * 1024;
 /// A retired send can examine one recent suffix without reopening its typing window.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 const QUEUED_PROOF_BYTES: u64 = 2 * 1024 * 1024;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const QUEUED_PROOF_DELAY_MS: i64 = 5 * 60 * 1000;
 
 #[cfg(test)]
@@ -690,8 +691,6 @@ pub(in crate::state) struct Transcript {
     read: u64,
     /// The last line read without its newline yet.
     partial: Vec<u8>,
-    conversation: String,
-    queued: QueuedProof,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     outbox_start: Option<u64>,
 }
@@ -739,8 +738,6 @@ impl Transcript {
             next: start,
             read: 0,
             partial: Vec::new(),
-            conversation: String::new(),
-            queued: QueuedProof::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             outbox_start: None,
         }
@@ -754,7 +751,6 @@ impl Transcript {
             return None;
         }
         let mut transcript = Transcript::at(path, 0);
-        transcript.conversation = string(record, "conversation_id").to_owned();
         if !super::acceptance::allows_pending(record) {
             transcript.unavailable = true;
         }
@@ -769,11 +765,11 @@ impl Transcript {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(in crate::state) fn outbox_anchor(&self, pasted_at: f64) -> Option<Value> {
+    pub(in crate::state) fn outbox_anchor(&self, enter_at: f64, deadline_at: f64) -> Option<Value> {
         let (_, (device, inode)) = self.source.as_ref()?;
         self.outbox_start.map(|offset| json!({
             "path": self.path, "device": device, "inode": inode,
-            "offset": offset, "pasted_at": pasted_at,
+            "offset": offset, "enter_at": enter_at, "deadline_at": deadline_at,
         }))
     }
 
@@ -846,15 +842,8 @@ impl Transcript {
     /// The first new row that records `message` as submitted or queued, and
     /// the native identity of that exact row ([`witness`]).
     fn proof(&mut self, message: &str, pasted_at: f64) -> Option<(Proof, Value)> {
-        let rows = self.rows()?;
-        let ordinary = rows.iter().find_map(|row| {
+        self.rows()?.iter().find_map(|row| {
             row_proof(row, message, pasted_at).map(|proof| (proof, witness(proof, row)))
-        });
-        ordinary.or_else(|| {
-            for row in &rows {
-                self.queued.observe(row, &self.conversation, message, pasted_at, WINDOW.as_secs_f64());
-            }
-            self.queued.proof().cloned().map(|proof| (Proof::Transcript, proof))
         })
     }
 }
@@ -863,6 +852,7 @@ impl Transcript {
 /// row supplies the body and its UUIDs. An additional eligible enqueue or
 /// matching row makes the original request ambiguous.
 #[derive(Default)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 struct QueuedProof {
     enqueue: Option<i64>,
     same_enqueue_text: bool,
@@ -870,15 +860,16 @@ struct QueuedProof {
     ambiguous: bool,
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl QueuedProof {
-    fn observe(&mut self, row: &Value, conversation: &str, message: &str, after: f64, window: f64) {
+    fn observe(&mut self, row: &Value, conversation: &str, message: &str, enter_at: f64, deadline_at: f64) {
         if self.ambiguous || conversation.is_empty() || row["sessionId"] != conversation {
             return;
         }
         let Some(stamp) = stamped_ms(row) else { return };
         if row["type"] == "queue-operation" && row["operation"] == "enqueue" {
             let at = stamp as f64 / 1000.0;
-            if at >= after && at <= after + window {
+            if at >= enter_at && at <= deadline_at {
                 self.ambiguous = self.enqueue.replace(stamp).is_some();
                 self.same_enqueue_text = row.get("content").is_none_or(|text| text == message);
             }
@@ -889,7 +880,7 @@ impl QueuedProof {
             || row["origin"]["kind"] != "human" || row["isSidechain"] == true
             || row["isMeta"] == true || row["isCompactSummary"] == true
             || row["message"]["role"] != "user"
-            || sent as f64 / 1000.0 < after || sent.abs_diff(enqueue) > 1
+            || sent as f64 / 1000.0 < enter_at || sent.abs_diff(enqueue) > 1
             || stamp < enqueue || stamp.saturating_sub(enqueue) > QUEUED_PROOF_DELAY_MS
             || !self.same_enqueue_text
         {
@@ -911,14 +902,14 @@ impl QueuedProof {
     }
 }
 
-/// Inspect the anchored append or a legacy receipt's bounded suffix through
-/// one retained transcript object. A legacy suffix must reach before submission.
+/// Inspect the anchored append through one retained transcript object. Only
+/// a finalized receipt has a closed window in which to establish uniqueness.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(in crate::state) fn late_queued_proof(
     record: &Value,
     message: &str,
     submitted: f64,
-    anchor: Option<&Value>,
+    anchor: &Value,
 ) -> Option<Value> {
     let path = PathBuf::from(string(record, "transcript"));
     let conversation = string(record, "conversation_id");
@@ -927,26 +918,24 @@ pub(in crate::state) fn late_queued_proof(
     }
     let (mut file, identity, metadata) = transcript_source(&path).ok()?;
     let length = metadata.len();
-    let (start, after) = if let Some(anchor) = anchor {
-        let offset = anchor["offset"].as_u64()?;
-        let pasted_at = anchor["pasted_at"].as_f64()?;
-        if anchor["path"].as_str()? != path.to_str()?
-            || (anchor["device"].as_u64()?, anchor["inode"].as_u64()?) != identity
-            || length.checked_sub(offset)? > QUEUED_PROOF_BYTES
-            || pasted_at < submitted || pasted_at > submitted + super::TYPING_SECONDS
-        {
-            return None;
-        }
-        (offset, pasted_at)
-    } else {
-        (length.saturating_sub(QUEUED_PROOF_BYTES), submitted)
-    };
-    let mut partial_start = false;
+    let start = anchor["offset"].as_u64()?;
+    let enter_at = anchor["enter_at"].as_f64()?;
+    let deadline_at = anchor["deadline_at"].as_f64()?;
+    if anchor["path"].as_str()? != path.to_str()?
+        || (anchor["device"].as_u64()?, anchor["inode"].as_u64()?) != identity
+        || length.checked_sub(start)? > QUEUED_PROOF_BYTES
+        || enter_at < submitted || deadline_at <= enter_at
+        || deadline_at > enter_at + WINDOW.as_secs_f64()
+    {
+        return None;
+    }
     if start > 0 {
         file.seek(SeekFrom::Start(start - 1)).ok()?;
         let mut previous = [0];
         file.read_exact(&mut previous).ok()?;
-        partial_start = previous[0] != b'\n';
+        if previous[0] != b'\n' {
+            return None;
+        }
     }
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut suffix = Vec::new();
@@ -954,22 +943,13 @@ pub(in crate::state) fn late_queued_proof(
     if suffix.len() as u64 != length - start || suffix.last() != Some(&b'\n') {
         return None;
     }
-    let mut lines = suffix.split(|&byte| byte == b'\n');
-    if partial_start {
-        if anchor.is_some() {
-            return None;
-        }
-        lines.next(); // The first fragment may begin inside an unrelated row.
-    }
-    let mut covers_start = start == 0 || anchor.is_some();
     let mut queued = QueuedProof::default();
-    for line in lines.filter(|line| !line.is_empty()) {
+    for line in suffix.split(|&byte| byte == b'\n').filter(|line| !line.is_empty()) {
         let row: Value = serde_json::from_slice(line).ok()?;
-        covers_start |= row["sessionId"] == conversation && stamped(&row).is_some_and(|at| at < submitted);
-        queued.observe(&row, conversation, message, after, submitted + super::TYPING_SECONDS - after);
+        queued.observe(&row, conversation, message, enter_at, deadline_at);
     }
     let (_, named, current) = transcript_source(&path).ok()?;
-    if !covers_start || named != identity || current.len() != length
+    if named != identity || current.len() != length
         || current.modified().ok()? != metadata.modified().ok()?
     {
         return None;
@@ -1050,9 +1030,9 @@ pub(in crate::state) fn confirm_witnessed(
 ///   (`promptSource: typed`, or unmarked in older builds);
 /// - a queue `enqueue`, which Claude writes when the prompt is queued.
 ///
-/// A queued user row proves this send only with its matching enqueue
-/// (`QueuedProof`). A `queued_command` attachment or `remove`/`dequeue`
-/// operation does not carry that proof.
+/// A queued user row can only be correlated as late outbox proof, once the
+/// offer window is closed. Queue attachments and removals also cannot prove
+/// the live send.
 fn row_proof(row: &Value, message: &str, pasted_at: f64) -> Option<Proof> {
     let (proof, text) = match row["type"].as_str()? {
         "user"
@@ -1904,7 +1884,7 @@ mod tests {
     }
 
     #[test]
-    fn a_contentless_enqueue_and_its_user_row_can_arrive_in_separate_reads() {
+    fn a_live_confirmation_cannot_settle_a_queue_pair_before_the_window_closes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.jsonl");
         fs::write(&path, "").unwrap();
@@ -1913,27 +1893,30 @@ mod tests {
             "transcript": path,
             "conversation_id": conversation,
         })).unwrap();
-        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
         let enqueue = json!({
             "type": "queue-operation", "operation": "enqueue", "sessionId": conversation,
-            "timestamp": "2026-11-11T20:00:00.259Z",
+            "timestamp": "2026-11-11T20:00:00.020Z",
         });
-        writeln!(file, "{enqueue}").unwrap();
-        assert!(transcript.proof("continue", pasted()).is_none());
         let prompt = uuid::Uuid::new_v4().to_string();
         let id = uuid::Uuid::new_v4().to_string();
         let row = json!({
             "type": "user", "promptSource": "queued", "sessionId": conversation,
-            "timestamp": "2026-11-11T20:00:02.000Z",
+            "timestamp": "2026-11-11T20:00:00.040Z",
             "sentAtMs": stamped_ms(&enqueue).unwrap() - 1,
             "origin": {"kind": "human"}, "uuid": id, "promptId": prompt,
             "message": {"role": "user", "content": [{"type": "text", "text": "continue"}]},
         });
-        writeln!(file, "{row}").unwrap();
-        assert_eq!(
-            transcript.proof("continue", pasted()),
-            Some((Proof::Transcript, json!({"uuid": id, "prompt_id": prompt}))),
-        );
+        fs::write(&path, format!("{enqueue}\n{row}\n")).unwrap();
+        AFTER_TRANSCRIPT_READ.with(|hook| hook.set(Some(|path| {
+            let first = fs::read_to_string(path).unwrap();
+            let mut enqueue: Value = serde_json::from_str(first.lines().next().unwrap()).unwrap();
+            enqueue["timestamp"] = json!("2026-11-11T20:00:00.060Z");
+            let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+            writeln!(file, "{enqueue}").unwrap();
+        })));
+        let terminal = Frames::new(vec![(screen("", "ready"), 2, 2)]);
+        assert!(confirm(&terminal, &claim(), Some(&mut transcript), "continue", pasted(), soon(120)).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 3);
     }
 
     #[test]

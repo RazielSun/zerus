@@ -73,9 +73,9 @@ class ClaudeLateOutbox(unittest.TestCase):
         return dict(type=kind, sessionId=self.conversation, **fields,
                     timestamp=datetime.fromtimestamp(millis / 1000, timezone.utc).isoformat(timespec='milliseconds'))
 
-    def rows(self, *late):
+    def rows(self, *late, enqueue_ms=None):
         rows = [self.row('system', self.submitted_ms - 100, subtype='informational'),
-                self.row('queue-operation', self.sent_ms + 1, operation='enqueue'),
+                self.row('queue-operation', enqueue_ms or self.sent_ms + 1, operation='enqueue'),
                 self.row('system', self.sent_ms + 22_000, subtype='compact_boundary'),
                 self.row('user', self.sent_ms + 22_000, isCompactSummary=True,
                          message={'role': 'user', 'content': self.text}),
@@ -85,6 +85,18 @@ class ClaudeLateOutbox(unittest.TestCase):
                 self.row('queue-operation', self.sent_ms + 22_670, operation='dequeue'),
                 *late]
         self.transcript.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+
+    def anchor(self, **fields):
+        first_line = self.transcript.read_bytes().splitlines(keepends=True)[0]
+        metadata = self.transcript.stat()
+        receipt = json.loads(self.receipt.read_bytes())
+        receipt['claude_outbox_transcript'] = dict(
+            path=str(self.transcript), device=metadata.st_dev, inode=metadata.st_ino,
+            offset=len(first_line), enter_at=(self.submitted_ms + 200) / 1000,
+            deadline_at=(self.submitted_ms + 8_050) / 1000, **fields,
+        )
+        self.write(self.receipt, receipt)
+        return metadata
 
     def status(self, *, scoped=False):
         args = ['delivery', 'outbox-status']
@@ -98,6 +110,7 @@ class ClaudeLateOutbox(unittest.TestCase):
 
     def test_exact_late_queued_row_recovers_the_unknown_head_read_only(self):
         self.rows()
+        self.anchor()
         self.assertNotEqual(self.status().returncode, 0)
         self.rows(self.queued)
         before = [path.read_bytes() for path in (self.receipt, self.slot, self.transcript)]
@@ -124,6 +137,7 @@ class ClaudeLateOutbox(unittest.TestCase):
         for record, rows in cases:
             self.write(self.slot, record)
             self.rows(*rows)
+            self.anchor()
             for scoped in (False, True):
                 status = self.status(scoped=scoped)
                 self.assertNotEqual(status.returncode, 0, status.stdout)
@@ -131,13 +145,7 @@ class ClaudeLateOutbox(unittest.TestCase):
 
     def test_receipt_anchor_refuses_a_replaced_transcript(self):
         self.rows(self.queued)
-        first_line = self.transcript.read_bytes().splitlines(keepends=True)[0]
-        metadata = self.transcript.stat()
-        receipt = json.loads(self.receipt.read_bytes())
-        receipt['claude_outbox_transcript'] = dict(path=str(self.transcript), device=metadata.st_dev,
-                                                 inode=metadata.st_ino, offset=len(first_line),
-                                                 pasted_at=(self.submitted_ms + 10) / 1000)
-        self.write(self.receipt, receipt)
+        metadata = self.anchor()
         valid = self.status()
         self.assertEqual(valid.returncode, 0, valid.stderr)
         previous = self.transcript.rename(self.transcript.with_suffix('.retained'))
@@ -146,3 +154,36 @@ class ClaudeLateOutbox(unittest.TestCase):
         status = self.status()
         self.assertNotEqual(status.returncode, 0, status.stdout)
         self.assertEqual(status.stdout, '')
+
+    def test_exact_queued_pair_outside_the_enter_window_stays_unknown(self):
+        for offset in (199, 8_051):
+            enqueue = self.submitted_ms + offset
+            self.rows(dict(self.queued, sentAtMs=enqueue - 1), enqueue_ms=enqueue)
+            # Include the previous head's pre-paste field so it evaluates
+            # the same exact pair with its wider window.
+            self.anchor(pasted_at=(self.submitted_ms + 50) / 1000)
+            for scoped in (False, True):
+                with self.subTest(offset=offset, scoped=scoped):
+                    status = self.status(scoped=scoped)
+                    self.assertNotEqual(status.returncode, 0, status.stdout)
+                    self.assertEqual(status.stdout, '')
+
+    def test_unanchored_legacy_receipt_stays_unknown(self):
+        self.rows(self.queued)
+        for scoped in (False, True):
+            status = self.status(scoped=scoped)
+            self.assertNotEqual(status.returncode, 0, status.stdout)
+            self.assertEqual(status.stdout, '')
+
+    def test_second_enqueue_after_the_user_row_keeps_the_closed_window_ambiguous(self):
+        queued_at = self.submitted_ms + 1_000
+        rows = [self.row('system', self.submitted_ms - 100, subtype='informational'),
+                self.row('queue-operation', self.sent_ms + 1, operation='enqueue'),
+                dict(self.queued, timestamp=self.row('user', queued_at)['timestamp']),
+                self.row('queue-operation', queued_at + 100, operation='enqueue')]
+        self.transcript.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+        self.anchor()
+        for scoped in (False, True):
+            status = self.status(scoped=scoped)
+            self.assertNotEqual(status.returncode, 0, status.stdout)
+            self.assertEqual(status.stdout, '')

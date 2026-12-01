@@ -461,9 +461,10 @@ fn late_claude_outbox(state: &Path, bytes: &[u8], receipt: &Original, machine: O
     {
         return None;
     }
-    let proof = input::settle::late_queued_proof(
-        &record, text, receipt.submitted_at, original.get("claude_outbox_transcript"),
-    )?;
+    // Older receipts carry the pre-paste reservation time only. It cannot
+    // prove which Enter produced a queued row, even when its text matches.
+    let anchor = original.get("claude_outbox_transcript")?;
+    let proof = input::settle::late_queued_proof(&record, text, receipt.submitted_at, anchor)?;
     if super::super::storage::read_metadata(&receipt.name).ok()? != record
         || original_bytes(state, Source::Terminal, &receipt.request_id).ok()? != bytes
     {

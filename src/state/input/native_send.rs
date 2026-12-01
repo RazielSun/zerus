@@ -1071,6 +1071,39 @@ mod tests {
 "#;
         assert_eq!(original.matches(claude_outbox).count(), 1);
         original = original.replacen(claude_outbox, "", 1);
+        // zerus-36zyb stores the Enter window on uncertain Claude outbox
+        // receipts. Project only those metadata writes away. The original
+        // terminal send and live proof stay covered by the body seal.
+        for metadata in [
+            r#"    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let mut claude_outbox_window = None;
+"#,
+            r#"        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if receipt["claude_outbox"] == true {
+            // Put the existing monotonic proof deadline on Claude's clock
+            // using the wall-clock observation taken at this Enter.
+            claude_outbox_window = deadline.checked_duration_since(enter_clock)
+                .map(|remaining| (enter_at, enter_at + remaining.as_secs_f64()));
+        }
+"#,
+            r#"                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if let Some(anchor) = claude_outbox_window.and_then(|(enter_at, deadline_at)| {
+                    transcript.as_ref()?.outbox_anchor(enter_at, deadline_at)
+                }) {
+                    receipt["claude_outbox_transcript"] = anchor;
+                }
+"#,
+        ] {
+            assert_eq!(original.matches(metadata).count(), 1);
+            original = original.replacen(metadata, "", 1);
+        }
+        let uncertain_reason = "settle::NO_SUBMISSION.into()";
+        assert_eq!(original.matches(uncertain_reason).count(), 1);
+        original = original.replacen(
+            uncertain_reason,
+            r#""Claude recorded no submission of this message".into()"#,
+            1,
+        );
         // zerus-46l1q review D2: a writer at the person's request checks it
         // under Root before anything is typed; project that addition away.
         let admit = "    admit: Option<&dyn Fn() -> std::result::Result<(), String>>,\n";
