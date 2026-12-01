@@ -6,14 +6,22 @@ use std::time::Duration;
 
 mod source;
 
+pub(super) fn confirmed_conversation(record: &Value, live_pane: bool) -> bool {
+    let conversation = string(record, "conversation_id");
+    let expected = string(record, "expected_id");
+    !conversation.is_empty() && (expected.is_empty()
+        // A stopped resume can retain the ID it was trying to reopen. Its
+        // saved history still belongs to the already confirmed conversation.
+        || (!live_pane && expected == conversation
+            && matches!(string(record, "agent"), "claude" | "codex")
+            && !process_alive(record) && recipes::conversation_persisted(record)))
+}
+
 fn unavailable(record: &Value, live_pane: bool) -> Option<&'static str> {
     if !AGENTS.contains(&string(record, "agent")) {
         return Some("This provider does not support session forks");
     }
-    if string(record, "conversation_id").is_empty()
-        || !string(record, "expected_id").is_empty()
-        || !string(record, "error").is_empty()
-    {
+    if !confirmed_conversation(record, live_pane) || !string(record, "error").is_empty() {
         return Some("Wait for a confirmed conversation before forking");
     }
     if live_pane && (!telemetry::fork_settled(record) || pause_active(record)) {
@@ -31,6 +39,45 @@ fn unavailable(record: &Value, live_pane: bool) -> Option<&'static str> {
         return Some("Saved launch arguments are unavailable");
     }
     None
+}
+
+fn check_source(
+    record: &Value,
+    snapshot: &Snapshot,
+    live_pane: bool,
+    observe: bool,
+) -> Result<Option<Value>> {
+    if live_pane && (!matches(record, panes_of(snapshot, record)) || !process_alive(record)) {
+        return Err("source process no longer matches its tracked session".into());
+    }
+    if let Some(reason) = unavailable(record, live_pane) {
+        return Err(reason.into());
+    }
+    if !live_pane {
+        return Ok(None);
+    }
+    if observe {
+        return input::observe_fork(record).map(Some);
+    }
+    input::checked_fork(string(record, "name"), string(record, "run_id"),
+                        string(record, "conversation_id")).map(Some)
+}
+
+fn check_background_work(live_source: Option<&Value>) -> Result<()> {
+    if live_source.is_some_and(|current| processes::any_live(current, None)) {
+        return Err("Wait for background work to finish before forking the saved context".into());
+    }
+    Ok(())
+}
+
+/// A continuing Switch uses the same source admission before it changes the binding.
+pub(super) fn switch_preflight(record: &Value, snapshot: &Snapshot, live_pane: bool) -> Result<()> {
+    terminating::check_mutation(record)?;
+    let live_source = check_source(record, snapshot, live_pane, true)?;
+    check_background_work(live_source.as_ref())?;
+    recipes::verify_history(record, false)?;
+    fork_argv(record, None)?;
+    Ok(())
 }
 
 pub(super) fn summary(record: &Value, live_pane: bool) -> Value {
@@ -219,6 +266,12 @@ pub(super) struct Account {
     pub recorded_home: String,
 }
 
+pub(super) struct Switch<'a> {
+    pub account: &'a Account,
+    pub project: &'a crate::swarm::SwitchProject,
+    pub transfer: &'a switch::transfer::Prepared,
+}
+
 /// A switch's native fork of `name`'s conversation `conversation`, started
 /// with `account` instead of the source's own; it prints nothing.
 pub(super) fn start_in_account(
@@ -227,10 +280,9 @@ pub(super) fn start_in_account(
     archive_id: Option<&str>,
     run: &str,
     conversation: &str,
-    account: &Account,
-    project: &crate::swarm::SwitchProject,
+    switch: Switch<'_>,
 ) -> Result<String> {
-    start_in(name, Some(tag), archive_id, Some(run), Some(conversation), false, None, Some((account, project)))
+    start_in(name, Some(tag), archive_id, Some(run), Some(conversation), false, None, Some(switch))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -242,9 +294,9 @@ fn start_in(
     expected_conversation: Option<&str>,
     dry: bool,
     scope: Option<&session_action::Scope>,
-    switch: Option<(&Account, &crate::swarm::SwitchProject)>,
+    switch: Option<Switch<'_>>,
 ) -> Result<String> {
-    let account = switch.map(|(account, _)| account);
+    let account = switch.as_ref().map(|switch| switch.account);
     if archive_id.is_none() && dsh::exists(name) {
         if account.is_some() {
             return Err("this agent cannot continue its conversation with another account".into());
@@ -275,21 +327,7 @@ fn start_in(
     }
     let snapshot = live()?;
     let live_pane = archive_id.is_none() && terminal_live(&snapshot, &record)?;
-    if live_pane && (!matches(&record, panes_of(&snapshot, &record)) || !process_alive(&record)) {
-        return Err("source process no longer matches its tracked session".into());
-    }
-    if let Some(reason) = unavailable(&record, live_pane) {
-        return Err(reason.into());
-    }
-    let live_source = if live_pane {
-        Some(input::checked_fork(
-            name,
-            string(&record, "run_id"),
-            string(&record, "conversation_id"),
-        )?)
-    } else {
-        None
-    };
+    let live_source = check_source(&record, &snapshot, live_pane, dry || switch.is_some())?;
     // Availability keeps its ordinary current projections. Prepare only from
     // the original raw frame; never fingerprint those derived observations.
     let archived = if source.is_none() { Some(record) } else { drop(record); None };
@@ -391,8 +429,8 @@ fn start_in(
             nonempty_env("HGS_CLIENT").unwrap_or_else(|| "local".into()),
         ),
     ]);
-    if let Some((_, project)) = switch {
-        environment.insert(crate::swarm::SWITCH_PROJECT_ENV, project.encode());
+    if let Some(switch) = &switch {
+        environment.insert(crate::swarm::SWITCH_PROJECT_ENV, switch.project.encode());
     }
     environment.extend(helper.as_ref().map_or_else(
         || allocation.environment(),
@@ -419,12 +457,7 @@ fn start_in(
     if let Some(source) = &source {
         source.check(name).map_err(kept)?;
     }
-    if live_source
-        .as_ref()
-        .is_some_and(|current| processes::any_live(current, None))
-    {
-        return Err("Wait for background work to finish before forking the saved context".into());
-    }
+    check_background_work(live_source.as_ref())?;
     if dry {
         if agent == "kimi" {
             println!(
@@ -439,9 +472,17 @@ fn start_in(
         }
         println!("{}", backend::current().describe(&backend::DryRun::Start(&spec)));
     } else {
+        // A live agent can start a job while history is being staged, even
+        // under Root. Refuse while only the private staging file exists.
+        let copied = switch.as_ref().map(|switch| {
+            switch::transfer::copy(switch.transfer, || check_background_work(live_source.as_ref()))
+        }).transpose()?;
         if let Some(scope)=scope {scope.changing();}
         if let Err(error) = backend::current().start(&spec) {
-        return Err(kept(error));
+            if let Some(copied) = copied {
+                copied.remove_own();
+            }
+            return Err(kept(error));
         } else if scope.is_none() && account.is_none() {println!("hgs: forked {name} as {target}");}
         if let (Some(scope),Some(id))=(scope,new_id.as_deref()) {scope.result(&target,&new_run,id,None);}
     }

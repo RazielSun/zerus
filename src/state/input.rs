@@ -293,6 +293,21 @@ pub(super) fn checked_fork(name: &str, run_id: &str, conversation_id: &str) -> R
     checked_input(name, run_id, conversation_id, InputAdmission::Fork)
 }
 
+/// Apply the same receipt and terminal gates to the caller's selected source
+/// without persisting acceptance during a read-only preflight.
+pub(super) fn observe_fork(record: &Value) -> Result<Value> {
+    let mut observed = record.clone();
+    acceptance::reconcile_observed(&mut observed)?;
+    checked_bound_record_gate(
+        observed,
+        string(record, "run_id"),
+        string(record, "conversation_id"),
+        InputAdmission::Fork,
+        &mut ProcessCheck::Legacy,
+    )
+    .map_err(Gate::reason)
+}
+
 pub(super) fn launch_ready(name: &str, run_id: &str, conversation_id: &str) -> Result<()> {
     checked_terminal(&checked_input(name, run_id, conversation_id, InputAdmission::Working)?, true)
 }
