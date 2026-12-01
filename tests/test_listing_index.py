@@ -1319,22 +1319,20 @@ class LiveListingIndex(test_pause.Harness):
 
     def measured_full(self):
         import threading
+        report=self.root/f'io-report-{uuid.uuid4().hex}'
         command=[str(HGS),'ls','--json','--local','--no-archives']
-        process=subprocess.Popen(command,env=self.env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        process=subprocess.Popen(command,env=dict(self.env,HGS_TEST_IO_REPORT=str(report)),stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         directory=os.open(f'/proc/{process.pid}',os.O_RDONLY|os.O_DIRECTORY)
-        done=threading.Event();measure=dict(peak_fds=0,peak_rss_kib=0,read_chars=0,read_bytes=0)
+        done=threading.Event();measure=dict(peak_fds=0,peak_rss_kib=0,read_chars=None,read_bytes=None)
         def sample():
             while not done.is_set():
                 try:
                     descriptor=os.open('fd',os.O_RDONLY|os.O_DIRECTORY,dir_fd=directory)
                     try:measure['peak_fds']=max(measure['peak_fds'],len(os.listdir(descriptor)))
                     finally:os.close(descriptor)
-                    for filename in ['status','io']:
-                        with os.fdopen(os.open(filename,os.O_RDONLY,dir_fd=directory)) as stream:text=stream.read()
-                        for line in text.splitlines():
-                            if line.startswith('VmRSS:'):measure['peak_rss_kib']=max(measure['peak_rss_kib'],int(line.split()[1]))
-                            if line.startswith('rchar:'):measure['read_chars']=max(measure['read_chars'],int(line.split()[1]))
-                            if line.startswith('read_bytes:'):measure['read_bytes']=max(measure['read_bytes'],int(line.split()[1]))
+                    with os.fdopen(os.open('status',os.O_RDONLY,dir_fd=directory)) as stream:text=stream.read()
+                    for line in text.splitlines():
+                        if line.startswith('VmRSS:'):measure['peak_rss_kib']=max(measure['peak_rss_kib'],int(line.split()[1]))
                 except (FileNotFoundError,ProcessLookupError,PermissionError):pass
                 done.wait(.002)
         thread=threading.Thread(target=sample);thread.start()
@@ -1343,6 +1341,12 @@ class LiveListingIndex(test_pause.Harness):
         except subprocess.TimeoutExpired:
             process.kill();process.communicate();raise
         finally:done.set();thread.join(2);os.close(directory)
+        if report.exists():
+            for line in report.read_text().splitlines():
+                key,value=line.split(' ',1)
+                if key=='rchar':measure['read_chars']=int(value)
+                elif key=='read_bytes':measure['read_bytes']=int(value)
+        report.unlink(missing_ok=True)
         self.assertLessEqual(measure['peak_fds'],64,'listing retained unbounded canonical descriptors')
         return subprocess.CompletedProcess(command,process.returncode,stdout,stderr),measure
 

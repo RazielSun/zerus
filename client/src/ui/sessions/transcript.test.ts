@@ -1119,6 +1119,34 @@ it("groups a busy Codex match for display without changing the original's delive
   expect(first.codex_terminal_request_id).toBeUndefined();
 });
 
+it("keeps distinct equal busy sends as distinct Activity rows in one native turn", () => {
+  const scope = { run_id: "run", conversation_id: "conversation" };
+  const originals = ["Equal", "Different", "Equal"].map((preview, index) => ({
+    ...scope, preview, queued_at: 100 + index * 6, attachments: [],
+    request_id: `78456006-9c7c-4ee9-bab7-${String(index + 1).padStart(12, "0")}`,
+  }));
+  const native = originals.map((row, index) => ({
+    ...scope, type: "UserPromptSubmit", seq: 10 + index,
+    at: row.queued_at + 3, detail: row.preview, codex_activity_turn: "one-native-turn",
+  }));
+  const matches = originals.map((row, index) => ({
+    request_id: row.request_id, native_seq: native[index].seq, submitted_at: row.queued_at, has_files: false,
+  })).reverse();
+  const unknown = local("error", true, { ...scope, id: "uncertain", text: "Equal",
+    submitted_at: 121, source: "zerus_terminal_status" });
+  const rows = createTranscriptProjection().build(native, { ...scope, codex_busy_activity_matches: matches },
+    [unknown], [], [], { terminalOnly: originals });
+  expect(rows).toHaveLength(4);
+  for (const row of originals) {
+    expect(rows.find(item => item.id === `local-${row.request_id}`)).toMatchObject({
+      body: row.preview, receipt: "Submitted to terminal", codexBusyMatch: { body: row.preview },
+    });
+  }
+  const uncertain = rows.find(row => row.id === "local-uncertain");
+  expect(uncertain).toMatchObject({ local: { uncertain: true, actions: ["inspect", "delete"] } });
+  expect(uncertain).not.toHaveProperty("codexBusyMatch");
+});
+
 it("keeps the full bounded page of hydrated transport acknowledgements eligible for exact binding", () => {
   const scope = { run_id: "run", conversation_id: "conversation" };
   const terminalOnly = Array.from({ length: 64 }, (_, index) => ({

@@ -67,7 +67,7 @@ class NativeCodexInput(unittest.TestCase):
             'test_terminal_activity_does_not_bind_manual_prompt_after_missed_hook',
             'test_busy_terminal_activity_groups_first_matching_append',
             'test_busy_terminal_activity_keeps_concurrent_different_manual_input',
-            'test_busy_terminal_activity_keeps_two_rows_after_a_window_miss',
+            'test_busy_terminal_activity_groups_late_append_after_send_returns',
             'test_busy_terminal_activity_equal_manual_input_never_confirms_send',
         ):
             command = shlex.join(['env', f'HGS_SESSION={self.name}', f'HGS_RUN_ID={self.run_id}',
@@ -76,8 +76,12 @@ class NativeCodexInput(unittest.TestCase):
             handler = {'hooks': [{'type': 'command', 'command': command, 'timeout': 15}]}
             gate = self.root / 'drop-prompt-hook'
             slow = self.root / 'delay-prompt-hook'
+            arrived = self.root / 'delayed-prompt-entered'
+            release = self.root / 'delayed-prompt-release'
             prompt_handler = {'hooks': [{'type': 'command', 'timeout': 15,
-                'command': f'test ! -f {shlex.quote(str(slow))} || sleep 2.5; '
+                'command': f'if test -f {shlex.quote(str(slow))}; '
+                           f'then touch {shlex.quote(str(arrived))}; '
+                           f'while test ! -f {shlex.quote(str(release))}; do sleep .02; done; fi; '
                            f'test -f {shlex.quote(str(gate))} || exec {command}'}]}
             (self.native_home / 'hooks.json').write_text(json.dumps({'hooks': {
                 'UserPromptSubmit': [prompt_handler], 'Stop': [handler]}}))
@@ -280,7 +284,7 @@ class NativeCodexInput(unittest.TestCase):
     def test_busy_terminal_activity_keeps_concurrent_different_manual_input(self):
         self.held_tool_manual_send(ordered=False, earlier=False, activity_match='manual')
 
-    def test_busy_terminal_activity_keeps_two_rows_after_a_window_miss(self):
+    def test_busy_terminal_activity_groups_late_append_after_send_returns(self):
         self.held_tool_manual_send(ordered=False, earlier=False, activity_match='miss')
 
     def test_busy_terminal_activity_equal_manual_input_never_confirms_send(self):
@@ -400,6 +404,10 @@ class NativeCodexInput(unittest.TestCase):
                     self.tmux('send-keys', '-t', self.pane, 'Enter')
                 release_tool.touch()
                 receipt = pending.result(timeout=15)
+                if activity_match == 'miss':
+                    self.wait_for((self.root / 'delayed-prompt-entered').exists)
+                    self.assertNotIn(receipt['submitted_text'], Path(self.record['transcript']).read_text())
+                    (self.root / 'delayed-prompt-release').touch()
             self.assertEqual(receipt, submitted())
         else:
             receipt = send(request)
@@ -462,7 +470,7 @@ class NativeCodexInput(unittest.TestCase):
             self.assertNotIn('codex_terminal_request_id', sent[0])
             self.assertNotIn('codex_terminal_turn_id', receipt)
             matches = inspect().get('codex_busy_activity_matches', [])
-            expected = [] if activity_match == 'miss' else [dict(native_seq=sent[0]['seq'],
+            expected = [dict(native_seq=sent[0]['seq'],
                 request_id=request['request_id'], submitted_at=receipt['submitted_at'],
                 has_files=bool(receipt['attachments']))]
             self.assertEqual(matches, expected)

@@ -24,17 +24,11 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     let mut query = None;
     let mut limit = 80;
     let mut indexed = false;
-    let mut report_io = false;
     let mut cursor = None;
     let mut index = 0;
     while index < args.len() {
         if args[index] == "--indexed" && !indexed {
             indexed = true;
-            index += 1;
-            continue;
-        }
-        if args[index] == "--report-io" && !report_io {
-            report_io = true;
             index += 1;
             continue;
         }
@@ -60,7 +54,7 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     if cursor.is_none() {
         search_index::wait_small(&root());
     }
-    let mut value = if indexed {
+    let value = if indexed {
         search_index::indexed(query, limit, cursor)?
     } else {
         if cursor.is_some() {
@@ -68,23 +62,6 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
         }
         legacy(query, limit)?
     };
-    // The scale test measures this process's own read volume, which the parent
-    // cannot always read from /proc/PID/io on hosted runners (EACCES). Report
-    // the child's own /proc/self/io rchar only under --report-io so the default
-    // output stays byte-identical for every other consumer.
-    if report_io {
-        let rchar = std::fs::read_to_string("/proc/self/io")
-            .ok()
-            .and_then(|io| {
-                io.lines().find_map(|line| {
-                    let (key, amount) = line.split_once(':')?;
-                    (key.trim() == "rchar").then(|| amount.trim().parse::<u64>().ok())?
-                })
-            });
-        if let Some(map) = value.as_object_mut() {
-            map.insert("rchar".into(), json!(rchar));
-        }
-    }
     println!("{}", value);
     Ok(0)
 }
