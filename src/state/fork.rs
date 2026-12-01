@@ -6,14 +6,22 @@ use std::time::Duration;
 
 mod source;
 
+pub(super) fn confirmed_conversation(record: &Value, live_pane: bool) -> bool {
+    let conversation = string(record, "conversation_id");
+    let expected = string(record, "expected_id");
+    !conversation.is_empty() && (expected.is_empty()
+        // A stopped resume can retain the ID it was trying to reopen. Its
+        // saved history still belongs to the already confirmed conversation.
+        || (!live_pane && expected == conversation
+            && matches!(string(record, "agent"), "claude" | "codex")
+            && !process_alive(record) && recipes::conversation_persisted(record)))
+}
+
 fn unavailable(record: &Value, live_pane: bool) -> Option<&'static str> {
     if !AGENTS.contains(&string(record, "agent")) {
         return Some("This provider does not support session forks");
     }
-    if string(record, "conversation_id").is_empty()
-        || !string(record, "expected_id").is_empty()
-        || !string(record, "error").is_empty()
-    {
+    if !confirmed_conversation(record, live_pane) || !string(record, "error").is_empty() {
         return Some("Wait for a confirmed conversation before forking");
     }
     if live_pane && (!telemetry::fork_settled(record) || pause_active(record)) {
@@ -31,6 +39,37 @@ fn unavailable(record: &Value, live_pane: bool) -> Option<&'static str> {
         return Some("Saved launch arguments are unavailable");
     }
     None
+}
+
+fn check_source(record: &Value, snapshot: &Snapshot, live_pane: bool) -> Result<Option<Value>> {
+    if live_pane && (!matches(record, panes_of(snapshot, record)) || !process_alive(record)) {
+        return Err("source process no longer matches its tracked session".into());
+    }
+    if let Some(reason) = unavailable(record, live_pane) {
+        return Err(reason.into());
+    }
+    if !live_pane {
+        return Ok(None);
+    }
+    input::checked_fork(string(record, "name"), string(record, "run_id"),
+                        string(record, "conversation_id")).map(Some)
+}
+
+fn check_background_work(live_source: Option<&Value>) -> Result<()> {
+    if live_source.is_some_and(|current| processes::any_live(current, None)) {
+        return Err("Wait for background work to finish before forking the saved context".into());
+    }
+    Ok(())
+}
+
+/// A continuing Switch uses the same source admission before it changes the binding.
+pub(super) fn switch_preflight(record: &Value, snapshot: &Snapshot, live_pane: bool) -> Result<()> {
+    terminating::check_mutation(record)?;
+    let live_source = check_source(record, snapshot, live_pane)?;
+    check_background_work(live_source.as_ref())?;
+    recipes::verify_history(record, false)?;
+    fork_argv(record, None)?;
+    Ok(())
 }
 
 pub(super) fn summary(record: &Value, live_pane: bool) -> Value {
@@ -275,21 +314,7 @@ fn start_in(
     }
     let snapshot = live()?;
     let live_pane = archive_id.is_none() && terminal_live(&snapshot, &record)?;
-    if live_pane && (!matches(&record, panes_of(&snapshot, &record)) || !process_alive(&record)) {
-        return Err("source process no longer matches its tracked session".into());
-    }
-    if let Some(reason) = unavailable(&record, live_pane) {
-        return Err(reason.into());
-    }
-    let live_source = if live_pane {
-        Some(input::checked_fork(
-            name,
-            string(&record, "run_id"),
-            string(&record, "conversation_id"),
-        )?)
-    } else {
-        None
-    };
+    let live_source = check_source(&record, &snapshot, live_pane)?;
     // Availability keeps its ordinary current projections. Prepare only from
     // the original raw frame; never fingerprint those derived observations.
     let archived = if source.is_none() { Some(record) } else { drop(record); None };
@@ -419,12 +444,7 @@ fn start_in(
     if let Some(source) = &source {
         source.check(name).map_err(kept)?;
     }
-    if live_source
-        .as_ref()
-        .is_some_and(|current| processes::any_live(current, None))
-    {
-        return Err("Wait for background work to finish before forking the saved context".into());
-    }
+    check_background_work(live_source.as_ref())?;
     if dry {
         if agent == "kimi" {
             println!(

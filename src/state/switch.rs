@@ -165,7 +165,7 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     if let Some(problem) = zerus_client_core::actions::tag_problem(&tag) {
         return Err(problem.into());
     }
-    let unmovable = |reason: String| println!("hgs: the conversation cannot move to the other account ({reason}); the new session studies it instead");
+    let mut unmovable = None;
     // Another account of the same agent continues the conversation itself
     // when its copy can be made; otherwise the new session studies it.
     let moving = if same_agent && transfer::supported(&request.agent) {
@@ -173,9 +173,7 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
         match transfer::check(&record, &home) {
             Ok(transfer::Admission::Ready(prepared)) => Some((prepared, fork::Account { id: chosen.clone(), recorded_home })),
             Ok(transfer::Admission::Unavailable(reason)) => {
-                if !request.dry {
-                    unmovable(reason.into());
-                }
+                unmovable = Some(reason);
                 None
             }
             Err(reason) => return Err(reason),
@@ -194,13 +192,29 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     if target == *name && request.keep {
         return Err(format!("{target}: the kept session already uses this name; choose another name"));
     }
-    if target != *name && (live()?.contains_key(&target) || storage::label_taken(&target)) {
-        return Err(format!("{target}: a live or saved session already uses this name; choose another name"));
+    let snapshot = live()?;
+    {
+        let _guard = lock(None)?;
+        let current = read(name)?;
+        original.check(&current)?;
+        let live_pane = terminal_live(&snapshot, &current)?;
+        if !fork::confirmed_conversation(&current, live_pane) {
+            return Err(format!("{name}: wait for a confirmed conversation before switching"));
+        }
+        if moving.is_some() {
+            fork::switch_preflight(&current, &snapshot, live_pane)?;
+        }
+        if target != *name && (snapshot.contains_key(&target) || storage::label_taken(&target)) {
+            return Err(format!("{target}: a live or saved session already uses this name; choose another name"));
+        }
     }
     if request.dry {
         println!("hgs: would switch {name} to {target}{}{}", if moving.is_some() { " with its conversation" } else { "" },
                  if request.keep { "" } else { " and archive it" });
         return Ok(0);
+    }
+    if let Some(reason) = unmovable {
+        println!("hgs: the conversation cannot move to the other account ({reason}); the new session studies it instead");
     }
     let project_placement = crate::swarm::SwitchProject::capture(&config, name, &target, &record);
     // Archived first: the new session names the archive and may take the

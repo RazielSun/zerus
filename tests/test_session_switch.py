@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """`hgs switch`: a new session on another agent or account studies the old one's work."""
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -492,6 +493,79 @@ class Transfer(SwitchFixture):
         self.assertEqual(json.loads(Path(self.binding('claude/p/moved')['transcript']).read_text())['context'], ['kept turn'])
         self.assertTrue(self.binding(name))
         self.assertEqual(self.archives(), {})
+
+    def pending_resume(self, name, *, different=False):
+        record = self.binding(name)
+        state = self.root / 'state'
+        key = hashlib.sha256(name.encode()).hexdigest() + '.json'
+        [path] = [path for path in (state / key, state / 'bindings' / key,
+                                    state / 'sessions' / (record['session_id'] + '.json'))
+                  if path.exists() and json.loads(path.read_text()) == record]
+        expected = 'different-pending-conversation' if different else record['conversation_id']
+        record.update(expected_id=expected, startup_kind='resume', conversation_state='unknown')
+        path.write_text(json.dumps(record) + '\n')
+        return record, path
+
+    def test_stopped_unconfirmed_resume_can_continue_in_another_account(self):
+        for agent in ('claude', 'codex'):
+            self.accounts(agent, (f'{agent}-work', f'{agent}-next'))
+            for keep in (True, False):
+                with self.subTest(agent=agent, keep=keep):
+                    suffix = 'keep' if keep else 'archive'
+                    name = self.start(agent, f'stale-{suffix}', '--account', f'{agent}-work')
+                    self.hgs('pause', name)
+                    self.converse(name, 'saved before unconfirmed resume')
+                    original, path = self.pending_resume(name)
+                    history = Path(original['transcript'])
+                    before, source = path.read_bytes(), history.read_bytes()
+                    tag = f'continued-{suffix}'
+                    self.switch(name, '--agent', agent, '--account', f'{agent}-next', '-n', tag,
+                                *(['--keep'] if keep else []))
+                    target = f'{agent}/p/{tag}'
+                    self.wait(lambda: self.binding(target).get('conversation_id'))
+                    successor = self.binding(target)
+                    self.assertEqual(successor['fork_parent_id'], original['conversation_id'])
+                    self.assertEqual(json.loads(Path(successor['transcript']).read_text())['context'],
+                                     ['saved before unconfirmed resume'])
+                    self.assertEqual(history.read_bytes(), source)
+                    archives = [row for row in self.archives().values() if row['name'] == name]
+                    if keep:
+                        self.assertEqual(path.read_bytes(), before)
+                        self.assertEqual(archives, [])
+                        self.hgs('fork', name, '-d', '--dry-run')
+                    else:
+                        [archived] = archives
+                        self.assertEqual(archived['run_id'], original['run_id'])
+                        self.assertEqual(archived['expected_id'], original['conversation_id'])
+                        self.assertFalse(self.binding(name))
+                        self.hgs('fork', name, '-d', '--dry-run', '--archive', archived['archive_id'])
+
+    def test_unconfirmed_source_refuses_before_mutating_switch_or_fork(self):
+        for agent in ('claude', 'codex'):
+            self.accounts(agent, (f'{agent}-work', f'{agent}-next'))
+            for kind in ('different', 'live', 'missing-history'):
+                with self.subTest(agent=agent, kind=kind):
+                    name = self.start(agent, f'pending-{kind}', '--account', f'{agent}-work')
+                    if kind != 'live':
+                        self.hgs('pause', name)
+                    record, path = self.pending_resume(name, different=kind == 'different')
+                    if kind == 'missing-history':
+                        Path(record['transcript']).unlink()
+                    before, histories, launches = path.read_bytes(), self.sources(), self.launches()
+                    destination = self.root / f'cfg/accounts/{agent}-next'
+                    copies = set(destination.rglob('*.jsonl'))
+                    self.hgs('fork', name, '-d', '--dry-run', rc=1)
+                    for keep in (True, False):
+                        result = self.switch(name, '--agent', agent, '--account', f'{agent}-next',
+                                             '-n', 'refused', *(['--keep'] if keep else []), rc=1)
+                        self.assertIn('confirmed conversation', result.stderr)
+                        self.assertEqual(result.stdout, '')
+                        self.assertEqual(path.read_bytes(), before)
+                        self.assertEqual(self.archives(), {})
+                        self.assertEqual(self.sources(), histories)
+                        self.assertEqual(set(destination.rglob('*.jsonl')), copies)
+                        self.assertEqual(self.launches(), launches)
+                        self.assertFalse(self.binding(f'{agent}/p/refused'))
 
     def test_a_copy_refusal_after_pause_names_the_original_archive_without_launching(self):
         # This fixture's agent creates a legitimate destination only when the
