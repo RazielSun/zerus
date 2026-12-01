@@ -7,7 +7,7 @@ import { machineCards } from "../../store/machines";
 import type { ComputerId } from "../../types";
 import { composing } from "../lib/keys";
 import { createFolderLaunch, type LaunchFolder } from "./folder-launch";
-import type { AccountRow, ComputerRow, FolderRow, ProjectRow } from "./newsession-ui";
+import type { ComputerRow, FolderRow, ProjectRow } from "./newsession-ui";
 import { trNoop, tr } from "../../i18n";
 
 // The New session dialog's entry points and the logic its view keeps
@@ -142,7 +142,6 @@ export function createConfirm() {
 // polls and limits relabel them in place (NewSessionDialog.cpp 503-509, 908-911).
 
 export const computerKey = (row: ComputerRow) => row.target;
-export const accountKey = (row: AccountRow) => row.key;
 export const projectKey = (row: ProjectRow) => (row.newProject ? "\nnew" : row.id);
 export const folderKey = (row: FolderRow) => `${row.key}\n${row.path}`;
 
