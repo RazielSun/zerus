@@ -110,7 +110,7 @@ class WatchStream(unittest.TestCase):
         return dict(name=self.name, run_id=self.run_id, conversation_id=self.conversation_id)
 
     def listing(self):
-        result = fixtures._command(self, [str(HGS), 'ls', '--json', '--local', '--no-archives'], env=self.env,
+        result = subprocess.run([str(HGS), 'ls', '--json', '--local', '--no-archives'], env=self.env,
                                 text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
@@ -129,7 +129,7 @@ class WatchStream(unittest.TestCase):
         return seq
 
     def inspect_events(self, after):
-        result = fixtures._command(self, [str(HGS), 'inspect', self.name, '--after', str(after), '--skip-processes'],
+        result = subprocess.run([str(HGS), 'inspect', self.name, '--after', str(after), '--skip-processes'],
                                 env=self.env, text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)['events']
@@ -205,7 +205,7 @@ class WatchStream(unittest.TestCase):
         self.assertEqual(delta['topic'], 'catalog')
         self.assertEqual(delta['remove'], [])
         renamed = 'codex/input-test/renamed'
-        result = fixtures._command(self, [str(HGS), 'rename', self.name, renamed], env=self.env,
+        result = subprocess.run([str(HGS), 'rename', self.name, renamed], env=self.env,
                                 text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         delta = stream.next(lambda f: f['t'] == 'delta' and any(
@@ -233,7 +233,7 @@ class WatchStream(unittest.TestCase):
             for item in frame['upsert']), timeout=8)
         row = next(item['row'] for item in delta['upsert'] if item['key'] == self.key())
         self.assertFalse(set(keys) & row.keys())
-        selected = fixtures._command(self, [str(HGS), 'inspect', self.name, '--skip-processes'],
+        selected = subprocess.run([str(HGS), 'inspect', self.name, '--skip-processes'],
                                   env=self.env, capture_output=True, text=True, timeout=10)
         self.assertEqual(selected.returncode, 0, selected.stderr)
         selected = json.loads(selected.stdout)
@@ -262,7 +262,7 @@ class WatchStream(unittest.TestCase):
         self.write_record()
 
         def details():
-            result = fixtures._command(self, [str(HGS), 'inspect', self.name, '--skip-processes'],
+            result = subprocess.run([str(HGS), 'inspect', self.name, '--skip-processes'],
                                     env=self.env, capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
@@ -341,7 +341,7 @@ class WatchStream(unittest.TestCase):
         stream, *_ = self.start()
         stream.send(op='subscribe', topic='activity', session=self.session())
         stream.next(lambda f: f['t'] == 'state')
-        result = fixtures._command(self, [str(HGS), 'kill', self.name], env=self.env, text=True,
+        result = subprocess.run([str(HGS), 'kill', self.name], env=self.env, text=True,
                                 capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         delta = stream.next(lambda f: f['t'] == 'delta' and f['remove'], timeout=10)
@@ -397,7 +397,7 @@ class WatchStream(unittest.TestCase):
         event = stream.next(lambda f: f['t'] == 'event', timeout=5)
         self.assertLess(time.monotonic() - started, 2)
         self.assertEqual((event['topic'], event['key'], event['rev']), ('activity', self.key(), 1))
-        inspected = fixtures._command(self, [str(HGS), 'inspect', self.name, '--skip-processes'], env=self.env,
+        inspected = subprocess.run([str(HGS), 'inspect', self.name, '--skip-processes'], env=self.env,
                                    text=True, capture_output=True, timeout=10)
         self.assertEqual(inspected.returncode, 0, inspected.stderr)
         listed = json.loads(inspected.stdout)['provider_messages']
@@ -418,7 +418,7 @@ class WatchStream(unittest.TestCase):
         stream.send(op='subscribe', topic='processes', session=self.session())
         state = stream.next(lambda f: f['t'] == 'state' and f['topic'] == 'processes', timeout=10)
         self.assertEqual((state['key'], state['rev']), (self.key(), 1))
-        inspected = fixtures._command(self, [str(HGS), 'inspect', self.name], env=self.env, text=True, capture_output=True, timeout=10)
+        inspected = subprocess.run([str(HGS), 'inspect', self.name], env=self.env, text=True, capture_output=True, timeout=10)
         self.assertEqual(inspected.returncode, 0, inspected.stderr)
         inspection = json.loads(inspected.stdout)
         def steady_value(value):
@@ -442,7 +442,7 @@ class WatchStream(unittest.TestCase):
         self.record.update(activity='idle', phase='idle', last_event_at=time.time())
         self.write_record()
         changed = stream.next(lambda f: f['t'] == 'state' and f['topic'] == 'processes' and f['rev'] == 2, timeout=10)
-        inspected = json.loads(fixtures._command(self, [str(HGS), 'inspect', self.name], env=self.env, text=True,
+        inspected = json.loads(subprocess.run([str(HGS), 'inspect', self.name], env=self.env, text=True,
                                               capture_output=True, timeout=10).stdout)
         self.assertEqual(steady_value(changed['value']), steady_value(inspected))
         stream.send(op='unsubscribe', topic='processes', session=self.session())
@@ -454,7 +454,7 @@ class WatchStream(unittest.TestCase):
         self.assertEqual(stream.close(), 0)
 
     def task(self, *args, text=None):
-        result = fixtures._command(self, [str(HGS), 'task', *args], input=text, env=self.env, text=True,
+        result = subprocess.run([str(HGS), 'task', *args], input=text, env=self.env, text=True,
                                 capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
@@ -472,7 +472,7 @@ class WatchStream(unittest.TestCase):
 
     def test_a_project_task_list_streams_as_whole_snapshots_with_a_digest(self):
         catalog = {"projects": [{"id": "project-1", "name": "orchard", "color": "#123456", "folders": [], "sessions": []}]}
-        result = fixtures._command(self, [str(HGS), 'swarm', 'initialize'], input=json.dumps(catalog), env=self.env,
+        result = subprocess.run([str(HGS), 'swarm', 'initialize'], input=json.dumps(catalog), env=self.env,
                                 text=True, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.task('add', '--project', 'orchard', text='First synthetic task')
@@ -504,7 +504,7 @@ class WatchStream(unittest.TestCase):
 
     def test_a_windowed_task_subscription_carries_each_stage_s_first_rows(self):
         catalog = {"projects": [{"id": "project-1", "name": "orchard", "color": "#123456", "folders": [], "sessions": []}]}
-        result = fixtures._command(self, [str(HGS), 'swarm', 'initialize'], input=json.dumps(catalog), env=self.env,
+        result = subprocess.run([str(HGS), 'swarm', 'initialize'], input=json.dumps(catalog), env=self.env,
                                 text=True, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         for n in range(5):
@@ -560,7 +560,7 @@ class WatchStream(unittest.TestCase):
         return snapshot
 
     def swarm(self, *args, payload=None):
-        result = fixtures._command(self, [str(HGS), 'swarm', *args], input=json.dumps(payload) if payload is not None else '',
+        result = subprocess.run([str(HGS), 'swarm', *args], input=json.dumps(payload) if payload is not None else '',
                                 env=self.env, text=True, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         value = json.loads(result.stdout)
@@ -672,7 +672,7 @@ class WatchStream(unittest.TestCase):
         return repo
 
     def git_status(self, path):
-        result = fixtures._command(self, [str(HGS), 'git-status', '--path', str(path), '--json'], env=self.env,
+        result = subprocess.run([str(HGS), 'git-status', '--path', str(path), '--json'], env=self.env,
                                 text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
@@ -873,14 +873,14 @@ class WatchStream(unittest.TestCase):
         self.assert_replaced_ends(stream, peer)
 
     def test_usage_marker_and_dry_run(self):
-        result = fixtures._command(self, [str(HGS), '-h'], env=self.env, text=True, capture_output=True, timeout=10)
+        result = subprocess.run([str(HGS), '-h'], env=self.env, text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0)
         self.assertIn('\n       Event stream ABI: watch-v1\n', result.stdout)
         self.assertIn('hgs [@host] watch --json   long-lived NDJSON event stream (stdin control)', result.stdout)
-        result = fixtures._command(self, [str(HGS), 'watch'], env=self.env, text=True, capture_output=True, timeout=10)
+        result = subprocess.run([str(HGS), 'watch'], env=self.env, text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 1)
         self.assertIn('usage: hgs [@host] watch --json', result.stderr)
-        result = fixtures._command(self, [str(HGS), '--dry-run', '@remote', 'watch', '--json'], env=self.env,
+        result = subprocess.run([str(HGS), '--dry-run', '@remote', 'watch', '--json'], env=self.env,
                                 text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('-o ServerAliveInterval=10 -o ServerAliveCountMax=3', result.stdout)
@@ -898,7 +898,7 @@ class WatchStream(unittest.TestCase):
         peer.write_text('#!/bin/sh\nif [ "$1" = --help ]; then echo "usage: hgs [@host] <cmd>"; exit 0; fi\n'
                         'touch "' + str(launched) + '"\n')
         peer.chmod(0o755)
-        old = fixtures._command(self, [str(HGS), '@remote', 'watch', '--json'], env=self.env, input='',
+        old = subprocess.run([str(HGS), '@remote', 'watch', '--json'], env=self.env, input='',
                              text=True, capture_output=True, timeout=10)
         self.assertEqual(old.returncode, 1)
         self.assertIn('update the selected computer to stream events', old.stderr)
