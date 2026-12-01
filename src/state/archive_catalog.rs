@@ -6,8 +6,10 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::time::{Duration, Instant};
 
 const MAX_DATE: u64 = 253_402_300_800;
+const PAGE_BUDGET: Duration = Duration::from_secs(2);
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Query {
@@ -110,8 +112,43 @@ pub(super) fn search_text(record: &Value) -> String {
     .join(" ")
     .to_lowercase()
 }
-fn sql<T>(r: rusqlite::Result<T>) -> Result<T> {
-    r.map_err(|e| format!("archive metadata index: {e}"))
+#[derive(Debug)]
+enum IndexError {
+    Sqlite(rusqlite::Error),
+    Other(String),
+}
+
+impl IndexError {
+    fn contended(&self) -> bool {
+        matches!(self, Self::Sqlite(error) if listing_metadata::sqlite_contended(error))
+    }
+}
+
+impl From<String> for IndexError {
+    fn from(error: String) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl From<&str> for IndexError {
+    fn from(error: &str) -> Self {
+        Self::Other(error.into())
+    }
+}
+
+impl From<IndexError> for String {
+    fn from(error: IndexError) -> Self {
+        match error {
+            IndexError::Sqlite(error) => format!("archive metadata index: {error}"),
+            IndexError::Other(error) => error,
+        }
+    }
+}
+
+type IndexResult<T> = std::result::Result<T, IndexError>;
+
+fn sql<T>(r: rusqlite::Result<T>) -> IndexResult<T> {
+    r.map_err(IndexError::Sqlite)
 }
 
 #[cfg(all(test, unix))]
@@ -149,10 +186,10 @@ impl Drop for Catalog {
         let _ = self.db.execute_batch("ROLLBACK");
     }
 }
-fn pin(db: Connection) -> Result<Catalog> {
+fn pin(db: Connection) -> IndexResult<Catalog> {
     pin_transaction(db, false)
 }
-fn pin_transaction(db: Connection, writing: bool) -> Result<Catalog> {
+fn pin_transaction(db: Connection, writing: bool) -> IndexResult<Catalog> {
     sql(db.execute_batch(if writing {
         "BEGIN IMMEDIATE"
     } else {
@@ -168,8 +205,12 @@ fn pin_transaction(db: Connection, writing: bool) -> Result<Catalog> {
     })
 }
 pub(super) fn catalog() -> Result<Catalog> {
-    let result = refresh::catalog().and_then(pin);
-    if result.is_err() {
+    Ok(catalog_until(Instant::now() + PAGE_BUDGET)?)
+}
+
+fn catalog_until(until: Instant) -> IndexResult<Catalog> {
+    let result = refresh::catalog(until).and_then(pin);
+    if result.as_ref().is_err_and(|error| !error.contended()) {
         refresh::request();
     }
     result
@@ -177,7 +218,7 @@ pub(super) fn catalog() -> Result<Catalog> {
 pub(super) fn writer_catalog() -> Result<Catalog> {
     // Acquire SQLite's writer exclusion before publishing the native file,
     // so a concurrent worker cannot invalidate this transaction's snapshot.
-    refresh::writer_catalog().and_then(|db| pin_transaction(db, true))
+    Ok(pin_transaction(refresh::writer_catalog()?, true)?)
 }
 pub(super) fn published(db: Catalog, path: &Path) {
     if refresh::published(&db, path, db.complete.get()).is_err() {
@@ -373,7 +414,13 @@ struct Window {
 /// Matches on one side of `point` (none: the whole range), counting at most
 /// `b.count` of them and looking at most at `b.examine` rows: the count and
 /// whether either bound stopped it, so the count is a lower bound.
-fn bounded_count(db: &Connection, q: &Query, needle: &str, side: Option<(&Point, bool, bool)>, b: Bounds) -> Result<(u64, bool)> {
+fn bounded_count(
+    db: &Connection,
+    q: &Query,
+    needle: &str,
+    side: Option<(&Point, bool, bool)>,
+    b: Bounds,
+) -> IndexResult<(u64, bool)> {
     // (newer side, inclusive of the point itself)
     let (clause, order) = match side {
         None => ("1", "at DESC,id DESC"),
@@ -401,7 +448,12 @@ fn bounded_count(db: &Connection, q: &Query, needle: &str, side: Option<(&Point,
 
 /// The bounded window of a page: one scan from the cursor in its direction,
 /// at most `b.examine` rows, keeping the first `q.limit` matches.
-fn bounded_window(db: &Connection, q: &Query, cursor: Option<&Cursor>, b: Bounds) -> Result<Window> {
+fn bounded_window(
+    db: &Connection,
+    q: &Query,
+    cursor: Option<&Cursor>,
+    b: Bounds,
+) -> IndexResult<Window> {
     let needle = q.query.trim().to_lowercase();
     let newer = cursor.is_some_and(|c| c.newer);
     let point = cursor.map(|c| (c.at, c.id.clone()));
@@ -555,14 +607,28 @@ fn sessions_of(
 /// One archive page; `bounded` (zerus-080n8) caps its counts and scans, and
 /// without it the page is exactly what older clients read.
 pub(crate) fn page_with(value: &Value, bounded: bool) -> Result<Value> {
-    page_with_bounds(
-        value,
-        bounded.then_some(BOUNDS),
-        None,
-        None,
-        true,
-        &ListingReplies::default(),
-    )
+    explicit_page(value, bounded.then_some(BOUNDS), true)
+}
+
+fn explicit_page(value: &Value, bounds: Option<Bounds>, include_native: bool) -> Result<Value> {
+    let until = Instant::now() + PAGE_BUDGET;
+    let replies = ListingReplies::default();
+    loop {
+        // The attempt owns its read view and writer lock. Both are released
+        // before waiting so the publisher can make progress.
+        match page_with_bounds(
+            value,
+            bounds,
+            None,
+            None,
+            include_native,
+            &replies,
+            Some(until),
+        ) {
+            Err(error) if error.contended() && listing_metadata::wait_for_publication(until) => {}
+            result => return result.map_err(Into::into),
+        }
+    }
 }
 
 /// Plain `ls` retains a recent archive window. Even its count reads only one
@@ -582,9 +648,11 @@ pub(super) fn preview(
         name_taken,
         true,
         replies,
+        None,
     ) {
         Ok(page) => page,
         Err(error) => {
+            let error = String::from(error);
             json!({"version":1,"sessions":[],"next_cursor":"","previous_cursor":"","position":0,"total":0,
             "total_capped":true,"position_capped":true,"partial":true,"searched":0,"catalog_complete":false,"error":error,
             "from":0,"until":MAX_DATE,"query":""})
@@ -604,7 +672,7 @@ fn native_stores() -> [(&'static str, native_archive_store::Store); 3] {
 
 /// One pinned view joins the bounded catalog pages without changing any
 /// legacy tables or mixing native providers into Windows mobile requests.
-fn attach_native(db: &Connection, mut catalog: String) -> Result<String> {
+fn attach_native(db: &Connection, mut catalog: String) -> IndexResult<String> {
     let mut select = String::from("SELECT id, name, at, search FROM main.archive_rows");
     let mut changed = false;
     for (alias, store) in native_stores() {
@@ -631,10 +699,17 @@ fn page_with_bounds(
     name_taken: Option<&dyn Fn(&str) -> bool>,
     include_native: bool,
     replies: &ListingReplies,
-) -> Result<Value> {
+    until: Option<Instant>,
+) -> IndexResult<Value> {
     let q = validate(value)?;
-    let _guard = lock(None)?;
-    let db = catalog()?;
+    let _guard = if let Some(until) = until {
+        storage::refuse_picker_io()?;
+        storage::writer_until(until)?
+            .ok_or("Archive page is waiting for the canonical writer")?
+    } else {
+        lock(None)?
+    };
+    let db = catalog_until(until.unwrap_or_else(|| Instant::now() + PAGE_BUDGET))?;
     let search_complete = refresh::search_complete(&db)?;
     let catalog: String = sql(db.query_row(
         "SELECT value FROM catalog_meta WHERE key='id'",
@@ -729,9 +804,7 @@ fn page_with_bounds(
             ))
         }),
     )?;
-    let mut rows = rows
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|e| e.to_string())?;
+    let mut rows = sql(rows.collect::<rusqlite::Result<Vec<_>>>())?;
     drop(stmt);
     if newer {
         rows.reverse();
@@ -796,7 +869,7 @@ fn supported_provider(provider: &Value) -> bool {
 /// Refuse an inconsistent page instead of guessing a filtered total.
 pub(crate) fn page_scoped(value: &Value, windows_mobile: bool) -> Result<Value> {
     let result = if windows_mobile {
-        page_with_bounds(value, None, None, None, false, &ListingReplies::default())?
+        explicit_page(value, None, false)?
     } else {
         page(value)?
     };

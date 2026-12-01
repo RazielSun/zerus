@@ -194,7 +194,23 @@ impl Reader {
         Ok(())
     }
     pub(super) fn open_index(root: &Path, index: store::Index) -> anyhow::Result<Self> {
-        let store = Store::read_listing(root, index)?;
+        Self::with_canonical(Store::read_listing(root, index)?)
+    }
+    pub(super) fn open_unpaged(root: &Path) -> anyhow::Result<Self> {
+        let store = Store::read_listing(root, store::Index::Certified)?;
+        let (generation, ready): (i64, bool) = store.db.query_row(
+            "SELECT generation,ready FROM meta WHERE id=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        // A verified bootstrap cut has no rows to project or cross-check
+        // with Shared. Recheck both stores as soon as a cut is available.
+        if generation == 0 && !ready {
+            return Err(PublicationPending::Rebuilding("Listing metadata is still rebuilding").into());
+        }
+        Self::with_canonical(store)
+    }
+    fn with_canonical(store: Store) -> anyhow::Result<Self> {
         let canonical = store.canonical_writes()?;
         Ok(Self(store, std::cell::Cell::new(BYTES), canonical))
     }

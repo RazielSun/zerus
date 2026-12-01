@@ -53,9 +53,11 @@ impl Store {
         // A cold or contended shared index can settle within the listing retry.
         // Shared database faults cannot authorize companion recovery.
         self.read_canonical_writes().map_err(|error| match error.downcast::<PublicationPending>() {
-            Ok(PublicationPending::Listing(reason) | PublicationPending::SharedFence(reason)) => {
-                PublicationPending::SharedFence(reason).into()
-            }
+            Ok(
+                PublicationPending::Listing(reason)
+                | PublicationPending::Rebuilding(reason)
+                | PublicationPending::SharedFence(reason),
+            ) => PublicationPending::SharedFence(reason).into(),
             Err(error) if sqlite_busy(&error) => PublicationPending::SharedFence("database is locked").into(),
             Err(error) => anyhow::anyhow!("{SHARED_FENCE_UNAVAILABLE}: {error}"),
         })

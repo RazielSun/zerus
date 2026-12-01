@@ -156,6 +156,56 @@ class ArchivePages(unittest.TestCase):
         r=self.command([str(HGS),'archives','--json']+(['--bounded'] if bounded else []),input=json.dumps(query or {}),capture_output=True,text=True,env=self.env,timeout=30)
         if fail:self.assertNotEqual(r.returncode,0,r.stdout);return r
         self.assertEqual(r.returncode,0,r.stderr);return json.loads(r.stdout)
+
+    @unittest.skipUnless(os.name == "posix", "private archive helper custody uses a Unix pipe")
+    def test_explicit_archive_page_waits_for_sqlite_contention(self):
+        from contextlib import closing, contextmanager
+
+        record = self.record(0)
+        self.refresh()
+        command = [str(HGS), "archives", "--json"]
+
+        @contextmanager
+        def held_database():
+            path = self.state / "archive-catalog-v1.sqlite3"
+            with closing(sqlite3.connect(path, isolation_level=None)) as db:
+                self.assertEqual(db.execute("PRAGMA journal_mode=DELETE").fetchone()[0], "delete")
+                db.execute("BEGIN EXCLUSIVE")
+                yield
+
+        with self.subTest(lock="released at 400 ms"):
+            listing = None
+            try:
+                with held_database():
+                    listing = subprocess.Popen(
+                        command, env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE, text=True, pass_fds=(self.custody.writer,),
+                    )
+                    try:
+                        stdout, stderr = listing.communicate("{}", timeout=.4)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    else:
+                        self.fail(f"Archive page returned while SQLite was held: {stderr or stdout}")
+                stdout, stderr = listing.communicate(timeout=5)
+                self.assertEqual(listing.returncode, 0, stderr)
+                page = json.loads(stdout)
+                self.assertEqual(page["total"], 1)
+                self.assertEqual([row["archive_id"] for row in page["sessions"]], [record["archive_id"]])
+            finally:
+                if listing is not None and listing.poll() is None:
+                    listing.kill()
+                    listing.communicate()
+
+        with self.subTest(lock="held through the deadline"), held_database():
+            started = time.monotonic()
+            result = self.command(
+                command + ["--bounded"], input="{}", env=self.env, capture_output=True, text=True, timeout=5,
+            )
+            self.assertEqual((result.returncode, result.stdout), (1, ""))
+            self.assertEqual(result.stderr.strip(), "hgs: archive metadata index: database is locked")
+            self.assertGreaterEqual(time.monotonic() - started, 1.8)
+
     @unittest.skipUnless(os.name=='posix','Private native worker exclusion uses flock')
     def test_cold_requests_report_unknown_and_a_detached_worker_publishes_ready_coverage(self):
         records=[self.record(i,100+i) for i in range(128)]

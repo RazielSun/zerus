@@ -1631,8 +1631,10 @@ reused after rebuilding it.
 A rebuildable `archive-catalog-v1.sqlite3` indexes metadata beside the durable
 state. Archive JSON files remain authoritative. A cold or stale page reports
 incomplete coverage and requests one coalesced detached metadata worker; retry
-the read after that worker publishes complete coverage. The worker keeps its
-directory iterator between slices of at most 64 entries, 32 MiB of bounded
+the read after that worker publishes complete coverage. An explicit archive page
+retries SQLite busy or locked reads every 20 ms within its existing two-second
+page deadline. If contention persists, it refuses without a page body. The worker
+keeps its directory iterator between slices of at most 64 entries, 32 MiB of bounded
 native input and a cooperative 25 ms budget. It reads each new, changed or
 damaged entry once for the search, identity and folder-reference projections.
 Unchanged entries use device/inode/size/mtime/ctime versions and validated compact
@@ -9289,9 +9291,11 @@ use. `hgs listing-index disable --json` remains an explicit kill switch;
 `enable --json` and `status --json` remain available for diagnostics. Existing
 disabled, malformed or unreadable policy is preserved. A coalesced background
 worker establishes coverage independently of automatic recovery policy. Ordinary
-unpaged listing retries publication races for up to two seconds, including first
-use. Each attempt observes the terminal and index again. Opening the index allows
-up to 100 ms for SQLite contention. Status distinguishes disabled,
+unpaged listing can wait for a cold or rebuilding display snapshot within its
+existing ten-second deadline. Shared fence and other publication races retain
+the two-second retry bound. Each attempt observes the terminal and index again.
+If coverage stays pending, the command refuses without a listing body. Opening
+the index allows up to 100 ms for SQLite contention. Status distinguishes disabled,
 building, ready and unavailable. macOS/Windows activation remains separate;
 their existing paths remain in use.
 

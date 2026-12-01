@@ -185,7 +185,7 @@ class ArchiveRestoreSource(pause.Harness):
 
     def ordinary_listing(self):
         return subprocess.run([str(pause.HGS), "ls", "--local", "--json"],
-                              env=self.env, capture_output=True, text=True, timeout=6)
+                              env=self.env, capture_output=True, text=True, timeout=12)
 
     def ready_listing(self):
         page = {}

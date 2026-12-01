@@ -89,7 +89,7 @@ pub(super) fn cut_write() -> Result<()> {
 
 /// The fixed keeper already owns its original writer. Ordinary I/O here
 /// would reacquire it or bypass the post-staging source/lifeline fence.
-fn refuse_picker_io() -> Result<()> {
+pub(super) fn refuse_picker_io() -> Result<()> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if effort::picker_entered() {
         return effort::picker_refuse("Ordinary storage I/O is forbidden in the original picker keeper".into());

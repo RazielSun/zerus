@@ -442,6 +442,54 @@ class ListingIndex(unittest.TestCase):
         self.assertEqual(command.returncode, 0, stderr)
         self.assertEqual(json.loads(stdout)["sessions"], [])
 
+    def test_ordinary_listing_uses_its_deadline_for_a_certified_rebuild(self):
+        from contextlib import closing, contextmanager
+        import sqlite3
+
+        record, _ = self.saved(1)
+        expected = [record["name"]]
+        self.ready()
+        self.assertEqual([row["name"] for row in self.complete()["sessions"]], expected)
+        cache = self.state / "listing-metadata"
+        command = [str(HGS), "ls", "--json", "--local", "--no-archives"]
+
+        @contextmanager
+        def held_rebuild():
+            with (cache / "writer.lock").open("rb") as gate:
+                fcntl.flock(gate, fcntl.LOCK_EX)
+                with closing(sqlite3.connect(cache / "certified/index.sqlite3")) as db, db:
+                    db.execute("UPDATE meta SET generation=0,ready=0 WHERE id=1")
+                yield
+
+        with self.subTest(publisher="released after the short retry budget"):
+            listing = None
+            try:
+                with held_rebuild():
+                    listing = subprocess.Popen(
+                        command, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                    try:
+                        stdout, stderr = listing.communicate(timeout=2.6)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    else:
+                        self.fail(f"Listing returned during the held rebuild: {stderr or stdout}")
+                stdout, stderr = listing.communicate(timeout=12)
+                self.assertEqual(listing.returncode, 0, stderr)
+                self.assertEqual([row["name"] for row in json.loads(stdout)["sessions"]], expected)
+            finally:
+                if listing is not None and listing.poll() is None:
+                    listing.kill()
+                    listing.communicate()
+
+        with self.subTest(publisher="held through the deadline"), held_rebuild():
+            started = time.monotonic()
+            result = subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=13)
+            self.assertEqual((result.returncode, result.stdout), (1, ""))
+            self.assertEqual(result.stderr.strip(), "hgs: Listing metadata is still rebuilding")
+            self.assertGreaterEqual(time.monotonic() - started, 9.8)
+
     def test_ordinary_listing_keeps_the_shared_fence_identity_at_the_retry_boundary(self):
         from contextlib import contextmanager
 

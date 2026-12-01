@@ -39,6 +39,7 @@ use store::Store;
 #[derive(Debug)]
 enum PublicationPending {
     Listing(&'static str),
+    Rebuilding(&'static str),
     SharedFence(&'static str),
 }
 
@@ -47,7 +48,7 @@ const SHARED_FENCE_UNAVAILABLE: &str = "Shared listing write fence is unavailabl
 impl std::fmt::Display for PublicationPending {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Listing(reason) => f.write_str(reason),
+            Self::Listing(reason) | Self::Rebuilding(reason) => f.write_str(reason),
             Self::SharedFence(reason) => write!(f, "{SHARED_FENCE_UNAVAILABLE}: {reason}"),
         }
     }
@@ -56,11 +57,24 @@ impl std::fmt::Display for PublicationPending {
 impl std::error::Error for PublicationPending {}
 
 fn sqlite_busy(error: &anyhow::Error) -> bool {
+    error.downcast_ref().is_some_and(sqlite_contended)
+}
+
+pub(super) fn sqlite_contended(error: &rusqlite::Error) -> bool {
     matches!(
-        error.downcast_ref::<rusqlite::Error>(),
-        Some(rusqlite::Error::SqliteFailure(code, _))
+        error,
+        rusqlite::Error::SqliteFailure(code, _)
             if matches!(code.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
     )
+}
+
+pub(super) fn wait_for_publication(until: Instant) -> bool {
+    const BACKOFF: Duration = Duration::from_millis(20);
+    if Instant::now() + BACKOFF >= until {
+        return false;
+    }
+    std::thread::sleep(BACKOFF);
+    Instant::now() < until
 }
 
 pub(crate) fn publication_pending(error: &anyhow::Error) -> bool {
