@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hook_caller_fixtures
 import codex_refusal_artifacts
+import input_listing_custody
 import json
 import os
 from pathlib import Path
@@ -138,7 +139,11 @@ finally:
 class InputTransport(unittest.TestCase):
     def setUp(self, *, agent_name="agent.py", root=None):
         # A caller with its own teardown gate can supply a manually managed root.
-        self.temp = tempfile.TemporaryDirectory(prefix="hgs-input-") if root is None else None
+        owns_listing = sys.platform == "linux" and root is None
+        self.temp = tempfile.TemporaryDirectory(prefix="hgs-input-") if root is None and not owns_listing else None
+        if owns_listing:
+            # A finalizer must not remove this home after a failed exit proof.
+            root = Path(tempfile.mkdtemp(prefix="hgs-input-")).resolve()
         self.root = Path(self.temp.name) if self.temp is not None else root
         self.bin = self.root / ".local/bin"
         self.bin.mkdir(parents=True)
@@ -154,6 +159,10 @@ class InputTransport(unittest.TestCase):
         self.env.pop('NO_COLOR', None)
         if self._testMethodName.startswith('test_no_color_'):
             self.env['NO_COLOR'] = '1'
+        self._listing_worker = None
+        if owns_listing:
+            self._listing_worker = input_listing_custody.ListingWorker(HGS, self.state, self.env)
+            self.addCleanup(self._listing_worker.close)
         (self.bin / "hgs").symlink_to(HGS)
         self.script("tmux", '#!/bin/sh\nexec ' + TMUX + ' -S "' + str(self.socket) + '" -f /dev/null "$@"\n')
         agent = self.root / agent_name
@@ -179,6 +188,18 @@ class InputTransport(unittest.TestCase):
         self.write_record()
 
     def tearDown(self):
+        # Some native fixtures borrow only tearDown. Their own setUp and
+        # private home lifecycle do not borrow the InputTransport worker.
+        worker = getattr(self, "_listing_worker", None)
+        try:
+            if worker is not None:
+                worker.settle()
+            InputTransport._remove_fixture(self)
+        finally:
+            if worker is not None:
+                worker.release()
+
+    def _remove_fixture(self):
         hook_error = None
         if path := getattr(self, "native_hook_socket", None):
             import hook_caller_fixtures
@@ -200,12 +221,12 @@ class InputTransport(unittest.TestCase):
                 break
             time.sleep(.02)
         self.assertFalse(pids, 'owned fixture panes survived tmux shutdown')
+        if hook_error: raise hook_error
         codex_refusal_artifacts.preserve(self.root, self.id(), REPO / "artifacts/test-results/python")
         if self.temp is not None:
             self.temp.cleanup()
         else:
             shutil.rmtree(self.root)
-        if hook_error: raise hook_error
 
     def script(self, name, value):
         path = self.bin / name
