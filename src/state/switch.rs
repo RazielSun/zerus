@@ -195,7 +195,7 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     if target != *name && (live()?.contains_key(&target) || storage::label_taken(&target)) {
         return Err(format!("{target}: a live or saved session already uses this name; choose another name"));
     }
-    {
+    let restored = {
         let _guard = lock(None)?;
         let current = read(name)?;
         original.check(&current)?;
@@ -203,16 +203,24 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
         // saved binding. Sample both under the same lock used to launch it.
         let snapshot = live()?;
         let live_pane = terminal_live(&snapshot, &current)?;
-        if !fork::confirmed_conversation(&current, live_pane) {
+        let restored = if fork::confirmed_conversation(&current, live_pane) {
+            None
+        } else if request.keep && moving.is_some() && live_pane
+            && !string(&current, "restore_archive_id").is_empty()
+            && resume_input::pending(&current)
+        {
+            Some(fork::RestoredSource::capture(&current, &record)?)
+        } else {
             return Err(format!("{name}: wait for a confirmed conversation before switching"));
-        }
+        };
         if moving.is_some() {
-            fork::switch_preflight(&current, &snapshot, live_pane)?;
+            fork::switch_preflight(&current, &snapshot, live_pane, restored.as_ref())?;
         }
         if target != *name && (snapshot.contains_key(&target) || storage::label_taken(&target)) {
             return Err(format!("{target}: a live or saved session already uses this name; choose another name"));
         }
-    }
+        restored
+    };
     if request.dry {
         println!("hgs: would switch {name} to {target}{}{}", if moving.is_some() { " with its conversation" } else { "" },
                  if request.keep { "" } else { " and archive it" });
@@ -254,7 +262,9 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
             archive.as_deref(),
             string(&record, "run_id"),
             string(&record, "conversation_id"),
-            fork::Switch { account, project: &project_placement, transfer: prepared },
+            fork::Switch {
+                account, project: &project_placement, transfer: prepared, restored: restored.as_ref(),
+            },
         ).map_err(fail)?;
         println!("hgs: switched {name} to {started} with its conversation");
         return Ok(0);

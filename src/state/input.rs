@@ -296,13 +296,26 @@ pub(super) fn checked_fork(name: &str, run_id: &str, conversation_id: &str) -> R
 /// Apply the same receipt and terminal gates to the caller's selected source
 /// without persisting acceptance during a read-only preflight.
 pub(super) fn observe_fork(record: &Value) -> Result<Value> {
+    observe_fork_input(record, InputAdmission::Fork)
+}
+
+/// The caller must independently verify the exact archive restore. The
+/// pending-resume branch in the input gate runs the native readiness proof.
+pub(super) fn observe_restored_switch(record: &Value) -> Result<Value> {
+    if !resume_input::pending(record) {
+        return Err("The restored conversation is no longer waiting for confirmation".into());
+    }
+    observe_fork_input(record, InputAdmission::Working)
+}
+
+fn observe_fork_input(record: &Value, admission: InputAdmission) -> Result<Value> {
     let mut observed = record.clone();
     acceptance::reconcile_observed(&mut observed)?;
     checked_bound_record_gate(
         observed,
         string(record, "run_id"),
         string(record, "conversation_id"),
-        InputAdmission::Fork,
+        admission,
         &mut ProcessCheck::Legacy,
     )
     .map_err(Gate::reason)
