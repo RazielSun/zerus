@@ -440,19 +440,25 @@ pub(super) fn manual(name: &str, dry: bool) -> Result<i32> { manual_scoped(name,
 /// (`hgs switch` names it in the new session's first message).
 /// Its folder stays in use by the switch's new session, so archive cleanup
 /// does not run for it; that session's own archive or end applies the rules.
-pub(super) fn manual_id(name: &str, scope: &session_action::Scope) -> Result<String> {
-    archive_stopped(name, false, Some(scope), false)?
+#[cfg(target_os = "linux")]
+pub(super) fn manual_id(
+    name: &str, scope: &session_action::Scope, admit: impl FnOnce(&Value) -> Result<()>,
+) -> Result<String> {
+    archive_stopped(name, false, Some(scope), false, admit)?
         .ok_or_else(|| format!("{name}: the archive was not written"))
 }
 
 pub(super) fn manual_scoped(name: &str, dry: bool, scope: Option<&session_action::Scope>) -> Result<i32> {
-    if let Some(id) = archive_stopped(name, dry, scope, true)? {
+    if let Some(id) = archive_stopped(name, dry, scope, true, |_| Ok(()))? {
         if scope.is_none() {println!("hgs: archived {name} ({id})");}
     }
     Ok(0)
 }
 
-fn archive_stopped(name: &str, dry: bool, scope: Option<&session_action::Scope>, cleanup: bool) -> Result<Option<String>> {
+fn archive_stopped(
+    name: &str, dry: bool, scope: Option<&session_action::Scope>, cleanup: bool,
+    admit: impl FnOnce(&Value) -> Result<()>,
+) -> Result<Option<String>> {
     let _guard = lock(None)?;
     let mut record = read(name)?;
     // The session's own terminal (P3b), not another under its label.
@@ -472,6 +478,7 @@ fn archive_stopped(name: &str, dry: bool, scope: Option<&session_action::Scope>,
         println!("hgs: would archive {name}");
         return Ok(None);
     }
+    admit(&record)?;
     record["completion_source"] = json!("manual_archive");
     record["completion_reason"] = json!("user_archived");
     if let Some(scope)=scope {scope.changing();}

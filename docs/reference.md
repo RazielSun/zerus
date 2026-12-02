@@ -3696,9 +3696,13 @@ another signed-in account when there is one. An agent without listed accounts
 uses its default account. Only an account Zerus has read as signed out is marked
 and cannot be chosen. The CLI is `hgs [@host] switch SESSION
 --agent claude|codex|kimi [--account ID] [-n TAG] [--keep] [--expected-run-id
-RUN] [--expected-conversation-id ID]`. Unless `--keep`, the session is first
-stopped with the ordinary bounded pause (a busy agent refuses it and keeps running, and nothing changes) and
-archived. The new session then starts in the same folder through the ordinary
+RUN] [--expected-conversation-id ID]`. Archive original requires a continued
+Linux Codex conversation. The target starts separately, using a staging tag
+if needed. Verified Ready allows the original to be paused and archived and
+the target to take the requested name. Failed or unconfirmed startup keeps
+the original. Other switches can use Keep.
+
+A study prompt starts the new session in the same folder through the ordinary
 launch, `hgs AGENT DIR -n TAG [--account ID] -d -- PROMPT`, so its account,
 permissions and model defaults apply as for any launch. Its first message names
 the previous session, agent, account and model and tells it to study what that
@@ -3706,12 +3710,12 @@ agent did: its last messages with `hgs inspect SESSION [--archive ID] | jq
 '.message_events[] | {type, detail}'`, its native transcript file, and `git
 status` and `git log`, then summarise the state and continue. A name another
 live or saved session uses is refused before anything changes; a new session of
-the same agent may take the archived session's name. If the launch fails after
+the same agent may take the archived session's name. If handoff fails after
 archiving, the error names the archive to restore (`hgs resume SESSION
 --archive ID`).
 
 Another account of the same Claude or Codex session continues the conversation
-itself, with no first message. After the pause and archive, the conversation
+itself, with no first message. Before launching the target, the conversation
 file is copied into that account's profile where its agent looks for it
 (Claude's project folder of the session's folder, Codex's dated `sessions`
 folder). The source is only read and checked unchanged; an identical copy there
@@ -3719,10 +3723,9 @@ is reused and a different one refuses. A native fork then starts there with the
 session's own recipe (model, permissions and folder stay) and the other
 account, named as `hgs fork` names it, and its Activity shows the earlier
 history as for any fork. The CLI reports `hgs: switched SESSION to TARGET with
-its conversation`. A missing or unlocatable source conversation found during
+its conversation`. For Keep, a missing or unlocatable conversation found during
 preflight falls back to the prompt launch above, and the CLI says why. Unsafe files, conflicting
-copies and changes after preflight refuse; after archiving the error names the
-original archive to restore. Validation and copying stream at most 256 MiB per
+copies and changes after preflight refuse. Validation and copying stream at most 256 MiB per
 file within a ten-second operation deadline, with no-follow regular-file checks.
 Publication never replaces a destination that appears meanwhile. Kimi accounts
 use the prompt. The session's own account is refused before anything changes.

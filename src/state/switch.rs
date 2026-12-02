@@ -3,7 +3,7 @@
 //! session continues the very conversation: a copy in that account's profile,
 //! forked natively there. Otherwise the ordinary launch starts it in the same
 //! folder, and its first message tells it to study what the previous agent
-//! did. The previous session is archived first, unless `--keep`.
+//! did. A continued Linux Codex Switch can archive the source after target readiness.
 //! See docs/superpowers/specs/2026-11-28-session-switch-design.md.
 use super::*;
 use std::process::Command;
@@ -218,6 +218,12 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
         if moving.is_some() {
             fork::switch_preflight(&current, &snapshot, live_pane, restored.as_ref())?;
         }
+        if !request.keep {
+            if !cfg!(target_os = "linux") || request.agent != "codex" || moving.is_none() {
+                return Err("Archive original requires a verified continued Codex launch on Linux. Use Switch with Keep.".into());
+            }
+            archivable(&current, live_pane)?;
+        }
         if target != *name && (snapshot.contains_key(&target) || storage::label_taken(&target)) {
             return Err(format!("{target}: a live or saved session already uses this name; choose another name"));
         }
@@ -231,10 +237,15 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     if let Some(reason) = unmovable {
         println!("hgs: the conversation cannot move to the other account ({reason}); the new session studies it instead");
     }
-    let project_placement = crate::swarm::SwitchProject::capture(&config, name, &target, &record);
-    // Archived first: the new session names the archive and may take the
-    // same name. A busy agent refuses the ordinary pause and keeps running.
-    let archive = if request.keep {
+    let (stage_tag, stage) = if !request.keep && target == *name {
+        let tag = format!("switch-{}", storage::label_key(string(&record, "run_id")));
+        let stage = fork::choose_name(name, Some(&tag), &Default::default())?;
+        (tag, stage)
+    } else {
+        (tag, target.clone())
+    };
+    let project_placement = crate::swarm::SwitchProject::capture(&config, name, &stage, &record);
+    {
         let _guard = lock(None)?;
         let current = read(name)?;
         original.check(&current)?;
@@ -243,53 +254,51 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
                 "{name}: wait for background work to finish before switching"
             ));
         }
-        None
-    } else {
-        if terminal_live(&live()?, &record)? {
-            lifecycle::pause_scoped(std::slice::from_ref(name), false, Some(&original))?;
-            println!("hgs: paused {name}");
-        }
-        Some(archive::manual_id(name, &original)?)
-    };
-    // Every failure from here on names the archive to restore.
-    let restore = archive
-        .as_ref()
-        .map(|id| format!("; {name} is archived as {id}: restore it with hgs resume '{name}' --archive {id}"))
-        .unwrap_or_default();
-    let fail = |error: String| format!("{target} did not start: {error}{restore}");
+    }
+    let fail = |error: String| format!("{stage} did not start: {error}");
     if let Some((prepared, account)) = &moving {
         let started = fork::start_in_account(
             name,
-            &tag,
-            archive.as_deref(),
+            &stage_tag,
+            None,
             string(&record, "run_id"),
             string(&record, "conversation_id"),
             fork::Switch {
                 account, project: &project_placement, transfer: prepared, restored: restored.as_ref(),
+                archive_stage: (!request.keep).then_some((stage.as_str(), &original)),
             },
         ).map_err(fail)?;
         #[cfg(target_os = "linux")]
-        if let Some(target) = started.target {
-            match target.observe() {
-                startup::Outcome::Ready => {}
+        if let Some(staged) = started.target {
+            match staged.observe() {
+                startup::Outcome::Ready(ready) => {
+                    if !request.keep {
+                        let copied = started.copied.as_ref().ok_or("Switch copy proof is unavailable")?;
+                        let archive = finish_archive(name, &original, &target, staged, &ready, prepared, copied)?;
+                        println!("hgs: archived {name} ({archive})");
+                    }
+                }
                 startup::Outcome::Exited(exit) => {
-                    return Err(format!("{} exited before Codex was ready ({exit}); original {name} was kept", target.name));
+                    return Err(format!("{} exited before Codex was ready ({exit}); original {name} was kept", staged.name));
                 }
                 startup::Outcome::Unknown => {
-                    eprintln!("hgs: {} startup unconfirmed for run {}; check Terminal before trying again. Original {name} was kept.", target.name, target.run);
+                    eprintln!("hgs: {} startup unconfirmed for run {}; check Terminal before trying again. Original {name} was kept.", staged.name, staged.run);
                     return Ok(zerus_client_core::actions::SWITCH_STARTUP_UNKNOWN);
                 }
             }
         }
-        println!("hgs: switched {name} to {} with its conversation", started.name);
+        else if !request.keep {
+            return Err("Target readiness is unavailable; the original was kept".into());
+        }
+        println!("hgs: switched {name} to {} with its conversation", if request.keep { &started.name } else { &target });
         return Ok(0);
     }
     let label = crate::accounts::label(&config, &previous_account).unwrap_or(previous_account);
-    let text = prompt(&record, &label, archive.as_deref());
+    let text = prompt(&record, &label, None);
     let executable = std::env::current_exe().map_err(|e| fail(e.to_string()))?;
     let mut launch = Command::new(executable);
     // --new: a name held meanwhile refuses; it never attaches or resumes.
-    launch.args([request.agent.as_str(), directory.as_str(), "--new", "-n", tag.as_str()]);
+    launch.args([request.agent.as_str(), directory.as_str(), "--new", "-n", stage_tag.as_str()]);
     launch.env(crate::swarm::SWITCH_PROJECT_ENV, project_placement.encode());
     if let Some(account) = &request.account {
         launch.args(["--account", account.as_str()]);
@@ -305,6 +314,59 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     }
     println!("hgs: switched {name} to {launched}");
     Ok(0)
+}
+
+fn archivable(record: &Value, live_pane: bool) -> Result<()> {
+    if supervisor::owned_pending(record)
+        || record.get("clear_context_request").is_some()
+        || clear_context::awaiting_start(record)
+        || clear_context::cleanup_pending(record)
+    {
+        return Err("The original has unfinished native work or Clear. Wait before switching with Archive original.".into());
+    }
+    if live_pane {
+        if codex_tasks::unresolved(record) || input_queue::codex_waiting(record)? {
+            return Err("The original has queued or unresolved Codex work. Wait before switching with Archive original.".into());
+        }
+        input::checked_terminal(record, true)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn finish_archive(name: &str, original: &session_action::Scope, final_name: &str,
+    mut staged: startup::Target, ready: &startup::Ready, prepared: &transfer::Prepared,
+    copied: &transfer::Copy) -> Result<String> {
+    let pending = |error: String| format!("{error}; check original {name} and staged target {}", staged.name);
+    let check = |current: &Value| {
+        let snapshot = live()?;
+        let live_pane = terminal_live(&snapshot, current)?;
+        fork::switch_preflight(current, &snapshot, live_pane, None)?;
+        copied.verify_source(prepared, current)?;
+        staged.recheck(ready)?;
+        archivable(current, live_pane)
+    };
+    let live_source = (|| {
+        let _guard = lock(None)?;
+        let current = read(name)?;
+        original.check(&current)?;
+        terminal_live(&live()?, &current)
+    })().map_err(&pending)?;
+    if live_source {
+        lifecycle::pause_scoped_checked(&[name.into()], false, Some(original), check).map_err(&pending)?;
+        println!("hgs: paused {name}");
+    }
+    let id = archive::manual_id(name, original, check).map_err(pending)?;
+    let stage_name = staged.name.clone();
+    let recover = |error: String| format!("{error}; original {name} is archived as {id}; check staged target {stage_name} or {final_name}");
+    original.check_base(&archive::read_archive(name, &id).map_err(&recover)?).map_err(&recover)?;
+    if staged.name != final_name {
+        let scope = session_action::Scope::for_record(&staged.recheck(ready).map_err(&recover)?);
+        rename::dispatch_scoped(&[stage_name.clone(), final_name.into()], false, Some(&scope)).map_err(&recover)?;
+        staged.name = final_name.into();
+    }
+    staged.recheck(ready).map_err(recover)?;
+    Ok(id)
 }
 
 #[cfg(test)]

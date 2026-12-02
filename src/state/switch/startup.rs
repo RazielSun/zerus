@@ -20,7 +20,7 @@ pub(in crate::state) struct Target {
 }
 
 pub(super) enum Outcome {
-    Ready,
+    Ready(Box<Ready>),
     Exited(String),
     Unknown,
 }
@@ -34,16 +34,28 @@ impl Target {
                     return Outcome::Exited(exit);
                 }
                 let probe = until.min(Instant::now() + PROBE);
-                if ready(&record, probe).is_some()
-                    && self.record().as_ref() == Some(&record)
-                    && Instant::now() < probe
-                {
-                    return Outcome::Ready;
+                if let Some(proof) = ready(&record, probe) {
+                    if self.record().as_ref() == Some(&record) && Instant::now() < probe {
+                        return Outcome::Ready(Box::new(proof));
+                    }
                 }
             }
             std::thread::sleep(POLL.min(until.saturating_duration_since(Instant::now())));
         }
         Outcome::Unknown
+    }
+
+    pub(super) fn recheck(&self, expected: &Ready) -> Result<Value> {
+        let changed = || format!("{}: staged Codex target is no longer verifiably ready", self.name);
+        let until = Instant::now() + PROBE;
+        let record = self.record().ok_or_else(changed)?;
+        if ready(&record, until).as_ref() != Some(expected)
+            || self.record().as_ref() != Some(&record)
+            || Instant::now() >= until
+        {
+            return Err(changed());
+        }
+        Ok(record)
     }
 
     fn record(&self) -> Option<Value> {
@@ -94,7 +106,14 @@ fn supervised_exit(record: &Value) -> Option<String> {
         .map(|code| format!("exit code {code}"))
 }
 
-fn ready(record: &Value, until: Instant) -> Option<()> {
+#[derive(PartialEq, Eq)]
+pub(super) struct Ready {
+    pin: process_index::pins::Pin,
+    pane: String,
+    rollout: Rollout,
+}
+
+fn ready(record: &Value, until: Instant) -> Option<Ready> {
     let conversation = string(record, "conversation_id");
     let provisional = if conversation.is_empty() {
         resume_input::fork_pending(record) && input::first_message_candidate(record)
@@ -141,7 +160,10 @@ fn ready(record: &Value, until: Instant) -> Option<()> {
     }
     empty_composer(record, until)?;
     owned()?;
-    (rollout(record, pin.child.pid, until)? == first && Instant::now() < until).then_some(())
+    if rollout(record, pin.child.pid, until)? != first || Instant::now() >= until {
+        return None;
+    }
+    Some(Ready { pin, pane: string(record, "pane").into(), rollout: first })
 }
 
 #[derive(PartialEq, Eq)]
