@@ -9,6 +9,8 @@ use super::*;
 use std::process::Command;
 
 pub(super) mod transfer;
+#[cfg(target_os = "linux")]
+pub(super) mod startup;
 
 const USAGE: &str =
     "usage: hgs switch <session> --agent claude|codex|kimi [--account ID] [-n TAG] [--keep] [--expected-run-id RUN] [--expected-conversation-id ID]";
@@ -266,7 +268,20 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
                 account, project: &project_placement, transfer: prepared, restored: restored.as_ref(),
             },
         ).map_err(fail)?;
-        println!("hgs: switched {name} to {started} with its conversation");
+        #[cfg(target_os = "linux")]
+        if let Some(target) = started.target {
+            match target.observe() {
+                startup::Outcome::Ready => {}
+                startup::Outcome::Exited(exit) => {
+                    return Err(format!("{} exited before Codex was ready ({exit}); original {name} was kept", target.name));
+                }
+                startup::Outcome::Unknown => {
+                    eprintln!("hgs: {} startup unconfirmed for run {}; check Terminal before trying again. Original {name} was kept.", target.name, target.run);
+                    return Ok(zerus_client_core::actions::SWITCH_STARTUP_UNKNOWN);
+                }
+            }
+        }
+        println!("hgs: switched {name} to {} with its conversation", started.name);
         return Ok(0);
     }
     let label = crate::accounts::label(&config, &previous_account).unwrap_or(previous_account);

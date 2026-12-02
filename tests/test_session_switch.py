@@ -407,6 +407,61 @@ TRANSFER_AGENT = test_fork.AGENT.replace(
     'existing = home / "history" / ((fork_parent or sid) + ".jsonl")', _FROM_PROFILE)
 assert TRANSFER_AGENT != test_fork.AGENT
 
+# Codex's Linux Keep Switch proof needs a native foreground process whose
+# actual descriptor holds the new rollout. Keep the existing hook fake for
+# all other cases, and exec in place so the supervisor keeps the original PID.
+TRANSFER_AGENT = TRANSFER_AGENT.replace(
+    'event("SessionStart")\nfor line in sys.stdin:',
+    r'''if sys.platform == "linux" and agent == "codex" and fork_parent:
+    holder = home / "switch-native/codex"
+    mode_file = home / "switch-target-mode"
+    mode = mode_file.read_text() if mode_file.exists() else "confirmed"
+    if mode == "exit":
+        sys.exit(7)
+    rollout = existing.with_name("rollout-" + sid + ".jsonl")
+    rollout.write_text(json.dumps(dict(type="session_meta", context=context,
+        payload=dict(id=sid, forked_from_id=fork_parent, source="cli", cwd=os.getcwd()))) + "\n")
+    if mode == "deferred":
+        (home / "switch-rollout-written").touch()
+        until = time.monotonic() + 8
+        while not (home / "switch-release-composer").exists():
+            if time.monotonic() >= until:
+                sys.exit(8)
+            time.sleep(0.01)
+    if mode == "confirmed":
+        event("SessionStart", transcript_path=str(rollout))
+    os.execv(holder, [str(holder), str(rollout), mode, str(home / ("switch-input-" + sid))])
+event("SessionStart")
+for line in sys.stdin:''')
+
+_SWITCH_NATIVE = r"""
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <termios.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    if (argc != 4) return 2;
+    if (strcmp(argv[2], "unowned") != 0 && open(argv[1], O_RDONLY) < 0) return 3;
+    struct termios mode;
+    if (tcgetattr(0, &mode) != 0) return 4;
+    cfmakeraw(&mode);
+    if (tcsetattr(0, TCSANOW, &mode) != 0) return 5;
+    fputs("\033[?2004h\033[2J\033[H› ", stdout);
+    fflush(stdout);
+    char bytes[256];
+    ssize_t size;
+    while ((size = read(0, bytes, sizeof(bytes))) > 0) {
+        int file = open(argv[3], O_WRONLY | O_APPEND | O_CREAT, 0600);
+        if (file < 0) return 6;
+        if (write(file, bytes, (size_t)size) != size) return 7;
+        close(file);
+    }
+    return 0;
+}
+"""
+
 
 class Transfer(SwitchFixture):
     """Another account of the same agent continues the very conversation."""
@@ -419,10 +474,82 @@ class Transfer(SwitchFixture):
         finally:
             test_pause.AGENT = original
         self.env['HOME'] = str(self.root)
+        if sys.platform == 'linux':
+            holder = self.root / 'switch-native'
+            holder.mkdir()
+            source = holder / 'fixture.c'
+            source.write_text(_SWITCH_NATIVE)
+            subprocess.run(['cc', str(source), '-o', str(holder / 'codex')],
+                           check=True, capture_output=True, timeout=30)
 
     def accounts(self, agent, ids=('work', 'next')):
         for account in ids:
             self.hgs('account', 'add', account, '--provider', agent)
+
+    @unittest.skipUnless(sys.platform == 'linux', 'uses the Linux original Codex process proof')
+    def test_keep_switch_reports_exact_codex_target_startup_without_model_input(self):
+        self.accounts('codex')
+        source = self.start('codex', 'startup-source', '--account', 'work')
+        original = self.binding(source)
+        source_file = self.binding_file(original)
+        rollout = Path(original['transcript'])
+        before, history = source_file.read_bytes(), rollout.read_bytes()
+        for mode, code in [('deferred', 0), ('exit', 1), ('unowned', 75)]:
+            with self.subTest(mode=mode):
+                tag = 'startup-' + mode
+                target = 'codex/p/' + tag
+                (self.root / 'switch-target-mode').write_text(mode)
+                flags = ('--agent', 'codex', '--account', 'next', '-n', tag, '--keep',
+                         '--expected-run-id', original['run_id'],
+                         '--expected-conversation-id', original['conversation_id'])
+                if mode == 'deferred':
+                    command = [str(test_pause.HGS), 'switch', source, *flags]
+                    with subprocess.Popen(command, env=self.env, stdout=subprocess.PIPE,
+                                          stderr=subprocess.PIPE, text=True) as process:
+                        try:
+                            self.wait((self.root / 'switch-rollout-written').exists)
+                            self.assertIsNone(process.poll(), 'Switch returned before the composer opened')
+                            (self.root / 'switch-release-composer').touch()
+                            stdout, stderr = process.communicate(timeout=10)
+                            self.assertEqual(process.returncode, code, stdout + stderr)
+                            result = subprocess.CompletedProcess(command, code, stdout, stderr)
+                        finally:
+                            (self.root / 'switch-release-composer').touch()
+                            if process.poll() is None:
+                                process.kill()
+                                process.communicate(timeout=5)
+                else:
+                    result = self.switch(source, *flags, rc=code)
+                current = self.binding(target)
+                self.assertEqual(current['fork_parent_id'], original['conversation_id'])
+                self.assertEqual(current['account_id'], 'next')
+                self.assertNotEqual(current['run_id'], original['run_id'])
+                self.assertNotEqual(current['session_id'], original['session_id'])
+                if mode == 'deferred':
+                    self.assertIn('with its conversation', result.stdout)
+                    self.assertFalse(current.get('conversation_id'))
+                    rollouts = list((self.root / 'cfg/accounts/next/sessions').rglob('rollout-*.jsonl'))
+                    child = [json.loads(path.read_text())['payload'] for path in rollouts if path.name != rollout.name]
+                    self.assertEqual(len(child), 1)
+                    self.assertEqual(child[0]['forked_from_id'], original['conversation_id'])
+                elif mode == 'exit':
+                    self.assertNotIn('hgs: switched', result.stdout)
+                    self.assertIn('exited before Codex was ready (exit code 7)', result.stderr)
+                    self.assertEqual(current['completion_source'], 'supervisor')
+                    self.assertEqual(current['exit_code'], 7)
+                else:
+                    self.assertNotIn('hgs: switched', result.stdout)
+                    self.assertIn('startup unconfirmed for run ' + current['run_id'], result.stderr)
+                    launches = self.launches('codex')
+                    self.assertIn('already uses this name', self.switch(source, *flags, rc=1).stderr)
+                    self.assertEqual(self.launches('codex'), launches)
+                    self.assertEqual(self.binding(target)['run_id'], current['run_id'])
+                if mode != 'deferred':
+                    self.assertIn(f'original {source} was kept'.lower(), result.stderr.lower())
+                self.assertEqual(source_file.read_bytes(), before)
+                self.assertEqual(rollout.read_bytes(), history)
+                self.assertEqual(self.archives(), {})
+                self.assertFalse(list(self.root.glob('switch-input-*')))
 
     def check_continued_project(self, keep):
         self.accounts('codex')
