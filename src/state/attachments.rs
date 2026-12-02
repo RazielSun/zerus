@@ -159,6 +159,39 @@ fn message_text(receipt: &Value) -> String {
     }
     text.trim().to_owned()
 }
+
+fn direct_claude_message(message: &mut Value, receipt: &Value, record: &Value, agent: &str) {
+    let run = string(receipt, "run_id");
+    let conversation = string(receipt, "conversation_id");
+    if !agent.is_empty()
+        || receipt["transport"] != "terminal"
+        || receipt["first_message"] == true
+        || !string(receipt, "origin").is_empty()
+        || run.is_empty()
+        || conversation.is_empty()
+        || receipt["conversation_id"] != record["conversation_id"]
+    {
+        return;
+    }
+
+    message["claude_terminal"] = json!(true);
+    message["run_id"] = json!(run);
+    message["conversation_id"] = json!(conversation);
+    let native = &receipt["native_input"];
+    let uuid = string(native, "uuid");
+    let prompt = string(native, "prompt_id");
+    // The terminal sender records this pair only for the typed Claude row it
+    // witnessed. Older originals can have that proof without a graph binding.
+    let delivery_binding = &receipt["delivery_binding"];
+    if receipt["native"] == "transcript"
+        && (delivery_binding.is_null() || delivery_binding["provider"] == "claude")
+        && receipt_index::claude_prompt_uuid(uuid)
+        && receipt_index::claude_prompt_uuid(prompt)
+    {
+        message["claude_native_input"] = json!({"uuid": uuid, "prompt_id": prompt});
+    }
+}
+
 fn projected_page(record:&Value,agent:&str,cursor:&str,limit:usize)->Result<(Value,Value)> {
     let (catalog,mut page)=receipt_index::page(record,agent,cursor,limit)?;
     let mut messages=Vec::new();
@@ -216,6 +249,8 @@ fn projected_page(record:&Value,agent:&str,cursor:&str,limit:usize)->Result<(Val
                 message["conversation_id"] = receipt["conversation_id"].clone();
                 message["run_id"] = receipt["run_id"].clone();
             }
+        } else if record["agent"] == "claude" {
+            direct_claude_message(&mut message, &receipt, record, agent);
         }
         if record["backend"] == "dsh" && receipt["dsh_outbox"].is_object() {
             message["dsh_outbox"] = json!(true);

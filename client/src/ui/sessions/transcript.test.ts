@@ -42,6 +42,93 @@ it("displays inherited Codex prompts and keeps a reused native ID scoped to its 
       { kind: "agent", body: "Child reply" }]);
 });
 
+describe("direct Claude attachments", () => {
+  const scope = { run_id: "run-1", conversation_id: "conversation-1" };
+  const caption = "Review [Image #1] and [File #2]";
+  const raw = 'Review [Image #1] (Inspect the attached image at "/fixture/image.png") and [File #2]…';
+  const id = (n: number) => `12800000-2000-4000-8000-${String(n).padStart(12, "0")}`;
+  const send = (seq: number) => {
+    const request = id(seq), uuid = id(seq + 10), prompt_id = id(seq + 20);
+    const files = [
+      { request_id: request, index: 0, name: "image.png", mime: "image/png", bytes: 68, reference: "[Image #1]" },
+      { request_id: request, index: 1, name: "note.txt", mime: "text/plain", bytes: 12, reference: "[File #2]" },
+    ];
+    const receipt = {
+      ...scope, type: "UserPromptSubmit", source: "hgs_delivery", message_id: request,
+      claude_terminal: true, claude_native_input: { uuid, prompt_id }, at: 100 + seq * 10,
+      detail: caption, submitted_text: `${raw} private terminal suffix`, attachments: files,
+    };
+    const hook = {
+      ...scope, type: "UserPromptSubmit", seq, at: receipt.at + 1, detail: raw,
+      message_text_truncated: true, claude_prompt_id: prompt_id,
+    };
+    const body = {
+      ...scope, type: "UserMessageBody", source: "claude_transcript", message_id: uuid,
+      claude_prompt_id: prompt_id, detail: raw, at: hook.at,
+    };
+    const row = local("sent", false, {
+      ...scope, id: request, message_id: request, text: caption, attachments: files,
+      submitted_at: receipt.at, submitted_text: receipt.submitted_text,
+    });
+    return { receipt, hook, body, row, files };
+  };
+  const first = send(1), second = send(2);
+  const summary = (sends: ReturnType<typeof send>[]) => ({
+    ...scope, attachment_messages: sends.map(send => send.receipt), user_message_bodies: sends.map(send => send.body),
+  });
+
+  it("uses the original file indexes on the single native row in live and reopened Activity", () => {
+    const hooks = [first.hook, second.hook], locals = [first.row, second.row];
+    const detail = summary([first, second]);
+    const live = createTranscriptProjection();
+    live.build(hooks, scope, locals);
+    expect(live.build(hooks, { ...detail, user_message_bodies: [] }, locals)).toHaveLength(4);
+    const expected = [first, second].map(({ hook, files }) => ({
+      id: `s${hook.seq}`, body: caption, receipt: "Sent",
+      attachments: files.map(({ request_id, index }) => ({ request_id, index })),
+    }));
+    expect(live.build(hooks, detail, locals)).toMatchObject(expected);
+    expect(live.build(hooks, detail)).toMatchObject(expected);
+    expect(createTranscriptProjection().build(hooks, detail)).toMatchObject(expected);
+    expect(createTranscriptProjection().build(hooks, { ...detail, run_id: "resumed-run" })).toMatchObject(expected);
+    expect(buildTranscript(hooks, detail, locals)).toMatchObject(expected);
+    expect(createTranscriptProjection().build([first.receipt, ...hooks], detail, locals)).toMatchObject(expected);
+  });
+
+  it("keeps the original and the native prompt separate when exact proof conflicts", () => {
+    const detail = summary([first]);
+    const { hook, body, receipt } = first;
+    for (const [events, bodies] of [
+      [[hook], []],
+      [[{ ...hook, run_id: "another-run" }], [body]],
+      [[{ ...hook, conversation_id: "another-conversation" }], [body]],
+      [[hook], [{ ...body, message_id: second.body.message_id }]],
+      [[{ ...hook, source: "claude_transcript", message_id: body.message_id, claude_prompt_id: undefined }], []],
+      [[{ ...hook, attachment_request_id: id(90) }], [body]],
+      [[hook, { ...hook, seq: 3 }], [body]],
+      [[hook], [body, { ...body, claude_prompt_id: second.body.claude_prompt_id }]],
+      [[{ ...hook, claude_outbox_request_id: id(90) }], [body]],
+    ] as const) {
+      const rows = createTranscriptProjection().build(events, { ...detail, user_message_bodies: bodies }) as ActivityItem[];
+      expect(rows).toHaveLength(events.length + 1);
+      expect(rows.find(row => row.body === caption)?.attachments)
+        .toMatchObject(receipt.attachments.map(({ request_id, index }) => ({ request_id, index })));
+      expect(rows.filter(row => row.body === raw).every(row => !row.attachments?.length)).toBe(true);
+    }
+
+    const badFiles = { ...receipt, attachments: [{ ...receipt.attachments[0], index: 1 }] };
+    expect(createTranscriptProjection().build([hook], { ...detail, attachment_messages: [badFiles] }))
+      .toMatchObject([{ id: "s1", body: raw }]);
+    const uncertain = { ...first.row, status: "error", uncertain: true } as const;
+    expect(createTranscriptProjection().build([hook], detail, [uncertain]))
+      .toEqual(expect.arrayContaining([expect.objectContaining({ local: expect.objectContaining({ uncertain: true }) })]));
+
+    const conflicting = { ...second.receipt, claude_native_input: receipt.claude_native_input };
+    expect(createTranscriptProjection().build([hook], { ...detail, attachment_messages: [receipt, conflicting] }))
+      .toHaveLength(3);
+  });
+});
+
 it("keeps Claude's queued file receipt across reload without matching equal native text", () => {
   const request = "78456006-9c7c-4ee9-bab7-893489a3a29a";
   const file = { request_id: request, index: 0, name: "changes.txt", mime: "text/plain", bytes: 12, reference: "[File #1]" };

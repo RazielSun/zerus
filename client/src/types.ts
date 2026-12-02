@@ -408,10 +408,14 @@ export const isEmptyBatch = (b: Batch) =>
   !b.git?.length && !b.upserts.length && !b.removes.length && !b.replaces.length && !b.computers.length && !b.machines?.length && !b.activity.length
   && !b.desktop_service && !b.tasks?.length && !b.teams?.length && !b.groups?.length && !b.grouping && !b.processes_view && !b.composer && !b.draft_keys && !b.composer_events?.length;
 
+export interface ClaudeNativeInput { uuid: string; prompt_id: string }
+
 /** One Activity event as `inspect` returns it; unknown fields are kept. */
 export interface ActivityEvent {
   seq?: number;
   claude_prompt_id?: string;
+  claude_terminal?: boolean;
+  claude_native_input?: ClaudeNativeInput;
   claude_outbox_request_id?: string;
   claude_outbox?: boolean;
   claude_queued_outbox?: boolean;
@@ -941,7 +945,7 @@ export interface ClearControl {
 }
 /** One local message row (core `local_messages::LocalMessage`). */
 export interface LocalMessage {
-  claude_native_input?: { uuid: string; prompt_id: string };
+  claude_native_input?: ClaudeNativeInput;
   id: string; text: string; status: "sending" | "sent" | "error"; attachments: Record<string, unknown>[]; run_id: string; conversation_id: string;
   submitted_at: number; error: string; uncertain: boolean; message_id: string | null; submitted_text: string | null; source: string | null; voice: Record<string, unknown> | null;
 }
