@@ -2535,9 +2535,14 @@ pub const SWITCH_STARTUP_UNKNOWN: i32 = 75;
 /// continues with the other account (`moved`) or a new agent studies it (`studied`).
 fn classify_switch(exit: Exit) -> Outcome {
     match exit {
-        Exit::Code { code: SWITCH_STARTUP_UNKNOWN, stderr, .. } => Outcome::Uncertain {
-            detail: trimmed_stderr(&stderr)
-                .unwrap_or_else(|| "The switch target is unconfirmed. Check its sessions before trying again.".into()),
+        Exit::Code {
+            code: SWITCH_STARTUP_UNKNOWN,
+            stderr,
+            ..
+        } => Outcome::Uncertain {
+            detail: trimmed_stderr(&stderr).unwrap_or_else(|| {
+                "The switch target is unconfirmed. Check its sessions before trying again.".into()
+            }),
         },
         Exit::TimedOut | Exit::Abnormal { .. } => Outcome::Uncertain {
             detail: "The switch did not report back. Check its sessions before trying again."
