@@ -108,6 +108,7 @@
   .act-route-text { margin: 4px 0 0; color: var(--z-color-text-2); }
   .act-time { color: var(--z-color-dim); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
   .act-receipt { display: inline-flex; align-items: center; gap: 3px; color: var(--z-color-accent-muted); font-size: var(--fs-xs); }
+  .act-msg .act-delivery-details { width: 18px; height: 18px; margin-block: -2px; flex-shrink: 0; }
   /* Local message rows (ActivityView.cpp:1053-1068): the stamp in place of the
      time, the error line in the warning colour and the row's buttons. */
   .act-stamp { color: var(--z-color-dim); font-size: var(--fs-xs); }

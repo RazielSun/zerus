@@ -1630,7 +1630,7 @@ it.each(["Resume", "Switch"])("keeps a proven Claude send reconciled across %s",
   expect(matchingRows()).toEqual(["item-s1"]);
 });
 
-it("shows a busy Codex text match and its native record without confirming delivery", async () => {
+it("keeps busy Codex matching evidence behind the Activity header's details control", async () => {
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
     return this.matches(".act-scroll") ? 24_000 : 400;
   });
@@ -1652,8 +1652,7 @@ it("shows a busy Codex text match and its native record without confirming deliv
   const match = { request_id: request, native_seq: 7, submitted_at: 100, has_files: false };
   const originalRow = () => host.querySelector(`#item-local-${request}`);
   const nativeRow = () => host.querySelector("#item-s7");
-  const disclosures = () => [...host.querySelectorAll("button")].filter(
-    button => button.textContent?.trim() === "Matched by text in the same Codex turn");
+  const disclosures = () => [...host.querySelectorAll<HTMLButtonElement>('header button[aria-label="Details"]')];
   let rev = 1;
   const frame = async (label: string, fields: Partial<ComposerView>, hasNative: boolean, matched: boolean, grouped: boolean) => {
     rev++;
@@ -1666,6 +1665,7 @@ it("shows a busy Codex text match and its native record without confirming deliv
     await vi.waitFor(() => {
       expect(Number(!!nativeRow()) + disclosures().length, label).toBe(Number(hasNative));
       expect(disclosures(), label).toHaveLength(Number(grouped));
+      expect(originalRow()?.textContent ?? "", label).not.toContain("Matched by text in the same Codex turn");
     });
     if (hasNative && !grouped) expect(nativeRow()?.querySelector(".act-receipt")?.textContent, label).toBe("Sent");
   };
