@@ -35,6 +35,7 @@ export type Row =
  */
 export interface Container {
   key?: string;
+  formerParentKey?: string;
   name: string;
   title: string;
   agent: AgentKind;
@@ -88,6 +89,8 @@ export interface ListInput {
    * the live list only. Archive rows never use it.
    */
   containers?: boolean;
+  /** One former parent's container is hidden in this window. */
+  hiddenFormerParentKey?: string;
   /** The machine UUID of a row's computer, to tell a parent gone from this computer from one on another. */
   machineOf?: (s: Session) => string | undefined;
 }
@@ -129,7 +132,7 @@ export function withSubagents(team: Team | undefined, kids: readonly Subagent[],
  * own parent is resolved the same way, so ended chains nest. One worklist
  * over the shown rows and one map per kind: no extra read per row.
  */
-export function withContainers(listed: readonly Session[], all: readonly Session[], input: Pick<ListInput, "parentKey" | "machineOf">) {
+export function withContainers(listed: readonly Session[], all: readonly Session[], input: Pick<ListInput, "parentKey" | "machineOf" | "hiddenFormerParentKey">) {
   const containers = new Map<string, Container>();
   const ghostOf = new Map<string, string>();
   if (!input.parentKey) return { ordered: listed, containers, ghostOf };
@@ -157,10 +160,11 @@ export function withContainers(listed: readonly Session[], all: readonly Session
     const gone = link.state === "archived" || link.state === "saved" || (link.state === "missing" && input.machineOf?.(s) === link.machine);
     if (!gone) continue;
     const key = `ended:${s.computer}\n${link.machine}\n${link.session_id || `c:${link.conversation_id}`}`;
+    if (key === input.hiddenFormerParentKey) continue;
     if (!containers.has(key)) {
       const prefix = link.name.slice(0, Math.max(0, link.name.indexOf("/")));
       const agent: AgentKind = prefix === "dsh" ? "deepseek" : (AGENTS as readonly string[]).includes(prefix) ? prefix as AgentKind : s.agent;
-      containers.set(key, { name: link.name, title: tagOf(link.name), agent, computer: s.computer, machine: s.machine,
+      containers.set(key, { formerParentKey: key, name: link.name, title: tagOf(link.name), agent, computer: s.computer, machine: s.machine,
                             state: link.state === "archived" ? "archived" : "ended" });
       ghosts.set(key, { key } as Session);
     }
