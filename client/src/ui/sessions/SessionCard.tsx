@@ -216,8 +216,8 @@ export function AgentTile(props: { agent: AgentKind; size?: number }) {
 
 function TeamBadge(props: { kind: "asking" | "needs"; count: number }) {
   const asking = () => props.kind === "asking";
-  const label = () => asking() ? tr("Asking: %1", props.count) : tr("Needs you: %1", props.count);
-  const tooltip = () => asking() ? tr("Child sessions waiting for their parent's answer") : tr("Child sessions with a request only you can answer");
+  const label = () => asking() ? tr("Asking: %1", props.count) : tr("Child attention: %1", props.count);
+  const tooltip = () => asking() ? tr("Child sessions waiting for their parent's answer") : tr("Child sessions needing your attention");
   return (
     <span class={`team-badge ${asking() ? "team-asking" : "team-needs"}`} role="img" aria-label={label()} title={tooltip()}>
       <Icon name={asking() ? "question" : "attention"} size={12} />
@@ -569,7 +569,7 @@ export function ChildCard(props: { parent: Session; child: Subagent; last: boole
 export function teamSummary(team: Team): string[] {
   return [
     tr("%1 of %2 working", team.working, team.total),
-    team.needsYou ? tr("Needs you: %1", team.needsYou) : "",
+    team.needsYou ? tr("Child attention: %1", team.needsYou) : "",
     team.asking ? tr("Asking: %1", team.asking) : "",
     team.errors ? tr("Errors: %1", team.errors) : "",
   ].filter(Boolean);

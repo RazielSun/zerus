@@ -46,7 +46,7 @@ export interface Container {
 
 /**
  * A parent's child sessions: all, working, quiet requests its children hold
- * for it (`asking`) and requests only the person can answer (`needsYou`).
+ * for it (`asking`) and child sessions needing attention (`needsYou`).
  * Informational: it never raises the parent's own attention (spec 2.3).
  */
 export interface Team { total: number; working: number; collapsed: boolean; asking?: number; needsYou?: number; errors?: number }
