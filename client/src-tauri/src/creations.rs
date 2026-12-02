@@ -972,11 +972,20 @@ impl Worker {
                     let done = self.done.clone();
                     let clone_call = self.services.service_clone.as_ref().and_then(|sender| {
                         let creation::Call::Repository {
-                            action, request_id, ..
+                            host,
+                            action,
+                            request_id,
+                            ..
                         } = &call
                         else {
                             return None;
                         };
+                        // Only a local destination uses the desktop-service
+                        // clone callback. A remote host keeps its guarded
+                        // native route (repository.rs) with --expect-machine.
+                        if !host.is_empty() {
+                            return None;
+                        }
                         if !matches!(
                             action,
                             zerus_client_core::repository::Action::Clone
@@ -1097,7 +1106,9 @@ impl Worker {
                     if self.shutdown.load(Ordering::Acquire) || !self.services.allowed {
                         continue;
                     }
-                    if text(&operation, "cmd") == "agy" || text(&operation, "account") == "native-agy" {
+                    if text(&operation, "cmd") == "agy"
+                        || text(&operation, "account") == "native-agy"
+                    {
                         self.fresh_launches.remove(&id);
                         let message = Done::LaunchFailed(
                             text(&operation, "launch_id").to_owned(),
@@ -2398,6 +2409,39 @@ mod tests {
         assert_eq!(*lock(&calls), [true, false, false]);
         fake.stop(host);
     }
+    #[test]
+    fn remote_repository_clone_and_status_use_the_peer_route_not_the_local_callback() {
+        let fake = Fake::new();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let host = CreationHost::new(
+            fake.dir.join("creations.json"),
+            service_clone_probe(&fake, calls.clone()),
+        );
+        // A remote destination must not reach the local desktop-service clone
+        // callback; it keeps the guarded native repository route.
+        let mut remote = repository_plan();
+        remote["host"] = serde_json::json!("mac");
+        let id = admitted(&host, remote);
+        wait("remote clone peer route", || {
+            fake.log()
+                .iter()
+                .any(|args| args.iter().any(|v| v == "repository"))
+        });
+        host.action(id.clone(), CreationAction::Check).unwrap();
+        wait("remote status peer route", || {
+            fake.log()
+                .iter()
+                .filter(|args| args.iter().any(|v| v == "repository"))
+                .count()
+                >= 2
+        });
+        assert!(
+            lock(&calls).is_empty(),
+            "a remote clone or status used the local service callback"
+        );
+        fake.stop(host);
+    }
+
     #[test]
     fn a_definitely_unsent_service_clone_fails_and_frees_its_request() {
         let fake = Fake::new();
