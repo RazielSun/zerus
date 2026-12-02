@@ -24,7 +24,7 @@ export type Row =
    * presentational container its children nest under. It is never a
    * session row: it grants no selection, drag, attention or action of its own.
    */
-  | { type: "container"; id: string; project: string; container: Container; depth?: number; parentKey?: string; lastChild?: boolean;
+  | { type: "container"; id: string; project: string; container: Container; collapseKey: string; depth?: number; parentKey?: string; lastChild?: boolean;
       team?: Team; fromParent?: { name: string; key?: string } };
 
 /**
@@ -333,7 +333,9 @@ export function groupRows(input: ListInput): Row[] {
       const from = fromParent(s, parent);
       const container = containers?.get(s.key);
       if (container) {
-        const row: Extract<Row, { type: "container" }> = { type: "container", id: `container:${s.key}`, project, container, depth, parentKey: parent,
+        // A missing parent can appear in several projects. Only its render identity is project-scoped.
+        const id = `container:${container.key ?? JSON.stringify([project, s.key])}`;
+        const row: Extract<Row, { type: "container" }> = { type: "container", id, project, container, collapseKey: s.key, depth, parentKey: parent,
                    lastChild: parent ? last : undefined, team: counts && { ...counts, collapsed }, ...from };
         out.push(row); connect(row, parent);
         continue;
