@@ -43,7 +43,7 @@ import { parentEntries } from "./session-extra-entries";
 import { setParentDialog } from "../../store/parentLinks";
 import { installUiLanguage, uiLanguage } from "../../i18n";
 import { SessionList } from "./SessionList";
-import { listRows, setHiddenFormerParentKey } from "./model";
+import { listRows, setHiddenFormerParentKey, type Row } from "./model";
 import { applyBatch, catalog, toSession } from "../../store/catalog";
 import { applyGrouping, grouping } from "../../store/organization";
 import { applyMachines } from "../../store/machines";
@@ -119,12 +119,16 @@ describe("former-parent containers in Sessions", () => {
     const otherParent = { ...parent, session_id: uuid(31), conversation_id: "another-conversation" };
     put([row(1, { parent }), row(2, { parent }), row(3, { parent: otherParent })], "", ["alpha", "beta", "beta"]);
     mount(); await flush();
-    // Two copies of the same former parent are distinct virtual rows.
+    // Two copies of the same former parent are distinct virtual rows, and each
+    // DOM data-key is exactly its row id (no project double-encoding).
     const [alpha, beta] = boxes();
+    const containerIds = listRows().filter((entry) => entry.type === "container").map((entry) => entry.id);
+    expect(alpha.dataset.key).toBe(containerIds[0]);
+    expect(beta.dataset.key).toBe(containerIds[1]);
     expect(alpha.dataset.key).not.toBe(beta.dataset.key);
     const former = listRows().find((entry) => entry.type === "container" && entry.project === "alpha");
     expect(former).toBeDefined();
-    const teamKey = former!.id.slice("container:".length);
+    const teamKey = (former as Extract<Row, { type: "container" }>).collapseKey;
     setTeamCollapsed(teamKey, true);
     await flush();
     await openMenu(boxes()[0]); choose("Hide parent container"); await flush();
@@ -137,7 +141,7 @@ describe("former-parent containers in Sessions", () => {
       expect(catalog.rows[key(n)]?.parent).toEqual(parent);
     }
     [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Show hidden parent container")!.click();
-    expect(listRows().filter((entry) => entry.type === "container" && entry.id === former!.id).map((entry) => entry.type === "container" && entry.team?.collapsed)).toEqual([true, true]);
+    expect(listRows().filter((entry) => entry.type === "container" && entry.collapseKey === teamKey).map((entry) => entry.type === "container" && entry.team?.collapsed)).toEqual([true, true]);
     setTeamCollapsed(teamKey, false);
   });
 

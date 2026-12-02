@@ -498,10 +498,10 @@ function useRows(strip: boolean) {
   // observe the box during render, before it is attached and sized.
   let scrollEl: HTMLElement | undefined;
   const rows = listRows;
-  // A former parent may have one container in each project. Keep its logical
-  // team key shared for collapse, and give each rendered row a distinct key.
-  const rowKey = (row: Row) => row.type === "container" ? JSON.stringify([row.project, row.id]) : row.id;
-  const ids = createMemo(() => rows().map(rowKey));
+  // A former parent may have one container in each project. Its logical
+  // team key stays shared for collapse; each rendered row's id is already
+  // project-scoped by group-rows (no second JSON.stringify here).
+  const ids = createMemo(() => rows().map((r) => r.id));
   const heights = createMemo(() => rows().map((r) => rowHeight(r, strip)));
   const virtualizer = createVirtualizer({
     get count() { return rows().length; },
