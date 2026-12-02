@@ -672,6 +672,170 @@ int main(int argc,char **argv) {
         self.assertEqual(hook.returncode,0,hook.stderr)
         self.assertNotIn('expected_id',self.inspect())
 
+    @unittest.skipUnless(sys.platform == 'linux', 'uses a private fsync gate at history publication')
+    def test_keep_switch_admits_only_verified_live_codex_archive_restore(self):
+        import select
+
+        date = Path('2026/01/01')
+        rollout = self.root / date / f'rollout-{self.conversation_id}.jsonl'
+        rollout.parent.mkdir(parents=True)
+        self.resumed_unconfirmed(rollout=rollout)
+        archive_id, session_id = str(uuid.uuid4()), str(uuid.uuid4())
+        self.record.update(restore_archive_id=archive_id, session_id=session_id,
+                           base=['codex'], launch_dir=str(self.root))
+        self.write_record()
+        archives = self.state / 'archives'
+        archives.mkdir(exist_ok=True)
+        archive = archives / f'{archive_id}.json'
+        original = dict(version=1, name=self.name, agent='codex', archive_id=archive_id,
+                        session_id=session_id, run_id=str(uuid.uuid4()),
+                        conversation_id=self.conversation_id, transcript=str(rollout))
+        archive.write_text(json.dumps(original))
+        def cli(*args):
+            return subprocess.run([str(HGS), *args], env=self.env, capture_output=True,
+                                  text=True, timeout=20)
+        account = cli('account', 'add', 'next', '--provider', 'codex')
+        self.assertEqual(account.returncode, 0, account.stderr)
+        destination = self.root / 'config/accounts/next/sessions' / date
+        destination.mkdir(parents=True, mode=0o700)
+        args = ('switch', self.name, '--agent', 'codex', '--account', 'next',
+                '-n', 'continued')
+        source_bytes, archive_bytes = self.record_path.read_bytes(), archive.read_bytes()
+        positive = cli(*args, '--keep', '--dry-run')
+        self.assertEqual(positive.returncode, 0, positive.stderr)
+        self.assertIn('with its conversation', positive.stdout)
+        self.assertNotEqual(cli(*args, '--dry-run').returncode, 0)
+        self.assertNotEqual(cli('fork', self.name, '-d', '--dry-run').returncode, 0)
+
+        # Clear publishes its request under Root before typing, then releases
+        # Root while the exact native successor remains unresolved.
+        clear = dict(request_id=str(uuid.uuid4()), run_id=self.run_id,
+                     conversation_id=self.conversation_id, at=time.time(),
+                     restore_archive_id=archive_id, restore_archive_run_id=original['run_id'])
+        pending = json.dumps(dict(self.record, clear_context_request=clear)).encode()
+        with self.subTest(phase='Clear already published'):
+            try:
+                self.record_path.write_bytes(pending)
+                for flags in (('--dry-run',), ()):
+                    refused = cli(*args, '--keep', *flags)
+                    self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
+                    self.assertIn('outstanding Clear', refused.stderr)
+                    self.assertEqual(self.record_path.read_bytes(), pending)
+                    self.assertEqual(archive.read_bytes(), archive_bytes)
+                    self.assertEqual(list(destination.iterdir()), [])
+                    self.assertNotIn('continued', self.tmux('list-sessions'))
+            finally:
+                self.record_path.write_bytes(source_bytes)
+
+        with self.subTest(phase='Clear published after preflight'):
+            import fcntl
+            import shlex
+
+            account = cli('account', 'add', 'late', '--provider', 'codex')
+            self.assertEqual(account.returncode, 0, account.stderr)
+            late_destination = self.root / 'config/accounts/late/sessions' / date
+            late_destination.mkdir(parents=True, mode=0o700)
+            late_args = ('switch', self.name, '--agent', 'codex', '--account', 'late',
+                         '-n', 'continued-late', '--keep')
+            witness = self.root / 'fork-probe'
+            release = self.root / 'release-fork-probe'
+            os.mkfifo(release)
+            self.script('held-fork-runner', f"""#!/bin/sh
+if [ "$1" = --help ]; then
+    exec 3<> {shlex.quote(str(release))}
+    : > {shlex.quote(str(witness))}
+    read -r unused <&3
+    exec 3>&-
+fi
+exec {shlex.quote(str(HGS))} "$@"
+""")
+            env = dict(self.env, HGS_EXECUTABLE=str(self.bin / 'held-fork-runner'))
+            with subprocess.Popen([str(HGS), *late_args], env=env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
+                try:
+                    self.wait_for(witness.exists)
+                    with (self.state / '.lock').open('rb') as lock:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        self.record_path.write_bytes(pending)
+                    release_fd = os.open(release, os.O_WRONLY | os.O_NONBLOCK)
+                    with os.fdopen(release_fd, 'w') as pipe:
+                        pipe.write('continue\n')
+                    stdout, stderr = process.communicate(timeout=10)
+                    self.assertEqual(process.returncode, 1, stdout + stderr)
+                    self.assertIn('outstanding Clear', stderr)
+                    self.assertEqual(self.record_path.read_bytes(), pending)
+                    self.assertEqual(archive.read_bytes(), archive_bytes)
+                    self.assertEqual(list(late_destination.iterdir()), [])
+                    self.assertNotIn('continued-late', self.tmux('list-sessions'))
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.communicate(timeout=5)
+                    self.record_path.write_bytes(source_bytes)
+
+        with self.subTest(phase='ordinary pending input'):
+            pending_input = json.dumps(dict(self.record, input_pending_at=time.time())).encode()
+            self.record_path.write_bytes(pending_input)
+            try:
+                refused = cli(*args, '--keep', '--dry-run')
+                self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
+                self.assertIn('Waiting for the agent to confirm', refused.stderr)
+                self.assertEqual(self.record_path.read_bytes(), pending_input)
+            finally:
+                self.record_path.write_bytes(source_bytes)
+
+        archive.write_text(json.dumps(dict(original, transcript=str(self.root / 'other.jsonl'))))
+        mismatch = cli(*args, '--keep', '--dry-run')
+        self.assertNotEqual(mismatch.returncode, 0)
+        self.assertIn('archive restore source changed', mismatch.stderr)
+        archive.write_bytes(archive_bytes)
+        self.record['supervisor']['start'] = 'a different birth'
+        self.write_record()
+        uncertain = cli(*args, '--keep', '--dry-run')
+        self.assertNotEqual(uncertain.returncode, 0)
+        self.assertIn('supervisor has changed', uncertain.stderr)
+        self.record_path.write_bytes(source_bytes)
+
+        library = self.root / 'stage-fsync.so'
+        gate = Path(__file__).parent / 'fixtures/opencode-fsync-gate.c'
+        subprocess.run(['cc', '-std=c11', '-O2', '-shared', '-fPIC', str(gate), '-ldl',
+                        '-o', str(library)], capture_output=True, check=True, timeout=30)
+        witness_read, witness_write = os.pipe()
+        release_read, release_write = os.pipe()
+        try:
+            entry = ('import os,sys; env=dict(os.environ,ZERUS_FSYNC_OWNER_PID=str(os.getpid()));'
+                     'os.execve(sys.argv[1],sys.argv[1:],env)')
+            env = dict(self.env, LD_PRELOAD=str(library),
+                       ZERUS_FSYNC_PREFIX=str(destination) + '/.zerus-conversation-',
+                       ZERUS_FSYNC_WITNESS_FD=str(witness_write),
+                       ZERUS_FSYNC_RELEASE_FD=str(release_read))
+            with subprocess.Popen([sys.executable, '-c', entry, str(HGS), *args, '--keep'],
+                                  env=env, pass_fds=(witness_write, release_read),
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
+                try:
+                    self.assertTrue(select.select([witness_read], [], [], 10)[0],
+                                    'Switch never staged history')
+                    self.assertEqual(os.read(witness_read, 32), f'{process.pid}\n'.encode())
+                    self.assertFalse((destination / rollout.name).exists())
+                    self.screen('\x1b[2J\x1b[H› unsent draft', '14:0')
+                    os.write(release_write, b'r')
+                    stdout, stderr = process.communicate(timeout=10)
+                    self.assertEqual(process.returncode, 1, stdout + stderr)
+                    self.assertIn('draft', stderr.lower())
+                    self.assertNotIn('continued', self.tmux('list-sessions'))
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.communicate(timeout=5)
+        finally:
+            for fd in (witness_read, witness_write, release_read, release_write):
+                os.close(fd)
+
+        self.assertEqual(self.record_path.read_bytes(), source_bytes)
+        self.assertEqual(archive.read_bytes(), archive_bytes)
+        self.assertEqual(self.received(), b'')
+        self.assertEqual(list(destination.iterdir()), [])
+
     def test_resumed_codex_can_pause_before_deferred_session_start(self):
         self.resumed_unconfirmed()
         self.record.update(base=['codex'], launch_dir=str(self.root)); self.write_record()

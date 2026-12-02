@@ -70,10 +70,70 @@ fn check_background_work(live_source: Option<&Value>) -> Result<()> {
     Ok(())
 }
 
+/// A live, native Codex restore may wait for its first turn before emitting
+/// SessionStart. Only a continued Keep Switch can use this proof.
+pub(super) struct RestoredSource {
+    archive: Value,
+}
+
+impl RestoredSource {
+    pub(super) fn capture(record: &Value, selected: &Value) -> Result<Self> {
+        if record["restore_archive_id"] != selected["restore_archive_id"]
+            || record["transcript"] != selected["transcript"]
+        {
+            return Err("archive restore source changed; refresh before switching".into());
+        }
+        Ok(Self { archive: Self::archive(record)? })
+    }
+
+    fn archive(record: &Value) -> Result<Value> {
+        if !resume_input::pending(record) {
+            return Err("wait for a confirmed conversation before switching".into());
+        }
+        // Clear can release Root after Enter and keep the original archive
+        // binding until its successor is confirmed. An empty prompt in that
+        // interval cannot identify the original conversation for Switch.
+        if record.get("clear_context_request").is_some()
+            || clear_context::awaiting_start(record)
+            || clear_context::cleanup_pending(record)
+        {
+            return Err("Wait for the outstanding Clear to settle before switching".into());
+        }
+        let archive = archive::restore_source(record)
+            .map_err(|_| "archive restore source is unavailable or changed; refresh before switching")?;
+        if archive["transcript"] != record["transcript"]
+            || archive["session_id"] != record["session_id"]
+            || archive["run_id"] == record["run_id"]
+        {
+            return Err("archive restore source changed; refresh before switching".into());
+        }
+        Ok(archive)
+    }
+
+    fn check(&self, record: &Value, live_pane: bool) -> Result<Value> {
+        terminating::check_mutation(record)?;
+        if !live_pane || Self::archive(record)? != self.archive {
+            return Err("archive restore source changed; refresh before switching".into());
+        }
+        if telemetry::work_remains(record) {
+            return Err("Wait for Ready before switching the saved context".into());
+        }
+        input::observe_restored_switch(record)
+    }
+}
+
 /// A continuing Switch uses the same source admission before it changes the binding.
-pub(super) fn switch_preflight(record: &Value, snapshot: &Snapshot, live_pane: bool) -> Result<()> {
+pub(super) fn switch_preflight(
+    record: &Value,
+    snapshot: &Snapshot,
+    live_pane: bool,
+    restored: Option<&RestoredSource>,
+) -> Result<()> {
     terminating::check_mutation(record)?;
-    let live_source = check_source(record, snapshot, live_pane, true)?;
+    let live_source = match restored {
+        Some(proof) => Some(proof.check(record, live_pane)?),
+        None => check_source(record, snapshot, live_pane, true)?,
+    };
     check_background_work(live_source.as_ref())?;
     recipes::verify_history(record, false)?;
     fork_argv(record, None)?;
@@ -270,6 +330,7 @@ pub(super) struct Switch<'a> {
     pub account: &'a Account,
     pub project: &'a crate::swarm::SwitchProject,
     pub transfer: &'a switch::transfer::Prepared,
+    pub restored: Option<&'a RestoredSource>,
 }
 
 /// A switch's native fork of `name`'s conversation `conversation`, started
@@ -327,7 +388,11 @@ fn start_in(
     }
     let snapshot = live()?;
     let live_pane = archive_id.is_none() && terminal_live(&snapshot, &record)?;
-    let live_source = check_source(&record, &snapshot, live_pane, dry || switch.is_some())?;
+    let restored = switch.as_ref().and_then(|switch| switch.restored);
+    let live_source = match restored {
+        Some(proof) => Some(proof.check(&record, live_pane)?),
+        None => check_source(&record, &snapshot, live_pane, dry || switch.is_some())?,
+    };
     // Availability keeps its ordinary current projections. Prepare only from
     // the original raw frame; never fingerprint those derived observations.
     let archived = if source.is_none() { Some(record) } else { drop(record); None };
@@ -475,7 +540,18 @@ fn start_in(
         // A live agent can start a job while history is being staged, even
         // under Root. Refuse while only the private staging file exists.
         let copied = switch.as_ref().map(|switch| {
-            switch::transfer::copy(switch.transfer, || check_background_work(live_source.as_ref()))
+            switch::transfer::copy(switch.transfer, || {
+                if let Some(proof) = restored {
+                    if let Some(source) = &source {
+                        source.check(name)?;
+                    }
+                    let current = read(name)?;
+                    let live_pane = terminal_live(&live()?, &current)?;
+                    let current = proof.check(&current, live_pane)?;
+                    return check_background_work(Some(&current));
+                }
+                check_background_work(live_source.as_ref())
+            })
         }).transpose()?;
         if let Some(scope)=scope {scope.changing();}
         if let Err(error) = backend::current().start(&spec) {
