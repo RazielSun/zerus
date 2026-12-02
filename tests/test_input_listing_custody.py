@@ -59,16 +59,18 @@ class InputListingCustody(unittest.TestCase):
     def test_unconfirmed_publisher_exit_retains_the_root_after_fixture_release(self):
         with tempfile.TemporaryDirectory(prefix="hgs-input-worker-hold-") as directory:
             wrapper = Path(directory) / "hgs"
+            release = Path(directory) / "release"
             wrapper.write_text(f"""#!{sys.executable}
 import os, sys, time
 from pathlib import Path
 
 if sys.argv[1:] == ["__state", "listing-metadata-worker"]:
     Path("fixture-worker-ready").touch()
+    release = Path({str(release)!r})
     deadline = time.monotonic() + 10
-    while not Path("fixture-worker-release").exists() and time.monotonic() < deadline:
+    while not release.exists() and time.monotonic() < deadline:
         time.sleep(0.01)
-    if not Path("fixture-worker-release").exists():
+    if not release.exists():
         sys.exit(1)
     Path("listing-metadata/late-publication").touch()
 else:
@@ -99,10 +101,11 @@ else:
                 del case
                 gc.collect()
                 self.assertTrue(root.is_dir())
-            finally:
-                (state / "fixture-worker-release").touch()
+                release.touch()
                 self.assertEqual(worker.process.wait(timeout=5), 0)
-                try:
-                    self.assertTrue((index / "late-publication").is_file())
-                finally:
+                self.assertTrue((index / "late-publication").is_file())
+            finally:
+                release.touch()
+                worker.process.wait(timeout=5)
+                if root.exists():
                     shutil.rmtree(root)
