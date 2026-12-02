@@ -316,6 +316,7 @@ pub(super) fn start_scoped(
     scope: Option<&session_action::Scope>,
 ) -> Result<String> {
     start_in(name, tag, archive_id, expected_run, expected_conversation, dry, scope, None)
+        .map(|started| started.name)
 }
 
 /// Another account of the session's agent a switch continues the
@@ -333,6 +334,12 @@ pub(super) struct Switch<'a> {
     pub restored: Option<&'a RestoredSource>,
 }
 
+pub(super) struct Started {
+    pub name: String,
+    #[cfg(target_os = "linux")]
+    pub target: Option<switch::startup::Target>,
+}
+
 /// A switch's native fork of `name`'s conversation `conversation`, started
 /// with `account` instead of the source's own; it prints nothing.
 pub(super) fn start_in_account(
@@ -342,7 +349,7 @@ pub(super) fn start_in_account(
     run: &str,
     conversation: &str,
     switch: Switch<'_>,
-) -> Result<String> {
+) -> Result<Started> {
     start_in(name, Some(tag), archive_id, Some(run), Some(conversation), false, None, Some(switch))
 }
 
@@ -356,13 +363,17 @@ fn start_in(
     dry: bool,
     scope: Option<&session_action::Scope>,
     switch: Option<Switch<'_>>,
-) -> Result<String> {
+) -> Result<Started> {
     let account = switch.as_ref().map(|switch| switch.account);
     if archive_id.is_none() && dsh::exists(name) {
         if account.is_some() {
             return Err("this agent cannot continue its conversation with another account".into());
         }
-        return dsh::fork(name, tag, expected_run, expected_conversation, dry, scope);
+        return dsh::fork(name, tag, expected_run, expected_conversation, dry, scope).map(|name| Started {
+            name,
+            #[cfg(target_os = "linux")]
+            target: None,
+        });
     }
     // Read-only capability I/O stays outside the shared state writer. The
     // resulting mode is frozen for the original operation below.
@@ -427,7 +438,10 @@ fn start_in(
     // Allocate before either the native Kimi fork or terminal spawn. The
     // launch environment carries this exact identity into its own bootstrap.
     let allocation=launch_identity::Allocation::fresh();
+    let observe_startup = cfg!(target_os = "linux") && account.is_some()
+        && archive_id.is_none() && record["agent"] == "codex";
     let count = match &helper {
+        Some(helper) if observe_startup => helper.saved_count(allocation.session(), allocation.run())?,
         Some(helper) => helper.count(allocation.session(), allocation.run(), 0)?,
         None => "0".into(),
     };
@@ -518,6 +532,17 @@ fn start_in(
         detached: true,
     };
     let parent_conversation = string(record, "conversation_id").to_owned();
+    #[cfg(target_os = "linux")]
+    let startup_target = account.filter(|_| observe_startup).map(|account| {
+        switch::startup::Target {
+            name: target.clone(),
+            session: allocation.session().to_owned(),
+            run: new_run.clone(),
+            parent: parent_conversation.clone(),
+            account: account.id.clone(),
+            home: account.recorded_home.clone(),
+        }
+    });
     let source = source.map(source::Selected::into_fence);
     if let Some(source) = &source {
         source.check(name).map_err(kept)?;
@@ -554,7 +579,14 @@ fn start_in(
             })
         }).transpose()?;
         if let Some(scope)=scope {scope.changing();}
-        if let Err(error) = backend::current().start(&spec) {
+        let launched = backend::current().start(&spec);
+        #[cfg(target_os = "linux")]
+        if let Some(target) = startup_target {
+            // Terminal admission can be indeterminate. Retain the copy and
+            // observe this one allocation once the supervisor can take Root.
+            return Ok(Started { name: target.name.clone(), target: Some(target) });
+        }
+        if let Err(error) = launched {
             if let Some(copied) = copied {
                 copied.remove_own();
             }
@@ -562,7 +594,11 @@ fn start_in(
         } else if scope.is_none() && account.is_none() {println!("hgs: forked {name} as {target}");}
         if let (Some(scope),Some(id))=(scope,new_id.as_deref()) {scope.result(&target,&new_run,id,None);}
     }
-    Ok(target)
+    Ok(Started {
+        name: target,
+        #[cfg(target_os = "linux")]
+        target: None,
+    })
 }
 
 #[cfg(test)]
