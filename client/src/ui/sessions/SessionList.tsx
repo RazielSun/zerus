@@ -1022,7 +1022,7 @@ function ListRow(props: { id: string; list: RowSource }) {
             onClick={() => { const key = v().container.key; if (key && catalog.rows[key]) setSelectedKey(key); }}
             onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setMenu({ x: e.clientX, y: e.clientY, items: containerMenu(v().container), sessionKey: v().id }); }}>
             <ContainerCard container={v().container} selected={!!v().container.key && selectedKey() === v().container.key}
-              team={v().team} onToggleTeam={() => setTeamCollapsed(v().id.slice("container:".length), !v().team!.collapsed)} />
+              team={v().team} onToggleTeam={() => setTeamCollapsed(v().collapseKey, !v().team!.collapsed)} />
           </div>
           </>
         )}
