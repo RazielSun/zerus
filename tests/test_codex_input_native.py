@@ -1251,6 +1251,22 @@ class NativeCodexStartup(StartupFixture):
 
 @unittest.skipUnless(sys.platform == 'linux', 'uses the Linux Codex Switch observer')
 class NativeCodexArchiveSwitch(StartupFixture):
+    def gate_source_admission(self, switch_pid):
+        reached, proceed = self.root / 'switch-source-check', self.root / 'switch-source-release'
+        tmux = shlex.join([test_pause.TMUX, '-S', self.socket, '-f', '/dev/null'])
+        entered, release = shlex.quote(str(reached)), shlex.quote(str(proceed))
+        # The observer reads the staged pane directly. Its first inventory
+        # after launch is the source-side check, after Ready and before Pause.
+        self.script('tmux', f'''#!/bin/sh
+if [ "$PPID" = {switch_pid} ] && [ "$1" = list-panes ] && [ ! -e {release} ]; then
+    touch {entered}
+    for n in $(seq 1 200); do [ -e {release} ] && break; sleep .03; done
+    [ -e {release} ] || exit 1
+fi
+exec {tmux} "$@"
+''')
+        return reached, proceed
+
     def archive_switch(self, mode, tag=None):
         if mode == 'unknown':
             NativeCodexStartup.test_explicit_native_hook_trust_then_first_turn(self)
@@ -1296,10 +1312,29 @@ class NativeCodexArchiveSwitch(StartupFixture):
                     self.assertEqual(self.binding(self.name), source)
                     self.assertFalse(list((self.root / 'state/archives').glob('*.json')))
                     self.assertIsNone(process.poll(), 'Switch finished before the target reached Ready')
+                    if mode in ('draft', 'history', 'lost-target'):
+                        reached, proceed = self.gate_source_admission(process.pid)
+                        release.touch()
+                        try:
+                            self.until('Switch must reach the source check after Ready', reached.exists)
+                            if mode == 'draft':
+                                draft = 'unsent source draft'
+                                self.t('send-keys', '-t', source['pane'], '-l', draft)
+                                self.until('Original Codex must show the draft', lambda: draft in self.screen())
+                            elif mode == 'history':
+                                event = dict(type='event_msg', payload=dict(type='user_message', message='Late history'))
+                                late = (json.dumps(event) + '\n').encode()
+                                with transcript.open('ab') as stream:
+                                    stream.write(late)
+                                history += late
+                            else:
+                                self.t('kill-session', '-t', '=' + staged)
+                        finally:
+                            proceed.touch()
             finally:
                 release.touch()
             stdout, stderr = process.communicate(timeout=28)
-        self.assertEqual(process.returncode, {'ready': 0, 'exit': 1, 'unknown': 75, 'failed': 1}[mode], stdout + stderr)
+        self.assertEqual(process.returncode, {'ready': 0, 'unknown': 75}.get(mode, 1), stdout + stderr)
         archives = [json.loads(path.read_text()) for path in (self.root / 'state/archives').glob('*.json')]
         if mode == 'ready':
             self.assertIn(f'hgs: switched {self.name} to {target} with its conversation', stdout)
@@ -1325,6 +1360,17 @@ class NativeCodexArchiveSwitch(StartupFixture):
             if mode == 'failed':
                 self.assertIn('destination appeared after preflight', stderr)
                 self.assertFalse(marker.exists())
+            if mode in ('draft', 'history', 'lost-target'):
+                self.assertNotIn('hgs: paused', stdout)
+                self.assertEqual(self.t('display-message', '-p', '-t', '=' + self.name + ':', '#{pane_id}').strip(),
+                                 source['pane'])
+            if mode == 'draft':
+                self.assertIn('terminal has a draft', stderr)
+                self.assertIn(draft, self.screen())
+            if mode == 'history':
+                self.assertIn('original conversation changed after it was copied', stderr)
+            if mode == 'lost-target':
+                self.assertIn('staged Codex target is no longer verifiably ready', stderr)
         self.assertEqual(transcript.read_bytes(), history)
         self.assertEqual(self.server.requests, model_requests)
 
@@ -1342,3 +1388,12 @@ class NativeCodexArchiveSwitch(StartupFixture):
 
     def test_archive_switch_unknown_keeps_the_original(self):
         self.archive_switch('unknown', 'review-needed')
+
+    def test_archive_switch_refuses_a_late_source_draft(self):
+        self.archive_switch('draft', 'draft-refusal')
+
+    def test_archive_switch_refuses_a_late_source_history_change(self):
+        self.archive_switch('history', 'history-refusal')
+
+    def test_archive_switch_refuses_loss_of_the_ready_target(self):
+        self.archive_switch('lost-target', 'lost-target-refusal')

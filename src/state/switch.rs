@@ -222,7 +222,7 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
             if !cfg!(target_os = "linux") || request.agent != "codex" || moving.is_none() {
                 return Err("Archive original requires a verified continued Codex launch on Linux. Use Switch with Keep.".into());
             }
-            archivable(&current)?;
+            archivable(&current, live_pane)?;
         }
         if target != *name && (snapshot.contains_key(&target) || storage::label_taken(&target)) {
             return Err(format!("{target}: a live or saved session already uses this name; choose another name"));
@@ -316,13 +316,19 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     Ok(0)
 }
 
-fn archivable(record: &Value) -> Result<()> {
+fn archivable(record: &Value, live_pane: bool) -> Result<()> {
     if supervisor::owned_pending(record)
         || record.get("clear_context_request").is_some()
         || clear_context::awaiting_start(record)
         || clear_context::cleanup_pending(record)
     {
         return Err("The original has unfinished native work or Clear. Wait before switching with Archive original.".into());
+    }
+    if live_pane {
+        if codex_tasks::unresolved(record) || input_queue::codex_waiting(record)? {
+            return Err("The original has queued or unresolved Codex work. Wait before switching with Archive original.".into());
+        }
+        input::checked_terminal(record, true)?;
     }
     Ok(())
 }
@@ -333,12 +339,12 @@ fn finish_archive(name: &str, original: &session_action::Scope, final_name: &str
     copied: &transfer::Copy) -> Result<String> {
     let pending = |error: String| format!("{error}; check original {name} and staged target {}", staged.name);
     let check = |current: &Value| {
-        archivable(current)?;
         let snapshot = live()?;
-        fork::switch_preflight(current, &snapshot, terminal_live(&snapshot, current)?, None)?;
+        let live_pane = terminal_live(&snapshot, current)?;
+        fork::switch_preflight(current, &snapshot, live_pane, None)?;
         copied.verify_source(prepared, current)?;
         staged.recheck(ready)?;
-        Ok(())
+        archivable(current, live_pane)
     };
     let live_source = (|| {
         let _guard = lock(None)?;
