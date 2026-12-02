@@ -65,6 +65,16 @@ std::thread_local! {
     pub(super) static AFTER_BUILDER_OPEN: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
 }
 
+// The reader's cumulative lock deadline. busy_handler takes a function pointer,
+// so the shared deadline lives here and the callback reads it on every busy tick.
+std::thread_local! {
+    static READER_DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+fn busy_until(_: i32) -> bool {
+    READER_DEADLINE.with(|d| d.get().is_some_and(|until| Instant::now() < until))
+}
+
 fn fail(error: impl std::fmt::Display) -> String {
     format!("{INCOMPLETE}: {error}")
 }
@@ -165,15 +175,18 @@ fn open_in(state: Arc<RootPin>, writable: bool, until: Instant) -> IndexResult<C
     );
     state.verify()?;
     let db = sql(opened)?;
-    // Readers wait out the brief SQLite exclusive window (WAL recovery or a
-    // publisher's BEGIN IMMEDIATE) within their own budget; writers fail fast
-    // so a concurrent rebuild is detected instead of blocking on itself.
-    let busy = if writable {
-        Duration::ZERO
+    if writable {
+        // The writer fails fast so a concurrent rebuild is detected instead of
+        // blocking on itself.
+        sql(db.busy_timeout(Duration::ZERO))?;
     } else {
-        until.saturating_duration_since(Instant::now())
-    };
-    sql(db.busy_timeout(busy))?;
+        // Readers wait out the brief SQLite exclusive window, but the deadline
+        // is cumulative: the busy_handler stops at the single `until` across
+        // the reader's several lock acquisitions instead of re-applying a fresh
+        // timeout to each statement.
+        READER_DEADLINE.with(|d| d.set(Some(until)));
+        sql(db.busy_handler(Some(busy_until)))?;
+    }
     db.progress_handler(
         1000,
         Some(move || {
