@@ -165,7 +165,15 @@ fn open_in(state: Arc<RootPin>, writable: bool, until: Instant) -> IndexResult<C
     );
     state.verify()?;
     let db = sql(opened)?;
-    sql(db.busy_timeout(Duration::ZERO))?;
+    // Readers wait out the brief SQLite exclusive window (WAL recovery or a
+    // publisher's BEGIN IMMEDIATE) within their own budget; writers fail fast
+    // so a concurrent rebuild is detected instead of blocking on itself.
+    let busy = if writable {
+        Duration::ZERO
+    } else {
+        until.saturating_duration_since(Instant::now())
+    };
+    sql(db.busy_timeout(busy))?;
     db.progress_handler(
         1000,
         Some(move || {
