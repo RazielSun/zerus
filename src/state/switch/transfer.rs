@@ -176,6 +176,10 @@ fn digest(path: &Path, until: Instant) -> Result<String> {
     read_regular(path, until, |_| Ok(()))
 }
 
+fn fingerprint(path: &Path, until: Instant) -> Result<(String, Stamp)> {
+    read_opened(regular(path, until)?, until, || regular(path, until), &mut |_| Ok(()))
+}
+
 fn regular_at(
     directory: &crate::state::repositories::directory::Directory,
     name: &str,
@@ -324,6 +328,8 @@ pub(in crate::state) struct Copy {
     pub path: PathBuf,
     created: bool,
     identity: Stamp,
+    #[cfg(target_os = "linux")]
+    source: (String, Stamp),
     #[cfg(windows)]
     directory: crate::state::repositories::directory::Directory,
     #[cfg(windows)]
@@ -341,6 +347,16 @@ impl std::fmt::Debug for Copy {
 }
 
 impl Copy {
+    #[cfg(target_os = "linux")]
+    pub(in crate::state) fn verify_source(&self, prepared: &Prepared, record: &Value) -> Result<()> {
+        if Path::new(string(record, "transcript")) != prepared.source
+            || fingerprint(&prepared.source, Instant::now() + IO_TIME)? != self.source
+        {
+            return Err("The original conversation changed after it was copied".into());
+        }
+        Ok(())
+    }
+
     /// Remove only the copy this switch itself created, never a pre-existing
     /// destination or a replacement that arrived after the copy. Windows
     /// verifies and disposes of the file through one handle. Unix retains the
@@ -390,7 +406,7 @@ fn copy_prepared(
     let until = Instant::now() + IO_TIME;
     let source = &prepared.source;
     let target = &prepared.target;
-    let before = digest(source, until)?;
+    let (before, _source_stamp) = fingerprint(source, until)?;
     let held = prepared.directory.open()?;
     let directory = held.last().unwrap_or_else(|| prepared.directory.anchor());
     let name = target
@@ -440,7 +456,7 @@ fn copy_prepared(
         original
     };
     before_verify(target)?;
-    if digest(source, until)? != before || digest_at(directory, name, until)? != (before, expected)
+    if digest(source, until)? != before || digest_at(directory, name, until)? != (before.clone(), expected)
     {
         // Retain both the original and any replacement on uncertainty.
         return Err(
@@ -467,6 +483,8 @@ fn copy_prepared(
         path: target.clone(),
         created: prepared.destination.is_none(),
         identity: expected,
+        #[cfg(target_os = "linux")]
+        source: (before, _source_stamp),
         #[cfg(windows)]
         directory: crate::state::repositories::directory::Directory::open(&directory.path)?,
         #[cfg(windows)]

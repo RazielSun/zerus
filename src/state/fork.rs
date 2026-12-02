@@ -332,12 +332,15 @@ pub(super) struct Switch<'a> {
     pub project: &'a crate::swarm::SwitchProject,
     pub transfer: &'a switch::transfer::Prepared,
     pub restored: Option<&'a RestoredSource>,
+    pub archive_stage: Option<(&'a str, &'a session_action::Scope)>,
 }
 
 pub(super) struct Started {
     pub name: String,
     #[cfg(target_os = "linux")]
     pub target: Option<switch::startup::Target>,
+    #[cfg(target_os = "linux")]
+    pub copied: Option<switch::transfer::Copy>,
 }
 
 /// A switch's native fork of `name`'s conversation `conversation`, started
@@ -350,7 +353,8 @@ pub(super) fn start_in_account(
     conversation: &str,
     switch: Switch<'_>,
 ) -> Result<Started> {
-    start_in(name, Some(tag), archive_id, Some(run), Some(conversation), false, None, Some(switch))
+    let scope = switch.archive_stage.map(|(_, scope)| scope);
+    start_in(name, Some(tag), archive_id, Some(run), Some(conversation), false, scope, Some(switch))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -373,6 +377,8 @@ fn start_in(
             name,
             #[cfg(target_os = "linux")]
             target: None,
+            #[cfg(target_os = "linux")]
+            copied: None,
         });
     }
     // Read-only capability I/O stays outside the shared state writer. The
@@ -435,6 +441,11 @@ fn start_in(
         occupied.insert(string(&record, "name").into());
     }
     let target = choose_name(name, tag, &occupied)?;
+    if switch.as_ref().and_then(|switch| switch.archive_stage)
+        .is_some_and(|(expected, _)| target != expected)
+    {
+        return Err("The Switch staging name is occupied; the original was kept".into());
+    }
     // Allocate before either the native Kimi fork or terminal spawn. The
     // launch environment carries this exact identity into its own bootstrap.
     let allocation=launch_identity::Allocation::fresh();
@@ -584,7 +595,7 @@ fn start_in(
         if let Some(target) = startup_target {
             // Terminal admission can be indeterminate. Retain the copy and
             // observe this one allocation once the supervisor can take Root.
-            return Ok(Started { name: target.name.clone(), target: Some(target) });
+            return Ok(Started { name: target.name.clone(), target: Some(target), copied });
         }
         if let Err(error) = launched {
             if let Some(copied) = copied {
@@ -598,6 +609,8 @@ fn start_in(
         name: target,
         #[cfg(target_os = "linux")]
         target: None,
+        #[cfg(target_os = "linux")]
+        copied: None,
     })
 }
 

@@ -870,6 +870,13 @@ fn pause_one(target: &mut PauseTarget, scope: Option<&session_action::Scope>) ->
 pub(super) fn pause(names: &[String], dry: bool) -> Result<i32> { pause_scoped(names,dry,None) }
 
 pub(super) fn pause_scoped(names: &[String], dry: bool, scope: Option<&session_action::Scope>) -> Result<i32> {
+    pause_scoped_checked(names, dry, scope, |_| Ok(()))
+}
+
+pub(super) fn pause_scoped_checked(
+    names: &[String], dry: bool, scope: Option<&session_action::Scope>,
+    admit: impl Fn(&Value) -> Result<()>,
+) -> Result<i32> {
     let snapshot = live()?;
     // Verified Pause requires the initiating run and conversation. An ID-only
     // command could select a newer run after a same-session relaunch.
@@ -924,6 +931,7 @@ pub(super) fn pause_scoped(names: &[String], dry: bool, scope: Option<&session_a
                     return Err("Session changed while checking; retry pause".into());
                 }
             }
+            admit(&current)?;
         }
         for target in &mut saved {
             let record = &mut target.record;

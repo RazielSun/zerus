@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import threading
 import time
 import tomllib
@@ -1246,3 +1247,98 @@ class NativeCodexStartup(StartupFixture):
             os.kill(record['pid'], 0)
         self.assertNotIn('projects', tomllib.loads((self.native_home / 'config.toml').read_text()))
         self.assertEqual(self.server.requests, [])
+
+
+@unittest.skipUnless(sys.platform == 'linux', 'uses the Linux Codex Switch observer')
+class NativeCodexArchiveSwitch(StartupFixture):
+    def archive_switch(self, mode, tag=None):
+        if mode == 'unknown':
+            NativeCodexStartup.test_explicit_native_hook_trust_then_first_turn(self)
+        else:
+            self.launch()
+            self.deliver_first()
+        source = self.binding(self.name)
+        transcript = Path(source['transcript'])
+        history, model_requests = transcript.read_bytes(), list(self.server.requests)
+        self.hgs('account', 'add', 'next', '--provider', 'codex')
+        profile = self.root / 'cfg/accounts/next'
+        config = (self.native_home / 'config.toml').read_text()
+        (profile / 'config.toml').write_text(config.replace('hooks=true', 'hooks=false') if mode != 'unknown' else config)
+        target = self.name if tag is None else 'codex/p/' + tag
+        marker, release = self.root / 'switch-start', self.root / 'switch-release'
+        native = Path(os.environ['HGS_CODEX_TEST_BIN']).resolve()
+        (self.bin / 'codex').unlink()
+        gate = (
+            'printf "%s\\n%s\\n" "$HGS_SESSION" "$HGS_RUN_ID" > ' + shlex.quote(str(marker)) + '\n'
+            'for n in $(seq 1 200); do [ -e ' + shlex.quote(str(release)) + ' ] && break; sleep .03; done\n'
+        )
+        if mode == 'exit':
+            gate += 'set -- "$@" --private-switch-invalid-option\n'
+        self.script('codex', '#!/bin/sh\nif [ "$1" = fork ]; then\n' + gate + 'fi\nexec '
+                    + shlex.quote(str(native)) + ' "$@"\n')
+        if mode == 'failed':
+            copy = profile / 'sessions' / transcript.relative_to(self.native_home / 'sessions')
+            copy.parent.mkdir(parents=True)
+            tmux = self.bin / 'tmux'
+            inject = 'if [ "$1" = list-panes ]; then printf late > ' + shlex.quote(str(copy)) + '; fi\n'
+            tmux.write_text(tmux.read_text().replace('exec ', inject + 'exec ', 1))
+        command = [str(test_pause.HGS), 'switch', self.name, '--agent', 'codex', '--account', 'next',
+                   '--expected-run-id', source['run_id'], '--expected-conversation-id', source['conversation_id']]
+        if tag is not None:
+            command.extend(('-n', tag))
+        with subprocess.Popen(command, env=self.env, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as process:
+            try:
+                if mode != 'failed':
+                    self.wait(lambda: marker.exists() and len(marker.read_text().splitlines()) == 2)
+                    staged, run = marker.read_text().splitlines()
+                    self.assertNotEqual(staged, self.name)
+                    self.assertEqual(self.binding(self.name), source)
+                    self.assertFalse(list((self.root / 'state/archives').glob('*.json')))
+                    self.assertIsNone(process.poll(), 'Switch finished before the target reached Ready')
+            finally:
+                release.touch()
+            stdout, stderr = process.communicate(timeout=28)
+        self.assertEqual(process.returncode, {'ready': 0, 'exit': 1, 'unknown': 75, 'failed': 1}[mode], stdout + stderr)
+        archives = [json.loads(path.read_text()) for path in (self.root / 'state/archives').glob('*.json')]
+        if mode == 'ready':
+            self.assertIn(f'hgs: switched {self.name} to {target} with its conversation', stdout)
+            [archived] = archives
+            keys = ('name', 'run_id', 'session_id', 'conversation_id')
+            self.assertEqual(tuple(archived[key] for key in keys), tuple(source[key] for key in keys))
+            current = self.binding(target)
+            self.assertEqual((current['run_id'], current['account_id'], current['fork_parent_id']),
+                             (run, 'next', source['conversation_id']))
+            self.assertEqual(self.t('list-sessions', '-F', '#{session_name}').splitlines(), [target])
+            children = [json.loads(path.read_text().splitlines()[0])['payload']
+                        for path in (profile / 'sessions').rglob('rollout-*.jsonl')]
+            self.assertEqual(sum(row.get('forked_from_id') == source['conversation_id'] for row in children), 1)
+        else:
+            self.assertNotIn('hgs: switched', stdout)
+            self.assertEqual(self.binding(self.name), source)
+            self.assertEqual(archives, [])
+            if mode == 'exit':
+                self.assertIn('exited before Codex was ready (exit code 2)', stderr)
+            if mode == 'unknown':
+                self.assertIn('startup unconfirmed', stderr)
+                self.assertIn('Hooks need review', self.t('capture-pane', '-t', '=' + staged + ':', '-p'))
+            if mode == 'failed':
+                self.assertIn('destination appeared after preflight', stderr)
+                self.assertFalse(marker.exists())
+        self.assertEqual(transcript.read_bytes(), history)
+        self.assertEqual(self.server.requests, model_requests)
+
+    def test_archive_switch_waits_and_transfers_the_original_name(self):
+        self.archive_switch('ready')
+
+    def test_archive_switch_waits_and_uses_the_explicit_name(self):
+        self.archive_switch('ready', 'next-name')
+
+    def test_archive_switch_failed_copy_keeps_the_original(self):
+        self.archive_switch('failed', 'cannot-start')
+
+    def test_archive_switch_exited_target_keeps_the_original(self):
+        self.archive_switch('exit', 'early-exit')
+
+    def test_archive_switch_unknown_keeps_the_original(self):
+        self.archive_switch('unknown', 'review-needed')

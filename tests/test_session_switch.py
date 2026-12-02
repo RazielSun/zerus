@@ -92,9 +92,11 @@ class SwitchFixture(test_fork.Base, test_fork.ProjectFixture):
 
 
 class Switch(SwitchFixture):
-    def test_studying_switch_keeps_archived_sources_logical_project(self):
-        name, node = self.project_by_id(self.start('claude', 'project-source'))
-        self.check_project_switch(name, node, 'kimi', None, False, False)
+    def test_archive_original_study_switch_refuses_before_changing_the_source(self):
+        name = self.start('claude', 'project-source')
+        source, launches = self.binding(name), self.launches()
+        self.assertIn('Archive original requires', self.switch(name, '--agent', 'kimi', rc=1).stderr)
+        self.assertEqual((self.binding(name), self.archives(), self.launches()), (source, {}, launches))
 
     def test_studying_switch_keeps_live_sources_logical_project(self):
         name, node = self.project_by_id(self.start('claude', 'project-source'))
@@ -116,18 +118,17 @@ class Switch(SwitchFixture):
         self.assertNotEqual(self.binding(target)['session_id'], previous['session_id'])
         self.assertEqual(path.read_bytes(), archived)
 
-    def test_switch_starts_the_new_agent_with_the_study_prompt_and_archives_the_old(self):
+    def test_keep_switch_starts_the_new_agent_with_the_study_prompt(self):
         name = self.start('claude', 'one')
         record = self.binding(name)
-        out = self.switch(name, '--agent', 'kimi').stdout
+        out = self.switch(name, '--agent', 'kimi', '--keep').stdout
         self.assertIn('hgs: switched claude/p/one to kimi/p/one', out)
-        [(archive, archived)] = self.archives().items()
-        self.assertEqual((archived['name'], archived['conversation_id']), (name, record['conversation_id']))
-        self.assertFalse(self.binding(name))
+        self.assertEqual(self.archives(), {})
+        self.assertEqual(self.binding(name), record)
         self.wait(lambda: self.binding('kimi/p/one').get('conversation_id'))
         prompt = self.prompt('kimi')
         self.assertIn('Zerus session claude/p/one', prompt)
-        self.assertIn(f"hgs inspect 'claude/p/one' --archive {archive} | jq", prompt)
+        self.assertIn("hgs inspect 'claude/p/one' | jq", prompt)
         self.assertIn(record['transcript'], prompt)
         self.assertIn('git status', prompt)
 
@@ -142,14 +143,15 @@ class Switch(SwitchFixture):
 
     def test_a_custom_name(self):
         name = self.start('claude', 'old')
-        self.switch(name, '--agent', 'kimi', '-n', 'fresh-start')
+        self.switch(name, '--agent', 'kimi', '-n', 'fresh-start', '--keep')
         self.wait(lambda: self.binding('kimi/p/fresh-start').get('conversation_id'))
 
     def test_a_busy_session_is_not_switched(self):
-        name = self.start('claude', 'busy')
+        self.hgs('account', 'add', 'next', '--provider', 'codex')
+        name = self.start('codex', 'busy')
         self.send_event(name, 'UserPromptSubmit', prompt='working on it')
         launches = self.launches()
-        self.assertIn('busy', self.switch(name, '--agent', 'kimi', rc=1).stderr)
+        self.assertIn('Ready', self.switch(name, '--agent', 'codex', '--account', 'next', rc=1).stderr)
         self.assertTrue(self.binding(name))
         self.assertEqual((self.archives(), self.launches()), ({}, launches))
 
@@ -169,9 +171,8 @@ class Switch(SwitchFixture):
         self.assertEqual(json.loads(self.hgs('inspect', name))['phase'], 'error')
         self.assertIn(f'codex fork {sid}', self.hgs('fork', name, '-d', '--dry-run'))
         self.assertEqual(self.binding(name)['run_id'], record['run_id'])
-        self.assertIn(f'hgs: paused {name}', self.switch(name, '--agent', 'kimi').stdout)
-        [archived] = self.archives().values()
-        self.assertEqual(archived['conversation_id'], sid)
+        self.assertIn('hgs: switched', self.switch(name, '--agent', 'kimi', '--keep').stdout)
+        self.assertEqual(self.binding(name)['conversation_id'], sid)
         self.wait(lambda: self.binding('kimi/p/limited').get('conversation_id'))
 
     def start_background_work(self, agent, *, separate_group):
@@ -190,8 +191,7 @@ class Switch(SwitchFixture):
         try:
             self.wait(lambda: live_count() == 1)
             self.assertFalse(self.binding(name).get('shell_jobs'))
-            for args in [('pause', name), ('switch', name, '--agent', 'claude'),
-                         ('switch', name, '--agent', 'claude', '--keep'),
+            for args in [('pause', name), ('switch', name, '--agent', 'claude', '--keep'),
                          ('fork', name, '-n', 'branch', '-d')]:
                 with self.subTest(args=args):
                     result = subprocess.run([str(test_pause.HGS), *args], env=self.env,
@@ -206,7 +206,7 @@ class Switch(SwitchFixture):
         self.wait(lambda: live_count() == 0)
         self.hgs('fork', name, '-n', 'branch', '-d', '--dry-run')
         self.hgs('pause', name, '--dry-run')
-        self.switch(name, '--agent', 'claude')
+        self.switch(name, '--agent', 'claude', '--keep')
 
     def test_synchronous_tracking_hook_shell_does_not_block_pause(self):
         # Keep the exact shell command alive after its real hook has confirmed
@@ -370,7 +370,7 @@ exec {cli} "$@"
         self.hgs('claude', str(folder), '-n', 'dots', '-d')
         self.wait(lambda: self.binding('claude/site_io/dots').get('conversation_id'))
         self.wait(lambda: not json.loads(self.hgs('inspect', 'claude/site_io/dots')).get('process_work', {}).get('count'))
-        self.assertIn('hgs: switched claude/site_io/dots to kimi/site_io/dots', self.switch('claude/site_io/dots', '--agent', 'kimi').stdout)
+        self.assertIn('hgs: switched claude/site_io/dots to kimi/site_io/dots', self.switch('claude/site_io/dots', '--agent', 'kimi', '--keep').stdout)
         self.wait(lambda: self.binding('kimi/site_io/dots').get('conversation_id'))
 
     def test_a_missing_agent_is_refused_before_archiving(self):
@@ -382,14 +382,14 @@ exec {cli} "$@"
         self.assertTrue(self.binding(name))
         self.assertEqual(self.archives(), {})
 
-    def test_a_failed_launch_names_the_archive(self):
+    def test_a_failed_keep_launch_keeps_the_original(self):
         name = self.start('claude', 'lost')
-        # The terminal refuses new sessions; pause and archive still work.
+        # The private terminal refuses new sessions.
         tmux = self.bin / 'tmux'
         tmux.write_text(tmux.read_text().replace('exec ', 'for a in "$@"; do [ "$a" = new-session ] && exit 1; done\nexec ', 1))
-        refused = self.switch(name, '--agent', 'kimi', rc=1).stderr
-        [archive] = self.archives()
-        self.assertIn(f"restore it with hgs resume '{name}' --archive {archive}", refused)
+        self.switch(name, '--agent', 'kimi', '--keep', rc=1)
+        self.assertTrue(self.binding(name))
+        self.assertEqual(self.archives(), {})
 
 
 # The fork fakes of test_fork, reading the conversation they continue from the
@@ -558,6 +558,7 @@ class Transfer(SwitchFixture):
         self.converse(name, 'project context')
         self.check_project_switch(name, node, 'codex', 'next', keep, True)
 
+    @unittest.skipUnless(sys.platform == 'linux', 'Archive original requires Linux Codex readiness')
     def test_continuing_switch_keeps_archived_sources_logical_project(self):
         self.check_continued_project(False)
 
@@ -579,11 +580,14 @@ class Transfer(SwitchFixture):
         self.hgs('pause', name)
         self.converse(name, 'user request', 'agent reply')
         before, sources = self.binding(name), self.sources()
-        out = self.switch(name, '--agent', agent, '--account', account).stdout
-        self.assertIn(f'hgs: switched {name} to {name} with its conversation', out)
-        self.wait(lambda: self.binding(name).get('run_id') not in (None, before['run_id'])
-                  and self.binding(name).get('conversation_id'))
-        after = self.binding(name)
+        kept = agent != 'codex'
+        target = f'{agent}/p/continued' if kept else name
+        flags = ('--keep', '-n', 'continued') if kept else ()
+        out = self.switch(name, '--agent', agent, '--account', account, *flags).stdout
+        self.assertIn(f'hgs: switched {name} to {target} with its conversation', out)
+        self.wait(lambda: self.binding(target).get('run_id') not in (None, before['run_id'])
+                  and self.binding(target).get('conversation_id'))
+        after = self.binding(target)
         self.assertEqual(after['account_id'], account)
         self.assertEqual(after['fork_parent_id'], before['conversation_id'])
         self.assertEqual(json.loads(Path(after['transcript']).read_text())['context'], ['user request', 'agent reply'])
@@ -592,14 +596,15 @@ class Transfer(SwitchFixture):
         for path, body in sources.items():
             self.assertEqual(path.read_bytes(), body, path)
         self.assertFalse([arg for row in self.launches(agent) for arg in row['argv'] if arg.startswith('You continue')])
-        self.assertEqual([a['name'] for a in self.archives().values()], [name])
-        return name, after
+        self.assertEqual([a['name'] for a in self.archives().values()], [] if kept else [name])
+        return target, after
 
     def test_claude_account_change_continues_the_conversation(self):
         self.accounts('claude')
         _, after = self.moved('claude', ('--account', 'work'))
         self.assertEqual(after['agent_home'], str(self.root / 'cfg/accounts/next'))
 
+    @unittest.skipUnless(sys.platform == 'linux', 'Archive original requires Linux Codex readiness')
     def test_codex_account_change_continues_the_conversation(self):
         self.accounts('codex')
         self.moved('codex', ('--account', 'work'))
@@ -610,9 +615,10 @@ class Transfer(SwitchFixture):
         self.hgs('pause', name)
         self.converse(name, 'next turn')
         run = self.binding(name)['run_id']
-        self.assertIn('with its conversation', self.switch(name, '--agent', 'claude', '--account', 'native-claude').stdout)
-        self.wait(lambda: self.binding(name).get('run_id') not in (None, run) and self.binding(name).get('conversation_id'))
-        back = self.binding(name)
+        self.assertIn('with its conversation', self.switch(name, '--agent', 'claude', '--account', 'native-claude', '--keep', '-n', 'back').stdout)
+        target = 'claude/p/back'
+        self.wait(lambda: self.binding(target).get('run_id') not in (None, run) and self.binding(target).get('conversation_id'))
+        back = self.binding(target)
         self.assertEqual((back['account_id'], back.get('agent_home')), ('native-claude', None))
         self.assertEqual(json.loads(Path(back['transcript']).read_text())['context'], ['user request', 'agent reply', 'next turn'])
         self.assertEqual(len(list((self.root / '.claude/projects').rglob('*.jsonl'))), 1)
@@ -647,7 +653,7 @@ class Transfer(SwitchFixture):
     def test_stopped_unconfirmed_resume_can_continue_in_another_account(self):
         for agent in ('claude', 'codex'):
             self.accounts(agent, (f'{agent}-work', f'{agent}-next'))
-            for keep in (True, False):
+            for keep in ((True, False) if agent == "codex" and sys.platform == "linux" else (True,)):
                 with self.subTest(agent=agent, keep=keep):
                     suffix = 'keep' if keep else 'archive'
                     name = self.start(agent, f'stale-{suffix}', '--account', f'{agent}-work')
@@ -874,7 +880,7 @@ os.execv({str(test_pause.HGS)!r}, [{str(test_pause.HGS)!r}, *sys.argv[1:]])
             for fd in (witness_read, witness_write, release_read, release_write):
                 os.close(fd)
 
-    def test_a_copy_refusal_after_pause_names_the_original_archive_without_launching(self):
+    def test_unsupported_archive_switch_never_pauses_or_publishes_history(self):
         # This fixture's agent creates a legitimate destination only when the
         # original is stopped, after Switch's read-only copy admission.
         hook = '''    late = home / "late-switch-destination"
@@ -895,15 +901,9 @@ os.execv({str(test_pause.HGS)!r}, [{str(test_pause.HGS)!r}, *sys.argv[1:]])
         (self.root / 'late-switch-destination').write_text(str(target))
         launches = self.launches()
         result = self.switch(name, '--agent', 'claude', '--account', 'next', rc=1)
-        self.assertIn(f'hgs: paused {name}', result.stdout)
-        self.assertIn('a conversation destination appeared after preflight', result.stderr)
-        [(archive, archived)] = self.archives().items()
-        self.assertEqual((archived['name'], archived['run_id'], archived['conversation_id']),
-                         (name, original['run_id'], original['conversation_id']))
-        self.assertIn(f"restore it with hgs resume '{name}' --archive {archive}", result.stderr)
-        self.assertFalse(self.binding(name))
-        self.assertEqual(self.launches(), launches, 'copy refusal must never launch a successor')
-        self.assertEqual(target.read_bytes(), b'concurrent account history')
+        self.assertIn('Archive original requires', result.stderr)
+        self.assertEqual((self.binding(name), self.archives(), self.launches()), (original, {}, launches))
+        self.assertFalse(target.exists())
 
     def test_the_session_own_account_is_refused(self):
         self.accounts('claude')
@@ -957,20 +957,20 @@ os.execv({str(test_pause.HGS)!r}, [{str(test_pause.HGS)!r}, *sys.argv[1:]])
         name = self.start('claude', 'lost', '--account', 'work')
         self.hgs('pause', name)
         Path(self.binding(name)['transcript']).unlink()
-        out = self.switch(name, '--agent', 'claude', '--account', 'next').stdout
+        out = self.switch(name, '--agent', 'claude', '--account', 'next', '--keep', '-n', 'study').stdout
         self.assertIn('the conversation cannot move to the other account', out)
-        self.assertIn(f'hgs: switched {name} to {name}', out)
+        self.assertIn(f'hgs: switched {name} to claude/p/study', out)
         self.assertIn('Zerus session claude/p/lost', self.prompt('claude'))
 
     def test_kimi_accounts_use_the_study_prompt(self):
         self.accounts('kimi')
         name = self.start('kimi', 'k')
-        self.assertEqual(self.switch(name, '--agent', 'kimi', '--account', 'next', '--dry-run').stdout,
-                         f'hgs: would switch {name} to {name} and archive it\n')
+        self.assertEqual(self.switch(name, '--agent', 'kimi', '--account', 'next', '--keep', '-n', 'k-next', '--dry-run').stdout,
+                         f'hgs: would switch {name} to kimi/p/k-next\n')
         self.accounts('claude', ('claude-next',))
         claude = self.start('claude', 'c')
-        self.assertEqual(self.switch(claude, '--agent', 'claude', '--account', 'claude-next', '--dry-run').stdout,
-                         f'hgs: would switch {claude} to {claude} with its conversation and archive it\n')
+        self.assertEqual(self.switch(claude, '--agent', 'claude', '--account', 'claude-next', '--keep', '-n', 'c-next', '--dry-run').stdout,
+                         f'hgs: would switch {claude} to claude/p/c-next with its conversation\n')
 
 
 import test_worktree_lifecycle
@@ -982,7 +982,7 @@ class SwitchWorktree(test_worktree_lifecycle.WorktreeLifecycle):
     def test_switch_keeps_the_worktree_the_new_session_starts_in(self):
         name = self.start('claude')
         self.wait(lambda: not json.loads(self.hgs('inspect', name)).get('process_work', {}).get('count'))
-        result = subprocess.run([str(test_pause.HGS), 'switch', name, '--agent', 'kimi'], env=self.env,
+        result = subprocess.run([str(test_pause.HGS), 'switch', name, '--agent', 'kimi', '--keep'], env=self.env,
                                 text=True, capture_output=True, timeout=90)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn('ZERUS_WORKTREE_CLEANUP', result.stderr)
