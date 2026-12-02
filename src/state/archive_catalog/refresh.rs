@@ -117,6 +117,16 @@ fn meta(db: &Connection, key: &str) -> IndexResult<String> {
         [key],
         |row| row.get(0),
     ))
+    .map_err(|error| match &error {
+        // A cold catalog has no schema yet: the reader must report the same
+        // incomplete coverage as a missing row, never a hard SQL error.
+        IndexError::Sqlite(_, rusqlite::Error::SqliteFailure(_, Some(message)))
+            if message.starts_with("no such table") =>
+        {
+            IndexError::Other(INCOMPLETE.into())
+        }
+        _ => error,
+    })
 }
 fn put_meta(db: &Connection, key: &str, value: &str) -> Result<()> {
     sql(db.execute(

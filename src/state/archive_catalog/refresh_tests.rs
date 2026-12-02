@@ -490,16 +490,26 @@ fn isolated_catalog_probe() {
             (0, 0),
             "a request rebuilt the archive catalog inline"
         );
-        if let Ok(db) = result {
-            let missing = json!({"name":"codex/example/missing","run_id":"missing","conversation_id":"missing"});
-            assert!(
-                contains(&db, &missing).is_err(),
-                "partial coverage became absence"
-            );
-            assert!(
-                find(&db, &missing).is_err(),
-                "partial coverage became absence"
-            );
+        match result {
+            Ok(db) => {
+                let missing = json!({"name":"codex/example/missing","run_id":"missing","conversation_id":"missing"});
+                assert!(
+                    contains(&db, &missing).is_err(),
+                    "partial coverage became absence"
+                );
+                assert!(
+                    find(&db, &missing).is_err(),
+                    "partial coverage became absence"
+                );
+            }
+            Err(error) => {
+                // A read that arrives before the worker creates the schema must
+                // report incomplete coverage, never a hard schema error.
+                assert!(
+                    error.starts_with(refresh::INCOMPLETE),
+                    "a cold read surfaced a hard error: {error}"
+                );
+            }
         }
     } else if case == "replacement" {
         drop(reconciled());
