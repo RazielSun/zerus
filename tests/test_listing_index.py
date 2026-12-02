@@ -51,9 +51,11 @@ def resident_body_after(test,state,previous):
 
 @unittest.skipUnless(sys.platform.startswith('linux') and shutil.which('tmux'), 'qualified Linux listing activation')
 class ListingIndex(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='zli-')
-        self.root = Path(self.temp.name).resolve()
+    def setUp(self, *, root=None):
+        if root is None:
+            self.temp = tempfile.TemporaryDirectory(prefix='zli-')
+            root = self.temp.name
+        self.root = Path(root).resolve()
         for name in ['state', 'config', 'tmp', 'tmux']:
             (self.root / name).mkdir(mode=0o700)
         self.state = self.root / 'state'
@@ -64,6 +66,10 @@ class ListingIndex(unittest.TestCase):
                         XDG_CONFIG_HOME=str(self.root/'xdg-config'), XDG_STATE_HOME=str(self.root/'xdg-state'), XDG_DATA_HOME=str(self.root/'xdg-data'))
 
     def tearDown(self):
+        self.stop_listing_worker()
+        self.temp.cleanup()
+
+    def stop_listing_worker(self):
         directory = self.state/'listing-metadata'
         if directory.is_dir():
             (directory/'disabled').write_text('1\n')
@@ -79,10 +85,9 @@ class ListingIndex(unittest.TestCase):
                     time.sleep(.02)
             else:
                 self.fail('private metadata worker did not release its resources after disable')
-        self.temp.cleanup()
 
-    def call(self, *args):
-        return subprocess.run([str(HGS),*args],env=self.env,capture_output=True,text=True,timeout=12)
+    def call(self, *args, input=None):
+        return subprocess.run([str(HGS),*args],input=input,env=self.env,capture_output=True,text=True,timeout=12)
 
     def saved(self, n):
         name=f'codex/example/session-{n:04}'
@@ -114,8 +119,7 @@ class ListingIndex(unittest.TestCase):
         self.fail(reply.stderr if reply else 'no listing')
 
     def canonical(self):
-        reply=subprocess.run([str(HGS),'__state','merge'],input=json.dumps(dict(host='example',sessions=[])),
-                             env=self.env,capture_output=True,text=True,timeout=12)
+        reply=self.call('__state','merge',input=json.dumps(dict(host='example',sessions=[])))
         self.assertEqual(reply.returncode,0,reply.stderr)
         return json.loads(reply.stdout)['sessions']
 
