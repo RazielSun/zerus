@@ -87,7 +87,7 @@ fn busy_until(_: i32) -> bool {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn reader_busy_calls() -> u64 {
     READER_BUSY_CALLS.with(|calls| calls.get())
 }
