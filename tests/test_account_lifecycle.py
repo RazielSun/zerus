@@ -167,8 +167,13 @@ with open(home / "argv.jsonl", "a") as f:''').replace('"codex_home": os.environ.
             account='native-'+provider
             self.hgs('account','permissions',account,'--mode','bypass')
             source=self.start(provider,'permissions')
-            self.hgs('pause',source);self.resume(source)
+            self.hgs('pause',source)
+            # Kimi's external fork needs the source instance closed; a live
+            # (resumed) Kimi refuses with "Pause or close". Pause stays the
+            # separate explicit action the product documents (reference.md).
+            if provider != 'kimi': self.resume(source)
             branch=self.fork(source,'permissions-branch')
+            if provider == 'kimi': self.resume(source)
             invocations=[v['argv'] for v in map(json.loads,(self.root/'argv.jsonl').read_text().splitlines()) if v['agent']==provider]
             self.assertTrue(invocations)
             for argv in invocations:self.assertIn(flag,argv)
