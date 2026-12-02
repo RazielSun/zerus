@@ -114,6 +114,12 @@ fn current_session_name(id: &str) -> Result<Option<String>> {
 pub(super) fn dispatch(args: &[String], dry: bool) -> Result<i32> { dispatch_scoped(args,dry,None) }
 
 pub(super) fn dispatch_scoped(args: &[String], dry: bool, scope: Option<&session_action::Scope>) -> Result<i32> {
+    dispatch_with_terminal(args, dry, scope, None)
+}
+
+pub(super) fn dispatch_with_terminal(
+    args: &[String], dry: bool, scope: Option<&session_action::Scope>, expected_terminal: Option<&str>,
+) -> Result<i32> {
     let archive_id = match args {
         [_, _] => None,
         [_, _, flag, id] if flag == "--archive" => Some(id.as_str()),
@@ -187,6 +193,9 @@ pub(super) fn dispatch_scoped(args: &[String], dry: bool, scope: Option<&session
             } else {
                 None
             };
+            if expected_terminal.is_some() && id.as_deref() != expected_terminal {
+                return Err("The tracked terminal identity changed before rename".into());
+            }
             // A session in the ID layout is renamed in place (P3a): no route
             // and no shadow at a label's path.
             let in_place = record.as_ref().is_some_and(storage::in_id_layout);
@@ -203,6 +212,7 @@ pub(super) fn dispatch_scoped(args: &[String], dry: bool, scope: Option<&session
             let mut transaction = json!({"version":1,"old":old,"new":new,"record":record,
                 "session_id":id,"terminal":terminal,"legacy":legacy,
                 "source_routed":!in_place && route_path(old).exists()});
+            if expected_terminal.is_some() { transaction["switch_handoff"] = json!(true); }
             if in_place {
                 transaction["layout"] = json!("id");
             }
@@ -215,7 +225,7 @@ pub(super) fn dispatch_scoped(args: &[String], dry: bool, scope: Option<&session
             atomic(&path, &format!("{transaction}\n"))?;
             if let Some(id) = id {
                 if let Err(error) = backend::current().rename(&id, new) {
-                    remove(&path)?;
+                    if expected_terminal.is_none() { remove(&path)?; }
                     return Err(error);
                 }
             }
@@ -400,7 +410,12 @@ pub(super) fn recover_locked() -> Result<()> {
                 "" => old,
                 terminal => terminal,
             };
-            if let Some(current) = current_session_name(id)? {
+            let current = current_session_name(id)?;
+            if transaction["switch_handoff"] == true {
+                let Some(label) = &current else { continue; };
+                if !matches(&transaction["record"], live()?.get(label)) { continue; }
+            }
+            if let Some(current) = current {
                 if current == from {
                     // tmux rename never happened. All durable bindings still
                     // use the old name, so aborting is lossless.

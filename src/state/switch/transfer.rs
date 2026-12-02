@@ -79,6 +79,7 @@ fn time_left(until: Instant) -> Result<()> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(target_os = "linux", derive(serde::Deserialize, serde::Serialize))]
 struct Stamp {
     identity: crate::platform::FileIdentity,
     bytes: u64,
@@ -329,7 +330,7 @@ pub(in crate::state) struct Copy {
     created: bool,
     identity: Stamp,
     #[cfg(target_os = "linux")]
-    source: (String, Stamp),
+    pub source: Frontier,
     #[cfg(windows)]
     directory: crate::state::repositories::directory::Directory,
     #[cfg(windows)]
@@ -346,17 +347,26 @@ impl std::fmt::Debug for Copy {
     }
 }
 
-impl Copy {
-    #[cfg(target_os = "linux")]
-    pub(in crate::state) fn verify_source(&self, prepared: &Prepared, record: &Value) -> Result<()> {
-        if Path::new(string(record, "transcript")) != prepared.source
-            || fingerprint(&prepared.source, Instant::now() + IO_TIME)? != self.source
+#[cfg(target_os = "linux")]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+pub(in crate::state) struct Frontier {
+    path: PathBuf,
+    fingerprint: (String, Stamp),
+}
+
+#[cfg(target_os = "linux")]
+impl Frontier {
+    pub(super) fn verify(&self, record: &Value) -> Result<()> {
+        if Path::new(string(record, "transcript")) != self.path
+            || fingerprint(&self.path, Instant::now() + IO_TIME)? != self.fingerprint
         {
             return Err("The original conversation changed after it was copied".into());
         }
         Ok(())
     }
+}
 
+impl Copy {
     /// Remove only the copy this switch itself created, never a pre-existing
     /// destination or a replacement that arrived after the copy. Windows
     /// verifies and disposes of the file through one handle. Unix retains the
@@ -484,7 +494,7 @@ fn copy_prepared(
         created: prepared.destination.is_none(),
         identity: expected,
         #[cfg(target_os = "linux")]
-        source: (before, _source_stamp),
+        source: Frontier { path: source.clone(), fingerprint: (before, _source_stamp) },
         #[cfg(windows)]
         directory: crate::state::repositories::directory::Directory::open(&directory.path)?,
         #[cfg(windows)]

@@ -333,14 +333,14 @@ pub(super) struct Switch<'a> {
     pub transfer: &'a switch::transfer::Prepared,
     pub restored: Option<&'a RestoredSource>,
     pub archive_stage: Option<(&'a str, &'a session_action::Scope)>,
+    #[cfg(target_os = "linux")]
+    pub handoff: Option<(&'a mut switch::handoff::Handoff, &'a Value, &'a str)>,
 }
 
 pub(super) struct Started {
     pub name: String,
     #[cfg(target_os = "linux")]
     pub target: Option<switch::startup::Target>,
-    #[cfg(target_os = "linux")]
-    pub copied: Option<switch::transfer::Copy>,
 }
 
 /// A switch's native fork of `name`'s conversation `conversation`, started
@@ -368,6 +368,8 @@ fn start_in(
     scope: Option<&session_action::Scope>,
     switch: Option<Switch<'_>>,
 ) -> Result<Started> {
+    #[cfg(target_os = "linux")]
+    let mut switch = switch;
     let account = switch.as_ref().map(|switch| switch.account);
     if archive_id.is_none() && dsh::exists(name) {
         if account.is_some() {
@@ -377,8 +379,6 @@ fn start_in(
             name,
             #[cfg(target_os = "linux")]
             target: None,
-            #[cfg(target_os = "linux")]
-            copied: None,
         });
     }
     // Read-only capability I/O stays outside the shared state writer. The
@@ -554,6 +554,11 @@ fn start_in(
             home: account.recorded_home.clone(),
         }
     });
+    #[cfg(target_os = "linux")]
+    if let Some((handoff, intent, final_name)) = switch.as_mut().and_then(|s| s.handoff.as_mut()) {
+        let target = startup_target.as_ref().ok_or("Target readiness is unavailable")?;
+        handoff.reserve(record, intent, final_name, target)?;
+    }
     let source = source.map(source::Selected::into_fence);
     if let Some(source) = &source {
         source.check(name).map_err(kept)?;
@@ -589,13 +594,17 @@ fn start_in(
                 check_background_work(live_source.as_ref())
             })
         }).transpose()?;
+        #[cfg(target_os = "linux")]
+        if let Some((handoff, _, _)) = switch.as_mut().and_then(|s| s.handoff.as_mut()) {
+            handoff.admit(copied.as_ref().ok_or("Switch copy proof is unavailable")?)?;
+        }
         if let Some(scope)=scope {scope.changing();}
         let launched = backend::current().start(&spec);
         #[cfg(target_os = "linux")]
         if let Some(target) = startup_target {
             // Terminal admission can be indeterminate. Retain the copy and
             // observe this one allocation once the supervisor can take Root.
-            return Ok(Started { name: target.name.clone(), target: Some(target), copied });
+            return Ok(Started { name: target.name.clone(), target: Some(target) });
         }
         if let Err(error) = launched {
             if let Some(copied) = copied {
@@ -609,8 +618,6 @@ fn start_in(
         name: target,
         #[cfg(target_os = "linux")]
         target: None,
-        #[cfg(target_os = "linux")]
-        copied: None,
     })
 }
 

@@ -483,7 +483,7 @@ pub(super) fn binding_bytes(path: &Path) -> io::Result<Vec<u8>> {
     )
 }
 
-fn bounded_bytes(
+pub(super) fn bounded_bytes(
     path: &Path,
     limit: u64,
     irregular: &'static str,

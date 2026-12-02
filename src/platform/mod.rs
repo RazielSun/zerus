@@ -356,6 +356,7 @@ pub struct ProcessImage {
 
 /// Distinguishes a file from a different one later found at the same path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(target_os = "linux", derive(serde::Deserialize, serde::Serialize))]
 pub struct FileIdentity {
     pub device: u64,
     pub inode: u64,

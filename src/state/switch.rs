@@ -11,6 +11,8 @@ use std::process::Command;
 pub(super) mod transfer;
 #[cfg(target_os = "linux")]
 pub(super) mod startup;
+#[cfg(target_os = "linux")]
+pub(super) mod handoff;
 
 const USAGE: &str =
     "usage: hgs switch <session> --agent claude|codex|kimi [--account ID] [-n TAG] [--keep] [--expected-run-id RUN] [--expected-conversation-id ID]";
@@ -120,6 +122,20 @@ fn launch_folder(config: &crate::config::Config, project: &str, folder: &str) ->
 pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     let request = parse(args, dry)?;
     let name = &request.name;
+    #[cfg(target_os = "linux")]
+    let intent = json!([request.agent, request.account,
+        request.tag.as_deref().or_else(|| name.split('/').nth(2)).unwrap_or("session")]);
+    #[cfg(target_os = "linux")]
+    let mut handoff = if !request.keep && !request.dry && request.agent == "codex" {
+        request.expected_run.as_deref().zip(request.expected_conversation.as_deref())
+            .map(|(run, conversation)| handoff::Handoff::open(name, run, conversation)).transpose()?
+    } else { None };
+    #[cfg(target_os = "linux")]
+    if let Some(handoff) = &mut handoff {
+        if handoff.existing(&intent, true)? {
+            return handoff.run();
+        }
+    }
     if !record_path(name).exists() {
         return Err(format!("{name}: no tracked session with this name"));
     }
@@ -257,6 +273,12 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     }
     let fail = |error: String| format!("{stage} did not start: {error}");
     if let Some((prepared, account)) = &moving {
+        #[cfg(target_os = "linux")]
+        if !request.keep && handoff.is_none() {
+            let selected = handoff::Handoff::open(name, string(&record, "run_id"), string(&record, "conversation_id"))?;
+            selected.existing(&intent, false)?;
+            handoff = Some(selected);
+        }
         let started = fork::start_in_account(
             name,
             &stage_tag,
@@ -266,18 +288,18 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
             fork::Switch {
                 account, project: &project_placement, transfer: prepared, restored: restored.as_ref(),
                 archive_stage: (!request.keep).then_some((stage.as_str(), &original)),
+                #[cfg(target_os = "linux")]
+                handoff: handoff.as_mut().map(|handoff| (handoff, &intent, target.as_str())),
             },
         ).map_err(fail)?;
         #[cfg(target_os = "linux")]
+        if let Some(mut handoff) = handoff {
+            return handoff.run();
+        }
+        #[cfg(target_os = "linux")]
         if let Some(staged) = started.target {
             match staged.observe() {
-                startup::Outcome::Ready(ready) => {
-                    if !request.keep {
-                        let copied = started.copied.as_ref().ok_or("Switch copy proof is unavailable")?;
-                        let archive = finish_archive(name, &original, &target, staged, &ready, prepared, copied)?;
-                        println!("hgs: archived {name} ({archive})");
-                    }
-                }
+                startup::Outcome::Ready(_) => {}
                 startup::Outcome::Exited(exit) => {
                     return Err(format!("{} exited before Codex was ready ({exit}); original {name} was kept", staged.name));
                 }
@@ -287,10 +309,7 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
                 }
             }
         }
-        else if !request.keep {
-            return Err("Target readiness is unavailable; the original was kept".into());
-        }
-        println!("hgs: switched {name} to {} with its conversation", if request.keep { &started.name } else { &target });
+        println!("hgs: switched {name} to {} with its conversation", started.name);
         return Ok(0);
     }
     let label = crate::accounts::label(&config, &previous_account).unwrap_or(previous_account);
@@ -334,39 +353,64 @@ fn archivable(record: &Value, live_pane: bool) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn finish_archive(name: &str, original: &session_action::Scope, final_name: &str,
-    mut staged: startup::Target, ready: &startup::Ready, prepared: &transfer::Prepared,
-    copied: &transfer::Copy) -> Result<String> {
-    let pending = |error: String| format!("{error}; check original {name} and staged target {}", staged.name);
-    let check = |current: &Value| {
-        let snapshot = live()?;
-        let live_pane = terminal_live(&snapshot, current)?;
-        fork::switch_preflight(current, &snapshot, live_pane, None)?;
-        copied.verify_source(prepared, current)?;
-        staged.recheck(ready)?;
-        archivable(current, live_pane)
-    };
-    let live_source = (|| {
+fn finish_archive(attempt: &mut handoff::Attempt, path: &Path) -> Result<()> {
+    let name = string(&attempt.source, "name").to_owned();
+    let original = session_action::Scope::for_record(&attempt.source);
+    let proof = attempt.proof.clone().ok_or("Switch has no Ready proof")?;
+    let mut staged = attempt.target.clone();
+    let archived = attempt.archived_body()?.is_some_and(|body| original.check_base(&body).is_ok());
+    let source = {
         let _guard = lock(None)?;
-        let current = read(name)?;
-        original.check(&current)?;
-        terminal_live(&live()?, &current)
-    })().map_err(&pending)?;
-    if live_source {
-        lifecycle::pause_scoped_checked(&[name.into()], false, Some(original), check).map_err(&pending)?;
-        println!("hgs: paused {name}");
+        let current = storage::current_of(&attempt.source)?
+            .filter(|record| record["run_id"] == attempt.source["run_id"]);
+        current.map(|record| {
+            original.check(&record)?;
+            terminal_live(&live()?, &record)
+        }).transpose()?
+    };
+    if let Some(live_source) = source {
+        let frontier = attempt.frontier.clone().ok_or("Switch has no copy proof")?;
+        let check = |current: &Value| {
+            let snapshot = live()?;
+            let live_pane = terminal_live(&snapshot, current)?;
+            fork::switch_preflight(current, &snapshot, live_pane, None)?;
+            frontier.verify(current)?;
+            proof.recheck(&staged)?;
+            archivable(current, live_pane)
+        };
+        if live_source {
+            if attempt.pausing || archived {
+                return Err("Original Pause is unresolved".into());
+            }
+            attempt.pausing = true;
+            lifecycle::pause_scoped_checked(std::slice::from_ref(&name), false, Some(&original), |record| {
+                check(record)?;
+                attempt.save(path)
+            })?;
+            println!("hgs: paused {name}");
+        }
+        let reserved = attempt.archive.clone();
+        archive::manual_id(&name, &original, check, &reserved, |id| {
+            attempt.archive = id.to_owned();
+            attempt.save(path)
+        })?;
+    } else if !archived {
+        return Err("The exact original is unavailable and its archive was not verified".into());
     }
-    let id = archive::manual_id(name, original, check).map_err(pending)?;
-    let stage_name = staged.name.clone();
-    let recover = |error: String| format!("{error}; original {name} is archived as {id}; check staged target {stage_name} or {final_name}");
-    original.check_base(&archive::read_archive(name, &id).map_err(&recover)?).map_err(&recover)?;
-    if staged.name != final_name {
-        let scope = session_action::Scope::for_record(&staged.recheck(ready).map_err(&recover)?);
-        rename::dispatch_scoped(&[stage_name.clone(), final_name.into()], false, Some(&scope)).map_err(&recover)?;
-        staged.name = final_name.into();
+    original.check_base(&archive::read_archive(&name, &attempt.archive)?)?;
+    if staged.name != attempt.final_name
+        && backend::current().session_name(&proof.terminal)?.as_deref() == Some(&attempt.final_name) {
+        staged.name.clone_from(&attempt.final_name);
     }
-    staged.recheck(ready).map_err(recover)?;
-    Ok(id)
+    if staged.name != attempt.final_name {
+        let scope = session_action::Scope::for_record(&proof.recheck(&staged)?);
+        rename::dispatch_with_terminal(&[staged.name.clone(), attempt.final_name.clone()],
+            false, Some(&scope), Some(&proof.terminal))?;
+        staged.name.clone_from(&attempt.final_name);
+    }
+    proof.recheck(&staged)?;
+    attempt.complete = true;
+    attempt.save(path)
 }
 
 #[cfg(test)]

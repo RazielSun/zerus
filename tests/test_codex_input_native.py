@@ -1267,7 +1267,24 @@ exec {tmux} "$@"
 ''')
         return reached, proceed
 
-    def archive_switch(self, mode, tag=None):
+    def crash_command(self, command, cut):
+        fixture = Path(__file__).parent / 'fixtures/switch-crash-cut.c'
+        library = self.root / 'switch-crash-cut.so'
+        subprocess.run(['cc', '-shared', '-fPIC', str(fixture), '-o', str(library)], check=True, timeout=15)
+        tmux = shlex.join([test_pause.TMUX, '-S', self.socket, '-f', '/dev/null'])
+        self.script('tmux', f'''#!/bin/sh
+if [ "$PPID" = "$SWITCH_CUT_PID" ] && [ "$1" = rename-session ]; then
+    case "$SWITCH_CUT" in
+        before-rename) kill -KILL "$PPID"; exit 0 ;;
+        after-rename) {tmux} "$@" && kill -KILL "$PPID"; exit $? ;;
+    esac
+fi
+exec {tmux} "$@"
+''')
+        env = dict(self.env, SWITCH_CUT=cut, LD_PRELOAD=str(library))
+        return ['sh', '-c', 'export SWITCH_CUT_PID=$$; exec "$@"', 'switch-cut', *command], env
+
+    def archive_switch(self, mode, tag=None, cut=None):
         if mode == 'unknown':
             NativeCodexStartup.test_explicit_native_hook_trust_then_first_turn(self)
         else:
@@ -1302,7 +1319,8 @@ exec {tmux} "$@"
                    '--expected-run-id', source['run_id'], '--expected-conversation-id', source['conversation_id']]
         if tag is not None:
             command.extend(('-n', tag))
-        with subprocess.Popen(command, env=self.env, stdout=subprocess.PIPE,
+        argv, env = self.crash_command(command, cut) if cut else (command, self.env)
+        with subprocess.Popen(argv, env=env, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, text=True) as process:
             try:
                 if mode != 'failed':
@@ -1334,7 +1352,23 @@ exec {tmux} "$@"
             finally:
                 release.touch()
             stdout, stderr = process.communicate(timeout=28)
-        self.assertEqual(process.returncode, {'ready': 0, 'unknown': 75}.get(mode, 1), stdout + stderr)
+        status = process.returncode
+        if cut:
+            self.assertEqual(status, -9, stdout + stderr)
+            before = list((self.root / 'state/archives').glob('*.json'))
+            self.assertEqual(len(before), 0 if cut == 'pause' else 1)
+            terminal = target if cut in ('after-rename', 'complete') else staged
+            self.assertEqual(self.t('list-sessions', '-F', '#{session_name}').splitlines(), [terminal])
+            if cut in ('pause', 'publish'):
+                self.assertEqual(self.binding(self.name)['run_id'], source['run_id'])
+            if cut == 'after-rename':
+                self.assertEqual(self.binding(staged)['run_id'], run)
+            replay = subprocess.run(command, env=self.env, text=True, capture_output=True, timeout=28)
+            status, stdout, stderr = replay.returncode, replay.stdout, replay.stderr
+            self.assertEqual(status, 0, stdout + stderr)
+            if before:
+                self.assertEqual(list((self.root / 'state/archives').glob('*.json')), before)
+        self.assertEqual(status, {'ready': 0, 'unknown': 75}.get(mode, 1), stdout + stderr)
         archives = [json.loads(path.read_text()) for path in (self.root / 'state/archives').glob('*.json')]
         if mode == 'ready':
             self.assertIn(f'hgs: switched {self.name} to {target} with its conversation', stdout)
@@ -1348,6 +1382,12 @@ exec {tmux} "$@"
             children = [json.loads(path.read_text().splitlines()[0])['payload']
                         for path in (profile / 'sessions').rglob('rollout-*.jsonl')]
             self.assertEqual(sum(row.get('forked_from_id') == source['conversation_id'] for row in children), 1)
+            if cut:
+                self.t('kill-session', '-t', '=' + target)
+                duplicate = subprocess.run(command, env=self.env, text=True, capture_output=True, timeout=28)
+                self.assertEqual(duplicate.returncode, 0, duplicate.stdout + duplicate.stderr)
+                self.assertEqual(duplicate.stdout, stdout)
+                self.assertEqual(self.binding(target)['run_id'], run)
         else:
             self.assertNotIn('hgs: switched', stdout)
             self.assertEqual(self.binding(self.name), source)
@@ -1357,6 +1397,10 @@ exec {tmux} "$@"
             if mode == 'unknown':
                 self.assertIn('startup unconfirmed', stderr)
                 self.assertIn('Hooks need review', self.t('capture-pane', '-t', '=' + staged + ':', '-p'))
+                repeated = subprocess.run(command, env=self.env, text=True, capture_output=True, timeout=28)
+                self.assertEqual(repeated.returncode, 75, repeated.stdout + repeated.stderr)
+                self.assertIn('Nothing will be repeated automatically', repeated.stderr)
+                self.assertEqual(self.binding(staged)['run_id'], run)
             if mode == 'failed':
                 self.assertIn('destination appeared after preflight', stderr)
                 self.assertFalse(marker.exists())
@@ -1397,3 +1441,18 @@ exec {tmux} "$@"
 
     def test_archive_switch_refuses_loss_of_the_ready_target(self):
         self.archive_switch('lost-target', 'lost-target-refusal')
+
+    def test_handoff_after_pause(self):
+        self.archive_switch('ready', cut='pause')
+
+    def test_handoff_after_publish_before_source_release(self):
+        self.archive_switch('ready', cut='publish')
+
+    def test_handoff_after_archive_before_rename(self):
+        self.archive_switch('ready', cut='before-rename')
+
+    def test_handoff_after_rename_before_record_update(self):
+        self.archive_switch('ready', cut='after-rename')
+
+    def test_handoff_after_completion_before_reply(self):
+        self.archive_switch('ready', cut='complete')

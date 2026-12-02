@@ -1,6 +1,7 @@
 //! Observe only the one Linux Codex Keep Switch launch that was admitted.
 //! Reading its readiness neither sends input nor confirms a provider hook.
 use super::*;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::time::{Duration, Instant};
@@ -10,6 +11,7 @@ const PROBE: Duration = Duration::from_millis(500);
 const POLL: Duration = Duration::from_millis(75);
 const FDS: usize = 1024;
 
+#[derive(Clone, Deserialize, Serialize)]
 pub(in crate::state) struct Target {
     pub name: String,
     pub session: String,
@@ -106,7 +108,7 @@ fn supervised_exit(record: &Value) -> Option<String> {
         .map(|code| format!("exit code {code}"))
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
 pub(super) struct Ready {
     pin: process_index::pins::Pin,
     pane: String,
@@ -166,7 +168,7 @@ fn ready(record: &Value, until: Instant) -> Option<Ready> {
     Some(Ready { pin, pane: string(record, "pane").into(), rollout: first })
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
 struct Rollout {
     path: PathBuf,
     id: String,
