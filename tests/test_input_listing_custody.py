@@ -24,7 +24,9 @@ class InputListingCustody(unittest.TestCase):
         self.assertFalse((case.state / "listing-metadata/enabled").exists())
         stream, _, snapshot, _ = case.start()
         self.assertEqual([item["key"] for item in snapshot["items"]], [case.key()])
-        self.assertEqual(stream.close(), 0)
+        # A failed assertion in a Watch test can leave the stream open until
+        # unittest cleanup. Teardown must establish exit before that cleanup.
+        self.assertIsNone(stream.process.poll())
         coverage = case.state / "listing-coverage-v1"
         lease = (coverage / "certified-worker.lock").stat()
         descriptors = Path(f"/proc/{worker.process.pid}/fd")
@@ -45,16 +47,49 @@ class InputListingCustody(unittest.TestCase):
         def verify_before_removal(path, *args, **kwargs):
             if Path(path) == case.root:
                 self.assertEqual(worker.process.returncode, 0)
+                self.assertEqual(stream.process.returncode, 0, "Watch is still live at root removal")
                 self.assertTrue((case.state / "listing-metadata/disabled").exists())
                 worker.verify_gate()
                 removed.append(path)
             return remove(path, *args, **kwargs)
 
-        with patch.object(shutil, "rmtree", side_effect=verify_before_removal):
-            case.tearDown()
+        try:
+            with patch.object(shutil, "rmtree", side_effect=verify_before_removal):
+                case.tearDown()
+        finally:
+            self.assertTrue(case.doCleanups())
+            if case.root.exists() and worker.process.returncode is not None and stream.process.returncode is not None:
+                shutil.rmtree(case.root)
         self.assertEqual(removed, [case.root])
         self.assertFalse(case.root.exists())
         self.assertIsNone(worker.gate)
+
+    def test_unconfirmed_watch_exit_retains_the_root(self):
+        case = watch.WatchStream("test_hello_catalog_snapshot_and_meta_match_the_listing_then_eof_ends_the_stream")
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        worker = case._listing_worker
+        stream, *_ = case.start()
+        # A second writer prevents EOF even when teardown closes its own end.
+        writer = os.dup(stream.process.stdin.fileno())
+        wait = stream.process.wait
+        try:
+            with patch.object(stream.process, "wait", side_effect=lambda timeout: wait(timeout=min(timeout, 0.02))):
+                with patch.object(shutil, "rmtree") as remove:
+                    with self.assertRaises(subprocess.TimeoutExpired) as error:
+                        case.tearDown()
+                    remove.assert_not_called()
+            self.assertEqual(error.exception.cmd, stream.process.args)
+            self.assertTrue(stream.process.stdin.closed)
+            self.assertIsNone(stream.process.poll())
+            self.assertEqual(worker.process.returncode, 0)
+            self.assertIsNone(worker.gate)
+            self.assertTrue(case.root.is_dir())
+        finally:
+            os.close(writer)
+            self.assertTrue(case.doCleanups())
+            if case.root.exists() and worker.process.returncode is not None and stream.process.returncode is not None:
+                shutil.rmtree(case.root)
 
     def test_unconfirmed_publisher_exit_retains_the_root_after_fixture_release(self):
         with tempfile.TemporaryDirectory(prefix="hgs-input-worker-hold-") as directory:
