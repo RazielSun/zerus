@@ -756,24 +756,22 @@ function Item(props: {
             </Show>
           }>{(queued) => <OutboxHeader item={queued()} />}</Show>
           <Show when={it.kind === "user" && it.receipt}><span class="act-receipt"><Show when={!it.receiptUnconfirmed}><Icon name="check" size={11} /></Show>{it.receipt}</span></Show>
+          <Show when={it.codexBusyMatch}>
+            <button type="button" class="icon-btn small act-delivery-details" aria-label={tr("Details")} title={tr("Details")} aria-expanded={open()} onClick={toggleOpen}>
+              <Icon name="info" size={12} />
+            </button>
+          </Show>
           <span class="grow" />
           <Show when={it.kind === "agent" && !it.excerpt}><button class="icon-btn small act-copy" title={tr("Copy as Markdown")} onClick={() => copyText(it.body ?? "", tr("The reply is on the clipboard"))}><Icon name="copy" size={12} /></button></Show>
         </header>
         {/* A fork's inherited row belongs to its source: never this session's attachments. */}
         <EchoBody item={it} scope={rowScope(it, props.scope)} />
-        <Show when={it.codexBusyMatch}>{(native) => <>
-          <button type="button" class="link" aria-expanded={open()} onClick={toggleOpen}>
-            {tr("Matched by text in the same Codex turn")}
-          </button>
-          <Show when={open()}>
-            <div class="act-body">
-              <p>{tr("The match does not confirm delivery of the Zerus send.")}</p>
-              <p>{tr("Codex input at %1", native().at)}</p>
-              <Body text={native().body ?? ""} />
-              <Show when={native().bodyTruncated}><p>{tr("Message is truncated")}</p></Show>
-            </div>
-          </Show>
-        </>}</Show>
+        <Show when={open() && it.codexBusyMatch}>{(native) => <div class="act-body">
+          <p>{tr("The match does not confirm delivery of the Zerus send.")}</p>
+          <p>{tr("Codex input at %1", native().at)}</p>
+          <Body text={native().body ?? ""} />
+          <Show when={native().bodyTruncated}><p>{tr("Message is truncated")}</p></Show>
+        </div>}</Show>
       </article>
     </Show>
   );
