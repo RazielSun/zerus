@@ -4,29 +4,8 @@ from contextlib import suppress
 import json
 import os
 import subprocess
-import sys
+import threading
 import time
-
-
-# The gate blocks detached launches from raw Watch, ls, and pane commands.
-# Preserve lazy activation: only exec the ordinary worker once hgs enables
-# this private index. Exec keeps the worker as the fixture's direct child.
-_LAUNCH = r"""
-import os, select, sys
-from pathlib import Path
-
-index = Path("listing-metadata")
-while not os.path.lexists(index / "disabled"):
-    try:
-        with (index / "enabled").open("rb") as marker:
-            enabled = marker.read(3) == b"1\n"
-    except FileNotFoundError:
-        enabled = False
-    if enabled:
-        os.execv(sys.argv[1], [sys.argv[1], "__state", "listing-metadata-worker"])
-    if select.select([sys.stdin], [], [], 0.02)[0]:
-        break
-"""
 
 
 class ListingWorker:
@@ -38,6 +17,9 @@ class ListingWorker:
         self.binary, self.state = binary, state
         self.env = dict(env, HGS_STATE_DIR=str(state))
         self.watch_processes = []
+        self.process = None
+        self._stop = threading.Event()
+        self._worker_error = None
         coverage = state / "listing-coverage-v1"
         coverage.mkdir(mode=0o700)
         self.gate_path = coverage / "launch.lock"
@@ -48,13 +30,48 @@ class ListingWorker:
             for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
                 worker_env.pop(name, None)
             worker_env["HGS_STATE_DIR"] = str(state)
-            self.process = subprocess.Popen(
-                [sys.executable, "-c", _LAUNCH, binary], cwd=state, env=worker_env,
-                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            self._monitor = threading.Thread(
+                target=self._supervise, args=(worker_env,), daemon=True,
             )
+            self._monitor.start()
         except BaseException:
             os.close(self.gate)
             raise
+
+    def _enabled_stamp(self):
+        index = self.state / "listing-metadata"
+        if os.path.lexists(index / "disabled"):
+            return None
+        try:
+            with (index / "enabled").open("rb") as marker:
+                if marker.read(3) != b"1\n":
+                    return None
+                stamp = os.fstat(marker.fileno())
+                return stamp.st_dev, stamp.st_ino, stamp.st_ctime_ns
+        except FileNotFoundError:
+            return None
+
+    def _supervise(self, env):
+        # The launch gate excludes detached writers. Keep lazy activation,
+        # and reap each direct child before a newly enabled index gets one.
+        launched = None
+        try:
+            while not self._stop.is_set():
+                enabled = self._enabled_stamp()
+                if enabled is None:
+                    launched = None
+                status = self.process.poll() if self.process is not None else 0
+                if status not in (None, 0):
+                    raise RuntimeError(f"Fixture listing worker exited {status} in {self.state}")
+                if status == 0 and enabled is not None and enabled != launched:
+                    self.process = subprocess.Popen(
+                        [self.binary, "__state", "listing-metadata-worker"], cwd=self.state, env=env,
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    )
+                    launched = enabled
+                self._stop.wait(0.02)
+        except Exception as error:
+            self._worker_error = error
 
     def verify_gate(self):
         opened = os.fstat(self.gate)
@@ -71,26 +88,29 @@ class ListingWorker:
         if json.loads(disabled.stdout).get("state") != "disabled":
             raise RuntimeError(f"Fixture listing index did not disable in {self.state}")
         deadline = time.monotonic() + self.WAIT_SECONDS
-        self.process.stdin.close()
+        self._stop.set()
         for watch in self.watch_processes:
             with suppress(BrokenPipeError):
                 watch.stdin.close()
-        # A lease probe cannot prove absence of a not-yet-admitted worker.
-        # Reap the exact children before removing their state. A live Watch
-        # can otherwise initialize listing again as rmtree removes its marker.
-        if self.process.wait(timeout=max(0, deadline - time.monotonic())) != 0:
+        # Close admission before observing the last child. A launch may be
+        # in progress when disable returns, even if its lease is still free.
+        self._monitor.join(timeout=max(0, deadline - time.monotonic()))
+        if self._monitor.is_alive():
+            raise TimeoutError(f"Fixture listing launch did not settle in {self.state}")
+        if self.process is not None and self.process.wait(timeout=max(0, deadline - time.monotonic())) != 0:
             raise RuntimeError(f"Fixture listing worker failed in {self.state}")
+        # A live Watch can initialize listing again during rmtree.
         for watch in self.watch_processes:
             watch.wait(timeout=max(0, deadline - time.monotonic()))
+        if self._worker_error is not None:
+            raise RuntimeError(f"Fixture listing supervisor failed in {self.state}") from self._worker_error
         self.verify_gate()
 
     def release(self):
         if self.gate is not None:
-            try:
-                self.process.stdin.close()
-            finally:
-                os.close(self.gate)
-                self.gate = None
+            self._stop.set()
+            os.close(self.gate)
+            self.gate = None
 
     def close(self):
         """Settle a child if fixture setup failed before tearDown could run."""
