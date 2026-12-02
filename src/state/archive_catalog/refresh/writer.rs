@@ -5,7 +5,7 @@ use super::*;
 pub(in crate::state::archive_catalog) fn catalog() -> Result<Connection> {
     // Establish readiness before opening a writer. In particular a nonempty,
     // unbuilt directory remains incomplete and only schedules background work.
-    drop(super::catalog(Instant::now() + PAGE_BUDGET)?);
+    drop(super::catalog(Instant::now())?);
     let db = open(true, Instant::now() + Duration::from_secs(2))?;
     if ready(&db)? {
         return Ok(db);

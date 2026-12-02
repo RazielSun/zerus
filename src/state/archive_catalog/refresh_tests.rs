@@ -732,10 +732,11 @@ fn isolated_catalog_probe() {
     } else if case == "reader-lock-wait" {
         drop(reconciled());
         let path = root().join("archive-catalog-v1.sqlite3");
-        let exclusive = |hold: Duration| {
+        let hold_lock = |mode: &str, hold: Duration| {
             let path = path.clone();
             let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
             let locked = barrier.clone();
+            let mode = mode.to_owned();
             let holder = std::thread::spawn(move || {
                 let conn = rusqlite::Connection::open_with_flags(
                     &path,
@@ -744,7 +745,7 @@ fn isolated_catalog_probe() {
                         | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
                 )
                 .unwrap();
-                conn.execute_batch("BEGIN EXCLUSIVE").unwrap();
+                conn.execute_batch(&format!("BEGIN {mode}")).unwrap();
                 locked.wait();
                 std::thread::sleep(hold);
                 let _ = conn.execute_batch("ROLLBACK");
@@ -752,8 +753,8 @@ fn isolated_catalog_probe() {
             barrier.wait();
             holder
         };
-        // A brief exclusive window is waited out.
-        let holder = exclusive(Duration::from_millis(150));
+        // A brief exclusive window is waited out, without a hot spin.
+        let holder = hold_lock("EXCLUSIVE", Duration::from_millis(150));
         let started = Instant::now();
         let brief = catalog();
         holder.join().unwrap();
@@ -766,9 +767,14 @@ fn isolated_catalog_probe() {
             started.elapsed() >= Duration::from_millis(100),
             "the reader returned before the brief lock released"
         );
+        assert!(
+            refresh::reader_busy_calls() < 200,
+            "the reader hot-spun through too many busy ticks: {}",
+            refresh::reader_busy_calls()
+        );
         drop(brief);
         // A hold past the budget refuses the reader within that single budget.
-        let holder = exclusive(Duration::from_secs(3));
+        let holder = hold_lock("EXCLUSIVE", Duration::from_secs(3));
         let started = Instant::now();
         let long = catalog();
         let waited = started.elapsed();
@@ -783,13 +789,25 @@ fn isolated_catalog_probe() {
             waited
         );
         drop(long);
-        // The writer still fails under the lock: its own open(true) keeps
-        // busy_timeout(0), so after the reader's cumulative deadline inside
-        // writer_catalog the exclusive hold refuses it.
-        let holder = exclusive(Duration::from_secs(5));
-        let writer = writer_catalog();
-        holder.join().unwrap();
-        assert!(writer.is_err(), "the writer must fail under the lock");
+        // The writer fails fast under either exclusive or immediate hold: its
+        // pre-check now passes a zero-wait deadline and open(true) keeps
+        // busy_timeout(0).
+        for mode in ["EXCLUSIVE", "IMMEDIATE"] {
+            let holder = hold_lock(mode, Duration::from_secs(5));
+            let started = Instant::now();
+            let writer = writer_catalog();
+            let waited = started.elapsed();
+            holder.join().unwrap();
+            assert!(
+                writer.is_err(),
+                "the writer must fail under a BEGIN {mode} hold"
+            );
+            assert!(
+                waited < Duration::from_millis(200),
+                "the writer blocked under BEGIN {mode}: {:?}",
+                waited
+            );
+        }
     } else {
         panic!("unknown private catalog probe");
     }

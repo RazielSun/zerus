@@ -69,10 +69,27 @@ std::thread_local! {
 // so the shared deadline lives here and the callback reads it on every busy tick.
 std::thread_local! {
     static READER_DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    static READER_BUSY_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 fn busy_until(_: i32) -> bool {
-    READER_DEADLINE.with(|d| d.get().is_some_and(|until| Instant::now() < until))
+    READER_DEADLINE.with(|d| {
+        let Some(until) = d.get() else {
+            return false;
+        };
+        let remaining = until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        READER_BUSY_CALLS.with(|calls| calls.set(calls.get() + 1));
+        std::thread::sleep(Duration::from_millis(10).min(remaining));
+        true
+    })
+}
+
+#[cfg(test)]
+pub(super) fn reader_busy_calls() -> u64 {
+    READER_BUSY_CALLS.with(|calls| calls.get())
 }
 
 fn fail(error: impl std::fmt::Display) -> String {
