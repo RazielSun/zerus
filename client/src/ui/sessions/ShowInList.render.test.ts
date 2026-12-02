@@ -3,13 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 import type { Session } from "./types";
-import type { GroupingOut, ViewRow } from "../../types";
+import type { ArchivePage, GroupingOut, ViewRow } from "../../types";
 import teamFixture from "./fixtures/agent-team-views.json";
 
 const fixture = vi.hoisted(() => ({
   scroll: vi.fn(), index: (): number => 0, move: (_n: number) => {}, saved: undefined as Session | undefined,
   media: undefined as ((event: { matches: boolean }) => void) | undefined,
-  inspect: vi.fn(async () => null), archive: vi.fn(async () => ({ rows: [], next_cursor: "", previous_cursor: null, total: 0, position: 0 })),
+  inspect: vi.fn(async () => null), archive: vi.fn(async (): Promise<ArchivePage> => ({ rows: [], next_cursor: "", previous_cursor: null, total: 0, position: 0 })),
   collapse: (_id: string, _collapsed: boolean) => {},
 }));
 vi.hoisted(() => {
@@ -37,12 +37,13 @@ vi.mock("@tanstack/solid-virtual", async () => {
 });
 
 import { ShowInListButton } from "./ShowInList";
+import { MenuLayer } from "../components/Overlays";
 import { ParentDialogs } from "./ParentDialogs";
 import { parentEntries } from "./session-extra-entries";
 import { setParentDialog } from "../../store/parentLinks";
 import { installUiLanguage, uiLanguage } from "../../i18n";
 import { SessionList } from "./SessionList";
-import { listRows } from "./model";
+import { listRows, setHiddenFormerParentKey } from "./model";
 import { applyBatch, catalog, toSession } from "../../store/catalog";
 import { applyGrouping, grouping } from "../../store/organization";
 import { applyMachines } from "../../store/machines";
@@ -53,7 +54,7 @@ import { emptyBatch } from "../../types";
 import { forgetListReveal, listRevealPulse } from "../../store/listReveal";
 import { bindSearchRow, machineFilter, projectFilter, accountFilter, folderFilter, search, selected, selectedKey,
   setPage, setSelectedKey, setSearch, setStateFilter, setMachineFilter, setProjectFilter, setAccountFilter, setFolderFilter,
-  setStripMode, stripMode, setPeek, setSubagentOpen, subagentOpen, stateFilter, setCompactRows } from "../../store/ui";
+  setStripMode, stripMode, setPeek, setSubagentOpen, subagentOpen, stateFilter, setCompactRows, setMenu } from "../../store/ui";
 
 const MACHINE = "00000000-0000-4000-8000-0000000000aa";
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -74,7 +75,7 @@ let host: HTMLElement, dispose: (() => void) | undefined;
 const flush = async () => { for (let n = 0; n < 30; n++) await Promise.resolve(); };
 function mount() {
   host = document.createElement("div"); document.body.append(host);
-  dispose = render(() => [createComponent(ShowInListButton, {}), createComponent(SessionList, {}), createComponent(ParentDialogs, {})], host);
+  dispose = render(() => [createComponent(ShowInListButton, {}), createComponent(SessionList, {}), createComponent(ParentDialogs, {}), createComponent(MenuLayer, {})], host);
 }
 const locate = async () => { host.querySelector<HTMLButtonElement>('[aria-label="Show in session list"]')!.click(); await flush(); };
 const shownRow = (id: string) => [...host.querySelectorAll<HTMLElement>(".vrow")].find((el) => el.dataset.key === id);
@@ -97,7 +98,80 @@ beforeEach(async () => {
 });
 afterEach(() => {
   dispose?.(); dispose = undefined; forgetListReveal(); setSelectedKey(undefined); fixture.saved = undefined;
+  setMenu(undefined); setHiddenFormerParentKey(undefined);
   document.body.replaceChildren(); vi.useRealTimers(); vi.unstubAllGlobals();
+});
+
+describe("former-parent containers in Sessions", () => {
+  const parent = { machine: MACHINE, name: "codex/old/former", session_id: uuid(30), run_id: "old-run", conversation_id: "old-conversation", state: "missing" as const };
+  const boxes = () => [...host.querySelectorAll<HTMLElement>('.vrow[data-type="container"]')];
+  const openMenu = async (target: HTMLElement) => {
+    target.querySelector(".rowhit")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    await flush();
+  };
+  const choose = (label: string) => {
+    const item = [...host.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((button) => button.textContent?.trim() === label);
+    expect(item).toBeDefined();
+    item!.click();
+  };
+
+  it("hides one missing parent across its projects, promotes both children and restores the prior collapse", async () => {
+    const otherParent = { ...parent, session_id: uuid(31), conversation_id: "another-conversation" };
+    put([row(1, { parent }), row(2, { parent }), row(3, { parent: otherParent })], "", ["alpha", "beta", "beta"]);
+    mount(); await flush();
+    // Two copies of the same former parent are distinct virtual rows.
+    const [alpha, beta] = boxes();
+    expect(alpha.dataset.key).not.toBe(beta.dataset.key);
+    const former = listRows().find((entry) => entry.type === "container" && entry.project === "alpha");
+    expect(former).toBeDefined();
+    const teamKey = former!.id.slice("container:".length);
+    setTeamCollapsed(teamKey, true);
+    await flush();
+    await openMenu(boxes()[0]); choose("Hide parent container"); await flush();
+    expect(listRows().map((entry) => [entry.type, entry.id])).toEqual([
+      ["header", "h:alpha"], ["card", key(1)], ["header", "h:beta"], ["card", key(2)],
+      ["container", expect.any(String)], ["card", key(3)],
+    ]);
+    for (const n of [1, 2]) {
+      expect(listRows().find((entry) => entry.id === key(n))).toMatchObject({ fromParent: { name: parent.name } });
+      expect(catalog.rows[key(n)]?.parent).toEqual(parent);
+    }
+    [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Show hidden parent container")!.click();
+    expect(listRows().filter((entry) => entry.type === "container" && entry.id === former!.id).map((entry) => entry.type === "container" && entry.team?.collapsed)).toEqual([true, true]);
+    setTeamCollapsed(teamKey, false);
+  });
+
+  it("uses the bounded Archive name search from the Ended menu and leaves a same-name result unselected", async () => {
+    put([row(1, { parent })]);
+    setSelectedKey(key(1)); setProjectFilter(["alpha"]);
+    fixture.archive.mockResolvedValueOnce({ rows: [{
+      ...row(31), name: parent.name, group: "beta", rank: 0, state: "archived",
+      archive_id: uuid(32), archived_at: 100,
+    }], next_cursor: "another-page", previous_cursor: null, total: 1, position: 0 });
+    mount(); await flush();
+    expect(boxes()[0].textContent).toContain("Ended");
+    expect(fixture.archive).not.toHaveBeenCalled();
+    await openMenu(boxes()[0]); choose("Search Archive for parent"); await flush();
+    expect([stateFilter(), search(), projectFilter()]).toEqual(["archived", parent.name, []]);
+    vi.advanceTimersByTime(300); await flush();
+    expect(fixture.archive).toHaveBeenCalledExactlyOnceWith("", 0, 253402300800, "", parent.name, expect.any(Number));
+    expect(listRows().find((entry) => entry.type === "card")).toMatchObject({ session: { archiveId: uuid(32), sessionId: uuid(31) } });
+    expect(selectedKey()).toBe(key(1));
+    expect(fixture.inspect).not.toHaveBeenCalled();
+  });
+
+  it("keeps the existing Open action for a listed ended parent", async () => {
+    put([row(30, { name: parent.name, state: "stopped", status: "ended" }),
+      row(1, { parent: { ...parent, state: "saved" }, status: "working" })]);
+    setStateFilter("active");
+    mount(); await flush();
+    await openMenu(boxes()[0]);
+    expect(host.querySelector('[role="menu"]')?.textContent).not.toContain("Hide parent container");
+    expect(host.querySelector('[role="menu"]')?.textContent).not.toContain("Search Archive for parent");
+    choose("Open");
+    expect(selectedKey()).toBe(key(30));
+    expect(fixture.archive).not.toHaveBeenCalled();
+  });
 });
 
 describe("Show in session list", () => {

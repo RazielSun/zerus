@@ -5,11 +5,11 @@ import { inspectSession, windowVisibility } from "../../bridge";
 import { sessionTerminalEntry } from "../../store/sessionTerminal";
 import { groupOf } from "../../store/organization";
 import { taskDragOver, taskDrop } from "../../store/taskAssignment";
-import { For, Show, Suspense, createMemo, createEffect, createSignal, lazy, on, onCleanup } from "solid-js";
+import { For, Show, Suspense, batch, createMemo, createEffect, createSignal, lazy, on, onCleanup } from "solid-js";
 import { createVirtualizer } from "@tanstack/solid-virtual";
 import { Icon } from "../lib/icons";
 import { tr, trNoop } from "../../i18n";
-import { listRows, membersByGroup, rowHeight, shownSummary, machineChoices, projectChoices, filterCounts as counts, pickerCounts, type Container, type Row } from "./model";
+import { listRows, membersByGroup, rowHeight, shownSummary, machineChoices, projectChoices, filterCounts as counts, pickerCounts, hiddenFormerParentKey, setHiddenFormerParentKey, type Container, type Row } from "./model";
 import { parentBadgeText,
   SessionCard, ChildCard, CompactCard, ContainerCard, teamSummary, AgentBadge, StatusBadge, badgeKind, statusCaption, stripCaption,
   emphasis, childStatus, captionText, openCodeAvailabilityCaption, refusalCaption, gitTooltip, paletteIndex, folderOf, ProviderGlyph,
@@ -40,7 +40,7 @@ import { creationCount, creationFooter, creationStatusMenu } from "../../store/c
 import {
   now, selectedKey, setSelectedKey, setExpandedChildren, expandedChildren,
   setCompactRows, compactRows, expandCompactRows, stateFilter, setStateFilter, search, setSearch, stripMode, setStripMode,
-  setMenu, visibleMenu, machineFilter, setMachineFilter, projectFilter, setProjectFilter, accountFilterSet, setAccountFilter, folderFilter, setPage,
+  setMenu, visibleMenu, machineFilter, setMachineFilter, projectFilter, setProjectFilter, accountFilterSet, setAccountFilter, folderFilter, setFolderFilter, setPage,
   multi, peek, setPeek, setSubagentOpen, sessionsWidth, setSessionsWidth, commitSessionsWidth, menu, subagentOpen,
   revealing, setRevealing, setDetailTab, showLatestActivity,
   type StateFilter, type MenuEntry,
@@ -294,8 +294,7 @@ function openSessionMenu(e: MouseEvent, s: Session) {
 /**
  * An ended parent's container (zerus-sa9qn.17): Open, Resume or Restore, and
  * Move to archive of its own listed row through the row's existing entries;
- * for a parent known only from its children, Open in Archive. Nothing else:
- * the container grants no session action of its own.
+ * for a parent known only from its children, a name search and a display toggle.
  */
 export function containerMenu(c: Container): MenuEntry[] {
   const row = c.key ? catalog.rows[c.key] : undefined;
@@ -303,8 +302,13 @@ export function containerMenu(c: Container): MenuEntry[] {
     const act = actionEntries(row, undefined, { context: true });
     return [{ label: tr("Open"), icon: "chevron-right", action: () => setSelectedKey(row.key) }, act.change, ...(act.archive ? [act.archive] : [])];
   }
-  if (c.state === "archived") return [{ label: tr("Open in Archive"), icon: "archive", action: () => { setSearch(c.name); setStateFilter("archived"); } }];
-  return [{ label: tr("Open"), icon: "chevron-right", disabled: true, hint: tr("This parent session is no longer listed on %1.", c.machine), action: () => {} }];
+  if (c.key) return [{ label: tr("Open"), icon: "chevron-right", disabled: true, hint: tr("This parent session is no longer listed on %1.", c.machine), action: () => {} }];
+  const items: MenuEntry[] = [{ label: tr("Search Archive for parent"), icon: "archive", action: () => batch(() => {
+    setProjectFilter([]); setAccountFilter([]); setFolderFilter(undefined);
+    setSearch(Array.from(c.name).slice(0, 256).join("")); setStateFilter("archived");
+  }) }];
+  if (c.formerParentKey) items.push({ label: tr("Hide parent container"), action: () => setHiddenFormerParentKey(c.formerParentKey) });
+  return items;
 }
 
 /** A context target is independent of the open conversation and selection. */
@@ -494,6 +498,10 @@ function useRows(strip: boolean) {
   // observe the box during render, before it is attached and sized.
   let scrollEl: HTMLElement | undefined;
   const rows = listRows;
+  // A former parent may have one container in each project. Keep its logical
+  // team key shared for collapse, and give each rendered row a distinct key.
+  const rowKey = (row: Row) => row.type === "container" ? JSON.stringify([row.project, row.id]) : row.id;
+  const ids = createMemo(() => rows().map(rowKey));
   const heights = createMemo(() => rows().map((r) => rowHeight(r, strip)));
   const virtualizer = createVirtualizer({
     get count() { return rows().length; },
@@ -502,13 +510,13 @@ function useRows(strip: boolean) {
     // with the first rows, after the placeholder).
     getScrollElement: () => (scrollEl?.isConnected ? scrollEl : null),
     estimateSize: (i) => heights()[i] ?? 94,
-    getItemKey: (i) => rows()[i]?.id ?? i,
+    getItemKey: (i) => ids()[i] ?? i,
     overscan: 6,
   });
   // Re-measure only when ids or heights change, not on every row update.
-  const shape = createMemo(() => rows().map((r, i) => `${r.id}:${heights()[i]}`).join("|"));
+  const shape = createMemo(() => ids().map((id, i) => `${id}:${heights()[i]}`).join("|"));
   createEffect(on(shape, () => virtualizer.measure(), { defer: true }));
-  const byId = createMemo(() => new Map(rows().map((r) => [r.id, r])));
+  const byId = createMemo(() => new Map(rows().map((r, i) => [ids()[i], r])));
   const items = createMemo(() => virtualizer.getVirtualItems());
   // getVirtualItems() is one store array reconciled by index; reading its keys
   // here tracks it, and an unchanged key list keeps every row's DOM node.
@@ -522,7 +530,7 @@ function useRows(strip: boolean) {
   const ref = (el: HTMLElement) => { scrollEl = el; requestAnimationFrame(() => virtualizer._willUpdate()); };
   // Fixed heights per row type, so every row's offset is known without the DOM.
   const offsets = createMemo(() => { let y = 0; return heights().map((h) => { const t = y; y += h; return t; }); });
-  return { ref, rows, virtualizer, byId, keys, gitKeys, startOf, offsets, heights, heightOf: (id: string) => { const i = rows().findIndex((r) => r.id === id); return heights()[i] ?? 94; } };
+  return { ref, rows, virtualizer, byId, keys, gitKeys, startOf, offsets, heights, heightOf: (id: string) => heights()[ids().indexOf(id)] ?? 94 };
 }
 
 /** The panel slide in flight, and the timer that ends it. */
@@ -811,6 +819,9 @@ export function SessionList() {
           <ScopeButton icon="accounts" label="accounts" selected={selectedFilterAccounts().map((a) => a.id)} set={chooseFilterAccounts} choices={accountChoices()} total={[...pickerCounts().account.values()].reduce((n, v) => n + v, 0)} open={refreshAccounts} />
         </div>
         <FilterChips />
+        <Show when={stateFilter() !== "archived" && hiddenFormerParentKey()}>
+          <div class="filter-chips"><button class="fchip-sel" onClick={() => setHiddenFormerParentKey(undefined)}>{tr("Show hidden parent container")}</button></div>
+        </Show>
         <ListingIssues />
         <Show when={listRevealNotice()}>{(notice) => <div class="sp-reveal-notice" role="status">{notice()}</div>}</Show>
         <Show when={folderFilter()}>{(folder) => <div class="filter-chips"><button class="fchip-sel" title={`${native(folder().path, folder().style)}${tr("\nClear folder filter")}`} onClick={clearFolderScope}>{tr("Folder: %1", leaf(folder().path, folder().style))}<Icon name="x" size={11} /></button></div>}</Show>
@@ -1017,10 +1028,10 @@ function ListRow(props: { id: string; list: RowSource }) {
             <i class="team-tree compact" classList={{ last: !!v().lastChild }} aria-hidden="true" style={{ "--indent": `${indentOf(v().depth)}px` }} />
           </Show>
           {/* zerus-sa9qn.17: presentational. Opening its own listed row is the only selection; no drag, multi-selection or attention. */}
-          <div class="rowhit" classList={{ nested: (v().depth ?? 0) > 0, "context-target": visibleMenu()?.sessionKey === v().id }}
+          <div class="rowhit" classList={{ nested: (v().depth ?? 0) > 0, "context-target": visibleMenu()?.sessionKey === props.id }}
             style={(v().depth ?? 0) > 0 ? { left: `${indentOf(v().depth) + 26}px` } : undefined}
             onClick={() => { const key = v().container.key; if (key && catalog.rows[key]) setSelectedKey(key); }}
-            onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setMenu({ x: e.clientX, y: e.clientY, items: containerMenu(v().container), sessionKey: v().id }); }}>
+            onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setMenu({ x: e.clientX, y: e.clientY, items: containerMenu(v().container), sessionKey: props.id }); }}>
             <ContainerCard container={v().container} selected={!!v().container.key && selectedKey() === v().container.key}
               team={v().team} onToggleTeam={() => setTeamCollapsed(v().id.slice("container:".length), !v().team!.collapsed)} />
           </div>

@@ -2,7 +2,7 @@ import { groupRows, type Row } from "./group-rows";
 import { teams } from "../../store/teams";
 import { agentTeamIndex, agentTeamProjects } from "./agent-teams";
 export { groupRows, withContainers, endedParent, type Row, type ListInput, type Container } from "./group-rows";
-import { createMemo } from "solid-js";
+import { createMemo, createSignal } from "solid-js";
 import { archive, archiveRows, fleetComputers } from "../../store/archive";
 import { catalog, computerFresh, hasDraftKey, orderedRows } from "../../store/catalog";
 import { machineCards } from "../../store/machines";
@@ -120,6 +120,8 @@ export function parentIndex(rows: Iterable<Session>, machineOf: (computer: strin
 /** A listed row's parent key: set only when its parent row is listed too (a child session). */
 export const parentKeyOf = createMemo(() => parentIndex(orderedRows(), (computer) => machineCards[computer]?.machine_id));
 
+export const [hiddenFormerParentKey, setHiddenFormerParentKey] = createSignal<string>();
+
 /** The live list's inputs: the filters, grouping and row state the list reads. */
 function listScope() {
   const f = stateFilter();
@@ -136,7 +138,7 @@ function listScope() {
     roster: (s: Session) => rosterFor(s, s.key === selectedKey() ? followedFor(s.key).value : undefined),
     childDraft: (s: Session, child: { id: string }) => hasDraftKey(`${s.computer}\n${s.name}\n${s.conversationId ?? ""}\n${child.id}`),
     parentKey: parentKeyOf(), projectOf: (key: string) => groups[key]?.group, teamCollapsed, teamExpanded, favorite,
-    containers: true, machineOf: (s: Session) => machineCards[s.computer]?.machine_id,
+    containers: true, hiddenFormerParentKey: hiddenFormerParentKey(), machineOf: (s: Session) => machineCards[s.computer]?.machine_id,
   };
 }
 
