@@ -59,7 +59,7 @@ it("leaves only Recreate for a recovered store", async () => {
   const host = mount(); await flush();
   expect(host.textContent).toContain("The separate worktree receipt store is ready");
   const buttons = [...host.querySelectorAll<HTMLButtonElement>("button")];
-  expect(buttons.some(button => ["Open a separate store", "Copy", "Continue setup", "Edit choices…"].includes(button.textContent ?? ""))).toBe(false);
+  expect(buttons.some(button => ["Open a separate store", "Copy", "Continue setup", "Edit choices…", "Stop creating"].includes(button.textContent ?? ""))).toBe(false);
   buttons.find(button => button.textContent === "Recreate…")!.click();
   expect(calls.edit).toHaveBeenCalledExactlyOnceWith("original");
   expect(calls.recover).not.toHaveBeenCalled();

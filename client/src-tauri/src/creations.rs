@@ -2074,6 +2074,7 @@ mod tests {
         jobs: Mutex<Vec<std::thread::JoinHandle<()>>>,
         reads: AtomicUsize,
         watch_reads: AtomicUsize,
+        fail_writes: AtomicUsize,
     }
 
     struct Fake {
@@ -2206,6 +2207,7 @@ mod tests {
             let call = self.hgs.clone();
             let launch = self.hgs.clone();
             let p = Arc::clone(&self.probe);
+            let write_probe = Arc::clone(&p);
             let binding = Arc::clone(&p);
             let watch = Arc::clone(&p);
             let remember = Arc::clone(&p);
@@ -2222,7 +2224,11 @@ mod tests {
                         ids.fetch_add(1, Ordering::SeqCst)
                     )
                 }),
-                write: Arc::new(|file, bytes| {
+                write: Arc::new(move |file, bytes| {
+                    if write_probe.fail_writes.load(Ordering::SeqCst) > 0 {
+                        write_probe.fail_writes.fetch_sub(1, Ordering::SeqCst);
+                        return false;
+                    }
                     zerus_client_core::fsx::write_private_atomic(file, bytes, true).is_ok()
                 }),
                 call: Arc::new(move |step| creation::run_call(&call, step)),
@@ -2529,6 +2535,42 @@ mod tests {
             assert!(!card.can_resume);
             fake.stop(reopened);
         }
+    }
+
+    #[test]
+    fn receipt_recovery_failed_write_hide_and_stale_stop_keep_the_journal_readable() {
+        let fake = Fake::new();
+        let (host, id) = refused_host(
+            &fake,
+            Arc::new(|_| Ok(json!({"schema":1,"status":"fresh_ready","past_outcome":"unknown"}))),
+        );
+        let unrelated = admitted(&host, plan());
+        state(&host, &unrelated, "confirming");
+        fake.probe.fail_writes.store(1, Ordering::SeqCst);
+        host.recover(id.clone()).unwrap();
+        state(&host, &id, "storage_error");
+        let failed = operation(&host, &id);
+        assert!(flag(&failed, "worktree_store_ready"));
+        host.action(id.clone(), CreationAction::Stop).unwrap();
+        assert_eq!(operation(&host, &id), failed);
+        host.action(id.clone(), CreationAction::Hide).unwrap();
+        assert!(host.flush_journal_for_test());
+        assert!(!flag(&operation(&host, &id), "show_pending"));
+        fake.stop(host);
+
+        let mut services = fake.services();
+        services.recovery_mac = true;
+        let reopened = CreationHost::new(fake.dir.join("creations.json"), services);
+        wait("both creations after the failed recovery write", || {
+            reopened.view().iter().any(|card| card.id == id)
+                && reopened.view().iter().any(|card| card.id == unrelated)
+        });
+        let recovered = operation(&reopened, &id);
+        assert_eq!(recovered["state"], "storage_error");
+        assert!(flag(&recovered, "worktree_store_ready"));
+        assert!(!creation::can_resume(&recovered));
+        assert_eq!(operation(&reopened, &unrelated)["state"], "recover");
+        fake.stop(reopened);
     }
 
     #[test]

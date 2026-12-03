@@ -866,6 +866,8 @@ fn store_recovery_records_failure_and_ready_state_without_ever_resuming_the_refu
     assert!(!can_resume(&ready));
     assert!(driver.creations.can_edit(&id));
     assert!(driver.creations.resume(&id).is_empty());
+    assert!(driver.creations.stop(&id).is_empty());
+    assert_eq!(driver.op(&id), ready);
     assert!(driver.calls.is_empty());
     assert!(driver.launches.is_empty());
 

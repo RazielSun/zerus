@@ -361,7 +361,9 @@ pub fn valid_operation(id: &str, value: &Value) -> bool {
             return false;
         }
     }
-    if (text(value, "state") == "store_ready") != flag(value, "worktree_store_ready") {
+    if (text(value, "state") == "store_ready") != flag(value, "worktree_store_ready")
+        && !(text(value, "state") == "storage_error" && flag(value, "worktree_store_ready"))
+    {
         return false;
     }
     if array_len(value, "history") > HISTORY
@@ -1485,7 +1487,10 @@ impl Creations {
                     continue;
                 }
                 let mut value = value;
-                if !terminal(&value) {
+                if !terminal(&value)
+                    && !(text(&value, "state") == "storage_error"
+                        && flag(&value, "worktree_store_ready"))
+                {
                     value["interrupted_stage"] = value["state"].clone();
                     value["state"] = Value::from("recover");
                     value["error"] = Value::from(INTERRUPTED);
@@ -2382,7 +2387,10 @@ impl Creations {
         let Some(mut value) = self.operations.get(id).cloned() else {
             return Vec::new();
         };
-        if text(&value, "state") == "bound" || flag(&value, "launch_dispatched") {
+        if text(&value, "state") == "bound"
+            || flag(&value, "launch_dispatched")
+            || flag(&value, "worktree_store_ready")
+        {
             return Vec::new();
         }
         value["stop_requested"] = Value::Bool(true);

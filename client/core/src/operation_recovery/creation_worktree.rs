@@ -798,6 +798,9 @@ mod tests {
         for state in creation::STATES {
             let mut v = record();
             v["state"] = json!(state);
+            if state == "store_ready" {
+                v["worktree_store_ready"] = json!(true);
+            }
             let (b, raw) = fixture(v);
             let mut o = original(b, &raw);
             assert_eq!(
