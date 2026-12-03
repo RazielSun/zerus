@@ -3724,6 +3724,9 @@ publishing its record. While that exclusion is held, Switch stays pending.
 New Switches use that same per-source exclusion and publish a durable
 redirect before launch. Older CLIs refuse the redirect, including after
 the new writer releases the lock.
+Rename through a CLI that supports the redirect publishes it under the new
+label before moving the terminal or publishing the renamed binding. The
+attempt keeps its original source identity.
 Another session can reuse a retired target's label. A fresh Switch to an
 available name leaves that session alone and still checks the retired
 target's recorded identity.

@@ -1275,13 +1275,16 @@ class NativeCodexArchiveSwitch(StartupFixture):
         path.with_suffix('.lock').touch(mode=0o600)
         return path
 
-    def take_switch_journal(self):
+    def take_switch_journal(self, renamed=None):
         journal = self.switch_journal()
         attempt = json.loads(journal.read_text())
         journal.unlink()
-        legacy = self.legacy_switch_path(attempt['source'])
-        if legacy.is_symlink():
-            legacy.unlink()
+        source = attempt['source']
+        for name in (source['name'], renamed):
+            if name is not None:
+                legacy = self.legacy_switch_path(dict(source, name=name))
+                if legacy.is_symlink():
+                    legacy.unlink()
         return journal, attempt
 
     def gate_source_admission(self, switch_pid):
@@ -1522,9 +1525,63 @@ exec {tmux} "$@"
             self.assert_no_duplicate_switch(result, 'Switch pending for staged target ' + staged['name'],
                                             renamed, source, staged)
 
+    def test_renamed_source_keeps_the_legacy_redirect(self):
+        import errno
+        import fcntl
+
+        self.archive_switch('unknown', 'review-needed')
+        source = self.binding(self.name)
+        staged = self.binding('codex/p/review-needed')
+        renamed = 'codex/p/renamed-original'
+        alias = self.legacy_switch_path(dict(source, name=renamed))
+        lock = alias.with_suffix('.lock')
+        lock.touch(mode=0o600)
+        with lock.open('rb') as exclusion:
+            fcntl.flock(exclusion, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = subprocess.run([str(test_pause.HGS), 'rename', self.name, renamed],
+                                    env=self.env, text=True, capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertEqual(self.binding(self.name), source)
+            self.assertCountEqual(self.t('list-sessions', '-F', '#{session_name}').splitlines(),
+                                  [self.name, staged['name']])
+        before_move = self.root / 'redirect-before-rename'
+        tmux = shlex.join([test_pause.TMUX, '-S', self.socket, '-f', '/dev/null'])
+        self.script('tmux', f'''#!/bin/sh
+if [ "$1" = rename-session ] && [ -L {shlex.quote(str(alias))} ]; then
+    touch {shlex.quote(str(before_move))}
+fi
+exec {tmux} "$@"
+''')
+        self.hgs('rename', self.name, renamed)
+        self.assertTrue(before_move.exists(), 'Rename must publish the redirect before moving tmux')
+        # #2863 reads this label-keyed path without following its final link.
+        with self.assertRaises(OSError) as refusal:
+            os.close(os.open(alias, os.O_RDONLY | os.O_NOFOLLOW))
+        self.assertEqual(refusal.exception.errno, errno.ELOOP)
+        self.assertEqual(alias.parent / alias.readlink(), self.switch_journal())
+        result = self.switch_source(renamed, source, 'second-target')
+        self.assert_no_duplicate_switch(result, 'Switch pending for staged target ' + staged['name'],
+                                        renamed, source, staged)
+
+    def test_rename_adopts_an_existing_legacy_switch_before_publishing_the_label(self):
+        self.archive_switch('unknown', 'review-needed')
+        source = self.binding(self.name)
+        staged = self.binding('codex/p/review-needed')
+        journal, attempt = self.take_switch_journal()
+        self.legacy_journal(attempt)
+        renamed = 'codex/p/renamed-original'
+        self.hgs('rename', self.name, renamed)
+        alias = self.legacy_switch_path(dict(source, name=renamed))
+        self.assertTrue(alias.is_symlink(), 'Rename must publish the legacy redirect')
+        self.assertEqual(alias.parent / alias.readlink(), journal)
+        self.assertEqual(json.loads(journal.read_text()), attempt)
+        result = self.switch_source(renamed, source, 'second-target')
+        self.assert_no_duplicate_switch(result, 'Switch pending for staged target ' + staged['name'],
+                                        renamed, source, staged)
+
     def test_legacy_exact_attempt_is_adopted_before_refusing_a_renamed_source(self):
         renamed, source, staged = self.renamed_pending_switch()
-        journal, attempt = self.take_switch_journal()
+        journal, attempt = self.take_switch_journal(renamed)
         self.legacy_journal(attempt)
         self.env['HGS_STATE_DIR'] = os.path.relpath(self.root / 'state')
         result = self.switch_source(renamed, source, 'second-target')
@@ -1534,7 +1591,7 @@ exec {tmux} "$@"
 
     def test_legacy_ambiguous_attempts_refuse_a_new_launch(self):
         renamed, source, staged = self.renamed_pending_switch()
-        _, attempt = self.take_switch_journal()
+        _, attempt = self.take_switch_journal(renamed)
         self.legacy_journal(attempt)
         attempt['source']['name'] = 'codex/p/another-original-label'
         self.legacy_journal(attempt)
@@ -1545,7 +1602,7 @@ exec {tmux} "$@"
 
     def test_legacy_partial_identity_refuses_a_new_launch(self):
         renamed, source, staged = self.renamed_pending_switch()
-        _, attempt = self.take_switch_journal()
+        _, attempt = self.take_switch_journal(renamed)
         attempt['source']['run_id'] = str(uuid.uuid4())
         self.legacy_journal(attempt)
         result = self.switch_source(renamed, source, 'second-target')
@@ -1556,7 +1613,7 @@ exec {tmux} "$@"
         import fcntl
 
         renamed, source, staged = self.renamed_pending_switch()
-        _, attempt = self.take_switch_journal()
+        _, attempt = self.take_switch_journal(renamed)
         legacy = self.legacy_journal(attempt)
         with legacy.with_suffix('.lock').open('rb') as exclusion:
             fcntl.flock(exclusion, fcntl.LOCK_EX | fcntl.LOCK_NB)

@@ -23,6 +23,22 @@ struct Legacy {
     _guard: storage::Guard,
 }
 
+pub(in crate::state) struct RenameGuard {
+    scope: session_action::Scope,
+    path: PathBuf,
+    old_path: PathBuf,
+    _guard: storage::Guard,
+    fence: Option<RenameFence>,
+}
+
+struct RenameFence {
+    attempt: Attempt,
+    adopted: bool,
+    old: Legacy,
+    new: Legacy,
+    _legacy_guards: Vec<storage::Guard>,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Attempt {
@@ -48,9 +64,7 @@ pub(super) struct Proof {
 
 impl Handoff {
     pub(super) fn open(name: &str, run: &str, conversation: &str) -> Result<Self> {
-        let directory = root().join("switch-handoffs");
-        let key = storage::label_key(&json!([run, conversation]).to_string());
-        let redirect = Path::new("by-run").join(format!("{key}.json"));
+        let (directory, redirect) = journal_route(run, conversation);
         let path = directory.join(&redirect);
         let guard = lock(Some(&path.with_extension("lock")))?;
         let mut attempt = attempt_bytes(&path)?
@@ -164,6 +178,69 @@ impl Handoff {
     }
 }
 
+impl RenameGuard {
+    pub(in crate::state) fn eligible(source: &Value) -> bool {
+        source["agent"] == "codex" && !string(source, "run_id").is_empty()
+            && !string(source, "conversation_id").is_empty()
+    }
+
+    pub(in crate::state) fn prepare(source: &Value, new: &str) -> Result<Self> {
+        let name = string(source, "name");
+        let run = string(source, "run_id");
+        let conversation = string(source, "conversation_id");
+        let (directory, redirect) = journal_route(run, conversation);
+        let path = directory.join(&redirect);
+        let lock_path = path.with_extension("lock");
+        let until = Instant::now() + LEGACY_WINDOW;
+        // Switch takes these locks before the state writer. Rename uses the
+        // same order so a pending Switch can never deadlock its own handoff.
+        storage::private_dir(lock_path.parent().ok_or("Invalid Switch journal path")?)?;
+        let guard = private_journal_lock(&lock_path, until)?
+            .ok_or("Archive-original Switch is active; retry rename after it settles")?;
+        let old_path = directory.join(format!("{}.json", legacy_key(name, run, conversation)));
+        let canonical = attempt_bytes(&path)?.map(|bytes| decode_attempt(&bytes)).transpose()?;
+        let fence = if canonical.is_some() || entry_present(&old_path)? {
+            let old = Legacy::lock(&directory, name, run, conversation, redirect.clone(), until)?;
+            let adopted = canonical.is_none();
+            let (attempt, guards) = if let Some(attempt) = canonical {
+                (attempt, Vec::new())
+            } else {
+                let (attempt, guards) = lookup_legacy(&old.path, &redirect, run, conversation, until)?;
+                (attempt.ok_or("The legacy Archive-original Switch could not be verified")?, guards)
+            };
+            if attempt.source["session_id"] != source["session_id"] || attempt.source["run_id"] != run
+                || attempt.source["conversation_id"] != conversation
+            {
+                return Err("Switch attempt has a different source identity".into());
+            }
+            let new = Legacy::lock(&directory, new, run, conversation, redirect, until)?;
+            Some(RenameFence { attempt, adopted, old, new, _legacy_guards: guards })
+        } else {
+            None
+        };
+        Ok(Self { scope: session_action::Scope::for_record(source), path, old_path, _guard: guard, fence })
+    }
+
+    /// Called under the state writer before admitting a Rename or moving its
+    /// terminal. Recovery therefore finds the alias ready even after a crash.
+    pub(in crate::state) fn publish(&self, source: &Value) -> Result<()> {
+        self.scope.check_base(source)?;
+        if let Some(fence) = &self.fence {
+            if fence.adopted {
+                crate::platform::sync_dir(&root()).map_err(|error| error.to_string())?;
+                fence.attempt.save(&self.path)?;
+            }
+            fence.old.publish(&fence.attempt)?;
+            fence.new.publish(&fence.attempt)?;
+        } else if entry_present(&self.old_path)? {
+            // An older writer can admit after the unlocked inspection. Its
+            // admission takes this same state writer and persists first.
+            return Err("A legacy Archive-original Switch appeared; retry rename".into());
+        }
+        Ok(())
+    }
+}
+
 impl Attempt {
     fn check_scope(&self, name: &str, run: &str, conversation: &str) -> Result<()> {
         if self.source["run_id"] != run || self.source["conversation_id"] != conversation {
@@ -259,15 +336,27 @@ fn legacy_key(name: &str, run: &str, conversation: &str) -> String {
     storage::label_key(&json!([name, run, conversation]).to_string())
 }
 
+fn journal_route(run: &str, conversation: &str) -> (PathBuf, PathBuf) {
+    let key = storage::label_key(&json!([run, conversation]).to_string());
+    (root().join("switch-handoffs"), Path::new("by-run").join(format!("{key}.json")))
+}
+
+fn private_journal_lock(path: &Path, until: Instant) -> Result<Option<storage::Guard>> {
+    let parent = crate::platform::canonical(path.parent().ok_or("Invalid Switch lock path")?)
+        .map_err(|error| error.to_string())?;
+    let name = path.file_name().and_then(|leaf| leaf.to_str()).ok_or("Invalid Switch lock name")?;
+    let directory = repositories::directory::Directory::open(&parent)?;
+    storage::lock_open_until(directory.open_private_lock(name)?, until)
+}
+
 impl Legacy {
     fn lock(
         directory: &Path, name: &str, run: &str, conversation: &str, redirect: PathBuf, until: Instant,
     ) -> Result<Self> {
         let directory = crate::platform::canonical(directory).map_err(|error| error.to_string())?;
         let key = legacy_key(name, run, conversation);
-        let root = repositories::directory::Directory::open(&directory)?;
-        let file = root.open_private_lock(&format!("{key}.lock"))?;
-        let guard = storage::lock_open_until(file, until)?.ok_or("legacy Switch attempt lookup timed out")?;
+        let guard = private_journal_lock(&directory.join(format!("{key}.lock")), until)?
+            .ok_or("legacy Switch attempt lookup timed out")?;
         Ok(Self { path: directory.join(format!("{key}.json")), redirect, _guard: guard })
     }
 
@@ -326,10 +415,11 @@ fn lookup_legacy(
         if path.extension().is_some_and(|extension| extension == "lock") {
             // Until the writer publishes, the lock's key cannot tell us which
             // source it protects. Hold unpublished exclusions through launch.
-            if path.with_extension("json") != own && !legacy_journal_present(&path)? {
+            let journal = path.with_extension("json");
+            if journal != own && !entry_present(&journal)? {
                 remaining = remaining.checked_sub(1).ok_or("legacy Switch attempt lookup exceeded its record limit")?;
                 guards.push(exclude(&path)?);
-                if legacy_journal_present(&path)? {
+                if entry_present(&journal)? {
                     return Err("legacy Switch attempt changed during lookup".into());
                 }
             }
@@ -390,8 +480,8 @@ fn legacy_redirect(path: &Path) -> Result<PathBuf> {
     Ok(target)
 }
 
-fn legacy_journal_present(lock: &Path) -> Result<bool> {
-    match fs::symlink_metadata(lock.with_extension("json")) {
+fn entry_present(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error.to_string()),
