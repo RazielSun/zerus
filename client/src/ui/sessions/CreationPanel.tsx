@@ -1,8 +1,9 @@
 import { Show, createEffect } from "solid-js";
 import { tr } from "../../i18n";
-import { BUTTON, PROGRESS, createDetailsView, panelButtons, panelStatus } from "./creations-ui";
-import { cardVersion, creationDetailsText, editChoices, hideCreation, returnToFilters, runCreationAction, selectedCard } from "../../store/creations";
-import { now } from "../../store/ui";
+import { BUTTON, PROGRESS, WORKTREE_STORE_COMMAND, WORKTREE_STORE_EXPLANATION, WORKTREE_STORE_FAILED, WORKTREE_STORE_READY, createDetailsView, panelButtons, panelStatus } from "./creations-ui";
+import { cardVersion, creationDetailsText, editChoices, hideCreation, recoverCreation, returnToFilters, runCreationAction, selectedCard } from "../../store/creations";
+import { now, toast } from "../../store/ui";
+import { copyText } from "../../bridge";
 import "../styles/creations.css";
 
 // The creation progress view in the detail pane while a card is selected
@@ -18,6 +19,10 @@ export function CreationPanel() {
   let details: { element: HTMLTextAreaElement; view: ReturnType<typeof createDetailsView> } | undefined;
   const card = selectedCard;
   const id = () => card()?.id;
+  const copyCommand = () => void copyText(WORKTREE_STORE_COMMAND).then(
+    () => toast(tr("Copied"), tr("The command is on the clipboard")),
+    () => toast(tr("Not copied"), tr("The clipboard is unavailable"), "error"),
+  );
 
   createEffect(() => {
     if (!text) return;
@@ -43,13 +48,23 @@ export function CreationPanel() {
               <p class="cr-status tabular">{panelStatus(c(), now())}</p>
             </header>
             <textarea class="field cr-text" readonly aria-label={tr(PROGRESS)} ref={text} />
+            <Show when={c().worktree_recovery || c().worktree_store_ready}>
+              <div class="cr-recovery">
+                <Show when={!c().worktree_store_ready} fallback={<p class="cr-recovery-ready">{tr(WORKTREE_STORE_READY)}</p>}>
+                  <p>{tr(WORKTREE_STORE_EXPLANATION)}</p>
+                  <div class="cr-command"><code>{WORKTREE_STORE_COMMAND}</code><button class="btn small" onClick={copyCommand}>{tr(BUTTON.copy)}</button></div>
+                  <Show when={c().worktree_recovery_error}>{(error) => <p class="cr-recovery-error" role="alert">{tr(WORKTREE_STORE_FAILED, error())}</p>}</Show>
+                  <button class="btn c1" onClick={() => void recoverCreation(c().id)}>{tr(BUTTON.recover)}</button>
+                </Show>
+              </div>
+            </Show>
             <div class="cr-actions">
               <Show when={buttons().resume}><button class="btn c1" onClick={() => void runCreationAction(c().id, "resume")}>{tr(BUTTON.resume)}</button></Show>
               <Show when={buttons().check}><button class="btn c2" onClick={() => void runCreationAction(c().id, "check")}>{tr(BUTTON.check)}</button></Show>
               <Show when={buttons().stop}>
                 <button class="btn wide" disabled={!buttons().stopEnabled} onClick={() => void runCreationAction(c().id, "stop")}>{buttons().stopText}</button>
               </Show>
-              <Show when={buttons().edit}><button class="btn c1" onClick={() => void editChoices(c().id)}>{tr(c().worktree_fenced ? BUTTON.recreate : BUTTON.edit)}</button></Show>
+              <Show when={buttons().edit}><button class="btn c1" onClick={() => void editChoices(c().id)}>{tr(c().worktree_fenced || c().worktree_store_ready ? BUTTON.recreate : BUTTON.edit)}</button></Show>
               <button class="btn c2" onClick={() => void hideCreation(c().id)}>{tr(BUTTON.hide)}</button>
               <button class="btn wide" onClick={returnToFilters}>{tr(BUTTON.back)}</button>
             </div>

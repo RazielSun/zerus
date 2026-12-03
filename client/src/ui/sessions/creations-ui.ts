@@ -28,9 +28,14 @@ export const RESOLVED = trNoop("This creation has already been resolved.");
 export const NO_PENDING = trNoop("No pending session creations");
 export const PROGRESS = trNoop("Session creation progress");
 export const WORKTREE_STORE_REFUSED = trNoop("Worktree creation did not start. Zerus could not verify its worktree records on this computer.");
+export const WORKTREE_STORE_READY = trNoop("The separate worktree receipt store is ready. Earlier results stay unconfirmed. Use Recreate to review a new session.");
+export const WORKTREE_STORE_COMMAND = "hgs worktrees recover-receipts --start-fresh --json";
+export const WORKTREE_STORE_EXPLANATION = trNoop("The clone is kept. Worktree creation did not start, and earlier results stay unconfirmed. Open a separate store only after checking any earlier destination and branch. The original receipt store is not changed.");
+export const WORKTREE_STORE_FAILED = trNoop("The separate store could not be opened: %1");
 export const BUTTON = {
   resume: trNoop("Continue setup"), check: trNoop("Check result"), stop: trNoop("Stop creating"), stopAfter: trNoop("Stop after preparation"),
   recreate: trNoop("Recreate…"), edit: trNoop("Edit choices…"), hide: trNoop("Hide status"), back: trNoop("Return to filters"),
+  recover: trNoop("Open a separate store"), copy: trNoop("Copy"),
 } as const;
 
 /** A creation's row key in the list. */
@@ -58,7 +63,8 @@ export const accessibleText = (c: CreationCard) => `${c.tag}, ${computerOf(c)}, 
 
 /** The row's detail line: the error, else "Preparing the session in the background" only before the first stage writes the error field (384). */
 export function rowDetail(c: Pick<CreationCard, "error" | "caption" | "state">): string {
-  const error = c.error === WORKTREE_STORE_REFUSED ? tr(WORKTREE_STORE_REFUSED) : c.error;
+  const error = c.error === WORKTREE_STORE_REFUSED ? tr(WORKTREE_STORE_REFUSED)
+    : c.error === WORKTREE_STORE_READY ? tr(WORKTREE_STORE_READY) : c.error;
   const detail = error || (c.state === "saving" ? tr(PREPARING) : "");
   if (detail === c.caption) return "";
   return detail.startsWith(`${c.caption}: `) ? detail.slice(c.caption.length + 2) : detail;

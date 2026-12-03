@@ -1957,6 +1957,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         creations::creation_details,
         creations::creation_action,
         creations::creation_plan,
+        creations::creation_recover_receipts,
         newsession::new_session_form,
         newsession::new_session_start,
         newsession::new_session_plan,
