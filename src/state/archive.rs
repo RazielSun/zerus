@@ -166,6 +166,12 @@ pub(super) fn retirement_fenced(record:&Value,current:&Value) -> bool {
 /// The caller holds the state writer lock. Write the durable copy before
 /// releasing its old name; a crash between the two operations cannot lose it.
 pub(super) fn save(record: &Value) -> Result<String> {
+    save_reserved(record, None, |_| Ok(()))
+}
+
+fn save_reserved(
+    record: &Value, reserved: Option<&str>, published: impl FnOnce(&str) -> Result<()>,
+) -> Result<String> {
     if supervisor::owned_pending(record) {
         return Err("Original descendant owner requires cohort finalization; binding kept".into());
     }
@@ -183,7 +189,8 @@ pub(super) fn save(record: &Value) -> Result<String> {
             "Restored Clear archive cleanup is unfinished; retain the binding for review".into(),
         );
     }
-    let id = publish(record)?;
+    let id = publish(record, reserved)?;
+    published(&id)?;
     // The archived session's own record goes, never its label's holder: a
     // session in the ID layout removes `sessions/<id>.json` (P3a).
     if let Some(current) = storage::current_of(record)? {
@@ -199,13 +206,24 @@ pub(super) fn save(record: &Value) -> Result<String> {
     Ok(id)
 }
 
-fn publish(record: &Value) -> Result<String> {
+fn publish(record: &Value, reserved: Option<&str>) -> Result<String> {
+    if let Some(id) = reserved {
+        let name = string(record, "name");
+        match fs::symlink_metadata(path(id)?) {
+            Ok(_) => {
+                session_action::Scope::for_record(record).check_base(&read_archive(name, id)?)?;
+                return Ok(id.to_owned());
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
     let db = archive_catalog::writer_catalog()?;
     let existing = verified_existing(&db, record)?;
     let id = if let Some(existing) = existing {
         existing
     } else {
-        let id = uuid::Uuid::new_v4().to_string();
+        let id = reserved.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned);
         let mut archived = record.clone();
         archived["archive_id"] = json!(id);
         archived["archived_at"] = json!(now());
@@ -443,13 +461,14 @@ pub(super) fn manual(name: &str, dry: bool) -> Result<i32> { manual_scoped(name,
 #[cfg(target_os = "linux")]
 pub(super) fn manual_id(
     name: &str, scope: &session_action::Scope, admit: impl FnOnce(&Value) -> Result<()>,
+    reserved: &str, published: impl FnOnce(&str) -> Result<()>,
 ) -> Result<String> {
-    archive_stopped(name, false, Some(scope), false, admit)?
+    archive_stopped(name, false, Some(scope), false, admit, Some(reserved), published)?
         .ok_or_else(|| format!("{name}: the archive was not written"))
 }
 
 pub(super) fn manual_scoped(name: &str, dry: bool, scope: Option<&session_action::Scope>) -> Result<i32> {
-    if let Some(id) = archive_stopped(name, dry, scope, true, |_| Ok(()))? {
+    if let Some(id) = archive_stopped(name, dry, scope, true, |_| Ok(()), None, |_| Ok(()))? {
         if scope.is_none() {println!("hgs: archived {name} ({id})");}
     }
     Ok(0)
@@ -458,6 +477,7 @@ pub(super) fn manual_scoped(name: &str, dry: bool, scope: Option<&session_action
 fn archive_stopped(
     name: &str, dry: bool, scope: Option<&session_action::Scope>, cleanup: bool,
     admit: impl FnOnce(&Value) -> Result<()>,
+    reserved: Option<&str>, published: impl FnOnce(&str) -> Result<()>,
 ) -> Result<Option<String>> {
     let _guard = lock(None)?;
     let mut record = read(name)?;
@@ -482,7 +502,7 @@ fn archive_stopped(
     record["completion_source"] = json!("manual_archive");
     record["completion_reason"] = json!("user_archived");
     if let Some(scope)=scope {scope.changing();}
-    let id = save(&record)?;
+    let id = save_reserved(&record, reserved, published)?;
     drop(_guard);
     if cleanup {
         super::worktree_lifecycle::after_archive(&record, &id);
