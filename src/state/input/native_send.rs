@@ -669,6 +669,57 @@ mod tests {
         // any gate also fails this guard. before_input owns the common
         // post-publication refusal persistence for both kinds of gate.
         let mut original = format!("fn submit_core({body}");
+        // Project only the exact additional Clear checks and scoped receipt
+        // fields away before checking the pre-existing input body's seal.
+        for addition in [
+            "    let codex = agent == \"codex\";\n",
+            r#"    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let ProcessCheck::Fresh(input) = &process {
+        receipt["fresh_clear_id"] = json!(input.clear.id);
+        receipt["conversation_id"] = json!("");
+        clear_context::send::reserve(&mut record, &request_id);
+    }
+"#,
+            r#"            if codex {
+                clear_context::send::check(&read(name)?)?;
+            }
+"#,
+            r#"        if codex && !process.fresh_clear() {
+            clear_context::send::check(&read(name)?)?;
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let ProcessCheck::Fresh(input) = &process {
+            if !input.ready(&read(name)?) || !admit.is_some_and(|check| check().is_ok()) {
+                return Err(clear_context::send::WAIT.into());
+            }
+        }
+"#,
+            r#"        if codex && !process.fresh_clear() && clear_context::send::pending(&read(name)?) {
+            return Err(clear_context::send::WAIT.into());
+        }
+"#,
+            r#"        if process.fresh_clear() && !admit.is_some_and(|check| check().is_ok()) {
+            return Err("The native desktop fresh-send authority expired before Enter".into());
+        }
+"#,
+        ] {
+            assert_eq!(original.matches(addition).count(), 1);
+            original = original.replacen(addition, "", 1);
+        }
+        for (now, before) in [
+            ("if let Some(target) = (!process.fresh_clear()).then(|| session_graph::target_receipt(&record)).flatten() {",
+             "if let Some(target) = session_graph::target_receipt(&record) {"),
+            ("let codex_activity = (matches!(origin, Origin::Person) && !process.fresh_clear())",
+             "let codex_activity = matches!(origin, Origin::Person)"),
+            (r#"            if process.fresh_clear() {
+                receipt["fresh_clear_entered"] = json!(true);
+            } else {
+                receipt["status"] = json!("submitted");
+            }"#, r#"            receipt["status"] = json!("submitted");"#),
+        ] {
+            assert_eq!(original.matches(now).count(), 1);
+            original = original.replacen(now, before, 1);
+        }
         // Restore the two original exhaustive arms before the earlier
         // technical-review projection checks them by their exact spelling.
         let local_origin = "Origin::Person | Origin::NamespaceLocal | Origin::Answer";

@@ -269,6 +269,7 @@ pub(crate) struct VerifiedTarget {
     run_id: String,
     conversation_id: String,
     pub(crate) source: (String, u64, u64),
+    pub(crate) clear: Option<zerus_client_core::desktop::verified_send::Clear>,
 }
 
 fn native_run<'a>(row: &'a ViewRow, details: Option<&'a Value>) -> &'a str {
@@ -343,9 +344,18 @@ fn matches_session_target(row: &ViewRow, target: (&str, &str), details: &Value) 
 }
 
 impl Context {
+    pub(super) fn verified_fresh_send(&self) -> bool {
+        self.verified_send.as_ref().is_some_and(|target| target.clear.is_some())
+    }
+
+    pub(super) fn clear_proof(&self) -> Option<zerus_client_core::desktop::verified_send::Clear> {
+        bound_clear(&self.session, &self.row, self.details.as_deref()?)
+    }
+
     fn verified_details(&self, details: &Value) -> bool {
         self.verified_send.as_ref().is_some_and(|target| {
-            text(details, "session_id") == target.session_id
+            target.clear.is_none()
+                && text(details, "session_id") == target.session_id
                 && text(details, "name") == self.row.name
                 && text(details, "agent") == "codex"
                 && text(details, "run_id") == target.run_id
@@ -369,6 +379,12 @@ impl Context {
 
     pub(crate) fn reason(&self) -> Option<String> {
         let verified = self.details.as_deref().is_some_and(|details| self.verified_details(details));
+        if self.online
+            && self.details.as_deref().is_some_and(|details| flag(details, "codex_clear_send_pending"))
+            && self.verified_send.as_ref().is_none_or(|target| target.clear.is_none())
+        {
+            return Some(zerus_client_core::source!("Check the reset in Terminal before sending. Your draft stays here.").into());
+        }
         if self.row.process_state == zerus_client_core::view::PROCESS_UNVERIFIED && !verified {
             return Some("Session availability unverified".into());
         }
@@ -429,24 +445,41 @@ impl Context {
     }
 }
 
+fn bound_clear(session: &SessionRef, row: &ViewRow, details: &Value)
+    -> Option<zerus_client_core::desktop::verified_send::Clear>
+{
+    let clear: zerus_client_core::desktop::verified_send::Clear =
+        serde_json::from_value(details.get("codex_clear_send")?.clone()).ok()?;
+    let conversation = clear.successor.as_deref().unwrap_or(&clear.predecessor);
+    (clear.valid() && row.agent == "codex" && row.tracked
+        && row.name == clear.name && session.name == clear.name
+        && row.session_id.as_deref() == Some(&clear.session_id)
+        && row.run_id.as_deref() == Some(&clear.run_id)
+        && matches_session_target(row, (&clear.run_id, conversation), details)
+        && text(details, "session_id") == clear.session_id).then_some(clear)
+}
+
 impl Composers {
-    fn verified_target(&self, session: &SessionRef, row: &ViewRow, online: bool) -> Option<VerifiedTarget> {
+    fn verified_target(&self, session: &SessionRef, row: &ViewRow, online: bool, details: Option<&Value>) -> Option<VerifiedTarget> {
         if !online || !session.computer.is_empty() || session.archived() || session.subagent.is_some()
             || !row.tracked || row.state != "running" || row.agent != "codex"
-            || row.process_state != zerus_client_core::view::PROCESS_UNVERIFIED
         {
             return None;
         }
         let source = row.catalog_source.as_ref()?;
-        let proof = row.native_readiness.as_ref()?;
         let id = row.session_id.as_deref()?;
         let run = row.run_id.as_deref()?;
         let conversation = row.conversation_id.as_deref()?;
-        (proof.send && proof.matches(id, run, conversation)
-            && (self.verified_route()?.current)(source))
+        let clear = details.and_then(|details| bound_clear(session, row, details))
+            .filter(|clear| clear.awaiting_start() && clear.predecessor == conversation);
+        let fresh = clear.is_some();
+        let ordinary = row.process_state == zerus_client_core::view::PROCESS_UNVERIFIED
+            && row.native_readiness.as_ref().is_some_and(|proof| proof.send && proof.matches(id, run, conversation));
+        ((fresh || ordinary) && (self.verified_route()?.current)(source, fresh))
             .then(|| VerifiedTarget {
                 session_id: id.into(), run_id: run.into(), conversation_id: conversation.into(),
                 source: source.clone(),
+                clear,
             })
     }
 
@@ -501,7 +534,7 @@ impl Composers {
             cmd: cmd(&row),
             inspect_error: followed && hub.followed.inspect_error.is_some(),
         };
-        let verified_send = self.verified_target(&session, &row, online);
+        let verified_send = self.verified_target(&session, &row, online, details.as_deref());
         Some(Context {
             session,
             key,
@@ -1959,7 +1992,7 @@ impl Composers {
         {
             return false;
         }
-        let verified = self.verified_target(&delivery.session, &row, online);
+        let verified = self.verified_target(&delivery.session, &row, online, hub.followed.details.as_deref());
         if let Some(target) = &delivery.verified_send {
             if verified.as_ref() != Some(target) || target.run_id != delivery.run
                 || target.conversation_id != delivery.conversation
@@ -4659,6 +4692,64 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn only_explicit_send_uses_the_bound_fresh_context_helper() {
+        let root = dir("verified-fresh-send");
+        let (c, fake) = send_hub(&root);
+        let id = "11111111-1111-4111-8111-111111111111";
+        let clear_id = "22222222-2222-4222-8222-222222222222";
+        let name = "codex/sample-project/review";
+        let source = ("trusted-service-epoch".to_owned(), 7, 3);
+        *lock(&fake.row) = ViewRow {
+            agent: "codex".into(), session_id: Some(id.into()), catalog_source: Some(source.clone()),
+            ..row(name)
+        };
+        let mut details = ready();
+        details["name"] = json!(name);
+        details["agent"] = json!("codex");
+        details["session_id"] = json!(id);
+        details["codex_clear_send_pending"] = json!(true);
+        details["codex_clear_send"] = json!({
+            "id": clear_id, "name": name, "session_id": id, "run_id": "run-1",
+            "predecessor": "conv-1", "reset": true,
+        });
+        *lock(&fake.inspected) = Some(details.clone());
+        c.open(Some(SessionRef { computer: String::new(), session_id: Some(id.into()), name: name.into(), ..session() }));
+        let mut update = state(details);
+        update.activity[0].computer = ComputerId::local();
+        c.observe(&update);
+        let view = until(&c, |view| view.loaded);
+        let message = "A new explicit message";
+        c.edit(view.handle, 1, view.text_epoch, message.into(), 0, 0);
+        assert!(!c.current().unwrap().can_send);
+        let offers = Arc::new(AtomicUsize::new(0));
+        let count = offers.clone();
+        c.set_verified_send(crate::composer::handed::VerifiedRoute {
+            current: Arc::new(move |scope, fresh| fresh && *scope == source),
+            send: Arc::new(move |target, _, checkpoint, stdin| {
+                assert_eq!(target.clear.as_ref().unwrap().id, clear_id);
+                let input: Value = serde_json::from_slice(stdin).unwrap();
+                assert_eq!(input["request_id"], checkpoint.request_id);
+                assert_eq!(input["text"], message);
+                count.fetch_add(1, Ordering::SeqCst);
+                Outcome::Uncertain { detail: "No SessionStart received".into() }
+            }),
+        });
+        let view = c.current().unwrap();
+        assert!(view.can_send);
+        assert!(matches!(
+            c.send_held(&mut c.lock(), view.handle, view.text_epoch, message), SendReply::Blocked { .. }
+        ));
+        assert_eq!(offers.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            c.send_message(view.handle, view.rev + 1, view.text_epoch, message.into(), 0, 0),
+            SendReply::Sending
+        );
+        until(&c, |view| view.uncertain && !view.sending);
+        assert_eq!(offers.load(Ordering::SeqCst), 1);
+        assert!(lock(&fake.calls).is_empty());
+    }
+
+    #[test]
     fn scoped_verified_send_is_explicit_and_an_unknown_delivery_is_held() {
         use crate::composer::handed::VerifiedRoute;
         use zerus_client_core::desktop::verified_send::Readiness;
@@ -4711,7 +4802,7 @@ pub(crate) mod tests {
         let enabled = current.clone();
         let count = offers.clone();
         c.set_verified_send(VerifiedRoute {
-            current: Arc::new(move |scope| *scope == source && enabled.load(Ordering::SeqCst)),
+            current: Arc::new(move |scope, fresh| !fresh && *scope == source && enabled.load(Ordering::SeqCst)),
             send: Arc::new(move |target, session, checkpoint, stdin| {
                 let attempt = count.fetch_add(1, Ordering::SeqCst);
                 assert_eq!((target.session_id.as_str(), session), (id, name));

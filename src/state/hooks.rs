@@ -2139,6 +2139,9 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
             write(&mut record)?;
             return Ok(0);
         }
+        if !background {
+            clear_context::send::accept_start(&mut record, &event);
+        }
         if sid != string(&record, "conversation_id") {
             clear_context::observe_start(&mut record, &event);
             codex_tasks::main_changed(&mut record, sid);
@@ -2283,6 +2286,10 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
     }
     write(&mut record)?;
     if kind == "SessionStart" && string(&event, "agent_id").is_empty() {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if !background && event["source"] == "clear" {
+            let _ = clear_context::send::settle_fresh_receipt(&record);
+        }
         archive::confirm_restore(&mut record)?;
         output.started = true;
     }

@@ -484,12 +484,11 @@ struct Context {
 
 /// Use the existing selected, immutable original helper boundary for an
 /// explicit local Send. Generic policy RPCs never submit this request.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn verified_send(
     service: Option<Arc<Service>>,
-    source: &(String, u64, u64),
+    target: &crate::composer::send::VerifiedTarget,
     session: &str,
-    session_id: &str,
     checkpoint: &zerus_client_core::operation_recovery::deferred_input::Checkpoint,
     stdin: &[u8],
     hold: Arc<dyn Send + Sync>,
@@ -500,7 +499,11 @@ pub(crate) fn verified_send(
         Outcome::Failed { detail: "Session availability unverified".into() }
     };
     let uncertain = || Outcome::Uncertain { detail: "Could not confirm whether the message was sent.".into() };
-    let Some(service) = service.filter(|service| service.verified_send_source(source)) else {
+    let source = &target.source;
+    let clear = target.clear.clone();
+    let fresh = clear.is_some();
+    let limit = route::envelope_bytes(fresh);
+    let Some(service) = service.filter(|service| service.verified_send_source(source, fresh)) else {
         return refused("catalog source");
     };
     let context = match Context::new(service, hold) {
@@ -509,14 +512,15 @@ pub(crate) fn verified_send(
     };
     let scope = Scope { configuration: context.scope.configuration.clone(), service_epoch: context.scope.service_epoch.clone() };
     let Some(send) = super::deferred_send::intent(&scope, session, checkpoint, stdin) else { return refused("draft encoding"); };
-    let intent = route::Intent { session_id: session_id.into(), send };
+    let intent = route::Intent { session_id: target.session_id.clone(), send, clear };
     let too_large = || Outcome::Failed { detail: "Message and attachments exceed the send limit.".into() };
-    if stdin.len() > route::ENVELOPE_BYTES { return too_large(); }
+    if stdin.len() > limit { return too_large(); }
     if let Err(reason) = intent.verify() { return refused(reason); }
     let help = Invocation { args: vec!["--help".into()], stdin: None, timeout: Duration::from_secs(5), request_id: None };
+    let marker = if fresh { route::FRESH_HELP_MARKER } else { route::HELP_MARKER };
     if !matches!(context.read(&help), Exit::Code { code: 0, stdout, .. }
-        if std::str::from_utf8(&stdout).is_ok_and(|text| text.lines().any(|line| line.trim() == route::HELP_MARKER)))
-        || !context.service.verified_send_source(source)
+        if std::str::from_utf8(&stdout).is_ok_and(|text| text.lines().any(|line| line.trim() == marker)))
+        || !context.service.verified_send_source(source, fresh)
     {
         return refused("helper capability or source changed");
     }
@@ -526,12 +530,13 @@ pub(crate) fn verified_send(
     });
     let Some(registration) = registration else { return refused("original registration"); };
     let Ok(body) = serde_json::to_vec(registration.envelope()) else { return refused("envelope encoding"); };
-    if body.len() > route::ENVELOPE_BYTES {
+    if body.len() > limit {
         return too_large();
     }
+    let command = if fresh { "verified-fresh-send" } else { "verified-send" };
     let result = context.rpc_with_input_bound(
-        vec!["desktop".into(), "verified-send".into(), "--json".into()],
-        Some(body), Some(registration), route::ENVELOPE_BYTES);
+        vec!["desktop".into(), command.into(), "--json".into()],
+        Some(body), Some(registration), limit);
     let Some(reply) = result.ok().and_then(|bytes| serde_json::from_slice::<route::Reply>(&bytes).ok())
         .filter(|reply| reply.request_id == checkpoint.request_id && reply.run_id == checkpoint.run_id
             && reply.conversation_id == checkpoint.conversation_id) else { return uncertain(); };

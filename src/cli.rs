@@ -751,7 +751,21 @@ pub(crate) fn dispatch_process(args: Vec<String>) -> Result<i32> {
     if args == ["desktop", "verified-send", "--json"] {
         platform::prepare_environment();
         local_sessions()?;
-        return crate::desktop::verified_send::dispatch().map_err(|err| Error::new(1, err.to_string()));
+        return crate::desktop::verified_send::dispatch(false).map_err(|err| Error::new(1, err.to_string()));
+    }
+    #[cfg(target_os = "linux")]
+    if args == ["desktop", "verified-fresh-send", "--json"] {
+        platform::prepare_environment();
+        local_sessions()?;
+        return crate::desktop::verified_send::dispatch(true).map_err(|err| Error::new(1, err.to_string()));
+    }
+    #[cfg(target_os = "macos")]
+    if args == [zerus_client_core::run::rendezvous::ARG, "desktop", "verified-fresh-send", "--json"] {
+        zerus_client_core::run::rendezvous::dispatch_args(args)
+            .map_err(|_| Error::new(2, "original helper rendezvous refused"))?;
+        platform::prepare_environment();
+        local_sessions()?;
+        return crate::desktop::verified_send::dispatch(true).map_err(|err| Error::new(1, err.to_string()));
     }
     if args.first().is_some_and(|arg| arg == "send-verified") {
         #[cfg(target_os = "linux")]
@@ -1188,6 +1202,8 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
             println!("       hgs send-verified <codex session> [--observe] --json   use an exact local Linux launch proof");
             #[cfg(target_os = "linux")]
             println!("{}", zerus_client_core::desktop::verified_send::HELP_MARKER);
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            println!("{}", zerus_client_core::desktop::verified_send::FRESH_HELP_MARKER);
             println!("Encrypted workspace ABI: guarded-local-v1");
             println!("Desktop creation ABI: guarded-create-v1");
             println!("Account transfer ABI: revision-copy-v1");

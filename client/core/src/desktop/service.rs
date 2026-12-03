@@ -86,6 +86,8 @@ pub struct Snapshot {
     pub generation: Option<u64>,
     #[serde(default)]
     pub verified_send_supported: bool,
+    #[serde(default)]
+    pub verified_fresh_send_supported: bool,
     pub background: BTreeMap<String, Component>,
     /// Bounded connection presentation, including configured ungreeted peers.
     /// This contains no source generations or writer authority.
@@ -245,6 +247,7 @@ impl Default for Snapshot {
             epoch: None,
             generation: None,
             verified_send_supported: false,
+            verified_fresh_send_supported: false,
             background: BTreeMap::new(),
             fleet_computers: None,
             fleet_retry_delays: None,
@@ -391,6 +394,9 @@ impl State {
             verified_send_supported: value["native_readiness"]["version"]
                 == super::verified_send::VERSION
                 && value["native_readiness"]["send"] == true,
+            verified_fresh_send_supported: value["native_readiness"]["version"]
+                == super::verified_send::VERSION
+                && value["native_readiness"]["fresh_send"] == true,
             background,
             fleet_computers: checked_connections(&value["background_runtime"], epoch),
             fleet_retry_delays: checked_retry_delays(&value["background_runtime"]["retry_delays"]),

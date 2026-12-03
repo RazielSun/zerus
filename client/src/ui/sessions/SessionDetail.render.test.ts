@@ -720,6 +720,54 @@ it.each(["en", "ru"] as const)("uses the same single Send for click and Enter in
 
 });
 
+it("restores a cleared Waiting row into the current editor without sending", async () => {
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(400);
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
+  onTestFinished(() => { height.mockRestore(); width.mockRestore(); });
+  const row = fixtureRow("Cleared fixture");
+  const requestId = uuid(99101);
+  const initial = { ...sessionComposer(row), available: true, unavailable_reason: "", offers_outbox: true };
+  const binding: NonNullable<ComposerView["cleared_waiting"]> = {
+    handle: initial.handle, key: initial.key, request_id: requestId,
+    selection_epoch: 7, route_revision: 3, queue_revision: 9, editor_revision: 4,
+    clear: {
+      id: uuid(99102), name: row.name, session_id: row.session_id!, run_id: row.run_id!,
+      predecessor: "cleared-conversation", reset: true, successor: row.conversation_id!,
+    },
+  };
+  const original = {
+    ...initial,
+    text: "Existing editor",
+    cleared_waiting: binding,
+    waiting_in_zerus: [{
+      request_id: requestId, run_id: row.run_id!, conversation_id: binding.clear.predecessor,
+      state: "waiting" as const, text: "Original waiting message", preview: "Original waiting message",
+    }],
+  };
+  vi.mocked(bridge.composerOpen).mockImplementation(async session => session?.name === row.name ? original : null);
+  const calls: Array<{ name: string; args: unknown }> = [];
+  transport.composer = (name, args) => {
+    calls.push({ name, args });
+    if (name === "composer_remove_waiting") return {
+      ...initial, text_epoch: initial.text_epoch + 1,
+      text: "Existing editor\n\nOriginal waiting message", waiting_in_zerus: [],
+    };
+  };
+  await open(row);
+  const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>(".act-scroll button")]
+    .find(element => element.textContent?.trim() === label);
+  await vi.waitFor(() => expect(button("Review queued message…")).toBeDefined());
+  button("Review queued message…")!.click();
+  button("Restore as draft")!.click();
+  await vi.waitFor(() => expect(host.querySelector(".act-outbox")).toBeNull());
+  expect(host.querySelector<HTMLTextAreaElement>(".cmp-editor")?.value).toBe("Existing editor\n\nOriginal waiting message");
+  expect(calls.filter(call => call.name === "composer_remove_waiting")).toEqual([{
+    name: "composer_remove_waiting",
+    args: { handle: initial.handle, request_id: requestId, intent: { kind: "cleared", binding, restore: true } },
+  }]);
+  expect(calls.some(call => call.name === "send_message")).toBe(false);
+});
+
 const submissionLifecycleCases = [
   { lang: "en", phase: "ended" }, { lang: "ru", phase: "ended" },
   { lang: "en", phase: "disconnected" }, { lang: "ru", phase: "disconnected" },
