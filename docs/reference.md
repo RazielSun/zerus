@@ -9305,10 +9305,11 @@ use. `hgs listing-index disable --json` remains an explicit kill switch;
 `enable --json` and `status --json` remain available for diagnostics. Existing
 disabled, malformed or unreadable policy is preserved. A coalesced background
 worker establishes coverage independently of automatic recovery policy. Ordinary
-unpaged listing can wait for a cold or rebuilding display snapshot within its
-existing ten-second deadline. The first pending Shared fence starts a two-second
-retry window within that deadline. Other publication races keep the two-second
-window from invocation. Each attempt observes the terminal and index again.
+listing retries publication races and temporary canonical writer contention within
+one ten-second deadline, including explicit pages. Each attempt observes the
+terminal and index again. A continuation still uses its original cursor. For
+unpaged listing, the first pending Shared fence starts a two-second retry window
+within the same deadline. Explicit pages still refuse a pending Shared fence.
 If coverage stays pending, the command refuses without a listing body. Opening
 the index allows up to 100 ms for SQLite contention. Status distinguishes disabled,
 building, ready and unavailable. macOS/Windows activation remains separate;

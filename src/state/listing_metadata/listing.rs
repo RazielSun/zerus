@@ -59,24 +59,25 @@ pub(crate) fn retry(
     query: Option<&Query<'_>>,
     mut attempt: impl FnMut(Instant) -> anyhow::Result<Value>,
 ) -> anyhow::Result<Value> {
-    let started = Instant::now();
-    let until = started + Duration::from_secs(10);
-    let short_retry = Duration::from_secs(2);
-    let retry_until = started + short_retry;
+    let until = Instant::now() + Duration::from_secs(10);
+    let Some(query) = query.filter(|query| query.watch.is_none()) else {
+        return attempt(until);
+    };
     // A cold Certified store can defer the first Shared check. Start its
     // short window on first observation and keep the original outer deadline.
     let mut shared_until = None;
     loop {
         match attempt(until) {
             Err(error)
-                if query.is_some_and(|query| !query.paged)
-                    && publication_pending(&error) =>
+                if publication_pending(&error)
+                    || error.is::<OverlaySourceChanged>()
+                    || error.is::<CanonicalWriterBusy>() =>
             {
                 let retry_before = match error.downcast_ref::<PublicationPending>() {
-                    Some(PublicationPending::Canonical(_) | PublicationPending::Rebuilding(_)) => until,
+                    Some(PublicationPending::SharedFence(_)) if query.paged => return Err(error),
                     Some(PublicationPending::SharedFence(_)) => *shared_until
-                        .get_or_insert_with(|| until.min(Instant::now() + short_retry)),
-                    _ => retry_until,
+                        .get_or_insert_with(|| until.min(Instant::now() + Duration::from_secs(2))),
+                    _ => until,
                 };
                 if !wait_for_publication(retry_before) {
                     return Err(error);
@@ -242,6 +243,17 @@ impl std::fmt::Display for OverlaySourceChanged {
 }
 
 impl std::error::Error for OverlaySourceChanged {}
+
+#[derive(Debug)]
+struct CanonicalWriterBusy;
+
+impl std::fmt::Display for CanonicalWriterBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Session listing is waiting for the canonical writer")
+    }
+}
+
+impl std::error::Error for CanonicalWriterBusy {}
 
 fn watch_page_boundary(
     query: &Query<'_>,
@@ -498,11 +510,10 @@ pub(in crate::state) fn merge(
                 watch::pause("canonical-writer", None)?;
             }
         }
-        let _capture = checked(storage::lock_until(
-            &root.join(".lock"),
-            Instant::now() + Duration::from_millis(250),
-        ))?
-        .ok_or_else(|| anyhow::anyhow!("Session listing is waiting for the canonical writer"))?;
+        let lock_until = Instant::now() + Duration::from_millis(250);
+        let lock_until = if query.watch.is_some() { lock_until } else { lock_until.min(until) };
+        let _capture = checked(storage::lock_until(&root.join(".lock"), lock_until))?
+            .ok_or(CanonicalWriterBusy)?;
         let mut canonical = if indexed {
             None
         } else {
@@ -1021,6 +1032,36 @@ pub(in crate::state) fn merge(
             error
         }
     })
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+
+    #[test]
+    fn public_listings_retry_transient_cuts_with_one_deadline() {
+        for paged in [false, true] {
+            let query = Query { paged, ..Query::default() };
+            let mut deadline = None;
+            let mut errors = [
+                PublicationPending::Listing("Session listing changed before publication").into(),
+                OverlaySourceChanged.into(),
+                CanonicalWriterBusy.into(),
+            ].into_iter();
+            let value = retry(Some(&query), |until| {
+                if deadline.is_none() {
+                    // This first race lands after the former publication window.
+                    std::thread::sleep(Duration::from_millis(2_100));
+                }
+                assert_eq!(*deadline.get_or_insert(until), until);
+                match errors.next() {
+                    Some(error) => Err(error),
+                    None => Ok(json!({"ok": true})),
+                }
+            }).unwrap();
+            assert_eq!(value["ok"], true);
+        }
+    }
 }
 
 #[cfg(test)]

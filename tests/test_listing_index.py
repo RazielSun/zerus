@@ -514,6 +514,54 @@ class ListingIndex(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout), (1, ''))
         self.assertIn('Session listing is waiting for the canonical writer', result.stderr)
 
+    def test_public_listing_waits_for_a_writer_and_rebuilds_its_cut(self):
+        from contextlib import closing
+        import sqlite3
+
+        sources = [self.saved(1), self.saved(2)]
+        cache = self.state / 'listing-metadata'
+        canonical_lock = self.state / '.lock'
+        canonical_lock.touch(mode=0o600)
+        args = [str(HGS), 'ls', '--json', '--local', '--no-archives']
+        for paged in (False, True):
+            with self.subTest(paged=paged):
+                self.ready()
+                command = args + (['--paged', '--page-size', '2'] if paged else [])
+                with canonical_lock.open('rb') as writer, (cache / 'writer.lock').open('rb') as gate:
+                    fcntl.flock(writer, fcntl.LOCK_EX)
+                    fcntl.flock(gate, fcntl.LOCK_EX)
+                    with closing(sqlite3.connect(cache / 'certified/index.sqlite3')) as db, db:
+                        db.execute('UPDATE meta SET generation=0,ready=0 WHERE id=1')
+                    started = time.monotonic()
+                    with subprocess.Popen(command, env=self.env, stdout=subprocess.PIPE,
+                                          stderr=subprocess.PIPE, text=True) as listing:
+                        try:
+                            with self.assertRaises(subprocess.TimeoutExpired):
+                                listing.communicate(timeout=2.6)
+                            for record, path in sources:
+                                record['cwd'] = f'/srv/example/updated-{paged}-{record["run_id"]}'
+                                replacement = path.with_suffix('.next')
+                                replacement.write_text(json.dumps(record))
+                                replacement.chmod(0o600)
+                                replacement.replace(path)
+                            fcntl.flock(writer, fcntl.LOCK_UN)
+                            with self.assertRaises(subprocess.TimeoutExpired):
+                                listing.communicate(timeout=.4)
+                            fcntl.flock(gate, fcntl.LOCK_UN)
+                            stdout, stderr = listing.communicate(timeout=8)
+                        finally:
+                            if listing.poll() is None:
+                                listing.kill()
+                                listing.communicate()
+                self.assertEqual(listing.returncode, 0, stderr)
+                self.assertLess(time.monotonic() - started, 10.5)
+                body = json.loads(stdout)
+                self.assertIs(body['ok'], True)
+                if paged:
+                    self.assertIs(body['listing_page']['complete'], True)
+                expected = sorted((record['name'], record['cwd']) for record, _ in sources)
+                self.assertEqual(sorted((row['name'], row['cwd']) for row in body['sessions']), expected)
+
     def test_one_ordinary_listing_waits_for_the_cold_publisher(self):
         directory = self.state / "listing-metadata"
         directory.mkdir(mode=0o700)
