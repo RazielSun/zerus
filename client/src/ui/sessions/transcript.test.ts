@@ -880,6 +880,28 @@ describe("tool rows (ActivityView.cpp:1105-1140, zerus-5wmh.13.8.1)", () => {
 });
 
 
+it("shows complete queued text and keeps the preview-only fallback", () => {
+  const texts = [
+    `English ${"x".repeat(600 - "English ".length)}`,
+    `English ${"x".repeat(6000 - "English ".length)}`,
+    `Русский ${"я".repeat(600 - "Русский ".length)}`,
+    `Русский ${"я".repeat(6000 - "Русский ".length)}`,
+  ];
+  const queued = texts.map((text, index) => ({ request_id: `queue-${index}`, handle: index,
+    run_id: "run", conversation_id: "conversation", state: "waiting" as const,
+    preview: `${text.slice(0, 240)}…`, text, attachments: [] }));
+  const items = createTranscriptProjection().build([], undefined, [], [], queued) as ActivityItem[];
+  expect(items.map(item => item.body)).toEqual(texts);
+  const terminalOnly = queued.map(row => ({ ...row, queued_at: 100 }));
+  const receipts = createTranscriptProjection().build([], undefined, [], [], [], { terminalOnly }) as ActivityItem[];
+  expect(receipts.map(item => item.body)).toEqual(texts);
+  const fallback = { ...queued[0], text: undefined, preview: "Existing preview" };
+  expect((createTranscriptProjection().build([], undefined, [], [], [fallback]) as ActivityItem[])[0].body).toBe("Existing preview");
+  expect((createTranscriptProjection().build([], undefined, [], [], [], { terminalOnly: [{ ...terminalOnly[0], text: undefined, preview: "Existing preview" }] }) as ActivityItem[])[0].body)
+    .toBe("Existing preview");
+});
+
+
 it("keeps equal queued texts distinct and hands one exact receipt to the same Activity key", () => {
   const rows = createTranscriptProjection();
   const one = { request_id: "queue-one", handle: 4, preview: "same text", state: "unknown", queued_at: 200,

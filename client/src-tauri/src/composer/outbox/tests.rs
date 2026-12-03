@@ -149,6 +149,41 @@ fn enqueue(c: &Composers, text: &str) -> ComposerView {
     *view
 }
 
+#[test]
+fn queued_views_carry_complete_russian_and_english_text_beside_the_preview() {
+    for (length, prefix, fill) in [
+        (600, "English ", "x"),
+        (6000, "English ", "x"),
+        (600, "Русский ", "я"),
+        (6000, "Русский ", "я"),
+    ] {
+        let text = format!("{prefix}{}", fill.repeat(length - prefix.chars().count()));
+        let entry = Entry {
+            request_id: "78456006-9c7c-4ee9-bab7-893489a3a29a".into(),
+            queued_at: None,
+            delivery_in_composer: false,
+            target: Target {
+                computer: String::new(),
+                name: "codex/example".into(),
+                run_id: "run".into(),
+                conversation_id: "conversation".into(),
+            },
+            catalog_key: "catalog".into(),
+            draft_key: "draft".into(),
+            text: format!(" \n{text}\n "),
+            attachments: Vec::new(),
+            state: State::Waiting,
+        };
+        let expected_preview = format!("{}…", text.chars().take(240).collect::<String>());
+        let rows = view(std::slice::from_ref(&entry), "draft", None);
+        assert_eq!(rows[0].text, text);
+        assert_eq!(rows[0].preview, expected_preview);
+        let receipt = TerminalReceiptView::from_original(&entry, 100.0);
+        assert_eq!(receipt.text, text);
+        assert_eq!(receipt.preview, expected_preview);
+    }
+}
+
 fn settle_next(
     c: &Composers,
     fake: &Fake,

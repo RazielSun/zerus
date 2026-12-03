@@ -965,6 +965,7 @@ export interface WaitingMessage {
   /** Unix seconds from the original desktop enqueue. */
   queued_at?: number;
   preview: string;
+  text?: string;
   /** Metadata only. Waiting file bytes never leave the native outbox. */
   attachments?: Pick<AttachmentView, "name" | "mime" | "reference" | "bytes">[];
   state: "waiting" | "reserved" | "unknown" | "failed";
@@ -991,6 +992,7 @@ export interface TerminalOutboxReceipt {
   conversation_id: string;
   queued_at?: number | null;
   preview: string;
+  text?: string;
   attachments: EventAttachment[];
   delivery_in_composer?: boolean;
 }

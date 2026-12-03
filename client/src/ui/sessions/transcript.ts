@@ -1482,11 +1482,11 @@ export function createTranscriptProjection() {
       // Waiting entries appear at the live end in FIFO order. Legacy
       // entries without a timestamp keep their place as well.
       for (const row of queued) items.push({ id: `local-${row.request_id}`, kind: "user", at: timeText(row.queued_at),
-        body: row.preview, attachments: attachments({ attachments: row.attachments }), outbox: row });
+        body: row.text ?? row.preview, attachments: attachments({ attachments: row.attachments }), outbox: row });
       for (const row of terminalOnly) {
         const receipt: TerminalReceiptItem = {
           id: `local-${row.request_id}`, kind: "user", at: timeText(row.queued_at ?? undefined),
-          body: row.preview, attachments: attachments({ attachments: row.attachments }),
+          body: row.text ?? row.preview, attachments: attachments({ attachments: row.attachments }),
           receipt: tr("Submitted to terminal"), [TERMINAL_RECEIPT]: true,
         };
         items.push(receipt);
