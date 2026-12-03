@@ -18,6 +18,17 @@ pub(super) struct Page {
     pub rows: Vec<(String, Value)>,
     pub next: Option<Cursor>,
     pub fresh: bool,
+    directory_stamp_changed: bool,
+}
+
+impl Page {
+    pub(super) fn refusal(&self, message: &'static str) -> PublicationPending {
+        if self.directory_stamp_changed {
+            PublicationPending::ListingDirectoryStamp(message)
+        } else {
+            PublicationPending::Listing(message)
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -91,10 +102,14 @@ impl Store {
         } else {
             None
         };
+        let mut directory_stamp_changed = false;
         let mut fresh = ready
             && generation == active
             && previous.is_none()
-            && repair::directories(self)? == dirs
+            && {
+                directory_stamp_changed = !repair::directories_match(self, &dirs)?;
+                !directory_stamp_changed
+            }
             && repair::gap_stamp(self)? == gap;
         let after = cursor.map_or("", |c| c.after.as_str());
         let mut statement=self.db.prepare_cached("SELECT substr(source,1,257),CASE WHEN length(CAST(seed AS BLOB))<=262144 THEN seed ELSE NULL END,substr(stamp,1,1025) FROM snapshots WHERE generation=?1 AND source>?2 ORDER BY source LIMIT ?3")?;
@@ -147,7 +162,7 @@ impl Store {
             after: last.into(),
         });
         self.verify()?;
-        Ok(Page { rows, next, fresh })
+        Ok(Page { rows, next, fresh, directory_stamp_changed })
     }
 }
 
@@ -488,7 +503,7 @@ impl Reader {
                 && current_revision == cursor.through
                 && page_current
                 && ready
-                && repair::directories(&current)? == dirs
+                && repair::directories_match(&current, &dirs)?
                 && repair::gap_stamp(&current)? == gap
                 && current.active_cut()?.is_some_and(|cut| current.covers(&cut)))
         })()

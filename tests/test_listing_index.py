@@ -1209,6 +1209,62 @@ class ListingIndex(unittest.TestCase):
         self.assertEqual(refused.stderr, expected.stderr, f'parse refusal changed after {elapsed:.3f}s')
         self.assertLess(elapsed, 2.0, 'malformed cursor waited for the canonical writer')
 
+    def test_certified_page_distinguishes_directory_timestamps_from_membership(self):
+        records = [self.saved(i) for i in (1, 2)]
+        self.ready()
+        first = self.complete('--paged', '--page-size', '1')
+        cursor = first['listing_page']['next_cursor']
+        self.assertTrue(cursor)
+        published = first['sessions'][0]['name']
+        first_path = next(path for record, path in records if record['name'] == published)
+        second_record, second_path = next((record, path) for record, path in records if record['name'] != published)
+        args = ('ls', '--json', '--local', '--no-archives', '--paged', '--page-size', '1', '--cursor', cursor)
+
+        with (self.state / 'listing-coverage-v1' / 'launch.lock').open('rb') as launch:
+            fcntl.flock(launch, fcntl.LOCK_EX)
+            self.stop_listing_worker()
+            (self.state / 'listing-metadata' / 'disabled').unlink()
+            before = self.call(*args)
+            self.assertEqual(before.returncode, 0, before.stderr)
+            entries = set(self.state.iterdir())
+            directory = self.state.stat()
+            os.utime(self.state, ns=(directory.st_atime_ns, directory.st_mtime_ns + 2_000_000_000))
+            self.assertEqual(self.state.stat().st_ino, directory.st_ino)
+            self.assertEqual(set(self.state.iterdir()), entries)
+            touched = self.call(*args)
+            self.assertEqual(touched.returncode, 0, touched.stderr)
+            self.assert_rows(json.loads(before.stdout)['sessions'], json.loads(touched.stdout)['sessions'])
+
+            self.env['ZERUS_LISTING_REFUSALS'] = '1'
+            outside = self.root / 'absent-binding'
+            with self.subTest(change='added'):
+                _, addition = self.saved(3)
+                refused = self.call(*args)
+                addition.unlink()
+                self.assertEqual((refused.returncode, refused.stdout), (1, ''))
+                self.assertIn('directory_stamp_changed=true', refused.stderr)
+
+            restored = self.call(*args)
+            self.assertEqual(restored.returncode, 0, restored.stderr)
+            staged = self.root / 'replacement-binding'
+            staged.write_text(json.dumps({**second_record, 'prompt': 'A different stored request'}))
+            staged.replace(second_path)
+            refused = self.call(*args)
+            self.assertEqual((refused.returncode, refused.stdout), (1, ''))
+            self.assertIn('directory_stamp_changed=false', refused.stderr)
+
+            for replaced in (False, True):
+                with self.subTest(change='replaced name' if replaced else 'removed'):
+                    first_path.rename(outside)
+                    if replaced:
+                        _, addition = self.saved(3)
+                    refused = self.call(*args)
+                    if replaced:
+                        addition.unlink()
+                    outside.rename(first_path)
+                    self.assertEqual((refused.returncode, refused.stdout), (1, ''))
+                    self.assertIn('directory_stamp_changed=true', refused.stderr)
+
     def test_a_poisoned_display_completion_cannot_authorize_canonical_archival(self):
         import sqlite3
         import contextlib
