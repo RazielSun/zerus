@@ -1101,6 +1101,7 @@ fn an_online_resnapshot_keeps_a_live_computer_live_and_asks_no_refused_changes()
     let _process = crate::PROCESS_TREE.read().unwrap();
     tauri::async_runtime::block_on(async {
         let fixture = Fixture::new(json!({"online_resync":true}));
+        let _release_resync = ReleaseFixtureGate(fixture.0.join("release-resync"));
         let pump = crate::pump::Pump::default();
         let statuses = Arc::new(Mutex::new(Vec::new()));
         let observe = statuses.clone();
@@ -1117,12 +1118,17 @@ fn an_online_resnapshot_keeps_a_live_computer_live_and_asks_no_refused_changes()
         })
         .await;
         statuses.lock().unwrap().clear();
+        pump.take(Duration::ZERO);
         fs::write(fixture.0.join("release-staging"), []).unwrap();
         eventually("staging view walked", || {
             fixture.0.join("staging-page").exists()
+                && statuses.lock().unwrap().contains(&ComputerStatus::Live)
         })
         .await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(pump
+            .take(Duration::ZERO)
+            .desktop_service
+            .is_none_or(|snapshot| !snapshot.local_catalog_delayed));
         assert!(pump.live(""), "{:?}", statuses.lock().unwrap());
         assert!(
             pump.row("", "row").is_some(),

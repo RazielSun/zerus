@@ -1,6 +1,6 @@
 import { batch, createMemo, createSignal, untrack } from "solid-js";
 import { createStore } from "solid-js/store";
-import { catalog, computerFresh, orderedRows } from "./catalog";
+import { catalog, computerConnected, computerFresh, orderedRows } from "./catalog";
 import { documentVisibility } from "./visibility";
 import { countedAttention, filterActive, filterAttention, isActive, isWorking, needsAttention } from "./attention";
 import { settings, settingsReady, setSetting, num } from "./settings";
@@ -200,7 +200,7 @@ export function matchesFilter(s: Session, f: StateFilter): boolean {
   switch (f) {
     case "all": return true;
     case "attention": return filterAttention(s, online(s));
-    case "active": return filterActive(s, online(s));
+    case "active": return isWorking(s, computerConnected(s.computer)) || filterActive(s, online(s));
     case "paused": return s.status === "paused";
     case "archived": return s.state === "archived";
   }
@@ -225,9 +225,10 @@ export const counts = createMemo(() => {
   for (const s of orderedRows()) {
     all++;
     const up = online(s);
-    if (isActive(s, up)) active++;
+    const workingNow = isWorking(s, computerConnected(s.computer));
+    if (workingNow || isActive(s, up)) active++;
     if (countedAttention(s, up)) attention++;
-    if (isWorking(s, up)) working++;
+    if (workingNow) working++;
     if (s.status === "paused") paused++;
   }
   return { all, active, attention, working, paused };

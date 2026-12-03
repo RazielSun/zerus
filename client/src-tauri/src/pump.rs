@@ -484,10 +484,11 @@ impl Pump {
         self.wake(inner);
     }
 
-    pub fn set_local_catalog_delayed(&self, delayed: bool) {
+    /// Only a complete walk clears a notice. A healthy restaging keeps its prior state.
+    pub fn local_catalog_current(&self) {
         let mut inner = self.lock();
-        if inner.local_catalog_delayed != delayed {
-            inner.local_catalog_delayed = delayed;
+        if inner.local_catalog_delayed {
+            inner.local_catalog_delayed = false;
             inner.service_changed = true;
             self.wake(inner);
         }

@@ -380,8 +380,8 @@ impl CatalogDelivery {
                 if let (Some(keys), Some(_)) = (keys, through) {
                     pump.service_catalog_finish(&computer, &keys);
                 }
-                if computer.is_local() {
-                    pump.set_local_catalog_delayed(through.is_none());
+                if computer.is_local() && through.is_some() {
+                    pump.local_catalog_current();
                 }
                 // A contiguous delta range remains live even when a newer head
                 // needs another catch-up. Pending display changes do not mean

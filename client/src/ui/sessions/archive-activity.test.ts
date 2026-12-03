@@ -144,17 +144,18 @@ describe("the Activity view with a read-only source", () => {
       connected: true, epoch: "fixture", generation: 1, background: {}, local_catalog_delayed: true,
       attention_counts: null, automatic_approvals: null, details_available: true, code: "",
     };
-    const state = vi.spyOn(desktopService, "state").mockReturnValue(service);
+    const previous = desktopService.state();
+    desktopService.apply(service);
     const computer = (status: string) => applyBatch({ ...emptyBatch(), computers: [{ computer: "", status, attempt: 0 }] });
     try {
       computer("live");
       expect(paneStates(live, rows[3])).toMatchObject({ listDelayed: true, offline: false });
       expect(paneStates(live, { ...rows[3], computer: "studio" }).listDelayed).toBe(false);
-      state.mockReturnValue({ ...service, connected: false });
+      desktopService.apply({ ...service, connected: false });
       computer("reconnecting");
       expect(paneStates(live, rows[3])).toMatchObject({ listDelayed: false, offline: true });
     } finally {
-      state.mockRestore();
+      desktopService.apply(previous ?? { ...service, connected: false });
       computer("live");
     }
   });

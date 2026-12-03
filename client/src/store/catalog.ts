@@ -505,19 +505,19 @@ export function computerOffline(computer: ComputerId): boolean {
 }
 
 export function localCatalogDelayed(computer: ComputerId): boolean {
-  const service = desktopService.state();
-  return computer === "" && service?.connected === true && service.local_catalog_delayed === true;
+  return computer === "" && desktopService.localCatalogDelayed();
+}
+
+/** Whether the catalog reports a live or polled connection. */
+export function computerConnected(computer: ComputerId): boolean {
+  return connectionOf(catalog.computers[computer]?.status).fresh;
 }
 
 /**
- * The window's online state of a computer's rows, as the Overview's: its
- * stream is live or polled. Qt decides both alike: the Sessions list's
- * `entry.online` (SessionsWindow.cpp:3207-3213) is the Dashboard's
- * `machine.fresh` (DashboardPage.cpp:411-412), so a computer still
- * connecting, probing or unsupported is not online.
+ * Whether the window can treat this computer's catalog observations as current.
  */
 export function computerFresh(computer: ComputerId): boolean {
-  return connectionOf(catalog.computers[computer]?.status).fresh && !localCatalogDelayed(computer);
+  return computerConnected(computer) && !localCatalogDelayed(computer);
 }
 
 export type { RowOut };
