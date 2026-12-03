@@ -3,7 +3,6 @@ import type { LocalMessage, QueueView } from "../../types";
 import type { Session } from "./types";
 import { cardTarget } from "./attachment-card";
 import { queueEntries, queuePresentation, queuedMessages, sanitizedQueueText } from "./queue-message";
-import { timeText } from "./transcript";
 
 const text = "**Review** [Image #1]";
 const submitted = '**Review** [Image #1] (Inspect the attached image at "/synthetic/attachments/message-one/01-shot.png")';
@@ -69,12 +68,15 @@ describe("native queued outgoing presentation", () => {
     expect(before.id).not.toBe(after.id);
   });
 
-  it("uses one exact current Codex identity's time across native screen refreshes", () => {
-    const detail = "A timed Codex follow-up";
+  it("keeps Codex unavailable through local reconciliation, host receipt and refresh", () => {
+    const detail = "A Codex follow-up without durable host native text";
     const summary = codexTimed(detail);
     const before = queue({ text: `❯ ${detail}` }), after = queue({ text: `❯ ${detail}`, id: "screen-after-refresh" });
-    expect(queuedMessages(before, [codexLocal(detail)], summary)[0].at).toBe(timeText(1795684020));
-    expect(queuedMessages(after, [codexLocal(detail)], summary)[0].at).toBe(timeText(1795684020));
+    for (const native of [before, after]) {
+      expect(queuedMessages(native, [codexLocal(detail)], undefined)[0].at).toBe("");
+      expect(queuedMessages(native, [codexLocal(detail)], summary)[0].at).toBe("");
+      expect(queuedMessages(native, [], summary)[0].at).toBe("");
+    }
   });
 
   it("never transfers an attachment offer's time to the same plain native text", () => {
@@ -82,7 +84,7 @@ describe("native queued outgoing presentation", () => {
     const submittedText = `${detail}\n\nInspect the attached image at "/synthetic/review.png"`;
     const native = queue({ text: `❯ ${submittedText}\n❯ ${detail}` });
     const items = queuedMessages(native, [codexLocal(detail, submittedText)], codexTimed(detail));
-    expect(items.map(item => item.at)).toEqual([timeText(1795684020), ""]);
+    expect(items.map(item => item.at)).toEqual(["", ""]);
   });
 
   it("keeps local-only, consumed and duplicate-text times unavailable", () => {
