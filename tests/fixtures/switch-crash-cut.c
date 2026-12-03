@@ -31,7 +31,7 @@ int fsync(int fd) {
         int pause_admit = cut_is("pause-admit");
         snprintf(descriptor, sizeof(descriptor), "/proc/self/fd/%d", fd);
         snprintf(directory, sizeof(directory), "%s/%s", getenv("HGS_STATE_DIR"),
-                 pause_admit ? "switch-handoffs" : "archives");
+                 pause_admit ? "switch-handoffs/by-run" : "archives");
         ssize_t size = readlink(descriptor, path, sizeof(path) - 1);
         if (size >= 0) {
             path[size] = '\0';

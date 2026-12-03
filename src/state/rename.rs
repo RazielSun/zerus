@@ -128,6 +128,15 @@ pub(super) fn dispatch_with_terminal(
     let old = &args[0];
     let new = &args[1];
     validate_new(old, new)?;
+    #[cfg(target_os = "linux")]
+    let switch_guard = if archive_id.is_none() && !dry && old != new {
+        storage::read_metadata(old).ok()
+            .filter(switch::handoff::RenameGuard::eligible)
+            .map(|record| switch::handoff::RenameGuard::prepare(&record, new))
+            .transpose()?
+    } else {
+        None
+    };
     let _guard = lock(None)?;
     let snapshot = live()?;
     if archive_id.is_none()
@@ -195,6 +204,11 @@ pub(super) fn dispatch_with_terminal(
             };
             if expected_terminal.is_some() && id.as_deref() != expected_terminal {
                 return Err("The tracked terminal identity changed before rename".into());
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(source) = record.as_ref().filter(|source| switch::handoff::RenameGuard::eligible(source)) {
+                switch_guard.as_ref().ok_or("The Switch source changed before rename; retry rename")?
+                    .publish(source)?;
             }
             // A session in the ID layout is renamed in place (P3a): no route
             // and no shadow at a label's path.

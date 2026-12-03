@@ -3713,6 +3713,24 @@ original request. Unknown or absent target evidence leaves the attempt pending
 and reports its staged name, known terminal and any verified archive ID.
 Nothing is repeated automatically.
 
+An attempt is found by its source run and conversation IDs. A rename keeps
+the attempt pending under its original label and session ID. A request using
+the renamed label reports that attempt without starting another target.
+If there is no record under the new key, Switch checks the old label-keyed
+records within a time and record limit. It saves a single exact match under
+the new key before proceeding. A partial match, ambiguity or incomplete
+lookup leaves Switch pending. An older writer can hold an exclusion before
+publishing its record. While that exclusion is held, Switch stays pending.
+New Switches use that same per-source exclusion and publish a durable
+redirect before launch. Older CLIs refuse the redirect, including after
+the new writer releases the lock.
+Rename through a CLI that supports the redirect publishes it under the new
+label before moving the terminal or publishing the renamed binding. The
+attempt keeps its original source identity.
+Another session can reuse a retired target's label. A fresh Switch to an
+available name leaves that session alone and still checks the retired
+target's recorded identity.
+
 A study prompt starts the new session in the same folder through the ordinary
 launch, `hgs AGENT DIR -n TAG [--account ID] -d -- PROMPT`, so its account,
 permissions and model defaults apply as for any launch. Its first message names

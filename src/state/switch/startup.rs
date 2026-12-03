@@ -34,10 +34,30 @@ impl Target {
         Some((record, exit))
     }
 
-    pub(super) fn present(&self) -> Result<bool> {
-        let id_present = storage::id_record_path(&self.session).map_or(Ok(false), |path| path.try_exists())
-            .map_err(|error| error.to_string())?;
-        Ok(id_present || storage::label_taken(&self.name) || live()?.contains_key(&self.name))
+    pub(super) fn identity_present(&self) -> Result<bool> {
+        let path = storage::id_record_path(&self.session).ok_or("Invalid retired Switch target ID")?;
+        match fs::symlink_metadata(path) {
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+        if session_index::find_metadata(&self.session).is_some() {
+            return Ok(true);
+        }
+        let path = storage::label_record_path(&self.name);
+        if let Some(raw) = labels::read_file(&path, storage::ID_RECORD_BYTES)
+            .map_err(|error| error.to_string())?
+        {
+            let record = storage::verify_metadata_at(&path, &self.name, &raw)?;
+            if record["session_id"] == self.session || record["run_id"] == self.run {
+                return Ok(true);
+            }
+        }
+        let snapshot = live()?;
+        if snapshot.values().flatten().any(|pane| pane.2 == self.run) {
+            return Ok(true);
+        }
+        storage::launched_as(&snapshot, &self.name, &json!({"name":self.name, "session_id":self.session}))
     }
 
     pub(super) fn observe(&self) -> Outcome {
