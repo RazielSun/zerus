@@ -62,8 +62,20 @@ pub(crate) fn retry(
     mut attempt: impl FnMut(Instant) -> anyhow::Result<Value>,
 ) -> anyhow::Result<Value> {
     let until = Instant::now() + Duration::from_secs(10);
+    let profile = std::env::var_os("ZERUS_LISTING_REFUSALS").is_some();
+    let mut observed_attempt = |until| {
+        let result = attempt(until);
+        if let (true, Err(error)) = (profile, &result) {
+            let directory_stamp_changed = matches!(
+                error.downcast_ref::<PublicationPending>(),
+                Some(PublicationPending::ListingDirectoryStamp(_))
+            );
+            eprintln!("ZERUS_LISTING_REFUSAL directory_stamp_changed={directory_stamp_changed}: {error}");
+        }
+        result
+    };
     let Some(query) = query.filter(|query| query.watch.is_none()) else {
-        return attempt(until);
+        return observed_attempt(until);
     };
     // A continuation can wait to acquire the writer lock. Only a new listing
     // can observe a different cut after a publication race.
@@ -73,7 +85,7 @@ pub(crate) fn retry(
     let mut shared_until = None;
     let mut last_pending = None;
     loop {
-        match attempt(until) {
+        match observed_attempt(until) {
             Err(error)
                 if error.is::<CanonicalWriterBusy>()
                     || starts_cut && (publication_pending(&error) || error.is::<OverlaySourceChanged>()) =>
@@ -658,7 +670,7 @@ pub(in crate::state) fn merge(
                     reader.page_limit(cursor.as_ref(), limit)?
                 };
                 if !page.fresh {
-                    return Err(PublicationPending::Listing(
+                    return Err(page.refusal(
                         "Session listing is building, stale or unavailable; no complete body returned",
                     ).into());
                 }
@@ -1034,7 +1046,7 @@ pub(in crate::state) fn merge(
                 }) {
                     worker::request(&root);
                 } else {
-                    return Err(PublicationPending::Listing(
+                    return Err(final_page.refusal(
                         "Session listing changed before publication; no complete body returned",
                     )
                     .into());

@@ -99,16 +99,46 @@ class ListingIndex(unittest.TestCase):
         path.write_text(json.dumps(record))
         return record,path
 
-    def ready(self):
+    def ready(self, timeout=8):
+        started = time.monotonic()
         enabled=self.call('listing-index','enable','--json')
         self.assertEqual(enabled.returncode,0,enabled.stderr)
         self.assertEqual(json.loads(enabled.stdout)['state'],'building')
-        deadline=time.monotonic()+8
+        deadline=time.monotonic()+timeout
+        status = enabled
         while time.monotonic()<deadline:
             status=self.call('listing-index','status','--json')
-            if status.returncode==0 and json.loads(status.stdout)['state']=='ready':return
+            if status.returncode==0 and json.loads(status.stdout)['state']=='ready':
+                print(f'Listing index ready in {time.monotonic() - started:.3f}s', flush=True)
+                return
             time.sleep(.05)
-        self.fail('independent bootstrap never became ready')
+
+        import sqlite3
+        from contextlib import closing
+
+        certified = self.state / 'listing-metadata/certified'
+        try:
+            with (certified / 'worker-status.json').open('rb') as worker:
+                worker_status = worker.read(4096).decode('utf-8', errors='replace')
+        except OSError as error:
+            worker_status = f'unavailable ({error})'
+        try:
+            index = (certified / 'index.sqlite3').as_uri()
+            with closing(sqlite3.connect(f'{index}?mode=ro', uri=True, timeout=.1)) as db:
+                db.row_factory = sqlite3.Row
+                scan = db.execute(
+                    'SELECT generation,phase,folder,substr(after_key,1,256) AS after_key,'
+                    'writes,problems,base FROM scan WHERE id=1'
+                ).fetchone()
+                scan = dict(scan) if scan is not None else None
+        except sqlite3.Error as error:
+            scan = f'unavailable ({error})'
+        self.fail(
+            'independent bootstrap never became ready\n'
+            f'listing-index status (exit {status.returncode}): {status.stdout[:4096]} {status.stderr[:1024]}\n'
+            f'worker-status.json: {worker_status}\n'
+            f'scan: {scan}'
+        )
 
     def complete(self, *extra):
         deadline=time.monotonic()+8;reply=None
@@ -1208,6 +1238,196 @@ class ListingIndex(unittest.TestCase):
         self.assertEqual((refused.returncode, refused.stdout), (1, ''))
         self.assertEqual(refused.stderr, expected.stderr, f'parse refusal changed after {elapsed:.3f}s')
         self.assertLess(elapsed, 2.0, 'malformed cursor waited for the canonical writer')
+
+    def test_certified_page_distinguishes_directory_timestamps_from_membership(self):
+        records = [self.saved(i) for i in (1, 2)]
+        self.ready()
+        first = self.complete('--paged', '--page-size', '1')
+        cursor = first['listing_page']['next_cursor']
+        self.assertTrue(cursor)
+        published = first['sessions'][0]['name']
+        first_path = next(path for record, path in records if record['name'] == published)
+        second_record, second_path = next((record, path) for record, path in records if record['name'] != published)
+        args = ('ls', '--json', '--local', '--no-archives', '--paged', '--page-size', '1', '--cursor', cursor)
+
+        with (self.state / 'listing-coverage-v1' / 'launch.lock').open('rb') as launch:
+            fcntl.flock(launch, fcntl.LOCK_EX)
+            self.stop_listing_worker()
+            (self.state / 'listing-metadata' / 'disabled').unlink()
+            before = self.call(*args)
+            self.assertEqual(before.returncode, 0, before.stderr)
+            entries = set(self.state.iterdir())
+            directory = self.state.stat()
+            os.utime(self.state, ns=(directory.st_atime_ns, directory.st_mtime_ns + 2_000_000_000))
+            self.assertEqual(self.state.stat().st_ino, directory.st_ino)
+            self.assertEqual(set(self.state.iterdir()), entries)
+            touched = self.call(*args)
+            self.assertEqual(touched.returncode, 0, touched.stderr)
+            self.assert_rows(json.loads(before.stdout)['sessions'], json.loads(touched.stdout)['sessions'])
+
+            self.env['ZERUS_LISTING_REFUSALS'] = '1'
+            outside = self.root / 'absent-binding'
+            with self.subTest(change='added'):
+                _, addition = self.saved(3)
+                refused = self.call(*args)
+                addition.unlink()
+                self.assertEqual((refused.returncode, refused.stdout), (1, ''))
+                self.assertIn('directory_stamp_changed=true', refused.stderr)
+
+            restored = self.call(*args)
+            self.assertEqual(restored.returncode, 0, restored.stderr)
+            staged = self.root / 'replacement-binding'
+            staged.write_text(json.dumps({**second_record, 'prompt': 'A different stored request'}))
+            staged.replace(second_path)
+            refused = self.call(*args)
+            self.assertEqual((refused.returncode, refused.stdout), (1, ''))
+            self.assertIn('directory_stamp_changed=true', refused.stderr)
+
+            for replaced in (False, True):
+                with self.subTest(change='replaced name' if replaced else 'removed'):
+                    first_path.rename(outside)
+                    if replaced:
+                        _, addition = self.saved(3)
+                    refused = self.call(*args)
+                    if replaced:
+                        addition.unlink()
+                    outside.rename(first_path)
+                    self.assertEqual((refused.returncode, refused.stdout), (1, ''))
+                    self.assertIn('directory_stamp_changed=true', refused.stderr)
+
+    def test_resident_worker_refreshes_timestamp_only_witness(self):
+        import sqlite3
+        from contextlib import closing
+
+        count = int(os.environ.get('ZERUS_LISTING_ROSTER_SCALE', '20000'))
+        self.assertIn(count, (5_000, 20_000, 64 << 10))
+        sessions = self.state / 'sessions'
+        sessions.mkdir()
+        for i in range(count):
+            session = str(uuid.UUID(int=i + 1))
+            record = dict(version=1, layout='id', name=f'codex/example/session-{i:05}',
+                          agent='codex', run_id=f'run-{i}', session_id=session,
+                          conversation_id=str(uuid.UUID(int=count + i + 1)),
+                          created=1, updated=1, phase='interrupted', activity='idle',
+                          cwd='/srv/example', base=['codex'], prompt='Public request')
+            (sessions / f'{session}.json').write_text(json.dumps(record))
+        # Directly seeded bindings skip normal state initialization. Create
+        # the first listing's root entries before the worker certifies them.
+        (self.state / '.lock').touch(mode=0o600)
+        for directory in ('metadata-cache', 'telemetry'):
+            (self.state / directory).mkdir(mode=0o700)
+        self.ready(timeout=60)
+
+        index = self.state / 'listing-metadata/certified/index.sqlite3'
+
+        def witness():
+            with closing(sqlite3.connect(f'file:{index}?mode=ro', uri=True, timeout=1)) as db:
+                return db.execute(
+                    'SELECT m.epoch,m.generation,m.ready,m.revision,g.high_water,g.dirs '
+                    'FROM meta m JOIN generations g ON g.generation=m.generation WHERE m.id=1'
+                ).fetchone()
+
+        def root_stamp():
+            native = self.state.stat()
+            modified = divmod(native.st_mtime_ns, 1_000_000_000)
+            changed = divmod(native.st_ctime_ns, 1_000_000_000)
+            return [native.st_dev, native.st_ino, *modified, native.st_size, list(changed)]
+
+        with (self.state / 'listing-coverage-v1/launch.lock').open('rb') as launch:
+            # Only the already running worker can update the directory witness.
+            fcntl.flock(launch, fcntl.LOCK_EX)
+            self.assertTrue(worker_leased(self.state))
+            pinned = witness()
+            self.assertIsNotNone(pinned, 'worker has no complete initial generation')
+            self.assertEqual(pinned[1:3], (1, 1), 'worker has not certified the fresh fixture')
+            initial_root = root_stamp()
+            self.assertEqual(json.loads(pinned[-1])[0], initial_root, 'root changed after certification')
+            args = ('ls', '--json', '--local', '--no-archives', '--paged', '--page-size', '2')
+            first = self.call(*args)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            first = json.loads(first.stdout)
+            self.assertEqual(first['listing_page']['generation'], pinned[1])
+            self.assertEqual(root_stamp(), initial_root, 'first page changed the certified root')
+            cursor = first['listing_page']['next_cursor']
+            self.assertTrue(cursor)
+            args = (*args, '--cursor', cursor)
+            initial = self.call(*args)
+            self.assertEqual(initial.returncode, 0, initial.stderr)
+            initial = json.loads(initial.stdout)
+            self.assertEqual(pinned[1], initial['listing_page']['generation'])
+            self.assertEqual(witness(), pinned, 'initial pages used different certified cuts')
+            self.assertEqual(root_stamp(), initial_root, 'initial continuation changed the certified root')
+
+            old = sessions.stat()
+            started = time.monotonic()
+            os.utime(sessions, ns=(old.st_atime_ns, old.st_mtime_ns + 2_000_000_000))
+            samples = []
+
+            def read_continuation():
+                start = time.monotonic()
+                reply = self.call(*args)
+                samples.append({'status': reply.returncode, 'ms': round((time.monotonic() - start) * 1000, 1)})
+                if reply.returncode != 0:
+                    self.assertEqual(reply.stdout, '')
+                    return False
+                body = json.loads(reply.stdout)
+                self.assertEqual(body['listing_page'], initial['listing_page'])
+                self.assert_rows(initial['sessions'], body['sessions'])
+                return True
+
+            read_continuation()
+            current = witness()
+            saw_unready = current is None or not current[2]
+            while (current == pinned or current is None or not current[2]) and time.monotonic() < started + 12:
+                self.assertTrue(worker_leased(self.state))
+                read_continuation()
+                time.sleep(.025)
+                current = witness()
+                saw_unready |= current is None or not current[2]
+            observed_ms = round((time.monotonic() - started) * 1000, 1)
+            print(json.dumps({'records': count, 'initial_generation': pinned[1],
+                              'generation': current[1] if current else None,
+                              'witness_refreshed': bool(current and current[:-1] == pinned[:-1] and current[-1] != pinned[-1]),
+                              'witness_observed_ms': observed_ms, 'saw_unready': saw_unready,
+                              'read_count_before_observation': len(samples),
+                              'first_reads': samples[:9]}), flush=True)
+            self.assertIsNotNone(current, 'worker lost its certified cut')
+            self.assertEqual(current[:-1], pinned[:-1], 'worker replaced or invalidated the certified cut')
+            self.assertFalse(saw_unready, 'worker invalidated a timestamp-only cut during refresh')
+            self.assertNotEqual(current[-1], pinned[-1], 'resident worker did not refresh the directory witness')
+
+            for attempt in range(3):
+                with self.subTest(attempt=attempt):
+                    self.assertTrue(read_continuation(), 'refreshed cut refused its original continuation')
+                    self.assertEqual(witness(), current)
+                    self.assertTrue(worker_leased(self.state))
+            print(json.dumps({'records': count, 'reads_after_refresh': samples[-3:]}), flush=True)
+
+    def test_continuation_refuses_replaced_binding_from_the_previous_page(self):
+        records = [self.saved(i) for i in (1, 2, 3)]
+        self.ready()
+        with (self.state / 'listing-coverage-v1' / 'launch.lock').open('rb') as launch:
+            fcntl.flock(launch, fcntl.LOCK_EX)
+            self.stop_listing_worker()
+            (self.state / 'listing-metadata' / 'disabled').unlink()
+
+            first = self.complete('--paged', '--page-size', '1')
+            self.assertEqual(len(first['sessions']), 1)
+            cursor = first['listing_page']['next_cursor']
+            self.assertTrue(cursor)
+            published = first['sessions'][0]['name']
+            record, path = next((record, path) for record, path in records if record['name'] == published)
+            args = ('ls', '--json', '--local', '--no-archives', '--paged', '--page-size', '1', '--cursor', cursor)
+            before = self.call(*args)
+            self.assertEqual(before.returncode, 0, before.stderr)
+            self.assertNotEqual(json.loads(before.stdout)['sessions'][0]['name'], published)
+
+            staged = self.root / 'replacement-binding'
+            staged.write_text(json.dumps({**record, 'prompt': 'A different stored request'}))
+            staged.replace(path)
+            refused = self.call(*args)
+            self.assertEqual((refused.returncode, refused.stdout), (1, ''))
+            self.assertIn('no complete body returned', refused.stderr)
 
     def test_a_poisoned_display_completion_cannot_authorize_canonical_archival(self):
         import sqlite3

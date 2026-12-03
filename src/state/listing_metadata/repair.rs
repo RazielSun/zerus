@@ -1,10 +1,13 @@
 use super::*;
 use anyhow::Context;
-use std::{fs, io::Read};
+use std::{collections::BTreeSet, fs, io::Read};
 
 const STEP_BYTES: usize = 16 << 20;
 const STEP_ENTRIES: usize = 256;
 const STEP_ROWS: usize = 128;
+const MEMBERSHIP_ENTRIES: usize = 64 << 10;
+const READ_MEMBERSHIP_BUDGET: Duration = Duration::from_millis(250);
+const WORKER_MEMBERSHIP_BUDGET: Duration = Duration::from_secs(5);
 const CONTROL_DIRS: [&str; 3] = ["renames", "name_routes", "labels"];
 #[cfg(all(test, target_os = "linux"))]
 type PointCommitHook = Box<dyn FnOnce() -> anyhow::Result<()> + Send>;
@@ -46,12 +49,112 @@ fn scan(db: &Connection) -> anyhow::Result<Option<Scan>> {
         generation:r.get(0)?,phase:r.get(1)?,folder:r.get(2)?,after:r.get(3)?,dirs:r.get(4)?,writes:r.get(5)?,gap:r.get(6)?,problems:r.get(7)?,base:r.get(8)?,
     })).optional()?)
 }
-// Fixed seven directory witnesses, never a full directory inventory here.
+// Directory identities and metadata surround each bounded census.
 pub(super) fn directories(store: &Store) -> anyhow::Result<String> {
     let stamps = directory_stamps(&store.root, store.index == store::Index::Certified)?;
     store.verify()?;
     Ok(stamps)
 }
+
+/// A certified generation has a recorded roster in `sources`, including rows
+/// hidden from `snapshots`. A timestamp change can come from publishing to an
+/// existing name. In that case confirm the roster of the affected namespaces.
+pub(super) fn directories_match(store: &Store, recorded: &str) -> anyhow::Result<bool> {
+    let current = directories(store)?;
+    recorded_membership_matches(store, recorded, &current, false, READ_MEMBERSHIP_BUDGET)
+}
+
+fn recorded_membership_matches(
+    store: &Store,
+    recorded: &str,
+    current: &str,
+    ignore_rename: bool,
+    budget: Duration,
+) -> anyhow::Result<bool> {
+    if current == recorded || (!ignore_rename && store.index != store::Index::Certified) {
+        return Ok(current == recorded);
+    }
+    let before: Vec<Value> = serde_json::from_str(recorded)?;
+    let after: Vec<Value> = serde_json::from_str(current)?;
+    let folders = storage::BINDING_DIRS.len();
+    let count = folders + CONTROL_DIRS.len();
+    let controls = folders + usize::from(ignore_rename);
+    if before.len() != count || after.len() != count || before[controls..] != after[controls..] {
+        return Ok(false);
+    }
+    if before[..folders] == after[..folders] {
+        return Ok(true);
+    }
+    if store.index != store::Index::Certified {
+        return Ok(false);
+    }
+    let until = Instant::now() + budget;
+    let until = storage::listing_scope::deadline().map_or(until, |deadline| until.min(deadline));
+    let mut affected = BTreeSet::new();
+    let mut names = BTreeSet::new();
+    let mut entries = 0;
+    for (folder, (old, new)) in storage::BINDING_DIRS.into_iter().zip(before.iter().zip(&after)) {
+        if old == new {
+            continue;
+        }
+        let Some((old, new)) = old.as_array().zip(new.as_array()) else {
+            return Ok(false);
+        };
+        if old.len() != 6 || new.len() != 6 || old[..2] != new[..2] {
+            return Ok(false);
+        }
+        affected.insert(folder);
+        let directory = match fs::read_dir(store.root.path.join(folder)) {
+            Ok(directory) => directory,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        for entry in directory {
+            if entries == MEMBERSHIP_ENTRIES || Instant::now() >= until {
+                return Ok(false);
+            }
+            entries += 1;
+            let entry = entry?;
+            if let Some(key) = Key::at(&store.root.path, &entry.path()) {
+                if !entry.file_type()?.is_file() {
+                    return Ok(false);
+                }
+                names.insert(key.0);
+            }
+        }
+    }
+    let mut statement = store.db.prepare_cached(
+        "SELECT substr(s.source,1,257),s.tombstone,substr(s.stamp,1,1025)
+         FROM sources AS s ORDER BY s.source LIMIT ?1",
+    )?;
+    let mut rows = statement.query([(MEMBERSHIP_ENTRIES + 1) as i64])?;
+    let mut recorded_entries = 0;
+    while let Some(row) = rows.next()? {
+        if recorded_entries == MEMBERSHIP_ENTRIES || Instant::now() >= until {
+            return Ok(false);
+        }
+        recorded_entries += 1;
+        let source: String = row.get(0)?;
+        if row.get::<_, bool>(1)?
+            || !Path::new(&source).parent().and_then(Path::to_str).is_some_and(|p| affected.contains(p))
+        {
+            continue;
+        }
+        if !names.remove(&source) {
+            return Ok(false);
+        }
+        // A saved row can be outside the page being checked. Prove its
+        // recorded version here even if it has a public snapshot.
+        let stamp: Option<String> = row.get(2)?;
+        if !stamp.as_deref().is_some_and(store::valid_version)
+            || store.source_stamp(&Key(source))? != stamp
+        {
+            return Ok(false);
+        }
+    }
+    Ok(names.is_empty() && directories(store)? == current && Instant::now() < until)
+}
+
 pub(super) fn directories_at(root: &Directory) -> anyhow::Result<String> {
     directory_stamps(root, false)
 }
@@ -138,19 +241,12 @@ pub(super) fn rename_writer_active(root: &Path) -> anyhow::Result<Option<Pending
 
 pub(super) fn directories_match_without_rename(
     pinned: &str,
-    current: &Store,
+    store: &Store,
 ) -> anyhow::Result<bool> {
-    let pinned: Vec<Value> = serde_json::from_str(pinned)?;
-    let current: Vec<Value> = serde_json::from_str(&directories(current)?)?;
-    let rename = storage::BINDING_DIRS.len();
-    let expected = rename + CONTROL_DIRS.len();
-    Ok(pinned.len() == expected
-        && current.len() == expected
-        && pinned
-            .iter()
-            .zip(&current)
-            .enumerate()
-            .all(|(index, (before, after))| index == rename || before == after))
+    // The caller has verified the active rename. Keep the same bounded roster
+    // check for every binding namespace against its pinned read transaction.
+    let current = directories(store)?;
+    recorded_membership_matches(store, pinned, &current, true, READ_MEMBERSHIP_BUDGET)
 }
 
 fn directory_stamps(root: &Directory, include_change_time: bool) -> anyhow::Result<String> {
@@ -765,8 +861,8 @@ impl Background {
             }
             self.index = Some(index);
         }
-        // A resident feed can remain idle without copying every snapshot on
-        // each pulse. No directory enumeration or canonical body read here.
+        // An idle feed does not copy snapshots. A pulse with unchanged
+        // directory stamps does not enumerate bindings either.
         let pending_scan = scan(&store.db)?.is_some();
         #[allow(unused_mut)]
         let mut point_stats = Stats::default();
@@ -807,22 +903,44 @@ impl Background {
             }
             // `complete` is our generation column, never a label manifest.
             let current:Option<(bool,String,String)>=store.db.query_row("SELECT m.ready,g.dirs,g.gap FROM meta m JOIN generations g ON g.generation=m.generation AND complete=1 WHERE m.id=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
-            if batch.caught_up
+            let idle_cut = batch.caught_up
                 && batch.keys.is_empty()
                 && (self.storage == store::Index::Shared
-                    || store.active_cut()?.is_some_and(|cut| store.covers(&cut)))
-                && current.as_ref().is_some_and(|(ready, dirs, gap)| {
-                    *ready
-                        && directories(&store).ok().as_ref() == Some(dirs)
+                    || store.active_cut()?.is_some_and(|cut| store.covers(&cut)));
+            if let (true, Some((true, dirs, gap))) = (idle_cut, current.as_ref()) {
+                if let Some(observed) = directories(&store).ok().filter(|observed| {
+                    // The resident publisher can finish a bounded large roster
+                    // while foreground readers retain their shorter deadline.
+                    recorded_membership_matches(
+                        &store,
+                        dirs,
+                        observed,
+                        false,
+                        WORKER_MEMBERSHIP_BUDGET,
+                    )
+                    .unwrap_or(false)
                         && gap_stamp(&store).ok().as_ref() == Some(gap)
-                })
-            {
-                return Ok(Stats {
-                    entries: batch.entries,
-                    done: true,
-                    complete: true,
-                    ..Stats::default()
-                });
+                        && (observed == dirs
+                            || self
+                                .covered_cut
+                                .as_ref()
+                                .is_some_and(|cut| store.covers(cut)))
+                }) {
+                    // Retain the certified cut after metadata-only changes.
+                    // Updating its directory witness keeps the idle path cheap.
+                    if observed != *dirs {
+                        store.db.execute(
+                            "UPDATE generations SET dirs=?1 WHERE complete=1 AND generation=(SELECT generation FROM meta WHERE id=1)",
+                            [observed],
+                        )?;
+                    }
+                    return Ok(Stats {
+                        entries: batch.entries,
+                        done: true,
+                        complete: true,
+                        ..Stats::default()
+                    });
+                }
             }
             Some(batch)
         } else {

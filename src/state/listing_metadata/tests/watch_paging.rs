@@ -364,6 +364,30 @@ fn damage_database(fixture: &Fixture) {
 }
 
 #[test]
+fn resident_cut_keeps_its_generation_when_only_directory_timestamps_change() {
+    let mut fixture = Fixture::new(1);
+    fixture.publish(0);
+    let before = fixture.reader().active_cut().unwrap().unwrap();
+    let directory = File::open(&fixture.state).unwrap();
+    let modified = directory.metadata().unwrap().modified().unwrap();
+    directory.set_modified(modified + Duration::from_secs(2)).unwrap();
+
+    let step = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work)
+        .unwrap();
+    assert!(step.complete);
+    assert!(step.published_cut.is_none());
+    let reader = fixture.reader();
+    assert_eq!(reader.active_cut().unwrap().as_ref(), Some(&before));
+    assert!(reader.covers(&before));
+    let recorded: String = reader.db.query_row(
+        "SELECT dirs FROM generations WHERE generation=?1",
+        [before.generation],
+        |row| row.get(0),
+    ).unwrap();
+    assert_eq!(recorded, repair::directories(&reader).unwrap());
+}
+
+#[test]
 fn selected_overlay_change_restarts_on_the_same_watch_stream() {
     let mut fixture = Fixture::new(1);
     // Kimi's saved rows always require the canonical overlay.

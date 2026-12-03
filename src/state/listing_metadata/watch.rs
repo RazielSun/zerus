@@ -241,7 +241,7 @@ impl WatchCut {
         let covered = || -> anyhow::Result<bool> {
             Ok(ready
                 && revision == cut.high_water
-                && require_bound_store(repair::directories(store))? == dirs
+                && require_bound_store(repair::directories_match(store, &dirs))?
                 && require_bound_store(repair::gap_stamp(store))? == gap
                 && store.covers_watch(&cut)?)
         };

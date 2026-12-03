@@ -7,8 +7,8 @@ import tempfile
 import time
 import unittest
 
+import test_listing_index
 from helper_custody import HelperCustody
-from test_listing_index import HGS, ListingIndex
 
 
 KEYS = ('recovery_user_text', 'recovery_user_at', 'recovery_success_at',
@@ -19,14 +19,14 @@ KEYS = ('recovery_user_text', 'recovery_user_at', 'recovery_success_at',
                      'private qualified Linux listing fixture')
 class PublicListingRecovery(unittest.TestCase):
     HELPER_TIMEOUT = 30
-    saved = ListingIndex.saved
-    ready = ListingIndex.ready
-    complete = ListingIndex.complete
-    canonical = ListingIndex.canonical
+    saved = test_listing_index.ListingIndex.saved
+    ready = test_listing_index.ListingIndex.ready
+    complete = test_listing_index.ListingIndex.complete
+    canonical = test_listing_index.ListingIndex.canonical
 
     def setUp(self):
         # Only teardown after verified helper exit may remove this root.
-        ListingIndex.setUp(self, root=tempfile.mkdtemp(prefix='zli-'))
+        test_listing_index.ListingIndex.setUp(self, root=tempfile.mkdtemp(prefix='zli-'))
         # Ordinary compatibility is explicit and small. Indexed controls
         # enable their own worker, rather than racing an incidental bootstrap.
         directory = self.state/'listing-metadata'
@@ -38,11 +38,11 @@ class PublicListingRecovery(unittest.TestCase):
         self.addCleanup(self.custody.close)
 
     def call(self, *args, input=None):
-        return self.custody.run([str(HGS), *args], input=input, env=self.env,
+        return self.custody.run([str(test_listing_index.HGS), *args], input=input, env=self.env,
                                 capture_output=True, text=True, timeout=12)
 
     def tearDown(self):
-        ListingIndex.stop_listing_worker(self)
+        test_listing_index.ListingIndex.stop_listing_worker(self)
         try:
             self.custody.wait_until(time.monotonic() + self.HELPER_TIMEOUT)
         except (OSError, RuntimeError) as error:
