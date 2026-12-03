@@ -1494,13 +1494,16 @@ fn collect_bounded(
     let mut err = Vec::new();
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let mut status = None;
-    let result = loop {
+    let result = 'collect: loop {
         let mut eof = true;
         for (pipe, buffer, limit) in [
             (&mut stdout as &mut dyn Read, &mut out, limits[0]),
             (&mut stderr as &mut dyn Read, &mut err, limits[1]),
         ] {
             loop {
+                if Instant::now() >= deadline {
+                    break 'collect Err(RunError::Stopped);
+                }
                 let mut chunk = [0; 4096];
                 match pipe.read(&mut chunk) {
                     Ok(0) => break,

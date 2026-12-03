@@ -14,8 +14,8 @@ use std::{
     borrow::Cow,
     env, fmt, fs,
     path::{Path, PathBuf},
-    process::Stdio,
-    time::Instant,
+    process::{Output, Stdio},
+    time::{Duration, Instant},
 };
 
 #[derive(Debug)]
@@ -1704,21 +1704,47 @@ fn peer_session(command: &str, args: &[String]) -> String {
     )
 }
 fn peer_json_archives(config: &Config, peer: &str, archives: bool) -> Value {
-    let words = if archives { vec!["ls", "--local", "--json"] } else { vec!["ls", "--local", "--json", "--no-archives"] };
-    let output = crate::remote_shell::hgs(config, peer, &words).map_err(|e| std::io::Error::other(e.message)).and_then(|remote| platform::ssh_output(
-        crate::ssh_bytes::command(&remote)?
-            .args(crate::machines::ssh_options(config, peer))
-            .args([
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ConnectTimeout=3",
-                peer,
-                &remote,
-            ])
-            .stderr(Stdio::piped()),
-    ));
+    peer_json_value(peer, peer_listing_output(config, peer, peer_json_words(archives), None))
+}
+
+fn peer_json_words(archives: bool) -> &'static [&'static str] {
+    if archives {
+        &["ls", "--local", "--json"]
+    } else {
+        &["ls", "--local", "--json", "--no-archives"]
+    }
+}
+
+fn peer_listing_output(
+    config: &Config,
+    peer: &str,
+    words: &[&str],
+    deadline: Option<Instant>,
+) -> Result<Output> {
+    let remote = match deadline {
+        Some(deadline) => crate::remote_shell::listing_within(config, peer, words, deadline)?,
+        None => crate::remote_shell::hgs(config, peer, words)?,
+    };
+    let mut command = crate::ssh_bytes::command(&remote)?;
+    if deadline.is_some() {
+        command.args(crate::remote_shell::FLEET_SSH_OPTIONS);
+    }
+    command
+        .args(crate::machines::ssh_options(config, peer))
+        .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=3", peer, &remote])
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped());
+    match deadline {
+        Some(deadline) => crate::remote_shell::listing_output(&mut command, deadline),
+        None => Ok(platform::ssh_output(&mut command)?),
+    }
+}
+
+fn peer_json_value(peer: &str, output: Result<Output>) -> Value {
     let (error, detail) = match output {
+        Err(error) if error.code == crate::remote_shell::FLEET_CLEANUP_UNVERIFIED => {
+            ("cleanup_unverified", error.message)
+        }
         Ok(out) if out.status.success() && !out.stdout.is_empty() => {
             match serde_json::from_slice::<Value>(&out.stdout) {
                 Ok(value) if value.is_object() => return value,
@@ -1745,6 +1771,10 @@ fn peer_json_archives(config: &Config, peer: &str, archives: bool) -> Value {
         }
         Err(err) => ("offline", format!("Could not start SSH: {err}")),
     };
+    peer_listing_error(peer, error, &detail)
+}
+
+fn peer_listing_error(peer: &str, error: &str, detail: &str) -> Value {
     // Preserve the legacy object key order used by simple shell consumers.
     let mut value = serde_json::Map::new();
     value.insert("host".into(), json!(peer));
@@ -3231,6 +3261,53 @@ fn local_list(config: &Config) -> Result<()> {
     }
     Ok(())
 }
+
+const FLEET_PEER_BUDGET: Duration = Duration::from_millis(1800);
+
+enum PeerListing {
+    Finished(Result<Output>),
+    TimedOut(u128),
+}
+
+fn fleet_list<T>(
+    config: &Config,
+    words: &[&str],
+    local: impl FnOnce() -> Result<T>,
+) -> Result<(T, Vec<PeerListing>)> {
+    std::thread::scope(|scope| {
+        let started = Instant::now();
+        let deadline = started + FLEET_PEER_BUDGET;
+        let workers: Vec<_> = config
+            .peers
+            .iter()
+            .map(|peer| {
+                std::thread::Builder::new().spawn_scoped(scope, move || {
+                    let output = peer_listing_output(config, peer, words, Some(deadline));
+                    let elapsed = started.elapsed();
+                    if elapsed >= FLEET_PEER_BUDGET
+                        && !matches!(&output, Err(error) if error.code == crate::remote_shell::FLEET_CLEANUP_UNVERIFIED)
+                    {
+                        PeerListing::TimedOut(elapsed.as_millis())
+                    } else {
+                        PeerListing::Finished(output)
+                    }
+                })
+            })
+            .collect();
+        let local = local();
+        let peers = workers
+            .into_iter()
+            .map(|worker| match worker {
+                Ok(worker) => worker.join().unwrap_or_else(|_| {
+                    PeerListing::Finished(Err(Error::new(1, "Peer listing worker failed")))
+                }),
+                Err(error) => PeerListing::Finished(Err(error.into())),
+            })
+            .collect();
+        Ok((local?, peers))
+    })
+}
+
 fn list(config: &Config, args: &[String], global_dry: bool) -> Result<i32> {
     let dry = global_dry || has(args, "--dry-run");
     if dry && !platform::local_sessions() {
@@ -3276,22 +3353,37 @@ fn list(config: &Config, args: &[String], global_dry: bool) -> Result<i32> {
             counts: false,
             watch: None,
         };
-        let local = if cfg!(target_os = "linux") {
-            local_json_archives_with(config, archives, Some(&query))?
-        } else {
-            if paged {
-                return Err(Error::new(
+        let local = || {
+            if cfg!(target_os = "linux") {
+                local_json_archives_with(config, archives, Some(&query))
+            } else if paged {
+                Err(Error::new(
                     1,
                     "Indexed session listing is not qualified on this platform",
-                ));
+                ))
+            } else {
+                local_json_archives(config, archives)
             }
-            local_json_archives(config, archives)?
         };
         if has(args, "--local") {
-            println!("{local}");
+            println!("{}", local()?);
         } else {
+            let (local, peers) = fleet_list(config, peer_json_words(archives), local)?;
             let mut fleet = vec![local];
-            fleet.extend(config.peers.iter().map(|peer| peer_json_archives(config, peer, archives)));
+            fleet.extend(config.peers.iter().zip(peers).map(|(peer, result)| {
+                match result {
+                    PeerListing::Finished(output) => peer_json_value(peer, output),
+                    PeerListing::TimedOut(elapsed) => {
+                        let mut row = peer_listing_error(
+                            peer,
+                            "timed_out",
+                            &format!("SSH listing timed out after {elapsed} ms"),
+                        );
+                        row["elapsed_ms"] = json!(elapsed);
+                        row
+                    }
+                }
+            }));
             println!("{}", json!(fleet));
         }
         return Ok(0);
@@ -3305,29 +3397,20 @@ fn list(config: &Config, args: &[String], global_dry: bool) -> Result<i32> {
         return Ok(0);
     }
     println!("{}:", config.host());
-    local_list(config)?;
-    for peer in &config.peers {
+    let ((), peers) = fleet_list(config, &["ls", "--local"], || local_list(config))?;
+    for (peer, result) in config.peers.iter().zip(peers) {
         println!("{peer}:");
-        let Ok(remote) = crate::remote_shell::hgs(config, peer, &["ls", "--local"]) else {
-            println!("  offline");
-            continue;
-        };
-        let mut flags = crate::machines::ssh_options(config, peer);
-        flags.extend(
-            [
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ConnectTimeout=3",
-                peer,
-                &remote,
-            ]
-            .into_iter()
-            .map(str::to_owned),
-        );
-        match platform::ssh_capture(&flags) {
-            Some(out) => println!("{}", out.trim_end_matches('\n')),
-            None => println!("  offline"),
+        match result {
+            PeerListing::Finished(Ok(out)) if out.status.success() => {
+                println!("{}", String::from_utf8_lossy(&out.stdout).trim_end_matches('\n'));
+            }
+            PeerListing::TimedOut(elapsed) => println!("  timed out ({elapsed} ms)"),
+            PeerListing::Finished(Err(error))
+                if error.code == crate::remote_shell::FLEET_CLEANUP_UNVERIFIED =>
+            {
+                println!("  {}", error.message);
+            }
+            PeerListing::Finished(_) => println!("  offline"),
         }
     }
     Ok(0)

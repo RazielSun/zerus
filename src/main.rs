@@ -41,6 +41,10 @@ mod test_process;
 mod watch;
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    if remote_shell::fleet_ssh_child() {
+        return;
+    }
     // Capture and strip the internal test-only report variable before any
     // descendant can inherit it; only the measured top-level process writes.
     let io_report = std::env::var_os("HGS_TEST_IO_REPORT");

@@ -154,14 +154,6 @@ pub struct SshChild {
     #[cfg(windows)]
     pub(crate) _job: ChildJob,
 }
-/// The output of a successful ssh command, without its error text.
-pub fn ssh_capture(args: &[String]) -> Option<String> {
-    let remote = args.last()?;
-    let out = ssh_output(crate::ssh_bytes::command(remote).ok()?.args(args).stderr(Stdio::null())).ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-}
 
 /// Replace `path` with a fully written temporary file. Windows refuses the rename
 /// while a scanner or reader briefly holds the destination; retry that for a
