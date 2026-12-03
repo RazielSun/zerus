@@ -77,6 +77,9 @@ pub struct Snapshot {
     #[serde(skip_deserializing)]
     pub retained_source_import: Option<Value>,
     pub connected: bool,
+    /// Local presentation from the client catalog walker, independent of transport.
+    #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
+    pub local_catalog_delayed: bool,
     #[serde(default)]
     pub reconnecting: bool,
     pub epoch: Option<String>,
@@ -237,6 +240,7 @@ impl Default for Snapshot {
             pending_read_import: None,
             retained_source_import: None,
             connected: false,
+            local_catalog_delayed: false,
             reconnecting: false,
             epoch: None,
             generation: None,
@@ -378,6 +382,7 @@ impl State {
             notification_ownership: None,
             notification_preferences: None,
             connected: true,
+            local_catalog_delayed: false,
             reconnecting: false,
             pending_read_import: None,
             retained_source_import: None,

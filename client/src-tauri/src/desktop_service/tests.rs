@@ -1148,6 +1148,72 @@ fn an_online_resnapshot_keeps_a_live_computer_live_and_asks_no_refused_changes()
         );
     });
 }
+fn local_catalog_failure_keeps_connectivity(failure: &str) {
+    let _process = crate::PROCESS_TREE.read().unwrap();
+    tauri::async_runtime::block_on(async {
+        let fixture = Fixture::new(json!({"local_catalog_failure":failure, "restart_watch":true}));
+        let _release_retry = ReleaseFixtureGate(fixture.0.join("release-retry"));
+        let _release_watch = ReleaseFixtureGate(fixture.0.join("release-second-watch"));
+        let (service, pump) = fixture.start(true);
+        eventually("complete initial catalog", || {
+            pump.live("") && pump.row("", "row").is_some()
+        })
+        .await;
+        pump.take(Duration::ZERO);
+
+        fs::write(fixture.0.join("fail-catalog"), []).unwrap();
+        eventually("failed walk restarted from baseline", || {
+            fixture.0.join("retry-catalog").exists() && !pump.live("")
+        })
+        .await;
+        assert!(service.snapshot().connected);
+        assert!(
+            pump.composer_online(""),
+            "catalog {failure} must not block local sends"
+        );
+        assert!(!pump.online(""), "the native catalog is still not current");
+        assert!(pump.row("", "row").is_some(), "last-known row retained");
+        let batch = pump.take(Duration::ZERO);
+        assert!(batch
+            .computers
+            .iter()
+            .any(|computer| computer.computer.is_local() && computer.status == "live"));
+
+        assert!(batch.desktop_service.unwrap().local_catalog_delayed);
+
+        fs::write(fixture.0.join("release-retry"), []).unwrap();
+        eventually("replacement baseline complete", || pump.live("")).await;
+        assert!(
+            !pump
+                .take(Duration::ZERO)
+                .desktop_service
+                .unwrap()
+                .local_catalog_delayed
+        );
+        fs::write(fixture.0.join("restart-watch"), []).unwrap();
+        eventually("service disconnected", || !pump.composer_online("")).await;
+        assert!(pump.row("", "row").is_some(), "disconnect retains the row");
+        let batch = pump.take(Duration::ZERO);
+        assert!(batch
+            .computers
+            .iter()
+            .any(|computer| computer.computer.is_local() && computer.status == "reconnecting"));
+        assert!(!batch.desktop_service.unwrap().local_catalog_delayed);
+        fs::write(fixture.0.join("release-second-watch"), []).unwrap();
+        service.join().await.unwrap();
+    });
+}
+
+#[test]
+fn refused_local_catalog_keeps_service_online() {
+    local_catalog_failure_keeps_connectivity("refused");
+}
+
+#[test]
+fn timed_out_local_catalog_keeps_service_online() {
+    local_catalog_failure_keeps_connectivity("timeout");
+}
+
 #[test]
 fn a_live_computer_whose_source_goes_offline_still_probes_then_reconnects() {
     // zerus-bkbb: only a source that stays online keeps a Live computer Live
@@ -1336,6 +1402,17 @@ fn pending_local_identity_does_not_hold_catalog_rpc_or_delay_peer_rows() {
             pump.row("studio", "row").is_some()
         })
         .await;
+        assert!(service.snapshot().connected);
+        assert!(
+            pump.composer_online(""),
+            "identity park must not show offline"
+        );
+        let batch = pump.take(Duration::ZERO);
+        assert!(batch
+            .computers
+            .iter()
+            .any(|computer| computer.computer.is_local() && computer.status == "live"));
+        assert!(batch.desktop_service.unwrap().local_catalog_delayed);
         assert!(pump.row("", "row").is_none());
         assert!(!fixture
             .calls()

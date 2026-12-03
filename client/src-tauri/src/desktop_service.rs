@@ -380,6 +380,9 @@ impl CatalogDelivery {
                 if let (Some(keys), Some(_)) = (keys, through) {
                     pump.service_catalog_finish(&computer, &keys);
                 }
+                if computer.is_local() {
+                    pump.set_local_catalog_delayed(through.is_none());
+                }
                 // A contiguous delta range remains live even when a newer head
                 // needs another catch-up. Pending display changes do not mean
                 // this computer lost its connection, and neither does a still
@@ -2342,6 +2345,7 @@ async fn connection(
                         if state.snapshot().executable_upgrade == Some(service::ExecutableUpgrade::ManualRefreshRequired) {
                             return Err("manual_refresh_required");
                         }
+                        if frame["t"] == "hello" { shared.pump.local_service_ready(); }
                         retained_import::creations::schedule_current(&shared);
                         #[cfg(test)]
                         shared.report_frame_finished.fetch_add(1, Ordering::Release);

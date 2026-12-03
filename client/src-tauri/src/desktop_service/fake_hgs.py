@@ -327,6 +327,10 @@ def desktop_request():
             page.update(next_cursor=cursor)
         elif config.get('replace_projection') and (root / 'projection-replaced').exists():
             page.update(projection='b' * 32, items=[row('replacement')])
+        if config.get('local_catalog_failure') and number > 1:
+            (root / 'retry-catalog').touch()
+            wait(root / 'release-retry')
+            page.update(start_revision='1', revision='1')
         if config.get('failure') and number > 1:
             page.update(start_revision='5', revision='5', items=[row('recovered')])
         if config.get('offline') or config.get('coverage_offline'):
@@ -356,6 +360,13 @@ def desktop_request():
         print(json.dumps(page))
     elif op == 'catalog_changes':
         number = counter('delta-number')
+        if config.get('local_catalog_failure') and number == 2:
+            if config['local_catalog_failure'] == 'timeout':
+                time.sleep(5.4)
+                return
+            print(json.dumps({'request_id': request_id, 'accepted': False, 'durable': False,
+                              'code': 'catalog_changes_reset', 'reset_required': True}))
+            return
         if config.get('online_resync') and value['projection'] == projection and value['since_revision'] == '1':
             # The real service refuses changes until a staged snapshot completes.
             (root / 'changes-while-staging').touch()
@@ -748,6 +759,9 @@ elif args == ['desktop', 'watch', '--json']:
     if config.get('large'):
         wait(root / 'initial-complete')
         hint(1, '3')
+    if config.get('local_catalog_failure') and cycle == 1:
+        wait(root / 'fail-catalog')
+        hint(1, '1')
     if config.get('offline_hint'):
         wait(root / 'initial-complete')
         wait(root / 'release-offline')

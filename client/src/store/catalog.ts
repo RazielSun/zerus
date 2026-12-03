@@ -11,6 +11,7 @@ import { draftKey, nameDraftKey } from "./draftKeys";
 import { tr } from "../i18n";
 import { createGitProjection } from "./git";
 import { anchorRetry, type RetryState } from "./retry";
+import { desktopService } from "./desktopService";
 
 // The catalog: every live session row of every computer, keyed by
 // computer + "\n" + catalog key. A batch is one reactive transaction. An
@@ -503,6 +504,11 @@ export function computerOffline(computer: ComputerId): boolean {
   return status === "reconnecting" || status === "ended";
 }
 
+export function localCatalogDelayed(computer: ComputerId): boolean {
+  const service = desktopService.state();
+  return computer === "" && service?.connected === true && service.local_catalog_delayed === true;
+}
+
 /**
  * The window's online state of a computer's rows, as the Overview's: its
  * stream is live or polled. Qt decides both alike: the Sessions list's
@@ -511,7 +517,7 @@ export function computerOffline(computer: ComputerId): boolean {
  * connecting, probing or unsupported is not online.
  */
 export function computerFresh(computer: ComputerId): boolean {
-  return connectionOf(catalog.computers[computer]?.status).fresh;
+  return connectionOf(catalog.computers[computer]?.status).fresh && !localCatalogDelayed(computer);
 }
 
 export type { RowOut };

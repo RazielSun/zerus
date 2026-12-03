@@ -974,7 +974,7 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
                                 composer::archived_row(key, name)
                                     .or_else(|| pump.row(computer, key))
                                     .or_else(|| pump.row_named(computer, name))
-                                    .map(|row| (row, pump.online(computer)))
+                                    .map(|row| (row, pump.composer_online(computer)))
                             })
                         },
                         facts: {
