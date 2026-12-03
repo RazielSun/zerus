@@ -476,6 +476,35 @@ it.each(["en", "ru"] as const)("keeps a synthetic manager's native queue and ref
   publish({ ...refusal, previous_message_pending: true });
 });
 
+it.each(["en", "ru"] as const)("shows complete queued text in Activity and the inspector in %s", async (lang) => {
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(400);
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
+  onTestFinished(() => { height.mockRestore(); width.mockRestore(); });
+  const row = fixtureRow("Complete queued text");
+  const texts = [600, 6000].map(length => {
+    const prefix = lang === "ru" ? "Русский " : "English ";
+    return `${prefix}${(lang === "ru" ? "я" : "x").repeat(length - prefix.length)}`;
+  });
+  const waiting = texts.map((text, index) => ({ request_id: uuid(98900 + index),
+    run_id: row.run_id!, conversation_id: row.conversation_id!, state: "waiting" as const,
+    preview: `${text.slice(0, 240)}…`, text, attachments: [] }));
+  const initial = { ...sessionComposer(row), offers_outbox: true, previous_message_pending: true,
+    waiting_in_zerus: waiting };
+  vi.mocked(bridge.composerOpen).mockImplementation(async session => session?.name === row.name ? initial : null);
+  await open(row);
+  await vi.waitFor(() => {
+    expect(host.querySelectorAll(".act-outbox-preview")).toHaveLength(2);
+    expect(host.querySelectorAll("[data-queue-index] [data-queue-request] button")).toHaveLength(2);
+  });
+  expect([...host.querySelectorAll(".act-outbox-preview")].map(row => row.textContent)).toEqual(texts);
+  const buttons = [...host.querySelectorAll<HTMLButtonElement>("[data-queue-index] [data-queue-request] button")];
+  for (const [index, button] of buttons.entries()) {
+    expect(button.querySelector(".irow-val")?.textContent).toBe(texts[index]);
+    expect(button.querySelector(".irow-val")?.classList.contains("ell")).toBe(false);
+    expect(button.getAttribute("aria-label")).toContain(`: ${index + 1}: ${texts[index]}`);
+  }
+});
+
 it.each(["en", "ru"] as const)("uses the same single Send for click and Enter in %s", async (lang) => {
   transport.language = lang;
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(400);

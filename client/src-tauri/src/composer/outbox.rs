@@ -94,6 +94,7 @@ pub struct EntryView {
     pub conversation_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queued_at: Option<f64>,
+    pub text: String,
     pub preview: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<AttachmentInfo>,
@@ -135,6 +136,7 @@ pub struct TerminalReceiptView {
     pub run_id: String,
     pub conversation_id: String,
     pub queued_at: Option<f64>,
+    pub text: String,
     pub preview: String,
     pub attachments: Vec<AttachmentInfo>,
     pub delivery_in_composer: bool,
@@ -148,6 +150,7 @@ impl TerminalReceiptView {
             conversation_id: entry.target.conversation_id.clone(),
             queued_at: entry.queued_at.or(Some(submitted_at)),
             delivery_in_composer: entry.delivery_in_composer,
+            text: entry.text.trim().into(),
             preview: preview(entry),
             attachments: entry.attachments.iter().map(Attachment::info).collect(),
         }
@@ -177,6 +180,7 @@ pub(super) fn view(
             conversation_id: entry.target.conversation_id.clone(),
             queued_at: entry.queued_at,
             delivery_in_composer: entry.delivery_in_composer,
+            text: entry.text.trim().into(),
             preview: preview(entry),
             attachments: entry.attachments.iter().map(Attachment::info).collect(),
             state: entry.state,
