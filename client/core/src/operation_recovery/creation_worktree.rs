@@ -800,6 +800,7 @@ mod tests {
             v["state"] = json!(state);
             if state == "store_ready" {
                 v["worktree_store_ready"] = json!(true);
+                v["worktree_refusal_id"] = json!(id(9));
             }
             let (b, raw) = fixture(v);
             let mut o = original(b, &raw);
@@ -819,6 +820,7 @@ mod tests {
         for present in [false, true] {
             let mut v = record();
             v["state"] = json!("store_ready");
+            v["worktree_refusal_id"] = json!(id(9));
             if present {
                 v["worktree_store_ready"] = json!(false);
             }

@@ -879,6 +879,19 @@ fn store_recovery_records_failure_and_ready_state_without_ever_resuming_the_refu
     assert_eq!(restored["worktree_store_ready"], true);
     assert!(!can_resume(&restored));
     assert!(reopened.creations.can_edit(&id));
+    for damaged in [None, Some("not-a-uuid")] {
+        let mut malformed = restored.clone();
+        if let Some(value) = damaged {
+            malformed["worktree_refusal_id"] = json!(value);
+        } else {
+            malformed
+                .as_object_mut()
+                .unwrap()
+                .remove("worktree_refusal_id");
+        }
+        assert!(!valid_operation(&id, &malformed));
+        assert!(!can_resume(&malformed));
+    }
 }
 
 #[test]

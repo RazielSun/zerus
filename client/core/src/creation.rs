@@ -390,6 +390,9 @@ pub fn valid_operation(id: &str, value: &Value) -> bool {
             return false;
         }
     }
+    if flag(value, "worktree_store_ready") && !canonical_uuid(text(value, "worktree_refusal_id")) {
+        return false;
+    }
     !flag(value, "repository") || safe_repository_url(text(value, "url"))
 }
 
@@ -526,6 +529,7 @@ pub fn can_resume(operation: &Value) -> bool {
         text(operation, "state"),
         "failed" | "recover" | "stopped" | "storage_error"
     ) && !flag(operation, "launch_dispatched")
+        && !flag(operation, "worktree_store_ready")
         && !has(operation, "worktree_refusal_id")
         && (!has(operation, "clone_id") || flag(operation, "clone_done"))
         && (!has(operation, "worktree_id") || flag(operation, "worktree_done"))
@@ -2333,6 +2337,8 @@ impl Creations {
                     || (text(value, "state") == "failed"
                         && !text(value, "launch_id").is_empty()
                         && text(value, "failed_launch") == text(value, "launch_id")))
+                && (!flag(value, "worktree_store_ready")
+                    || canonical_uuid(text(value, "worktree_refusal_id")))
                 && (matches!(text(value, "state"), "failed" | "stopped" | "store_ready")
                     || (text(value, "state") == "storage_error"
                         && flag(value, "worktree_store_ready"))

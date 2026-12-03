@@ -2583,7 +2583,45 @@ mod tests {
         reopened.action(id.clone(), CreationAction::Stop).unwrap();
         assert_eq!(operation(&reopened, &id), recovered);
         assert_eq!(operation(&reopened, &unrelated)["state"], "recover");
+        let intact: Value =
+            serde_json::from_slice(&std::fs::read(fake.dir.join("creations.json")).unwrap())
+                .unwrap();
         fake.stop(reopened);
+
+        for invalid in [false, true] {
+            let mut damaged = intact.clone();
+            if invalid {
+                damaged["operations"][id.as_str()]["worktree_refusal_id"] = json!("not-a-uuid");
+            } else {
+                damaged["operations"][id.as_str()]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("worktree_refusal_id");
+            }
+            let bytes = serde_json::to_vec(&damaged).unwrap();
+            std::fs::write(fake.dir.join("creations.json"), &bytes).unwrap();
+            let calls = fake.log().len();
+            let mut services = fake.services();
+            services.recovery_mac = true;
+            let host = CreationHost::new(fake.dir.join("creations.json"), services);
+            assert!(host.flush_journal_for_test());
+            assert!(host.plan(&id).is_none());
+            for action in [
+                CreationAction::Resume,
+                CreationAction::Check,
+                CreationAction::Stop,
+                CreationAction::Hide,
+                CreationAction::Show,
+            ] {
+                assert!(host.action(id.clone(), action).is_err());
+            }
+            assert_eq!(
+                std::fs::read(fake.dir.join("creations.json")).unwrap(),
+                bytes
+            );
+            assert_eq!(fake.log().len(), calls);
+            fake.stop(host);
+        }
     }
 
     #[test]
