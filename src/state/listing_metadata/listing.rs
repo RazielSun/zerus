@@ -719,7 +719,9 @@ pub(in crate::state) fn merge(
                         // display precheck and the public row. A positive panel
                         // still takes the original full canonical/identity path.
                         let projected = kimi_tui_choice::observing(|| -> anyhow::Result<()> {
-                            if let Some(screen) = screens.remove(source.as_str()) {
+                            // Wait only for this row. Later panes must not
+                            // spend its native-readiness window.
+                            if let Some(screen) = screens.take(source, until) {
                                 kimi_tui_choice::remember_plain(string(&record, "pane"), screen);
                             }
                             let public = indexed
@@ -820,6 +822,7 @@ pub(in crate::state) fn merge(
                 }
                 push_row(&mut rows, &mut counts, query, row);
             }
+            drop(screens);
             // Resolve deferred terminal membership before a slow provider can
             // consume the shared native observation clock.
             if query.paged && query.cursor.is_none() && query.watch.is_none() {

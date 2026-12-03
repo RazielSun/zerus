@@ -2134,6 +2134,63 @@ os.execv({str(original)!r}, [{str(original)!r}, *sys.argv[1:]])
             json.dump(record, file)
         pending.replace(path)
 
+    def test_slow_later_compact_capture_preserves_earlier_native_readiness(self):
+        frame = '› \n\n  gpt-6 high · /srv/example\n'
+        agent = self.bin / 'codex'
+        agent.write_text(agent.read_text().replace(
+            '\nfor line in sys.stdin:', f'\nprint({frame!r},flush=True)\nfor line in sys.stdin:', 1))
+        bindings = []
+        for n in range(2):
+            name = self.start('codex', f'parallel-readiness-{n}')
+            self.send_event(name, 'Stop', last_assistant_message='Fixture reply')
+            path, record = self.shifted_start_binding(name)
+            self.save_listing_binding(path, record)
+            bindings.append((path, record))
+        earlier, later = [record for _, record in sorted(bindings, key=lambda pair: pair[0])]
+        self.hgs('listing-index', 'enable', '--json')
+        self.ready_rows()
+        cut = json.loads(self.hgs('listing-index', 'status', '--json'))
+        self.assertEqual(cut['state'], 'ready')
+
+        original = self.bin / 'readiness-original-tmux'
+        shutil.copy2(self.bin / 'tmux', original)
+        (self.bin / 'tmux').write_text(f'''#!/usr/bin/env python3
+import os
+from pathlib import Path
+import sys
+import time
+
+trace = os.environ.get("COMPACT_READINESS_TRACE")
+if trace and sys.argv[1:] == ["capture-pane", "-p", "-t", {later["pane"]!r}]:
+    directory = Path(trace)
+    if not (directory / "started").exists():
+        (directory / "started").touch()
+        time.sleep(0.65)
+        (directory / "delayed").touch()
+os.execv({str(original)!r}, [{str(original)!r}, *sys.argv[1:]])
+''')
+        args = ('ls', '--json', '--local', '--no-archives')
+
+        def capture(label, *extra):
+            trace = self.root / label
+            trace.mkdir()
+            env = dict(self.env, COMPACT_READINESS_TRACE=str(trace))
+            result = subprocess.run([str(HGS), *args, *extra], env=env, capture_output=True,
+                                    text=True, timeout=12)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((trace / 'delayed').exists(), 'later screen was not delayed')
+            return {row['name']: row for row in json.loads(result.stdout)['sessions']}
+
+        serial = capture('serial-readiness', '--paged', '--page-size', '128')
+        proof = serial[earlier['name']].get('native_readiness')
+        self.assertIsNotNone(proof, 'the serial read did not qualify the earlier pane')
+        self.assertNotIn('native_readiness', serial[later['name']])
+        parallel = capture('parallel-readiness')
+        self.assertEqual(parallel[earlier['name']].get('native_readiness'), proof)
+        self.assert_rows(list(serial.values()), list(parallel.values()))
+        observed = json.loads(self.hgs('listing-index', 'status', '--json'))
+        self.assertEqual((observed['state'], observed['generation']), ('ready', cut['generation']))
+
     def test_native_birth_disagreement_is_unverified_in_listing_and_watch(self):
         from test_watch import Stream
 
