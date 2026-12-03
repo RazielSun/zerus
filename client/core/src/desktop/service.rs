@@ -86,7 +86,7 @@ pub struct Snapshot {
     pub generation: Option<u64>,
     #[serde(default)]
     pub verified_send_supported: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub verified_fresh_send_supported: bool,
     pub background: BTreeMap<String, Component>,
     /// Bounded connection presentation, including configured ungreeted peers.

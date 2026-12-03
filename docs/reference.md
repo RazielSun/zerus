@@ -3537,8 +3537,8 @@ context and prompt-cache values are hidden until the new conversation reports
 native usage. The saved native identity changes only on the real hook, and an
 unconfirmed command does not reset counters.
 
-For Codex, automatic delivery waits for the matching native SessionStart after
-a clear. A waiting Desktop queue item remains bound to its original
+On Linux and macOS, automatic Codex delivery waits for the matching native
+SessionStart after a clear. A waiting Desktop queue item remains bound to its original
 conversation. When Desktop verifies that it belongs to the cleared context,
 choose **Restore as draft** or **Remove queued message** in Activity. Restore
 combines the queued text and files with the existing editor without sending.

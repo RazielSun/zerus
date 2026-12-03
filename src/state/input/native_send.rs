@@ -672,7 +672,7 @@ mod tests {
         // Project only the exact additional Clear checks and scoped receipt
         // fields away before checking the pre-existing input body's seal.
         for addition in [
-            "    let codex = agent == \"codex\";\n",
+            "    let codex = clear_context::send::ENABLED && agent == \"codex\";\n",
             r#"    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let ProcessCheck::Fresh(input) = &process {
         receipt["fresh_clear_id"] = json!(input.clear.id);

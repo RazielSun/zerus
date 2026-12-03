@@ -4,10 +4,13 @@ use super::*;
 
 pub(in crate::state) const WAIT: &str =
     "Codex is changing context. Open Terminal to check the reset before sending.";
+// Deploy the fence with the closed native helper that can start the reset.
+pub(in crate::state) const ENABLED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
 const FIELD: &str = "codex_clear_send";
 
 fn tracked(record: &Value) -> bool {
-    record["agent"] == "codex"
+    ENABLED
+        && record["agent"] == "codex"
         && !string(record, "run_id").is_empty()
         && !string(record, "conversation_id").is_empty()
 }
@@ -225,7 +228,7 @@ pub(in crate::state) fn check(record: &Value) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
 

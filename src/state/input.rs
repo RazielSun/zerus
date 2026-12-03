@@ -2968,7 +2968,7 @@ fn submit_core(
     // submitting. A space still has token affinity; a newline moves the cursor
     // off the token. Native submission trims the newline; receipts keep `text`.
     let agent = string(&record, "agent");
-    let codex = agent == "codex";
+    let codex = clear_context::send::ENABLED && agent == "codex";
     let pasted = if (matches!(agent, "claude" | "kimi") && text.ends_with('\\'))
         || (agent == "codex"
             && text.split_whitespace().next_back().is_some_and(|token| token.starts_with('@')))
