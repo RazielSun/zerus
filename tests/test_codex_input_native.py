@@ -1275,6 +1275,15 @@ class NativeCodexArchiveSwitch(StartupFixture):
         path.with_suffix('.lock').touch(mode=0o600)
         return path
 
+    def take_switch_journal(self):
+        journal = self.switch_journal()
+        attempt = json.loads(journal.read_text())
+        journal.unlink()
+        legacy = self.legacy_switch_path(attempt['source'])
+        if legacy.is_symlink():
+            legacy.unlink()
+        return journal, attempt
+
     def gate_source_admission(self, switch_pid):
         reached, proceed = self.root / 'switch-source-check', self.root / 'switch-source-release'
         tmux = shlex.join([test_pause.TMUX, '-S', self.socket, '-f', '/dev/null'])
@@ -1515,9 +1524,7 @@ exec {tmux} "$@"
 
     def test_legacy_exact_attempt_is_adopted_before_refusing_a_renamed_source(self):
         renamed, source, staged = self.renamed_pending_switch()
-        journal = self.switch_journal()
-        attempt = json.loads(journal.read_text())
-        journal.unlink()
+        journal, attempt = self.take_switch_journal()
         self.legacy_journal(attempt)
         self.env['HGS_STATE_DIR'] = os.path.relpath(self.root / 'state')
         result = self.switch_source(renamed, source, 'second-target')
@@ -1527,9 +1534,7 @@ exec {tmux} "$@"
 
     def test_legacy_ambiguous_attempts_refuse_a_new_launch(self):
         renamed, source, staged = self.renamed_pending_switch()
-        journal = self.switch_journal()
-        attempt = json.loads(journal.read_text())
-        journal.unlink()
+        _, attempt = self.take_switch_journal()
         self.legacy_journal(attempt)
         attempt['source']['name'] = 'codex/p/another-original-label'
         self.legacy_journal(attempt)
@@ -1540,9 +1545,7 @@ exec {tmux} "$@"
 
     def test_legacy_partial_identity_refuses_a_new_launch(self):
         renamed, source, staged = self.renamed_pending_switch()
-        journal = self.switch_journal()
-        attempt = json.loads(journal.read_text())
-        journal.unlink()
+        _, attempt = self.take_switch_journal()
         attempt['source']['run_id'] = str(uuid.uuid4())
         self.legacy_journal(attempt)
         result = self.switch_source(renamed, source, 'second-target')
@@ -1553,9 +1556,7 @@ exec {tmux} "$@"
         import fcntl
 
         renamed, source, staged = self.renamed_pending_switch()
-        journal = self.switch_journal()
-        attempt = json.loads(journal.read_text())
-        journal.unlink()
+        _, attempt = self.take_switch_journal()
         legacy = self.legacy_journal(attempt)
         with legacy.with_suffix('.lock').open('rb') as exclusion:
             fcntl.flock(exclusion, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1591,6 +1592,58 @@ exec {tmux} "$@"
                               [self.name, 'codex/p/first-target'])
         self.assertEqual(self.binding(self.name), source)
         self.assertFalse(list((self.root / 'state/archives').glob('*.json')))
+
+    def test_new_writer_before_publication_excludes_older_writer(self):
+        import errno
+        import fcntl
+
+        NativeCodexStartup.test_explicit_native_hook_trust_then_first_turn(self)
+        source = self.binding(self.name)
+        self.hgs('account', 'add', 'next', '--provider', 'codex')
+        (self.root / 'cfg/accounts/next/config.toml').write_bytes(
+            (self.native_home / 'config.toml').read_bytes())
+        legacy = self.legacy_switch_path(source)
+        key = hashlib.sha256(json.dumps([source['run_id'], source['conversation_id']],
+                                        separators=(',', ':')).encode()).hexdigest()
+        journal = legacy.parent / 'by-run' / (key + '.json')
+        reached, release = self.root / 'switch-before-record', self.root / 'switch-continue'
+        tmux = shlex.join([test_pause.TMUX, '-S', self.socket, '-f', '/dev/null'])
+        self.script('tmux', f'''#!/bin/sh
+if [ "$1" = list-panes ] && [ -e {shlex.quote(str(journal.with_suffix('.lock')))} ] && [ ! -e {shlex.quote(str(release))} ]; then
+    touch {shlex.quote(str(reached))}
+    for n in $(seq 1 800); do [ -e {shlex.quote(str(release))} ] && break; sleep .03; done
+    [ -e {shlex.quote(str(release))} ] || exit 1
+fi
+exec {tmux} "$@"
+''')
+        argv = [str(test_pause.HGS), 'switch', self.name, '--agent', 'codex', '--account', 'next',
+                '-n', 'first-target', '--expected-run-id', source['run_id'],
+                '--expected-conversation-id', source['conversation_id']]
+        with subprocess.Popen(argv, env=self.env, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as writer:
+            try:
+                self.until('Switch must reach preflight before publishing its record', reached.exists)
+                self.assertFalse(journal.exists())
+                # The older CLI opens this exact lock, then reads its JSON.
+                with legacy.with_suffix('.lock').open('a+b') as contender:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                release.touch()
+            stdout, stderr = writer.communicate(timeout=28)
+        self.assertEqual(writer.returncode, 75, stdout + stderr)
+        with self.assertRaises(OSError) as refusal:
+            os.close(os.open(legacy, os.O_RDONLY | os.O_NOFOLLOW))
+        self.assertEqual(refusal.exception.errno, errno.ELOOP)
+        self.assertCountEqual(self.t('list-sessions', '-F', '#{session_name}').splitlines(),
+                              [self.name, 'codex/p/first-target'])
+        self.assertEqual(self.binding(self.name), source)
+        self.assertFalse(list((self.root / 'state/archives').glob('*.json')))
+        staged = self.binding('codex/p/first-target')
+        journal.unlink()
+        repeat = self.switch_source(self.name, source, 'second-target')
+        self.assert_no_duplicate_switch(repeat, 'legacy Switch redirect has no canonical attempt',
+                                        self.name, source, staged)
 
     def test_retired_label_reuse_allows_a_fresh_switch_to_a_free_name(self):
         self.archive_switch('exit', 'retired')

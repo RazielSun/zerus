@@ -2,17 +2,25 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::time::{Duration, Instant};
 
 const LIMIT: usize = 32 * 1024;
-const LEGACY_ENTRIES: usize = 256;
+const LEGACY_RECORDS: usize = 256;
 const LEGACY_WINDOW: Duration = Duration::from_secs(1);
 
 pub(in crate::state) struct Handoff {
     path: PathBuf,
     _guard: storage::Guard,
+    legacy: Legacy,
     _legacy_guards: Vec<storage::Guard>,
     attempt: Option<Attempt>,
+}
+
+struct Legacy {
+    path: PathBuf,
+    redirect: PathBuf,
+    _guard: storage::Guard,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -42,35 +50,37 @@ impl Handoff {
     pub(super) fn open(name: &str, run: &str, conversation: &str) -> Result<Self> {
         let directory = root().join("switch-handoffs");
         let key = storage::label_key(&json!([run, conversation]).to_string());
-        let path = directory.join("by-run").join(format!("{key}.json"));
+        let redirect = Path::new("by-run").join(format!("{key}.json"));
+        let path = directory.join(&redirect);
         let guard = lock(Some(&path.with_extension("lock")))?;
         let mut attempt = attempt_bytes(&path)?
             .map(|bytes| decode_attempt(&bytes))
             .transpose()?;
+        if let Some(attempt) = &attempt {
+            attempt.check_scope(name, run, conversation)?;
+        }
+        let pending = |reason| format!("Switch pending: {reason}. Nothing will be repeated automatically.");
+        let until = Instant::now() + LEGACY_WINDOW;
+        let legacy = Legacy::lock(&directory, name, run, conversation, redirect, until)
+            .map_err(pending)?;
         let mut legacy_guards = Vec::new();
         if attempt.is_none() {
             // The parents of the new journal must also survive an admitted launch.
             crate::platform::sync_dir(&root()).map_err(|error| error.to_string())?;
             crate::platform::sync_dir(&directory).map_err(|error| error.to_string())?;
-            let (legacy, exclusions) = legacy_attempt(&directory, run, conversation)
-                .map_err(|reason| format!("Switch pending: {reason}. Nothing will be repeated automatically."))?;
+            let (old, exclusions) = lookup_legacy(&legacy.path, &legacy.redirect, run, conversation, until)
+                .map_err(pending)?;
             legacy_guards = exclusions;
-            if let Some(old) = legacy {
+            if let Some(old) = old {
                 old.save(&path).map_err(|error| old.pending(&error))?;
+                old.check_scope(name, run, conversation)?;
                 attempt = Some(old);
             }
         }
         if let Some(attempt) = &attempt {
-            if attempt.source["run_id"] != run || attempt.source["conversation_id"] != conversation {
-                return Err("Switch attempt has a different source identity".into());
-            }
-            if attempt.source["name"] != name {
-                return Err(attempt.pending(&format!(
-                    "Original Switch scope is {}", string(&attempt.source, "name")
-                )));
-            }
+            legacy.publish(attempt).map_err(|error| attempt.pending(&error))?;
         }
-        Ok(Self { path, _guard: guard, _legacy_guards: legacy_guards, attempt })
+        Ok(Self { path, _guard: guard, legacy, _legacy_guards: legacy_guards, attempt })
     }
 
     pub(super) fn existing(&mut self, intent: &Value, scoped: bool) -> Result<bool> {
@@ -100,7 +110,7 @@ impl Handoff {
                 previous.check_retry_source()?;
             }
         }
-        self.attempt.insert(Attempt {
+        let attempt = self.attempt.insert(Attempt {
             version: 1,
             source: json!({"name":source["name"], "session_id":source["session_id"],
                 "run_id":source["run_id"], "conversation_id":source["conversation_id"],
@@ -108,7 +118,9 @@ impl Handoff {
             intent: intent.clone(), target: target.clone(), final_name: final_name.into(),
             archive: uuid::Uuid::new_v4().to_string(), frontier: None, proof: None,
             pausing: false, complete: false, exit: None,
-        }).save(&self.path)
+        });
+        attempt.save(&self.path)?;
+        self.legacy.publish(attempt)
     }
 
     pub(in crate::state) fn admit(&mut self, copy: &transfer::Copy) -> Result<()> {
@@ -153,6 +165,16 @@ impl Handoff {
 }
 
 impl Attempt {
+    fn check_scope(&self, name: &str, run: &str, conversation: &str) -> Result<()> {
+        if self.source["run_id"] != run || self.source["conversation_id"] != conversation {
+            return Err("Switch attempt has a different source identity".into());
+        }
+        if self.source["name"] != name {
+            return Err(self.pending(&format!("Original Switch scope is {}", string(&self.source, "name"))));
+        }
+        Ok(())
+    }
+
     fn check_retry_source(&self) -> Result<()> {
         let source = storage::current_of(&self.source)?.ok_or("The original Switch source is unavailable")?;
         session_action::Scope::for_record(&self.source).check(&source)?;
@@ -233,15 +255,62 @@ fn decode_attempt(bytes: &[u8]) -> Result<Attempt> {
     Ok(attempt)
 }
 
-fn legacy_attempt(
-    directory: &Path, run: &str, conversation: &str,
+fn legacy_key(name: &str, run: &str, conversation: &str) -> String {
+    storage::label_key(&json!([name, run, conversation]).to_string())
+}
+
+impl Legacy {
+    fn lock(
+        directory: &Path, name: &str, run: &str, conversation: &str, redirect: PathBuf, until: Instant,
+    ) -> Result<Self> {
+        let directory = crate::platform::canonical(directory).map_err(|error| error.to_string())?;
+        let key = legacy_key(name, run, conversation);
+        let root = repositories::directory::Directory::open(&directory)?;
+        let file = root.open_private_lock(&format!("{key}.lock"))?;
+        let guard = storage::lock_open_until(file, until)?.ok_or("legacy Switch attempt lookup timed out")?;
+        Ok(Self { path: directory.join(format!("{key}.json")), redirect, _guard: guard })
+    }
+
+    fn publish(&self, attempt: &Attempt) -> Result<()> {
+        let directory = self.path.parent().unwrap();
+        match fs::symlink_metadata(&self.path) {
+            Ok(meta) if meta.is_symlink() => {
+                if legacy_redirect(&self.path)? != self.redirect {
+                    return Err("Legacy Switch redirect has a different source identity".into());
+                }
+            }
+            Ok(_) => {
+                let old = attempt_bytes(&self.path)?.ok_or("Legacy Switch attempt disappeared")?;
+                if serde_json::to_value(decode_attempt(&old)?).map_err(|error| error.to_string())?
+                    != serde_json::to_value(attempt).map_err(|error| error.to_string())?
+                {
+                    return Err("Legacy Switch journal differs from the recorded attempt".into());
+                }
+                let staged = tempfile::tempdir_in(directory).map_err(|error| error.to_string())?;
+                let link = staged.path().join("redirect");
+                symlink(&self.redirect, &link).map_err(|error| error.to_string())?;
+                fs::rename(link, &self.path).map_err(|error| error.to_string())?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                symlink(&self.redirect, &self.path).map_err(|error| error.to_string())?;
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+        // The old CLI refuses final symlinks. Publish the exclusion before
+        // releasing the old lock or admitting any launch from the new record.
+        crate::platform::sync_dir(directory).map_err(|error| error.to_string())
+    }
+
+}
+
+fn lookup_legacy(
+    own: &Path, redirect: &Path, run: &str, conversation: &str, until: Instant,
 ) -> Result<(Option<Attempt>, Vec<storage::Guard>)> {
-    let until = Instant::now() + LEGACY_WINDOW;
-    let directory = crate::platform::canonical(directory).map_err(|error| error.to_string())?;
+    let directory = own.parent().unwrap();
     let check_time = || if Instant::now() >= until {
         Err("legacy Switch attempt lookup timed out".to_owned())
     } else { Ok(()) };
-    let modified = || fs::metadata(&directory)
+    let modified = || fs::metadata(directory)
         .and_then(|meta| meta.modified())
         .map_err(|error| error.to_string());
     let exclude = |path: &Path| storage::existing_lock_until(path, until)?
@@ -249,16 +318,16 @@ fn legacy_attempt(
     let before = modified()?;
     let mut found = None;
     let mut guards = Vec::new();
-    for (count, entry) in fs::read_dir(&directory).map_err(|error| error.to_string())?.enumerate() {
+    let mut remaining = LEGACY_RECORDS;
+    for entry in fs::read_dir(directory).map_err(|error| error.to_string())? {
         check_time()?;
-        if count >= LEGACY_ENTRIES {
-            return Err("legacy Switch attempt lookup exceeded its entry limit".into());
-        }
-        let path = entry.map_err(|error| error.to_string())?.path();
+        let entry = entry.map_err(|error| error.to_string())?;
+        let path = entry.path();
         if path.extension().is_some_and(|extension| extension == "lock") {
             // Until the writer publishes, the lock's key cannot tell us which
             // source it protects. Hold unpublished exclusions through launch.
-            if !legacy_journal_present(&path)? {
+            if path.with_extension("json") != own && !legacy_journal_present(&path)? {
+                remaining = remaining.checked_sub(1).ok_or("legacy Switch attempt lookup exceeded its record limit")?;
                 guards.push(exclude(&path)?);
                 if legacy_journal_present(&path)? {
                     return Err("legacy Switch attempt changed during lookup".into());
@@ -269,6 +338,13 @@ fn legacy_attempt(
         if path.extension().is_none_or(|extension| extension != "json") {
             continue;
         }
+        if entry.file_type().map_err(|error| error.to_string())?.is_symlink() {
+            if legacy_redirect(&path)? == redirect {
+                return Err("legacy Switch redirect has no canonical attempt".into());
+            }
+            continue;
+        }
+        remaining = remaining.checked_sub(1).ok_or("legacy Switch attempt lookup exceeded its record limit")?;
         let bytes = attempt_bytes(&path)?.ok_or("legacy Switch attempt disappeared during lookup")?;
         check_time()?;
         let attempt = decode_attempt(&bytes)?;
@@ -277,7 +353,7 @@ fn legacy_attempt(
         if old_run != run && old_conversation != conversation {
             continue;
         }
-        let key = storage::label_key(&json!([attempt.source["name"], old_run, old_conversation]).to_string());
+        let key = legacy_key(string(&attempt.source, "name"), old_run, old_conversation);
         if old_run != run || old_conversation != conversation || found.is_some()
             || path.file_stem().is_none_or(|stem| stem != key.as_str())
         {
@@ -288,7 +364,9 @@ fn legacy_attempt(
     // Older writers publish under their own lock. Verify the selected file
     // under that lock and refuse a directory that changed during the scan.
     let selected = if let Some((path, bytes, attempt)) = found {
-        guards.push(exclude(&path.with_extension("lock"))?);
+        if path != own {
+            guards.push(exclude(&path.with_extension("lock"))?);
+        }
         if attempt_bytes(&path)?.as_ref() != Some(&bytes) {
             return Err("legacy Switch attempt changed during lookup".into());
         }
@@ -299,6 +377,17 @@ fn legacy_attempt(
     }
     check_time()?;
     Ok((selected, guards))
+}
+
+fn legacy_redirect(path: &Path) -> Result<PathBuf> {
+    let target = fs::read_link(path).map_err(|error| error.to_string())?;
+    if target.parent() != Some(Path::new("by-run")) || target.extension().is_none_or(|ext| ext != "json")
+        || target.file_stem().and_then(|stem| stem.to_str())
+            .is_none_or(|stem| stem.len() != 64 || !stem.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return Err("Invalid legacy Switch redirect".into());
+    }
+    Ok(target)
 }
 
 fn legacy_journal_present(lock: &Path) -> Result<bool> {

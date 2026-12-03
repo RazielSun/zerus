@@ -3717,10 +3717,13 @@ An attempt is found by its source run and conversation IDs. A rename keeps
 the attempt pending under its original label and session ID. A request using
 the renamed label reports that attempt without starting another target.
 If there is no record under the new key, Switch checks the old label-keyed
-records within a time and entry limit. It saves a single exact match under
+records within a time and record limit. It saves a single exact match under
 the new key before proceeding. A partial match, ambiguity or incomplete
 lookup leaves Switch pending. An older writer can hold an exclusion before
 publishing its record. While that exclusion is held, Switch stays pending.
+New Switches use that same per-source exclusion and publish a durable
+redirect before launch. Older CLIs refuse the redirect, including after
+the new writer releases the lock.
 Another session can reuse a retired target's label. A fresh Switch to an
 available name leaves that session alone and still checks the retired
 target's recorded identity.
