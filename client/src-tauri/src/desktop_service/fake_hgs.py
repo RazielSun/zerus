@@ -313,6 +313,10 @@ def desktop_request():
     elif op == 'catalog_page':
         number = counter('page-number')
         page = dict(common, start_revision='0', revision='0', items=[row('row')])
+        if config.get('local_catalog_failure'):
+            page['items'][0]['row'].update(run_id='run-before-walk', conversation_id='conversation-before-walk',
+                                           reply_id='reply-before-walk', runtime_state='live', process_state='running',
+                                           activity='idle', phase='idle', process_work={'count': 1})
         if config.get('peer_choices') and value['computer'] == 'offline':
             page['start_revision'] = None
         if config.get('dirty_walk'):

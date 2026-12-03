@@ -357,6 +357,40 @@ describe("local catalog delay in the mounted Sessions list", () => {
   }
   afterEach(() => heartbeat(0, false, false));
 
+  it("uses the connection for card and project unread badges during local catalog delay", async () => {
+    const pending = row(43, { status: "background", background: 1, activity: "idle", reply_id: "reply-43",
+      shared_read: true, unread_candidate: false, needs_attention: false });
+    const update = (row: ViewRow) => applyBatch({ ...emptyBatch(), upserts: [{ computer: "", key: "run:locate-43", row }] });
+    const expectReply = (visible: boolean) => {
+      expect(catalog.rows[key(43)]).toMatchObject({
+        runId: "locate-43", conversationId: "conversation-43", replyId: "reply-43", unreadReply: true,
+      });
+      const card = shownRow(key(43))?.querySelector(".scard");
+      expect(card).toBeTruthy();
+      expect.soft(card?.getAttribute("data-emphasis") === "unread").toBe(visible);
+      expect.soft(listRows().find((item) => item.type === "header" && item.project === "alpha")).toMatchObject({ unread: visible ? 1 : 0 });
+      expect.soft(!!host.querySelector(".group-band .gb-count.hot")).toBe(visible);
+    };
+    put([pending]);
+    heartbeat(1);
+    mount(); await flush();
+    expectReply(false);
+
+    heartbeat(1, true);
+    await flush();
+    expectReply(false);
+
+    update({ ...pending, status: "ready", background: 0, unread_candidate: true });
+    await flush();
+    expectReply(true);
+
+    update(pending);
+    heartbeat(1, false, false);
+    applyBatch({ ...emptyBatch(), computers: [{ computer: "", status: "reconnecting", attempt: 0 }] });
+    await flush();
+    expectReply(true);
+  });
+
   it.each([false, true])("keeps the mounted projection on a count-only heartbeat (delayed: %s)", async (delayed) => {
     put([row(41, { status: "working", activity: "busy" })]);
     heartbeat(1, delayed);

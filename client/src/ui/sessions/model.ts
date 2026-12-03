@@ -4,7 +4,7 @@ import { agentTeamIndex, agentTeamProjects } from "./agent-teams";
 export { groupRows, withContainers, endedParent, type Row, type ListInput, type Container } from "./group-rows";
 import { createMemo, createSignal } from "solid-js";
 import { archive, archiveRows, fleetComputers } from "../../store/archive";
-import { catalog, computerFresh, hasDraftKey, orderedRows } from "../../store/catalog";
+import { catalog, computerConnected, computerFresh, hasDraftKey, orderedRows } from "../../store/catalog";
 import { machineCards } from "../../store/machines";
 import { archiveMachineChoices, archiveProjectChoices } from "./archive-filters";
 import { defaultProject, grouping, groups } from "../../store/organization";
@@ -131,6 +131,7 @@ function listScope() {
   const agentTeams = agentTeamIndex(teams.available(), teams.listed(), teams.team(), orderedRows(), (s) => machineCards[s.computer]?.machine_id);
   return {
     agentTeams, grouping: grouping(), members: agentTeamProjects(membersByGroup(), agentTeams, visible, projectFilter()), visible, online, projects: projectFilter(),
+    connected: (s: Session) => computerConnected(s.computer),
     expanded: (k: string) => !!expandedChildren[k], compact: (k: string) => !!compactRows[k], filter: f, hosts, query: q,
     accounts: accountFilter(), folder: folderFilter(),
     includeCompleted: flag("workspace/showCompletedSubagents"),

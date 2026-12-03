@@ -1165,6 +1165,10 @@ fn local_catalog_failure_keeps_connectivity(failure: &str) {
             pump.live("") && pump.row("", "row").is_some()
         })
         .await;
+        let last_known = pump.row("", "row").unwrap();
+        assert_eq!(last_known.reply_id.as_deref(), Some("reply-before-walk"));
+        assert_eq!(last_known.background, 1);
+        assert!(!last_known.unread_candidate);
         pump.take(Duration::ZERO);
 
         fs::write(fixture.0.join("fail-catalog"), []).unwrap();
@@ -1178,7 +1182,7 @@ fn local_catalog_failure_keeps_connectivity(failure: &str) {
             "catalog {failure} must not block local sends"
         );
         assert!(!pump.online(""), "the native catalog is still not current");
-        assert!(pump.row("", "row").is_some(), "last-known row retained");
+        assert_eq!(pump.row("", "row"), Some(last_known), "last-known reply retained");
         let batch = pump.take(Duration::ZERO);
         assert!(batch
             .computers
