@@ -1284,7 +1284,7 @@ exec {tmux} "$@"
         env = dict(self.env, SWITCH_CUT=cut, LD_PRELOAD=str(library))
         return ['sh', '-c', 'export SWITCH_CUT_PID=$$; exec "$@"', 'switch-cut', *command], env
 
-    def archive_switch(self, mode, tag=None, cut=None):
+    def archive_switch(self, mode, tag=None, cut=None, retry_exit=False):
         if mode == 'unknown':
             NativeCodexStartup.test_explicit_native_hook_trust_then_first_turn(self)
         else:
@@ -1299,6 +1299,7 @@ exec {tmux} "$@"
         (profile / 'config.toml').write_text(config.replace('hooks=true', 'hooks=false') if mode != 'unknown' else config)
         target = self.name if tag is None else 'codex/p/' + tag
         marker, release = self.root / 'switch-start', self.root / 'switch-release'
+        retry = self.root / 'switch-retry'
         native = Path(os.environ['HGS_CODEX_TEST_BIN']).resolve()
         (self.bin / 'codex').unlink()
         gate = (
@@ -1306,7 +1307,7 @@ exec {tmux} "$@"
             'for n in $(seq 1 200); do [ -e ' + shlex.quote(str(release)) + ' ] && break; sleep .03; done\n'
         )
         if mode == 'exit':
-            gate += 'set -- "$@" --private-switch-invalid-option\n'
+            gate += 'if [ ! -e ' + shlex.quote(str(retry)) + ' ]; then set -- "$@" --private-switch-invalid-option; fi\n'
         self.script('codex', '#!/bin/sh\nif [ "$1" = fork ]; then\n' + gate + 'fi\nexec '
                     + shlex.quote(str(native)) + ' "$@"\n')
         if mode == 'failed':
@@ -1315,10 +1316,11 @@ exec {tmux} "$@"
             tmux = self.bin / 'tmux'
             inject = 'if [ "$1" = list-panes ]; then printf late > ' + shlex.quote(str(copy)) + '; fi\n'
             tmux.write_text(tmux.read_text().replace('exec ', inject + 'exec ', 1))
-        command = [str(test_pause.HGS), 'switch', self.name, '--agent', 'codex', '--account', 'next',
-                   '--expected-run-id', source['run_id'], '--expected-conversation-id', source['conversation_id']]
+        fresh = [str(test_pause.HGS), 'switch', self.name, '--agent', 'codex', '--account', 'next']
         if tag is not None:
-            command.extend(('-n', tag))
+            fresh.extend(('-n', tag))
+        command = [*fresh, '--expected-run-id', source['run_id'],
+                   '--expected-conversation-id', source['conversation_id']]
         argv, env = self.crash_command(command, cut) if cut else (command, self.env)
         with subprocess.Popen(argv, env=env, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, text=True) as process:
@@ -1353,12 +1355,35 @@ exec {tmux} "$@"
                 release.touch()
             stdout, stderr = process.communicate(timeout=28)
         status = process.returncode
+        if retry_exit:
+            self.assertEqual(status, 1, stdout + stderr)
+            self.assertIn('exited before Codex was ready (exit code 2)', stderr)
+            self.assertEqual(self.binding(self.name), source)
+            self.assertFalse(list((self.root / 'state/archives').glob('*.json')))
+            self.wait(lambda: self.t('list-sessions', '-F', '#{session_name}').splitlines() == [self.name])
+            previous_run = run
+            retry.touch()
+            retry_command = fresh if tag is not None else command
+            replay = subprocess.run(retry_command, env=self.env, text=True, capture_output=True, timeout=28)
+            status, stdout, stderr = replay.returncode, replay.stdout, replay.stderr
+            self.assertEqual(status, 0, stdout + stderr)
+            staged, run = marker.read_text().splitlines()
+            self.assertNotEqual(run, previous_run)
+            mode = 'ready'
         if cut:
             self.assertEqual(status, -9, stdout + stderr)
             before = list((self.root / 'state/archives').glob('*.json'))
-            self.assertEqual(len(before), 0 if cut == 'pause' else 1)
+            self.assertEqual(len(before), 0 if cut in ('pause', 'pause-admit') else 1)
             terminal = target if cut in ('after-rename', 'complete') else staged
-            self.assertEqual(self.t('list-sessions', '-F', '#{session_name}').splitlines(), [terminal])
+            expected_labels = [terminal, self.name] if cut == 'pause-admit' else [terminal]
+            self.assertCountEqual(self.t('list-sessions', '-F', '#{session_name}').splitlines(), expected_labels)
+            if cut == 'pause-admit':
+                pending = subprocess.run(command, env=self.env, text=True, capture_output=True, timeout=28)
+                self.assertEqual(pending.returncode, 1, pending.stdout + pending.stderr)
+                self.assertIn('Pause the original by hand, then recover', pending.stderr)
+                self.assertEqual(self.binding(self.name), source)
+                self.assertFalse(list((self.root / 'state/archives').glob('*.json')))
+                self.pause_settled_original()
             if cut in ('pause', 'publish'):
                 self.assertEqual(self.binding(self.name)['run_id'], source['run_id'])
             if cut == 'after-rename':
@@ -1430,6 +1455,12 @@ exec {tmux} "$@"
     def test_archive_switch_exited_target_keeps_the_original(self):
         self.archive_switch('exit', 'early-exit')
 
+    def test_archive_switch_can_retry_a_confirmed_exit_with_the_original_name(self):
+        self.archive_switch('exit', retry_exit=True)
+
+    def test_archive_switch_can_retry_a_confirmed_exit_with_an_explicit_name(self):
+        self.archive_switch('exit', 'retry-exit', retry_exit=True)
+
     def test_archive_switch_unknown_keeps_the_original(self):
         self.archive_switch('unknown', 'review-needed')
 
@@ -1444,6 +1475,9 @@ exec {tmux} "$@"
 
     def test_handoff_after_pause(self):
         self.archive_switch('ready', cut='pause')
+
+    def test_handoff_with_admitted_pause_and_live_source_gives_recovery_instructions(self):
+        self.archive_switch('ready', cut='pause-admit')
 
     def test_handoff_after_publish_before_source_release(self):
         self.archive_switch('ready', cut='publish')

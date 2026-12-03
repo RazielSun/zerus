@@ -28,6 +28,18 @@ pub(super) enum Outcome {
 }
 
 impl Target {
+    pub(super) fn exit_record(&self) -> Option<(Value, String)> {
+        let record = self.record()?;
+        let exit = supervised_exit(&record)?;
+        Some((record, exit))
+    }
+
+    pub(super) fn present(&self) -> Result<bool> {
+        let id_present = storage::id_record_path(&self.session).map_or(Ok(false), |path| path.try_exists())
+            .map_err(|error| error.to_string())?;
+        Ok(id_present || storage::label_taken(&self.name) || live()?.contains_key(&self.name))
+    }
+
     pub(super) fn observe(&self) -> Outcome {
         let until = Instant::now() + WAIT;
         while Instant::now() < until {
