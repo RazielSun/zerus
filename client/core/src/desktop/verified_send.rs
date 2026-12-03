@@ -3,7 +3,8 @@ use serde::{Deserialize, Serialize};
 use zerus_desktop_migration::canonical_uuid;
 
 pub const HELP_MARKER: &str = "Desktop verified send ABI: desktop-verified-send-v1";
-pub const FRESH_HELP_MARKER: &str = "Desktop verified fresh send ABI: desktop-verified-fresh-send-v1";
+pub const FRESH_HELP_MARKER: &str =
+    "Desktop verified fresh send ABI: desktop-verified-fresh-send-v1";
 pub const VERSION: u8 = 1;
 /// The same bound as the owned original helper's stdin and pipe custody.
 pub const ENVELOPE_BYTES: usize = 1 << 20;
@@ -11,7 +12,11 @@ pub const ENVELOPE_BYTES: usize = 1 << 20;
 const FRESH_ENVELOPE_BYTES: usize = 30 << 20;
 
 pub const fn envelope_bytes(fresh: bool) -> usize {
-    if fresh { FRESH_ENVELOPE_BYTES } else { ENVELOPE_BYTES }
+    if fresh {
+        FRESH_ENVELOPE_BYTES
+    } else {
+        ENVELOPE_BYTES
+    }
 }
 
 /// A host's corroborated observation of one run. Never an input permit.
@@ -76,9 +81,10 @@ impl Clear {
             && self.name.starts_with("codex/")
             && !self.run_id.is_empty()
             && !self.predecessor.is_empty()
-            && self.successor.as_ref().map_or(self.reset, |id| {
-                !id.is_empty() && *id != self.predecessor
-            })
+            && self
+                .successor
+                .as_ref()
+                .map_or(self.reset, |id| !id.is_empty() && *id != self.predecessor)
     }
 
     pub fn awaiting_start(&self) -> bool {
@@ -103,10 +109,13 @@ impl Intent {
         if plan.conversation_id.is_empty() {
             return Err("invalid_verified_send_conversation");
         }
-        if self.clear.as_ref().is_some_and(|clear| !clear.awaiting_start()
-            || clear.name != plan.session || clear.session_id != self.session_id
-            || clear.run_id != plan.run_id || clear.predecessor != plan.conversation_id)
-        {
+        if self.clear.as_ref().is_some_and(|clear| {
+            !clear.awaiting_start()
+                || clear.name != plan.session
+                || clear.session_id != self.session_id
+                || clear.run_id != plan.run_id
+                || clear.predecessor != plan.conversation_id
+        }) {
             return Err("invalid_verified_fresh_send_clear");
         }
         Ok(plan)
@@ -207,9 +216,20 @@ pub(super) mod tests {
             successor: None,
         });
         assert!(original.valid());
-        for field in ["name", "session_id", "run_id", "predecessor", "successor", "reset"] {
+        for field in [
+            "name",
+            "session_id",
+            "run_id",
+            "predecessor",
+            "successor",
+            "reset",
+        ] {
             let mut changed = serde_json::to_value(&original).unwrap();
-            changed["clear"][field] = if field == "reset" { json!(false) } else { json!("changed") };
+            changed["clear"][field] = if field == "reset" {
+                json!(false)
+            } else {
+                json!("changed")
+            };
             let changed: Intent = serde_json::from_value(changed).unwrap();
             assert!(!changed.valid(), "{field} cannot be rebound");
         }

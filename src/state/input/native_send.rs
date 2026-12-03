@@ -716,6 +716,12 @@ mod tests {
             } else {
                 receipt["status"] = json!("submitted");
             }"#, r#"            receipt["status"] = json!("submitted");"#),
+            (r#"        if !process.fresh_clear() {
+            crate::analytics::adapters::delivery(&root, &record, receipt, crate::analytics::adapters::Delivery::Uncertain);
+        }"#, r#"        crate::analytics::adapters::delivery(&root, &record, receipt, crate::analytics::adapters::Delivery::Uncertain);"#),
+            (r#"    if !process.fresh_clear() {
+        crate::analytics::adapters::delivery(&root, &record, &receipt, crate::analytics::adapters::Delivery::Submitted);
+    }"#, r#"    crate::analytics::adapters::delivery(&root, &record, &receipt, crate::analytics::adapters::Delivery::Submitted);"#),
         ] {
             assert_eq!(original.matches(now).count(), 1);
             original = original.replacen(now, before, 1);

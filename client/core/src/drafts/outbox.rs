@@ -124,19 +124,31 @@ fn read_queue(path: &Path, key: &str) -> Result<Option<Value>, ()> {
 /// A v2 queue exists only while Restore owns its original. Older programs
 /// reject it as unreadable, so they cannot reserve, replace or prune its rows.
 /// The editor stays untouched until the queue has retired that exact head.
-pub(super) fn restore_waiting(root: &Path, key: &str, head: &Entry, draft: &StoredDraft) -> Result<(), String> {
+pub(super) fn restore_waiting(
+    root: &Path,
+    key: &str,
+    head: &Entry,
+    draft: &StoredDraft,
+) -> Result<(), String> {
     let path = queue_dir(root, key);
     let bytes = stage_restore(root, key, head, draft)?;
     atomic_write(&path.join("queue.json"), bytes.as_bytes())?;
     recover_restore(root, key)
 }
 
-fn stage_restore(root: &Path, key: &str, head: &Entry, draft: &StoredDraft) -> Result<String, String> {
+fn stage_restore(
+    root: &Path,
+    key: &str,
+    head: &Entry,
+    draft: &StoredDraft,
+) -> Result<String, String> {
     let path = queue_dir(root, key);
-    let mut next = read_manifest(&path, key).map_err(|()| not_saved("queue changed"))?
+    let mut next = read_manifest(&path, key)
+        .map_err(|()| not_saved("queue changed"))?
         .ok_or_else(|| not_saved("queue changed"))?;
     let entries = decode(&path, &next["entries"]).ok_or_else(|| not_saved("queue changed"))?;
-    if head.state != State::Waiting || entries.first() != Some(head) || entries[1..] != draft.outbox {
+    if head.state != State::Waiting || entries.first() != Some(head) || entries[1..] != draft.outbox
+    {
         return Err(not_saved("queue changed"));
     }
     let editor = folder(root, key);
@@ -160,8 +172,12 @@ fn stage_restore(root: &Path, key: &str, head: &Entry, draft: &StoredDraft) -> R
 
 pub(super) fn recover_restore(root: &Path, key: &str) -> Result<(), String> {
     let path = queue_dir(root, key);
-    let Some(mut queue) = read_queue(&path, key).map_err(|()| not_saved("queue is unreadable"))?
-        .filter(|value| value["version"] == 2) else { return Ok(()) };
+    let Some(mut queue) = read_queue(&path, key)
+        .map_err(|()| not_saved("queue is unreadable"))?
+        .filter(|value| value["version"] == 2)
+    else {
+        return Ok(());
+    };
     // Include the queue rename in the durability boundary before publishing
     // the editor. A crash before this commit leaves the old Waiting head.
     sync_directory(&path)?;
@@ -174,17 +190,29 @@ pub(super) fn recover_restore(root: &Path, key: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn remove_cleared_waiting(root: &Path, key: &str, head: &Entry, remaining: &[Entry]) -> Result<(), String> {
-    let queue = load(root, key).map_err(|()| not_saved("queue changed"))?
+pub(super) fn remove_cleared_waiting(
+    root: &Path,
+    key: &str,
+    head: &Entry,
+    remaining: &[Entry],
+) -> Result<(), String> {
+    let queue = load(root, key)
+        .map_err(|()| not_saved("queue changed"))?
         .ok_or_else(|| not_saved("queue changed"))?;
-    if head.state != State::Waiting || queue.entries.first() != Some(head) || queue.entries[1..] != *remaining {
+    if head.state != State::Waiting
+        || queue.entries.first() != Some(head)
+        || queue.entries[1..] != *remaining
+    {
         return Err(not_saved("queue changed"));
     }
     save(root, key, remaining, None)
 }
 
 fn queue_blobs(queue: &Value) -> HashSet<String> {
-    queue["entries"].as_array().into_iter().flatten()
+    queue["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
         .flat_map(|entry| entry["attachments"].as_array().into_iter().flatten())
         .filter_map(|file| file["sha256"].as_str())
         .map(|digest| format!("{digest}.bin"))
@@ -193,15 +221,19 @@ fn queue_blobs(queue: &Value) -> HashSet<String> {
 
 fn install_restored_editor(root: &Path, key: &str, queue: &Value) -> Result<(), String> {
     let path = queue_dir(root, key);
-    let restore = queue.get("restore").ok_or_else(|| not_saved("missing Restore"))?;
+    let restore = queue
+        .get("restore")
+        .ok_or_else(|| not_saved("missing Restore"))?;
     let installed = &restore["editor"];
     let bytes = installed.to_string();
-    let key_id = restore["request_id"].as_str().filter(|id| {
-        uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == *id)
-    }).ok_or_else(|| not_saved("invalid Restore request"))?;
+    let key_id = restore["request_id"]
+        .as_str()
+        .filter(|id| uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == *id))
+        .ok_or_else(|| not_saved("invalid Restore request"))?;
     if installed["restored_queue_request"] != key_id
         || super::decode_manifest(key, bytes.as_bytes()).is_none()
-        || decode(&path, &queue["entries"]).is_none_or(|entries| entries.iter().any(|entry| entry.request_id == key_id))
+        || decode(&path, &queue["entries"])
+            .is_none_or(|entries| entries.iter().any(|entry| entry.request_id == key_id))
     {
         return Err(not_saved("invalid Restore"));
     }
@@ -237,7 +269,9 @@ fn editor_digest(editor: &Path) -> Result<Option<String>, String> {
 
 fn sync_directory(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
-    fs::File::open(path).and_then(|dir| dir.sync_all()).map_err(not_saved)?;
+    fs::File::open(path)
+        .and_then(|dir| dir.sync_all())
+        .map_err(not_saved)?;
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
@@ -401,7 +435,10 @@ mod tests {
 
     fn restore_fixture(root: &Path) -> (Entry, StoredDraft) {
         let editor = StoredDraft {
-            draft: crate::attachments::Draft { text: "Existing editor".into(), ..Default::default() },
+            draft: crate::attachments::Draft {
+                text: "Existing editor".into(),
+                ..Default::default()
+            },
             ..Default::default()
         };
         let entry = Entry {
@@ -409,22 +446,31 @@ mod tests {
             queued_at: None,
             delivery_in_composer: true,
             target: Target {
-                computer: String::new(), name: "codex/example".into(),
-                run_id: "run".into(), conversation_id: "before-clear".into(),
+                computer: String::new(),
+                name: "codex/example".into(),
+                run_id: "run".into(),
+                conversation_id: "before-clear".into(),
             },
             catalog_key: "session".into(),
             draft_key: KEY.into(),
             text: "Original [File #1]".into(),
             attachments: vec![Attachment {
-                name: "fixture.txt".into(), mime: "text/plain".into(), reference: "[File #1]".into(),
+                name: "fixture.txt".into(),
+                mime: "text/plain".into(),
+                reference: "[File #1]".into(),
                 bytes: b"original file".as_slice().into(),
             }],
             state: State::Waiting,
         };
         let mut merged = editor.clone();
-        merged.draft.append(&crate::attachments::Draft {
-            text: entry.text.clone(), attachments: entry.attachments.clone(), next_attachment_number: 2,
-        }).unwrap();
+        merged
+            .draft
+            .append(&crate::attachments::Draft {
+                text: entry.text.clone(),
+                attachments: entry.attachments.clone(),
+                next_attachment_number: 2,
+            })
+            .unwrap();
         save_editable(root, KEY, &editor, None).unwrap();
         save(root, KEY, std::slice::from_ref(&entry), None).unwrap();
         (entry, merged)
@@ -454,7 +500,8 @@ mod tests {
             assert!(load(&root.0, KEY).is_err());
             assert!(save(&root.0, KEY, &[entry], None).is_err());
             if install_before_restart {
-                install_restored_editor(&root.0, KEY, &serde_json::from_str(&bytes).unwrap()).unwrap();
+                install_restored_editor(&root.0, KEY, &serde_json::from_str(&bytes).unwrap())
+                    .unwrap();
             }
             recover_restore(&root.0, KEY).unwrap();
             recover_restore(&root.0, KEY).unwrap();
@@ -462,13 +509,12 @@ mod tests {
             assert!(valid);
             assert!(loaded.outbox.is_empty());
             assert_eq!(loaded.draft, draft.draft);
-            let editor: Value = serde_json::from_slice(
-                &fs::read(folder(&root.0, KEY).join("draft.json")).unwrap(),
-            ).unwrap();
+            let editor: Value =
+                serde_json::from_slice(&fs::read(folder(&root.0, KEY).join("draft.json")).unwrap())
+                    .unwrap();
             assert_eq!(editor["restored_queue_request"], ID);
         }
     }
-
 
     #[test]
     fn only_a_committed_queue_claim_consumes_the_exact_editor_snapshot() {

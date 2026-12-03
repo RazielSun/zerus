@@ -3329,7 +3329,9 @@ fn submit_core(
         receipt["uncertain_reason"] = json!(error);
         receipt["composer"] = json!(residue);
         let _ = receipt_index::persist(&receipt_path, receipt);
-        crate::analytics::adapters::delivery(&root, &record, receipt, crate::analytics::adapters::Delivery::Uncertain);
+        if !process.fresh_clear() {
+            crate::analytics::adapters::delivery(&root, &record, receipt, crate::analytics::adapters::Delivery::Uncertain);
+        }
         let shown = residue
             .map(|text| {
                 let short: String = text.chars().take(200).collect();
@@ -3385,7 +3387,9 @@ fn submit_core(
             }
         }
     }
-    crate::analytics::adapters::delivery(&root, &record, &receipt, crate::analytics::adapters::Delivery::Submitted);
+    if !process.fresh_clear() {
+        crate::analytics::adapters::delivery(&root, &record, &receipt, crate::analytics::adapters::Delivery::Submitted);
+    }
     Ok(receipt)
 }
 

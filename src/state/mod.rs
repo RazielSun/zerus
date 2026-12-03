@@ -1438,6 +1438,7 @@ pub(crate) fn send_desktop_verified(permit: &crate::desktop::verified_send::Perm
     input::send_desktop_verified(permit)
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn codex_clear_pending(record: &Value) -> bool {
     clear_context::send::pending(record)
 }

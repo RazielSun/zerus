@@ -1212,19 +1212,27 @@ impl DraftStore {
     }
 
     pub fn resolve_cleared_waiting(
-        &self, key: &str, head: outbox::Entry, remaining: Vec<outbox::Entry>, draft: Option<StoredDraft>,
+        &self,
+        key: &str,
+        head: outbox::Entry,
+        remaining: Vec<outbox::Entry>,
+        draft: Option<StoredDraft>,
         done: impl FnOnce(Result<(), String>) + Send + 'static,
     ) {
         let (root, owned, fence) = (self.root.clone(), key.to_owned(), self.fence.clone());
-        self.writer.enqueue(key, false, Box::new(move || {
-            if !lock(&fence).gate.writes {
-                return done(Err(NOT_RECORDED.into()));
-            }
-            done(match draft {
-                Some(draft) => outbox::restore_waiting(&root, &owned, &head, &draft),
-                None => outbox::remove_cleared_waiting(&root, &owned, &head, &remaining),
-            });
-        }));
+        self.writer.enqueue(
+            key,
+            false,
+            Box::new(move || {
+                if !lock(&fence).gate.writes {
+                    return done(Err(NOT_RECORDED.into()));
+                }
+                done(match draft {
+                    Some(draft) => outbox::restore_waiting(&root, &owned, &head, &draft),
+                    None => outbox::remove_cleared_waiting(&root, &owned, &head, &remaining),
+                });
+            }),
+        );
     }
 
     /// Visits one bounded portion of this store's saved queues on its writer.

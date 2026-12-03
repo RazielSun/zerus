@@ -323,6 +323,37 @@ class ClearContext(unittest.TestCase):
 
  def test_original_deferred_child_fenced_before_clear_session_start(self):
   self.assert_clear_send_fence('--delivery-outcome-v2', requested=True)
+
+ def test_entered_fresh_receipt_binds_once_to_the_real_clear_successor(self):
+  clear_id, request_id, stable_id, successor = (str(uuid.uuid4()) for _ in range(4))
+  self.record.update(
+      session_id=stable_id,
+      codex_clear_send=dict(id=clear_id, name=self.name, session_id=stable_id,
+                           run_id=self.run_id, predecessor=self.conversation_id, reset=True),
+      codex_clear_fresh_request=dict(clear_id=clear_id, id=request_id),
+  )
+  self.write_record()
+  folder = self.state/'input_receipts'
+  folder.mkdir(exist_ok=True, mode=0o700)
+  receipt_path = folder/f'{request_id}.json'
+  original = dict(request_id=request_id, fresh_clear_id=clear_id, name=self.name,
+                  run_id=self.run_id, conversation_id='', status='in_progress',
+                  fresh_clear_entered=True, submitted_at=time.time(), transport='terminal')
+  receipt_path.write_text(json.dumps(original))
+  receipt_path.chmod(0o600)
+  self.hook(dict(hook_event_name='UserPromptSubmit', session_id=self.conversation_id,
+                 prompt='Old transcript observation'))
+  self.assertEqual(json.loads(receipt_path.read_text()), original)
+  start = dict(hook_event_name='SessionStart', session_id=successor, source='clear',
+               transcript_path=self.usage_history(successor, 32, 8))
+  self.hook(start, from_agent=True)
+  committed = receipt_path.read_bytes()
+  self.assertEqual(json.loads(committed)['conversation_id'], successor)
+  self.assertEqual(json.loads(committed)['status'], 'submitted')
+  self.hook(start, from_agent=True)
+  self.assertEqual(receipt_path.read_bytes(), committed)
+  self.assertEqual(self.received(), b'')
+
  def test_native_hook_records_clear_and_counters_belong_to_the_new_conversation(self):
   self.record.update(transcript=self.usage_history(self.conversation_id,109000,100000));self.write_record()
   new=str(uuid.uuid4());event=dict(hook_event_name='SessionStart',session_id=new,source='clear',transcript_path=self.usage_history(new,25,5))
