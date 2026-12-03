@@ -27,7 +27,7 @@ pub(in crate::state) struct RenameGuard {
     scope: session_action::Scope,
     path: PathBuf,
     old_path: PathBuf,
-    _guard: storage::Guard,
+    _guard: Option<storage::Guard>,
     fence: Option<RenameFence>,
 }
 
@@ -190,6 +190,11 @@ impl RenameGuard {
         let conversation = string(source, "conversation_id");
         let (directory, redirect) = journal_route(run, conversation);
         let path = directory.join(&redirect);
+        let old_path = directory.join(format!("{}.json", legacy_key(name, run, conversation)));
+        let scope = session_action::Scope::for_record(source);
+        if !Self::has_attempt(&path, &old_path)? {
+            return Ok(Self { scope, path, old_path, _guard: None, fence: None });
+        }
         let lock_path = path.with_extension("lock");
         let until = Instant::now() + LEGACY_WINDOW;
         // Switch takes these locks before the state writer. Rename uses the
@@ -197,7 +202,6 @@ impl RenameGuard {
         storage::private_dir(lock_path.parent().ok_or("Invalid Switch journal path")?)?;
         let guard = private_journal_lock(&lock_path, until)?
             .ok_or("Archive-original Switch is active; retry rename after it settles")?;
-        let old_path = directory.join(format!("{}.json", legacy_key(name, run, conversation)));
         let canonical = attempt_bytes(&path)?.map(|bytes| decode_attempt(&bytes)).transpose()?;
         let fence = if canonical.is_some() || entry_present(&old_path)? {
             let old = Legacy::lock(&directory, name, run, conversation, redirect.clone(), until)?;
@@ -218,7 +222,7 @@ impl RenameGuard {
         } else {
             None
         };
-        Ok(Self { scope: session_action::Scope::for_record(source), path, old_path, _guard: guard, fence })
+        Ok(Self { scope, path, old_path, _guard: Some(guard), fence })
     }
 
     /// Called under the state writer before admitting a Rename or moving its
@@ -232,12 +236,23 @@ impl RenameGuard {
             }
             fence.old.publish(&fence.attempt)?;
             fence.new.publish(&fence.attempt)?;
-        } else if entry_present(&self.old_path)? {
-            // An older writer can admit after the unlocked inspection. Its
-            // admission takes this same state writer and persists first.
-            return Err("A legacy Archive-original Switch appeared; retry rename".into());
+        } else if Self::has_attempt(&self.path, &self.old_path)? {
+            // Either Switch writer may have admitted after the initial
+            // inspection. Both publish under this same state writer.
+            return Err("An Archive-original Switch appeared; retry rename".into());
         }
         Ok(())
+    }
+
+    fn has_attempt(path: &Path, old_path: &Path) -> Result<bool> {
+        for path in [path, old_path] {
+            match fs::symlink_metadata(path) {
+                Ok(_) => return Ok(true),
+                Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {}
+                Err(error) => return Err(format!("Cannot verify the Archive-original Switch journal before rename: {error}")),
+            }
+        }
+        Ok(false)
     }
 }
 

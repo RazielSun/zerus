@@ -1525,6 +1525,21 @@ exec {tmux} "$@"
             self.assert_no_duplicate_switch(result, 'Switch pending for staged target ' + staged['name'],
                                             renamed, source, staged)
 
+    def test_rename_without_attempt_ignores_a_regular_file_at_the_switch_journal(self):
+        NativeCodexStartup.test_explicit_native_hook_trust_then_first_turn(self)
+        source = self.binding(self.name)
+        journal = self.root / 'state/switch-handoffs'
+        journal.write_text('fixture occupying the journal path')
+        renamed = 'codex/p/renamed-original'
+        self.hgs('rename', self.name, renamed)
+        current = self.binding(renamed)
+        keys = ('run_id', 'conversation_id', 'session_id', 'pane')
+        self.assertEqual(tuple(current[key] for key in keys), tuple(source[key] for key in keys))
+        self.assertEqual(self.t('list-sessions', '-F', '#{session_name}').splitlines(), [renamed])
+        self.assertEqual(self.t('display-message', '-p', '-t', '=' + renamed + ':',
+                                '#{pane_id}').strip(), source['pane'])
+        self.assertEqual(journal.read_text(), 'fixture occupying the journal path')
+
     def test_renamed_source_keeps_the_legacy_redirect(self):
         import errno
         import fcntl
