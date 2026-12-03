@@ -2,6 +2,8 @@
 use super::*;
 use zerus_client_core::source;
 
+mod compact;
+
 const COMPAT_ENTRIES: usize = 256;
 const COMPAT_BYTES: u64 = 16 << 20;
 const BODY_BYTES: usize = 64 << 20;
@@ -668,6 +670,11 @@ pub(in crate::state) fn merge(
             let mut opencode = Vec::new();
             let start_count = rows.len();
             let mut last_source = None;
+            let mut screens = if indexed && !query.paged && !query.counts && query.watch.is_none() {
+                compact::capture(&batch, &live, &snapshot, &archived, until)
+            } else {
+                Default::default()
+            };
             for (source, seed) in &batch {
                 let preceding = last_source.replace(source.as_str());
                 anyhow::ensure!(Instant::now() < until, OVERLAY_DEADLINE);
@@ -712,6 +719,11 @@ pub(in crate::state) fn merge(
                         // display precheck and the public row. A positive panel
                         // still takes the original full canonical/identity path.
                         let projected = kimi_tui_choice::observing(|| -> anyhow::Result<()> {
+                            // Wait only for this row. Later panes must not
+                            // spend its native-readiness window.
+                            if let Some(screen) = screens.take(source, until) {
+                                kimi_tui_choice::remember_plain(string(&record, "pane"), screen);
+                            }
                             let public = indexed
                                 && record["_listing"]["live_public"] == true
                                 && observe_until(until, || Ok(public_observation(&record)))?;
@@ -810,6 +822,7 @@ pub(in crate::state) fn merge(
                 }
                 push_row(&mut rows, &mut counts, query, row);
             }
+            drop(screens);
             // Resolve deferred terminal membership before a slow provider can
             // consume the shared native observation clock.
             if query.paged && query.cursor.is_none() && query.watch.is_none() {
