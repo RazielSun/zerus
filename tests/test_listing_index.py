@@ -100,15 +100,45 @@ class ListingIndex(unittest.TestCase):
         return record,path
 
     def ready(self, timeout=8):
+        started = time.monotonic()
         enabled=self.call('listing-index','enable','--json')
         self.assertEqual(enabled.returncode,0,enabled.stderr)
         self.assertEqual(json.loads(enabled.stdout)['state'],'building')
         deadline=time.monotonic()+timeout
+        status = enabled
         while time.monotonic()<deadline:
             status=self.call('listing-index','status','--json')
-            if status.returncode==0 and json.loads(status.stdout)['state']=='ready':return
+            if status.returncode==0 and json.loads(status.stdout)['state']=='ready':
+                print(f'Listing index ready in {time.monotonic() - started:.3f}s', flush=True)
+                return
             time.sleep(.05)
-        self.fail('independent bootstrap never became ready')
+
+        import sqlite3
+        from contextlib import closing
+
+        certified = self.state / 'listing-metadata/certified'
+        try:
+            with (certified / 'worker-status.json').open('rb') as worker:
+                worker_status = worker.read(4096).decode('utf-8', errors='replace')
+        except OSError as error:
+            worker_status = f'unavailable ({error})'
+        try:
+            index = (certified / 'index.sqlite3').as_uri()
+            with closing(sqlite3.connect(f'{index}?mode=ro', uri=True, timeout=.1)) as db:
+                db.row_factory = sqlite3.Row
+                scan = db.execute(
+                    'SELECT generation,phase,folder,substr(after_key,1,256) AS after_key,'
+                    'writes,problems,base FROM scan WHERE id=1'
+                ).fetchone()
+                scan = dict(scan) if scan is not None else None
+        except sqlite3.Error as error:
+            scan = f'unavailable ({error})'
+        self.fail(
+            'independent bootstrap never became ready\n'
+            f'listing-index status (exit {status.returncode}): {status.stdout[:4096]} {status.stderr[:1024]}\n'
+            f'worker-status.json: {worker_status}\n'
+            f'scan: {scan}'
+        )
 
     def complete(self, *extra):
         deadline=time.monotonic()+8;reply=None
