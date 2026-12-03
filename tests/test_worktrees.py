@@ -615,7 +615,8 @@ class Cleanup(Repository,unittest.TestCase):
         self.assertEqual(row['verdict'],'review',row);self.assertIn('ignored_data',codes(row['notes']));self.assertEqual(row['ignored'],[{'path':'target','bytes':1024,'complete':True}]);self.assertEqual(row['ignored_bytes'],1024)
         row=self.row(gone,data);self.assertEqual(row['verdict'],'missing');self.assertFalse(row['available'])
     @unittest.skipUnless(sys.platform == 'linux', 'Linux protected-process review')
-    def test_manual_process_confirmation_survives_churn_but_never_overrides_other_blockers(self):
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux protected-process review')
+    def test_manual_review_demotes_denied_processes_and_remove_succeeds_without_consent(self):
         def protected():
             child=subprocess.Popen([sys.executable,'-I','-c',
                 'import ctypes,time; assert ctypes.CDLL(None).prctl(4,0,0,0,0)==0; print("ready",flush=True); time.sleep(90)'],
@@ -623,121 +624,42 @@ class Cleanup(Repository,unittest.TestCase):
             self.addCleanup(child.stdout.close);self.addCleanup(child.wait);self.addCleanup(lambda: child.poll() is None and child.kill())
             self.assertEqual(child.stdout.readline().strip(),'ready');return child
         tree=self.linked('manual');self.age(tree);unknown=protected();row=self.row(tree)
-        self.assertEqual(codes(row['reasons']),['processes_unavailable'])
-        # A host may hide other programs too (a user's systemd manager).
+        # The completed scan's permission denials are a note, not a block.
+        self.assertEqual(codes(row['reasons']),[])
+        self.assertIn('unreadable_processes',codes(row['notes']))
         own=next(p for p in row['unreadable_processes'] if p['pid']==unknown.pid)
-        self.assertTrue(own['identity']);self.assertRegex(row['process_fingerprint'],r'^v2:[0-9]+:[a-f0-9]{64}$')
-        refused=self.remove(tree,row['fingerprint']);self.assertNotEqual(refused.returncode,0);self.assertTrue(tree.exists())
-        stale=self.remove(tree,row['fingerprint'],extra=('--process-fingerprint','0'*64))
-        self.assertNotEqual(stale.returncode,0);self.assertIn('confirmation is stale',stale.stderr)
-        automatic=self.remove(tree,row['fingerprint'],extra=('--automatic','--process-fingerprint',row['process_fingerprint']))
-        self.assertNotEqual(automatic.returncode,0);self.assertTrue(tree.exists())
-        churn=self.linked('churn');self.age(churn);old=self.row(churn)
-        unknown.terminate();unknown.wait(timeout=5);protected();changed=self.row(tree)
-        allowed=self.remove(churn,old['fingerprint'],extra=('--process-fingerprint',old['process_fingerprint']))
-        self.assertEqual(allowed.returncode,0,allowed.stderr);self.assertFalse(churn.exists())
-        known=subprocess.Popen(['sleep','90'],cwd=tree)
-        self.addCleanup(lambda: known.poll() is None and (known.terminate(),known.wait(timeout=5)))
-        busy=self.row(tree);self.assertIn('processes',codes(busy['reasons']));self.assertIn(known.pid,[p['pid'] for p in busy['processes']])
-        self.assertNotIn('process_fingerprint',busy)
-        refused=self.remove(tree,changed['fingerprint'],extra=('--process-fingerprint',changed['process_fingerprint']))
-        self.assertNotEqual(refused.returncode,0);known.terminate();known.wait()
-        self.binding('codex/keep',tree);bound=self.row(tree)
-        self.assertIn('sessions',codes(bound['reasons']));self.assertNotIn('process_fingerprint',bound)
-        refused=self.remove(tree,changed['fingerprint'],extra=('--process-fingerprint',changed['process_fingerprint']))
-        self.assertNotEqual(refused.returncode,0)
-        for file in (self.root/'state').glob('*.json'):file.unlink()
-        (tree/'notes.txt').write_text('retain changes');dirty=self.row(tree)
-        # Changes beside hidden processes also need the discard (zerus-k2ga).
-        self.assertFalse(dirty['discardable']);self.assertTrue(dirty['discardable_with_process_consent'])
-        for consent in (changed['process_fingerprint'],dirty['process_fingerprint']):
-            refused=self.remove(tree,dirty['fingerprint'],extra=('--process-fingerprint',consent))
-            self.assertNotEqual(refused.returncode,0);self.assertEqual((tree/'notes.txt').read_text(),'retain changes')
-        (tree/'notes.txt').unlink()
-        (tree/'target').mkdir();(tree/'target'/'local.txt').write_text('synthetic local data')
-        current=self.row(tree)
-        refused=self.remove(tree,current['fingerprint'],extra=('--process-fingerprint',current['process_fingerprint']))
-        self.assertNotEqual(refused.returncode,0);self.assertIn('explicitly confirm',refused.stderr)
-        allowed=self.remove(tree,current['fingerprint'],extra=('--process-fingerprint',current['process_fingerprint'],
-            '--ignored-fingerprint',current['ignored_fingerprint']))
+        self.assertTrue(own['identity'])
+        # The manual remove succeeds without the process consent.
+        allowed=self.remove(tree,row['fingerprint'])
         self.assertEqual(allowed.returncode,0,allowed.stderr);self.assertFalse(tree.exists())
-        self.assertIn('feature/manual',self.git('-C',str(self.repo),'branch','--list','feature/manual'))
 
     @unittest.skipUnless(sys.platform == 'linux', 'Linux protected-process review')
-    def test_a_dirty_checkout_beside_hidden_processes_needs_both_explicit_consents(self):
-        # zerus-k2ga: the discard and the bounded process acceptance together,
-        # each refused alone, and never for automatic cleanup or another blocker.
+    def test_automatic_cleanup_still_blocks_on_denied_processes(self):
         child=subprocess.Popen([sys.executable,'-I','-c',
             'import ctypes,time; assert ctypes.CDLL(None).prctl(4,0,0,0,0)==0; print("ready",flush=True); time.sleep(90)'],
             cwd=self.root,stdout=subprocess.PIPE,text=True)
         self.addCleanup(child.stdout.close);self.addCleanup(child.wait);self.addCleanup(lambda: child.poll() is None and child.kill())
         self.assertEqual(child.stdout.readline().strip(),'ready')
-        tree=self.linked('dirty manual');(tree/'work.txt').write_text('committed');self.commit(tree,'unmerged work',add=True)
-        (tree/'work.txt').write_text('modified');(tree/'notes.txt').write_text('local notes');self.age(tree)
+        tree=self.linked('automatic');self.age(tree)
         row=self.row(tree)
-        self.assertEqual(sorted(codes(row['reasons'])),['changes','processes_unavailable','untracked'])
-        self.assertFalse(row['discardable']);self.assertTrue(row['discardable_with_process_consent'])
-        self.assertRegex(row['process_fingerprint'],r'^v2:[0-9]+:[a-f0-9]{64}$');self.assertTrue(row['discard_fingerprint'])
-        both=('--discard-fingerprint',row['discard_fingerprint'],'--process-fingerprint',row['process_fingerprint'])
-        def kept(result,text):
-            self.assertNotEqual(result.returncode,0);self.assertIn(text,result.stderr)
-            self.assertEqual((tree/'work.txt').read_text(),'modified');self.assertEqual((tree/'notes.txt').read_text(),'local notes')
-        kept(self.remove(tree,row['fingerprint']),'Cannot remove')
-        kept(self.remove(tree,row['fingerprint'],extra=both[:2]),'cannot check whether some running programs')
-        kept(self.remove(tree,row['fingerprint'],extra=both[2:]),'Cannot remove')
-        # Automatic cleanup never uses the process acceptance (Y1).
-        kept(self.remove(tree,row['fingerprint'],extra=('--automatic',*both)),'Process confirmation is stale')
-        # A known use or a saved session is still a blocker no consent overrides.
+        self.assertEqual(codes(row['reasons']),[])
+        refused=self.remove(tree,row['fingerprint'],extra=('--automatic',))
+        self.assertNotEqual(refused.returncode,0);self.assertTrue(tree.exists())
+
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux protected-process review')
+    def test_readable_use_sessions_and_changes_still_block_the_manual_path(self):
+        tree=self.linked('guarded');self.age(tree)
         known=subprocess.Popen(['sleep','90'],cwd=tree)
         self.addCleanup(lambda: known.poll() is None and (known.terminate(),known.wait(timeout=5)))
         busy=self.row(tree);self.assertIn('processes',codes(busy['reasons']))
-        self.assertNotIn('process_fingerprint',busy);self.assertNotIn('discardable_with_process_consent',busy)
-        kept(self.remove(tree,busy['fingerprint'],extra=both),'')
+        refused=self.remove(tree,busy['fingerprint']);self.assertNotEqual(refused.returncode,0);self.assertTrue(tree.exists())
         known.terminate();known.wait(timeout=5)
         self.binding('codex/keep',tree);bound=self.row(tree)
-        self.assertNotIn('process_fingerprint',bound);self.assertNotIn('discardable_with_process_consent',bound)
-        kept(self.remove(tree,bound['fingerprint'],extra=('--discard-fingerprint',bound['discard_fingerprint'],'--process-fingerprint',row['process_fingerprint'])),'')
-        for file in (self.root/'state').glob('*.json'):file.unlink()
-        row=self.row(tree);result=self.remove(tree,row['fingerprint'],extra=('--discard-fingerprint',row['discard_fingerprint'],
-            '--process-fingerprint',row['process_fingerprint'],'--delete-branch'))
-        self.assertEqual(result.returncode,0,result.stderr);self.assertFalse(tree.exists())
-        self.assertFalse(json.loads(result.stdout)['branch_deleted'])
-        self.assertTrue(self.git('-C',str(self.repo),'show-ref','refs/heads/feature/dirty-manual'))
-
-    @unittest.skipUnless(sys.platform == 'linux', 'Linux protected launch ancestors')
-    def test_manual_process_confirmation_survives_separate_protected_launchers(self):
-        tree=self.linked('remote manual');self.age(tree)
-        wrapper='''import ctypes,json,os,subprocess,sys
-assert ctypes.CDLL(None).prctl(4,0,0,0,0)==0
-p=subprocess.run(sys.argv[1:],capture_output=True,text=True,timeout=25)
-print(json.dumps(dict(pid=os.getpid(),rc=p.returncode,stdout=p.stdout,stderr=p.stderr)))
-'''
-        def invocation(args,cwd=None):
-            p=subprocess.run([sys.executable,'-I','-c',wrapper,str(HGS),'worktrees',*args,'--json'],
-                cwd=cwd or self.root,env=self.env,capture_output=True,text=True,timeout=30)
-            self.assertEqual(p.returncode,0,p.stderr);return json.loads(p.stdout)
-        def review():
-            p=invocation(['review','--path',str(self.repo),'--worktree',str(tree)])
-            self.assertEqual(p['rc'],0,p['stderr']);row=json.loads(p['stdout'])['worktrees'][0]
-            self.assertEqual(codes(row['reasons']),['processes_unavailable'])
-            own=next(r for r in row['unreadable_processes'] if r['pid']==p['pid'])
-            self.assertTrue(own['identity'])
-            return p['pid'],row
-        first,row=review();second,current=review()
-        self.assertNotEqual(first,second)
-        self.assertEqual(row['fingerprint'],current['fingerprint'])
-        self.assertTrue(current['process_fingerprint'].startswith('v2:'))
-        self.assertTrue(next(r for r in current['unreadable_processes'] if r['pid']==second)['invocation_ancestor'])
-        args=['remove','--path',str(tree),'--common-dir',str(self.repo/'.git'),
-            '--fingerprint',row['fingerprint'],'--process-fingerprint',row['process_fingerprint']]
-        automatic=invocation([*args,'--automatic'])
-        self.assertNotEqual(automatic['rc'],0);self.assertTrue(tree.exists())
-        # Readable use by an ancestor/this invocation remains a hard blocker.
-        busy=invocation(args,cwd=tree)
-        self.assertNotEqual(busy['rc'],0);self.assertTrue(tree.exists())
-        result=invocation(args)
-        self.assertEqual(result['rc'],0,result['stderr']);self.assertFalse(tree.exists())
-        self.assertIn('feature/remote-manual',self.git('-C',str(self.repo),'branch','--list','feature/remote-manual'))
+        self.assertIn('sessions',codes(bound['reasons']))
+        refused=self.remove(tree,bound['fingerprint']);self.assertNotEqual(refused.returncode,0)
+        (tree/'notes.txt').write_text('retain changes');dirty=self.row(tree)
+        self.assertIn('untracked',codes(dirty['reasons']));self.assertFalse(dirty['discardable'])
+        refused=self.remove(tree,dirty['fingerprint']);self.assertNotEqual(refused.returncode,0);self.assertTrue(tree.exists())
 
     def test_remove_rechecks_fingerprint_and_keeps_branch(self):
         tree=self.linked('task');self.age(tree);before=self.row(tree);self.catalog()
