@@ -3,6 +3,7 @@ import type { LocalMessage, QueueView } from "../../types";
 import type { Session } from "./types";
 import { cardTarget } from "./attachment-card";
 import { queueEntries, queuePresentation, queuedMessages, sanitizedQueueText } from "./queue-message";
+import { timeText } from "./transcript";
 
 const text = "**Review** [Image #1]";
 const submitted = '**Review** [Image #1] (Inspect the attached image at "/synthetic/attachments/message-one/01-shot.png")';
@@ -14,6 +15,11 @@ const local = (patch: Partial<LocalMessage> = {}): LocalMessage => ({ id: "recei
   message_id: "receipt-one", submitted_text: submitted, source: null, voice: null, ...patch });
 const summary = (patch: Record<string, unknown> = {}) => ({ run_id: "run", conversation_id: "conversation",
   attachment_messages: [{ source: "hgs_delivery", agent_id: "", message_id: "receipt-one", detail: text, submitted_text: submitted, attachments: [file] }], ...patch });
+const codexTimed = (detail: string, at = 1795684020) => ({ run_id: "run", conversation_id: "conversation",
+  codex_queued_messages: [{ type: "CodexQueueReceipt", source: "hgs_delivery", status: "submitted", transport: "codex_queue",
+    request_id: "11111111-1111-4111-8111-111111111111", message_id: "11111111-1111-4111-8111-111111111111",
+    native_queued_message_id: "22222222-2222-4222-8222-222222222222", native_queue_state: "queued",
+    run_id: "run", conversation_id: "conversation", detail, at }] });
 
 describe("native queued outgoing presentation", () => {
   it("removes native chrome while preserving Markdown and separate queued entries", () => {
@@ -37,7 +43,7 @@ describe("native queued outgoing presentation", () => {
     expect(item.local).toBeUndefined();
     expect(JSON.stringify(item)).not.toContain("zerus://");
     const [clipped] = queuedMessages(queue({ text: `❯ ${prefix}…` }), []);
-    expect(clipped).toMatchObject({ sender: item.sender, body: "Message preview unavailable in Terminal" });
+    expect(clipped).toMatchObject({ sender: item.sender, body: "Message preview unavailable in Terminal", at: "" });
     const [unknown] = queuedMessages(queue({ text: '❯ <zerus-message from="kimi/example/hel…' }), []);
     expect(unknown).toMatchObject({ body: "Message preview unavailable in Terminal" });
     expect(unknown.sender).toBeUndefined();
@@ -58,6 +64,24 @@ describe("native queued outgoing presentation", () => {
     const before = queue(), after = queue({ id: "screen-after-an-unrelated-native-spinner" });
     expect(queuedMessages(before, [local()])).toEqual(queuedMessages(after, [local()]));
     expect(before.id).not.toBe(after.id);
+  });
+
+  it("uses one exact current Codex identity's time across native screen refreshes", () => {
+    const detail = "A timed Codex follow-up";
+    const summary = codexTimed(detail);
+    const before = queue({ text: `❯ ${detail}` }), after = queue({ text: `❯ ${detail}`, id: "screen-after-refresh" });
+    expect(queuedMessages(before, [], summary)[0].at).toBe(timeText(1795684020));
+    expect(queuedMessages(after, [], summary)[0].at).toBe(timeText(1795684020));
+  });
+
+  it("keeps local-only, consumed and duplicate-text times unavailable", () => {
+    const detail = "Same queued text";
+    expect(queuedMessages(queue({ text: `❯ ${detail}` }), [local({ submitted_at: 123 })], undefined)[0].at).toBe("");
+    const consumed = codexTimed(detail);
+    consumed.codex_queued_messages[0].native_queue_state = "consumed";
+    expect(queuedMessages(queue({ text: `❯ ${detail}` }), [], consumed)[0].at).toBe("");
+    const duplicate = queue({ text: `❯ ${detail}\n❯ ${detail}` });
+    expect(queuedMessages(duplicate, [], codexTimed(detail)).every(item => item.at === "")).toBe(true);
   });
 
   it("uses an exact host receipt and deduplicates the same receipt during local-to-host overlap", () => {
@@ -138,6 +162,7 @@ it("keeps an unattributed native queue preview plain", () => {
   expect(message.body).toBe("A plain queued message");
   expect(message.sender).toBeUndefined();
   expect(message.attachments).toBeUndefined();
+  expect(message.at).toBe("");
 });
 
 it.each([

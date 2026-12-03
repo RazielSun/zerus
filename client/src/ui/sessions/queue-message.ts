@@ -2,7 +2,7 @@ import type { ActivityEvent, ComposerView, LocalMessage, QueueView } from "../..
 import type { AttachmentScope } from "../../store/activitySource";
 import type { FollowTarget } from "../../store/activity";
 import type { ActivityItem, Session } from "./types";
-import { attachments, receiptFiles } from "./transcript";
+import { attachments, receiptFiles, timeText } from "./transcript";
 import { draftKey } from "../../store/draftKeys";
 import { tr } from "../../i18n";
 
@@ -178,9 +178,43 @@ function receipt(id: unknown, submitted: unknown, body: unknown, files: unknown)
   return { id, submitted: canonical(submitted), body, files: attachments({ attachments: files }), metadata };
 }
 
+interface QueueTime { text: string; at: number; request: string; native: string }
+
+function codexQueueTimes(queue: QueueView, summary?: Record<string, unknown>): Map<string, number[]> {
+  const rows: QueueTime[] = [];
+  if (queue.run_id && queue.conversation_id && summary?.run_id === queue.run_id
+    && summary.conversation_id === queue.conversation_id && Array.isArray(summary.codex_queued_messages)) {
+    for (const row of summary.codex_queued_messages) {
+      if (!row || typeof row !== "object" || Array.isArray(row)) continue;
+      const event = row as ActivityEvent;
+      const request = event.request_id, native = event.native_queued_message_id;
+      if (event.type !== "CodexQueueReceipt" || event.source !== "hgs_delivery" || event.status !== "submitted"
+        || event.transport !== "codex_queue" || event.native_queue_state !== "queued"
+        || event.run_id !== queue.run_id || event.conversation_id !== queue.conversation_id
+        || typeof request !== "string" || !uuid(request) || event.message_id !== request
+        || typeof native !== "string" || !uuid(native) || typeof event.detail !== "string"
+        || typeof event.at !== "number" || !Number.isFinite(event.at) || event.at <= 0 || event.at > 8.64e12) continue;
+      rows.push({ text: canonical(event.detail), at: event.at, request, native });
+    }
+  }
+  const counts = (field: "request" | "native") => {
+    const result = new Map<string, number>();
+    for (const row of rows) result.set(row[field], (result.get(row[field]) ?? 0) + 1);
+    return result;
+  };
+  const requests = counts("request"), natives = counts("native");
+  const times = new Map<string, number[]>();
+  for (const row of rows) {
+    if (requests.get(row.request) !== 1 || natives.get(row.native) !== 1) continue;
+    times.set(row.text, [...times.get(row.text) ?? [], row.at]);
+  }
+  return times;
+}
+
 /** Full, unique receipt equality only; the native queue's push-prefix test is NOT a display match. */
 export function queuedMessages(queue: QueueView, local: readonly LocalMessage[], summary?: Record<string, unknown>): ActivityItem[] {
   const entries = queueEntries(queue.text);
+  const times = codexQueueTimes(queue, summary);
   const receipts = new Map<string, Receipt[]>();
   const add = (value: Receipt | undefined) => {
     if (!value) return;
@@ -211,7 +245,9 @@ export function queuedMessages(queue: QueueView, local: readonly LocalMessage[],
     const candidates = receipts.get(entry.text) ?? [];
     const exact = entry.exact && occurrences.get(entry.text) === 1 && candidates.length === 1 ? candidates[0] : undefined;
     const preview = exact ? { body: exact.body } : envelopePreview(entry.text) ?? { body: sanitizedQueueText(entry.text) };
-    return { id: `queue-${index}`, kind: "user", at: "", ...preview, attachments: exact?.files };
+    const stamps = entry.exact && occurrences.get(entry.text) === 1 ? times.get(entry.text) : undefined;
+    const at = stamps?.length === 1 ? timeText(stamps[0]) : "";
+    return { id: `queue-${index}`, kind: "user", at, ...preview, attachments: exact?.files };
   });
 }
 
