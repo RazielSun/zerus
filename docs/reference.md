@@ -9297,6 +9297,12 @@ that machine's own listing, so their `host` is the name the machine gives itself
 alias; an unreachable peer's entry names the alias. Key a peer by the alias you
 asked for, as Zerus does; the local entry's `peers` lists those aliases.
 
+Fleet `hgs ls` and `hgs ls --json` read peers alongside the local snapshot.
+Shell discovery and listing share a deadline of about two seconds. A peer
+that misses it appears under its configured alias as timed out, with the
+elapsed time (JSON: `error: "timed_out"` and `elapsed_ms`). The local snapshot
+and listings from peers that answered remain in the output.
+
 <a id="bounded-ordinary-listing"></a>
 
 Ordinary listing automatically initializes its internal display cache on qualified

@@ -374,7 +374,6 @@ fn read_with(
     if peer.is_empty() || peer.starts_with('-') || peer.chars().any(char::is_whitespace) {
         return Err(Error::new(1, "invalid SSH host alias"));
     }
-    const LIMIT: u64 = 256 * 1024;
     #[cfg(test)]
     let mut cmd = match TEST_SSH.with(|program| program.borrow().clone()) {
         Some(program) => std::process::Command::new(program),
@@ -388,8 +387,25 @@ fn read_with(
             .map(AsRef::<str>::as_ref),
     )
     .stdin(Stdio::null());
+    read_command_within(&mut cmd, deadline, Some(256 * 1024))
+}
+
+/// Read a peer listing through the same bounded SSH custody as discovery.
+/// The listing keeps its existing body contract, including larger responses.
+pub(crate) fn listing_output(
+    cmd: &mut std::process::Command,
+    deadline: Instant,
+) -> Result<std::process::Output> {
+    read_command_within(cmd, deadline, None)
+}
+
+fn read_command_within(
+    cmd: &mut std::process::Command,
+    deadline: Instant,
+    limit: Option<u64>,
+) -> Result<std::process::Output> {
     available(deadline)?;
-    let mut child = platform::spawn_ssh(platform::own_process_group(&mut cmd), false, true, true)?;
+    let mut child = platform::spawn_ssh(platform::own_process_group(cmd), false, true, true)?;
     let (tx, rx) = mpsc::channel();
     for (index, pipe) in [child.stdout.take(), child.stderr.take()]
         .into_iter()
@@ -400,7 +416,7 @@ fn read_with(
             let mut bytes = Vec::new();
             let value = pipe
                 .unwrap()
-                .take(LIMIT + 1)
+                .take(limit.map_or(u64::MAX, |limit| limit + 1))
                 .read_to_end(&mut bytes)
                 .map(|_| bytes);
             let _ = tx.send((index, value));
@@ -413,11 +429,7 @@ fn read_with(
             while let Ok((index, value)) = rx.try_recv() {
                 streams[index] = Some(value?);
             }
-            if streams
-                .iter()
-                .flatten()
-                .any(|bytes| bytes.len() as u64 > LIMIT)
-            {
+            if limit.is_some_and(|limit| streams.iter().flatten().any(|bytes| bytes.len() as u64 > limit)) {
                 return Err(Error::new(3, "Remote shell discovery exceeded its output or time bound; no operation was sent"));
             }
             available(deadline)?;
@@ -431,7 +443,7 @@ fn read_with(
                     });
                 }
             }
-            thread::sleep(Duration::from_millis(10));
+            thread::sleep(Duration::from_millis(10).min(deadline.saturating_duration_since(Instant::now())));
         }
     })();
     if result.is_err() {
