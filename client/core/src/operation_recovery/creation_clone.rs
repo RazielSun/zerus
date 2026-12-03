@@ -607,13 +607,30 @@ mod tests {
             }
             let (b, raw) = changed(v);
             let mut o = original(b, &raw);
-            assert_eq!(
-                matches!(
-                    o.step(Input::LookupRequested, false, false),
-                    Decision::Proposed(_)
-                ),
-                matches!(state, "cloning" | "unknown")
-            );
+            let decision = o.step(Input::LookupRequested, false, false);
+            if state == "store_ready" {
+                assert!(matches!(
+                    decision,
+                    Decision::NeedsReview(Review::Historical)
+                ));
+            } else {
+                assert_eq!(
+                    matches!(decision, Decision::Proposed(_)),
+                    matches!(state, "cloning" | "unknown")
+                );
+            }
+        }
+        for present in [false, true] {
+            let mut v = base.clone();
+            v["state"] = json!("store_ready");
+            if present {
+                v["worktree_store_ready"] = json!(false);
+            }
+            let (b, raw) = changed(v);
+            assert!(matches!(
+                Original::verify(b, &raw),
+                Err(Review::InvalidRecord)
+            ));
         }
         for field in [
             "repository",
