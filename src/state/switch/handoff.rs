@@ -1,12 +1,17 @@
 //! One original Archive Switch allocation and its recovery evidence.
 use super::*;
 use serde::{Deserialize, Serialize};
+use std::fs;
+use std::time::{Duration, Instant};
 
 const LIMIT: usize = 32 * 1024;
+const LEGACY_ENTRIES: usize = 256;
+const LEGACY_WINDOW: Duration = Duration::from_secs(1);
 
 pub(in crate::state) struct Handoff {
     path: PathBuf,
     _guard: storage::Guard,
+    _legacy_guard: Option<storage::Guard>,
     attempt: Option<Attempt>,
 }
 
@@ -35,22 +40,37 @@ pub(super) struct Proof {
 
 impl Handoff {
     pub(super) fn open(name: &str, run: &str, conversation: &str) -> Result<Self> {
-        let key = storage::label_key(&json!([name, run, conversation]).to_string());
-        let path = root().join("switch-handoffs").join(format!("{key}.json"));
+        let directory = root().join("switch-handoffs");
+        let key = storage::label_key(&json!([run, conversation]).to_string());
+        let path = directory.join("by-run").join(format!("{key}.json"));
         let guard = lock(Some(&path.with_extension("lock")))?;
-        let attempt: Option<Attempt> = match storage::bounded_bytes(
-            &path, LIMIT as u64, "Switch attempt is not a regular file", "Switch attempt exceeds its size limit",
-        ) {
-            Ok(bytes) => Some(serde_json::from_slice(&bytes).map_err(|e| e.to_string())?),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.to_string()),
-        };
-        if attempt.as_ref().is_some_and(|a| a.version != 1
-            || a.source["name"] != name || a.source["run_id"] != run
-            || a.source["conversation_id"] != conversation) {
-            return Err("Switch attempt has a different source identity".into());
+        let mut attempt = attempt_bytes(&path)?
+            .map(|bytes| decode_attempt(&bytes))
+            .transpose()?;
+        let mut legacy_guard = None;
+        if attempt.is_none() {
+            // The parents of the new journal must also survive an admitted launch.
+            crate::platform::sync_dir(&root()).map_err(|error| error.to_string())?;
+            crate::platform::sync_dir(&directory).map_err(|error| error.to_string())?;
+            if let Some((old, exclusion)) = legacy_attempt(&directory, run, conversation)
+                .map_err(|reason| format!("Switch pending: {reason}. Nothing will be repeated automatically."))?
+            {
+                old.save(&path).map_err(|error| old.pending(&error))?;
+                attempt = Some(old);
+                legacy_guard = Some(exclusion);
+            }
         }
-        Ok(Self { path, _guard: guard, attempt })
+        if let Some(attempt) = &attempt {
+            if attempt.source["run_id"] != run || attempt.source["conversation_id"] != conversation {
+                return Err("Switch attempt has a different source identity".into());
+            }
+            if attempt.source["name"] != name {
+                return Err(attempt.pending(&format!(
+                    "Original Switch scope is {}", string(&attempt.source, "name")
+                )));
+            }
+        }
+        Ok(Self { path, _guard: guard, _legacy_guard: legacy_guard, attempt })
     }
 
     pub(super) fn existing(&mut self, intent: &Value, scoped: bool) -> Result<bool> {
@@ -74,8 +94,11 @@ impl Handoff {
 
     pub(in crate::state) fn reserve(&mut self, source: &Value, intent: &Value, final_name: &str,
         target: &startup::Target) -> Result<()> {
-        if let Some(previous) = self.attempt.as_ref().filter(|attempt| attempt.exit.is_some()) {
-            previous.check_retry_source()?;
+        if let Some(previous) = &self.attempt {
+            session_action::Scope::for_record(&previous.source).check_base(source)?;
+            if previous.exit.is_some() {
+                previous.check_retry_source()?;
+            }
         }
         self.attempt.insert(Attempt {
             version: 1,
@@ -148,7 +171,7 @@ impl Attempt {
         let _guard = lock(None)?;
         self.check_retry_source()?;
         let Some((record, exit)) = self.target.exit_record() else {
-            if self.exit.is_some() && self.target.present()? {
+            if self.exit.is_some() && self.target.identity_present()? {
                 return Err("The retired target's identity changed; review its saved binding".into());
             }
             return Ok(self.exit.is_some());
@@ -188,6 +211,81 @@ impl Attempt {
         }).map(|_| format!(", original archive {}", self.archive)).unwrap_or_default();
         format!("{reason}; Switch pending for staged target {}{terminal}{archive}. Nothing will be repeated automatically.", self.target.name)
     }
+}
+
+fn attempt_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
+    match storage::bounded_bytes(
+        path, LIMIT as u64, "Switch attempt is not a regular file", "Switch attempt exceeds its size limit",
+    ) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn decode_attempt(bytes: &[u8]) -> Result<Attempt> {
+    let attempt: Attempt = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    if attempt.version != 1 || !session_id::canonical(string(&attempt.source, "session_id"))
+        || ["name", "run_id", "conversation_id"].iter().any(|key| string(&attempt.source, key).is_empty())
+    {
+        return Err("Invalid Switch attempt source identity".into());
+    }
+    Ok(attempt)
+}
+
+fn legacy_attempt(
+    directory: &Path, run: &str, conversation: &str,
+) -> Result<Option<(Attempt, storage::Guard)>> {
+    let until = Instant::now() + LEGACY_WINDOW;
+    let directory = crate::platform::canonical(directory).map_err(|error| error.to_string())?;
+    let check_time = || if Instant::now() >= until {
+        Err("legacy Switch attempt lookup timed out".to_owned())
+    } else { Ok(()) };
+    let modified = || fs::metadata(&directory)
+        .and_then(|meta| meta.modified())
+        .map_err(|error| error.to_string());
+    let before = modified()?;
+    let mut found = None;
+    for (count, entry) in fs::read_dir(&directory).map_err(|error| error.to_string())?.enumerate() {
+        check_time()?;
+        if count >= LEGACY_ENTRIES {
+            return Err("legacy Switch attempt lookup exceeded its entry limit".into());
+        }
+        let path = entry.map_err(|error| error.to_string())?.path();
+        if path.extension().is_none_or(|extension| extension != "json") {
+            continue;
+        }
+        let bytes = attempt_bytes(&path)?.ok_or("legacy Switch attempt disappeared during lookup")?;
+        check_time()?;
+        let attempt = decode_attempt(&bytes)?;
+        let old_run = string(&attempt.source, "run_id");
+        let old_conversation = string(&attempt.source, "conversation_id");
+        if old_run != run && old_conversation != conversation {
+            continue;
+        }
+        let key = storage::label_key(&json!([attempt.source["name"], old_run, old_conversation]).to_string());
+        if old_run != run || old_conversation != conversation || found.is_some()
+            || path.file_stem().is_none_or(|stem| stem != key.as_str())
+        {
+            return Err("legacy Switch attempt identity is ambiguous".into());
+        }
+        found = Some((path, bytes, attempt));
+    }
+    // Older writers publish under their own lock. Verify the selected file
+    // under that lock and refuse a directory that changed during the scan.
+    let selected = if let Some((path, bytes, attempt)) = found {
+        let guard = storage::existing_lock_until(&path.with_extension("lock"), until)?
+            .ok_or("legacy Switch attempt lookup timed out")?;
+        if attempt_bytes(&path)?.as_ref() != Some(&bytes) {
+            return Err("legacy Switch attempt changed during lookup".into());
+        }
+        Some((attempt, guard))
+    } else { None };
+    if modified()? != before {
+        return Err("legacy Switch attempts changed during lookup".into());
+    }
+    check_time()?;
+    Ok(selected)
 }
 
 impl Proof {

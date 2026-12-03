@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Literal Codex message delivery against a keyless localhost Responses provider."""
+import hashlib
 import http.server
 import io
 import json
@@ -1251,6 +1252,27 @@ class NativeCodexStartup(StartupFixture):
 
 @unittest.skipUnless(sys.platform == 'linux', 'uses the Linux Codex Switch observer')
 class NativeCodexArchiveSwitch(StartupFixture):
+    def switch_source(self, name, source, tag):
+        argv = [str(test_pause.HGS), 'switch', name, '--agent', 'codex', '--account', 'next', '-n', tag]
+        if source is not None:
+            argv += ['--expected-run-id', source['run_id'],
+                     '--expected-conversation-id', source['conversation_id']]
+        return subprocess.run(argv, env=self.env, text=True, capture_output=True, timeout=28)
+
+    def switch_journal(self):
+        directory = self.root / 'state/switch-handoffs'
+        [path] = list((directory / 'by-run').glob('*.json')) or list(directory.glob('*.json'))
+        return path
+
+    def legacy_journal(self, attempt):
+        source = attempt['source']
+        identity = [source['name'], source['run_id'], source['conversation_id']]
+        key = hashlib.sha256(json.dumps(identity, separators=(',', ':')).encode()).hexdigest()
+        path = self.root / 'state/switch-handoffs' / (key + '.json')
+        path.write_text(json.dumps(attempt))
+        path.with_suffix('.lock').touch(mode=0o600)
+        return path
+
     def gate_source_admission(self, switch_pid):
         reached, proceed = self.root / 'switch-source-check', self.root / 'switch-source-release'
         tmux = shlex.join([test_pause.TMUX, '-S', self.socket, '-f', '/dev/null'])
@@ -1463,6 +1485,110 @@ exec {tmux} "$@"
 
     def test_archive_switch_unknown_keeps_the_original(self):
         self.archive_switch('unknown', 'review-needed')
+
+    def renamed_pending_switch(self):
+        self.archive_switch('unknown', 'review-needed')
+        source = self.binding(self.name)
+        staged = self.binding('codex/p/review-needed')
+        renamed = 'codex/p/renamed-original'
+        self.hgs('rename', self.name, renamed)
+        return renamed, source, staged
+
+    def assert_no_duplicate_switch(self, result, detail, renamed, source, staged):
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(detail, result.stderr)
+        self.assertIn('Nothing will be repeated automatically', result.stderr)
+        self.assertCountEqual(self.t('list-sessions', '-F', '#{session_name}').splitlines(),
+                              [renamed, staged['name']])
+        self.assertEqual(self.binding(renamed)['run_id'], source['run_id'])
+        self.assertEqual(self.binding(staged['name'])['run_id'], staged['run_id'])
+        self.assertFalse(list((self.root / 'state/archives').glob('*.json')))
+
+    def test_pending_attempt_remains_bound_across_source_rename(self):
+        renamed, source, staged = self.renamed_pending_switch()
+        for scope in (source, None):
+            result = self.switch_source(renamed, scope, 'second-target')
+            self.assert_no_duplicate_switch(result, 'Switch pending for staged target ' + staged['name'],
+                                            renamed, source, staged)
+
+    def test_legacy_exact_attempt_is_adopted_before_refusing_a_renamed_source(self):
+        renamed, source, staged = self.renamed_pending_switch()
+        journal = self.switch_journal()
+        attempt = json.loads(journal.read_text())
+        journal.unlink()
+        self.legacy_journal(attempt)
+        self.env['HGS_STATE_DIR'] = os.path.relpath(self.root / 'state')
+        result = self.switch_source(renamed, source, 'second-target')
+        self.assert_no_duplicate_switch(result, 'Switch pending for staged target ' + staged['name'],
+                                        renamed, source, staged)
+        self.assertEqual(json.loads(journal.read_text()), attempt)
+
+    def test_legacy_ambiguous_attempts_refuse_a_new_launch(self):
+        renamed, source, staged = self.renamed_pending_switch()
+        journal = self.switch_journal()
+        attempt = json.loads(journal.read_text())
+        journal.unlink()
+        self.legacy_journal(attempt)
+        attempt['source']['name'] = 'codex/p/another-original-label'
+        self.legacy_journal(attempt)
+        result = self.switch_source(renamed, source, 'second-target')
+        self.assert_no_duplicate_switch(result, 'legacy Switch attempt identity is ambiguous',
+                                        renamed, source, staged)
+        self.assertFalse(list((self.root / 'state/switch-handoffs/by-run').glob('*.json')))
+
+    def test_legacy_partial_identity_refuses_a_new_launch(self):
+        renamed, source, staged = self.renamed_pending_switch()
+        journal = self.switch_journal()
+        attempt = json.loads(journal.read_text())
+        journal.unlink()
+        attempt['source']['run_id'] = str(uuid.uuid4())
+        self.legacy_journal(attempt)
+        result = self.switch_source(renamed, source, 'second-target')
+        self.assert_no_duplicate_switch(result, 'legacy Switch attempt identity is ambiguous',
+                                        renamed, source, staged)
+
+    def test_legacy_lookup_timeout_refuses_a_new_launch(self):
+        import fcntl
+
+        renamed, source, staged = self.renamed_pending_switch()
+        journal = self.switch_journal()
+        attempt = json.loads(journal.read_text())
+        journal.unlink()
+        legacy = self.legacy_journal(attempt)
+        with legacy.with_suffix('.lock').open('rb') as exclusion:
+            fcntl.flock(exclusion, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = self.switch_source(renamed, source, 'second-target')
+        self.assert_no_duplicate_switch(result, 'legacy Switch attempt lookup timed out',
+                                        renamed, source, staged)
+
+    def test_retired_label_reuse_allows_a_fresh_switch_to_a_free_name(self):
+        self.archive_switch('exit', 'retired')
+        source = self.binding(self.name)
+        journal = self.switch_journal()
+        self.until('the original must be the only running session after target exit',
+                   lambda: self.t('list-sessions', '-F', '#{session_name}').splitlines() == [self.name])
+        if not json.loads(journal.read_text()).get('exit'):
+            # Settle the verified exit without admitting a second launch.
+            self.switch_source(self.name, source, 'invalid:tag')
+        retired = json.loads(journal.read_text())
+        self.assertTrue(retired.get('exit'))
+        self.hgs('codex', 'p', '-n', 'retired', '--new', '-d', '--account', 'native-codex', '--',
+                 '--dangerously-bypass-approvals-and-sandbox', '--dangerously-bypass-hook-trust')
+        self.until('the replacement must publish its own session ID',
+                   lambda: self.binding('codex/p/retired').get('session_id'))
+        foreign = self.binding('codex/p/retired')
+        self.assertNotEqual(foreign['session_id'], retired['target']['session'])
+        (self.root / 'switch-retry').touch()
+        result = self.switch_source(self.name, source, 'free-tag')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertCountEqual(self.t('list-sessions', '-F', '#{session_name}').splitlines(),
+                              ['codex/p/retired', 'codex/p/free-tag'])
+        self.assertEqual(self.binding('codex/p/retired')['run_id'], foreign['run_id'])
+        target = self.binding('codex/p/free-tag')
+        self.assertEqual((target['account_id'], target['fork_parent_id']), ('next', source['conversation_id']))
+        self.assertNotEqual(target['run_id'], retired['target']['run'])
+        [archive] = (self.root / 'state/archives').glob('*.json')
+        self.assertEqual(json.loads(archive.read_text())['run_id'], source['run_id'])
 
     def test_archive_switch_refuses_a_late_source_draft(self):
         self.archive_switch('draft', 'draft-refusal')
