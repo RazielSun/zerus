@@ -527,6 +527,11 @@ pub(in crate::state) fn merge(
                 watch::pause("canonical-writer", None)?;
             }
         }
+        let mut cursor = query
+            .cursor
+            .as_deref()
+            .map(pages::Cursor::decode)
+            .transpose()?;
         let lock_until = Instant::now() + Duration::from_millis(250);
         let lock_until = if query.watch.is_some() { lock_until } else { lock_until.min(until) };
         let _capture = checked(storage::lock_until(&root.join(".lock"), lock_until))?
@@ -548,11 +553,6 @@ pub(in crate::state) fn merge(
             None if indexed => Some(pages::Reader::open_index(&root, store::Index::Certified)?),
             None => None,
         };
-        let mut cursor = query
-            .cursor
-            .as_deref()
-            .map(pages::Cursor::decode)
-            .transpose()?;
         let ((snapshot, mut names), mut live) = {
             let observation = checked(live_sessions())?;
             let rows = value["sessions"]

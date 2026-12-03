@@ -1188,6 +1188,27 @@ class ListingIndex(unittest.TestCase):
             self.assertNotEqual(result.returncode,0);self.assertEqual(result.stdout,'')
         self.assertEqual(path.read_bytes(),before)
 
+    def test_invalid_cursor_refuses_before_canonical_writer_admission(self):
+        self.saved(1)
+        self.ready()
+        args = ('ls', '--json', '--local', '--no-archives', '--paged', '--cursor', 'invalid')
+        expected = self.call(*args)
+        self.assertEqual((expected.returncode, expected.stdout), (1, ''))
+        self.assertTrue(expected.stderr.strip())
+        self.assertNotIn('canonical writer', expected.stderr)
+
+        lock = self.state / '.lock'
+        lock.touch(mode=0o600)
+        with lock.open('rb') as writer:
+            fcntl.flock(writer, fcntl.LOCK_EX)
+            started = time.monotonic()
+            refused = self.call(*args)
+            elapsed = time.monotonic() - started
+
+        self.assertEqual((refused.returncode, refused.stdout), (1, ''))
+        self.assertEqual(refused.stderr, expected.stderr, f'parse refusal changed after {elapsed:.3f}s')
+        self.assertLess(elapsed, 2.0, 'malformed cursor waited for the canonical writer')
+
     def test_a_poisoned_display_completion_cannot_authorize_canonical_archival(self):
         import sqlite3
         import contextlib
