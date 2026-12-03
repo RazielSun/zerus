@@ -24,15 +24,19 @@ ssize_t write(int fd, const void *buf, size_t count) {
 }
 
 int fsync(int fd) {
+    static int handoff_writes;
     int status = syscall(SYS_fsync, fd);
-    if (status == 0 && cut_is("publish")) {
-        char path[PATH_MAX], archives[PATH_MAX], descriptor[32];
+    if (status == 0 && (cut_is("publish") || cut_is("pause-admit"))) {
+        char path[PATH_MAX], directory[PATH_MAX], descriptor[32];
+        int pause_admit = cut_is("pause-admit");
         snprintf(descriptor, sizeof(descriptor), "/proc/self/fd/%d", fd);
-        snprintf(archives, sizeof(archives), "%s/archives", getenv("HGS_STATE_DIR"));
+        snprintf(directory, sizeof(directory), "%s/%s", getenv("HGS_STATE_DIR"),
+                 pause_admit ? "switch-handoffs" : "archives");
         ssize_t size = readlink(descriptor, path, sizeof(path) - 1);
         if (size >= 0) {
             path[size] = '\0';
-            if (!strcmp(path, archives))
+            /* Reserve, admit, Ready, then Pause admission, before touching the source. */
+            if (!strcmp(path, directory) && (!pause_admit || ++handoff_writes == 4))
                 kill(getpid(), SIGKILL);
         }
     }

@@ -3706,9 +3706,12 @@ The first Archive original invocation can use just the source label. To recover
 an interrupted attempt, repeat the original intent with its source
 `--expected-run-id` and `--expected-conversation-id`, even if the label was
 reused. Recovery can continue the recorded target only. A fresh attempt requires
-proof that no launch was admitted. Unknown or absent target evidence leaves the
-attempt pending and reports its staged name, known terminal and any verified
-archive ID. Nothing is repeated automatically.
+proof that no launch was admitted or that the exact target exited under
+supervision with the original intact and Pause still unissued. If Pause was
+admitted and the original is still live, pause it by hand and recover with the
+original request. Unknown or absent target evidence leaves the attempt pending
+and reports its staged name, known terminal and any verified archive ID.
+Nothing is repeated automatically.
 
 A study prompt starts the new session in the same folder through the ordinary
 launch, `hgs AGENT DIR -n TAG [--account ID] -d -- PROMPT`, so its account,

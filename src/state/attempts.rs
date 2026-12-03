@@ -188,6 +188,16 @@ pub(super) fn prepare_replacement(
     Ok(())
 }
 
+/// Keep diagnostics when the exact, exited Switch target has no saved context.
+#[cfg(target_os = "linux")]
+pub(super) fn retire_switch_target(record: &Value) -> Result<()> {
+    if retryable(record, None) {
+        save(record)?;
+        storage::remove_record(record)?;
+    }
+    Ok(())
+}
+
 pub(super) fn agent_home_matches(record: &Value, agent: &str) -> Result<bool> {
     let default = if agent == "kimi" {
         ".kimi-code".into()

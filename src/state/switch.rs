@@ -199,6 +199,12 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     } else {
         None
     };
+    #[cfg(target_os = "linux")]
+    if !request.keep && !request.dry && request.agent == "codex" && moving.is_some() && handoff.is_none() {
+        let mut selected = handoff::Handoff::open(name, string(&record, "run_id"), string(&record, "conversation_id"))?;
+        selected.existing(&intent, false)?;
+        handoff = Some(selected);
+    }
     let (directory, project) = launch_folder(&config, parts.get(1).copied().unwrap_or(""), folder);
     // A fork is named as `hgs fork` names it, and its rules refuse here,
     // before anything changes.
@@ -254,7 +260,10 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
         println!("hgs: the conversation cannot move to the other account ({reason}); the new session studies it instead");
     }
     let (stage_tag, stage) = if !request.keep && target == *name {
-        let tag = format!("switch-{}", storage::label_key(string(&record, "run_id")));
+        let run = string(&record, "run_id");
+        #[cfg(target_os = "linux")]
+        let run = handoff.as_ref().and_then(handoff::Handoff::retired_run).unwrap_or(run);
+        let tag = format!("switch-{}", storage::label_key(run));
         let stage = fork::choose_name(name, Some(&tag), &Default::default())?;
         (tag, stage)
     } else {
@@ -273,12 +282,6 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     }
     let fail = |error: String| format!("{stage} did not start: {error}");
     if let Some((prepared, account)) = &moving {
-        #[cfg(target_os = "linux")]
-        if !request.keep && handoff.is_none() {
-            let selected = handoff::Handoff::open(name, string(&record, "run_id"), string(&record, "conversation_id"))?;
-            selected.existing(&intent, false)?;
-            handoff = Some(selected);
-        }
         let started = fork::start_in_account(
             name,
             &stage_tag,
@@ -380,7 +383,7 @@ fn finish_archive(attempt: &mut handoff::Attempt, path: &Path) -> Result<()> {
         };
         if live_source {
             if attempt.pausing || archived {
-                return Err("Original Pause is unresolved".into());
+                return Err("Original Pause is unresolved. Pause the original by hand, then recover with the original Switch request.".into());
             }
             attempt.pausing = true;
             lifecycle::pause_scoped_checked(std::slice::from_ref(&name), false, Some(&original), |record| {

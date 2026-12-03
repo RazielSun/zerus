@@ -23,6 +23,8 @@ pub(super) struct Attempt {
     pub proof: Option<Proof>,
     pub pausing: bool,
     pub complete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exit: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -51,10 +53,13 @@ impl Handoff {
         Ok(Self { path, _guard: guard, attempt })
     }
 
-    pub(super) fn existing(&self, intent: &Value, scoped: bool) -> Result<bool> {
-        let Some(attempt) = &self.attempt else { return Ok(false); };
+    pub(super) fn existing(&mut self, intent: &Value, scoped: bool) -> Result<bool> {
+        let Some(attempt) = &mut self.attempt else { return Ok(false); };
         // Admission is durable before the only call that can spawn a terminal.
         if attempt.frontier.is_none() && attempt.proof.is_none() && !attempt.pausing && !attempt.complete {
+            return Ok(false);
+        }
+        if attempt.retire_exit(&self.path).map_err(|error| attempt.pending(&error))? {
             return Ok(false);
         }
         if !scoped || &attempt.intent != intent {
@@ -63,15 +68,23 @@ impl Handoff {
         Ok(true)
     }
 
+    pub(super) fn retired_run(&self) -> Option<&str> {
+        self.attempt.as_ref().filter(|attempt| attempt.exit.is_some()).map(|attempt| attempt.target.run.as_str())
+    }
+
     pub(in crate::state) fn reserve(&mut self, source: &Value, intent: &Value, final_name: &str,
         target: &startup::Target) -> Result<()> {
+        if let Some(previous) = self.attempt.as_ref().filter(|attempt| attempt.exit.is_some()) {
+            previous.check_retry_source()?;
+        }
         self.attempt.insert(Attempt {
             version: 1,
             source: json!({"name":source["name"], "session_id":source["session_id"],
-                "run_id":source["run_id"], "conversation_id":source["conversation_id"], "layout":source["layout"]}),
+                "run_id":source["run_id"], "conversation_id":source["conversation_id"],
+                "layout":source["layout"], "renamed_at":source["renamed_at"]}),
             intent: intent.clone(), target: target.clone(), final_name: final_name.into(),
             archive: uuid::Uuid::new_v4().to_string(), frontier: None, proof: None,
-            pausing: false, complete: false,
+            pausing: false, complete: false, exit: None,
         }).save(&self.path)
     }
 
@@ -93,8 +106,13 @@ impl Handoff {
                         attempt.save(&self.path)?;
                     }
                     startup::Outcome::Exited(exit) => {
-                        return Err(attempt.pending(&format!("{} exited before Codex was ready ({exit}); original {} was kept",
-                            attempt.target.name, attempt.source["name"].as_str().unwrap_or_default())));
+                        let detail = format!("{} exited before Codex was ready ({exit})", attempt.target.name);
+                        return Err(match attempt.retire_exit(&self.path) {
+                            Ok(true) => format!("{detail}; original {} was kept. Run Switch again to retry.",
+                                string(&attempt.source, "name")),
+                            Ok(false) => attempt.pending(&detail),
+                            Err(error) => attempt.pending(&format!("{detail}; {error}")),
+                        });
                     }
                     startup::Outcome::Unknown => {
                         eprintln!("{}", attempt.pending(&format!("{} startup unconfirmed for run {}; check Terminal before trying again. Original {} was kept.",
@@ -112,6 +130,43 @@ impl Handoff {
 }
 
 impl Attempt {
+    fn check_retry_source(&self) -> Result<()> {
+        let source = storage::current_of(&self.source)?.ok_or("The original Switch source is unavailable")?;
+        session_action::Scope::for_record(&self.source).check(&source)?;
+        if source["renamed_at"] != self.source["renamed_at"] || self.archived_body()?.is_some()
+            || archive::contains_selected(&source)?
+        {
+            return Err("The original was archived or renamed; a fresh Switch was refused".into());
+        }
+        Ok(())
+    }
+
+    fn retire_exit(&mut self, path: &Path) -> Result<bool> {
+        if self.pausing || self.complete || (self.exit.is_none() && self.target.exit_record().is_none()) {
+            return Ok(false);
+        }
+        let _guard = lock(None)?;
+        self.check_retry_source()?;
+        let Some((record, exit)) = self.target.exit_record() else {
+            if self.exit.is_some() && self.target.present()? {
+                return Err("The retired target's identity changed; review its saved binding".into());
+            }
+            return Ok(self.exit.is_some());
+        };
+        if terminal_live(&live()?, &record)? || supervisor::owned_pending(&record)
+            || !attempts::identities_gone(&record) || processes::any_live(&record, None)
+            || terminating::pending(&record)
+        {
+            return Ok(false);
+        }
+        if self.exit.is_none() {
+            self.exit = Some(exit);
+            self.save(path)?;
+        }
+        attempts::retire_switch_target(&record)?;
+        Ok(true)
+    }
+
     pub(super) fn save(&self, path: &Path) -> Result<()> {
         let value = serde_json::to_string(self).map_err(|e| e.to_string())?;
         if value.len() > LIMIT { return Err("Switch attempt exceeds its size limit".into()); }
