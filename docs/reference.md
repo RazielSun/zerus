@@ -4588,8 +4588,16 @@ hgs worktrees recover-receipts --start-fresh --json
 ```
 
 from a terminal on that Mac. This does not adopt, move or rewrite the original
-receipt store. Earlier results stay unconfirmed. A new **Start session** gets
-a new request ID from the Mac. For a standalone CLI creation, obtain that ID
+receipt store. Earlier results stay unconfirmed. On the local Mac's refused
+creation card, the same command is shown with **Copy**. **Open a separate store**
+uses a native Tauri confirmation, then runs that unchanged command as the
+desktop's own child on the creation's computer. There is no peer, phone, task or
+generic CLI-request route to this action, and its agent and SSH guards still
+apply. Cancel writes no recovery or history record. A confirmed failure keeps
+the refusal and its diagnostic; success records **Store ready** in the creation
+journal and enables **Recreate…**, never **Continue setup** for the refused
+request. A new **Start session** gets a new request ID from the Mac. For a
+standalone CLI creation, obtain that ID
 with `hgs worktrees issue-request --json`, then pass it to `worktrees create`
 with `--request-id UUID --receipt --json`. Keep older IDs for their original
 result only. If the separate store or its identity files become unavailable,

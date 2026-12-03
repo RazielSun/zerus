@@ -852,6 +852,9 @@ export interface CreationCard {
   worktree_fenced?: boolean;
   worktree_refusal_id?: string;
   worktree_pending?: boolean;
+  worktree_recovery?: boolean;
+  worktree_store_ready?: boolean;
+  worktree_recovery_error?: string;
   can_resume: boolean; can_edit: boolean;
   /** The exact bound session's full name, empty until bound or on an older host. */
   bound_session: string;

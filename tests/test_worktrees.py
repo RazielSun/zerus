@@ -240,6 +240,44 @@ class Worktrees(Repository,unittest.TestCase):
         self.assertEqual(self.git('-C', str(self.repo), 'branch', '--list', 'receipt-work'), '')
         self.assertNotIn(str(self.root/'receipt-checkout'), self.git('-C', str(self.repo), 'worktree', 'list', '--porcelain'))
 
+    @unittest.skipUnless(sys.platform=='darwin','APFS receipt recovery runs only on macOS')
+    def test_fresh_recovery_keeps_original_files_and_refuses_agent_or_ssh_children(self):
+        command=[str(HGS),'worktrees','recover-receipts','--start-fresh','--json']
+        def fixture(name):
+            state=self.root/f'recovery-{name}';old=state/'worktree-requests'
+            old.mkdir(parents=True,mode=0o700);state.chmod(0o700)
+            identity=old.stat()
+            anchor=state/'worktree-requests.identity.json'
+            anchor.write_text(json.dumps({'schema':1,'directory_device':identity.st_dev+1,
+                                          'directory_inode':identity.st_ino}))
+            anchor.chmod(0o600)
+            receipt=old/'original.json';receipt.write_text('original receipt');receipt.chmod(0o600)
+            env=dict(self.env,HGS_STATE_DIR=str(state))
+            for key in ('HGS_AGENT','HGS_SESSION','HGS_RUN_ID','SSH_CONNECTION'):env.pop(key,None)
+            before=(anchor.read_bytes(),receipt.read_bytes(),old.stat().st_mtime_ns,
+                    anchor.stat().st_mtime_ns,receipt.stat().st_mtime_ns)
+            return state,old,anchor,receipt,env,before
+        def unchanged(old,anchor,receipt,before):
+            self.assertEqual((anchor.read_bytes(),receipt.read_bytes(),old.stat().st_mtime_ns,
+                              anchor.stat().st_mtime_ns,receipt.stat().st_mtime_ns),before)
+        for name,markers in [('hosted-agent',{'HGS_AGENT':'dsh'}),
+                             ('session-agent',{'HGS_SESSION':'fixture/agent','HGS_RUN_ID':str(uuid.uuid4())}),
+                             ('ssh',{'SSH_CONNECTION':'127.0.0.1 50000 127.0.0.1 22'})]:
+            with self.subTest(refusal=name):
+                state,old,anchor,receipt,env,before=fixture(name)
+                result=subprocess.run(command,env=dict(env,**markers),text=True,capture_output=True,timeout=10)
+                self.assertNotEqual(result.returncode,0,result.stdout)
+                self.assertFalse((state/'worktree-requests.fresh-only').exists())
+                self.assertFalse((state/'worktree-requests-fresh').exists())
+                unchanged(old,anchor,receipt,before)
+        state,old,anchor,receipt,env,before=fixture('success')
+        result=subprocess.run(command,env=env,text=True,capture_output=True,timeout=10)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(json.loads(result.stdout),{'schema':1,'status':'fresh_ready','past_outcome':'unknown'})
+        self.assertTrue((state/'worktree-requests.fresh-only').is_file())
+        self.assertTrue((state/'worktree-requests-fresh').is_dir())
+        unchanged(old,anchor,receipt,before)
+
     def test_incomplete_fresh_recovery_never_reopens_the_matching_old_lane(self):
         completed = str(uuid.uuid4())
         original = subprocess.run(self.receipt_create(completed, branch='original', destination=self.root/'original'),

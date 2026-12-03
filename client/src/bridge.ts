@@ -821,6 +821,8 @@ export const creationDetails = (id: string) => desktopNewSession<string | null>(
 export const creationAction = (id: string, action: CreationAction) => desktopNewSession<void>("creation_action", { id, action });
 /** Edit choices…: the operation while it can still be edited, else null. A read. */
 export const creationPlan = (id: string) => desktopNewSession<Record<string, unknown> | null>("creation_plan", { id });
+/** The one refused-card action; the host alone confirms and runs the unchanged local command. */
+export const creationRecoverReceipts = (id: string) => desktopNewSession<void>("creation_recover_receipts", { id });
 
 /**
  * `creations`: each changed card, or `{ id, removed: true }` for an evicted operation; resolves with the stop

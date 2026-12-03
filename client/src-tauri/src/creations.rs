@@ -14,17 +14,20 @@ use chrono::{Local, TimeZone};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use zerus_client_core::creation::{
     self, BindingListing, BindingSession, Creations, Effect, Journal, Remember,
 };
 use zerus_client_core::launch::{self, Launch, Project};
 use zerus_client_core::paths::{self, Style};
 use zerus_client_core::swarm::{self, edit::Intent};
-use zerus_client_core::{Change, ComputerId};
+use zerus_client_core::{worktrees, Change, ComputerId};
 
 const PARK: Duration = Duration::from_millis(100);
 const FLUSH: Duration = Duration::from_secs(2);
 const STOPPED: &str = "Session creation stopped.";
+const RECOVERY_UNAVAILABLE: &str =
+    "This creation is not eligible for separate worktree receipt recovery.";
 const CAPTURE_PAUSED: &str = "Session creation is paused while its original journal is preserved.";
 fn interrupted(detail: &str) -> String {
     format!("{}\n{detail}", creation::INTERRUPTED)
@@ -56,6 +59,7 @@ type ServiceLaunchLookup = Arc<
 >;
 type JournalWriter = Arc<dyn Fn(&Path, &[u8]) -> bool + Send + Sync>;
 type LaunchSession = Arc<dyn Fn(&Value) -> Result<(), String> + Send + Sync>;
+type Recover = Arc<dyn Fn(&str) -> Result<Value, String> + Send + Sync>;
 type ReadBinding = Arc<dyn Fn(&ComputerId) -> Result<BindingListing, String> + Send + Sync>;
 type WatchBinding = Arc<dyn Fn(&ComputerId, &[String]) -> Option<BindingListing> + Send + Sync>;
 type Resolve = Arc<dyn Fn(&mut Value, &Value) -> Result<(), String> + Send + Sync>;
@@ -141,13 +145,17 @@ pub struct CreationCard {
     worktree_fenced: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     worktree_refusal_id: Option<String>,
+    worktree_recovery: bool,
+    worktree_store_ready: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    worktree_recovery_error: Option<String>,
     can_resume: bool,
     can_edit: bool,
     bound_session: String,
 }
 
 impl CreationCard {
-    fn of(id: &str, operation: &Value, can_edit: bool) -> Self {
+    fn of(id: &str, operation: &Value, can_edit: bool, local_mac: bool) -> Self {
         Self {
             id: id.into(),
             launch_id: text(operation, "launch_id").into(),
@@ -176,6 +184,13 @@ impl CreationCard {
                 == operation["worktree_id"].as_str()
                 && !text(operation, "worktree_id").is_empty(),
             worktree_refusal_id: operation["worktree_refusal_id"].as_str().map(str::to_owned),
+            worktree_recovery: local_mac
+                && text(operation, "host").is_empty()
+                && creation::receipt_recovery_eligible(operation),
+            worktree_store_ready: flag(operation, "worktree_store_ready"),
+            worktree_recovery_error: operation["worktree_recovery_error"]
+                .as_str()
+                .map(str::to_owned),
             can_resume: creation::can_resume(operation),
             can_edit,
             bound_session: text(operation, "bound_session").into(),
@@ -191,6 +206,8 @@ struct Services {
     ids: Arc<dyn Fn() -> String + Send + Sync>,
     write: JournalWriter,
     call: Arc<dyn Fn(&creation::Call) -> creation::Answer + Send + Sync>,
+    recover: Recover,
+    recovery_mac: bool,
     service_clone: Option<ServiceClone>,
     /// The same native intent shape for the worktree leaf, never shared state.
     service_worktree: Option<ServiceClone>,
@@ -220,6 +237,7 @@ struct Cache {
 enum Input {
     Submit(Value, Option<String>, SyncSender<Admission>),
     Action(String, CreationAction, SyncSender<Result<(), String>>),
+    Recover(String, SyncSender<Result<(), String>>),
     Catalog,
     Flush(SyncSender<()>),
     #[cfg(all(test, unix))]
@@ -229,6 +247,7 @@ enum Input {
 enum Done {
     Written(u64, bool),
     Called(u64, creation::Answer),
+    Recovered(creation::StoreRecovery),
     Launched(String, String, bool, Result<(), String>),
     /// A fresh launch the selected service definitively does not offer.
     LaunchUnsent(String, String),
@@ -250,6 +269,7 @@ struct Shared {
     cache: Arc<Mutex<Cache>>,
     catalog: Arc<AtomicBool>,
     quitting: Arc<AtomicBool>,
+    recovery_mac: bool,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     catalog_observer: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
@@ -279,6 +299,7 @@ impl CreationHost {
             cache: Arc::clone(&cache),
             catalog: Arc::clone(&catalog),
             quitting: Arc::clone(&quitting),
+            recovery_mac: services.recovery_mac,
             clock: Arc::clone(&services.clock),
             catalog_observer: Mutex::new(None),
         }));
@@ -342,6 +363,7 @@ impl CreationHost {
                     fresh_creations: BTreeSet::new(),
                     fresh_worktrees: BTreeSet::new(),
                     fresh_launches: BTreeSet::new(),
+                    recovering: BTreeSet::new(),
                     launch_lookup_running: false,
                     chains: BTreeMap::new(),
                     #[cfg(all(test, unix))]
@@ -523,6 +545,27 @@ impl CreationHost {
         answer.recv().map_err(|_| STOPPED.to_owned())?
     }
 
+    fn recovery_operation(&self, id: &str) -> Result<Value, String> {
+        let operation = lock(&self.0.cache).operations.get(id).cloned();
+        operation
+            .filter(|operation| {
+                self.0.recovery_mac
+                    && text(operation, "host").is_empty()
+                    && creation::receipt_recovery_eligible(operation)
+            })
+            .ok_or_else(|| RECOVERY_UNAVAILABLE.into())
+    }
+
+    fn recover(&self, id: String) -> Result<(), String> {
+        self.recovery_operation(&id)?;
+        let (send, answer) = mpsc::sync_channel(1);
+        self.0
+            .input
+            .send(Input::Recover(id, send))
+            .map_err(|_| STOPPED.to_owned())?;
+        answer.recv().map_err(|_| STOPPED.to_owned())?
+    }
+
     #[cfg(all(test, unix))]
     fn flush_journal_for_test(&self) -> bool {
         self.arrange_for_test(|| {})
@@ -595,6 +638,7 @@ struct Worker {
     /// Submits (direct or task Start) whose first launch may be a fresh
     /// service intent, consumed once.
     fresh_launches: BTreeSet<String>,
+    recovering: BTreeSet<String>,
     /// At most one explicit original-result read, independent of dispatch.
     launch_lookup_running: bool,
     /// One explicit Continue setup's chain per creation
@@ -736,6 +780,7 @@ impl Worker {
             self.fresh_creations.clear();
             self.fresh_worktrees.clear();
             self.fresh_launches.clear();
+            self.recovering.clear();
             self.chains.clear();
         }
     }
@@ -847,6 +892,40 @@ impl Worker {
                 }
                 let _ = answer.send(Ok(()));
             }
+            Input::Recover(id, answer) => {
+                if !self.loaded {
+                    let _ = answer.send(Err(CAPTURE_PAUSED.into()));
+                    return;
+                }
+                let operation = self.queue.operation(&id).filter(|operation| {
+                    self.services.allowed
+                        && self.services.recovery_mac
+                        && text(operation, "host").is_empty()
+                        && creation::receipt_recovery_eligible(operation)
+                        && !self.recovering.contains(&id)
+                });
+                let Some(operation) = operation else {
+                    let _ = answer.send(Err(RECOVERY_UNAVAILABLE.into()));
+                    return;
+                };
+                let refusal_id = text(operation, "worktree_refusal_id").to_owned();
+                let expected_machine = text(operation, "expected_machine").to_owned();
+                self.recovering.insert(id.clone());
+                let services = Arc::clone(&self.services);
+                let done = self.done.clone();
+                (self.services.spawn)(Box::new(move || {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        (services.recover)(&expected_machine)
+                    }))
+                    .unwrap_or_else(|_| Err(interrupted("The worktree recovery worker panicked.")));
+                    let _ = done.send(Done::Recovered(creation::StoreRecovery {
+                        id,
+                        refusal_id,
+                        result,
+                    }));
+                }));
+                let _ = answer.send(Ok(()));
+            }
             #[cfg(all(test, unix))]
             Input::Barrier(arrange, answer) => {
                 arrange();
@@ -872,7 +951,12 @@ impl Worker {
             .collect::<BTreeSet<_>>()
         {
             if let Some(operation) = self.queue.operation(id) {
-                let card = CreationCard::of(id, operation, self.queue.can_edit(id));
+                let card = CreationCard::of(
+                    id,
+                    operation,
+                    self.queue.can_edit(id),
+                    self.services.recovery_mac,
+                );
                 cache.operations.insert(id.clone(), operation.clone());
                 cache.cards.insert(id.clone(), card);
             }
@@ -1204,6 +1288,10 @@ impl Worker {
                 answer,
                 &mut Placement(Arc::clone(&self.services.resolve)),
             ),
+            Done::Recovered(recovery) => {
+                self.recovering.remove(&recovery.id);
+                self.queue.recover_receipts(recovery)
+            }
             Done::Launched(host, launch, terminal, result) => {
                 self.polls.entry(host).or_default().force = true;
                 if terminal && result.is_ok() {
@@ -1741,6 +1829,7 @@ pub fn start(app: &AppHandle, dir: &Path, replay: bool, allowed: bool) -> Creati
     });
     let hgs = zerus_client_core::default_hgs();
     let call_hgs = hgs.clone();
+    let recover_hgs = hgs.clone();
     let binding_hgs = hgs.clone();
     let organization = app
         .state::<crate::organization::Organization>()
@@ -1778,6 +1867,20 @@ pub fn start(app: &AppHandle, dir: &Path, replay: bool, allowed: bool) -> Creati
                 zerus_client_core::fsx::write_private_atomic(file, bytes, true).is_ok()
             }),
             call: Arc::new(move |call| creation::run_call(&call_hgs, call)),
+            recover: Arc::new(move |expected_machine| {
+                let invocation = worktrees::recover_invocation(expected_machine);
+                worktrees::run_guarded(&recover_hgs, &invocation, |hgs, invocation| {
+                    zerus_client_core::run_limited(hgs, invocation, &[], 4096).unwrap_or(
+                        zerus_client_core::Exit::Code {
+                            code: 0,
+                            stdout: Vec::new(),
+                            stderr: String::new(),
+                        },
+                    )
+                })
+                .and_then(worktrees::recovered)
+            }),
+            recovery_mac: cfg!(target_os = "macos"),
             service_clone,
             service_worktree,
             service_worktree_cancel,
@@ -1905,6 +2008,50 @@ pub fn creation_plan(state: State<'_, CreationHost>, id: String) -> Option<Value
     state.plan(&id)
 }
 
+fn recovery_confirmation(
+    host: &CreationHost,
+    id: &str,
+    confirm: impl FnOnce() -> Result<bool, String>,
+) -> Result<bool, String> {
+    host.recovery_operation(id)?;
+    if !confirm()? {
+        return Ok(false);
+    }
+    host.recovery_operation(id)?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn creation_recover_receipts(
+    app: AppHandle,
+    state: State<'_, CreationHost>,
+    id: String,
+) -> Result<(), String> {
+    let host = state.inner().clone();
+    let confirmed = recovery_confirmation(&host, &id, || {
+        let window = crate::main_window(&app).ok_or("The main window is unavailable.")?;
+        let text = |message: zerus_client_core::text::Text| crate::native_text::render(&message);
+        let title = text(zerus_client_core::text!("Open a separate store"));
+        Ok(app
+            .dialog()
+            .message(text(zerus_client_core::text!("Zerus will run the displayed command on this Mac. The clone is kept. Worktree creation did not start, and earlier results stay unconfirmed. The original receipt store is not changed. Check any earlier destination and branch before creating again.")))
+            .title(title.clone())
+            .parent(&window)
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                title,
+                text(zerus_client_core::text!("Cancel")),
+            ))
+            .blocking_show())
+    })?;
+    if !confirmed {
+        return Ok(());
+    }
+    tauri::async_runtime::spawn_blocking(move || host.recover(id))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -1927,6 +2074,7 @@ mod tests {
         jobs: Mutex<Vec<std::thread::JoinHandle<()>>>,
         reads: AtomicUsize,
         watch_reads: AtomicUsize,
+        fail_writes: AtomicUsize,
     }
 
     struct Fake {
@@ -1992,9 +2140,13 @@ mod tests {
             .unwrap();
         clock.store(2_000, Ordering::SeqCst);
         queue.written(write, false);
-        let value =
-            serde_json::to_value(CreationCard::of(&id, queue.operation(&id).unwrap(), false))
-                .unwrap();
+        let value = serde_json::to_value(CreationCard::of(
+            &id,
+            queue.operation(&id).unwrap(),
+            false,
+            false,
+        ))
+        .unwrap();
         assert_eq!(value["created"], 1_000);
         assert_eq!(value["updated"], 2_000);
         assert_eq!(value["state"], "storage_error");
@@ -2002,10 +2154,13 @@ mod tests {
         queue.hide(&id);
         queue.show(&id);
         let operation = queue.operation(&id).unwrap();
-        assert_eq!(CreationCard::of(&id, operation, false).updated, 2_000);
+        assert_eq!(
+            CreationCard::of(&id, operation, false, false).updated,
+            2_000
+        );
         let mut legacy = operation.clone();
         legacy.as_object_mut().unwrap().remove("updated");
-        assert_eq!(CreationCard::of(&id, &legacy, false).updated, 1_000);
+        assert_eq!(CreationCard::of(&id, &legacy, false, false).updated, 1_000);
     }
 
     impl Fake {
@@ -2052,6 +2207,7 @@ mod tests {
             let call = self.hgs.clone();
             let launch = self.hgs.clone();
             let p = Arc::clone(&self.probe);
+            let write_probe = Arc::clone(&p);
             let binding = Arc::clone(&p);
             let watch = Arc::clone(&p);
             let remember = Arc::clone(&p);
@@ -2068,10 +2224,18 @@ mod tests {
                         ids.fetch_add(1, Ordering::SeqCst)
                     )
                 }),
-                write: Arc::new(|file, bytes| {
+                write: Arc::new(move |file, bytes| {
+                    if write_probe.fail_writes.load(Ordering::SeqCst) > 0 {
+                        write_probe.fail_writes.fetch_sub(1, Ordering::SeqCst);
+                        return false;
+                    }
                     zerus_client_core::fsx::write_private_atomic(file, bytes, true).is_ok()
                 }),
                 call: Arc::new(move |step| creation::run_call(&call, step)),
+                recover: Arc::new(|_| {
+                    Ok(json!({"schema":1,"status":"fresh_ready","past_outcome":"unknown"}))
+                }),
+                recovery_mac: false,
                 service_clone: None,
                 service_worktree: None,
                 service_worktree_cancel: None,
@@ -2203,6 +2367,261 @@ mod tests {
         // and reconciliation even if it was already waiting for an input.
         let _ = host.action(id.into(), CreationAction::Show);
         let _ = host.action(id.into(), CreationAction::Show);
+    }
+
+    fn refused_host(fake: &Fake, recover: Recover) -> (CreationHost, String) {
+        let mut config: Value =
+            serde_json::from_str(&std::fs::read_to_string(fake.dir.join("config.json")).unwrap())
+                .unwrap();
+        config["replies"]["worktrees create"] = json!({
+            "exit":1,
+            "stdout":{"schema":1,"status":"refused","refusal":"receipt_store_identity",
+                "effects_started":false,"past_outcome":"unknown","request_id":""},
+            "echo":{"request_id":"--request-id"}
+        });
+        std::fs::write(fake.dir.join("config.json"), config.to_string()).unwrap();
+        let mut services = fake.services();
+        services.recover = recover;
+        services.recovery_mac = true;
+        let host = CreationHost::new(fake.dir.join("creations.json"), services);
+        let id = admitted(&host, worktree_plan());
+        state(&host, &id, "failed");
+        (host, id)
+    }
+
+    #[test]
+    fn receipt_recovery_cancel_and_wrong_cards_never_call_or_write() {
+        let fake = Fake::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let confirmations = Arc::new(AtomicUsize::new(0));
+        let recovery_calls = Arc::clone(&calls);
+        let (host, id) = refused_host(
+            &fake,
+            Arc::new(move |_| {
+                recovery_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(json!({"schema":1,"status":"fresh_ready","past_outcome":"unknown"}))
+            }),
+        );
+        let before = operation(&host, &id);
+        let journal = std::fs::read(fake.dir.join("creations.json")).unwrap();
+        let confirmed = Arc::clone(&confirmations);
+        assert!(!recovery_confirmation(&host, &id, move || {
+            confirmed.fetch_add(1, Ordering::SeqCst);
+            Ok(false)
+        })
+        .unwrap());
+        assert_eq!(confirmations.load(Ordering::SeqCst), 1);
+        assert_eq!(operation(&host, &id), before);
+        assert_eq!(
+            std::fs::read(fake.dir.join("creations.json")).unwrap(),
+            journal
+        );
+
+        for (key, value) in [("host", "studio"), ("error", "Another refusal")] {
+            lock(&host.0.cache).operations.get_mut(&id).unwrap()[key] = json!(value);
+            assert!(recovery_confirmation(&host, &id, || {
+                confirmations.fetch_add(1, Ordering::SeqCst);
+                Ok(true)
+            })
+            .is_err());
+            lock(&host.0.cache).operations.get_mut(&id).unwrap()[key] = before[key].clone();
+        }
+        assert!(recovery_confirmation(&host, "missing", || {
+            confirmations.fetch_add(1, Ordering::SeqCst);
+            Ok(true)
+        })
+        .is_err());
+        assert_eq!(confirmations.load(Ordering::SeqCst), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(operation(&host, &id), before);
+        fake.stop(host);
+    }
+
+    #[test]
+    fn receipt_recovery_confirm_preserves_originals_and_reopens_ready_or_refused() {
+        for succeed in [false, true] {
+            let fake = Fake::new();
+            let old = fake.dir.join("worktree-requests");
+            std::fs::create_dir(&old).unwrap();
+            let anchor = fake.dir.join("worktree-requests.identity.json");
+            std::fs::write(old.join("receipt.json"), b"original receipt").unwrap();
+            std::fs::write(&anchor, b"original anchor").unwrap();
+            let original = [
+                std::fs::read(old.join("receipt.json")).unwrap(),
+                std::fs::read(&anchor).unwrap(),
+            ];
+            let times = [
+                std::fs::metadata(&old).unwrap().modified().unwrap(),
+                std::fs::metadata(old.join("receipt.json"))
+                    .unwrap()
+                    .modified()
+                    .unwrap(),
+                std::fs::metadata(&anchor).unwrap().modified().unwrap(),
+            ];
+            let root = fake.dir.clone();
+            let fence = root.join("worktree-requests.fresh-only");
+            let recovery_fence = fence.clone();
+            let recovery = move |expected: &str| {
+                assert_eq!(expected, MACHINE);
+                if !succeed {
+                    return Err("Synthetic SSH refusal".into());
+                }
+                std::fs::write(&recovery_fence, b"fresh-worktree-receipts-v1").unwrap();
+                std::fs::create_dir(root.join("worktree-requests-fresh")).unwrap();
+                Ok(json!({"schema":1,"status":"fresh_ready","past_outcome":"unknown"}))
+            };
+            let (host, id) = refused_host(&fake, Arc::new(recovery));
+            assert!(recovery_confirmation(&host, &id, || Ok(true)).unwrap());
+            host.recover(id.clone()).unwrap();
+            if succeed {
+                state(&host, &id, "store_ready");
+            } else {
+                wait("the recovery refusal", || {
+                    !text(&operation(&host, &id), "worktree_recovery_error").is_empty()
+                });
+            }
+            let card = host.view().into_iter().find(|card| card.id == id).unwrap();
+            if succeed {
+                assert!(card.worktree_store_ready && !card.worktree_recovery);
+                assert!(card.can_edit && !card.can_resume);
+                assert!(host.plan(&id).is_some());
+                assert!(fence.exists());
+            } else {
+                assert_eq!(card.error, creation::WORKTREE_STORE_REFUSED);
+                assert_eq!(
+                    card.worktree_recovery_error.as_deref(),
+                    Some("Synthetic SSH refusal")
+                );
+                assert!(card.worktree_recovery && !card.worktree_store_ready);
+                assert!(!card.can_resume);
+                assert!(!fence.exists());
+            }
+            assert_eq!(
+                std::fs::read(old.join("receipt.json")).unwrap(),
+                original[0]
+            );
+            assert_eq!(std::fs::read(&anchor).unwrap(), original[1]);
+            assert_eq!(
+                std::fs::metadata(&old).unwrap().modified().unwrap(),
+                times[0]
+            );
+            assert_eq!(
+                std::fs::metadata(old.join("receipt.json"))
+                    .unwrap()
+                    .modified()
+                    .unwrap(),
+                times[1]
+            );
+            assert_eq!(
+                std::fs::metadata(&anchor).unwrap().modified().unwrap(),
+                times[2]
+            );
+            assert!(host.flush_journal_for_test());
+            fake.stop(host);
+
+            let mut services = fake.services();
+            services.recovery_mac = true;
+            let reopened = CreationHost::new(fake.dir.join("creations.json"), services);
+            wait("the reopened recovery card", || {
+                reopened.view().iter().any(|card| card.id == id)
+            });
+            let card = reopened
+                .view()
+                .into_iter()
+                .find(|card| card.id == id)
+                .unwrap();
+            assert_eq!(card.state, if succeed { "store_ready" } else { "failed" });
+            assert_eq!(card.worktree_store_ready, succeed);
+            assert!(!card.can_resume);
+            fake.stop(reopened);
+        }
+    }
+
+    #[test]
+    fn receipt_recovery_failed_write_hide_and_stale_stop_keep_the_journal_readable() {
+        let fake = Fake::new();
+        let (host, id) = refused_host(
+            &fake,
+            Arc::new(|_| Ok(json!({"schema":1,"status":"fresh_ready","past_outcome":"unknown"}))),
+        );
+        let unrelated = admitted(&host, plan());
+        state(&host, &unrelated, "confirming");
+        fake.probe.fail_writes.store(1, Ordering::SeqCst);
+        host.recover(id.clone()).unwrap();
+        state(&host, &id, "storage_error");
+        let failed = operation(&host, &id);
+        assert!(flag(&failed, "worktree_store_ready"));
+        host.action(id.clone(), CreationAction::Stop).unwrap();
+        assert_eq!(operation(&host, &id), failed);
+        host.action(id.clone(), CreationAction::Hide).unwrap();
+        assert!(host.flush_journal_for_test());
+        assert!(!flag(&operation(&host, &id), "show_pending"));
+        fake.stop(host);
+
+        let mut services = fake.services();
+        services.recovery_mac = true;
+        let reopened = CreationHost::new(fake.dir.join("creations.json"), services);
+        wait("both creations after the failed recovery write", || {
+            reopened.view().iter().any(|card| card.id == id)
+                && reopened.view().iter().any(|card| card.id == unrelated)
+        });
+        let recovered = operation(&reopened, &id);
+        assert_eq!(recovered["state"], "storage_error");
+        assert!(flag(&recovered, "worktree_store_ready"));
+        assert!(!creation::can_resume(&recovered));
+        let card = reopened
+            .view()
+            .into_iter()
+            .find(|card| card.id == id)
+            .unwrap();
+        assert!(card.can_edit && card.worktree_store_ready && !card.can_resume);
+        let recipe = reopened
+            .plan(&id)
+            .expect("Recreate needs the original recipe");
+        assert_eq!(recipe["id"], id);
+        reopened.action(id.clone(), CreationAction::Resume).unwrap();
+        reopened.action(id.clone(), CreationAction::Stop).unwrap();
+        assert_eq!(operation(&reopened, &id), recovered);
+        assert_eq!(operation(&reopened, &unrelated)["state"], "recover");
+        let intact: Value =
+            serde_json::from_slice(&std::fs::read(fake.dir.join("creations.json")).unwrap())
+                .unwrap();
+        fake.stop(reopened);
+
+        for invalid in [false, true] {
+            let mut damaged = intact.clone();
+            if invalid {
+                damaged["operations"][id.as_str()]["worktree_refusal_id"] = json!("not-a-uuid");
+            } else {
+                damaged["operations"][id.as_str()]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("worktree_refusal_id");
+            }
+            let bytes = serde_json::to_vec(&damaged).unwrap();
+            std::fs::write(fake.dir.join("creations.json"), &bytes).unwrap();
+            let calls = fake.log().len();
+            let mut services = fake.services();
+            services.recovery_mac = true;
+            let host = CreationHost::new(fake.dir.join("creations.json"), services);
+            assert!(host.flush_journal_for_test());
+            assert!(host.plan(&id).is_none());
+            for action in [
+                CreationAction::Resume,
+                CreationAction::Check,
+                CreationAction::Stop,
+                CreationAction::Hide,
+                CreationAction::Show,
+            ] {
+                assert!(host.action(id.clone(), action).is_err());
+            }
+            assert_eq!(
+                std::fs::read(fake.dir.join("creations.json")).unwrap(),
+                bytes
+            );
+            assert_eq!(fake.log().len(), calls);
+            fake.stop(host);
+        }
     }
 
     #[test]
