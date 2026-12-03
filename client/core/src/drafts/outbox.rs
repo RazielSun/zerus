@@ -196,16 +196,19 @@ pub(super) fn remove_cleared_waiting(
     head: &Entry,
     remaining: &[Entry],
 ) -> Result<(), String> {
-    let queue = load(root, key)
+    let path = queue_dir(root, key);
+    let mut queue = read_manifest(&path, key)
         .map_err(|()| not_saved("queue changed"))?
         .ok_or_else(|| not_saved("queue changed"))?;
-    if head.state != State::Waiting
-        || queue.entries.first() != Some(head)
-        || queue.entries[1..] != *remaining
-    {
+    let entries = decode(&path, &queue["entries"]).ok_or_else(|| not_saved("queue changed"))?;
+    if head.state != State::Waiting || entries.first() != Some(head) || entries[1..] != *remaining {
         return Err(not_saved("queue changed"));
     }
-    save(root, key, remaining, None)
+    queue["entries"].as_array_mut().unwrap().remove(0);
+    atomic_write(&path.join("queue.json"), queue.to_string().as_bytes())?;
+    sync_directory(&path)?;
+    prune_blobs(&path, &queue_blobs(&queue));
+    Ok(())
 }
 
 fn queue_blobs(queue: &Value) -> HashSet<String> {
@@ -256,7 +259,9 @@ fn install_restored_editor(root: &Path, key: &str, queue: &Value) -> Result<(), 
         sync_directory(&editor)?;
         atomic_write(&editor.join("draft.json"), bytes.as_bytes())?;
     }
-    sync_directory(&editor)
+    sync_directory(&editor)?;
+    // The editor directory itself may have been created by this recovery.
+    sync_directory(root)
 }
 
 fn editor_digest(editor: &Path) -> Result<Option<String>, String> {
