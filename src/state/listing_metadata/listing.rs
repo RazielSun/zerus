@@ -59,29 +59,36 @@ pub(crate) fn retry(
     query: Option<&Query<'_>>,
     mut attempt: impl FnMut(Instant) -> anyhow::Result<Value>,
 ) -> anyhow::Result<Value> {
-    let started = Instant::now();
-    let until = started + Duration::from_secs(10);
-    let short_retry = Duration::from_secs(2);
-    let retry_until = started + short_retry;
+    let until = Instant::now() + Duration::from_secs(10);
+    let Some(query) = query.filter(|query| query.watch.is_none()) else {
+        return attempt(until);
+    };
+    // A continuation can wait to acquire the writer lock. Only a new listing
+    // can observe a different cut after a publication race.
+    let starts_cut = query.cursor.is_none();
     // A cold Certified store can defer the first Shared check. Start its
     // short window on first observation and keep the original outer deadline.
     let mut shared_until = None;
+    let mut last_pending = None;
     loop {
         match attempt(until) {
             Err(error)
-                if query.is_some_and(|query| !query.paged)
-                    && publication_pending(&error) =>
+                if error.is::<CanonicalWriterBusy>()
+                    || starts_cut && (publication_pending(&error) || error.is::<OverlaySourceChanged>()) =>
             {
                 let retry_before = match error.downcast_ref::<PublicationPending>() {
-                    Some(PublicationPending::Canonical(_) | PublicationPending::Rebuilding(_)) => until,
+                    Some(PublicationPending::SharedFence(_)) if query.paged => return Err(error),
                     Some(PublicationPending::SharedFence(_)) => *shared_until
-                        .get_or_insert_with(|| until.min(Instant::now() + short_retry)),
-                    _ => retry_until,
+                        .get_or_insert_with(|| until.min(Instant::now() + Duration::from_secs(2))),
+                    _ => until,
                 };
                 if !wait_for_publication(retry_before) {
                     return Err(error);
                 }
+                last_pending = Some(error);
             }
+            // A retry can spend its remaining time before reading the cut.
+            Err(error) if error.is::<ListingDeadline>() => return Err(last_pending.unwrap_or(error)),
             result => return result,
         }
     }
@@ -242,6 +249,28 @@ impl std::fmt::Display for OverlaySourceChanged {
 }
 
 impl std::error::Error for OverlaySourceChanged {}
+
+#[derive(Debug)]
+struct CanonicalWriterBusy;
+
+impl std::fmt::Display for CanonicalWriterBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Session listing is waiting for the canonical writer")
+    }
+}
+
+impl std::error::Error for CanonicalWriterBusy {}
+
+#[derive(Debug)]
+struct ListingDeadline;
+
+impl std::fmt::Display for ListingDeadline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Session listing deadline exceeded; use bounded pages")
+    }
+}
+
+impl std::error::Error for ListingDeadline {}
 
 fn watch_page_boundary(
     query: &Query<'_>,
@@ -498,11 +527,15 @@ pub(in crate::state) fn merge(
                 watch::pause("canonical-writer", None)?;
             }
         }
-        let _capture = checked(storage::lock_until(
-            &root.join(".lock"),
-            Instant::now() + Duration::from_millis(250),
-        ))?
-        .ok_or_else(|| anyhow::anyhow!("Session listing is waiting for the canonical writer"))?;
+        let mut cursor = query
+            .cursor
+            .as_deref()
+            .map(pages::Cursor::decode)
+            .transpose()?;
+        let lock_until = Instant::now() + Duration::from_millis(250);
+        let lock_until = if query.watch.is_some() { lock_until } else { lock_until.min(until) };
+        let _capture = checked(storage::lock_until(&root.join(".lock"), lock_until))?
+            .ok_or(CanonicalWriterBusy)?;
         let mut canonical = if indexed {
             None
         } else {
@@ -520,11 +553,6 @@ pub(in crate::state) fn merge(
             None if indexed => Some(pages::Reader::open_index(&root, store::Index::Certified)?),
             None => None,
         };
-        let mut cursor = query
-            .cursor
-            .as_deref()
-            .map(pages::Cursor::decode)
-            .transpose()?;
         let ((snapshot, mut names), mut live) = {
             let observation = checked(live_sessions())?;
             let rows = value["sessions"]
@@ -619,10 +647,7 @@ pub(in crate::state) fn merge(
         let mut issues_truncated = false;
         let native_until = until.min(Instant::now() + Duration::from_secs(1));
         loop {
-            anyhow::ensure!(
-                Instant::now() < until,
-                "Session listing deadline exceeded; use bounded pages"
-            );
+            anyhow::ensure!(Instant::now() < until, ListingDeadline);
             let (batch, mut next) = if let Some(reader) = &reader {
                 let limit = if query.paged { query.page_size } else { 128 };
                 let page = if query.watch.is_some() {
@@ -1021,6 +1046,66 @@ pub(in crate::state) fn merge(
             error
         }
     })
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+
+    #[test]
+    fn public_listings_retry_transient_cuts_with_one_deadline() {
+        for paged in [false, true] {
+            let query = Query { paged, ..Query::default() };
+            let mut deadline = None;
+            let mut errors = [
+                PublicationPending::Listing("Session listing changed before publication").into(),
+                OverlaySourceChanged.into(),
+                CanonicalWriterBusy.into(),
+            ].into_iter();
+            let value = retry(Some(&query), |until| {
+                if deadline.is_none() {
+                    // This first race lands after the former publication window.
+                    std::thread::sleep(Duration::from_millis(2_100));
+                }
+                assert_eq!(*deadline.get_or_insert(until), until);
+                match errors.next() {
+                    Some(error) => Err(error),
+                    None => Ok(json!({"ok": true})),
+                }
+            }).unwrap();
+            assert_eq!(value["ok"], true);
+        }
+    }
+
+    #[test]
+    fn a_continuation_waits_for_the_writer_but_refuses_a_stale_cut() {
+        let query = Query {
+            paged: true,
+            cursor: Some("fixture cursor".into()),
+            ..Query::default()
+        };
+        let stale = "Session listing is building, stale or unavailable";
+        let mut attempts = 0;
+        let error = retry(Some(&query), |_| {
+            attempts += 1;
+            if attempts == 1 {
+                Err(CanonicalWriterBusy.into())
+            } else {
+                Err(PublicationPending::Listing(stale).into())
+            }
+        }).unwrap_err();
+        assert_eq!(attempts, 2);
+        assert_eq!(error.to_string(), stale);
+    }
+
+    #[test]
+    fn an_expired_retry_reports_the_last_publication_failure() {
+        let query = Query::default();
+        let pending = "Session listing is building, stale or unavailable";
+        let mut errors = [PublicationPending::Listing(pending).into(), ListingDeadline.into()].into_iter();
+        let error = retry(Some(&query), |_| Err(errors.next().unwrap())).unwrap_err();
+        assert_eq!(error.to_string(), pending);
+    }
 }
 
 #[cfg(test)]
