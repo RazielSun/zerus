@@ -508,7 +508,9 @@ pub(in crate::state) fn merge(
         } else {
             Some(Canonical::capture(&root)?)
         };
-        drop(_capture);
+        // Hold the one canonical-writer guard through the live-sessions read.
+        // A rename that triggered this listing holds the same .lock until the
+        // listing finishes, so a second acquisition would time out.
         if indexed {
             worker::request(&root);
         }
@@ -524,19 +526,13 @@ pub(in crate::state) fn merge(
             .map(pages::Cursor::decode)
             .transpose()?;
         let ((snapshot, mut names), mut live) = {
-            let _guard = checked(storage::lock_until(
-                &root.join(".lock"),
-                Instant::now() + Duration::from_millis(250),
-            ))?
-            .ok_or_else(|| {
-                anyhow::anyhow!("Session listing is waiting for the canonical writer")
-            })?;
             let observation = checked(live_sessions())?;
             let rows = value["sessions"]
                 .as_array_mut()
                 .ok_or_else(|| anyhow::anyhow!("Invalid session listing"))?;
             (observation, std::mem::take(rows))
         };
+        drop(_capture);
         let current = |listed: &str| ids.get(listed).and_then(|id| names.get(id)).cloned();
         let held: std::collections::BTreeSet<_> = live
             .iter()
