@@ -1281,6 +1281,11 @@ class ListingIndex(unittest.TestCase):
                           created=1, updated=1, phase='interrupted', activity='idle',
                           cwd='/srv/example', base=['codex'], prompt='Public request')
             (sessions / f'{session}.json').write_text(json.dumps(record))
+        # Directly seeded bindings skip normal state initialization. Create
+        # the first listing's root entries before the worker certifies them.
+        (self.state / '.lock').touch(mode=0o600)
+        for directory in ('metadata-cache', 'telemetry'):
+            (self.state / directory).mkdir(mode=0o700)
         self.ready(timeout=60)
 
         index = self.state / 'listing-metadata/certified/index.sqlite3'
@@ -1292,21 +1297,36 @@ class ListingIndex(unittest.TestCase):
                     'FROM meta m JOIN generations g ON g.generation=m.generation WHERE m.id=1'
                 ).fetchone()
 
+        def root_stamp():
+            native = self.state.stat()
+            modified = divmod(native.st_mtime_ns, 1_000_000_000)
+            changed = divmod(native.st_ctime_ns, 1_000_000_000)
+            return [native.st_dev, native.st_ino, *modified, native.st_size, list(changed)]
+
         with (self.state / 'listing-coverage-v1/launch.lock').open('rb') as launch:
             # Only the already running worker can update the directory witness.
             fcntl.flock(launch, fcntl.LOCK_EX)
             self.assertTrue(worker_leased(self.state))
-            first = self.complete('--paged', '--page-size', '2')
+            pinned = witness()
+            self.assertIsNotNone(pinned, 'worker has no complete initial generation')
+            self.assertEqual(pinned[1:3], (1, 1), 'worker has not certified the fresh fixture')
+            initial_root = root_stamp()
+            self.assertEqual(json.loads(pinned[-1])[0], initial_root, 'root changed after certification')
+            args = ('ls', '--json', '--local', '--no-archives', '--paged', '--page-size', '2')
+            first = self.call(*args)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            first = json.loads(first.stdout)
+            self.assertEqual(first['listing_page']['generation'], pinned[1])
+            self.assertEqual(root_stamp(), initial_root, 'first page changed the certified root')
             cursor = first['listing_page']['next_cursor']
             self.assertTrue(cursor)
-            args = ('ls', '--json', '--local', '--no-archives',
-                    '--paged', '--page-size', '2', '--cursor', cursor)
+            args = (*args, '--cursor', cursor)
             initial = self.call(*args)
             self.assertEqual(initial.returncode, 0, initial.stderr)
             initial = json.loads(initial.stdout)
-            pinned = witness()
             self.assertEqual(pinned[1], initial['listing_page']['generation'])
-            self.assertTrue(pinned[2])
+            self.assertEqual(witness(), pinned, 'initial pages used different certified cuts')
+            self.assertEqual(root_stamp(), initial_root, 'initial continuation changed the certified root')
 
             old = sessions.stat()
             started = time.monotonic()
