@@ -669,6 +669,15 @@ impl ChildJob {
     fn terminate(&self) {
         let _ = self.0.terminate(1);
     }
+
+    pub(crate) fn settle(&self, timeout: Duration) -> io::Result<()> {
+        self.0.terminate(1)?;
+        if self.0.wait_empty(timeout)? {
+            Ok(())
+        } else {
+            Err(io::Error::other("SSH job still has live processes"))
+        }
+    }
 }
 /// Start `command` suspended with `flags`, put it in a job of its own
 /// (`Limits::CHILD`) and only then let it run, so that everything it starts is

@@ -1722,10 +1722,13 @@ fn peer_listing_output(
     deadline: Option<Instant>,
 ) -> Result<Output> {
     let remote = match deadline {
-        Some(deadline) => crate::remote_shell::hgs_within(config, peer, words, deadline)?,
+        Some(deadline) => crate::remote_shell::listing_within(config, peer, words, deadline)?,
         None => crate::remote_shell::hgs(config, peer, words)?,
     };
     let mut command = crate::ssh_bytes::command(&remote)?;
+    if deadline.is_some() {
+        command.args(crate::remote_shell::FLEET_SSH_OPTIONS);
+    }
     command
         .args(crate::machines::ssh_options(config, peer))
         .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=3", peer, &remote])
@@ -1739,6 +1742,9 @@ fn peer_listing_output(
 
 fn peer_json_value(peer: &str, output: Result<Output>) -> Value {
     let (error, detail) = match output {
+        Err(error) if error.code == crate::remote_shell::FLEET_CLEANUP_UNVERIFIED => {
+            ("cleanup_unverified", error.message)
+        }
         Ok(out) if out.status.success() && !out.stdout.is_empty() => {
             match serde_json::from_slice::<Value>(&out.stdout) {
                 Ok(value) if value.is_object() => return value,
@@ -3278,7 +3284,9 @@ fn fleet_list<T>(
                 std::thread::Builder::new().spawn_scoped(scope, move || {
                     let output = peer_listing_output(config, peer, words, Some(deadline));
                     let elapsed = started.elapsed();
-                    if elapsed >= FLEET_PEER_BUDGET {
+                    if elapsed >= FLEET_PEER_BUDGET
+                        && !matches!(&output, Err(error) if error.code == crate::remote_shell::FLEET_CLEANUP_UNVERIFIED)
+                    {
                         PeerListing::TimedOut(elapsed.as_millis())
                     } else {
                         PeerListing::Finished(output)
@@ -3397,6 +3405,11 @@ fn list(config: &Config, args: &[String], global_dry: bool) -> Result<i32> {
                 println!("{}", String::from_utf8_lossy(&out.stdout).trim_end_matches('\n'));
             }
             PeerListing::TimedOut(elapsed) => println!("  timed out ({elapsed} ms)"),
+            PeerListing::Finished(Err(error))
+                if error.code == crate::remote_shell::FLEET_CLEANUP_UNVERIFIED =>
+            {
+                println!("  {}", error.message);
+            }
             PeerListing::Finished(_) => println!("  offline"),
         }
     }

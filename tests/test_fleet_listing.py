@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -18,11 +19,19 @@ FAKE_SSH = """#!/usr/bin/env python3
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 
 root = Path(os.environ["FLEET_FIXTURE"])
 host, command = sys.argv[-2:]
+probe = "hgs-remote-v2|" in command
+if (host, probe) in (("leaky-discovery", True), ("leaky-fetch", False)):
+    # The helper is outside SSH's process group and holds both output pipes.
+    helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"],
+                              start_new_session=True)
+    birth = Path(f"/proc/{helper.pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+    (root / f"{host}-helper").write_text(f"{helper.pid} {birth}")
 if "hgs-remote-v2|" in command:
     if host == "unreachable":
         time.sleep(2.4)
@@ -144,6 +153,41 @@ class FleetListing(unittest.TestCase):
                 self.assertGreaterEqual(row["elapsed_ms"], 1750)
                 self.assertLess(row["elapsed_ms"], 2400)
                 self.assertEqual(row["sessions"], [])
+
+    def test_deadline_reaps_independent_helpers_in_discovery_and_fetch(self):
+        hosts = ("leaky-discovery", "leaky-fetch")
+        self.env["HGS_PEERS"] = " ".join(hosts)
+        # A separate, pre-existing native process is outside either invocation.
+        with subprocess.Popen(["sleep", "10"], start_new_session=True) as shared:
+            try:
+                # This control isolates SSH custody from the local overlap gate.
+                self.env["PATH"] = os.environ["PATH"]
+                started = time.monotonic()
+                _, *peers = json.loads(self.hgs("ls", "--json"))
+                self.assertLess(time.monotonic() - started, 2.4)
+                self.assertIsNone(shared.poll())
+                for alias, row in zip(hosts, peers, strict=True):
+                    with self.subTest(peer=alias):
+                        self.assertEqual((row["host"], row["error"]), (alias, "timed_out"))
+                        pid, _ = (self.root / f"{alias}-helper").read_text().split()
+                        self.assertFalse(Path(f"/proc/{pid}").exists(),
+                                         "SSH's independent helper survived the return")
+            finally:
+                shared.kill()
+                for alias in hosts:
+                    marker = self.root / f"{alias}-helper"
+                    if marker.is_file():
+                        pid, birth = marker.read_text().split()
+                        try:
+                            pin = os.pidfd_open(int(pid))
+                            try:
+                                stat = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1]
+                                if stat.split()[19] == birth:
+                                    signal.pidfd_send_signal(pin, signal.SIGKILL)
+                            finally:
+                                os.close(pin)
+                        except (FileNotFoundError, ProcessLookupError):
+                            pass
 
 
 if __name__ == "__main__":

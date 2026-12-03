@@ -9301,7 +9301,9 @@ Fleet `hgs ls` and `hgs ls --json` read peers alongside the local snapshot.
 Shell discovery and listing share a deadline of about two seconds. A peer
 that misses it appears under its configured alias as timed out, with the
 elapsed time (JSON: `error: "timed_out"` and `elapsed_ms`). The local snapshot
-and listings from peers that answered remain in the output.
+and listings from peers that answered remain in the output. Fleet SSH uses
+configured multiplex sockets in client mode, so any shared master predates
+the fleet read.
 
 <a id="bounded-ordinary-listing"></a>
 
