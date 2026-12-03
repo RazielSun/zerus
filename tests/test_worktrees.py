@@ -560,11 +560,25 @@ class Cleanup(Repository,unittest.TestCase):
         lost=self.linked('lost');self.git('-C',str(lost),'checkout','-q','--detach');self.commit(lost,'only here')
         kept=self.linked('kept');self.git('-C',str(kept),'checkout','-q','--detach','main')
         for path in (locked,parent,nested,busy,bound,deep,archived,lost,kept):self.age(path)
-        # Raw fixture files have no verified compact coverage yet. Review must
-        # stay conservative until an ordinary archive read reconciles them.
+        # Raw fixture files have no verified compact coverage yet. An archive
+        # read requests detached publication, which may take more than one read.
         cold=self.row(archived,self.review())
         self.assertIn('archives_unavailable',codes(cold['notes']))
-        page=subprocess.run([str(HGS),'archives','--json'],input='{"limit":1}',env=self.env,text=True,capture_output=True,timeout=20)
+        pending = 'hgs: Archive catalog coverage is incomplete; metadata is updating; retry the archive'
+        wait_seconds = 10
+        deadline = time.monotonic() + wait_seconds
+        timeout_message = f'Archive catalog publication did not complete within {wait_seconds} seconds'
+        try:
+            while (remaining := deadline - time.monotonic()) > 0:
+                page = subprocess.run([str(HGS), 'archives', '--json'], input='{"limit":1}',
+                                      env=self.env, text=True, capture_output=True, timeout=remaining)
+                if (page.returncode, page.stdout, page.stderr.strip()) != (1, '', pending):
+                    break
+                time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+            else:
+                self.fail(timeout_message)
+        except subprocess.TimeoutExpired as error:
+            raise self.failureException(timeout_message) from error
         self.assertEqual(page.returncode,0,page.stdout+page.stderr)
         data=self.review()
         row=self.row(locked,data);self.assertEqual(codes(row['reasons']),['locked']);self.assertIn('in use',row['reasons'][0]['message'])
