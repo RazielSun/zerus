@@ -11,7 +11,7 @@ const LEGACY_WINDOW: Duration = Duration::from_secs(1);
 pub(in crate::state) struct Handoff {
     path: PathBuf,
     _guard: storage::Guard,
-    _legacy_guard: Option<storage::Guard>,
+    _legacy_guards: Vec<storage::Guard>,
     attempt: Option<Attempt>,
 }
 
@@ -47,17 +47,17 @@ impl Handoff {
         let mut attempt = attempt_bytes(&path)?
             .map(|bytes| decode_attempt(&bytes))
             .transpose()?;
-        let mut legacy_guard = None;
+        let mut legacy_guards = Vec::new();
         if attempt.is_none() {
             // The parents of the new journal must also survive an admitted launch.
             crate::platform::sync_dir(&root()).map_err(|error| error.to_string())?;
             crate::platform::sync_dir(&directory).map_err(|error| error.to_string())?;
-            if let Some((old, exclusion)) = legacy_attempt(&directory, run, conversation)
-                .map_err(|reason| format!("Switch pending: {reason}. Nothing will be repeated automatically."))?
-            {
+            let (legacy, exclusions) = legacy_attempt(&directory, run, conversation)
+                .map_err(|reason| format!("Switch pending: {reason}. Nothing will be repeated automatically."))?;
+            legacy_guards = exclusions;
+            if let Some(old) = legacy {
                 old.save(&path).map_err(|error| old.pending(&error))?;
                 attempt = Some(old);
-                legacy_guard = Some(exclusion);
             }
         }
         if let Some(attempt) = &attempt {
@@ -70,7 +70,7 @@ impl Handoff {
                 )));
             }
         }
-        Ok(Self { path, _guard: guard, _legacy_guard: legacy_guard, attempt })
+        Ok(Self { path, _guard: guard, _legacy_guards: legacy_guards, attempt })
     }
 
     pub(super) fn existing(&mut self, intent: &Value, scoped: bool) -> Result<bool> {
@@ -235,7 +235,7 @@ fn decode_attempt(bytes: &[u8]) -> Result<Attempt> {
 
 fn legacy_attempt(
     directory: &Path, run: &str, conversation: &str,
-) -> Result<Option<(Attempt, storage::Guard)>> {
+) -> Result<(Option<Attempt>, Vec<storage::Guard>)> {
     let until = Instant::now() + LEGACY_WINDOW;
     let directory = crate::platform::canonical(directory).map_err(|error| error.to_string())?;
     let check_time = || if Instant::now() >= until {
@@ -244,14 +244,28 @@ fn legacy_attempt(
     let modified = || fs::metadata(&directory)
         .and_then(|meta| meta.modified())
         .map_err(|error| error.to_string());
+    let exclude = |path: &Path| storage::existing_lock_until(path, until)?
+        .ok_or_else(|| "legacy Switch attempt lookup timed out".to_owned());
     let before = modified()?;
     let mut found = None;
+    let mut guards = Vec::new();
     for (count, entry) in fs::read_dir(&directory).map_err(|error| error.to_string())?.enumerate() {
         check_time()?;
         if count >= LEGACY_ENTRIES {
             return Err("legacy Switch attempt lookup exceeded its entry limit".into());
         }
         let path = entry.map_err(|error| error.to_string())?.path();
+        if path.extension().is_some_and(|extension| extension == "lock") {
+            // Until the writer publishes, the lock's key cannot tell us which
+            // source it protects. Hold unpublished exclusions through launch.
+            if !legacy_journal_present(&path)? {
+                guards.push(exclude(&path)?);
+                if legacy_journal_present(&path)? {
+                    return Err("legacy Switch attempt changed during lookup".into());
+                }
+            }
+            continue;
+        }
         if path.extension().is_none_or(|extension| extension != "json") {
             continue;
         }
@@ -274,18 +288,25 @@ fn legacy_attempt(
     // Older writers publish under their own lock. Verify the selected file
     // under that lock and refuse a directory that changed during the scan.
     let selected = if let Some((path, bytes, attempt)) = found {
-        let guard = storage::existing_lock_until(&path.with_extension("lock"), until)?
-            .ok_or("legacy Switch attempt lookup timed out")?;
+        guards.push(exclude(&path.with_extension("lock"))?);
         if attempt_bytes(&path)?.as_ref() != Some(&bytes) {
             return Err("legacy Switch attempt changed during lookup".into());
         }
-        Some((attempt, guard))
+        Some(attempt)
     } else { None };
     if modified()? != before {
         return Err("legacy Switch attempts changed during lookup".into());
     }
     check_time()?;
-    Ok(selected)
+    Ok((selected, guards))
+}
+
+fn legacy_journal_present(lock: &Path) -> Result<bool> {
+    match fs::symlink_metadata(lock.with_extension("json")) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 impl Proof {

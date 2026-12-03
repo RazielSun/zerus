@@ -1252,8 +1252,8 @@ class NativeCodexStartup(StartupFixture):
 
 @unittest.skipUnless(sys.platform == 'linux', 'uses the Linux Codex Switch observer')
 class NativeCodexArchiveSwitch(StartupFixture):
-    def switch_source(self, name, source, tag):
-        argv = [str(test_pause.HGS), 'switch', name, '--agent', 'codex', '--account', 'next', '-n', tag]
+    def switch_source(self, name, source, tag, *, account='next'):
+        argv = [str(test_pause.HGS), 'switch', name, '--agent', 'codex', '--account', account, '-n', tag]
         if source is not None:
             argv += ['--expected-run-id', source['run_id'],
                      '--expected-conversation-id', source['conversation_id']]
@@ -1264,11 +1264,13 @@ class NativeCodexArchiveSwitch(StartupFixture):
         [path] = list((directory / 'by-run').glob('*.json')) or list(directory.glob('*.json'))
         return path
 
-    def legacy_journal(self, attempt):
-        source = attempt['source']
+    def legacy_switch_path(self, source):
         identity = [source['name'], source['run_id'], source['conversation_id']]
         key = hashlib.sha256(json.dumps(identity, separators=(',', ':')).encode()).hexdigest()
-        path = self.root / 'state/switch-handoffs' / (key + '.json')
+        return self.root / 'state/switch-handoffs' / (key + '.json')
+
+    def legacy_journal(self, attempt):
+        path = self.legacy_switch_path(attempt['source'])
         path.write_text(json.dumps(attempt))
         path.with_suffix('.lock').touch(mode=0o600)
         return path
@@ -1560,6 +1562,35 @@ exec {tmux} "$@"
             result = self.switch_source(renamed, source, 'second-target')
         self.assert_no_duplicate_switch(result, 'legacy Switch attempt lookup timed out',
                                         renamed, source, staged)
+
+    def test_legacy_writer_before_publication_refuses_a_new_launch(self):
+        import fcntl
+
+        NativeCodexStartup.test_explicit_native_hook_trust_then_first_turn(self)
+        source = self.binding(self.name)
+        for account in ('next', 'older'):
+            self.hgs('account', 'add', account, '--provider', 'codex')
+            (self.root / 'cfg/accounts' / account / 'config.toml').write_bytes(
+                (self.native_home / 'config.toml').read_bytes())
+        path = self.legacy_switch_path(source)
+        path.parent.mkdir()
+        lock = path.with_suffix('.lock')
+        lock.touch(mode=0o600)
+        # Older hgs holds this exclusion before it publishes any attempt.
+        with lock.open('rb') as exclusion:
+            fcntl.flock(exclusion, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertFalse(path.exists())
+            result = self.switch_source(self.name, source, 'second-target')
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn('Switch pending: legacy Switch attempt lookup timed out', result.stderr)
+            self.assertEqual(self.t('list-sessions', '-F', '#{session_name}').splitlines(), [self.name])
+            self.assertFalse(list((path.parent / 'by-run').glob('*.json')))
+        result = self.switch_source(self.name, source, 'first-target', account='older')
+        self.assertEqual(result.returncode, 75, result.stdout + result.stderr)
+        self.assertCountEqual(self.t('list-sessions', '-F', '#{session_name}').splitlines(),
+                              [self.name, 'codex/p/first-target'])
+        self.assertEqual(self.binding(self.name), source)
+        self.assertFalse(list((self.root / 'state/archives').glob('*.json')))
 
     def test_retired_label_reuse_allows_a_fresh_switch_to_a_free_name(self):
         self.archive_switch('exit', 'retired')

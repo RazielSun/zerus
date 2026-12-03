@@ -3719,7 +3719,8 @@ the renamed label reports that attempt without starting another target.
 If there is no record under the new key, Switch checks the old label-keyed
 records within a time and entry limit. It saves a single exact match under
 the new key before proceeding. A partial match, ambiguity or incomplete
-lookup leaves Switch pending.
+lookup leaves Switch pending. An older writer can hold an exclusion before
+publishing its record. While that exclusion is held, Switch stays pending.
 Another session can reuse a retired target's label. A fresh Switch to an
 available name leaves that session alone and still checks the retired
 target's recorded identity.
