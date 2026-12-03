@@ -65,6 +65,33 @@ std::thread_local! {
     pub(super) static AFTER_BUILDER_OPEN: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
 }
 
+// The reader's cumulative lock deadline. busy_handler takes a function pointer,
+// so the shared deadline lives here and the callback reads it on every busy tick.
+std::thread_local! {
+    static READER_DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    static READER_BUSY_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn busy_until(_: i32) -> bool {
+    READER_DEADLINE.with(|d| {
+        let Some(until) = d.get() else {
+            return false;
+        };
+        let remaining = until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        READER_BUSY_CALLS.with(|calls| calls.set(calls.get() + 1));
+        std::thread::sleep(Duration::from_millis(10).min(remaining));
+        true
+    })
+}
+
+#[cfg(all(test, unix))]
+pub(super) fn reader_busy_calls() -> u64 {
+    READER_BUSY_CALLS.with(|calls| calls.get())
+}
+
 fn fail(error: impl std::fmt::Display) -> String {
     format!("{INCOMPLETE}: {error}")
 }
@@ -90,6 +117,16 @@ fn meta(db: &Connection, key: &str) -> IndexResult<String> {
         [key],
         |row| row.get(0),
     ))
+    .map_err(|error| match &error {
+        // A cold catalog has no schema yet: the reader must report the same
+        // incomplete coverage as a missing row, never a hard SQL error.
+        IndexError::Sqlite(_, rusqlite::Error::SqliteFailure(_, Some(message)))
+            if message.starts_with("no such table") =>
+        {
+            IndexError::Other(INCOMPLETE.into())
+        }
+        _ => error,
+    })
 }
 fn put_meta(db: &Connection, key: &str, value: &str) -> Result<()> {
     sql(db.execute(
@@ -165,7 +202,18 @@ fn open_in(state: Arc<RootPin>, writable: bool, until: Instant) -> IndexResult<C
     );
     state.verify()?;
     let db = sql(opened)?;
-    sql(db.busy_timeout(Duration::ZERO))?;
+    if writable {
+        // The writer fails fast so a concurrent rebuild is detected instead of
+        // blocking on itself.
+        sql(db.busy_timeout(Duration::ZERO))?;
+    } else {
+        // Readers wait out the brief SQLite exclusive window, but the deadline
+        // is cumulative: the busy_handler stops at the single `until` across
+        // the reader's several lock acquisitions instead of re-applying a fresh
+        // timeout to each statement.
+        READER_DEADLINE.with(|d| d.set(Some(until)));
+        sql(db.busy_handler(Some(busy_until)))?;
+    }
     db.progress_handler(
         1000,
         Some(move || {
