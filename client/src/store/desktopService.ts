@@ -1,4 +1,4 @@
-import { createEffect, createRoot, createSignal, on } from "solid-js";
+import { batch, createEffect, createRoot, createSignal, on } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import type { DesktopService, NotificationOwnership, ModeReview, FirstChoiceOffer } from "../types";
 import { tr } from "../i18n";
@@ -6,6 +6,7 @@ import { tr } from "../i18n";
 /** Presence of this projection is the startup mode. It never grants writer authority. */
 export function createDesktopService() {
   const [state, setState] = createSignal<DesktopService>();
+  const [localCatalogDelayed, setLocalCatalogDelayed] = createSignal(false);
   let localReadReady: (() => void) | undefined, announced: string | undefined;
   const notifyLocalReadReady = (next: DesktopService | undefined) => {
     const capture = next?.retained_source_import?.local_read_capture;
@@ -17,7 +18,14 @@ export function createDesktopService() {
     }
   };
   return {
-    state, apply: (next: DesktopService) => { setState(next); notifyLocalReadReady(next); },
+    state, localCatalogDelayed,
+    apply: (next: DesktopService) => {
+      batch(() => {
+        setState(next);
+        setLocalCatalogDelayed(next.connected && next.local_catalog_delayed === true);
+      });
+      notifyLocalReadReady(next);
+    },
     enabled: () => state() !== undefined,
     ready: (component: string) => !!state()?.connected && state()?.background[component]?.ready === true,
     /** One bounded presentation reload after the actual native model is ready. */

@@ -288,6 +288,7 @@ export interface DesktopService {
     code: string;
   };
   connected: boolean;
+  local_catalog_delayed?: boolean;
   reconnecting?: boolean;
   epoch: string | null;
   generation: number | null;

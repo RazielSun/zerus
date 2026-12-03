@@ -14,7 +14,7 @@ import { parentBadgeText,
   SessionCard, ChildCard, CompactCard, ContainerCard, teamSummary, AgentBadge, StatusBadge, badgeKind, statusCaption, stripCaption,
   emphasis, childStatus, captionText, openCodeAvailabilityCaption, refusalCaption, gitTooltip, paletteIndex, folderOf, ProviderGlyph,
 } from "./SessionCard";
-import { agentKind, catalog, computerFresh, computerOffline } from "../../store/catalog";
+import { agentKind, catalog, computerConnected, computerFresh, computerOffline } from "../../store/catalog";
 import { servicePausedEmpty } from "../components/DesktopServiceStatus";
 import { CleanupReviewButton } from "../screens/CleanupChip";
 import { visibleUnreadReply } from "../../store/attention";
@@ -1218,7 +1218,7 @@ function StripTile(props: { row: Extract<Row, { type: "card" }>; list: RowSource
         <span class="st-top">
           <span class="st-status">
             <StatusBadge kind={kind()} caption="" iconOnly />
-            <Show when={visibleUnreadReply(s(), computerFresh(s().computer)) && (s().status === "working" || s().status === "attention" || s().draft)}><i class="st-unread" classList={{ muted: !!s().muted }} /></Show>
+            <Show when={visibleUnreadReply(s(), computerConnected(s().computer)) && (s().status === "working" || s().status === "attention" || s().draft)}><i class="st-unread" classList={{ muted: !!s().muted }} /></Show>
           </span>
           <Show when={s().muted}><Icon name="mute" size={14} class="st-mute" /></Show>
           <FavoriteMark session={s()} />

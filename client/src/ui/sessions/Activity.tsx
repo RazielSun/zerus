@@ -29,7 +29,7 @@ import { ToolRow, TOOL_OUTPUT, outputKey, type ProcessLinks } from "./ToolEvents
 import { processes, processViewKey, recordedProcess } from "../../store/processes";
 import { selected, toast, contentScale, subagentOpen, setSubagentOpen, setMenu, setDetailTab, takeLatestRequest, type MenuEntry } from "../../store/ui";
 import { activity, processesTarget } from "../../store/session";
-import { orderedRows } from "../../store/catalog";
+import { localCatalogDelayed, orderedRows } from "../../store/catalog";
 import { flag, num, setSetting } from "../../store/settings";
 import type { ActivitySource, AttachmentScope } from "../../store/activitySource";
 import { composer, draftKey } from "../../store/composer";
@@ -871,6 +871,7 @@ export function paneStates(source: ActivitySource, s: Session | undefined) {
     attention: live === "attention",
     error: live === "error",
     offline: live === "offline",
+    listDelayed: !!s && !!live && live !== "ended" && live !== "offline" && localCatalogDelayed(s.computer),
     /** "This session left the list; its Activity stopped here." */
     ended: source.ended(),
     /** Why the last read failed, as a notice: read-only sources only (the live pane never showed its follow error). */
@@ -1582,6 +1583,9 @@ export function ActivityView(props: { source?: ActivitySource }) {
             </Show>
             <Show when={states().offline}>
               <div class="notice warn"><Icon name="wifi-off" size={14} /><div><b>{tr("%1 is offline.", s()?.machine ?? "")}</b> {tr("This is the last activity received. It updates again when the machine reconnects.")}</div></div>
+            </Show>
+            <Show when={states().listDelayed}>
+              <div class="notice" role="status">{tr("List update delayed")}</div>
             </Show>
             <Show when={states().ended}>
               <div class="notice"><Icon name="archive" size={14} /><div>{tr("This session left the list; its Activity stopped here.")}</div></div>

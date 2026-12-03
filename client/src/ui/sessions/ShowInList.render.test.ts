@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 import type { Session } from "./types";
-import type { ArchivePage, GroupingOut, ViewRow } from "../../types";
+import type { ArchivePage, DesktopService, GroupingOut, ViewRow } from "../../types";
 import teamFixture from "./fixtures/agent-team-views.json";
 
 const fixture = vi.hoisted(() => ({
@@ -43,8 +43,9 @@ import { parentEntries } from "./session-extra-entries";
 import { setParentDialog } from "../../store/parentLinks";
 import { installUiLanguage, uiLanguage } from "../../i18n";
 import { SessionList } from "./SessionList";
-import { listRows, setHiddenFormerParentKey, type Row } from "./model";
+import { filterCounts, listRows, setHiddenFormerParentKey, type Row } from "./model";
 import { applyBatch, catalog, toSession } from "../../store/catalog";
+import { desktopService } from "../../store/desktopService";
 import { applyGrouping, grouping } from "../../store/organization";
 import { applyMachines } from "../../store/machines";
 import { teams } from "../../store/teams";
@@ -340,4 +341,90 @@ it("uses the reviewed Russian labels for supervision and the two project choices
     setCompactRows(key(2), false);
     await setSetting("workspace/language", "en", { persist: false });
   }
+});
+
+describe("local catalog delay in the mounted Sessions list", () => {
+  function heartbeat(revision: number, delayed = false, connected = true) {
+    const attention_counts = {
+      revision: String(revision), epoch: "fixture", scope: "shared_host_state" as const, display_only: true as const,
+      authority: false as const, local_marks_included: false as const,
+      aggregate: { complete: true, total: 1, attention: 0, known_total: 1, known_attention: 0 }, computers: [],
+    };
+    desktopService.apply({
+      connected, epoch: "fixture", generation: 1, background: {}, local_catalog_delayed: delayed,
+      attention_counts, automatic_approvals: null, details_available: true, code: "",
+    } satisfies DesktopService);
+  }
+  afterEach(() => heartbeat(0, false, false));
+
+  it("uses the connection for card and project unread badges during local catalog delay", async () => {
+    const pending = row(43, { status: "background", background: 1, activity: "idle", reply_id: "reply-43",
+      shared_read: true, unread_candidate: false, needs_attention: false });
+    const update = (row: ViewRow) => applyBatch({ ...emptyBatch(), upserts: [{ computer: "", key: "run:locate-43", row }] });
+    const expectReply = (visible: boolean) => {
+      expect(catalog.rows[key(43)]).toMatchObject({
+        runId: "locate-43", conversationId: "conversation-43", replyId: "reply-43", unreadReply: true,
+      });
+      const card = shownRow(key(43))?.querySelector(".scard");
+      expect(card).toBeTruthy();
+      expect.soft(card?.getAttribute("data-emphasis") === "unread").toBe(visible);
+      expect.soft(listRows().find((item) => item.type === "header" && item.project === "alpha")).toMatchObject({ unread: visible ? 1 : 0 });
+      expect.soft(!!host.querySelector(".group-band .gb-count.hot")).toBe(visible);
+    };
+    put([pending]);
+    heartbeat(1);
+    mount(); await flush();
+    expectReply(false);
+
+    heartbeat(1, true);
+    await flush();
+    expectReply(false);
+
+    update({ ...pending, status: "ready", background: 0, unread_candidate: true });
+    await flush();
+    expectReply(true);
+
+    update(pending);
+    heartbeat(1, false, false);
+    applyBatch({ ...emptyBatch(), computers: [{ computer: "", status: "reconnecting", attempt: 0 }] });
+    await flush();
+    expectReply(true);
+  });
+
+  it.each([false, true])("keeps the mounted projection on a count-only heartbeat (delayed: %s)", async (delayed) => {
+    put([row(41, { status: "working", activity: "busy" })]);
+    heartbeat(1, delayed);
+    mount(); await flush();
+    const rows = listRows(), counts = filterCounts(), node = shownRow(key(41));
+    expect(node).toBeDefined();
+
+    heartbeat(2, delayed);
+    await flush();
+    expect(listRows()).toBe(rows);
+    expect(filterCounts()).toBe(counts);
+    expect(shownRow(key(41))).toBe(node);
+  });
+
+  it.each(["working", "background"])("keeps a %s row in Active during a list delay and drops it on disconnect", async (status) => {
+    put([row(42, { status, activity: status === "working" ? "busy" : "idle" })]);
+    heartbeat(1);
+    setStateFilter("active");
+    mount(); await flush();
+    expect(shownRow(key(42))).toBeDefined();
+
+    heartbeat(2, true);
+    await flush();
+    expect(shownRow(key(42))).toBeDefined();
+    expect(filterCounts().active).toBe(1);
+
+    heartbeat(3);
+    await flush();
+    expect(shownRow(key(42))).toBeDefined();
+
+    heartbeat(4, false, false);
+    applyBatch({ ...emptyBatch(), computers: [{ computer: "", status: "reconnecting", attempt: 0 }] });
+    await flush();
+    expect(shownRow(key(42))).toBeUndefined();
+    expect(filterCounts().active).toBe(0);
+  });
 });

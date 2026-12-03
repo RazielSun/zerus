@@ -1139,6 +1139,7 @@
   "Lines added": "Добавлено строк",
   "Lines removed": "Удалено строк",
   "Linked worktree %1": "Связанное рабочее дерево %1",
+  "List update delayed": "Обновление списка задерживается",
   "Live metrics need a complete phase snapshot.": "Для метрик опубликованной фазы нужен её полный снимок.",
   "Live sessions shown (%1)": "Сессии, работающие по данным списка (%1)",
   "Live video preview": "Предпросмотр видео",

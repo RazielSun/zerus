@@ -9,6 +9,7 @@ vi.hoisted(() => {
 const mocks = vi.hoisted(() => ({ online: vi.fn() }));
 vi.mock("../../store/catalog", async (orig) => ({
   ...(await orig<object>()),
+  computerConnected: mocks.online,
   computerFresh: mocks.online,
   computerOffline: (computer: string) => !mocks.online(computer),
 }));

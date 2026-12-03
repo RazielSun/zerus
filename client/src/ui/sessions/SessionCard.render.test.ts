@@ -33,7 +33,7 @@ beforeAll(async () => {
       },
       load(id) {
         if (id === stores) return `export const state = {online: true};
-          export const computerFresh = () => state.online, computerOffline = () => !state.online;
+          export const computerConnected = () => state.online, computerFresh = () => state.online, computerOffline = () => !state.online;
           export const now = () => 0, settings = {};`;
         if (id === marks) return `export const sessionMark = (s) => s.accountId === "claude-a1"
           ? {key: "work", label: "Work", letter: "W", emoji: "", glyph: "W", isEmoji: false, color: "#2b97ff", ink: "#10151b", provider: "claude", machine: "arch"}

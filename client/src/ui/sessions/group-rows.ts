@@ -62,8 +62,10 @@ export interface ListInput {
   members: Map<string, Session[]>;
   /** The state, machine and search filters. */
   visible: (s: Session) => boolean;
-  /** The window's online state of a row's computer (Qt's `entry.online`). */
+  /** Whether the catalog observations for a row are current. */
   online: (s: Session) => boolean;
+  /** The connection for unread reply presentation. */
+  connected?: (s: Session) => boolean;
   /** The project filter's project ids; empty is every project. */
   projects: readonly string[];
   expanded: (key: string) => boolean;
@@ -369,7 +371,7 @@ export function groupRows(input: ListInput): Row[] {
       const up = input.online(s);
       if (countedHeaderAttention(s, up)) attention++;
       // An offline computer's unread replies count too (visibleUnreadReply, HgsClient.h:104-105).
-      if (!quietAttention(s) && visibleUnreadReply(s, up)) unread++;
+      if (!quietAttention(s) && visibleUnreadReply(s, input.connected?.(s) ?? up)) unread++;
       if (isWorking(s, up)) working++;
     }
     out.push({ type: "header", id: `h:${h.id}`, project: h.id, name: h.name, color: h.color, palette: h.palette,
