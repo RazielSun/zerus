@@ -236,6 +236,19 @@ describe("OpenCode inbox messages (ActivityView.cpp:1036-1038, 1072-1087; zerus-
       inbox: { state: "queued", messageId: "msg_queued01", run: "run-1", conversation: "conv-1", removable: false } });
   });
 
+  it("keeps native enqueue time through reconciliation, reopen and projection restart", () => {
+    const event = { ...row("queued"), queued_at: 1795684020 };
+    const projection = createTranscriptProjection();
+    const read = () => (projection.build([event], summary) as ActivityItem[])[0].at;
+    const initial = read();
+    expect(initial).not.toBe("Queue time unavailable");
+    expect(read()).toBe(initial);
+    projection.reset();
+    expect(read()).toBe(initial);
+    const restarted = createTranscriptProjection();
+    expect((restarted.build([event], summary) as ActivityItem[])[0].at).toBe(initial);
+  });
+
   it("a message not delivered after Stop is stamped and removable only while the session offers it", () => {
     const [item] = buildTranscript([row("not_delivered")], summary) as ActivityItem[];
     expect(item).toMatchObject({ receipt: "Not delivered",
