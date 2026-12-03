@@ -335,7 +335,7 @@ impl Reader {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         if repair::gap_stamp(&current)? != gap
-            || !repair::directories_match_without_rename(&dirs, &current)?
+            || !repair::directories_match_without_rename(&dirs, &self.0)?
         {
             return Ok(false);
         }

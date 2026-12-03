@@ -59,18 +59,30 @@ pub(super) fn directories(store: &Store) -> anyhow::Result<String> {
 /// existing name. In that case confirm the roster of the affected namespaces.
 pub(super) fn directories_match(store: &Store, recorded: &str) -> anyhow::Result<bool> {
     let current = directories(store)?;
-    recorded_membership_matches(store, recorded, &current)
+    recorded_membership_matches(store, recorded, &current, false)
 }
 
-fn recorded_membership_matches(store: &Store, recorded: &str, current: &str) -> anyhow::Result<bool> {
-    if current == recorded || store.index != store::Index::Certified {
+fn recorded_membership_matches(
+    store: &Store,
+    recorded: &str,
+    current: &str,
+    ignore_rename: bool,
+) -> anyhow::Result<bool> {
+    if current == recorded || (!ignore_rename && store.index != store::Index::Certified) {
         return Ok(current == recorded);
     }
     let before: Vec<Value> = serde_json::from_str(recorded)?;
     let after: Vec<Value> = serde_json::from_str(current)?;
     let folders = storage::BINDING_DIRS.len();
     let count = folders + CONTROL_DIRS.len();
-    if before.len() != count || after.len() != count || before[folders..] != after[folders..] {
+    let controls = folders + usize::from(ignore_rename);
+    if before.len() != count || after.len() != count || before[controls..] != after[controls..] {
+        return Ok(false);
+    }
+    if before[..folders] == after[..folders] {
+        return Ok(true);
+    }
+    if store.index != store::Index::Certified {
         return Ok(false);
     }
     let until = Instant::now() + Duration::from_millis(250);
@@ -229,19 +241,12 @@ pub(super) fn rename_writer_active(root: &Path) -> anyhow::Result<Option<Pending
 
 pub(super) fn directories_match_without_rename(
     pinned: &str,
-    current: &Store,
+    store: &Store,
 ) -> anyhow::Result<bool> {
-    let pinned: Vec<Value> = serde_json::from_str(pinned)?;
-    let current: Vec<Value> = serde_json::from_str(&directories(current)?)?;
-    let rename = storage::BINDING_DIRS.len();
-    let expected = rename + CONTROL_DIRS.len();
-    Ok(pinned.len() == expected
-        && current.len() == expected
-        && pinned
-            .iter()
-            .zip(&current)
-            .enumerate()
-            .all(|(index, (before, after))| index == rename || before == after))
+    // The caller has verified the active rename. Keep the same bounded roster
+    // check for every binding namespace against its pinned read transaction.
+    let current = directories(store)?;
+    recorded_membership_matches(store, pinned, &current, true)
 }
 
 fn directory_stamps(root: &Directory, include_change_time: bool) -> anyhow::Result<String> {
@@ -904,7 +909,7 @@ impl Background {
                     || store.active_cut()?.is_some_and(|cut| store.covers(&cut)));
             if let (true, Some((true, dirs, gap))) = (idle_cut, current.as_ref()) {
                 if let Some(observed) = directories(&store).ok().filter(|observed| {
-                    recorded_membership_matches(&store, dirs, observed).unwrap_or(false)
+                    recorded_membership_matches(&store, dirs, observed, false).unwrap_or(false)
                         && gap_stamp(&store).ok().as_ref() == Some(gap)
                 }) {
                     // Retain the certified cut after metadata-only changes.
