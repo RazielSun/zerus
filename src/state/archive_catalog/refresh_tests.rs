@@ -32,6 +32,11 @@ fn a_cold_catalog_leaves_archive_body_reads_to_background_work() {
 }
 
 #[test]
+fn a_schema_less_catalog_file_reads_as_incomplete_coverage() {
+    probe("cold-schema");
+}
+
+#[test]
 fn a_replacement_archive_is_read_once_for_search_and_reference_metadata() {
     probe("replacement");
 }
@@ -483,6 +488,26 @@ fn isolated_catalog_probe() {
         fs::rename(&retained, &path).unwrap();
         assert!(refused, "a descendant symlink was followed: {case}");
         assert!(linked, "a descendant symlink was removed: {case}");
+    } else if case == "cold-schema" {
+        // The catalog file exists before the worker created its schema: the
+        // reader reaches meta() and must report incomplete coverage, not
+        // "no such table".
+        let path = root().join("archive-catalog-v1.sqlite3");
+        fs::write(&path, b"").unwrap();
+        let result = catalog();
+        assert_eq!(
+            work(),
+            (0, 0),
+            "a schema-less cold request rebuilt the archive catalog inline"
+        );
+        let error = match result {
+            Ok(_) => panic!("a schema-less cold read succeeded"),
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            error.starts_with(refresh::INCOMPLETE),
+            "a schema-less cold read surfaced a hard error: {error}"
+        );
     } else if case == "cold" {
         let result = catalog();
         assert_eq!(
