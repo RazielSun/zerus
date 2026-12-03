@@ -6,6 +6,8 @@ const STEP_BYTES: usize = 16 << 20;
 const STEP_ENTRIES: usize = 256;
 const STEP_ROWS: usize = 128;
 const MEMBERSHIP_ENTRIES: usize = 64 << 10;
+const READ_MEMBERSHIP_BUDGET: Duration = Duration::from_millis(250);
+const WORKER_MEMBERSHIP_BUDGET: Duration = Duration::from_secs(5);
 const CONTROL_DIRS: [&str; 3] = ["renames", "name_routes", "labels"];
 #[cfg(all(test, target_os = "linux"))]
 type PointCommitHook = Box<dyn FnOnce() -> anyhow::Result<()> + Send>;
@@ -59,7 +61,7 @@ pub(super) fn directories(store: &Store) -> anyhow::Result<String> {
 /// existing name. In that case confirm the roster of the affected namespaces.
 pub(super) fn directories_match(store: &Store, recorded: &str) -> anyhow::Result<bool> {
     let current = directories(store)?;
-    recorded_membership_matches(store, recorded, &current, false)
+    recorded_membership_matches(store, recorded, &current, false, READ_MEMBERSHIP_BUDGET)
 }
 
 fn recorded_membership_matches(
@@ -67,6 +69,7 @@ fn recorded_membership_matches(
     recorded: &str,
     current: &str,
     ignore_rename: bool,
+    budget: Duration,
 ) -> anyhow::Result<bool> {
     if current == recorded || (!ignore_rename && store.index != store::Index::Certified) {
         return Ok(current == recorded);
@@ -85,7 +88,7 @@ fn recorded_membership_matches(
     if store.index != store::Index::Certified {
         return Ok(false);
     }
-    let until = Instant::now() + Duration::from_millis(250);
+    let until = Instant::now() + budget;
     let until = storage::listing_scope::deadline().map_or(until, |deadline| until.min(deadline));
     let mut affected = BTreeSet::new();
     let mut names = BTreeSet::new();
@@ -243,7 +246,7 @@ pub(super) fn directories_match_without_rename(
     // The caller has verified the active rename. Keep the same bounded roster
     // check for every binding namespace against its pinned read transaction.
     let current = directories(store)?;
-    recorded_membership_matches(store, pinned, &current, true)
+    recorded_membership_matches(store, pinned, &current, true, READ_MEMBERSHIP_BUDGET)
 }
 
 fn directory_stamps(root: &Directory, include_change_time: bool) -> anyhow::Result<String> {
@@ -858,8 +861,8 @@ impl Background {
             }
             self.index = Some(index);
         }
-        // A resident feed can remain idle without copying every snapshot on
-        // each pulse. No directory enumeration or canonical body read here.
+        // An idle feed does not copy snapshots. A pulse with unchanged
+        // directory stamps does not enumerate bindings either.
         let pending_scan = scan(&store.db)?.is_some();
         #[allow(unused_mut)]
         let mut point_stats = Stats::default();
@@ -906,8 +909,22 @@ impl Background {
                     || store.active_cut()?.is_some_and(|cut| store.covers(&cut)));
             if let (true, Some((true, dirs, gap))) = (idle_cut, current.as_ref()) {
                 if let Some(observed) = directories(&store).ok().filter(|observed| {
-                    recorded_membership_matches(&store, dirs, observed, false).unwrap_or(false)
+                    // The resident publisher can finish a bounded large roster
+                    // while foreground readers retain their shorter deadline.
+                    recorded_membership_matches(
+                        &store,
+                        dirs,
+                        observed,
+                        false,
+                        WORKER_MEMBERSHIP_BUDGET,
+                    )
+                    .unwrap_or(false)
                         && gap_stamp(&store).ok().as_ref() == Some(gap)
+                        && (observed == dirs
+                            || self
+                                .covered_cut
+                                .as_ref()
+                                .is_some_and(|cut| store.covers(cut)))
                 }) {
                     // Retain the certified cut after metadata-only changes.
                     // Updating its directory witness keeps the idle path cheap.
