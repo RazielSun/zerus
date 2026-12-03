@@ -2334,6 +2334,8 @@ impl Creations {
                         && !text(value, "launch_id").is_empty()
                         && text(value, "failed_launch") == text(value, "launch_id")))
                 && (matches!(text(value, "state"), "failed" | "stopped" | "store_ready")
+                    || (text(value, "state") == "storage_error"
+                        && flag(value, "worktree_store_ready"))
                     || can_resume(value))
         })
     }

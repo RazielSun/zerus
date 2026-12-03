@@ -463,6 +463,18 @@ describe("Edit choices… (1525-1528)", () => {
     t.dispose();
   });
 
+  it("reselects a recovered storage error and opens Recreate with its original recipe", async () => {
+    const recovered = card("a", { state: "storage_error", can_edit: true, can_resume: false,
+      worktree_refusal_id: "d3384dcc-df91-440a-816e-e649aa7ba4ea", worktree_store_ready: true });
+    const t = setup([recovered], { plans: { a: plan } });
+    await t.started;
+    t.store.selectCreation("a");
+    await t.store.editChoices("a");
+    expect(t.opened).toEqual([{ agent: "codex", project: "alpha", computer: "studio", account: "work", recipe: plan }]);
+    expect(t.calls.filter(call => call.name === "creationAction")).toEqual([]);
+    t.dispose();
+  });
+
   it("does nothing once the creation cannot be edited", async () => {
     const t = setup([card("a", { state: "failed", can_edit: true }), card("b", { state: "failed" })], { plans: { a: null } });
     await t.started;

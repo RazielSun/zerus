@@ -2569,6 +2569,19 @@ mod tests {
         assert_eq!(recovered["state"], "storage_error");
         assert!(flag(&recovered, "worktree_store_ready"));
         assert!(!creation::can_resume(&recovered));
+        let card = reopened
+            .view()
+            .into_iter()
+            .find(|card| card.id == id)
+            .unwrap();
+        assert!(card.can_edit && card.worktree_store_ready && !card.can_resume);
+        let recipe = reopened
+            .plan(&id)
+            .expect("Recreate needs the original recipe");
+        assert_eq!(recipe["id"], id);
+        reopened.action(id.clone(), CreationAction::Resume).unwrap();
+        reopened.action(id.clone(), CreationAction::Stop).unwrap();
+        assert_eq!(operation(&reopened, &id), recovered);
         assert_eq!(operation(&reopened, &unrelated)["state"], "recover");
         fake.stop(reopened);
     }

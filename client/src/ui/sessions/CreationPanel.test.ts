@@ -52,8 +52,8 @@ it("offers the fixed command and native recovery only on the eligible refused ca
   expect(calls.recover).toHaveBeenCalledExactlyOnceWith("original");
 });
 
-it("leaves only Recreate for a recovered store", async () => {
-  state.write({ ...failed(), state: "store_ready", caption: "Store ready", launch_dispatched: false,
+it.each(["store_ready", "storage_error"] as const)("leaves only Recreate for a recovered store in %s", async (phase) => {
+  state.write({ ...failed(), state: phase, caption: phase === "store_ready" ? "Store ready" : "Could not save creation", launch_dispatched: false,
     worktree_refusal_id: "d3384dcc-df91-440a-816e-e649aa7ba4ea", worktree_store_ready: true,
     can_resume: false, can_edit: true });
   const host = mount(); await flush();
