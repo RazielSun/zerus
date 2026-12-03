@@ -1251,7 +1251,7 @@ class ListingIndex(unittest.TestCase):
             staged.replace(second_path)
             refused = self.call(*args)
             self.assertEqual((refused.returncode, refused.stdout), (1, ''))
-            self.assertIn('directory_stamp_changed=false', refused.stderr)
+            self.assertIn('directory_stamp_changed=true', refused.stderr)
 
             for replaced in (False, True):
                 with self.subTest(change='replaced name' if replaced else 'removed'):
@@ -1264,6 +1264,32 @@ class ListingIndex(unittest.TestCase):
                     outside.rename(first_path)
                     self.assertEqual((refused.returncode, refused.stdout), (1, ''))
                     self.assertIn('directory_stamp_changed=true', refused.stderr)
+
+    def test_continuation_refuses_replaced_binding_from_the_previous_page(self):
+        records = [self.saved(i) for i in (1, 2, 3)]
+        self.ready()
+        with (self.state / 'listing-coverage-v1' / 'launch.lock').open('rb') as launch:
+            fcntl.flock(launch, fcntl.LOCK_EX)
+            self.stop_listing_worker()
+            (self.state / 'listing-metadata' / 'disabled').unlink()
+
+            first = self.complete('--paged', '--page-size', '1')
+            self.assertEqual(len(first['sessions']), 1)
+            cursor = first['listing_page']['next_cursor']
+            self.assertTrue(cursor)
+            published = first['sessions'][0]['name']
+            record, path = next((record, path) for record, path in records if record['name'] == published)
+            args = ('ls', '--json', '--local', '--no-archives', '--paged', '--page-size', '1', '--cursor', cursor)
+            before = self.call(*args)
+            self.assertEqual(before.returncode, 0, before.stderr)
+            self.assertNotEqual(json.loads(before.stdout)['sessions'][0]['name'], published)
+
+            staged = self.root / 'replacement-binding'
+            staged.write_text(json.dumps({**record, 'prompt': 'A different stored request'}))
+            staged.replace(path)
+            refused = self.call(*args)
+            self.assertEqual((refused.returncode, refused.stdout), (1, ''))
+            self.assertIn('no complete body returned', refused.stderr)
 
     def test_a_poisoned_display_completion_cannot_authorize_canonical_archival(self):
         import sqlite3

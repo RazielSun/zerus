@@ -121,9 +121,7 @@ fn recorded_membership_matches(
         }
     }
     let mut statement = store.db.prepare_cached(
-        "SELECT substr(s.source,1,257),s.tombstone,substr(s.stamp,1,1025),
-                EXISTS(SELECT 1 FROM snapshots AS p WHERE p.source=s.source AND
-                    p.generation=(SELECT generation FROM meta WHERE id=1))
+        "SELECT substr(s.source,1,257),s.tombstone,substr(s.stamp,1,1025)
          FROM sources AS s ORDER BY s.source LIMIT ?1",
     )?;
     let mut rows = statement.query([(MEMBERSHIP_ENTRIES + 1) as i64])?;
@@ -142,14 +140,13 @@ fn recorded_membership_matches(
         if !names.remove(&source) {
             return Ok(false);
         }
-        // A hidden row has no public per-file version check during the walk.
-        if !row.get::<_, bool>(3)? {
-            let stamp: Option<String> = row.get(2)?;
-            if !stamp.as_deref().is_some_and(store::valid_version)
-                || store.source_stamp(&Key(source))? != stamp
-            {
-                return Ok(false);
-            }
+        // A saved row can be outside the page being checked. Prove its
+        // recorded version here even if it has a public snapshot.
+        let stamp: Option<String> = row.get(2)?;
+        if !stamp.as_deref().is_some_and(store::valid_version)
+            || store.source_stamp(&Key(source))? != stamp
+        {
+            return Ok(false);
         }
     }
     Ok(names.is_empty() && directories(store)? == current && Instant::now() < until)
