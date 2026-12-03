@@ -5,6 +5,7 @@ import type { ActivityItem, Session } from "./types";
 import { attachments, receiptFiles, timeText } from "./transcript";
 import { draftKey } from "../../store/draftKeys";
 import { tr } from "../../i18n";
+import { CODEX_QUEUE_SOURCE } from "./codex-queue-receipts";
 
 interface Entry { text: string; exact: boolean }
 const plainTerminal = (text: string) => text
@@ -179,8 +180,19 @@ function receipt(id: unknown, submitted: unknown, body: unknown, files: unknown)
 }
 
 interface QueueTime { text: string; at: number; request: string; native: string }
+interface NativeText { text: string; body: string; request: string; native: string }
 
-function codexQueueTimes(queue: QueueView, summary?: Record<string, unknown>): Map<string, number[]> {
+function codexQueueTimes(queue: QueueView, local: readonly LocalMessage[], summary?: Record<string, unknown>): Map<string, number[]> {
+  const evidence: NativeText[] = [];
+  if (queue.run_id && queue.conversation_id) {
+    for (const row of local.slice(-50)) {
+      if (row.source !== CODEX_QUEUE_SOURCE || row.status !== "sent" || row.uncertain
+        || row.run_id !== queue.run_id || row.conversation_id !== queue.conversation_id
+        || typeof row.submitted_text !== "string" || !canonical(row.submitted_text)
+        || !uuid(row.id) || typeof row.message_id !== "string" || !uuid(row.message_id)) continue;
+      evidence.push({ text: canonical(row.submitted_text), body: canonical(row.text), request: row.id, native: row.message_id });
+    }
+  }
   const rows: QueueTime[] = [];
   if (queue.run_id && queue.conversation_id && summary?.run_id === queue.run_id
     && summary.conversation_id === queue.conversation_id && Array.isArray(summary.codex_queued_messages)) {
@@ -194,7 +206,11 @@ function codexQueueTimes(queue: QueueView, summary?: Record<string, unknown>): M
         || typeof request !== "string" || !uuid(request) || event.message_id !== request
         || typeof native !== "string" || !uuid(native) || typeof event.detail !== "string"
         || typeof event.at !== "number" || !Number.isFinite(event.at) || event.at <= 0 || event.at > 8.64e12) continue;
-      rows.push({ text: canonical(event.detail), at: event.at, request, native });
+      const detail = canonical(event.detail);
+      for (const proof of evidence.filter(proof => proof.request === request && proof.native === native
+        && proof.body === detail)) {
+        rows.push({ text: proof.text, at: event.at, request, native });
+      }
     }
   }
   const counts = (field: "request" | "native") => {
@@ -214,7 +230,7 @@ function codexQueueTimes(queue: QueueView, summary?: Record<string, unknown>): M
 /** Full, unique receipt equality only; the native queue's push-prefix test is NOT a display match. */
 export function queuedMessages(queue: QueueView, local: readonly LocalMessage[], summary?: Record<string, unknown>): ActivityItem[] {
   const entries = queueEntries(queue.text);
-  const times = codexQueueTimes(queue, summary);
+  const times = codexQueueTimes(queue, local, summary);
   const receipts = new Map<string, Receipt[]>();
   const add = (value: Receipt | undefined) => {
     if (!value) return;

@@ -20,6 +20,9 @@ const codexTimed = (detail: string, at = 1795684020) => ({ run_id: "run", conver
     request_id: "11111111-1111-4111-8111-111111111111", message_id: "11111111-1111-4111-8111-111111111111",
     native_queued_message_id: "22222222-2222-4222-8222-222222222222", native_queue_state: "queued",
     run_id: "run", conversation_id: "conversation", detail, at }] });
+const codexLocal = (detail: string, submittedText = detail): LocalMessage => local({ id: "11111111-1111-4111-8111-111111111111",
+  text: detail, submitted_text: submittedText, message_id: "22222222-2222-4222-8222-222222222222",
+  source: "zerus_codex_queue", attachments: [] });
 
 describe("native queued outgoing presentation", () => {
   it("removes native chrome while preserving Markdown and separate queued entries", () => {
@@ -70,13 +73,22 @@ describe("native queued outgoing presentation", () => {
     const detail = "A timed Codex follow-up";
     const summary = codexTimed(detail);
     const before = queue({ text: `❯ ${detail}` }), after = queue({ text: `❯ ${detail}`, id: "screen-after-refresh" });
-    expect(queuedMessages(before, [], summary)[0].at).toBe(timeText(1795684020));
-    expect(queuedMessages(after, [], summary)[0].at).toBe(timeText(1795684020));
+    expect(queuedMessages(before, [codexLocal(detail)], summary)[0].at).toBe(timeText(1795684020));
+    expect(queuedMessages(after, [codexLocal(detail)], summary)[0].at).toBe(timeText(1795684020));
+  });
+
+  it("never transfers an attachment offer's time to the same plain native text", () => {
+    const detail = "Review this";
+    const submittedText = `${detail}\n\nInspect the attached image at "/synthetic/review.png"`;
+    const native = queue({ text: `❯ ${submittedText}\n❯ ${detail}` });
+    const items = queuedMessages(native, [codexLocal(detail, submittedText)], codexTimed(detail));
+    expect(items.map(item => item.at)).toEqual([timeText(1795684020), ""]);
   });
 
   it("keeps local-only, consumed and duplicate-text times unavailable", () => {
     const detail = "Same queued text";
     expect(queuedMessages(queue({ text: `❯ ${detail}` }), [local({ submitted_at: 123 })], undefined)[0].at).toBe("");
+    expect(queuedMessages(queue({ text: `❯ ${detail}` }), [], codexTimed(detail))[0].at).toBe("");
     const consumed = codexTimed(detail);
     consumed.codex_queued_messages[0].native_queue_state = "consumed";
     expect(queuedMessages(queue({ text: `❯ ${detail}` }), [], consumed)[0].at).toBe("");
