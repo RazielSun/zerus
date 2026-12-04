@@ -234,7 +234,10 @@ fn publish<T>(
                 Err(error) if error.is::<store::PublisherBusy>() => {
                     let remaining = deadline.saturating_duration_since(Instant::now());
                     if !remaining.is_zero() {
-                        std::thread::sleep(remaining.min(Duration::from_millis(2)));
+                        let backoff = remaining.min(Duration::from_millis(2));
+                        #[cfg(all(test, unix))]
+                        let backoff = tests::publisher_backoff(backoff);
+                        std::thread::sleep(backoff);
                     }
                     if Instant::now() >= deadline {
                         return Err(error);

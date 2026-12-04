@@ -5,26 +5,25 @@ fn publisher_busy_clears_without_marking_a_gap() {
     let root = fixture();
     let path = path(root.path());
     let value = record();
-    let holder = Store::open(root.path()).unwrap();
-
-    std::thread::scope(|scope| {
-        let (start, started) = std::sync::mpsc::sync_channel(0);
-        scope.spawn(move || {
-            started.recv().unwrap();
-            std::thread::sleep(Duration::from_millis(12));
-            drop(holder);
-        });
-        start.send(()).unwrap();
-        write_at(root.path(), &path, &value, |publication| {
-            assert!(
-                publication.is_some(),
-                "writer did not reserve after the gate cleared"
-            );
-            storage::atomic_observed(&path, &value.to_string(), publication)
-        })
+    // Finish SQLite setup before the fixture holds just the real writer gate.
+    drop(Store::open(root.path()).unwrap());
+    let gate = fs::OpenOptions::new()
+        .write(true)
+        .open(root.path().join("listing-metadata/writer.lock"))
         .unwrap();
-    });
+    fs2::FileExt::try_lock_exclusive(&gate).unwrap();
+    RELEASE_PUBLISHER_GATE_ON_BACKOFF.set(Some(gate));
 
+    write_at(root.path(), &path, &value, |publication| {
+        assert!(
+            publication.is_some(),
+            "writer did not reserve after the gate cleared"
+        );
+        storage::atomic_observed(&path, &value.to_string(), publication)
+    })
+    .unwrap();
+
+    assert!(RELEASE_PUBLISHER_GATE_ON_BACKOFF.take().is_none());
     assert!(!root
         .path()
         .join("listing-metadata/coverage-lost.json")

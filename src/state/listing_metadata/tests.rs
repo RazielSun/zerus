@@ -17,6 +17,24 @@ mod windows;
 #[cfg(unix)]
 mod writers;
 
+#[cfg(unix)]
+thread_local! {
+    static RELEASE_PUBLISHER_GATE_ON_BACKOFF: std::cell::Cell<Option<File>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(unix)]
+pub(super) fn publisher_backoff(backoff: Duration) -> Duration {
+    let Some(gate) = RELEASE_PUBLISHER_GATE_ON_BACKOFF.take() else {
+        return backoff;
+    };
+    // Release only after real contention, without depending on kernel timer
+    // coalescing to wake either the lock holder or the publisher in time.
+    assert!(backoff > Duration::ZERO && backoff <= Duration::from_millis(2));
+    drop(gate);
+    Duration::ZERO
+}
+
 fn enable(root: &Path) {
     let root = checked(Directory::open(&crate::platform::canonical(root).unwrap())).unwrap();
     checked(root.ensure_child("listing-metadata"))
