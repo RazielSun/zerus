@@ -1055,12 +1055,16 @@ function exactOutboxScope(event: ActivityEvent, target: OutboxIdentity, summary?
 /** Use native evidence over a transport receipt. Two different native claims
  * for the same original cannot establish a presentation binding. */
 function bindOriginals(events: readonly ActivityEvent[], targets: ReadonlyMap<string, OutboxIdentity>,
-  summary: Record<string, unknown> | undefined, conflicts: Set<string>): ActivityEvent[] {
+  summary: Record<string, unknown> | undefined, conflicts: Set<string>, direct: ReadonlyMap<string, DirectProof>): ActivityEvent[] {
   const matches = new Map<string, number[]>();
   for (const [index, event] of events.entries()) {
     const request = outboxReceiptId(event);
     const target = request && targets.get(request);
     if (!request || !target || !exactOutboxScope(event, target, summary)) continue;
+    const proof = direct.get(request);
+    // A native attachment already owns this article. Its transport copies
+    // are compared against the witness when placing independent receipts.
+    if (proof && event.source === "hgs_delivery" && (proof.receipt || !sameDirectReceipt(event, proof))) continue;
     const found = matches.get(request);
     if (found) found.push(index); else matches.set(request, [index]);
   }
@@ -1093,7 +1097,6 @@ interface OriginalRow {
   anchors: string[];
   index: number;
   at: number;
-  awaitingHistory: boolean;
 }
 
 const outgoing = (item: TranscriptItem): item is ActivityItem =>
@@ -1151,7 +1154,8 @@ function directClaudePromptMatcher(events: readonly ActivityEvent[], summary: Re
     ? (summary.user_message_bodies as ActivityEvent[]).filter(body => body.type === "UserMessageBody"
       && body.source === "claude_transcript" && ordinaryTurn(body) && !childEvent(body)
       && body.conversation_id === conversation) : [];
-  return (run: string, { uuid, prompt_id: prompt }: ClaudeNativeInput, requirePair = false): ActivityEvent | undefined => {
+  return (run: string, { uuid, prompt_id: prompt }: ClaudeNativeInput, requirePair = false,
+    displayKey?: string, witnessed?: ActivityEvent): ActivityEvent | undefined => {
     const nativeBodies = bodies.filter(body => body.message_id === uuid || body.claude_prompt_id === prompt);
     const exactBody = nativeBodies.length === 1
       && nativeBodies[0].message_id === uuid && nativeBodies[0].claude_prompt_id === prompt;
@@ -1161,16 +1165,40 @@ function directClaudePromptMatcher(events: readonly ActivityEvent[], summary: Re
       : (!event.source || event.source === "journal") && event.claude_prompt_id === prompt);
     if (matches.length !== 1) return;
     const [event] = matches;
-    if (event.run_id !== run || event.claude_outbox_request_id || event.activity_display_key) return;
+    if (event.run_id !== run || event.claude_outbox_request_id
+      || (event.activity_display_key && event.activity_display_key !== displayKey)) return;
     if (event.source === "claude_transcript"
       ? event.message_id !== uuid || (event.claude_prompt_id !== undefined && event.claude_prompt_id !== prompt)
         || (requirePair && !exactBody && event.claude_prompt_id !== prompt)
-      : !exactBody) return;
+      : !exactBody && event !== witnessed) return;
     return event;
   };
 }
 
 type DirectClaudeAttachment = ActivityEvent & { message_id: string };
+type DirectProof = { request: string; input: ClaudeNativeInput; run: string; conversation: string; receipt?: DirectClaudeAttachment };
+type RememberDirectProof = (event: ActivityEvent, proof: DirectProof) => void;
+type CachedDirectProof = (event: ActivityEvent, request: string, input: ClaudeNativeInput, run: string) => boolean;
+const sameClaudeInput = (a: ClaudeNativeInput | null | undefined, b: ClaudeNativeInput) =>
+  a?.uuid === b.uuid && a?.prompt_id === b.prompt_id;
+
+function sameDirectReceipt(event: ActivityEvent, proof: DirectProof) {
+  return event.source === "hgs_delivery" && event.type === "UserPromptSubmit" && ordinaryTurn(event) && !childEvent(event)
+    && event.claude_terminal === true && event.claude_outbox !== true && event.message_id === proof.request
+    && event.run_id === proof.run && event.conversation_id === proof.conversation
+    && sameClaudeInput(event.claude_native_input, proof.input)
+    && (!proof.receipt || (receiptFiles(proof.request, event.attachments) && sameAttachmentContents(event, proof.receipt)));
+}
+
+function sameAttachmentContents(receipt: ActivityEvent, witnessed: DirectClaudeAttachment) {
+  const files = receipt.attachments, saved = witnessed.attachments;
+  return receipt.detail === witnessed.detail && receipt.submitted_text === witnessed.submitted_text
+    && !!files && !!saved && files.length === saved.length && files.every((file, index) => {
+      const original = saved[index];
+      return file.request_id === original.request_id && file.index === original.index && file.name === original.name
+        && file.mime === original.mime && file.reference === original.reference && file.bytes === original.bytes;
+    });
+}
 
 function directClaudeAttachmentReceipts(summary?: Record<string, unknown>): DirectClaudeAttachment[] {
   const receipts = Array.isArray(summary?.attachment_messages) ? summary.attachment_messages as ActivityEvent[] : [];
@@ -1180,10 +1208,10 @@ function directClaudeAttachmentReceipts(summary?: Record<string, unknown>): Dire
     && ordinaryTurn(receipt) && !childEvent(receipt));
 }
 
-/** Project files from the original durable request. A native row holds the
- * files only while the current frame proves both Claude identifiers. */
+/** Project files only against an exact native prompt or its witnessed journal row. */
 function mergeDirectClaudeAttachments(given: readonly ActivityEvent[], receipts: readonly DirectClaudeAttachment[],
-  summary?: Record<string, unknown>, scope?: OutboxIdentity, absorbed?: Set<string>): readonly ActivityEvent[] {
+  summary?: Record<string, unknown>, scope?: OutboxIdentity, remember?: RememberDirectProof,
+  cached?: CachedDirectProof, prior?: ReadonlyMap<string, DirectProof>): readonly ActivityEvent[] {
   const conversation = summary?.conversation_id;
   if (!summary || typeof conversation !== "string" || !conversation || !receipts.length
     || (scope && (!scope.run_id || scope.conversation_id !== conversation))) return given;
@@ -1194,14 +1222,20 @@ function mergeDirectClaudeAttachments(given: readonly ActivityEvent[], receipts:
     if (typeof run !== "string" || !run || receipt.conversation_id !== conversation
       || eventAt(receipt) <= 0 || !receipt.attachments?.length || !receiptFiles(request, receipt.attachments)
       || receipts.filter(other => other.message_id === request).length !== 1) continue;
+    const proof = prior?.get(request);
+    const eligible = !proof || sameDirectReceipt(receipt, proof);
     const copies = events.filter(event => {
+      if (!eligible) return false;
       if (event.type === "LocalMessage" && event.local) {
         const row = event.local as LocalMessage;
         return row.id === request && row.message_id === request && row.run_id === run
-          && row.conversation_id === conversation && row.status === "sent" && !row.uncertain && !row.source;
+          && row.conversation_id === conversation && row.status === "sent" && !row.uncertain && !row.source
+          && (!row.claude_native_input || (!!input && sameClaudeInput(row.claude_native_input, input)));
       }
       return event.source === "hgs_delivery" && event.message_id === request
-        && event.run_id === run && event.conversation_id === conversation;
+        && event.run_id === run && event.conversation_id === conversation
+        && (!input || sameClaudeInput(event.claude_native_input, input))
+        && (!proof?.receipt || sameDirectReceipt(event, proof));
     });
     const localCopies = copies.filter(event => event.type === "LocalMessage");
     const durableCopies = copies.filter(event => event.source === "hgs_delivery");
@@ -1209,32 +1243,44 @@ function mergeDirectClaudeAttachments(given: readonly ActivityEvent[], receipts:
     const [localCopy] = localCopies, [durableCopy] = durableCopies;
     const competing = input && receipts.some(other => other !== receipt && other.conversation_id === conversation
       && (other.claude_native_input?.uuid === input.uuid || other.claude_native_input?.prompt_id === input.prompt_id));
-    const native = input?.uuid && input.prompt_id && !competing ? matchPrompt(run, input, true) : undefined;
+    const native = eligible && input?.uuid && input.prompt_id && !competing
+      ? matchPrompt(run, input, true, `local-${request}`) ?? events.find(event => cached?.(event, request, input, run)) : undefined;
     const copy = localCopy ?? durableCopy;
     if (native && (!native.attachment_request_id || native.attachment_request_id === request)
       && (!native.attachments?.length || receiptFiles(request, native.attachments))) {
-      events[events.indexOf(native)] = withReceiptFiles(native, receipt);
+      const key = localCopy ? `local-${request}` : typeof durableCopy?.activity_display_key === "string"
+        ? durableCopy.activity_display_key : undefined;
+      events[events.indexOf(native)] = { ...withReceiptFiles(native, receipt),
+        ...(key ? { activity_display_key: key } : {}) };
+      if (key && input) remember?.(native, { request, input, run, conversation, receipt });
       for (const original of copies) events.splice(events.indexOf(original), 1);
-      if (localCopy || durableCopy?.activity_display_key === `local-${request}`) absorbed?.add(`local-${request}`);
     } else {
       const original = { ...receipt, attachment_request_id: request };
-      if (copy) {
+      if (copy && !proof?.receipt) {
         const key = localCopy ? `local-${request}` : copy.activity_display_key;
         events[events.indexOf(copy)] = { ...original, activity_display_key: key };
         if (localCopy && durableCopy) events.splice(events.indexOf(durableCopy), 1);
       } else {
-        const next = events.findIndex(event => eventAt(event) > eventAt(receipt));
-        events.splice(next < 0 ? events.length : next, 0, original);
+        const key = eventKey(receipt);
+        const existing = events.findIndex(event => event.source === "hgs_delivery" && eventKey(event) === key);
+        if (existing < 0) {
+          const next = events.findIndex(event => eventAt(event) > eventAt(receipt));
+          events.splice(next < 0 ? events.length : next, 0, original);
+        } else if (proof?.receipt && !eligible && sameDirectReceipt(events[existing], proof)) {
+          // Show the conflicting summary claim separately. The verified article
+          // already represents the exact copy delivered in the live window.
+          events[existing] = original;
+        }
       }
     }
   }
   return events;
 }
 
-/** Keep the native row after a direct text receipt has exact prompt proof. */
+/** A proven native prompt takes over the original's content, not its key or place. */
 function hideProvenClaudeCopies(items: TranscriptItem[], events: readonly ActivityEvent[],
   summary: Record<string, unknown> | undefined, local: readonly LocalMessage[],
-  scope?: OutboxIdentity): TranscriptItem[] {
+  scope?: OutboxIdentity, remember?: RememberDirectProof): TranscriptItem[] {
   const run = summary?.run_id, conversation = summary?.conversation_id;
   if (!summary || typeof run !== "string" || !run || typeof conversation !== "string" || !conversation
     || (scope && (typeof scope.run_id !== "string" || !scope.run_id || scope.conversation_id !== conversation))) return items;
@@ -1247,7 +1293,7 @@ function hideProvenClaudeCopies(items: TranscriptItem[], events: readonly Activi
   if (!claims.length) return items;
   const matchPrompt = directClaudePromptMatcher(events, summary);
   const visible = new Map(items.map(item => [item.id, item]));
-  const hidden = new Set<string>();
+  const hidden = new Set<string>(), settled = new Map<string, ActivityItem>();
   for (const claim of claims) {
     const { row, uuid, prompt_id: prompt } = claim;
     if (claims.some(other => other !== claim && (other.uuid === uuid || other.prompt_id === prompt))) continue;
@@ -1256,21 +1302,25 @@ function hideProvenClaudeCopies(items: TranscriptItem[], events: readonly Activi
     const native = visible.get(eventKey(event));
     const id = `local-${row.id}`;
     const original = visible.get(id);
-    if (native?.kind === "user" && !native.local && !native.outbox
-      && original?.kind === "user" && original.local?.id === row.id) hidden.add(id);
+    if (native?.kind === "user" && !native.local && !native.outbox && original?.kind === "user") {
+      settled.set(id, { ...native, id, at: original.at || native.at });
+      hidden.add(native.id);
+      remember?.(event, { request: row.id, input: { uuid, prompt_id: prompt }, run: row.run_id, conversation: row.conversation_id });
+    }
   }
-  return hidden.size ? items.filter(item => !hidden.has(item.id)) : items;
+  return settled.size ? items.flatMap(item => settled.get(item.id) ?? (hidden.has(item.id) ? [] : [item])) : items;
 }
 
 const terminalReceipt = (item: ActivityItem) => (item as TerminalReceiptItem)[TERMINAL_RECEIPT] === true;
 const evidenceOrder = (item: ActivityItem) => item.outbox ? 0 : item.local || terminalReceipt(item) ? 1 : 2;
+type SeparateReceipt = { original: string; duplicate: boolean };
 
 /** Remember only outgoing originals visible to this Activity. The composer
  * and journal are separate readers: neither one's absence releases a row.
  * Use preceding journal rows as its insertion point, not a later echo's time. */
 function placeOriginals(positions: Map<string, OriginalRow>, items: readonly TranscriptItem[],
   active: ReadonlyMap<string, number>, removed: ReadonlySet<string>, conflicts: ReadonlySet<string>,
-  times: ReadonlyMap<string, number>): TranscriptItem[] {
+  journalTimes: ReadonlyMap<string, number>, separateReceipts: ReadonlyMap<string, SeparateReceipt>): TranscriptItem[] {
   for (const request of removed) positions.delete(`local-${request}`);
   // Keep the still-visible composer rows even as old settled positions age out.
   let excess = positions.size - 50;
@@ -1285,7 +1335,14 @@ function placeOriginals(positions: Map<string, OriginalRow>, items: readonly Tra
   const ordinary: TranscriptItem[] = [];
   const insertion = new Map<string, number>();
   const originals = new Map<string, ActivityItem>();
+  const receipts = new Map<string, TranscriptItem[]>();
   for (const item of items) {
+    const original = separateReceipts.get(item.id)?.original;
+    if (original && positions.has(original)) {
+      const evidence = receipts.get(original);
+      if (evidence) evidence.push(item); else receipts.set(original, [item]);
+      continue;
+    }
     if (!outgoing(item) || (!active.has(item.id) && !positions.has(item.id))) {
       ordinary.push(item);
     } else {
@@ -1310,38 +1367,37 @@ function placeOriginals(positions: Map<string, OriginalRow>, items: readonly Tra
     const item = projected.get(id);
     if (item && !positions.has(id)) {
       let index = insertion.get(id) ?? ordinary.length;
-      let awaitingHistory = !ordinary.length;
       // A restored queue can arrive after a newer reply or a context placeholder.
-      // Use provider timestamps for placement; they never bind a receipt.
+      // Only a journal observation can supply the time of preceding history.
       if (originals.has(id) && at > 0) {
         const prior = ordinary.findLastIndex(row => {
-          const time = times.get(row.id) ?? 0;
+          const time = journalTimes.get(row.id) ?? 0;
           return time > 0 && time <= at;
         });
-        awaitingHistory = prior < 0;
         index = prior + 1;
-        if (awaitingHistory && ordinary[0]?.kind === "context") index = 1;
+        if (prior < 0 && ordinary[0]?.kind === "context") index = 1;
       }
       const anchors = ordinary.slice(Math.max(0, index - 8), index).reverse().map(item => item.id);
       // Seed the original time and file metadata even if the exact journal
       // copy was already present on the first frame.
-      positions.set(id, { item: originals.get(id) ?? item, anchors, index, at, awaitingHistory });
+      positions.set(id, { item: originals.get(id) ?? item, anchors, index, at });
     }
   }
   const indexOf = new Map(ordinary.map((item, index) => [item.id, index]));
-  const slots = new Map<number, ActivityItem[]>();
+  const slots = new Map<number, TranscriptItem[]>();
   for (const [id, original] of positions) {
     let item = projected.get(id);
     if (!item && original.item.local?.error && !active.has(id)) {
       // Delete and Retry retire a failed local row explicitly.
       positions.delete(id);
+      ordinary.push(...(receipts.get(id) ?? []));
       continue;
     }
     if (!item && conflicts.has(id)) {
       const { id, kind, at, body, attachments } = original.item;
       item = { id, kind, at, body, attachments, receipt: tr("Delivery not confirmed"), receiptUnconfirmed: true };
     }
-    if (item && (conflicts.has(id) || evidenceOrder(item) >= evidenceOrder(original.item))) {
+    if (item && (item.local?.error || conflicts.has(id) || evidenceOrder(item) >= evidenceOrder(original.item))) {
       const old = original.item;
       const files = item.attachments?.map((file, index) => {
         const previous = old.attachments?.[index];
@@ -1356,16 +1412,22 @@ function placeOriginals(positions: Map<string, OriginalRow>, items: readonly Tra
     }
     const anchor = original.anchors.find(key => indexOf.has(key));
     let index = anchor === undefined ? Math.min(original.index, ordinary.length) : indexOf.get(anchor)! + 1;
-    // The first Activity frame after a restart can contain only the composer.
-    // When older native history arrives, place the original after those rows.
-    if (original.awaitingHistory && original.at > 0) {
-      for (const [position, row] of ordinary.entries()) {
-        const at = times.get(row.id) ?? 0;
-        if (at > 0 && at <= original.at) index = position + 1;
-      }
+    // History can fill in after settlement or arrive on a later page.
+    if (original.at > 0) {
+      const observed = journalTimes.get(id) ?? 0;
+      if (observed > 0) original.at = Math.min(original.at, observed);
+      const prior = ordinary.findLastIndex(row => {
+        const time = journalTimes.get(row.id) ?? 0;
+        return time > 0 && time < original.at;
+      });
+      index = Math.max(index, prior + 1);
     }
+    original.index = index;
+    const settled = item.receipt && !item.receiptUnconfirmed && evidenceOrder(item) === 2;
+    const evidence = receipts.get(id)?.filter(row => !settled || !separateReceipts.get(row.id)?.duplicate) ?? [];
+    const rows = [item, ...evidence];
     const slot = slots.get(index);
-    if (slot) slot.push(item); else slots.set(index, [item]);
+    if (slot) slot.push(...rows); else slots.set(index, rows);
   }
   const result: TranscriptItem[] = [];
   for (let index = 0; index <= ordinary.length; index++) {
@@ -1382,9 +1444,18 @@ function placeOriginals(positions: Map<string, OriginalRow>, items: readonly Tra
 export function createTranscriptProjection() {
   const recent = new Map<string, LocalMessage>(), bindings = new Map<string, string>(), outboxRequests = new Map<string, OutboxIdentity>();
   const positions = new Map<string, OriginalRow>();
+  const directProofs = new Map<string, DirectProof>();
   const trim = <T>(map: Map<string, T>, limit: number) => { while (map.size > limit) map.delete(map.keys().next().value!); };
+  const trimBindings = () => {
+    for (const [key, proof] of directProofs) {
+      if (positions.has(`local-${proof.request}`)) continue;
+      directProofs.delete(key);
+      bindings.delete(key);
+    }
+    while (bindings.size > 1000) { const key = bindings.keys().next().value!; bindings.delete(key); directProofs.delete(key); }
+  };
   return {
-    reset() { recent.clear(); bindings.clear(); outboxRequests.clear(); positions.clear(); },
+    reset() { recent.clear(); bindings.clear(); outboxRequests.clear(); positions.clear(); directProofs.clear(); },
     build(given: readonly ActivityEvent[], summary?: Record<string, unknown>, local: readonly LocalMessage[] = [],
       routes: readonly RouteActivity[] = [], outbox: readonly OutboxItem[] = [], changes: OriginalChanges = {}): TranscriptItem[] {
       const detached = detachedHistory(summary);
@@ -1435,7 +1506,8 @@ export function createTranscriptProjection() {
       const waiting = missing.filter(row => !bound.has(`local-${row.id}`));
       const bindingOnly = missing.filter(row => bound.has(`local-${row.id}`));
       const exact = new Set([...outboxRequests.keys(), ...recent.keys()]);
-      let provider = agyDelivery(mergeAttachmentMessages(mergeProvider(mergeMessages(given, summary), summary), summary, undefined, exact));
+      const history = mergeMessages(given, summary);
+      let provider = agyDelivery(mergeAttachmentMessages(mergeProvider(history, summary), summary, undefined, exact));
       // The direct terminal row can retire against an exact attachment receipt
       // before any matching prompt event appears in the journal window.
       const attachmentPage = Array.isArray(summary?.attachment_messages) ? summary.attachment_messages as ActivityEvent[] : [];
@@ -1457,10 +1529,40 @@ export function createTranscriptProjection() {
       const conflicts = new Set<string>();
       const keyFor = (event: ActivityEvent, key: string) =>
         JSON.stringify([event.run_id ?? summary?.run_id, event.conversation_id ?? summary?.conversation_id, key]);
-      const aliased = bindOriginals(provider, outboxRequests, summary, conflicts).map(event => {
+      const prior = new Map([...directProofs.values()].filter(proof => positions.has(`local-${proof.request}`))
+        .map(proof => [proof.request, proof]));
+      const remember: RememberDirectProof = (event, proof) => {
+        const key = keyFor(event, eventKey(event));
+        bindings.set(key, `local-${proof.request}`);
+        directProofs.set(key, proof);
+      };
+      const matchPrompt = summary && directProofs.size ? directClaudePromptMatcher(provider, summary) : undefined;
+      const proofAllowed = (event: ActivityEvent, id: string, proof: DirectProof) => {
+        if (!positions.has(id) || event.conversation_id !== proof.conversation) return false;
+        const current = recent.get(proof.request);
+        if (current && (current.status !== "sent" || current.uncertain || current.source
+          || current.run_id !== proof.run || current.conversation_id !== proof.conversation
+          || (current.claude_native_input ? !sameClaudeInput(current.claude_native_input, proof.input) : !proof.receipt))) return false;
+        for (const row of recent.values()) {
+          if (row.id !== proof.request && row.claude_native_input
+            && (row.claude_native_input.uuid === proof.input.uuid || row.claude_native_input.prompt_id === proof.input.prompt_id)) return false;
+        }
+        return matchPrompt?.(proof.run, proof.input, !!proof.receipt, id, event) === event;
+      };
+      const cached: CachedDirectProof = (event, request, input, run) => {
+        const key = keyFor(event, eventKey(event)), id = `local-${request}`, proof = directProofs.get(key);
+        return event.activity_display_key === id && proof?.request === request
+          && proof.run === run && sameClaudeInput(proof.input, input);
+      };
+      const aliased = bindOriginals(provider, outboxRequests, summary, conflicts, prior).map(event => {
         if (event.activity_display_key || outboxReceiptId(event)) return event;
-        const id = bindings.get(keyFor(event, eventKey(event)));
-        return id && !conflicts.has(id) ? { ...event, activity_display_key: id } : event;
+        const key = keyFor(event, eventKey(event)), id = bindings.get(key);
+        if (!id || conflicts.has(id)) return event;
+        const proof = directProofs.get(key);
+        if (proof && !proofAllowed(event, id, proof)) return event;
+        // A receipt can leave the window or be replaced by a conflicting claim.
+        // Keep the files on the native row that previously proved their request.
+        return { ...(proof?.receipt ? withReceiptFiles(event, proof.receipt) : event), activity_display_key: id };
       });
       const directClaude = directClaudeAttachmentReceipts(summary);
       let events = mergeLocal(aliased, [...local, ...waiting].filter(row => !conflicts.has(`local-${row.id}`)),
@@ -1470,12 +1572,9 @@ export function createTranscriptProjection() {
         if (typeof event.activity_display_key === "string") bindings.set(key, event.activity_display_key);
         return event;
       });
-      trim(bindings, 1000);
       if (conflicts.size) events.push(...local.filter(row => conflicts.has(`local-${row.id}`)).map(localEvent));
-      const absorbed = new Set<string>();
-      const files = mergeDirectClaudeAttachments(mergeAttachmentMessages(events, summary, undefined, exact), directClaude, summary, scope, absorbed);
-      // The placement cache still holds the old local copy after its native row acquires the files.
-      for (const id of absorbed) positions.delete(id);
+      const files = mergeDirectClaudeAttachments(mergeAttachmentMessages(events, summary, undefined, exact),
+        directClaude, summary, scope, remember, cached, prior);
       const timeline = mergeRoutes(files, routes);
       const verified = mergeCodexQueueReceipts(timeline, summary, [...local, ...missing], receiptFiles);
       const items = transcriptItems(verified, summary, !provider.length);
@@ -1496,12 +1595,37 @@ export function createTranscriptProjection() {
         ...queued.map(row => [`local-${row.request_id}`, row.queued_at ?? 0] as const),
         ...local.filter(row => row.source !== "hgs_voice").map(row => [`local-${row.id}`, row.submitted_at] as const),
       ]);
-      const placed = active.size || positions.size
-        ? placeOriginals(positions, items, active, discarded, conflicts,
-          new Map(verified.map(event => [event.activity_display_key as string || eventKey(event), eventAt(event)])))
-        : items;
+      if (!active.size && !positions.size) {
+        trimBindings();
+        return groupCodexBusyActivity(items, verified, summary, scope, discarded);
+      }
+      // Take provenance from the incoming history, before inserting any
+      // provider summaries, transport receipts, or locally projected rows.
+      const journalTimes = new Map(history.filter(event => opencodePromptId(event)
+        || (Number.isSafeInteger(event.seq) && event.seq! > 0
+          && (!event.source || event.source === "journal" || PROVIDER_SOURCES.has(event.source) || event.source === "dsh_native")))
+        .map(event => [keyFor(event, eventKey(event)), eventAt(event)]));
+      const displayTimes = new Map<string, number>(), separateReceipts = new Map<string, SeparateReceipt>();
+      for (const event of verified) {
+        const key = eventKey(event);
+        const display = typeof event.activity_display_key === "string" ? event.activity_display_key : key;
+        if (event.source === "hgs_delivery") {
+          if (event.message_id && display === key) {
+            const proof = prior.get(event.message_id);
+            separateReceipts.set(display, {
+              original: `local-${event.message_id}`, duplicate: !!proof?.receipt && sameDirectReceipt(event, proof),
+            });
+          }
+          continue;
+        }
+        const at = journalTimes.get(keyFor(event, typeof event.activity_journal_key === "string" ? event.activity_journal_key : key));
+        if (at !== undefined) displayTimes.set(display, at);
+      }
+      const placed = placeOriginals(positions, items, active, discarded, conflicts, displayTimes, separateReceipts);
       const grouped = groupCodexBusyActivity(placed, verified, summary, scope, discarded);
-      return hideProvenClaudeCopies(grouped, verified, summary, [...local, ...waiting], scope);
+      const projected = hideProvenClaudeCopies(grouped, verified, summary, [...local, ...missing], scope, remember);
+      trimBindings();
+      return projected;
     },
   };
 }

@@ -83,16 +83,87 @@ describe("direct Claude attachments", () => {
     const live = createTranscriptProjection();
     live.build(hooks, scope, locals);
     expect(live.build(hooks, { ...detail, user_message_bodies: [] }, locals)).toHaveLength(4);
-    const expected = [first, second].map(({ hook, files }) => ({
-      id: `s${hook.seq}`, body: caption, receipt: "Sent",
+    const expected = [first, second].map(({ row, files }) => ({
+      id: `local-${row.id}`, body: caption, receipt: "Sent",
       attachments: files.map(({ request_id, index }) => ({ request_id, index })),
     }));
     expect(live.build(hooks, detail, locals)).toMatchObject(expected);
     expect(live.build(hooks, detail)).toMatchObject(expected);
-    expect(createTranscriptProjection().build(hooks, detail)).toMatchObject(expected);
-    expect(createTranscriptProjection().build(hooks, { ...detail, run_id: "resumed-run" })).toMatchObject(expected);
+    const recorded = expected.map((item, index) => ({ ...item, id: `s${index + 1}` }));
+    expect(createTranscriptProjection().build(hooks, detail)).toMatchObject(recorded);
+    expect(createTranscriptProjection().build(hooks, { ...detail, run_id: "resumed-run" })).toMatchObject(recorded);
     expect(buildTranscript(hooks, detail, locals)).toMatchObject(expected);
     expect(createTranscriptProjection().build([first.receipt, ...hooks], detail, locals)).toMatchObject(expected);
+  });
+
+  it("keeps the settled original after a 100-entry journal replacement drops its hook", () => {
+    const live = createTranscriptProjection(), { hook, receipt, row, files } = first;
+    const tail: ActivityEvent[] = Array.from({ length: 100 }, (_, i) => ({
+      ...scope, type: "AgentMessage", seq: i + 2, at: hook.at + i + 1, detail: `Reply ${i}`,
+    }));
+    const detail = summary([first]), userRows = (items: ReturnType<typeof live.build>) => items.filter(item => item.kind === "user");
+    live.build([hook], detail, [row]);
+    const settled = userRows(live.build([hook], detail));
+    const attachments = files.map(({ request_id, index }) => ({ request_id, index }));
+    expect(settled).toMatchObject([{ id: `local-${row.id}`, body: caption, receipt: "Sent", attachments }]);
+
+    const window = { ...detail, message_events: tail };
+    const replaced = live.build(tail, window);
+    expect(userRows(replaced)).toEqual(settled);
+    expect(replaced[0]).toEqual(settled[0]);
+    expect(replaced).toHaveLength(101);
+
+    for (const conflicting of [
+      { ...receipt, claude_native_input: { ...receipt.claude_native_input, prompt_id: id(90) }, detail: "A different claim" },
+      { ...receipt, attachments: [{ ...files[0], name: "changed.png" }, files[1]] },
+    ]) {
+      const different = userRows(live.build(tail, { ...window, attachment_messages: [conflicting] }));
+      expect(different).toMatchObject([...settled, { id: `r${row.id}`, attachments: [{ name: conflicting.attachments[0].name }, attachments[1]] }]);
+    }
+
+    const restored = live.build([hook, ...tail], window);
+    expect(restored).toEqual(replaced);
+    const cold = createTranscriptProjection().build(tail, window);
+    expect(userRows(cold)).toMatchObject([{ id: `r${row.id}`, body: caption, receipt: "Submitted to terminal", attachments }]);
+  });
+
+  it("keeps changed file evidence separate when the hook returns across a 100-entry tail", () => {
+    const live = createTranscriptProjection(), { hook, receipt, row, files } = first;
+    const detail = summary([first]);
+    const tail: ActivityEvent[] = Array.from({ length: 100 }, (_, i) => ({
+      ...scope, type: "AgentMessage", seq: i + 2, at: hook.at + i + 1, detail: `Reply ${i}`,
+    }));
+    const changed = { ...receipt, attachments: [{ ...files[0], name: "other.png" }, files[1]] };
+    const conflict = { ...detail, message_events: tail, attachment_messages: [changed] };
+    const view = (events: ActivityEvent[], state: Record<string, unknown>) => live.build(events, state).filter(item => item.kind === "user");
+    live.build([hook], detail, [row]);
+    const original = view([hook], detail);
+    expect(original).toMatchObject([{ id: `local-${row.id}`, receipt: "Sent", attachments: [{ name: "image.png" }, { name: "note.txt" }] }]);
+
+    const without = view(tail, conflict);
+    expect(without).toMatchObject([...original, { id: `r${row.id}`, attachments: [{ name: "other.png" }, { name: "note.txt" }] }]);
+    expect(view([hook, ...tail], conflict)).toEqual(without);
+    expect(view([hook, ...tail], detail)).toEqual(original);
+  });
+
+  it.each(["Watch conflict", "summary conflict", "Watch copy", "composer copy"] as const)("keeps receipt identity across a %s", lane => {
+    const live = createTranscriptProjection(), { hook, receipt, row, files } = first;
+    const detail = summary([first]);
+    const changed = { ...receipt, attachments: [{ ...files[0], name: "other.png" }, files[1]] };
+    const watch = lane === "Watch conflict" ? changed : receipt;
+    const attachmentPage = lane === "Watch copy" ? [] : [lane === "summary conflict" ? changed : receipt];
+    const state = { ...detail, attachment_messages: attachmentPage }, composerCopy = lane === "composer copy";
+    const view = (events: ActivityEvent[], summary: Record<string, unknown>, local: LocalMessage[] = []) =>
+      live.build(events, summary, local).filter(item => item.kind === "user");
+    live.build([hook], detail, [row]);
+    const original = view([hook], detail);
+    const expected = lane === "Watch copy" || composerCopy ? original : [...original,
+      { id: `r${row.id}`, attachments: [{ name: "other.png" }, { name: "note.txt" }] }];
+
+    const events = composerCopy ? [] : [watch];
+    for (const window of [events, [...events, hook]]) {
+      expect(view(window, state, composerCopy ? [row] : [])).toMatchObject(expected);
+    }
   });
 
   it("keeps the original and the native prompt separate when exact proof conflicts", () => {
