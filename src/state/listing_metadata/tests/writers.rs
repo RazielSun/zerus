@@ -1,6 +1,77 @@
 use super::*;
 
 #[test]
+fn publisher_busy_clears_without_marking_a_gap() {
+    let root = fixture();
+    let path = path(root.path());
+    let value = record();
+    let holder = Store::open(root.path()).unwrap();
+
+    std::thread::scope(|scope| {
+        let (start, started) = std::sync::mpsc::sync_channel(0);
+        scope.spawn(move || {
+            started.recv().unwrap();
+            std::thread::sleep(Duration::from_millis(12));
+            drop(holder);
+        });
+        start.send(()).unwrap();
+        write_at(root.path(), &path, &value, |publication| {
+            assert!(
+                publication.is_some(),
+                "writer did not reserve after the gate cleared"
+            );
+            storage::atomic_observed(&path, &value.to_string(), publication)
+        })
+        .unwrap();
+    });
+
+    assert!(!root
+        .path()
+        .join("listing-metadata/coverage-lost.json")
+        .exists());
+    let store = Store::open(root.path()).unwrap();
+    assert_eq!(
+        store
+            .db
+            .query_row("SELECT writes FROM meta", [], |row| row.get::<_, u64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn publisher_busy_past_the_deadline_marks_a_gap() {
+    let root = fixture();
+    let path = path(root.path());
+    let value = record();
+    let holder = Store::open(root.path()).unwrap();
+
+    let started = Instant::now();
+    write_at(root.path(), &path, &value, |publication| {
+        assert!(
+            publication.is_none(),
+            "writer admitted while the gate was still held"
+        );
+        assert!(started.elapsed() >= Duration::from_millis(50));
+        storage::atomic_observed(&path, &value.to_string(), publication)
+    })
+    .unwrap();
+
+    assert!(root
+        .path()
+        .join("listing-metadata/coverage-lost.json")
+        .is_file());
+    assert_eq!(fs::read_to_string(path).unwrap(), value.to_string());
+    assert_eq!(
+        holder
+            .db
+            .query_row("SELECT writes FROM meta", [], |row| row.get::<_, u64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
 fn terminal_provider_and_id_publishers_are_covered_without_native_machine_identity() {
     let root = tempfile::tempdir().unwrap();
     let mut child = std::process::Command::new(std::env::current_exe().unwrap());
