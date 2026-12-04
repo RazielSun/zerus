@@ -1605,7 +1605,7 @@ pub(super) fn resolve_picker_label(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn resolve_label(name: &str, guard: LabelGuard) -> std::result::Result<(), Unresolved> {
     resolve_label_with(name, guard, |_| stale(name))
 }
