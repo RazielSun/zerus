@@ -1952,6 +1952,9 @@ impl Composers {
     /// `continueAfterCompact` and `continueAfterStart`, 3607), and the
     /// question cards follow (`renderQuestion`).
     fn after_observe(&self, accepted_details: bool) {
+        if accepted_details {
+            self.settle_fresh_clear();
+        }
         self.restore_interrupted();
         self.reconcile();
         self.continue_open();

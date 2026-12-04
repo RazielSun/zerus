@@ -3979,6 +3979,34 @@ impl Composers {
         self.finish_clear(key, captured.target.clone(), dismiss_prompt, dispatch)
     }
 
+    /// A confirmed successor discards uncertainty belonging to its predecessor,
+    /// never an uncertain send in the successor conversation.
+    pub(super) fn settle_fresh_clear(&self) {
+        let mut hub = self.lock();
+        let Some((key, clear)) = self.context(&hub)
+            .and_then(|ctx| ctx.clear_proof().map(|clear| (ctx.key.clone(), clear)))
+            .filter(|(_, clear)| clear.successor.is_some())
+        else {
+            return;
+        };
+        let Some(composer) = hub.composers.get_mut(&key) else {
+            return;
+        };
+        let pre_clear = composer.checkpoint.as_ref().is_some_and(|checkpoint| {
+            checkpoint.run_id == clear.run_id && checkpoint.conversation_id == clear.predecessor
+        });
+        if !composer.uncertain || !pre_clear || composer.sending || composer.delivering.is_some() {
+            return;
+        }
+        composer.uncertain = false;
+        composer.error = false;
+        composer.notice.clear();
+        composer.checkpoint = None;
+        composer.kept = None;
+        composer.text_epoch += 1;
+        self.save(composer);
+    }
+
     fn finish_clear(
         &self,
         key: String,
@@ -4165,7 +4193,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::composer::tests::{dir, drafts, hold, session, until, Scratch, KEY};
     use crate::composer::{
-        lock, ComposerView, Composers, Config, Deps, Job, Rows, Spawn, SubagentRef,
+        lock, session_draft_key, ComposerView, Composers, Config, Deps, Job, Rows, Spawn, SubagentRef,
     };
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -4705,6 +4733,77 @@ pub(crate) mod tests {
         c.open(Some(session()));
         c.observe(&state(details));
         until(c, |v| v.loaded)
+    }
+
+    #[test]
+    fn fresh_clear_discards_only_pre_clear_uncertainty() {
+        let root = dir("fresh-clear-uncertainty");
+        let (c, fake) = send_hub(&root);
+        let id = "11111111-1111-4111-8111-111111111111";
+        let clear_id = "22222222-2222-4222-8222-222222222222";
+        let name = "codex/sample-project/review";
+        *lock(&fake.row) = ViewRow {
+            agent: "codex".into(), session_id: Some(id.into()),
+            ..row(name)
+        };
+        let mut details = ready();
+        details["name"] = json!(name);
+        details["agent"] = json!("codex");
+        details["session_id"] = json!(id);
+        let selected = SessionRef {
+            session_id: Some(id.into()), name: name.into(), ..session()
+        };
+        let key = session_draft_key(&selected);
+        c.open(Some(selected));
+        c.observe(&state(details.clone()));
+        let view = until(&c, |view| view.loaded);
+        c.edit(view.handle, 1, view.text_epoch, "Keep this draft".into(), 0, 0);
+        let checkpoint = |conversation: &str| Checkpoint::reserve(Intent {
+            kind: Kind::Send,
+            draft_revision: 1,
+            message_sha256: String::new(),
+            run_id: "run-1".into(),
+            conversation_id: conversation.into(),
+            question: None,
+            start: None,
+            retry_of: None,
+            consent: false,
+        });
+        {
+            let mut hub = c.lock();
+            let composer = hub.composers.get_mut(&key).unwrap();
+            composer.uncertain = true;
+            composer.error = true;
+            composer.notice = "Delivery is not confirmed. Check Terminal before retrying.".into();
+            composer.checkpoint = Some(checkpoint("conv-1"));
+        }
+        details["conversation_id"] = json!("conv-2");
+        details["codex_clear_send"] = json!({
+            "id": clear_id, "name": name, "session_id": id, "run_id": "run-1",
+            "predecessor": "conv-1", "reset": true, "successor": "conv-2",
+        });
+        lock(&fake.row).conversation_id = Some("conv-2".into());
+        c.observe(&state(details.clone()));
+        let cleared = c.current().unwrap();
+        assert!(!cleared.uncertain && !cleared.status_error && cleared.status.is_empty());
+        assert!(cleared.can_send);
+        assert_eq!(cleared.text, "Keep this draft");
+        assert!(c.lock().composers[&key].checkpoint.is_none());
+
+        {
+            let mut hub = c.lock();
+            let composer = hub.composers.get_mut(&key).unwrap();
+            composer.uncertain = true;
+            composer.error = true;
+            composer.notice = "A post-Clear send is unconfirmed.".into();
+            composer.checkpoint = Some(checkpoint("conv-2"));
+        }
+        c.observe(&state(details));
+        let uncertain = c.current().unwrap();
+        assert!(uncertain.uncertain && uncertain.status_error);
+        assert_eq!(uncertain.status, "A post-Clear send is unconfirmed.");
+        assert!(!uncertain.can_send);
+        assert_eq!(uncertain.text, "Keep this draft");
     }
 
     #[test]
