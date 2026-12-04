@@ -178,13 +178,19 @@ pub(super) fn first_message_summary(record: &Value, live_pane: bool) -> Value {
 fn checked_record_gate(
     name: &str, request: &Request, process: &mut ProcessCheck, mode: SendMode,
 ) -> std::result::Result<Value, Gate> {
-    let record = checked_input_gate(
+    let mut record = checked_input_gate(
         name,
         &request.expected_run_id,
         &request.expected_conversation_id,
         InputAdmission::Working,
         process,
     )?;
+    if !process.fresh_clear() && clear_context::send::fenced(&record)? {
+        if !clear_context::send::pending(&record) {
+            clear_context::observe_terminal(&mut record)?;
+        }
+        return Err(Gate::Waiting { reason: clear_context::send::WAIT.into(), dialog: None });
+    }
     if matches!(process, ProcessCheck::Namespace(..)) {
         namespace_ordinary_input(&record)?;
     }
@@ -635,10 +641,63 @@ enum ProcessCheck {
     Verify,
     #[cfg(target_os = "linux")]
     Pinned(Box<native_readiness::Witness>),
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Fresh(Box<FreshInput>),
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct FreshInput {
+    clear: zerus_client_core::desktop::verified_send::Clear,
+    pid: u32,
+    process: crate::platform::ProcessIdentity,
+    pane: String,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl FreshInput {
+    fn new(record: &Value, clear: &zerus_client_core::desktop::verified_send::Clear) -> Option<Self> {
+        let pid = u32::try_from(resume_input::checked_process(record).ok()?).ok()?;
+        let input = Self {
+            clear: clear.clone(),
+            pid,
+            process: crate::platform::process_identity(pid)?,
+            pane: string(record, "pane").to_owned(),
+        };
+        (input.matches(record) && clear_context::send::reserved(record, &clear.id).is_none())
+            .then_some(input)
+    }
+
+    fn matches(&self, record: &Value) -> bool {
+        clear_context::send::fresh_matches(record, &self.clear)
+            && record["pane"] == self.pane
+            && hook_caller::native_alive(record)
+            && resume_input::checked_process(record) == Ok(u64::from(self.pid))
+            && crate::platform::process_identity(self.pid).as_ref() == Some(&self.process)
+    }
+
+    fn ready(&self, record: &Value) -> bool {
+        self.matches(record)
+            && !effort::pending_applies(record)
+            && !codex_tasks::multiple(record)
+            && !codex_tasks::unresolved(record)
+            && input_queue::codex_waiting(record) == Ok(false)
+            && clear_context::send::reset_frame(record) == Ok(true)
+    }
 }
 
 impl ProcessCheck {
+    fn fresh_clear(&self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        { matches!(self, Self::Fresh(_)) }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        { false }
+    }
+
     fn admit(&mut self, record: &Value) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Self::Fresh(input) = self {
+            return input.ready(record);
+        }
         if let Self::Namespace(namespace, pin @ None) = self {
             *pin = Self::namespace_process(*namespace, record);
             return pin.is_some();
@@ -665,6 +724,8 @@ impl ProcessCheck {
             Self::Verify => false,
             #[cfg(target_os = "linux")]
             Self::Pinned(witness) => native_readiness::witness(record).as_ref() == Some(witness.as_ref()),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::Fresh(input) => input.matches(record),
         }
     }
 
@@ -694,6 +755,8 @@ impl ProcessCheck {
             Self::Verify => false,
             #[cfg(target_os = "linux")]
             Self::Pinned(_) => true,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::Fresh(_) => true,
         }
     }
 }
@@ -1888,31 +1951,93 @@ pub(super) fn dispatch_verified(
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn send_desktop_verified(permit: &crate::desktop::verified_send::Permit)
     -> Result<zerus_client_core::desktop::verified_send::Reply>
 {
     use zerus_client_core::desktop::verified_send::{Outcome, Reply};
     let intent = permit.intent()?;
     let plan = intent.verify().map_err(str::to_owned)?;
-    let named = native_readiness::observation_record(&plan.session, &plan.run_id, &plan.conversation_id);
+    let named = exact_verified_send_record(&plan.session, &plan.run_id, &plan.conversation_id);
     let outcome = match named {
         Ok(record) if record["session_id"] == intent.session_id => {
             session_id::select_guarded_route(&plan.session, &intent.session_id, &plan.run_id,
                 &plan.conversation_id, storage::in_id_layout(&record));
-            match submit_core(&plan.session, intent.send.original.as_bytes(), Origin::Person,
-                true, SendMode::Ordinary, Some(&|| permit.intent().map(|_| ())), ProcessCheck::Verify)
+            let process = if let Some(clear) = &intent.clear {
+                FreshInput::new(&record, clear).map(|p| ProcessCheck::Fresh(Box::new(p)))
+            } else {
+                #[cfg(target_os = "linux")]
+                { Some(ProcessCheck::Verify) }
+                #[cfg(target_os = "macos")]
+                { None }
+            };
+            match process.map(|process| submit_core(&plan.session, intent.send.original.as_bytes(),
+                Origin::Person, true, SendMode::Ordinary, Some(&|| permit.intent().map(|_| ())), process))
             {
-                Ok(_) => Outcome::Submitted,
-                Err(Failure::NotOffered(witness)) => Outcome::Refused {
+                Some(Ok(receipt)) => {
+                    if let Some(clear) = &intent.clear {
+                        match finish_fresh_send(clear, &plan.request_id, receipt) {
+                            Ok(true) => Outcome::Submitted,
+                            Ok(false) | Err(_) => Outcome::Unknown,
+                        }
+                    } else { Outcome::Submitted }
+                }
+                Some(Err(Failure::NotOffered(witness))) => Outcome::Refused {
                     reason: witness.reason.chars().take(MAX_OBSERVE_REASON).collect(),
                 },
-                Err(Failure::Unknown(_) | Failure::TerminalRefusal(_)) => Outcome::Unknown,
+                Some(Err(Failure::Unknown(_) | Failure::TerminalRefusal(_))) => Outcome::Unknown,
+                None => Outcome::Refused { reason: clear_context::send::WAIT.into() },
             }
         }
         _ => Outcome::Refused { reason: "session identity changed; refresh before sending".into() },
     };
     Ok(Reply { request_id: plan.request_id, run_id: plan.run_id, conversation_id: plan.conversation_id, outcome })
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn exact_verified_send_record(name: &str, run: &str, conversation: &str) -> Result<Value> {
+    let candidates = labels::candidates_metadata(name)?;
+    let first = candidates.first
+        .then(|| storage::read_metadata_at(&storage::label_record_path(name), name))
+        .transpose()?;
+    let mut matching = first.into_iter().chain(candidates.by_id).filter(|record| {
+        string(record, "run_id") == run && string(record, "conversation_id") == conversation
+    });
+    let record = matching.next().ok_or("session identity changed; refresh before sending")?;
+    if matching.next().is_some() {
+        return Err("more than one session has this run and conversation; open Terminal".into());
+    }
+    Ok(record)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn finish_fresh_send(
+    clear: &zerus_client_core::desktop::verified_send::Clear, id: &str, receipt: Value,
+) -> Result<bool> {
+    if receipt["request_id"] != id || receipt["fresh_clear_id"] != clear.id
+        || receipt["fresh_clear_entered"] != true
+    {
+        return Ok(false);
+    }
+    let until = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        {
+            let Some(_guard) = writer_until(until)? else { return Ok(false) };
+            let Some(record) = read_run(&clear.name, &clear.run_id)? else { return Ok(false) };
+            let proof = clear_context::send::proof(&record);
+            if record["session_id"] != clear.session_id
+                || clear_context::send::reserved(&record, &clear.id) != Some(id)
+                || proof.is_none_or(|fence| fence["id"] != clear.id)
+            {
+                return Ok(false);
+            }
+            if proof.is_some_and(|fence| fence["successor"] == record["conversation_id"]) {
+                return clear_context::send::settle_fresh_receipt(&record);
+            }
+        }
+        if std::time::Instant::now() >= until { return Ok(false); }
+        std::thread::sleep(Duration::from_millis(30));
+    }
 }
 
 fn dispatch_send(
@@ -2054,7 +2179,7 @@ fn observe(name: &str, request: &ObserveRequest, mut process: ProcessCheck) -> R
 fn observe_record(name: &str, run: &str, conversation: &str, process: &ProcessCheck) -> Result<Value> {
     #[cfg(target_os = "linux")]
     if matches!(process, ProcessCheck::Verify) {
-        return native_readiness::observation_record(name, run, conversation);
+        return exact_verified_send_record(name, run, conversation);
     }
     #[cfg(not(target_os = "linux"))]
     let _ = process;
@@ -2843,6 +2968,7 @@ fn submit_core(
     // submitting. A space still has token affinity; a newline moves the cursor
     // off the token. Native submission trims the newline; receipts keep `text`.
     let agent = string(&record, "agent");
+    let codex = clear_context::send::ENABLED && agent == "codex";
     let pasted = if (matches!(agent, "claude" | "kimi") && text.ends_with('\\'))
         || (agent == "codex"
             && text.split_whitespace().next_back().is_some_and(|token| token.starts_with('@')))
@@ -2952,9 +3078,15 @@ fn submit_core(
     }
     #[cfg(any(test, debug_assertions))]
     session_graph::receipt_pause();
-    if let Some(target) = session_graph::target_receipt(&record) {
+    if let Some(target) = (!process.fresh_clear()).then(|| session_graph::target_receipt(&record)).flatten() {
         delivery::bind(&mut receipt, &record, &target);
         receipt["graph_target"] = target;
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let ProcessCheck::Fresh(input) = &process {
+        receipt["fresh_clear_id"] = json!(input.clear.id);
+        receipt["conversation_id"] = json!("");
+        clear_context::send::reserve(&mut record, &request_id);
     }
     if let Origin::KeepWarm(id) = origin {
         receipt["origin"] = json!("keep_warm");
@@ -3014,6 +3146,9 @@ fn submit_core(
     let mut claude_outbox_window = None;
     let result: Result<()> = (|| {
         if let Some(queue) = &mut queue {
+            if codex {
+                clear_context::send::check(&read(name)?)?;
+            }
             let id = queue.offer()?;
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             if mode == SendMode::CodexQueue {
@@ -3064,6 +3199,15 @@ fn submit_core(
         }
         if string(&record, "agent") == "kimi" && mode == SendMode::DesktopNativeAccept {
             mode.check_send_gate(&record).map_err(Gate::reason)?;
+        }
+        if codex && !process.fresh_clear() {
+            clear_context::send::check(&read(name)?)?;
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let ProcessCheck::Fresh(input) = &process {
+            if !input.ready(&read(name)?) || !admit.is_some_and(|check| check().is_ok()) {
+                return Err(clear_context::send::WAIT.into());
+            }
         }
         recheck_namespace_target(name, &request, &process)?;
         pasted_at = now();
@@ -3121,8 +3265,14 @@ fn submit_core(
         if request.only_when_idle && !mode.idle_input_ready(&read(name)?) {
             return Err("The agent began work before the team reminder could be submitted.".into());
         }
+        if codex && !process.fresh_clear() && clear_context::send::pending(&read(name)?) {
+            return Err(clear_context::send::WAIT.into());
+        }
+        if process.fresh_clear() && !admit.is_some_and(|check| check().is_ok()) {
+            return Err("The native desktop fresh-send authority expired before Enter".into());
+        }
         recheck_namespace_target(name, &request, &process)?;
-        let codex_activity = matches!(origin, Origin::Person)
+        let codex_activity = (matches!(origin, Origin::Person) && !process.fresh_clear())
             .then(|| acceptance::codex_terminal::BeforeEnter::capture(&record))
             .flatten();
         let cutoff = now();
@@ -3153,7 +3303,11 @@ fn submit_core(
                     codex_append = Some((witness, turn, enter_at, enter_clock));
                 }
             }
-            receipt["status"] = json!("submitted");
+            if process.fresh_clear() {
+                receipt["fresh_clear_entered"] = json!(true);
+            } else {
+                receipt["status"] = json!("submitted");
+            }
             receipt_index::persist(&receipt_path, &receipt)?;
             if codex_append.is_some() && !deferred.as_ref().is_some_and(|witness| {
                 journal::codex_busy::remember(&record, &receipt, witness).unwrap_or(false)
@@ -3175,7 +3329,9 @@ fn submit_core(
         receipt["uncertain_reason"] = json!(error);
         receipt["composer"] = json!(residue);
         let _ = receipt_index::persist(&receipt_path, receipt);
-        crate::analytics::adapters::delivery(&root, &record, receipt, crate::analytics::adapters::Delivery::Uncertain);
+        if !process.fresh_clear() {
+            crate::analytics::adapters::delivery(&root, &record, receipt, crate::analytics::adapters::Delivery::Uncertain);
+        }
         let shown = residue
             .map(|text| {
                 let short: String = text.chars().take(200).collect();
@@ -3231,7 +3387,9 @@ fn submit_core(
             }
         }
     }
-    crate::analytics::adapters::delivery(&root, &record, &receipt, crate::analytics::adapters::Delivery::Submitted);
+    if !process.fresh_clear() {
+        crate::analytics::adapters::delivery(&root, &record, &receipt, crate::analytics::adapters::Delivery::Submitted);
+    }
     Ok(receipt)
 }
 

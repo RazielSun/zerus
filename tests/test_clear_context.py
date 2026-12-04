@@ -1,5 +1,7 @@
 """Native clear commands over a private tmux socket; never real user sessions."""
-import json, shlex, subprocess, time, unittest, uuid
+import json, shlex, subprocess, tempfile, time, unittest, uuid
+from pathlib import Path
+from unittest import mock
 import test_input
 
 AGENT = test_input.SIGNAL_SAFE_READ + r'''
@@ -114,6 +116,17 @@ int main(int argc, char **argv) {
 import hook_caller_fixtures
 AGENT = test_input.SIGNAL_SAFE_READ + hook_caller_fixtures.scripted_source() + AGENT[len(test_input.SIGNAL_SAFE_READ):]
 
+def submit_cleared_terminal(case, text):
+    """Model the person's explicit input in the reset pane of this private fixture."""
+    before = case.received()
+    request = test_input.InputTransport.payload(case, text=text)
+    error = test_input.InputTransport.send(case, request, success=False)
+    case.assertIn("Codex is changing context", error)
+    case.assertEqual(case.received(), before)
+    case.tmux("send-keys", "-t", case.pane, "-l", text)
+    case.tmux("send-keys", "-t", case.pane, "Enter")
+
+
 class ClearContext(unittest.TestCase):
  script=test_input.InputTransport.script
  write_record=test_input.InputTransport.write_record
@@ -123,7 +136,9 @@ class ClearContext(unittest.TestCase):
  tearDown=test_input.InputTransport.tearDown
  def setUp(self):
   original=test_input.FAKE_AGENT;test_input.FAKE_AGENT=AGENT
-  try:test_input.InputTransport.setUp(self,agent_name='codex')
+  try:
+   with mock.patch.object(tempfile, 'tempdir', str(Path(tempfile.gettempdir()).resolve())):
+    test_input.InputTransport.setUp(self,agent_name='codex')
   finally:test_input.FAKE_AGENT=original
   # Other state JSON (including locator metadata) is not a session record.
   (self.root/'session-record-path').write_text(str(self.record_path))
@@ -238,6 +253,107 @@ class ClearContext(unittest.TestCase):
   fresh=self.inspect();self.assertEqual(fresh['session_clear']['type'],'SessionCleared')
   self.assertEqual(fresh['session_usage']['status'],'unavailable');self.assertEqual(fresh['conversation_id'],self.conversation_id)
   self.assertEqual(sum(e['type']=='SessionCleared' for e in self.inspect()['events']),1)
+
+ def assert_clear_send_fence(self, route, *, requested):
+  self.record.update(
+      cwd='/fixture', prompt='Previous request', last_message='Previous answer',
+      transcript=self.usage_history(self.conversation_id, 109000, 100000),
+      session_id=str(uuid.uuid4()),
+  )
+  self.write_record()
+  if route == '--delivery-outcome-v2':
+   self.env['HGS_PEERS'] = ''
+   folder = self.root/'config/swarm'
+   folder.mkdir(parents=True, mode=0o700)
+   (self.root/'config').chmod(0o700)
+   catalog = folder/'catalog.json'
+   catalog.write_text(json.dumps(dict(node_id=str(uuid.uuid4()),
+       catalog=dict(schema=1, swarm_id=str(uuid.uuid4()), operations={}), bindings={})))
+   catalog.chmod(0o600)
+  (self.root/'defer-clear-hook').touch()
+  if requested:
+   self.assertEqual(self.clear()['status'], 'confirmed')
+  else:
+   self.tmux('send-keys', '-t', self.pane, '-l', '/clear')
+   self.tmux('send-keys', '-t', self.pane, 'Enter')
+   self.wait_for(lambda: (self.root/'native-cleared').exists())
+
+  def submit(conversation, mode):
+   body = dict(request_id=str(uuid.uuid4()), expected_run_id=self.run_id,
+               expected_conversation_id=conversation, text='One private fixture message')
+   if mode in ('--when-idle', '--codex-ordered-turn', '--codex-queue'):
+    body['only_when_idle'] = True
+   flags = ['--json'] if mode == '--json' else [mode, '--json']
+   return subprocess.run([str(test_input.HGS), 'send', self.name, *flags],
+                         env=self.env, input=json.dumps(body), text=True,
+                         capture_output=True, timeout=12)
+
+  pre = submit(self.conversation_id, route)
+  self.assertIn('Codex is changing context', pre.stderr + pre.stdout)
+  self.assertEqual(self.received(), b'/clear\r')
+  before = self.inspect()['codex_clear_send']
+  self.assertTrue(before['reset'])
+  self.assertEqual(before['predecessor'], self.conversation_id)
+  new = str(uuid.uuid4())
+  self.hook(dict(hook_event_name='SessionStart', session_id=new, source='clear',
+                 cwd='/fixture', transcript_path=self.usage_history(new, 32, 8)), from_agent=True)
+  after = self.inspect()
+  self.assertEqual(after['codex_clear_send']['id'], before['id'])
+  self.assertEqual(after['codex_clear_send']['successor'], new)
+  stale = submit(self.conversation_id, '--json')
+  self.assertNotEqual(stale.returncode, 0)
+  self.assertEqual(self.received(), b'/clear\r')
+  result = submit(new, '--json')
+  self.assertEqual(result.returncode, 0, result.stderr)
+  self.assertEqual(json.loads(result.stdout)['status'], 'submitted')
+  self.wait_for(lambda: b'One private fixture message' in self.received() and self.received().endswith(b'\r'))
+  self.assertEqual(self.received().count(b'One private fixture message'), 1)
+
+ def test_ordinary_send_fenced_before_clear_session_start(self):
+  self.assert_clear_send_fence('--json', requested=True)
+
+ def test_idle_offer_fenced_at_terminal_clear_before_inspection(self):
+  self.assert_clear_send_fence('--when-idle', requested=False)
+
+ def test_ordered_offer_fenced_before_clear_session_start(self):
+  self.assert_clear_send_fence('--codex-ordered-turn', requested=True)
+
+ def test_native_queue_fenced_before_clear_session_start(self):
+  self.assert_clear_send_fence('--codex-queue', requested=True)
+
+ def test_original_deferred_child_fenced_before_clear_session_start(self):
+  self.assert_clear_send_fence('--delivery-outcome-v2', requested=True)
+
+ def test_entered_fresh_receipt_binds_once_to_the_real_clear_successor(self):
+  clear_id, request_id, stable_id, successor = (str(uuid.uuid4()) for _ in range(4))
+  self.record.update(
+      session_id=stable_id,
+      codex_clear_send=dict(id=clear_id, name=self.name, session_id=stable_id,
+                           run_id=self.run_id, predecessor=self.conversation_id, reset=True),
+      codex_clear_fresh_request=dict(clear_id=clear_id, id=request_id),
+  )
+  self.write_record()
+  folder = self.state/'input_receipts'
+  folder.mkdir(exist_ok=True, mode=0o700)
+  receipt_path = folder/f'{request_id}.json'
+  original = dict(request_id=request_id, fresh_clear_id=clear_id, name=self.name,
+                  run_id=self.run_id, conversation_id='', status='in_progress',
+                  fresh_clear_entered=True, submitted_at=time.time(), transport='terminal')
+  receipt_path.write_text(json.dumps(original))
+  receipt_path.chmod(0o600)
+  self.hook(dict(hook_event_name='UserPromptSubmit', session_id=self.conversation_id,
+                 prompt='Old transcript observation'))
+  self.assertEqual(json.loads(receipt_path.read_text()), original)
+  start = dict(hook_event_name='SessionStart', session_id=successor, source='clear',
+               transcript_path=self.usage_history(successor, 32, 8))
+  self.hook(start, from_agent=True)
+  committed = receipt_path.read_bytes()
+  self.assertEqual(json.loads(committed)['conversation_id'], successor)
+  self.assertEqual(json.loads(committed)['status'], 'submitted')
+  self.hook(start, from_agent=True)
+  self.assertEqual(receipt_path.read_bytes(), committed)
+  self.assertEqual(self.received(), b'')
+
  def test_native_hook_records_clear_and_counters_belong_to_the_new_conversation(self):
   self.record.update(transcript=self.usage_history(self.conversation_id,109000,100000));self.write_record()
   new=str(uuid.uuid4());event=dict(hook_event_name='SessionStart',session_id=new,source='clear',transcript_path=self.usage_history(new,25,5))
@@ -445,8 +561,7 @@ class ResumedClearContext(unittest.TestCase):
   self.assertEqual((current['run_id'],current['pid'],current['supervisor']),(self.run_id,self.record['pid'],self.record['supervisor']))
   self.clear(request,False);self.assertEqual(self.received(),b'/clear\r')
   fresh=self.inspect();self.assertFalse(fresh['clear_context_supported'])
-  receipt=test_input.InputTransport.send(self,test_input.InputTransport.payload(self,text='Fresh restored fixture request'))
-  self.assertEqual(receipt['conversation_id'],self.conversation_id)
+  submit_cleared_terminal(self, 'Fresh restored fixture request')
   self.wait_for(lambda:(self.root/'submitted').exists())
   self.assertEqual((self.root/'submitted').read_text(),'Fresh restored fixture request\n')
   self.assert_cleared(self.started())
@@ -557,8 +672,7 @@ class ResumedClearContext(unittest.TestCase):
   self.assertEqual(fresh['clear_context_reason'],'The cleared conversation starts with the next message')
   # The next message starts the cleared conversation, whose SessionStart names it.
   self.assertTrue(fresh['resume_message_can_send'],fresh.get('resume_message_reason'))
-  receipt=test_input.InputTransport.send(self,test_input.InputTransport.payload(self,text='Fresh request'))
-  self.assertEqual(receipt['conversation_id'],self.conversation_id)
+  submit_cleared_terminal(self, 'Fresh request')
   self.wait_for(lambda:(self.root/'submitted').exists());self.assertEqual((self.root/'submitted').read_text(),'Fresh request\n')
   started=self.assert_cleared(self.started())
   self.assertEqual(started['session_clear']['at'],fresh['session_clear']['at'])
@@ -609,7 +723,7 @@ class ResumedClearContext(unittest.TestCase):
   self.assertTrue(info['resume_message_can_send'],info.get('resume_message_reason'))
   self.assertFalse(info['clear_context_supported']);self.assertFalse(info['compact_context_supported'])
   self.assertEqual(info['conversation_id'],self.conversation_id)
-  test_input.InputTransport.send(self,test_input.InputTransport.payload(self,text='Fresh request after end'))
+  submit_cleared_terminal(self, 'Fresh request after end')
   self.wait_for(lambda:(self.root/'submitted').exists())
   self.assertEqual((self.root/'submitted').read_text(),'Fresh request after end\n')
   self.assert_cleared(self.started())

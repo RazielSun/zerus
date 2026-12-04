@@ -987,7 +987,27 @@ export interface SkipWaiting {
   queue_revision: number;
   queue: [string, WaitingMessage["state"]][];
 }
-export type WaitingRemovalIntent = { kind: "skip_unknown"; binding: SkipWaiting; restore?: boolean };
+export interface ClearedWaiting {
+  handle: number;
+  key: string;
+  request_id: string;
+  selection_epoch: number;
+  route_revision: number;
+  queue_revision: number;
+  editor_revision: number;
+  clear: {
+    id: string;
+    name: string;
+    session_id: string;
+    run_id: string;
+    predecessor: string;
+    reset: boolean;
+    successor?: string;
+  };
+}
+export type WaitingRemovalIntent =
+  | { kind: "skip_unknown"; binding: SkipWaiting; restore?: boolean }
+  | { kind: "cleared"; binding: ClearedWaiting; restore: boolean };
 export type DeliveryObservation = "accepted" | "no_input" | "unresolved";
 export interface TerminalOutboxReceipt {
   request_id: string;
@@ -1017,6 +1037,7 @@ export interface ComposerView {
   ordinary_send_block?: string;
   waiting_in_zerus?: WaitingMessage[];
   skip_waiting?: SkipWaiting;
+  cleared_waiting?: ClearedWaiting;
   terminal_only_outbox?: TerminalOutboxReceipt[];
   attachments_available: boolean; attachments_reason: string; session_status: string; session_status_error: boolean; session_blocks_input: boolean;
   /** The open session's last read failed (Qt's m_inspectError). */

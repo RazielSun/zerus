@@ -1043,13 +1043,13 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
                     ))
                 }));
                 composers.set_outbox_status(std::sync::Arc::new(actions::check_outbox_receipt));
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if desktop_service::mode() {
                     let (checking, sending) = (app.handle().clone(), app.handle().clone());
                     composers.set_verified_send(composer::handed::VerifiedRoute {
-                        current: std::sync::Arc::new(move |scope| {
+                        current: std::sync::Arc::new(move |scope, fresh| {
                             checking.state::<commands::AppState>().desktop_service()
-                                .is_some_and(|service| service.verified_send_source(scope))
+                                .is_some_and(|service| service.verified_send_source(scope, fresh))
                         }),
                         send: std::sync::Arc::new(move |target, session, checkpoint, stdin| {
                             let bound = zerus_client_core::Target {
@@ -1073,7 +1073,7 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
                             };
                             desktop_service::termination_outcome::verified_send(
                                 sending.state::<commands::AppState>().desktop_service(),
-                                &target.source, session, &target.session_id, checkpoint, stdin, hold)
+                                target, session, checkpoint, stdin, hold)
                         }),
                     });
                 }

@@ -1484,11 +1484,16 @@ pub(crate) fn send_verified(
     input::dispatch_verified(entry, name, observe)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn send_desktop_verified(permit: &crate::desktop::verified_send::Permit)
     -> Result<zerus_client_core::desktop::verified_send::Reply>
 {
     input::send_desktop_verified(permit)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn codex_clear_pending(record: &Value) -> bool {
+    clear_context::send::pending(record)
 }
 
 /// [`resolve_label`] for the send's effect-free observation: the same

@@ -488,10 +488,11 @@ pub struct Service {
 }
 
 impl Service {
-    #[cfg(target_os = "linux")]
-    pub(crate) fn verified_send_source(&self, source: &(String, u64, u64)) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn verified_send_source(&self, source: &(String, u64, u64), fresh: bool) -> bool {
         let snapshot = self.snapshot();
-        snapshot.connected && snapshot.verified_send_supported
+        let supported = if fresh { snapshot.verified_fresh_send_supported } else { snapshot.verified_send_supported };
+        snapshot.connected && supported
             && self.notification_scope("").is_some_and(|scope| {
                 source == &(scope.epoch, scope.incarnation, scope.generation)
             })

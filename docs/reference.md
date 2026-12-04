@@ -3536,6 +3536,21 @@ earlier message and its answer does not. Old
 context and prompt-cache values are hidden until the new conversation reports
 native usage. The saved native identity changes only on the real hook, and an
 unconfirmed command does not reset counters.
+
+On Linux and macOS, automatic Codex delivery waits for the matching native
+SessionStart after a clear. A waiting Desktop queue item remains bound to its original
+conversation. When Desktop verifies that it belongs to the cleared context,
+choose **Restore as draft** or **Remove queued message** in Activity. Restore
+combines the queued text and files with the existing editor without sending.
+An interrupted Restore keeps the original recoverable and never makes both
+copies eligible to send.
+
+On local Linux and macOS, with an empty Desktop queue, an explicit Desktop
+Send can start the verified fresh native context before that hook arrives.
+The host verifies the native frontend, the exact clear and the empty reset
+pane. The matching SessionStart confirms the destination. An uncertain
+submission stays held for review.
+
 A resumed Codex session can also confirm a Terminal clear when its main end
 precedes that hook; the end alone never confirms a reset. Zerus keeps the process
 and run and observes the real successor without replaying the clear or message.

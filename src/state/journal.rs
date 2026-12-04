@@ -1380,6 +1380,12 @@ pub(super) fn inspection_with(
         usage
     };
     output["session_clear"] = clear_context::event(&record).unwrap_or(Value::Null);
+    if clear_context::send::ENABLED && archive_id.is_none() {
+        output["codex_clear_send_pending"] = json!(clear_context::send::pending(&record));
+        if let Some(clear) = clear_context::send::proof(&record) {
+            output["codex_clear_send"] = clear.clone();
+        }
+    }
     output["clear_context_request"] = record["clear_context_request"].clone();
     if include_processes {
         output["processes"] = processes::snapshot(&record, archive_id.is_none() && panes.is_some() && process_alive(&record));

@@ -457,6 +457,11 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
     return h === handle() && binding?.handle === h && opening() === 0 && binding?.key === current?.key
       && binding?.queue[0]?.[0] === requestId ? binding : undefined;
   };
+  const clearedWaitingBinding = (h: number, requestId: string) => {
+    const current = view(), binding = current?.cleared_waiting;
+    return h === handle() && binding?.handle === h && opening() === 0 && binding.key === current?.key
+      && binding.request_id === requestId ? binding : undefined;
+  };
 
   async function removeWaiting(h: number, requestId: string, intent?: import("../types").WaitingRemovalIntent) {
     if (h !== handle() || operationLocked()) return;
@@ -533,7 +538,7 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
 
   return {
     view, text, selection, dialog, locked, operationLocked, ordinaryInputHeld, sendEnabled, pushEnabled, queue, held: heldNow, hint,
-    waitingMessages, removeWaiting, skipWaitingBinding, removedWaiting, opening: () => opening() > 0,
+    waitingMessages, removeWaiting, skipWaitingBinding, clearedWaitingBinding, removedWaiting, opening: () => opening() > 0,
     queuedAnnouncement: () => queuedAnnouncement() !== undefined && queuedAnnouncement() === handle(),
     /** The status line: Qt's order, with the composer's own error and the typed length. */
     status: (): StatusLine => statusLine(view(), error(), tooLong(), hasContent()),

@@ -1211,6 +1211,30 @@ impl DraftStore {
         );
     }
 
+    pub fn resolve_cleared_waiting(
+        &self,
+        key: &str,
+        head: outbox::Entry,
+        remaining: Vec<outbox::Entry>,
+        draft: Option<StoredDraft>,
+        done: impl FnOnce(Result<(), String>) + Send + 'static,
+    ) {
+        let (root, owned, fence) = (self.root.clone(), key.to_owned(), self.fence.clone());
+        self.writer.enqueue(
+            key,
+            false,
+            Box::new(move || {
+                if !lock(&fence).gate.writes {
+                    return done(Err(NOT_RECORDED.into()));
+                }
+                done(match draft {
+                    Some(draft) => outbox::restore_waiting(&root, &owned, &head, &draft),
+                    None => outbox::remove_cleared_waiting(&root, &owned, &head, &remaining),
+                });
+            }),
+        );
+    }
+
     /// Visits one bounded portion of this store's saved queues on its writer.
     pub fn scan_outboxes(
         &self,
@@ -1233,11 +1257,16 @@ impl DraftStore {
 
     /// Loads after every save queued before it.
     pub fn load(&self, key: &str, done: impl FnOnce(Loaded) + Send + 'static) {
-        let (root, owned) = (self.root.clone(), key.to_owned());
+        let (root, owned, fence) = (self.root.clone(), key.to_owned(), self.fence.clone());
         self.writer.enqueue(
             key,
             false,
-            Box::new(move || done(loaded(load_once(&root, &owned)))),
+            Box::new(move || {
+                if lock(&fence).gate.writes {
+                    let _ = outbox::recover_restore(&root, &owned);
+                }
+                done(loaded(load_once(&root, &owned)));
+            }),
         );
     }
 
