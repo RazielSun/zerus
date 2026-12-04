@@ -1803,7 +1803,8 @@ it.each([
   { name: "different prompt ID", wrongRun: false, at: 100 },
   { name: "different original run", wrongRun: true, at: 100 },
   { name: "earlier receipt with a different prompt ID", wrongRun: false, at: 99 },
-])("keeps the settled article ahead of conflicting attachment evidence: $name", async ({ wrongRun, at }) => {
+  { name: "earlier receipt also delivered by Watch", wrongRun: false, at: 99, fromWatch: true },
+])("keeps the settled article ahead of conflicting attachment evidence: $name", async ({ wrongRun, at, fromWatch }) => {
   const view = await openStableClaudeSend("Review [File #1]", true, true);
   await view.settle();
   const file = await view.confirmFileTarget();
@@ -1815,7 +1816,7 @@ it.each([
     detail: "conflicting evidence", submitted_text: "conflicting evidence",
     attachments: [{ ...view.receiptFiles[0]!, name: "other.txt" }],
   };
-  view.publish([], [view.hook], [], altered, { ...view.scope, run_id: altered.run_id });
+  view.publish([], fromWatch ? [view.hook, altered] : [view.hook], [], altered, { ...view.scope, run_id: altered.run_id });
   await flush();
   expect(view.present()).toBe(view.article);
   expect(view.article.textContent).toBe(before);
@@ -1824,7 +1825,7 @@ it.each([
   const conflict = host.querySelector(`#item-r${view.request}`);
   expect(conflict?.textContent).toContain("conflicting evidence");
   await vi.waitFor(() => expect(view.virtualRow.getAttribute("data-start")).toBe(start));
-  expect(view.article.compareDocumentPosition(conflict!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect([...host.querySelectorAll(".act-msg.k-user")].map(row => row.id)).toEqual([view.article.id, conflict!.id]);
   expect(await view.confirmFileTarget()).toBe(file);
   view.publish([], [view.hook], [view.body]);
   await view.stable("original receipt and body return");
