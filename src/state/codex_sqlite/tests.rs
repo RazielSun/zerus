@@ -978,10 +978,21 @@ fn large_wal_deadline() {
     }
     let directory = large_wal_fixture();
     let home = directory.path();
+    let budget = Duration::from_millis(50);
     let start = Instant::now();
-    let error =
-        rollout_paths(home, &[CHILD_ID.into()], start + Duration::from_millis(50)).unwrap_err();
+    let deadline = start + budget;
+    // A fast read can validate the whole WAL within the budget. Hold it
+    // before copying so the real owner deadline expires during the read.
+    AFTER_DIRECTORY.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |_| {
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+        }));
+    });
+    let result = rollout_paths(home, &[CHILD_ID.into()], deadline);
     let elapsed = start.elapsed();
+    AFTER_DIRECTORY.with(|hook| {
+        hook.borrow_mut().take();
+    });
     println!(
         "large_wal_frames_checked={}",
         WAL_PROGRESS.with(|work| work.get().0)
@@ -990,10 +1001,9 @@ fn large_wal_deadline() {
         "large_wal_deadline_elapsed_ms={}",
         elapsed.as_secs_f64() * 1000.0
     );
-    assert!(error.contains("deadline"), "{error}");
-    // The 50 ms owner deadline above must expire, but scheduler pauses also
-    // count toward elapsed wall time (155+ ms under local CPU contention).
-    // Keep a coarse watchdog; the deadline error, not throughput, is the contract.
+    assert_eq!(result.unwrap_err(), "Codex catalog read deadline expired");
+    assert!(elapsed >= budget, "{elapsed:?}");
+    // Allow scheduler pauses without making the deadline a throughput test.
     assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
 }
 
