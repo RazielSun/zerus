@@ -272,6 +272,22 @@ pub(crate) struct VerifiedTarget {
     pub(crate) clear: Option<zerus_client_core::desktop::verified_send::Clear>,
 }
 
+#[cfg(all(test, target_os = "linux"))]
+impl VerifiedTarget {
+    pub(crate) fn fresh_fixture(
+        clear: zerus_client_core::desktop::verified_send::Clear,
+        source: (String, u64, u64),
+    ) -> Self {
+        Self {
+            session_id: clear.session_id.clone(),
+            run_id: clear.run_id.clone(),
+            conversation_id: clear.predecessor.clone(),
+            source,
+            clear: Some(clear),
+        }
+    }
+}
+
 fn native_run<'a>(row: &'a ViewRow, details: Option<&'a Value>) -> &'a str {
     row.run_id
         .as_deref()
@@ -4718,8 +4734,13 @@ pub(crate) mod tests {
         update.activity[0].computer = ComputerId::local();
         c.observe(&update);
         let view = until(&c, |view| view.loaded);
-        let message = "A new explicit message";
-        c.edit(view.handle, 1, view.text_epoch, message.into(), 0, 0);
+        c.edit(view.handle, 1, view.text_epoch, "A new explicit message".into(), 0, 0);
+        let file = root.join("kept.txt");
+        std::fs::write(&file, "private fixture attachment").unwrap();
+        c.attach_paths(view.handle, vec![file], Default::default());
+        let draft = until(&c, |view| !view.attaching && view.attachments.len() == 1);
+        let message = draft.text;
+        let expected = message.clone();
         assert!(!c.current().unwrap().can_send);
         let offers = Arc::new(AtomicUsize::new(0));
         let count = offers.clone();
@@ -4729,23 +4750,41 @@ pub(crate) mod tests {
                 assert_eq!(target.clear.as_ref().unwrap().id, clear_id);
                 let input: Value = serde_json::from_slice(stdin).unwrap();
                 assert_eq!(input["request_id"], checkpoint.request_id);
-                assert_eq!(input["text"], message);
-                count.fetch_add(1, Ordering::SeqCst);
-                Outcome::Uncertain { detail: "No SessionStart received".into() }
+                assert_eq!(input["text"], expected);
+                assert_eq!(input["attachments"][0]["name"], "kept.txt");
+                if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Outcome::Failed { detail: "Message and attachments exceed the send limit.".into() }
+                } else {
+                    Outcome::Uncertain { detail: "No SessionStart received".into() }
+                }
             }),
         });
         let view = c.current().unwrap();
         assert!(view.can_send);
         assert!(matches!(
-            c.send_held(&mut c.lock(), view.handle, view.text_epoch, message), SendReply::Blocked { .. }
+            c.send_held(&mut c.lock(), view.handle, view.text_epoch, &message), SendReply::Blocked { .. }
         ));
         assert_eq!(offers.load(Ordering::SeqCst), 0);
         assert_eq!(
-            c.send_message(view.handle, view.rev + 1, view.text_epoch, message.into(), 0, 0),
+            c.send_message(view.handle, view.rev + 1, view.text_epoch, message.clone(), 0, 0),
             SendReply::Sending
         );
-        until(&c, |view| view.uncertain && !view.sending);
+        let refused = until(&c, |view| view.status_error && !view.sending);
+        assert_eq!(refused.text, message);
+        assert_eq!(refused.attachments, draft.attachments);
+        assert!(!refused.uncertain);
         assert_eq!(offers.load(Ordering::SeqCst), 1);
+        assert!(lock(&fake.calls).is_empty());
+        assert_eq!(
+            c.send_message(refused.handle, refused.rev + 1, refused.text_epoch, message.clone(), 0, 0),
+            SendReply::Sending
+        );
+        let unknown = until(&c, |view| view.uncertain && !view.sending);
+        assert_eq!(unknown.text, message);
+        assert_eq!(unknown.attachments, draft.attachments);
+        assert!(!unknown.can_send);
+        c.tick();
+        assert_eq!(offers.load(Ordering::SeqCst), 2);
         assert!(lock(&fake.calls).is_empty());
     }
 

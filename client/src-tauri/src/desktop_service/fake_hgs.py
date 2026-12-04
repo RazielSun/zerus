@@ -96,6 +96,8 @@ def status():
         sources.append(dict(sources[0], computer='studio', incarnation=2))
     generation = config.get('status_generation', 1)
     return {'abi': 'desktop-v1', 'configuration': 'a' * 64, 'epoch': epoch, 'generation': generation, 'host': 'caption-only',
+            **({'native_readiness': {'version': 1, 'fresh_send': True}}
+               if config.get('verified_fresh_send_fixture') else {}),
             'executable_upgrade': {'code': 'hgs_replaced', 'state': 'manual_refresh_required', 'new_admission': False}
             if config.get('manual_upgrade') or (root / 'manual-upgrade').exists() else None,
             'lifecycle': {'abi': 'desktop-lifecycle-v1', 'phase': 'serving', 'ipc_ready': True,

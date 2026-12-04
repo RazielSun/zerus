@@ -503,6 +503,8 @@ pub(crate) fn verified_send(
     let clear = target.clear.clone();
     let fresh = clear.is_some();
     let limit = route::envelope_bytes(fresh);
+    let too_large = || Outcome::Failed { detail: "Message and attachments exceed the send limit.".into() };
+    if stdin.len() > limit { return too_large(); }
     let Some(service) = service.filter(|service| service.verified_send_source(source, fresh)) else {
         return refused("catalog source");
     };
@@ -513,8 +515,6 @@ pub(crate) fn verified_send(
     let scope = Scope { configuration: context.scope.configuration.clone(), service_epoch: context.scope.service_epoch.clone() };
     let Some(send) = super::deferred_send::intent(&scope, session, checkpoint, stdin) else { return refused("draft encoding"); };
     let intent = route::Intent { session_id: target.session_id.clone(), send, clear };
-    let too_large = || Outcome::Failed { detail: "Message and attachments exceed the send limit.".into() };
-    if stdin.len() > limit { return too_large(); }
     if let Err(reason) = intent.verify() { return refused(reason); }
     let help = Invocation { args: vec!["--help".into()], stdin: None, timeout: Duration::from_secs(5), request_id: None };
     let marker = if fresh { route::FRESH_HELP_MARKER } else { route::HELP_MARKER };
@@ -864,12 +864,14 @@ impl Context {
         let result = {
             let rejected = self.rejected.clone();
             let current = self.clone();
+            let prefix = invocation.args.first().is_some_and(|arg| arg == run::rendezvous::ARG);
             run::run_owned_joined_observed(
                 self.image.executable(),
                 &invocation,
                 &[],
                 &self.cancel,
                 run::JoinedSpawn {
+                    input_bound: input_bound + usize::from(prefix) * run::rendezvous::PREFIX_BYTES,
                     spawn: move |command: &mut std::process::Command,
                                  input_spawn: run::InputSpawn| {
                         let child = spawn(command, input_spawn)?;
