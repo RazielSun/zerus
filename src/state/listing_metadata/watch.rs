@@ -6,6 +6,71 @@ pub(crate) struct WatchCut {
     writes: i64,
 }
 
+pub(crate) struct WatchWalk {
+    original: WatchCut,
+    pub(super) reader: pages::Reader,
+    witnesses: std::cell::RefCell<listing::SourceWitnesses>,
+}
+
+impl WatchWalk {
+    pub(crate) fn start(root: &Path) -> anyhow::Result<Self> {
+        let store = WatchCut::read(
+            root,
+            None,
+            #[cfg(test)]
+            Some(("initial", None)),
+        )?;
+        let original = WatchCut::admit_with(&store, None, repair::directories_match_for_new_cut)?;
+        Ok(Self {
+            original,
+            reader: pages::Reader::open_watch(store),
+            witnesses: Default::default(),
+        })
+    }
+
+    pub(super) fn page(&self, cursor: Option<&pages::Cursor>, limit: usize) -> anyhow::Result<pages::Page> {
+        self.reader.cut_page(&self.original.cut, cursor, limit)
+    }
+
+    pub(super) fn resume_after(&self, source: &str) -> pages::Cursor {
+        pages::Cursor::after_cut(&self.original.cut, source)
+    }
+
+    pub(super) fn retain_witnesses(&self, witnesses: listing::SourceWitnesses) -> anyhow::Result<()> {
+        self.witnesses.borrow_mut().extend(witnesses)
+    }
+
+    pub(crate) fn finish(self, root: &Path) -> anyhow::Result<WatchCut> {
+        const STALE: &str = "Watch listing changed before publication";
+        check_disable_marker(root)?;
+        #[cfg(test)]
+        pause("final", Some(self.original.revision()))?;
+        check_disable_marker(root)?;
+        let until = Instant::now() + Duration::from_secs(10);
+        let observation = storage::listing_scope::Scope::enter(until);
+        self.witnesses.borrow().verify(root, &self.reader, until, true)?;
+        observation.verify().map_err(anyhow::Error::msg)?;
+        let original = &self.original.cut;
+        let store = WatchCut::read(
+            root,
+            Some(original.database),
+            #[cfg(test)]
+            None,
+        )?;
+        let Some(current) = store.ready_certified_cut(None, Some(original))? else {
+            return Err(PublicationPending::Listing(STALE).into());
+        };
+        check_disable_marker(root)?;
+        if !current.follows_within(original, 1)
+            || current.generation == original.generation
+                && current.high_water > original.high_water.saturating_add(1)
+        {
+            return Err(PublicationPending::Listing(STALE).into());
+        }
+        Ok(self.original)
+    }
+}
+
 pub(crate) enum SavedChange {
     Unchanged,
     Regular,
@@ -118,14 +183,9 @@ impl WatchCut {
         Ok(SavedChange::Replace(SavedReplacement { cut, source: key.0, row, stamp }))
     }
 
+    #[cfg(test)]
     pub(crate) fn observe(root: &Path) -> anyhow::Result<Self> {
-        let store = Self::read(
-            root,
-            None,
-            #[cfg(test)]
-            Some(("initial", None)),
-        )?;
-        Self::admit(&store, None)
+        Ok(WatchWalk::start(root)?.original)
     }
 
     pub(crate) fn revision(&self) -> i64 {
@@ -136,25 +196,12 @@ impl WatchCut {
         &self.cut
     }
 
-    pub(super) fn resume_after(&self, source: &str) -> pages::Cursor {
-        pages::Cursor::after_cut(&self.cut, source)
-    }
-
     pub(super) fn reopen(&self, root: &Path) -> anyhow::Result<Store> {
         self.reopen_at(
             root,
             #[cfg(test)]
             None,
         )
-    }
-
-    pub(crate) fn verify(&self, root: &Path) -> anyhow::Result<()> {
-        self.reopen_at(
-            root,
-            #[cfg(test)]
-            Some(("final", Some(self.revision()))),
-        )?;
-        Ok(())
     }
 
     fn reopen_at(
@@ -196,6 +243,14 @@ impl WatchCut {
     }
 
     fn admit(store: &Store, original: Option<&Self>) -> anyhow::Result<Self> {
+        Self::admit_with(store, original, repair::directories_match)
+    }
+
+    fn admit_with(
+        store: &Store,
+        original: Option<&Self>,
+        directories_match: fn(&Store, &str) -> anyhow::Result<bool>,
+    ) -> anyhow::Result<Self> {
         let (epoch, generation, writes, revision, ready): (String, i64, i64, i64, bool) =
             store.db.query_row(
                 "SELECT epoch,generation,writes,revision,ready FROM meta WHERE id=1",
@@ -241,7 +296,7 @@ impl WatchCut {
         let covered = || -> anyhow::Result<bool> {
             Ok(ready
                 && revision == cut.high_water
-                && require_bound_store(repair::directories_match(store, &dirs))?
+                && require_bound_store(directories_match(store, &dirs))?
                 && require_bound_store(repair::gap_stamp(store))? == gap
                 && store.covers_watch(&cut)?)
         };
