@@ -24,6 +24,7 @@ use zerus_relay::protocol::{OPERATIONS, READS};
 
 #[path = "encrypted_journal.rs"]
 mod encrypted;
+pub(crate) use encrypted::{InventoryOptIn, INVENTORY_OPT_IN};
 #[path = "mobile_edit_journal.rs"]
 mod mobile_edit;
 

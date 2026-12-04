@@ -377,14 +377,6 @@ async fn inventory_is_per_phone_and_only_pages_a_retained_local_revision() {
     let me = &profile.identity.device;
     let workspace = &profile.membership.workspace_id;
     let journal = &f.connector.journal;
-    journal
-        .inventory_record_reader(
-            workspace,
-            &expired.public().device_id,
-            1,
-            crate::now() as u64 - 86_400,
-        )
-        .unwrap();
     let engine = f.engine();
     let broken = inventory_wire(
         &f,
@@ -408,6 +400,29 @@ async fn inventory_is_per_phone_and_only_pages_a_retained_local_revision() {
         )
         .unwrap()
         .is_none());
+    let expired_id = "00000000-0000-4000-8000-000000000009";
+    let opt_in = inventory_wire(
+        &f,
+        &profile,
+        &expired,
+        expired_id,
+        inventory::READER,
+        json!({"schema":1,"request_id":expired_id}),
+    );
+    engine.receive(&profile, opt_in).await.unwrap();
+    journal
+        .encrypted_delivered(expired_id, crate::now())
+        .unwrap();
+    let db = rusqlite::Connection::open(profile.state_dir.join(crate::journal::JOURNAL)).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE encrypted_inventory_readers SET opted_at=1,expires_at=86401 WHERE device=?",
+            [&expired.public().device_id],
+        )
+        .unwrap(),
+        1,
+    );
+    drop(db);
 
     let small = json!({"host":"test","sessions":[]});
     let rows: Vec<_> = (0..400).map(|i| json!({

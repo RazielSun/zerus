@@ -936,11 +936,19 @@ impl<N: Native + 'static> Engine<'_, N> {
             } else {
                 match inventory::Request::parse(operation, &body) {
                     Some(inventory::Request::Reader) => {
+                        let identity = checked(Identity::from_record(&profile.identity))?;
+                        let admission = crate::journal::InventoryOptIn::sign(
+                            &profile.membership.workspace_id,
+                            &identity,
+                            &h.request_id,
+                            &digest,
+                        );
                         journal(self.connector.journal.inventory_record_reader(
                             &profile.membership.workspace_id,
                             &sender.device_id,
                             sender.key_generation,
                             now,
+                            &admission,
                         ))?;
                         crate::request::receipt("completed", json!({"schema": 1}), None)
                     }
@@ -1388,6 +1396,15 @@ mod tests {
                 .unwrap();
             drop(store);
             let relay = workspace::relay(&profile, true).unwrap();
+            Self {
+                connector: Self::open_connector(&profile),
+                phone,
+                private_dir,
+                relay,
+                _temporary: temporary,
+            }
+        }
+        fn open_connector(profile: &Profile) -> Rc<Connector<NativeFixture>> {
             let journal =
                 Journal::open(&profile.state_dir, "encrypted-test", crate::now()).unwrap();
             journal.encrypted_init(crate::now()).unwrap();
@@ -1407,13 +1424,7 @@ mod tests {
                 .borrow_mut()
                 .sessions
                 .insert("codex/fixture/main".into());
-            Self {
-                connector,
-                phone,
-                private_dir,
-                relay,
-                _temporary: temporary,
-            }
+            connector
         }
         #[cfg(not(windows))]
         fn bind_native_task(&self) -> (std::path::PathBuf, zerus_replica::TaskDoc) {
@@ -1505,8 +1516,7 @@ mod tests {
 
     #[tokio::test]
     async fn inventory_reader_is_a_local_authenticated_read() {
-        let f = Fixture::new();
-        let engine = f.engine();
+        let mut f = Fixture::new();
         let profile = workspace::load_active(&f.private_dir).unwrap();
         let me = &profile.identity.device;
         let header = f.request(&profile, REQUEST, &me.device_id, "").header;
@@ -1519,7 +1529,7 @@ mod tests {
         });
         let request = crypto::seal(&f.phone, me, header, &encoded(&body).unwrap()).unwrap();
         let wire = serde_json::to_value(request).unwrap();
-        engine.receive(&profile, wire.clone()).await.unwrap();
+        f.engine().receive(&profile, wire.clone()).await.unwrap();
         let pending = f.connector.journal.encrypted_pending().unwrap();
         let response: EncryptedEnvelope =
             serde_json::from_str(pending[0].2.as_deref().unwrap()).unwrap();
@@ -1528,8 +1538,119 @@ mod tests {
         assert_eq!(receipt["state"], "completed", "{receipt}");
         assert_eq!(response.header.operation_class, OperationClass::Read);
         assert!(f.connector.native.calls.borrow().is_empty());
-        engine.receive(&profile, wire).await.unwrap();
+        let path = profile.state_dir.join(crate::journal::JOURNAL);
+        let workspace = crate::config::WorkspaceIdentity {
+            workspace: profile.membership.workspace_id.clone(),
+            gateway: me.clone(),
+        };
+        let check = || {
+            crate::check::journal(
+                &path,
+                "encrypted-test",
+                crate::fsguard::LockState::Held,
+                Some(&workspace),
+            )
+        };
+        let before = std::fs::read(&path).unwrap();
+        let report = check();
+        assert_eq!(report["ok"], true, "{report}");
+        drop(f.connector);
+        f.connector = Fixture::open_connector(&profile);
+        f.engine().receive(&profile, wire).await.unwrap();
         assert_eq!(f.connector.journal.encrypted_pending().unwrap(), pending);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(f.connector.native.calls.borrow().is_empty());
+
+        // The signed first admission survives reader and result retention.
+        f.connector
+            .journal
+            .encrypted_delivered(REQUEST, crate::now())
+            .unwrap();
+        f.connector
+            .journal
+            .encrypted_maintenance(crate::now() + crate::journal::MUTATION_SECONDS + 1.0)
+            .unwrap();
+        assert_eq!(check()["ok"], true);
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let retained: (i64, bool) = db
+            .query_row(
+                "SELECT (SELECT count(*) FROM encrypted_inventory_readers),
+                    result IS NULL FROM encrypted_requests WHERE request_id=?",
+                [REQUEST],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(retained, (0, true));
+        db.execute(
+            "UPDATE metadata SET value=json_set(value,'$.signature', '') WHERE key=?",
+            [crate::journal::INVENTORY_OPT_IN],
+        )
+        .unwrap();
+        let report = check();
+        assert_eq!(report["ok"], false, "{report}");
+        assert_eq!(report["unexpected_objects"], json!([]), "{report}");
+        db.execute(
+            "DELETE FROM metadata WHERE key=?",
+            [crate::journal::INVENTORY_OPT_IN],
+        )
+        .unwrap();
+        let report = check();
+        assert_eq!(report["ok"], false, "{report}");
+        assert_eq!(report["unexpected_objects"], json!([]), "{report}");
+    }
+
+    #[tokio::test]
+    async fn a_dormant_encrypted_journal_replays_without_materializing_inventory() {
+        let mut f = Fixture::new();
+        let profile = workspace::load_active(&f.private_dir).unwrap();
+        let envelope = f.request(&profile, REQUEST, &profile.identity.device.device_id, "");
+        let wire = serde_json::to_value(&envelope).unwrap();
+        f.engine().receive(&profile, wire.clone()).await.unwrap();
+        let receipt = f
+            .connector
+            .journal
+            .encrypted_native_receipt(REQUEST)
+            .unwrap()
+            .unwrap();
+        let receipt: Value = serde_json::from_str(&receipt).unwrap();
+        assert_eq!(receipt["state"], "completed");
+        f.engine()
+            .seal_receipt(&profile, &envelope.header, receipt)
+            .unwrap();
+        let pending = f.connector.journal.encrypted_pending().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert!(pending[0].2.is_some());
+        let path = profile.state_dir.join(crate::journal::JOURNAL);
+        let before = std::fs::read(&path).unwrap();
+        drop(f.connector);
+        f.connector = Fixture::open_connector(&profile);
+        f.engine().receive(&profile, wire).await.unwrap();
+        assert_eq!(f.connector.journal.encrypted_pending().unwrap(), pending);
+        assert!(f.connector.native.calls.borrow().is_empty());
+        assert!(
+            std::fs::read(&path).unwrap() == before,
+            "replay changed the dormant journal"
+        );
+        let db = rusqlite::Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let inventory_objects: i64 = db
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name LIKE '%encrypted_inventory%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let proof: i64 = db
+            .query_row(
+                "SELECT count(*) FROM metadata WHERE key=?",
+                [crate::journal::INVENTORY_OPT_IN],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!((inventory_objects, proof), (0, 0));
     }
 
     #[tokio::test]

@@ -3,10 +3,60 @@
 //! receipt has expired. Normal admission uses indexed queries and quota
 //! counters; upgrading an existing journal aggregates its usage once.
 use super::*;
+use zerus_mobile_crypto::{self as crypto, DevicePublic, Identity};
 
 const IDENTITIES: i64 = 1_000_000;
 const PAYLOAD_BYTES: i64 = 256 * 1024 * 1024;
 const INVENTORY_READER_SECONDS: u64 = 24 * 60 * 60;
+pub(crate) const INVENTORY_OPT_IN: &str = "encrypted_inventory_first_opt_in_v1";
+
+/// One durable gateway attestation, independent of expiring reader leases
+/// and pruned result payloads. The signed digest binds the admitted wire.
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct InventoryOptIn<'a> {
+    pub request_id: &'a str,
+    pub digest: &'a str,
+    signature: String,
+}
+
+impl<'a> InventoryOptIn<'a> {
+    pub(crate) fn sign(
+        workspace: &str,
+        gateway: &Identity,
+        request_id: &'a str,
+        digest: &'a str,
+    ) -> Self {
+        let signature = gateway.sign(&Self::message(workspace, request_id, digest));
+        Self {
+            request_id,
+            digest,
+            signature,
+        }
+    }
+
+    fn message(workspace: &str, request_id: &str, digest: &str) -> Vec<u8> {
+        // Workspace and request IDs are validated UUIDs. The digest is base64url.
+        format!("zerus-inventory-first-opt-in-v1\0{workspace}\0{request_id}\0{digest}").into_bytes()
+    }
+
+    pub(crate) fn verify(&self, workspace: &str, gateway: &DevicePublic) -> bool {
+        let Ok(key) = crypto::decode_fixed::<32>(&gateway.signing_public_key) else {
+            return false;
+        };
+        let Ok(signature) = crypto::decode_fixed::<64>(&self.signature) else {
+            return false;
+        };
+        crate::pyvalue::canonical_uuid(self.request_id)
+            && crypto::decode_fixed::<32>(self.digest).is_ok()
+            && ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key)
+                .verify(
+                    &Self::message(workspace, self.request_id, self.digest),
+                    &signature,
+                )
+                .is_ok()
+    }
+}
 
 impl Journal {
     pub fn encrypted_init(&self, now: f64) -> Result<()> {
@@ -20,12 +70,7 @@ impl Journal {
             slot TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, envelope TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS encrypted_usage (
             id INTEGER PRIMARY KEY CHECK(id=1), identities INTEGER NOT NULL,
-            result_bytes INTEGER NOT NULL,snapshots INTEGER NOT NULL,snapshot_bytes INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS encrypted_inventory_readers (
-            workspace TEXT NOT NULL, device TEXT NOT NULL, generation INTEGER NOT NULL,
-            opted_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY(workspace,device));
-            CREATE INDEX IF NOT EXISTS encrypted_inventory_reader_expiry
-                ON encrypted_inventory_readers(expires_at);")?;
+            result_bytes INTEGER NOT NULL,snapshots INTEGER NOT NULL,snapshot_bytes INTEGER NOT NULL);")?;
         let has_class = self
             .db
             .prepare("PRAGMA table_info(encrypted_requests)")?
@@ -68,12 +113,22 @@ impl Journal {
             WHERE delivered=1 AND updated_at<? AND result IS NOT NULL LIMIT 1000)",
             [now - MUTATION_SECONDS],
         )?;
-        self.db.execute(
-            "DELETE FROM encrypted_inventory_readers WHERE rowid IN (
-             SELECT rowid FROM encrypted_inventory_readers WHERE expires_at<=? LIMIT 1000)",
-            [now as u64],
-        )?;
+        if self.has_inventory_readers()? {
+            self.db.execute(
+                "DELETE FROM encrypted_inventory_readers WHERE rowid IN (
+                 SELECT rowid FROM encrypted_inventory_readers WHERE expires_at<=? LIMIT 1000)",
+                [now as u64],
+            )?;
+        }
         Ok(())
+    }
+
+    fn has_inventory_readers(&self) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='encrypted_inventory_readers' AND type='table')",
+            [],
+            |row| row.get(0),
+        )?)
     }
 
     pub(crate) fn inventory_record_reader(
@@ -82,8 +137,37 @@ impl Journal {
         device: &str,
         generation: u64,
         now: u64,
+        admission: &InventoryOptIn<'_>,
     ) -> Result<()> {
-        self.db.execute(
+        // Keep pre-opt-in journals unchanged. The schema and the first reader
+        // record become visible together after authenticated admission.
+        let first = !self.has_inventory_readers()?;
+        let tx = self.db.unchecked_transaction()?;
+        if first {
+            let proof =
+                serde_json::to_string(admission).map_err(|_| refused(JOURNAL_UNAVAILABLE))?;
+            if tx.execute(
+                "INSERT INTO metadata(key,value) SELECT ?1,?2 FROM encrypted_requests
+                 WHERE request_id=?3 AND digest=?4",
+                params![
+                    INVENTORY_OPT_IN,
+                    proof,
+                    admission.request_id,
+                    admission.digest
+                ],
+            )? != 1
+            {
+                return Err(refused(JOURNAL_UNAVAILABLE));
+            }
+            tx.execute_batch(
+                "CREATE TABLE encrypted_inventory_readers (
+             workspace TEXT NOT NULL, device TEXT NOT NULL, generation INTEGER NOT NULL,
+             opted_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY(workspace,device));
+             CREATE INDEX encrypted_inventory_reader_expiry
+                ON encrypted_inventory_readers(expires_at);",
+            )?;
+        }
+        tx.execute(
             "INSERT INTO encrypted_inventory_readers VALUES(?1,?2,?3,?4,?5)
              ON CONFLICT(workspace,device) DO UPDATE SET generation=excluded.generation,
                  opted_at=excluded.opted_at,expires_at=excluded.expires_at",
@@ -95,6 +179,7 @@ impl Journal {
                 now + INVENTORY_READER_SECONDS
             ],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -105,6 +190,9 @@ impl Journal {
         generation: u64,
         now: u64,
     ) -> Result<Option<u64>> {
+        if !self.has_inventory_readers()? {
+            return Ok(None);
+        }
         Ok(self.db.query_row(
             "SELECT expires_at FROM encrypted_inventory_readers WHERE workspace=?1 AND device=?2
              AND generation=?3 AND opted_at<=?4 AND expires_at>?4",
