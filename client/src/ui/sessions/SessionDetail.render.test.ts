@@ -1717,20 +1717,21 @@ async function openStableClaudeSend(text: string, files: boolean, summaryOnly = 
   watcher.observe(scroller, { childList: true, subtree: true });
   onTestFinished(() => watcher.disconnect());
   let revision = 2;
-  const publish = (locals: LocalMessage[], events: unknown[], bodies: unknown[] = [body], evidence = receipt, evidenceScope = scope) => {
+  const publish = (locals: LocalMessage[], events: unknown[], bodies: unknown[] = [body], evidence = receipt,
+    evidenceScope = scope, messageEvents: unknown[] = []) => {
     revision++;
     receive({ ...emptyBatch(), composer: { ...initial, text: "", local: locals, rev: revision }, activity: [
       { computer: "", key, kind: "replace", payload: { events, cursor: 2 } },
       { computer: "", key, kind: "state", payload: { rev: revision, value: { ...evidenceScope,
-        user_message_bodies: bodies, attachment_messages: files ? [evidence] : [] } } },
+        message_events: messageEvents, user_message_bodies: bodies, attachment_messages: files ? [evidence] : [] } } },
     ] });
   };
-  const stable = async (label: string) => {
+  const stable = async (label: string, expectedExtent = "240px") => {
     await vi.waitFor(() => expect(present(), label).toBe(article));
     expect(present()?.closest(".act-virtual-row")).toBe(virtualRow);
     expect(article.getBoundingClientRect()).toMatchObject({ width: initialRect.width, height: initialRect.height });
     expect([...host.querySelectorAll(".act-msg.k-user")].map(row => row.id), label).toEqual([id]);
-    await vi.waitFor(() => expect(extent()).toBe("240px"));
+    await vi.waitFor(() => expect(extent()).toBe(expectedExtent));
     expect(article.textContent).toContain(text);
   };
   const persisted = summaryOnly ? [hook] : [hook, receipt];
@@ -1793,6 +1794,24 @@ it("keeps the settled attachment when its receipt lives only in the summary", as
   for (const [label, bodies] of [["empty", []], ["restored", [view.body]]] as const) {
     view.publish([], [view.hook], [...bodies]);
     await view.stable(`summary-only receipt with ${label} bodies`);
+    expect(view.virtualRow.getAttribute("data-start")).toBe(start);
+    expect(await view.confirmFileTarget()).toBe(file);
+  }
+  expect(view.removed).toHaveLength(0);
+});
+
+it("keeps the settled attachment when its hook leaves and returns to both windows", async () => {
+  const view = await openStableClaudeSend("Review [File #1]", true, true);
+  await view.settle();
+  const tail = { ...view.scope, seq: 2, at: 120, type: "AgentMessage", detail: "Current reply" };
+  const full = [view.hook, tail];
+  const publish = (events: unknown[]) => view.publish([], events, [view.body], view.receipt, view.scope, events);
+  publish(full);
+  await view.stable("original and current reply", "490px");
+  const file = await view.confirmFileTarget(), start = view.virtualRow.getAttribute("data-start");
+  for (const [label, events] of [["hook outside both windows", [tail]], ["hook returned", full]] as const) {
+    publish([...events]);
+    await view.stable(label, "490px");
     expect(view.virtualRow.getAttribute("data-start")).toBe(start);
     expect(await view.confirmFileTarget()).toBe(file);
   }

@@ -96,6 +96,37 @@ describe("direct Claude attachments", () => {
     expect(createTranscriptProjection().build([first.receipt, ...hooks], detail, locals)).toMatchObject(expected);
   });
 
+  it("keeps the settled original after a 100-entry journal replacement drops its hook", () => {
+    const live = createTranscriptProjection(), { hook, receipt, row, files } = first;
+    const tail: ActivityEvent[] = Array.from({ length: 100 }, (_, i) => ({
+      ...scope, type: "AgentMessage", seq: i + 2, at: hook.at + i + 1, detail: `Reply ${i}`,
+    }));
+    const detail = summary([first]), userRows = (items: ReturnType<typeof live.build>) => items.filter(item => item.kind === "user");
+    live.build([hook], detail, [row]);
+    const settled = userRows(live.build([hook], detail));
+    const attachments = files.map(({ request_id, index }) => ({ request_id, index }));
+    expect(settled).toMatchObject([{ id: `local-${row.id}`, body: caption, receipt: "Sent", attachments }]);
+
+    const window = { ...detail, message_events: tail };
+    const replaced = live.build(tail, window);
+    expect(userRows(replaced)).toEqual(settled);
+    expect(replaced[0]).toEqual(settled[0]);
+    expect(replaced).toHaveLength(101);
+
+    for (const conflicting of [
+      { ...receipt, claude_native_input: { ...receipt.claude_native_input, prompt_id: id(90) }, detail: "A different claim" },
+      { ...receipt, attachments: [{ ...files[0], name: "changed.png" }, files[1]] },
+    ]) {
+      const different = userRows(live.build(tail, { ...window, attachment_messages: [conflicting] }));
+      expect(different).toMatchObject([...settled, { id: `r${row.id}`, attachments: [{ name: conflicting.attachments[0].name }, attachments[1]] }]);
+    }
+
+    const restored = live.build([hook, ...tail], window);
+    expect(restored).toEqual(replaced);
+    const cold = createTranscriptProjection().build(tail, window);
+    expect(userRows(cold)).toMatchObject([{ id: `r${row.id}`, body: caption, receipt: "Submitted to terminal", attachments }]);
+  });
+
   it("keeps the original and the native prompt separate when exact proof conflicts", () => {
     const detail = summary([first]);
     const { hook, body, receipt } = first;

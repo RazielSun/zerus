@@ -16,8 +16,10 @@ const LOCAL_FILES = Symbol("local attachment presentation");
 const ROUTE = Symbol("question route line");
 const TERMINAL_ACK = Symbol("known transport-only acknowledgement");
 const CLAUDE_QUEUED_FILES = Symbol("guarded Claude queue attachment match");
+const CLAUDE_ATTACHMENT_COPY = Symbol("copy of a witnessed Claude attachment receipt");
 type DisplayEvent = ActivityEvent & {
   [LOCAL_FILES]?: LocalMessage["attachments"]; [ROUTE]?: RouteLine; [TERMINAL_ACK]?: true; [CLAUDE_QUEUED_FILES]?: true;
+  [CLAUDE_ATTACHMENT_COPY]?: true;
 };
 const routeOf = (e: ActivityEvent) => (e as DisplayEvent)[ROUTE];
 
@@ -1186,6 +1188,16 @@ function sameDirectReceipt(event: ActivityEvent, proof: DirectProof) {
     && sameClaudeInput(event.claude_native_input, proof.input);
 }
 
+function sameAttachmentContents(receipt: DirectClaudeAttachment, witnessed: DirectClaudeAttachment) {
+  const files = receipt.attachments, saved = witnessed.attachments;
+  return receipt.detail === witnessed.detail && receipt.submitted_text === witnessed.submitted_text
+    && !!files && !!saved && files.length === saved.length && files.every((file, index) => {
+      const original = saved[index];
+      return file.request_id === original.request_id && file.index === original.index && file.name === original.name
+        && file.mime === original.mime && file.reference === original.reference && file.bytes === original.bytes;
+    });
+}
+
 function directClaudeAttachmentReceipts(summary?: Record<string, unknown>): DirectClaudeAttachment[] {
   const receipts = Array.isArray(summary?.attachment_messages) ? summary.attachment_messages as ActivityEvent[] : [];
   return receipts.filter((receipt): receipt is DirectClaudeAttachment => receipt.source === "hgs_delivery"
@@ -1247,7 +1259,11 @@ function mergeDirectClaudeAttachments(given: readonly ActivityEvent[], receipts:
         if (localCopy && durableCopy) events.splice(events.indexOf(durableCopy), 1);
       } else if (!events.some(event => eventKey(event) === eventKey(receipt) && event.source === "hgs_delivery")) {
         const next = events.findIndex(event => eventAt(event) > eventAt(receipt));
-        events.splice(next < 0 ? events.length : next, 0, original);
+        // The hook can leave both windows while the previously proven article
+        // still exists. Keep the receipt as a fallback if that article ages out.
+        const fallback: DisplayEvent = eligible && !competing && proof?.receipt && sameAttachmentContents(receipt, proof.receipt)
+          ? { ...original, [CLAUDE_ATTACHMENT_COPY]: true } : original;
+        events.splice(next < 0 ? events.length : next, 0, fallback);
       }
     }
   }
@@ -1290,13 +1306,14 @@ function hideProvenClaudeCopies(items: TranscriptItem[], events: readonly Activi
 
 const terminalReceipt = (item: ActivityItem) => (item as TerminalReceiptItem)[TERMINAL_RECEIPT] === true;
 const evidenceOrder = (item: ActivityItem) => item.outbox ? 0 : item.local || terminalReceipt(item) ? 1 : 2;
+type SeparateReceipt = { original: string; duplicate?: true };
 
 /** Remember only outgoing originals visible to this Activity. The composer
  * and journal are separate readers: neither one's absence releases a row.
  * Use preceding journal rows as its insertion point, not a later echo's time. */
 function placeOriginals(positions: Map<string, OriginalRow>, items: readonly TranscriptItem[],
   active: ReadonlyMap<string, number>, removed: ReadonlySet<string>, conflicts: ReadonlySet<string>,
-  journalTimes: ReadonlyMap<string, number>, separateReceipts: ReadonlyMap<string, string>): TranscriptItem[] {
+  journalTimes: ReadonlyMap<string, number>, separateReceipts: ReadonlyMap<string, SeparateReceipt>): TranscriptItem[] {
   for (const request of removed) positions.delete(`local-${request}`);
   // Keep the still-visible composer rows even as old settled positions age out.
   let excess = positions.size - 50;
@@ -1313,7 +1330,7 @@ function placeOriginals(positions: Map<string, OriginalRow>, items: readonly Tra
   const originals = new Map<string, ActivityItem>();
   const receipts = new Map<string, TranscriptItem[]>();
   for (const item of items) {
-    const original = separateReceipts.get(item.id);
+    const original = separateReceipts.get(item.id)?.original;
     if (original && positions.has(original)) {
       const evidence = receipts.get(original);
       if (evidence) evidence.push(item); else receipts.set(original, [item]);
@@ -1399,7 +1416,9 @@ function placeOriginals(positions: Map<string, OriginalRow>, items: readonly Tra
       index = Math.max(index, prior + 1);
     }
     original.index = index;
-    const rows = [item, ...(receipts.get(id) ?? [])];
+    const settled = item.receipt && !item.receiptUnconfirmed && evidenceOrder(item) === 2;
+    const evidence = receipts.get(id)?.filter(row => !settled || !separateReceipts.get(row.id)?.duplicate) ?? [];
+    const rows = [item, ...evidence];
     const slot = slots.get(index);
     if (slot) slot.push(...rows); else slots.set(index, rows);
   }
@@ -1579,12 +1598,14 @@ export function createTranscriptProjection() {
         || (Number.isSafeInteger(event.seq) && event.seq! > 0
           && (!event.source || event.source === "journal" || PROVIDER_SOURCES.has(event.source) || event.source === "dsh_native")))
         .map(event => [keyFor(event, eventKey(event)), eventAt(event)]));
-      const displayTimes = new Map<string, number>(), separateReceipts = new Map<string, string>();
+      const displayTimes = new Map<string, number>(), separateReceipts = new Map<string, SeparateReceipt>();
       for (const event of verified) {
         const key = eventKey(event);
         const display = typeof event.activity_display_key === "string" ? event.activity_display_key : key;
         if (event.source === "hgs_delivery") {
-          if (event.message_id && display === key) separateReceipts.set(display, `local-${event.message_id}`);
+          if (event.message_id && display === key) separateReceipts.set(display, {
+            original: `local-${event.message_id}`, duplicate: (event as DisplayEvent)[CLAUDE_ATTACHMENT_COPY],
+          });
           continue;
         }
         const at = journalTimes.get(keyFor(event, typeof event.activity_journal_key === "string" ? event.activity_journal_key : key));
