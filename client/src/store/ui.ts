@@ -1,6 +1,6 @@
 import { batch, createMemo, createSignal, untrack } from "solid-js";
 import { createStore } from "solid-js/store";
-import { catalog, computerConnected, computerFresh, orderedRows } from "./catalog";
+import { catalog, computerConnected, orderedRows } from "./catalog";
 import { documentVisibility } from "./visibility";
 import { countedAttention, filterActive, filterAttention, isActive, isWorking, needsAttention } from "./attention";
 import { settings, settingsReady, setSetting, num } from "./settings";
@@ -186,9 +186,6 @@ export const selected = createMemo<Session | undefined>(() => {
     ?? (archiveReveal()?.session.key === key ? archiveReveal()!.session : undefined) : undefined;
 });
 
-/** The window's online state of a row: its computer's rows are current (Qt's `entry.online`). */
-const online = (s: Session) => computerFresh(s.computer);
-
 /**
  * A state filter's membership (zerus-sa9qn.18). A quiet supervised child's unread
  * reply, retry or limit waits for its parent, so Needs attention and Active
@@ -226,11 +223,10 @@ export const counts = createMemo(() => {
   let all = 0, active = 0, attention = 0, working = 0, paused = 0;
   for (const s of orderedRows()) {
     all++;
-    const up = online(s);
     const connected = computerConnected(s.computer);
     const workingNow = isWorking(s, connected);
     if (isActive(s, connected)) active++;
-    if (countedAttention(s, up)) attention++;
+    if (countedAttention(s, connected)) attention++;
     if (workingNow) working++;
     if (s.status === "paused") paused++;
   }
