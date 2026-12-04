@@ -32,6 +32,8 @@ export const WORKTREE_STORE_READY = trNoop("The separate worktree receipt store 
 export const WORKTREE_STORE_COMMAND = "hgs worktrees recover-receipts --start-fresh --json";
 export const WORKTREE_STORE_EXPLANATION = trNoop("The clone is kept. Worktree creation did not start, and earlier results stay unconfirmed. Open a separate store only after checking any earlier destination and branch. The original receipt store is not changed.");
 export const WORKTREE_STORE_FAILED = trNoop("The separate store could not be opened: %1");
+export const WORKTREE_STORE_PEER_REVIEW = trNoop("Worktree records are on %1. Earlier results stay unconfirmed. Check the original store, earlier destination and branch on that computer before creating again.");
+export const WORKTREE_STORE_PEER_MAC = trNoop("For an older store with a changed device number, run the recovery command in a local terminal on that Mac. See Session creation progress in the reference.");
 export const BUTTON = {
   resume: trNoop("Continue setup"), check: trNoop("Check result"), stop: trNoop("Stop creating"), stopAfter: trNoop("Stop after preparation"),
   recreate: trNoop("Recreate…"), edit: trNoop("Edit choices…"), hide: trNoop("Hide status"), back: trNoop("Return to filters"),
@@ -153,11 +155,17 @@ export function footerText(count: number, afterSessions: boolean): string {
   return afterSessions ? `, ${text}` : text;
 }
 
+/** The native journal's identity for a definite receipt-store refusal. */
+export function worktreeStoreRefusalId(c: CreationCard): string | undefined {
+  return c.state === "failed" && c.error === WORKTREE_STORE_REFUSED ? c.worktree_refusal_id : undefined;
+}
+
 /** The sticky notice for a failed, unknown or unsaved creation (1579-1585), and the memory key it is shown once for. */
 export function noticeOf(c: CreationCard): { key: string; text: string; attempt?: string } | undefined {
   if (c.state !== "failed" && c.state !== "unknown" && c.state !== "storage_error") return undefined;
-  if (c.state === "failed" && c.worktree_refusal_id && c.error === WORKTREE_STORE_REFUSED) {
-    return { key: "worktree receipt refusal", text: tr(WORKTREE_STORE_REFUSED), attempt: c.worktree_refusal_id };
+  const refusal = worktreeStoreRefusalId(c);
+  if (refusal) {
+    return { key: "worktree receipt refusal", text: tr(WORKTREE_STORE_REFUSED), attempt: refusal };
   }
   return { key: `${c.state}\n${c.error}`, text: tr("Creation %1: %2\n%3", c.tag, c.caption, c.error) };
 }
