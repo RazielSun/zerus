@@ -53,7 +53,7 @@ import { setTeamCollapsed, teamCollapsed } from "../../store/teamCollapse";
 import { settingsReady, setSetting } from "../../store/settings";
 import { emptyBatch } from "../../types";
 import { forgetListReveal, listRevealPulse } from "../../store/listReveal";
-import { bindSearchRow, machineFilter, projectFilter, accountFilter, folderFilter, search, selected, selectedKey,
+import { bindSearchRow, counts, machineFilter, projectFilter, accountFilter, folderFilter, search, selected, selectedKey,
   setPage, setSelectedKey, setSearch, setStateFilter, setMachineFilter, setProjectFilter, setAccountFilter, setFolderFilter,
   setStripMode, stripMode, setPeek, setSubagentOpen, subagentOpen, stateFilter, setCompactRows, setMenu } from "../../store/ui";
 
@@ -403,6 +403,88 @@ describe("local catalog delay in the mounted Sessions list", () => {
     expect(listRows()).toBe(rows);
     expect(filterCounts()).toBe(counts);
     expect(shownRow(key(41))).toBe(node);
+  });
+
+  it("keeps the global attention count with its mounted row through a local refresh", async () => {
+    const active = row(61, { status: "working", activity: "busy" });
+    const waiting = row(62, { status: "attention", phase: "input", needs_attention: true, needs_action: true });
+    const update = (row: ViewRow) => applyBatch({ ...emptyBatch(), upserts: [
+      { computer: "", key: `run:${row.run_id}`, row },
+    ] });
+    const expectAttention = (total: number, phase: string) => {
+      expect(filterCounts().attention, `${phase} tab count`).toBe(total);
+      expect.soft(counts().attention, `${phase} global count`).toBe(total);
+    };
+
+    put([active, waiting]);
+    heartbeat(1);
+    setStateFilter("attention");
+    mount(); await flush();
+    const node = shownRow(key(62));
+    expect(node).toBeDefined();
+    expectAttention(1, "initial");
+
+    heartbeat(2, true);
+    update({ ...active, summary: "Unrelated catalog write" });
+    await flush();
+    expect(shownRow(key(62))).toBe(node);
+    expectAttention(1, "delayed");
+
+    heartbeat(3);
+    await flush();
+    expect(shownRow(key(62))).toBe(node);
+    expectAttention(1, "recovered");
+
+    heartbeat(4, true);
+    update({ ...waiting, status: "ready", phase: "idle", needs_action: false, needs_attention: false });
+    expectAttention(0, "resolved during delay");
+    await flush();
+    expect(shownRow(key(62))).toBeUndefined();
+    update(waiting);
+    expectAttention(1, "new request during delay");
+    await flush();
+    expect(shownRow(key(62))).toBeDefined();
+
+    heartbeat(5, false, false);
+    applyBatch({ ...emptyBatch(), computers: [{ computer: "", status: "reconnecting", attempt: 1 }] });
+    expectAttention(0, "disconnected");
+    await flush();
+    expect(shownRow(key(62))).toBeUndefined();
+  });
+
+  it("keeps the same keyed Active rows, selection and scroll during a refused refresh", async () => {
+    const active = row(61, { status: "working", activity: "busy" });
+    const waiting = row(62, { status: "attention", phase: "input", needs_attention: true, needs_action: true });
+    put([active, waiting, row(63, { status: "scheduled" })]);
+    heartbeat(1);
+    setStateFilter("active");
+    setSelectedKey(key(62));
+    mount(); await flush();
+    fixture.move(1); await flush();
+    const scroller = host.querySelector<HTMLElement>(".sp-scroll")!;
+    scroller.scrollTop = 73;
+    const node = shownRow(key(62));
+    expect(node?.getAttribute("aria-selected")).toBe("true");
+    const order = listRows().map((entry) => entry.id);
+    for (const [revision, delayed] of [[2, true], [3, false], [4, true], [5, false]] as const) {
+      heartbeat(revision, delayed);
+      applyBatch({ ...emptyBatch(), upserts: [{ computer: "", key: "run:locate-61",
+        row: { ...active, summary: `Catalog write ${revision}` } }] });
+      await flush();
+      expect.soft(listRows().map((entry) => entry.id)).toEqual(order);
+      expect.soft(shownRow(key(62))).toBe(node);
+      expect.soft(selectedKey()).toBe(key(62));
+      expect.soft(host.querySelector(".sp-scroll")).toBe(scroller);
+      expect.soft(scroller.scrollTop).toBe(73);
+    }
+    expect(fixture.scroll).not.toHaveBeenCalled();
+
+    heartbeat(6, true);
+    applyBatch({ ...emptyBatch(), upserts: [{ computer: "", key: "run:locate-62",
+      row: { ...waiting, status: "ready", phase: "idle", needs_action: false, needs_attention: false } }] });
+    await flush();
+    expect(listRows().some((entry) => entry.id === key(62))).toBe(false);
+    expect(selectedKey()).toBe(key(62));
   });
 
   it.each(["working", "background"])("keeps a %s row in Active during a list delay and drops it on disconnect", async (status) => {

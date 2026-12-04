@@ -138,7 +138,7 @@ describe("the Activity view with a read-only source", () => {
     expect(readsOlder(live)).toBe(true);
   });
 
-  it("shows a delayed list for a live local row and offline when the service disconnects", () => {
+  it("keeps a transient delay silent and reports a service disconnect as offline", () => {
     const live = readOnlySource({ readOnly: undefined });
     const service = {
       connected: true, epoch: "fixture", generation: 1, background: {}, local_catalog_delayed: true,
@@ -149,7 +149,7 @@ describe("the Activity view with a read-only source", () => {
     const computer = (status: string) => applyBatch({ ...emptyBatch(), computers: [{ computer: "", status, attempt: 0 }] });
     try {
       computer("live");
-      expect(paneStates(live, rows[3])).toMatchObject({ listDelayed: true, offline: false });
+      expect(paneStates(live, rows[3])).toMatchObject({ listDelayed: false, offline: false });
       expect(paneStates(live, { ...rows[3], computer: "studio" }).listDelayed).toBe(false);
       desktopService.apply({ ...service, connected: false });
       computer("reconnecting");

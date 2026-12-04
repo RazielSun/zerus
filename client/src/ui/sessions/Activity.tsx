@@ -29,7 +29,8 @@ import { ToolRow, TOOL_OUTPUT, outputKey, type ProcessLinks } from "./ToolEvents
 import { processes, processViewKey, recordedProcess } from "../../store/processes";
 import { selected, toast, contentScale, subagentOpen, setSubagentOpen, setMenu, setDetailTab, takeLatestRequest, type MenuEntry } from "../../store/ui";
 import { activity, processesTarget } from "../../store/session";
-import { localCatalogDelayed, orderedRows } from "../../store/catalog";
+import { orderedRows } from "../../store/catalog";
+import { desktopService } from "../../store/desktopService";
 import { flag, num, setSetting } from "../../store/settings";
 import type { ActivitySource, AttachmentScope } from "../../store/activitySource";
 import { composer, draftKey } from "../../store/composer";
@@ -871,7 +872,7 @@ export function paneStates(source: ActivitySource, s: Session | undefined) {
     attention: live === "attention",
     error: live === "error",
     offline: live === "offline",
-    listDelayed: !!s && !!live && live !== "ended" && live !== "offline" && localCatalogDelayed(s.computer),
+    listDelayed: s?.computer === "" && !!live && live !== "ended" && live !== "offline" && desktopService.localCatalogStale(),
     /** "This session left the list; its Activity stopped here." */
     ended: source.ended(),
     /** Why the last read failed, as a notice: read-only sources only (the live pane never showed its follow error). */

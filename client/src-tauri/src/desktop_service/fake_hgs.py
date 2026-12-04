@@ -109,11 +109,15 @@ def status():
 
 
 def native_hello():
-    return {'machine_id': '00000000-0000-4000-8000-000000000009', 'host': 'untrusted-caption',
+    hello = {'machine_id': '00000000-0000-4000-8000-000000000009', 'host': 'untrusted-caption',
             'hgs_version': 'fixture', 'stream': epoch, 'heartbeat_ms': 10000, 'max_frame_bytes': 1048576,
             'topics': ['activity', 'processes', 'tasks', 'organization'],
             'limits': {'activity_subscriptions': 16, 'page_bytes': 1048576, 'queue_bytes': 1048576,
                        'activity_tail': 100, 'activity_read': 100, 'control_line_bytes': 8192}}
+    if config.get('catalog_git_delay'):
+        hello['topics'].append('git')
+        hello['limits']['git_subscriptions'] = 64
+    return hello
 
 
 def detail_follow():
@@ -150,6 +154,10 @@ def detail_follow():
     elif topic == 'processes':
         bodies.append({'t': 'state', 'topic': topic, 'key': key, 'rev': route['detail_seq'] + 1,
                        'value': {'processes': {'items': [], 'active_count': 0}, 'process_work': None}})
+    elif topic == 'git':
+        path_key = spec['path']
+        bodies.append({'t': 'state', 'topic': topic, 'key': path_key, 'rev': route['detail_seq'] + 1,
+                       'value': {'state': 'ok', 'root': path_key, 'branch': 'main', 'changed_files': 4}})
     elif topic == 'tasks':
         bodies.append({'t': 'snapshot', 'topic': topic, 'key': key, 'page': 0, 'last': True,
                        'cursor': 0, 'items': [{'id': 'task'}],
@@ -319,6 +327,9 @@ def desktop_request():
             page['items'][0]['row'].update(run_id='run-before-walk', conversation_id='conversation-before-walk',
                                            reply_id='reply-before-walk', runtime_state='live', process_state='running',
                                            activity='idle', phase='idle', process_work={'count': 1})
+        if config.get('catalog_git_delay'):
+            page['items'][0]['row'].update(cwd='/fixture/repo', git_root='/fixture/repo', git_branch='main',
+                                           git_metadata_state='ok', activity_summary=f'catalog write {number}')
         if config.get('peer_choices') and value['computer'] == 'offline':
             page['start_revision'] = None
         if config.get('dirty_walk'):
@@ -801,9 +812,14 @@ elif args == ['desktop', 'watch', '--json']:
     # not a fresh default that could undo a generation/counts change.
     seq, seen = max(100, watch_seq), set()
     heartbeat = time.monotonic() + 1
+    git_catalog_failure_sent = False
     while not select.select([sys.stdin], [], [], .005 if config.get('details') else .1)[0]:
         if cycle == 1 and (root / 'restart-watch').exists():
             raise SystemExit(0)
+        if config.get('catalog_git_delay') and not git_catalog_failure_sent and (root / 'fail-catalog').exists():
+            git_catalog_failure_sent = True
+            seq += 1
+            hint(seq, '1')
         if config.get('details'):
             for path in sorted(root.glob('pending-*')):
                 if path.suffix == '.tmp' or path.name in seen:

@@ -10298,6 +10298,11 @@ array when no launch has ended; its newest-first, 32-entry shape is the same as
 an older peer as a reason to retain its bounded `ls --json` binding poll, and an
 explicit empty array as supported with no results.
 
+While the local desktop service is connected, Active and Needs attention use
+the last published session state throughout a pending refresh. Activity
+shows a delay notice after 15 seconds of continuous delay. A service
+disconnect shows the offline state as soon as the connection is lost.
+
 On Linux, a tracked catalog row can report `process_state: "unverified"` when
 the original launch's kernel process identities still exist and the legacy
 wall-clock readiness check disagrees. The pane can still be `runtime_state:
@@ -10387,9 +10392,11 @@ computers remain separate. In service mode these are Git demands on the
 original fleet/details lease, within its existing 64-demand budget and the
 original Hello's Git limit. Native mode uses its existing watch supervisors.
 Both retire old interests before replacements and fence a new subscription
-with the original Pong. Hidden rows retain no Git cache. Unsupported topics,
-failed reads and offline/replaced sources clear the display facts; there is no
-independent GUI Git/SSH poller or automatic retry of a refused route. Checkout
+with the original Pong. Hidden rows retain no Git cache. A temporary missing
+Git sample or a suspended local catalog walk can keep the same checkout's
+last observed counts, marked out of date until a new sample. An invalid or
+refused route and offline, replaced or retired interests clear its display
+facts. The GUI uses the existing subscriptions for updates. Checkout
 freshness and remote verification age separately, and missing upstream/count
 evidence never paints a clean, verified checkout.
 
