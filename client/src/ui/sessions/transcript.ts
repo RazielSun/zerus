@@ -16,10 +16,8 @@ const LOCAL_FILES = Symbol("local attachment presentation");
 const ROUTE = Symbol("question route line");
 const TERMINAL_ACK = Symbol("known transport-only acknowledgement");
 const CLAUDE_QUEUED_FILES = Symbol("guarded Claude queue attachment match");
-const CLAUDE_ATTACHMENT_COPY = Symbol("copy of a witnessed Claude attachment receipt");
 type DisplayEvent = ActivityEvent & {
   [LOCAL_FILES]?: LocalMessage["attachments"]; [ROUTE]?: RouteLine; [TERMINAL_ACK]?: true; [CLAUDE_QUEUED_FILES]?: true;
-  [CLAUDE_ATTACHMENT_COPY]?: true;
 };
 const routeOf = (e: ActivityEvent) => (e as DisplayEvent)[ROUTE];
 
@@ -1064,7 +1062,9 @@ function bindOriginals(events: readonly ActivityEvent[], targets: ReadonlyMap<st
     const target = request && targets.get(request);
     if (!request || !target || !exactOutboxScope(event, target, summary)) continue;
     const proof = direct.get(request);
-    if (proof && event.source === "hgs_delivery" && !sameDirectReceipt(event, proof)) continue;
+    // A native attachment already owns this article. Its transport copies
+    // are compared against the witness when placing independent receipts.
+    if (proof && event.source === "hgs_delivery" && (proof.receipt || !sameDirectReceipt(event, proof))) continue;
     const found = matches.get(request);
     if (found) found.push(index); else matches.set(request, [index]);
   }
@@ -1183,12 +1183,14 @@ const sameClaudeInput = (a: ClaudeNativeInput | null | undefined, b: ClaudeNativ
   a?.uuid === b.uuid && a?.prompt_id === b.prompt_id;
 
 function sameDirectReceipt(event: ActivityEvent, proof: DirectProof) {
-  return event.claude_terminal === true && event.claude_outbox !== true && event.message_id === proof.request
+  return event.source === "hgs_delivery" && event.type === "UserPromptSubmit" && ordinaryTurn(event) && !childEvent(event)
+    && event.claude_terminal === true && event.claude_outbox !== true && event.message_id === proof.request
     && event.run_id === proof.run && event.conversation_id === proof.conversation
-    && sameClaudeInput(event.claude_native_input, proof.input);
+    && sameClaudeInput(event.claude_native_input, proof.input)
+    && (!proof.receipt || (receiptFiles(proof.request, event.attachments) && sameAttachmentContents(event, proof.receipt)));
 }
 
-function sameAttachmentContents(receipt: DirectClaudeAttachment, witnessed: DirectClaudeAttachment) {
+function sameAttachmentContents(receipt: ActivityEvent, witnessed: DirectClaudeAttachment) {
   const files = receipt.attachments, saved = witnessed.attachments;
   return receipt.detail === witnessed.detail && receipt.submitted_text === witnessed.submitted_text
     && !!files && !!saved && files.length === saved.length && files.every((file, index) => {
@@ -1232,7 +1234,8 @@ function mergeDirectClaudeAttachments(given: readonly ActivityEvent[], receipts:
       }
       return event.source === "hgs_delivery" && event.message_id === request
         && event.run_id === run && event.conversation_id === conversation
-        && (!input || sameClaudeInput(event.claude_native_input, input));
+        && (!input || sameClaudeInput(event.claude_native_input, input))
+        && (!proof?.receipt || sameDirectReceipt(event, proof));
     });
     const localCopies = copies.filter(event => event.type === "LocalMessage");
     const durableCopies = copies.filter(event => event.source === "hgs_delivery");
@@ -1253,17 +1256,21 @@ function mergeDirectClaudeAttachments(given: readonly ActivityEvent[], receipts:
       for (const original of copies) events.splice(events.indexOf(original), 1);
     } else {
       const original = { ...receipt, attachment_request_id: request };
-      if (copy) {
+      if (copy && !proof?.receipt) {
         const key = localCopy ? `local-${request}` : copy.activity_display_key;
         events[events.indexOf(copy)] = { ...original, activity_display_key: key };
         if (localCopy && durableCopy) events.splice(events.indexOf(durableCopy), 1);
-      } else if (!events.some(event => eventKey(event) === eventKey(receipt) && event.source === "hgs_delivery")) {
-        const next = events.findIndex(event => eventAt(event) > eventAt(receipt));
-        // The hook can leave both windows while the previously proven article
-        // still exists. Keep the receipt as a fallback if that article ages out.
-        const fallback: DisplayEvent = eligible && !competing && proof?.receipt && sameAttachmentContents(receipt, proof.receipt)
-          ? { ...original, [CLAUDE_ATTACHMENT_COPY]: true } : original;
-        events.splice(next < 0 ? events.length : next, 0, fallback);
+      } else {
+        const key = eventKey(receipt);
+        const existing = events.findIndex(event => event.source === "hgs_delivery" && eventKey(event) === key);
+        if (existing < 0) {
+          const next = events.findIndex(event => eventAt(event) > eventAt(receipt));
+          events.splice(next < 0 ? events.length : next, 0, original);
+        } else if (proof?.receipt && !eligible && sameDirectReceipt(events[existing], proof)) {
+          // Show the conflicting summary claim separately. The verified article
+          // already represents the exact copy delivered in the live window.
+          events[existing] = original;
+        }
       }
     }
   }
@@ -1306,7 +1313,7 @@ function hideProvenClaudeCopies(items: TranscriptItem[], events: readonly Activi
 
 const terminalReceipt = (item: ActivityItem) => (item as TerminalReceiptItem)[TERMINAL_RECEIPT] === true;
 const evidenceOrder = (item: ActivityItem) => item.outbox ? 0 : item.local || terminalReceipt(item) ? 1 : 2;
-type SeparateReceipt = { original: string; duplicate?: true };
+type SeparateReceipt = { original: string; duplicate: boolean };
 
 /** Remember only outgoing originals visible to this Activity. The composer
  * and journal are separate readers: neither one's absence releases a row.
@@ -1603,9 +1610,12 @@ export function createTranscriptProjection() {
         const key = eventKey(event);
         const display = typeof event.activity_display_key === "string" ? event.activity_display_key : key;
         if (event.source === "hgs_delivery") {
-          if (event.message_id && display === key) separateReceipts.set(display, {
-            original: `local-${event.message_id}`, duplicate: (event as DisplayEvent)[CLAUDE_ATTACHMENT_COPY],
-          });
+          if (event.message_id && display === key) {
+            const proof = prior.get(event.message_id);
+            separateReceipts.set(display, {
+              original: `local-${event.message_id}`, duplicate: !!proof?.receipt && sameDirectReceipt(event, proof),
+            });
+          }
           continue;
         }
         const at = journalTimes.get(keyFor(event, typeof event.activity_journal_key === "string" ? event.activity_journal_key : key));

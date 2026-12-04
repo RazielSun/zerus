@@ -1818,6 +1818,67 @@ it("keeps the settled attachment when its hook leaves and returns to both window
   expect(view.removed).toHaveLength(0);
 });
 
+describe.each(["in-window", "out-of-window", "returning"] as const)("settled Claude attachment with hook %s", hook => {
+  it.each(["unchanged receipt", "different file", "different prompt", "different run", "earlier conflict"] as const)(
+    "preserves the article with %s", async claim => {
+      const view = await openStableClaudeSend("Review [File #1]", true, true);
+      await view.settle();
+      const tail = { ...view.scope, seq: 2, at: 120, type: "AgentMessage", detail: "Current reply" };
+      const full = [view.hook, tail];
+      const publish = (events: unknown[], receipt = view.receipt, bodies: unknown[] = [view.body]) =>
+        view.publish([], events, bodies, receipt, view.scope, events);
+      publish(full);
+      await view.stable("original and current reply", "490px");
+      const start = view.virtualRow.getAttribute("data-start"), rect = view.article.getBoundingClientRect();
+      const file = await view.confirmFileTarget(), text = view.article.textContent;
+      const changed = { ...view.receipt, attachments: [{ ...view.receiptFiles[0], name: "other.txt" }] };
+      const claims = {
+        "unchanged receipt": view.receipt,
+        "different file": changed,
+        "different prompt": { ...view.receipt, claude_native_input: { uuid: view.native, prompt_id: uuid(99611) } },
+        "different run": { ...view.receipt, run_id: uuid(99612) },
+        "earlier conflict": { ...changed, at: 99 },
+      };
+      const receipt = claims[claim], unchanged = receipt === view.receipt;
+      const verify = async (label: string) => {
+        await flush();
+        if (unchanged) await view.stable(label, "490px");
+        expect(view.present(), label).toBe(view.article);
+        expect(view.article.closest(".act-virtual-row"), label).toBe(view.virtualRow);
+        expect(view.article.textContent, label).toBe(text);
+        expect(view.article.querySelector(".att-card"), label).toBe(file);
+        expect(view.article.getBoundingClientRect(), label).toMatchObject({ width: rect.width, height: rect.height });
+        expect(view.virtualRow.getAttribute("data-start"), label).toBe(start);
+        const conflict = host.querySelector<HTMLElement>(`#item-r${view.request}`);
+        const expected = unchanged ? [view.article.id] : [view.article.id, `item-r${view.request}`];
+        expect([...host.querySelectorAll(".act-msg.k-user")].map(row => row.id), label).toEqual(expected);
+        if (conflict) {
+          expect(conflict.querySelector(".act-receipt")?.textContent).toBe("Submitted to terminal");
+          expect(conflict.querySelector(".att-card")?.textContent).toContain(receipt.attachments[0].name);
+        }
+        expect(await view.confirmFileTarget()).toBe(file);
+        return conflict;
+      };
+      if (hook === "in-window") {
+        publish(full, receipt);
+        await verify("hook stayed in both windows");
+        publish(full, receipt, []);
+        await verify("empty body window");
+        publish(full, receipt);
+        await verify("restored body window");
+      } else {
+        publish([tail], receipt);
+        const outside = await verify("hook outside both windows");
+        if (hook === "returning") {
+          publish(full, receipt);
+          expect(await verify("hook returned with the same receipt")).toBe(outside);
+        }
+      }
+      expect(view.removed).toHaveLength(0);
+    },
+  );
+});
+
 it.each([
   { name: "different prompt ID", wrongRun: false, at: 100 },
   { name: "different original run", wrongRun: true, at: 100 },

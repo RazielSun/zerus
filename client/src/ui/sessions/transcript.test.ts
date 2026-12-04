@@ -127,6 +127,45 @@ describe("direct Claude attachments", () => {
     expect(userRows(cold)).toMatchObject([{ id: `r${row.id}`, body: caption, receipt: "Submitted to terminal", attachments }]);
   });
 
+  it("keeps changed file evidence separate when the hook returns across a 100-entry tail", () => {
+    const live = createTranscriptProjection(), { hook, receipt, row, files } = first;
+    const detail = summary([first]);
+    const tail: ActivityEvent[] = Array.from({ length: 100 }, (_, i) => ({
+      ...scope, type: "AgentMessage", seq: i + 2, at: hook.at + i + 1, detail: `Reply ${i}`,
+    }));
+    const changed = { ...receipt, attachments: [{ ...files[0], name: "other.png" }, files[1]] };
+    const conflict = { ...detail, message_events: tail, attachment_messages: [changed] };
+    const view = (events: ActivityEvent[], state: Record<string, unknown>) => live.build(events, state).filter(item => item.kind === "user");
+    live.build([hook], detail, [row]);
+    const original = view([hook], detail);
+    expect(original).toMatchObject([{ id: `local-${row.id}`, receipt: "Sent", attachments: [{ name: "image.png" }, { name: "note.txt" }] }]);
+
+    const without = view(tail, conflict);
+    expect(without).toMatchObject([...original, { id: `r${row.id}`, attachments: [{ name: "other.png" }, { name: "note.txt" }] }]);
+    expect(view([hook, ...tail], conflict)).toEqual(without);
+    expect(view([hook, ...tail], detail)).toEqual(original);
+  });
+
+  it.each(["Watch conflict", "summary conflict", "Watch copy", "composer copy"] as const)("keeps receipt identity across a %s", lane => {
+    const live = createTranscriptProjection(), { hook, receipt, row, files } = first;
+    const detail = summary([first]);
+    const changed = { ...receipt, attachments: [{ ...files[0], name: "other.png" }, files[1]] };
+    const watch = lane === "Watch conflict" ? changed : receipt;
+    const attachmentPage = lane === "Watch copy" ? [] : [lane === "summary conflict" ? changed : receipt];
+    const state = { ...detail, attachment_messages: attachmentPage }, composerCopy = lane === "composer copy";
+    const view = (events: ActivityEvent[], summary: Record<string, unknown>, local: LocalMessage[] = []) =>
+      live.build(events, summary, local).filter(item => item.kind === "user");
+    live.build([hook], detail, [row]);
+    const original = view([hook], detail);
+    const expected = lane === "Watch copy" || composerCopy ? original : [...original,
+      { id: `r${row.id}`, attachments: [{ name: "other.png" }, { name: "note.txt" }] }];
+
+    const events = composerCopy ? [] : [watch];
+    for (const window of [events, [...events, hook]]) {
+      expect(view(window, state, composerCopy ? [row] : [])).toMatchObject(expected);
+    }
+  });
+
   it("keeps the original and the native prompt separate when exact proof conflicts", () => {
     const detail = summary([first]);
     const { hook, body, receipt } = first;
