@@ -9373,8 +9373,8 @@ the CLI also names the file on stderr. The desktop shows this notice beside
 the healthy session list. These entries have no session identity or actions,
 never enter canonical admission or reconciliation, and do not repair the file.
 Shared state JSON is not a session binding. Unknown I/O, incomplete membership,
-pending publication and changed or replaced source objects still refuse a
-complete display cut. A damaged legacy key also requires proven absence of its
+pending publication and a changed record identity still refuse a complete
+display cut. A damaged legacy key also requires proven absence of its
 matching name route; unresolved or unreadable routes remain a refusal, including
 for cached diagnostics. A stable namespace witness surrounds the entire final
 diagnostic validation, so a route arriving between two file checks refuses the
@@ -9385,11 +9385,20 @@ diagnostic read bound refuses instead of claiming complete coverage.
 When explicitly disabled or policy is unavailable, ordinary Linux `ls` accepts only a completely preflighted
 small inventory: at most 256 directory entries and 16 MiB of canonical record
 bodies, with 250-ms preflight/verification checks. Larger, changing or unsupported
-input refuses with a nonzero exit and no partial JSON. With the cache active, an
-unready or stale index at the end of the wait refuses a body, as does a corrupt
-index. Stable pages use the exact generation's native row versions, a separate
-read-only SQLite transaction and a small coverage witness outside the replaceable
-cache. A mismatched witness sends the background worker through a new census.
+input refuses with a nonzero exit and no partial JSON. With the cache active,
+each read admits one complete certified generation for membership and seeds.
+The generation and its gap witness must be covered at the start. At publication
+the index must still be ready in the same epoch, at most three certified generations ahead of
+the read. A corrupt index refuses the body. A record with the same name,
+session, conversation and run identity can supply newer fields. Rows shown
+directly from the seed retain their native version witness through publication.
+An external page continuation still requires the exact cursor cut and its
+recorded row versions.
+A session added during a read can appear on the next poll. The Watch full walk
+can finish one certified step behind and catches up through its normal path.
+Each read uses a read-only SQLite transaction and a coverage witness outside
+the replaceable cache. A mismatched witness sends the background worker through
+a new census.
 The legacy JSON body
 is complete or refused (64 MiB/10-second cooperative response bound).
 

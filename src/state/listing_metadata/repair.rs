@@ -61,7 +61,14 @@ pub(super) fn directories(store: &Store) -> anyhow::Result<String> {
 /// existing name. In that case confirm the roster of the affected namespaces.
 pub(super) fn directories_match(store: &Store, recorded: &str) -> anyhow::Result<bool> {
     let current = directories(store)?;
-    recorded_membership_matches(store, recorded, &current, false, READ_MEMBERSHIP_BUDGET)
+    recorded_membership_matches(store, recorded, &current, false, false, READ_MEMBERSHIP_BUDGET)
+}
+
+/// A new body proves the same roster before opening rows. Visible sources
+/// get their version or canonical identity proof when the pinned rows are read.
+pub(super) fn directories_match_for_new_cut(store: &Store, recorded: &str) -> anyhow::Result<bool> {
+    let current = directories(store)?;
+    recorded_membership_matches(store, recorded, &current, false, true, READ_MEMBERSHIP_BUDGET)
 }
 
 fn recorded_membership_matches(
@@ -69,6 +76,7 @@ fn recorded_membership_matches(
     recorded: &str,
     current: &str,
     ignore_rename: bool,
+    defer_snapshot_versions: bool,
     budget: Duration,
 ) -> anyhow::Result<bool> {
     if current == recorded || (!ignore_rename && store.index != store::Index::Certified) {
@@ -124,10 +132,12 @@ fn recorded_membership_matches(
         }
     }
     let mut statement = store.db.prepare_cached(
-        "SELECT substr(s.source,1,257),s.tombstone,substr(s.stamp,1,1025)
+        "SELECT substr(s.source,1,257),s.tombstone,substr(s.stamp,1,1025),
+                CASE WHEN ?2 THEN EXISTS(SELECT 1 FROM snapshots AS p WHERE p.source=s.source AND
+                    p.generation=(SELECT generation FROM meta WHERE id=1)) ELSE 0 END
          FROM sources AS s ORDER BY s.source LIMIT ?1",
     )?;
-    let mut rows = statement.query([(MEMBERSHIP_ENTRIES + 1) as i64])?;
+    let mut rows = statement.query(params![(MEMBERSHIP_ENTRIES + 1) as i64, defer_snapshot_versions])?;
     let mut recorded_entries = 0;
     while let Some(row) = rows.next()? {
         if recorded_entries == MEMBERSHIP_ENTRIES || Instant::now() >= until {
@@ -143,8 +153,11 @@ fn recorded_membership_matches(
         if !names.remove(&source) {
             return Ok(false);
         }
-        // A saved row can be outside the page being checked. Prove its
-        // recorded version here even if it has a public snapshot.
+        // A continuation and a worker refresh cannot defer any version.
+        // A hidden row does not get a later check in any read.
+        if row.get::<_, bool>(3)? {
+            continue;
+        }
         let stamp: Option<String> = row.get(2)?;
         if !stamp.as_deref().is_some_and(store::valid_version)
             || store.source_stamp(&Key(source))? != stamp
@@ -246,7 +259,7 @@ pub(super) fn directories_match_without_rename(
     // The caller has verified the active rename. Keep the same bounded roster
     // check for every binding namespace against its pinned read transaction.
     let current = directories(store)?;
-    recorded_membership_matches(store, pinned, &current, true, READ_MEMBERSHIP_BUDGET)
+    recorded_membership_matches(store, pinned, &current, true, false, READ_MEMBERSHIP_BUDGET)
 }
 
 fn directory_stamps(root: &Directory, include_change_time: bool) -> anyhow::Result<String> {
@@ -915,6 +928,7 @@ impl Background {
                         &store,
                         dirs,
                         observed,
+                        false,
                         false,
                         WORKER_MEMBERSHIP_BUDGET,
                     )
