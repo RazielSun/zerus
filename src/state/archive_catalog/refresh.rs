@@ -1182,8 +1182,10 @@ fn worker_inner(team: bool, budget: Duration) -> Result<i32> {
             match Builder::with_root(Arc::clone(&state), until) {
                 // Ordinary background startup can wait for an archive writer
                 // to finish without holding the canonical writer lock.
-                Err(error) if !team && error.contended()
-                    && listing_metadata::wait_for_publication(retry_until) => {}
+                Err(error)
+                    if !team
+                        && error.contended()
+                        && listing_metadata::wait_for_publication(retry_until) => {}
                 result => return result,
             }
         }

@@ -16,6 +16,8 @@ if os.name == "posix":
 
 import test_pause as pause
 
+ROLLBACK_LISTING_MODES = ((), ("--no-archives",), ("--no-archives", "--paged"))
+
 
 # Replace the selected archive from the existing terminal read, while the CLI
 # holds its state writer. Ordinary resume first reconciles (read 1), then
@@ -288,24 +290,33 @@ class ArchiveRestoreSource(pause.Harness):
         name, _, archive = self.save_archive(tag="rollback")
         self.hgs("listing-index", "enable", "--json")
 
-        def listing_with(saved=None):
-            result = self.ordinary_listing()
+        def listing_with(saved=None, extra=()):
+            result = self.ordinary_listing(*extra)
             if result.returncode:
                 self.assertEqual(result.stdout, "")
                 return None
             page = json.loads(result.stdout)
-            archived = next((row for row in page["sessions"]
-                             if row.get("archive_id") == archive["archive_id"]), None)
-            occupant = next((row for row in page["sessions"]
-                             if row["name"] == name and row["state"] != "archived"), None)
-            if archived is None or (occupant is None) != (saved is None):
+            archives = [row for row in page["sessions"]
+                        if row["state"] == "archived" or row.get("archive_id")]
+            if extra:
+                self.assertEqual(archives, [])
+            else:
+                archived = next((row for row in archives
+                                 if row.get("archive_id") == archive["archive_id"]), None)
+                if archived is None or ("restore" in archived["allowed_actions"]) == (saved is not None):
+                    return None
+                self.assertEqual(archived["state"], "archived")
+                self.assertEqual(archived["run_id"], archive["run_id"])
+                self.assertEqual(archived["conversation_id"], archive["conversation_id"])
+            occupants = [row for row in page["sessions"]
+                         if row["name"] == name and row["state"] != "archived"]
+            if len(occupants) != int(saved is not None):
                 return None
-            if ("restore" in archived["allowed_actions"]) == (saved is not None):
-                return None
-            for key in ("run_id", "conversation_id"):
-                self.assertEqual(archived[key], archive[key])
-                if saved is not None:
-                    self.assertEqual(occupant[key], saved[key])
+            if saved is not None:
+                occupant = occupants[0]
+                self.assertEqual(occupant["state"], "paused")
+                self.assertEqual(occupant["run_id"], saved["run_id"])
+                self.assertEqual(occupant["conversation_id"], saved["conversation_id"])
             return page
 
         self.wait(listing_with)
@@ -342,12 +353,15 @@ class ArchiveRestoreSource(pause.Harness):
             self.assertNotEqual(json.loads(self.hgs("listing-index", "status", "--json"))["state"],
                                 "ready", "status certified the rolled-back cut")
             yield cache / "index.sqlite3"
-        self.wait(lambda: listing_with(saved))
+        for extra in ROLLBACK_LISTING_MODES:
+            with self.subTest(recovered=extra):
+                self.wait(lambda: listing_with(saved, extra))
+                print(f"rollback recovery {extra}: exact saved occupant verified", flush=True)
 
     def assert_rollback_refuses_listing_modes(self, reason):
         # The CLI can retry an unresolved cut for ten seconds. The subprocess
         # watchdog must leave time for the CLI to return its own refusal.
-        for extra in ((), ("--no-archives",), ("--no-archives", "--paged")):
+        for extra in ROLLBACK_LISTING_MODES:
             with self.subTest(args=extra):
                 started = time.monotonic()
                 result = self.ordinary_listing(*extra)
