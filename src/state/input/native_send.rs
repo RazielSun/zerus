@@ -495,23 +495,29 @@ fn snapshot(name: &str, raw: &[u8]) -> Option<Candidate> {
         return None;
     }
     let request_id = uuid::Uuid::parse_str(&guard.request_id).ok()?.to_string();
-    let direct = crate::state::storage::read_metadata(name);
-    if direct.as_ref().is_ok_and(|r| {
+    let deferred = session_id::has_deferred(name);
+    let selected = session_id::selected();
+    // An unselected shared label would refuse this optional read and leave
+    // an ambiguity report that overrides Send's later request-guard result.
+    let direct = if deferred && selected.as_ref().is_none_or(|route| route.name != name) {
+        None
+    } else {
+        storage::read_metadata(name).ok()
+    };
+    if direct.as_ref().is_some_and(|r| {
         string(r, "run_id") == guard.expected_run_id
             && string(r, "conversation_id") == guard.expected_conversation_id
             && (!r["pending_settings"].is_object() || !ready(r))
     }) {
         return None;
     }
-    let mut records = if !crate::state::session_id::has_deferred(name)
-        && crate::state::session_id::selected().is_some()
-    {
-        vec![direct.ok()?]
+    let mut records = if !deferred && selected.is_some() {
+        vec![direct?]
     } else {
         let candidates = labels::candidates_metadata(name).ok()?;
         let mut records = candidates.by_id;
         if candidates.first {
-            let first = direct.ok()?;
+            let first = direct?;
             if !crate::state::storage::in_id_layout(&first) {
                 records.push(first);
             }

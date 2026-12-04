@@ -1602,6 +1602,10 @@ fn supervisor_started(
 /// `hgs resume <session> --fresh`: the stopped session's own launch recipe,
 /// account and model with a new conversation, like /clear in a live agent.
 /// The earlier conversation stays in native history and above the boundary.
+pub(super) fn fresh_guard_changed(name: &str) -> String {
+    format!("{name}: saved binding changed; refresh before starting fresh")
+}
+
 pub(super) fn fresh(args: &[String], dry: bool) -> Result<i32> {
     let (name, expected_run) = match args {
         [name] => (name, None),
@@ -1647,7 +1651,7 @@ pub(super) fn fresh(args: &[String], dry: bool) -> Result<i32> {
     if expected_run.is_some_and(|run| run != string(&current, "run_id"))
         || saved_binding(&current) != saved_binding(record)
     {
-        return Err(format!("{name}: saved binding changed; refresh before starting fresh"));
+        return Err(fresh_guard_changed(name));
     }
     if archive::equivalent(&current, &archive::complete_records()?) {
         return Err(format!(

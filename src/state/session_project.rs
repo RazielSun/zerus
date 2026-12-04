@@ -3,6 +3,8 @@
 //! to this metadata gate.
 use super::*;
 
+pub(crate) const SESSION_PROJECT_CHANGED: &str = "Session identity changed; no replacement was selected";
+
 pub(crate) fn with_session_project_binding<T>(
     name: &str,
     id: Option<&str>,
@@ -38,7 +40,8 @@ pub(crate) fn with_session_project_binding<T>(
                 .join(legacy_record_path(name).file_name().unwrap()),
         })
     } else {
-        select_by(name, run, conversation).map_err(anyhow::Error::msg)?;
+        select_by_or(name, run, conversation, SESSION_PROJECT_CHANGED)
+            .map_err(anyhow::Error::msg)?;
         let selection = session_id::selected().filter(|selection| selection.name == name);
         let (id, by_id) = selection
             .map(|selection| (selection.session_id, selection.id_layout))
@@ -155,6 +158,7 @@ pub(super) fn binding_metadata(path: &Path, name: &str, provider: Option<&str>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn an_index_routes_metadata_but_never_substitutes_for_all_identity_checks() {
         let state = tempfile::tempdir().unwrap();

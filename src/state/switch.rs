@@ -17,6 +17,14 @@ pub(super) mod handoff;
 const USAGE: &str =
     "usage: hgs switch <session> --agent claude|codex|kimi [--account ID] [-n TAG] [--keep] [--expected-run-id RUN] [--expected-conversation-id ID]";
 
+pub(super) fn stale_guard(name: &str, mismatch: GuardMismatch) -> String {
+    let subject = match mismatch {
+        GuardMismatch::Run => "session",
+        GuardMismatch::Conversation => "conversation",
+    };
+    format!("{name}: the {subject} changed; refresh before switching")
+}
+
 #[derive(Debug, Default, PartialEq)]
 struct Request {
     name: String,
@@ -141,10 +149,10 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     }
     let record = read(name)?;
     if request.expected_run.as_deref().is_some_and(|run| run != string(&record, "run_id")) {
-        return Err(format!("{name}: the session changed; refresh before switching"));
+        return Err(stale_guard(name, GuardMismatch::Run));
     }
     if request.expected_conversation.as_deref().is_some_and(|id| id != string(&record, "conversation_id")) {
-        return Err(format!("{name}: the conversation changed; refresh before switching"));
+        return Err(stale_guard(name, GuardMismatch::Conversation));
     }
     let original = session_action::Scope::for_record(&record);
     if !AGENTS.contains(&string(&record, "agent")) {

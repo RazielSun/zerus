@@ -39,6 +39,10 @@ pub(super) use picker_scope::{
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) use picker_scope::owned_send as picker_owned_send;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const EFFORT_TARGET_CHANGED: &str = "Session identity changed; refresh before changing effort";
+const SETTINGS_TARGET_CHANGED: &str = "session identity changed; refresh before changing settings";
+
 const MAX_TAIL: u64 = 8 * 1024 * 1024;
 const LEVELS: &[&str] = &[
     "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "on",
@@ -2149,9 +2153,15 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         if session_id::selected().is_none() {
-            super::resolve_effort_label(name, super::LabelGuard::Given {
-                run:request.expected_run_id.clone(),conversation:request.expected_conversation_id.clone()
-            }).map_err(|error|error.text)?;
+            super::resolve_picker_label(
+                name,
+                super::LabelGuard::Given {
+                    run: request.expected_run_id.clone(),
+                    conversation: request.expected_conversation_id.clone(),
+                },
+                Some(EFFORT_TARGET_CHANGED),
+            )
+            .map_err(|error| error.text)?;
         }
         let original=storage::read_metadata(name)?;
         if storage::in_id_layout(&original) {
@@ -2433,9 +2443,15 @@ pub(super) fn dispatch_settings(args: &[String]) -> Result<i32> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         if session_id::selected().is_none() {
-            super::resolve_effort_label(name, super::LabelGuard::Given {
-                run:request.expected_run_id.clone(),conversation:request.expected_conversation_id.clone()
-            }).map_err(|error|error.text)?;
+            super::resolve_picker_label(
+                name,
+                super::LabelGuard::Given {
+                    run: request.expected_run_id.clone(),
+                    conversation: request.expected_conversation_id.clone(),
+                },
+                Some(SETTINGS_TARGET_CHANGED),
+            )
+            .map_err(|error| error.text)?;
         }
         let original=storage::read_metadata(name)?;
         if storage::in_id_layout(&original) {return Err("Session moved into the ID layout; refresh before changing settings".into());}
@@ -2450,13 +2466,18 @@ pub(super) fn dispatch_settings(args: &[String]) -> Result<i32> {
     }
     // zerus-ucck P3c: the request's identities select among sessions that
     // share the label.
-    expect(name, &request.expected_run_id, &request.expected_conversation_id)?;
+    expect_or(
+        name,
+        &request.expected_run_id,
+        &request.expected_conversation_id,
+        SETTINGS_TARGET_CHANGED,
+    )?;
     let mut record = read(name)?;
     terminating::check_mutation(&record)?;
     if string(&record, "run_id") != request.expected_run_id
         || string(&record, "conversation_id") != request.expected_conversation_id
     {
-        return Err("session identity changed; refresh before changing settings".into());
+        return Err(SETTINGS_TARGET_CHANGED.into());
     }
     if request
         .expected_pending_id

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 pub(super) mod send;
 
+const SESSION_CHANGED: &str = "session identity changed; refresh before clearing";
 const CLEAR_OBSERVATION: Duration = Duration::from_secs(4);
 
 #[derive(Deserialize)]
@@ -634,7 +635,7 @@ pub(super) fn startup_choice(cards: &Value) -> bool {
 fn checked_chooser(name: &str, request: &Request) -> Result<Value> {
     let record=read(name)?;
     if string(&record,"run_id")!=request.expected_run_id || string(&record,"conversation_id")!=request.expected_conversation_id {
-        return Err("session identity changed; refresh before clearing".into());
+        return Err(SESSION_CHANGED.into());
     }
     if !matches(&record,panes_of(&live()?,&record)) || !process_alive(&record) {
         return Err("the exact agent process is no longer running; resume it explicitly".into());
@@ -686,7 +687,7 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     if dsh::exists(name) {return Err("This DeepSeek harness does not expose a native context reset. Use its native UI.".into());}
     // zerus-ucck P3c: the request's identities select among sessions that
     // share the label, before the first read.
-    expect(name, &request.expected_run_id, &request.expected_conversation_id)?;
+    expect_or(name, &request.expected_run_id, &request.expected_conversation_id, SESSION_CHANGED)?;
     let mut guard=Some(lock(None)?);
     let current=read(name)?;
     // A resume before its deferred SessionStart is verified as for its first message.

@@ -144,12 +144,14 @@ fn validate(r: &Request) -> Result<()> {
     }
     Ok(())
 }
+const HISTORY_TARGET_CHANGED: &str = "History target changed; refresh its exact identity";
+
 fn record(name: &str, r: &Request) -> Result<Value> {
     // zerus-ucck P3c: the request's identities select among sessions that
     // share the label.
     let open_archive = r.archive_id.as_deref().filter(|_| name.starts_with("opencode/"));
     if open_archive.is_none() {
-        expect(name, &r.expected_run_id, &r.expected_conversation_id)?;
+        expect_or(name, &r.expected_run_id, &r.expected_conversation_id, HISTORY_TARGET_CHANGED)?;
     }
     let value = if let Some(id) = open_archive {
         archive::read_archive(name, id)?
@@ -173,7 +175,7 @@ fn record(name: &str, r: &Request) -> Result<Value> {
         || string(&value, "conversation_id") != r.expected_conversation_id
         || (r.archive_id.is_none() && !string(&value, "archive_id").is_empty())
     {
-        return Err("History target changed; refresh its exact identity".into());
+        return Err(HISTORY_TARGET_CHANGED.into());
     }
     if let Some(id) = &r.agent_id {
         if !value["subagents"].get(id).is_some_and(Value::is_object)

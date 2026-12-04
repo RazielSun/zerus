@@ -367,7 +367,7 @@ mod launch_project;
 pub(crate) use launch_project::with_launch_binding;
 pub(crate) mod placement;
 mod session_project;
-pub(crate) use session_project::{with_pinned_session_binding, with_session_project_binding, Pinned};
+pub(crate) use session_project::{with_pinned_session_binding, with_session_project_binding, Pinned, SESSION_PROJECT_CHANGED};
 pub(crate) mod launches;
 
 use serde_json::{json, Value};
@@ -1496,7 +1496,7 @@ pub(crate) fn codex_clear_pending(record: &Value) -> bool {
     clear_context::send::pending(record)
 }
 
-/// [`resolve_label`] for the send's effect-free observation: the same
+/// Label resolution for the send's effect-free observation: the same
 /// candidates and the same deferral to the request's identities as a send
 /// (`LabelGuard::Request`), without the index repair, which may write.
 pub(super) fn resolve_label_unrepaired(name: &str) -> Result<()> {
@@ -1518,6 +1518,15 @@ pub(super) fn resolve_label_unrepaired(name: &str) -> Result<()> {
 pub(crate) fn resolve_effort_label(
     name: &str,
     guard: LabelGuard,
+) -> std::result::Result<(), Unresolved> {
+    resolve_picker_label(name, guard, None)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn resolve_picker_label(
+    name: &str,
+    guard: LabelGuard,
+    stale_refusal: Option<&str>,
 ) -> std::result::Result<(), Unresolved> {
     let fail = |text| Unresolved {
         text,
@@ -1573,7 +1582,7 @@ pub(crate) fn resolve_effort_label(
                                 );
                             }
                             Err(Unresolved {
-                                text: stale(name),
+                                text: stale_refusal.map_or_else(|| stale(name), str::to_owned),
                                 value: None,
                                 code: 1,
                             })
@@ -1596,7 +1605,33 @@ pub(crate) fn resolve_effort_label(
     }
 }
 
+#[cfg(all(test, unix))]
 pub(crate) fn resolve_label(name: &str, guard: LabelGuard) -> std::result::Result<(), Unresolved> {
+    resolve_label_with(name, guard, |_| stale(name))
+}
+
+pub(crate) fn resolve_command_label(
+    command: &str,
+    name: &str,
+    guard: LabelGuard,
+) -> std::result::Result<(), Unresolved> {
+    resolve_label_with(name, guard, |mismatch| match command {
+        "switch" => switch::stale_guard(name, mismatch),
+        "fork" => fork::SOURCE_CHANGED.into(),
+        "terminate" => terminate::SESSION_CHANGED.into(),
+        "resume" => lifecycle::fresh_guard_changed(name),
+        "reference" => crate::session_reference::SESSION_CHANGED.into(),
+        "a" => backend::RUN_CHANGED.into(),
+        "processes" => processes::SESSION_CHANGED.into(),
+        _ => stale(name),
+    })
+}
+
+fn resolve_label_with(
+    name: &str,
+    guard: LabelGuard,
+    on_stale: impl FnOnce(GuardMismatch) -> String,
+) -> std::result::Result<(), Unresolved> {
     labels::repair();
     let candidates = labels::candidates(name)
         .map_err(|text| Unresolved { text, value: None, code: session_id::AMBIGUOUS })?;
@@ -1612,10 +1647,12 @@ pub(crate) fn resolve_label(name: &str, guard: LabelGuard) -> std::result::Resul
                 LabelGuard::None => Err(Unresolved::ambiguous(report)),
                 LabelGuard::Given { run, conversation } => {
                     match select_among(name, &run, &conversation, report).map_err(Unresolved::ambiguous)? {
-                        true => Ok(()),
+                        GuardSelection::Matched => Ok(()),
                         // None carries them: the stale refusal (exit 1), as
                         // for one session that changed, never a resolution.
-                        false => Err(Unresolved { text: stale(name), value: None, code: 1 }),
+                        GuardSelection::Stale(mismatch) => Err(Unresolved {
+                            text: on_stale(mismatch), value: None, code: 1,
+                        }),
                     }
                 }
                 LabelGuard::Request => {
@@ -1630,8 +1667,12 @@ pub(crate) fn resolve_label(name: &str, guard: LabelGuard) -> std::result::Resul
 /// zerus-ucck P3c: for a command that is not resolved at dispatch, such as
 /// `hgs hooks NAME` or a scoped recovery action, the identities its request
 /// expects select among the sessions that share `name`, as at dispatch.
-pub(crate) fn select_by(name: &str, run: &str, conversation: &str) -> Result<()> {
-    resolve_label(name, LabelGuard::Given { run: run.into(), conversation: conversation.into() }).map_err(
+pub(super) fn select_by_or(name: &str, run: &str, conversation: &str, refusal: &str) -> Result<()> {
+    resolve_label_with(
+        name,
+        LabelGuard::Given { run: run.into(), conversation: conversation.into() },
+        |_| refusal.into(),
+    ).map_err(
         |refusal| match refusal.code {
             session_id::AMBIGUOUS => session_id::refuse((refusal.text, refusal.value.unwrap_or(Value::Null))),
             _ => refusal.text,
@@ -1647,13 +1688,31 @@ pub(crate) fn select_by(name: &str, run: &str, conversation: &str) -> Result<()>
 /// Several, or no identity at all, is the ambiguity report (exit status 5).
 /// Without a deferred ambiguity this does nothing.
 pub(crate) fn expect(name: &str, run: &str, conversation: &str) -> Result<()> {
-    let Some(report) = session_id::take_deferred(name) else {
-        return Ok(());
-    };
-    match select_among(name, run, conversation, report).map_err(session_id::refuse)? {
-        true => Ok(()),
-        false => Err(stale(name)),
+    if expect_label(name, run, conversation)? {
+        Ok(())
+    } else {
+        Err(stale(name))
     }
+}
+
+/// Reuse a command's stale refusal without changing the guard or its timing.
+pub(super) fn expect_or(name: &str, run: &str, conversation: &str, refusal: &str) -> Result<()> {
+    if expect_label(name, run, conversation)? {
+        Ok(())
+    } else {
+        Err(refusal.into())
+    }
+}
+
+/// A false result retains the same negative selection and lets a command
+/// return its own error response without observing any candidate's data.
+pub(super) fn expect_label(name: &str, run: &str, conversation: &str) -> Result<bool> {
+    let Some(report) = session_id::take_deferred(name) else {
+        return Ok(true);
+    };
+    select_among(name, run, conversation, report)
+        .map(|selection| matches!(selection, GuardSelection::Matched))
+        .map_err(session_id::refuse)
 }
 
 /// The refusal when no session sharing `name` carries the identities a
@@ -1666,15 +1725,26 @@ fn stale(name: &str) -> String {
 
 /// Selects among the sessions sharing `name` the one carrying the identities
 /// a command expects, keeping them with it (`session_id::select_guarded`):
-/// `true` when exactly one does. `false` when none does: the guarded selection
+/// When none matches, the guarded selection
 /// then has no session ID, so every record under `name` is refused as changed
 /// (#1454 review). Several, or no identities at all, is the report.
+#[derive(Clone, Copy)]
+pub(super) enum GuardMismatch {
+    Run,
+    Conversation,
+}
+
+enum GuardSelection {
+    Matched,
+    Stale(GuardMismatch),
+}
+
 fn select_among(
     name: &str,
     run: &str,
     conversation: &str,
     report: (String, Value),
-) -> std::result::Result<bool, (String, Value)> {
+) -> std::result::Result<GuardSelection, (String, Value)> {
     if run.is_empty() && conversation.is_empty() {
         return Err(report);
     }
@@ -1694,12 +1764,19 @@ fn select_among(
     match chosen.as_slice() {
         [] => {
             session_id::select_guarded(name, "", run, conversation);
-            Ok(false)
+            // This classification only chooses the diagnostic. A partial
+            // run match never grants a session selection.
+            let mismatch = if !run.is_empty() && !records.iter().any(|r| string(r, "run_id") == run) {
+                GuardMismatch::Run
+            } else {
+                GuardMismatch::Conversation
+            };
+            Ok(GuardSelection::Stale(mismatch))
         }
         [one] => {
             let id = Some(string(one, "session_id")).filter(|id| session_id::canonical(id)).unwrap_or_default();
             session_id::select_guarded(name, id, run, conversation);
-            Ok(true)
+            Ok(GuardSelection::Matched)
         }
         _ => Err(report),
     }

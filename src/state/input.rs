@@ -13,6 +13,8 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::time::Duration;
 
+pub(super) const SEND_TARGET_CHANGED: &str = "session identity changed; refresh before sending";
+
 pub(in crate::state) mod acceptance;
 mod codex_queue;
 pub(crate) mod composer;
@@ -784,7 +786,7 @@ fn checked_input_gate(
 ) -> std::result::Result<Value, Gate> {
     // zerus-ucck P3c: the request's identities select among sessions that
     // share the label.
-    expect(name, run_id, conversation_id)?;
+    expect_or(name, run_id, conversation_id, SEND_TARGET_CHANGED)?;
     let mut record = read(name)?;
     acceptance::reconcile_locked(&mut record)?;
     checked_bound_record_gate(record, run_id, conversation_id, admission, process)
@@ -811,7 +813,7 @@ fn checked_bound_record_gate(
     }
     if string(&record, "run_id") != run_id || string(&record, "conversation_id") != conversation_id
     {
-        return Err("session identity changed; refresh before sending".into());
+        return Err(SEND_TARGET_CHANGED.into());
     }
     if !matches(&record, panes_of(&live()?, &record)) || !process.admit(&record) {
         return Err("the exact agent process is no longer running; resume it explicitly".into());
@@ -1989,7 +1991,7 @@ pub(super) fn send_desktop_verified(permit: &crate::desktop::verified_send::Perm
                 None => Outcome::Refused { reason: clear_context::send::WAIT.into() },
             }
         }
-        _ => Outcome::Refused { reason: "session identity changed; refresh before sending".into() },
+        _ => Outcome::Refused { reason: SEND_TARGET_CHANGED.into() },
     };
     Ok(Reply { request_id: plan.request_id, run_id: plan.run_id, conversation_id: plan.conversation_id, outcome })
 }
@@ -2003,7 +2005,7 @@ fn exact_verified_send_record(name: &str, run: &str, conversation: &str) -> Resu
     let mut matching = first.into_iter().chain(candidates.by_id).filter(|record| {
         string(record, "run_id") == run && string(record, "conversation_id") == conversation
     });
-    let record = matching.next().ok_or("session identity changed; refresh before sending")?;
+    let record = matching.next().ok_or(SEND_TARGET_CHANGED)?;
     if matching.next().is_some() {
         return Err("more than one session has this run and conversation; open Terminal".into());
     }
@@ -2184,7 +2186,7 @@ fn observe_record(name: &str, run: &str, conversation: &str, process: &ProcessCh
     #[cfg(not(target_os = "linux"))]
     let _ = process;
     super::resolve_label_unrepaired(name)?;
-    expect(name, run, conversation)?;
+    expect_or(name, run, conversation, SEND_TARGET_CHANGED)?;
     read(name)
 }
 
@@ -2735,10 +2737,11 @@ fn check_namespace_request(
     if request.only_when_idle || !request.expected_compaction_id.is_empty() {
         return Err(dsh::NAMESPACE_REFUSAL.into());
     }
-    expect(
+    expect_or(
         name,
         &request.expected_run_id,
         &request.expected_conversation_id,
+        SEND_TARGET_CHANGED,
     )?;
     let record = read_selected_metadata(name)?;
     // The receipt gate still decides first-message acknowledgement replay
@@ -2747,7 +2750,7 @@ fn check_namespace_request(
         || (!request.expected_conversation_id.is_empty()
             && string(&record, "conversation_id") != request.expected_conversation_id)
     {
-        return Err("session identity changed; refresh before sending".into());
+        return Err(SEND_TARGET_CHANGED.into());
     }
     if effort::pending_applies(&record) {
         return Err("Apply pending model or effort settings in Terminal before sending from this process namespace".into());

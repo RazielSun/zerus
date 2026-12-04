@@ -7,6 +7,7 @@ use std::fs::OpenOptions;
 #[cfg(all(test, unix))]
 use std::fs;
 use std::io::{Read, Write};
+const ATTACHMENT_TARGET_CHANGED: &str = "Session changed; drop the files again in its Terminal";
 const MAX_FILE: u64 = 10 * 1024 * 1024;
 
 fn receipt(path: &Path) -> Result<Value> {
@@ -561,11 +562,16 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
         let _guard = if native { lock(Some(&root().join("dsh/bindings.lock")))? } else { lock(None)? };
         // zerus-ucck P3c: the request's identities select among sessions
         // that share the label.
-        expect(name, string(&request, "expected_run_id"), string(&request, "expected_conversation_id"))?;
+        expect_or(
+            name,
+            string(&request, "expected_run_id"),
+            string(&request, "expected_conversation_id"),
+            ATTACHMENT_TARGET_CHANGED,
+        )?;
         let record = if native { dsh::binding(name)? } else { read(name)? };
         if string(&request,"expected_run_id").is_empty() || request["expected_run_id"] != record["run_id"]
             || request["expected_conversation_id"] != record["conversation_id"] {
-            return Err("Session changed; drop the files again in its Terminal".into());
+            return Err(ATTACHMENT_TARGET_CHANGED.into());
         }
         if !native { kimi_tui_choice::identity(&record)?; }
         if request["attachments"].as_array().is_none_or(Vec::is_empty) { return Err("No files to transfer".into()); }

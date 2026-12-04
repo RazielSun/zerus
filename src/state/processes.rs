@@ -1,6 +1,9 @@
 //! Provider-owned shell jobs. A returned tool call may still own background work.
 //! Reads never consume a provider's output cursor or infer completion from Stop.
 use super::*;
+
+pub(super) const SESSION_CHANGED: &str =
+    "The process belongs to a different session run or conversation";
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -574,7 +577,7 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
         && (run != Some(string(&record, "run_id"))
             || conversation != Some(string(&record, "conversation_id")))
     {
-        return Err("The process belongs to a different session run or conversation".into());
+        return Err(SESSION_CHANGED.into());
     }
     if let Some(id) = stop {
         if archive.is_some() {
