@@ -1467,10 +1467,12 @@ jobs:
           SOURCE_CHECK_COMMIT: ${{ inputs.arch_check_in_source && github.sha || '' }}
         shell: bash
         run: |
+          set -o pipefail
           if [ -n "$SOURCE_CHECK_COMMIT" ]; then
             runuser -u user -- bash scripts/build-arch-package.sh --checked-source "$SOURCE_CHECK_COMMIT"
           else
-            runuser -u user -- bash scripts/build-arch-package.sh
+            runuser -u user -- bash scripts/build-arch-package.sh 2>&1 |
+              runuser -u user -- python3 scripts/ci/arch-package-evidence.py
           fi
       - name: ccache statistics
         id: ccache
