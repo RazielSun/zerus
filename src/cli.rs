@@ -2080,7 +2080,7 @@ fn resolve_label(command: &str, args: &[String]) -> Result<()> {
             Error::new(refusal.code,refusal.text)
         });
     }
-    state::resolve_label(name, label_guard(command, args)).map_err(|refusal| {
+    state::resolve_command_label(command, name, label_guard(command, args)).map_err(|refusal| {
         if let Some(value) = refusal.value.filter(|_| args.iter().any(|arg| arg == "--json")) {
             println!("{value}");
         }

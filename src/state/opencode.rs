@@ -44,6 +44,8 @@ use std::fs;
 use std::io::Read;
 use std::time::{Duration, Instant};
 
+const REQUEST_TARGET_CHANGED: &str = "Session changed; refresh before trying again";
+
 fn binding_path(name: &str) -> PathBuf {
     PROVIDER.label_path(name)
 }
@@ -1425,7 +1427,7 @@ fn check_request_identity(record: &Value, request: &Value) -> Result<()> {
     if request["expected_run_id"] != record["run_id"]
         || request["expected_conversation_id"] != record["conversation_id"]
     {
-        return Err("Session changed; refresh before trying again".into());
+        return Err(REQUEST_TARGET_CHANGED.into());
     }
     Ok(())
 }

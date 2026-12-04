@@ -1,6 +1,8 @@
 //! A provider-native branch creates a different conversation and a different
 //! tmux binding. No input, resume, termination, or rename touches the source.
 use super::*;
+
+pub(super) const SOURCE_CHANGED: &str = "source session changed; refresh before forking";
 use std::process::Command;
 use std::time::Duration;
 
@@ -401,7 +403,7 @@ fn start_in(
     if expected_run.is_some_and(|id| id != string(&record, "run_id"))
         || expected_conversation.is_some_and(|id| id != string(&record, "conversation_id"))
     {
-        return Err("source session changed; refresh before forking".into());
+        return Err(SOURCE_CHANGED.into());
     }
     let snapshot = live()?;
     let live_pane = archive_id.is_none() && terminal_live(&snapshot, &record)?;

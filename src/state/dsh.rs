@@ -1822,7 +1822,7 @@ pub(super) fn fork(
     if expected_run.is_some_and(|id| id != string(&record, "run_id"))
         || expected_conversation.is_some_and(|id| id != string(&record, "conversation_id"))
     {
-        return Err("source session changed; refresh before forking".into());
+        return Err(super::fork::SOURCE_CHANGED.into());
     }
     if dry && retirement::pending(&record) { return Err(retirement::RESTORE_PENDING.into()); }
     retirement::ready(&mut record)?;
@@ -2029,7 +2029,7 @@ fn schedules(record: &Value, args: &[String]) -> Result<Value> {
 pub(super) fn processes(name: &str, output: Option<&str>, stop: Option<&str>, run: Option<&str>, conversation: Option<&str>, generation: Option<&str>) -> Result<i32> {
     let record=binding(name)?;
     if (output.is_some() || stop.is_some()) && (run!=Some(string(&record,"run_id")) || conversation!=Some(string(&record,"conversation_id"))) {
-        return Err("The process belongs to a different session run or conversation".into());
+        return Err(super::processes::SESSION_CHANGED.into());
     }
     let inspected=rpc(&record,"inspect",json!({"sessionId":record["conversation_id"]}))?;
     println!("{}",processes::dsh_dispatch(&record,&inspected,output,stop,generation)?);Ok(0)
