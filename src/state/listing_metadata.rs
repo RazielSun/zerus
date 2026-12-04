@@ -227,7 +227,25 @@ fn publish<T>(
             Ok(seed) => (seed, true),
             Err(_) => (Some("{\"version\":1,\"unavailable\":true}".into()), false),
         };
-        let mut store = Store::open(root)?;
+        // Contention here precedes both the intent and the canonical write.
+        let deadline = Instant::now() + Duration::from_millis(50);
+        let mut store = loop {
+            match Store::open(root) {
+                Err(error) if error.is::<store::PublisherBusy>() => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if !remaining.is_zero() {
+                        let backoff = remaining.min(Duration::from_millis(2));
+                        #[cfg(all(test, unix))]
+                        let backoff = tests::publisher_backoff(backoff);
+                        std::thread::sleep(backoff);
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(error);
+                    }
+                }
+                result => break result?,
+            }
+        };
         let id = store.reserve(key, seed.as_deref())?;
         Ok((store, id, supported))
     };
