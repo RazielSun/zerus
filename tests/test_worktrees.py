@@ -73,6 +73,38 @@ class Worktrees(Repository,unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stderr)
         return json.loads(result.stdout)
 
+    @unittest.skipUnless(os.name == 'posix', 'receipt-store lock fixture needs flock')
+    def test_receipt_store_lock_refuses_before_git_and_fresh_request_runs_after_release(self):
+        import fcntl
+
+        prior = str(uuid.uuid4())
+        initial = subprocess.run(self.receipt_create(prior, branch='initial-work', destination=self.root/'initial'),
+                                 env=self.env, text=True, capture_output=True, timeout=10)
+        self.assertEqual(initial.returncode, 0, initial.stderr)
+        state = Path(self.env['HGS_STATE_DIR'])
+        receipts = state/'worktree-requests'
+        original = (receipts/f'{prior}.json').read_bytes()
+        refused_id = str(uuid.uuid4())
+        with (state/'worktree-requests.identity.lock').open('rb') as guard:
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            refused = subprocess.run(self.receipt_create(refused_id), env=self.env, text=True, capture_output=True, timeout=10)
+            self.assertEqual(refused.returncode, 1, refused.stderr)
+            result = json.loads(refused.stdout)
+            self.assertEqual((result['request_id'], result['status'], result['refusal'], result['past_outcome']),
+                             (refused_id, 'refused', 'receipt_store_identity', 'unknown'))
+            self.assertIs(result['effects_started'], False)
+            self.assertFalse((self.root/'receipt-checkout').exists())
+            self.assertEqual(self.git('-C', str(self.repo), 'branch', '--list', 'receipt-work'), '')
+            self.assertFalse((receipts/f'{refused_id}.json').exists())
+
+        fresh_id = str(uuid.uuid4())
+        created = subprocess.run(self.receipt_create(fresh_id), env=self.env, text=True, capture_output=True, timeout=10)
+        self.assertEqual(created.returncode, 0, created.stderr)
+        self.assertEqual(json.loads(created.stdout)['status'], 'created')
+        self.assertTrue((self.root/'receipt-checkout').is_dir())
+        self.assertEqual((receipts/f'{prior}.json').read_bytes(), original)
+        self.assertFalse((receipts/f'{refused_id}.json').exists())
+
     def poll_receipt(self, request, end):
         status=self.receipt_control('status',request,polling=True)
         # The worker can settle between reading the receipt and checking its lock.

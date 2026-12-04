@@ -1,7 +1,9 @@
 import { Show, createEffect } from "solid-js";
 import { tr } from "../../i18n";
-import { BUTTON, PROGRESS, WORKTREE_STORE_COMMAND, WORKTREE_STORE_EXPLANATION, WORKTREE_STORE_FAILED, WORKTREE_STORE_READY, createDetailsView, panelButtons, panelStatus } from "./creations-ui";
+import { BUTTON, PROGRESS, WORKTREE_STORE_COMMAND, WORKTREE_STORE_EXPLANATION, WORKTREE_STORE_FAILED, WORKTREE_STORE_PEER_MAC,
+  WORKTREE_STORE_PEER_REVIEW, WORKTREE_STORE_READY, createDetailsView, panelButtons, panelStatus, worktreeStoreRefusalId } from "./creations-ui";
 import { cardVersion, creationDetailsText, editChoices, hideCreation, recoverCreation, returnToFilters, runCreationAction, selectedCard } from "../../store/creations";
+import { machineCards } from "../../store/machines";
 import { now, toast } from "../../store/ui";
 import { copyText } from "../../bridge";
 import "../styles/creations.css";
@@ -48,6 +50,14 @@ export function CreationPanel() {
               <p class="cr-status tabular">{panelStatus(c(), now())}</p>
             </header>
             <textarea class="field cr-text" readonly aria-label={tr(PROGRESS)} ref={text} />
+            <Show when={c().host && worktreeStoreRefusalId(c())}>
+              <div class="cr-recovery" role="note">
+                <p>{tr(WORKTREE_STORE_PEER_REVIEW, c().host)}</p>
+                <Show when={machineCards[c().host]?.platform === "macos"}>
+                  <p>{tr(WORKTREE_STORE_PEER_MAC)}</p>
+                </Show>
+              </div>
+            </Show>
             <Show when={c().worktree_recovery || c().worktree_store_ready}>
               <div class="cr-recovery">
                 <Show when={!c().worktree_store_ready} fallback={<p class="cr-recovery-ready">{tr(WORKTREE_STORE_READY)}</p>}>

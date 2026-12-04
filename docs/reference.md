@@ -4618,6 +4618,11 @@ with `--request-id UUID --receipt --json`. Keep older IDs for their original
 result only. If the separate store or its identity files become unavailable,
 Zerus keeps both receipt lanes closed until the original files are available.
 
+A refused peer creation identifies the computer that owns the worktree records
+and shows the earlier destination and branch. Check those details on that
+computer before creating again. For an older Mac store with a changed device
+number, run the recovery command from a local terminal on that Mac.
+
 **Check result** observes the original clone/worktree request, reads the original
 service launch receipt, or refreshes session evidence. An unknown outcome never
 permits another creation command. After a
