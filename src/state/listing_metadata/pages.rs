@@ -228,7 +228,7 @@ impl Reader {
     pub(super) fn admit(&self, cursor: Option<&Cursor>) -> anyhow::Result<coverage::Cut> {
         const STALE: &str = "Session listing is building, stale or unavailable; no complete body returned";
         let shared = self.2.as_ref().ok_or(PublicationPending::SharedFence("listing reader has no Shared fence"))?;
-        let cut = self.0.ready_certified_cut(Some(shared), None)?.ok_or(PublicationPending::Listing(STALE))?;
+        let cut = self.0.ready_certified_cut(Some(shared), None, None)?.ok_or(PublicationPending::Listing(STALE))?;
         if let Some(cursor) = cursor {
             anyhow::ensure!(cursor.epoch == cut.epoch && cursor.after.len() <= 256, "Listing metadata cursor is stale");
             if !cursor.at_cut(&cut) {
@@ -266,7 +266,7 @@ impl Reader {
         #[cfg(test)]
         pause_reader(&self.0.root.path, "closed");
         let current = Store::read_index(&self.0.root.path, self.0.index)?;
-        if current.ready_certified_cut(None, None)?.is_none_or(|cut| !cut.follows_within(original, 3)) {
+        if current.ready_certified_cut(None, None, None)?.is_none_or(|cut| !cut.follows_within(original, 3)) {
             return Err(PublicationPending::Listing(
                 "Session listing changed before publication; no complete body returned",
             ).into());

@@ -418,6 +418,70 @@ fn selected_overlay_uses_the_newer_record_with_the_same_identity() {
 }
 
 #[test]
+fn watch_waits_for_a_matching_certificate_before_opening_a_walk() {
+    let mut fixture = Fixture::new(1);
+    let (generation, _) = fixture.publish(0);
+    let original = fixture.reader().active_cut().unwrap().unwrap();
+    let name = fixture.names.first().unwrap().clone();
+    let source = fixture.binding(&name);
+    let mut record: Value = serde_json::from_slice(&fs::read(&source).unwrap()).unwrap();
+    record["prompt"] = json!("Settled before Watch admission");
+    write_at(&fixture.state, &source, &record, |publication| {
+        assert!(publication.is_some());
+        storage::atomic_observed(&source, &record.to_string(), publication)
+    })
+    .unwrap();
+    assert!(!fixture.reader().covers(&original));
+
+    let state = fixture.state.clone();
+    let started = Instant::now();
+    let publish = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        fixture.add(10);
+        let (_, revision) = fixture.publish(generation);
+        eprintln!("Matching certificate published after {:?}", started.elapsed());
+        (revision, fixture)
+    });
+    let walk = WatchWalk::start(&state);
+    let elapsed = started.elapsed();
+    let (current_revision, fixture) = publish.join().unwrap();
+    let walk = walk.unwrap_or_else(|error| panic!("Watch refused after {elapsed:?}: {error}"));
+    assert!(elapsed >= Duration::from_millis(200), "{elapsed:?}");
+    let page = walk.page(None, 10).unwrap();
+    assert!(page.next.is_none());
+    let listed = page.rows.iter().map(|(_, seed)| string(&seed["record"], "name").to_owned())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(listed, fixture.names);
+    let row = page.rows.iter().find(|(_, seed)| seed["record"]["name"] == name).unwrap();
+    assert_eq!(row.1["record"]["prompt"], record["prompt"]);
+    assert_eq!(walk.finish(&state).unwrap().revision(), current_revision);
+}
+
+#[test]
+fn watch_refuses_an_unresolved_gap_or_intent_after_the_admission_wait() {
+    for gap_lost in [true, false] {
+        let mut fixture = Fixture::new(1);
+        fixture.publish(0);
+        if gap_lost {
+            gap(&fixture.state);
+        } else {
+            let key = Key::at(&fixture.state, &fixture.binding(fixture.names.first().unwrap())).unwrap();
+            Store::open(&fixture.state).unwrap().reserve(&key, None).unwrap();
+        }
+        let started = Instant::now();
+        let error = match WatchWalk::start(&fixture.state) {
+            Ok(_) => panic!("Watch opened a walk without current coverage"),
+            Err(error) => error,
+        };
+        assert!(publication_pending(&error), "{error}");
+        let elapsed = started.elapsed();
+        eprintln!("Watch admission timed out after {elapsed:?}");
+        assert!(elapsed >= Duration::from_millis(350), "{elapsed:?}");
+        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    }
+}
+
+#[test]
 fn watch_keeps_the_certified_roster_after_a_same_identity_write_before_admission() {
     let mut fixture = Fixture::new(1);
     let name = fixture.add_agent(1, "kimi");

@@ -48,6 +48,25 @@ pub(super) struct CanonicalWrites {
     pub pending: bool,
 }
 
+#[derive(Default, Serialize)]
+pub(super) struct CertificateObservation {
+    generation: Option<i64>,
+    revision: Option<i64>,
+    age_ms: Option<u64>,
+    writes_behind: Option<i64>,
+    shared_pending: Option<bool>,
+}
+
+impl CertificateObservation {
+    fn shared(&mut self, certified: &Option<CanonicalWrites>, current: &Option<CanonicalWrites>) {
+        self.shared_pending = current.as_ref().map(|state| state.pending);
+        self.writes_behind = certified.as_ref().zip(current.as_ref())
+            .filter(|(old, new)| old.database == new.database && old.epoch == new.epoch)
+            .and_then(|(old, new)| new.writes.checked_sub(old.writes))
+            .filter(|behind| *behind >= 0);
+    }
+}
+
 impl Store {
     fn witness_name(&self, cut: &Cut) -> anyhow::Result<&'static str> {
         Ok(match self.index {
@@ -110,7 +129,11 @@ impl Store {
             .optional()?)
     }
 
-    fn read_witness(&self, cut: &Cut) -> anyhow::Result<Option<Witness>> {
+    fn read_witness(
+        &self,
+        cut: &Cut,
+        profile: Option<&mut CertificateObservation>,
+    ) -> anyhow::Result<Option<Witness>> {
         match std::fs::symlink_metadata(self.root.path.join(DIRECTORY)) {
             Ok(_) => (),
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -120,22 +143,30 @@ impl Store {
         let Some(file) = checked(directory.read_private_optional(self.witness_name(cut)?))? else {
             return Ok(None);
         };
+        let age_ms = profile.as_ref().and_then(|_| {
+            u64::try_from(file.metadata().ok()?.modified().ok()?.elapsed().ok()?.as_millis()).ok()
+        });
         let mut bytes = Vec::new();
         file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
         anyhow::ensure!(
             bytes.len() as u64 <= MAX_BYTES,
             "Display coverage witness exceeds its bound"
         );
-        let witnessed = serde_json::from_slice(&bytes)?;
+        let witnessed: Witness = serde_json::from_slice(&bytes)?;
         checked(directory.verify())?;
         // Repair uses this same witness before reusing the active cut.
         // Every replacement since the full publication must still exist.
         point::verify_active_rows(self, cut)?;
+        if let Some(profile) = profile.filter(|_| witnessed.cut == *cut) {
+            profile.generation = Some(cut.generation);
+            profile.revision = Some(cut.high_water);
+            profile.age_ms = age_ms;
+        }
         Ok(Some(witnessed))
     }
 
     fn witness(&self, cut: &Cut) -> Option<Witness> {
-        let witness = self.read_witness(cut).ok()??;
+        let witness = self.read_witness(cut, None).ok()??;
         self.verify().ok()?;
         Some(witness)
     }
@@ -146,6 +177,7 @@ impl Store {
         &self,
         shared: Option<&CanonicalWrites>,
         watch_cut: Option<&Cut>,
+        mut profile: Option<&mut CertificateObservation>,
     ) -> anyhow::Result<Option<Cut>> {
         let (epoch, generation, ready, revision): (String, i64, bool, i64) = self.db.query_row(
             "SELECT substr(epoch,1,37),generation,ready,revision FROM meta WHERE id=1",
@@ -175,7 +207,7 @@ impl Store {
         } else {
             anyhow::ensure!(revision >= cut.high_water, "Listing revision moved backwards");
         }
-        let Some(witness) = self.read_witness(&cut)? else {
+        let Some(witness) = self.read_witness(&cut, profile.as_deref_mut())? else {
             return Ok(None);
         };
         self.verify()?;
@@ -185,17 +217,31 @@ impl Store {
         {
             return Ok(None);
         }
+        // The end check does not require the Shared fence to be current.
+        // This extra read is diagnostic only and never influences the guard.
+        if let Some(profile) = profile {
+            profile.shared(&witness.canonical, &self.read_canonical_writes().ok().flatten());
+        }
         Ok(Some(cut))
     }
 
-    pub fn covers_watch(&self, cut: &Cut) -> anyhow::Result<bool> {
-        let Some(witness) = self.read_witness(cut)? else {
+    pub fn covers_watch(
+        &self,
+        cut: &Cut,
+        mut profile: Option<&mut CertificateObservation>,
+    ) -> anyhow::Result<bool> {
+        let Some(witness) = self.read_witness(cut, profile.as_deref_mut())? else {
             // The certificate is published separately from the SQLite cut.
             return Ok(false);
         };
-        Ok(witness.cut == *cut
-            && witness.canonical.as_ref().is_some_and(|state| !state.pending)
-            && self.read_canonical_writes()? == witness.canonical)
+        if witness.cut != *cut || witness.canonical.as_ref().is_none_or(|state| state.pending) {
+            return Ok(false);
+        }
+        let current = self.read_canonical_writes()?;
+        if let Some(profile) = profile {
+            profile.shared(&witness.canonical, &current);
+        }
+        Ok(current == witness.canonical)
     }
 
     pub fn matches_certificate(&self, cut: &Cut) -> bool {

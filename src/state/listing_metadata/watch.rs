@@ -1,6 +1,13 @@
 //! Admission for a complete Watch catalog assembled across short read transactions.
 use super::*;
 
+const START_RETRY_BUDGET: Duration = Duration::from_millis(400);
+
+fn profile_time(at: Instant) -> u128 {
+    static ORIGIN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    at.saturating_duration_since(*ORIGIN.get_or_init(|| at)).as_millis()
+}
+
 pub(crate) struct WatchCut {
     cut: coverage::Cut,
     writes: i64,
@@ -14,13 +21,61 @@ pub(crate) struct WatchWalk {
 
 impl WatchWalk {
     pub(crate) fn start(root: &Path) -> anyhow::Result<Self> {
+        let started = Instant::now();
+        let until = started + START_RETRY_BUDGET;
+        let until = storage::listing_scope::deadline().map_or(until, |outer| until.min(outer));
+        let profile = std::env::var_os("ZERUS_WATCH_PROFILE").is_some();
+        let mut certificate = profile.then(coverage::CertificateObservation::default);
+        let mut retries = 0;
+        let mut waiting_since = None;
+        let mut result = Self::start_once(root, certificate.as_mut());
+        while result.as_ref().is_err_and(publication_pending) {
+            waiting_since.get_or_insert_with(Instant::now);
+            if !wait_for_publication(until) {
+                break;
+            }
+            retries += 1;
+            // Drop every failed read before waiting. A new observation must
+            // prove full coverage again, including membership and the gap.
+            let _scope = storage::listing_scope::Scope::enter(until);
+            certificate = profile.then(coverage::CertificateObservation::default);
+            let attempt = Self::start_once(root, certificate.as_mut());
+            if attempt.is_ok() && Instant::now() >= until {
+                break;
+            }
+            result = attempt;
+        }
+        if profile {
+            let finished = Instant::now();
+            let outcome = match &result {
+                Ok(_) => "admitted",
+                Err(error) if publication_pending(error) => "timeout",
+                Err(_) => "refused",
+            };
+            eprintln!("ZERUS_WATCH_WALK={}", json!({
+                "stage": "start",
+                "start_ms": profile_time(started),
+                "finish_ms": profile_time(finished),
+                "start_wait_count": retries,
+                "start_wait_ms": waiting_since.map_or(0, |since| finished.duration_since(since).as_millis()),
+                "outcome": outcome,
+                "certificate": certificate,
+            }));
+        }
+        result
+    }
+
+    fn start_once(
+        root: &Path,
+        profile: Option<&mut coverage::CertificateObservation>,
+    ) -> anyhow::Result<Self> {
         let store = WatchCut::read(
             root,
             None,
             #[cfg(test)]
             Some(("initial", None)),
         )?;
-        let original = WatchCut::admit_with(&store, None, repair::directories_match_for_new_cut)?;
+        let original = WatchCut::admit_with(&store, None, repair::directories_match_for_new_cut, profile)?;
         Ok(Self {
             original,
             reader: pages::Reader::open_watch(store),
@@ -41,6 +96,34 @@ impl WatchWalk {
     }
 
     pub(crate) fn finish(self, root: &Path) -> anyhow::Result<WatchCut> {
+        let started = Instant::now();
+        let profile = std::env::var_os("ZERUS_WATCH_PROFILE").is_some();
+        let mut certificate = profile.then(coverage::CertificateObservation::default);
+        let result = self.verify_finish(root, certificate.as_mut());
+        if profile {
+            let outcome = match &result {
+                Ok(()) => "validated",
+                Err(error) if publication_pending(error) => "publication_pending",
+                Err(_) => "refused",
+            };
+            eprintln!("ZERUS_WATCH_WALK={}", json!({
+                "stage": "finish",
+                "start_ms": profile_time(started),
+                "finish_ms": profile_time(Instant::now()),
+                "outcome": outcome,
+                "admitted_generation": self.original.cut.generation,
+                "admitted_revision": self.original.cut.high_water,
+                "certificate": certificate,
+            }));
+        }
+        result.map(|()| self.original)
+    }
+
+    fn verify_finish(
+        &self,
+        root: &Path,
+        profile: Option<&mut coverage::CertificateObservation>,
+    ) -> anyhow::Result<()> {
         const STALE: &str = "Watch listing changed before publication";
         check_disable_marker(root)?;
         #[cfg(test)]
@@ -57,7 +140,7 @@ impl WatchWalk {
             #[cfg(test)]
             None,
         )?;
-        let Some(current) = store.ready_certified_cut(None, Some(original))? else {
+        let Some(current) = store.ready_certified_cut(None, Some(original), profile)? else {
             return Err(PublicationPending::Listing(STALE).into());
         };
         check_disable_marker(root)?;
@@ -67,7 +150,7 @@ impl WatchWalk {
         {
             return Err(PublicationPending::Listing(STALE).into());
         }
-        Ok(self.original)
+        Ok(())
     }
 }
 
@@ -243,13 +326,14 @@ impl WatchCut {
     }
 
     fn admit(store: &Store, original: Option<&Self>) -> anyhow::Result<Self> {
-        Self::admit_with(store, original, repair::directories_match)
+        Self::admit_with(store, original, repair::directories_match, None)
     }
 
     fn admit_with(
         store: &Store,
         original: Option<&Self>,
         directories_match: fn(&Store, &str) -> anyhow::Result<bool>,
+        profile: Option<&mut coverage::CertificateObservation>,
     ) -> anyhow::Result<Self> {
         let (epoch, generation, writes, revision, ready): (String, i64, i64, i64, bool) =
             store.db.query_row(
@@ -298,7 +382,7 @@ impl WatchCut {
                 && revision == cut.high_water
                 && require_bound_store(directories_match(store, &dirs))?
                 && require_bound_store(repair::gap_stamp(store))? == gap
-                && store.covers_watch(&cut)?)
+                && store.covers_watch(&cut, profile)?)
         };
         let covered = covered();
         check_disable_marker(&store.root.path)?;
