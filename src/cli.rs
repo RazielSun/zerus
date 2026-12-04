@@ -913,9 +913,10 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
     // machine it advertised. This check also works on Windows, without a
     // shell, stdin rewriting or a second native process.
     let mut guarded = false;
+    let mut _guard_scope: Option<crate::state::GuardedScope> = None;
     if args.first().is_some_and(|a| a == "--expect-machine") {
         guarded = true;
-        crate::state::mark_guarded();
+        _guard_scope = Some(crate::state::GuardedScope::enter());
         let expected = args.get(1).ok_or_else(|| Error::new(2, "Missing expected machine identity"))?;
         if uuid::Uuid::parse_str(expected).ok().is_none_or(|id| id.to_string() != *expected) {
             return Err(Error::new(1,"Mobile target identity changed; refresh computers"));
