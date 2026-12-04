@@ -1878,7 +1878,7 @@ pub(super) fn review_command(args: &[String]) -> Result<Value> {
         &path,
         only.as_deref(),
         Instant::now() + Duration::from_secs(20),
-        true,
+        !super::guarded(),
     ))
 }
 
@@ -2839,7 +2839,7 @@ fn remove_inner(
             } else {
                 REMOVE_REVIEW_TIME
             }),
-            !automatic,
+            !automatic && !super::guarded(),
         ),
     };
     if data["state"] != "ok" {

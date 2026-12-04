@@ -915,6 +915,7 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
     let mut guarded = false;
     if args.first().is_some_and(|a| a == "--expect-machine") {
         guarded = true;
+        crate::state::mark_guarded();
         let expected = args.get(1).ok_or_else(|| Error::new(2, "Missing expected machine identity"))?;
         if uuid::Uuid::parse_str(expected).ok().is_none_or(|id| id.to_string() != *expected) {
             return Err(Error::new(1,"Mobile target identity changed; refresh computers"));

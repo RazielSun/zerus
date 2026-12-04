@@ -111,6 +111,22 @@ pub(crate) use listing_metadata::public_index_error as listing_public_error;
 pub(crate) use listing_metadata::listing::Query as ListingQuery;
 pub(crate) use listing_metadata::listing::WATCH_SAVED_SOURCE;
 pub(crate) use listing_metadata::SavedChange as WatchSavedChange;
+
+// The guarded `--expect-machine` route records itself for the worktree
+// review/remove below, so the desktop's guarded call keeps its blocking
+// process-consent flow while the unguarded CLI gets the manual note.
+std::thread_local! {
+    static GUARDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn mark_guarded() {
+    GUARDED.with(|guarded| guarded.set(true));
+}
+
+pub(super) fn guarded() -> bool {
+    GUARDED.with(|guarded| guarded.get())
+}
+
 pub(crate) fn display_name(row: &Value) -> &str {
     string(row, "name")
 }

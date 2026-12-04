@@ -634,17 +634,46 @@ class Cleanup(Repository,unittest.TestCase):
         self.assertEqual(allowed.returncode,0,allowed.stderr);self.assertFalse(tree.exists())
 
     @unittest.skipUnless(sys.platform == 'linux', 'Linux protected-process review')
+    def test_desktop_guarded_review_keeps_the_process_consent(self):
+        child=subprocess.Popen([sys.executable,'-I','-c',
+            'import ctypes,time; assert ctypes.CDLL(None).prctl(4,0,0,0,0)==0; print("ready",flush=True); time.sleep(90)'],
+            cwd=self.root,stdout=subprocess.PIPE,text=True)
+        self.addCleanup(child.stdout.close);self.addCleanup(child.wait);self.addCleanup(lambda: child.poll() is None and child.kill())
+        self.assertEqual(child.stdout.readline().strip(),'ready')
+        tree=self.linked('desktop');self.age(tree)
+        identity=json.loads(subprocess.run([str(HGS),'dirs','--creation',str(self.repo)],env=self.env,text=True,capture_output=True,timeout=10).stdout)['computer_id']
+        guarded=subprocess.run([str(HGS),'--expect-machine',identity,'worktrees','review','--path',str(self.repo),'--json'],env=self.env,text=True,capture_output=True,timeout=30)
+        self.assertEqual(guarded.returncode,0,guarded.stderr)
+        names={str(tree),str(Path(tree).resolve())}
+        row=next(r for r in json.loads(guarded.stdout)['worktrees'] if r['path'] in names)
+        self.assertEqual(codes(row['reasons']),['processes_unavailable'])
+        self.assertRegex(row['process_fingerprint'],r'^v2:[0-9]+:[a-f0-9]{64}$')
+
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux protected-process review')
     def test_automatic_cleanup_still_blocks_on_denied_processes(self):
         child=subprocess.Popen([sys.executable,'-I','-c',
             'import ctypes,time; assert ctypes.CDLL(None).prctl(4,0,0,0,0)==0; print("ready",flush=True); time.sleep(90)'],
             cwd=self.root,stdout=subprocess.PIPE,text=True)
         self.addCleanup(child.stdout.close);self.addCleanup(child.wait);self.addCleanup(lambda: child.poll() is None and child.kill())
         self.assertEqual(child.stdout.readline().strip(),'ready')
-        tree=self.linked('automatic');self.age(tree)
+        request=str(uuid.uuid4())
+        created=subprocess.run([str(HGS),'worktrees','create','--path',str(self.repo),'--common-dir',str(self.repo/'.git'),
+            '--branch','feature/automatic','--base','HEAD','--destination',str(self.root/'automatic'),
+            '--request-id',request,'--receipt','--json'],env=self.env,text=True,capture_output=True,timeout=10)
+        self.assertEqual(created.returncode,0,created.stderr)
+        end=time.monotonic()+10
+        while True:
+            status=subprocess.run([str(HGS),'worktrees','status','--request-id',request,'--json'],env=self.env,text=True,capture_output=True,timeout=5)
+            if status.returncode==0 and json.loads(status.stdout)['status']=='created':
+                break
+            self.assertLess(time.monotonic(),end);time.sleep(.05)
+        tree=self.root/'automatic';self.age(tree)
         row=self.row(tree)
         self.assertEqual(codes(row['reasons']),[])
         refused=self.remove(tree,row['fingerprint'],extra=('--automatic',))
-        self.assertNotEqual(refused.returncode,0);self.assertTrue(tree.exists())
+        self.assertNotEqual(refused.returncode,0)
+        self.assertIn('hidden paths',refused.stderr)
+        self.assertTrue(tree.exists())
 
     @unittest.skipUnless(sys.platform == 'linux', 'Linux protected-process review')
     def test_readable_use_sessions_and_changes_still_block_the_manual_path(self):
@@ -657,8 +686,10 @@ class Cleanup(Repository,unittest.TestCase):
         self.binding('codex/keep',tree);bound=self.row(tree)
         self.assertIn('sessions',codes(bound['reasons']))
         refused=self.remove(tree,bound['fingerprint']);self.assertNotEqual(refused.returncode,0)
+        # Clear the saved session before exercising discard and ignored files.
+        for file in (self.root/'state').glob('*.json'):file.unlink()
         (tree/'notes.txt').write_text('retain changes');dirty=self.row(tree)
-        self.assertIn('untracked',codes(dirty['reasons']));self.assertFalse(dirty['discardable'])
+        self.assertIn('untracked',codes(dirty['reasons']));self.assertTrue(dirty['discardable'])
         refused=self.remove(tree,dirty['fingerprint']);self.assertNotEqual(refused.returncode,0);self.assertTrue(tree.exists())
 
     def test_remove_rechecks_fingerprint_and_keeps_branch(self):
