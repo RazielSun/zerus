@@ -111,6 +111,59 @@ pub(crate) use listing_metadata::public_index_error as listing_public_error;
 pub(crate) use listing_metadata::listing::Query as ListingQuery;
 pub(crate) use listing_metadata::listing::WATCH_SAVED_SOURCE;
 pub(crate) use listing_metadata::SavedChange as WatchSavedChange;
+
+// The guarded `--expect-machine` route records itself for the worktree
+// review/remove below, so the desktop's guarded call keeps its blocking
+// process-consent flow while the unguarded CLI gets the manual note. The scope
+// restores the previous value on every exit, so a refused or completed guard
+// never leaks into a later command on the same thread.
+std::thread_local! {
+    static GUARDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn guarded() -> bool {
+    GUARDED.with(|guarded| guarded.get())
+}
+
+pub(crate) struct GuardedScope {
+    previous: bool,
+}
+
+impl GuardedScope {
+    pub(crate) fn enter() -> Self {
+        let previous = GUARDED.with(|guarded| {
+            let previous = guarded.get();
+            guarded.set(true);
+            previous
+        });
+        Self { previous }
+    }
+}
+
+impl Drop for GuardedScope {
+    fn drop(&mut self) {
+        GUARDED.with(|guarded| guarded.set(self.previous));
+    }
+}
+
+#[cfg(test)]
+mod guarded_scope_tests {
+    use super::*;
+
+    #[test]
+    fn the_scope_restores_its_previous_value_and_nests() {
+        assert!(!guarded());
+        let outer = GuardedScope::enter();
+        assert!(guarded());
+        let inner = GuardedScope::enter();
+        assert!(guarded());
+        drop(inner);
+        assert!(guarded(), "the inner scope must restore the outer true");
+        drop(outer);
+        assert!(!guarded(), "the outer scope must restore the original false");
+    }
+}
+
 pub(crate) fn display_name(row: &Value) -> &str {
     string(row, "name")
 }
