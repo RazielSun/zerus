@@ -184,10 +184,7 @@ pub(crate) fn create(config: &Config, args: &[String]) -> cli::Result<i32> {
     if expected_run.is_some_and(|id| id != text("run_id"))
         || expected_conversation.is_some_and(|id| id != text("conversation_id"))
     {
-        return Err(Error::new(
-            1,
-            SESSION_CHANGED,
-        ));
+        return Err(Error::new(1, SESSION_CHANGED));
     }
     if !agent.is_empty() {
         let child =

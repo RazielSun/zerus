@@ -2,7 +2,8 @@
 //! Reads never consume a provider's output cursor or infer completion from Stop.
 use super::*;
 
-pub(super) const SESSION_CHANGED: &str = "The process belongs to a different session run or conversation";
+pub(super) const SESSION_CHANGED: &str =
+    "The process belongs to a different session run or conversation";
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::File;
