@@ -1220,6 +1220,61 @@ fn refused_local_catalog_keeps_service_online() {
 }
 
 #[test]
+fn refused_local_catalog_walk_marks_the_same_git_checkout_pending() {
+    let _process = crate::PROCESS_TREE.read().unwrap();
+    tauri::async_runtime::block_on(async {
+        let fixture = Fixture::new(json!({
+            "local_catalog_failure":"refused", "details":true, "catalog_git_delay":true,
+        }));
+        let _release_retry = ReleaseFixtureGate(fixture.0.join("release-retry"));
+        let (service, pump) = fixture.start(true);
+        eventually("complete initial catalog", || {
+            pump.live("") && pump.row("", "row").is_some()
+        })
+        .await;
+        service
+            .git_rows(vec![zerus_client_core::git::RowInterest {
+                computer: String::new(),
+                key: "row".into(),
+            }])
+            .unwrap();
+        let seen = std::cell::RefCell::new(Vec::new());
+        let drain_git = || {
+            let batch = pump.take(Duration::ZERO);
+            seen.borrow_mut().extend(batch.git.into_iter().map(|git| {
+                json!({"computer":git.computer,"key":git.key,"kind":git.kind,"payload":git.payload})
+            }));
+        };
+        let state_count = || seen.borrow().iter().filter(|v| v["kind"] == "state").count();
+        eventually("initial Git status", || {
+            drain_git();
+            state_count() == 1
+        })
+        .await;
+        fs::write(fixture.0.join("fail-catalog"), []).unwrap();
+        eventually("Git status while the catalog retry waits", || {
+            drain_git();
+            fixture.0.join("retry-catalog").exists()
+                && seen.borrow().iter().any(|v| v["kind"] == "unavailable")
+        })
+        .await;
+        assert!(service.snapshot().connected);
+        assert_eq!(state_count(), 1, "the staging catalog cannot admit a Git route");
+        fs::write(fixture.0.join("release-retry"), []).unwrap();
+        eventually("same Git checkout after the catalog completes", || {
+            drain_git();
+            pump.live("") && state_count() == 2
+        })
+        .await;
+        service.join().await.unwrap();
+        let frames = seen.into_inner();
+        assert_eq!(frames[0]["payload"]["value"]["changed_files"], 4);
+        assert_eq!(frames[1]["payload"]["code"], "git_catalog_pending", "{frames:?}");
+        assert_eq!(frames[2]["payload"]["value"]["changed_files"], 4);
+    });
+}
+
+#[test]
 fn timed_out_local_catalog_keeps_service_online() {
     local_catalog_failure_keeps_connectivity("timeout");
 }

@@ -1,12 +1,16 @@
-import { batch, createEffect, createRoot, createSignal, on } from "solid-js";
+import { batch, createEffect, createRoot, createSignal, on, untrack } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import type { DesktopService, NotificationOwnership, ModeReview, FirstChoiceOffer } from "../types";
 import { tr } from "../i18n";
+
+const LOCAL_CATALOG_NOTICE_MS = 15_000;
 
 /** Presence of this projection is the startup mode. It never grants writer authority. */
 export function createDesktopService() {
   const [state, setState] = createSignal<DesktopService>();
   const [localCatalogDelayed, setLocalCatalogDelayed] = createSignal(false);
+  const [localCatalogStale, setLocalCatalogStale] = createSignal(false);
+  let catalogNotice: ReturnType<typeof setTimeout> | undefined;
   let localReadReady: (() => void) | undefined, announced: string | undefined;
   const notifyLocalReadReady = (next: DesktopService | undefined) => {
     const capture = next?.retained_source_import?.local_read_capture;
@@ -18,11 +22,23 @@ export function createDesktopService() {
     }
   };
   return {
-    state, localCatalogDelayed,
+    state, localCatalogDelayed, localCatalogStale,
     apply: (next: DesktopService) => {
       batch(() => {
         setState(next);
-        setLocalCatalogDelayed(next.connected && next.local_catalog_delayed === true);
+        const delayed = next.connected && next.local_catalog_delayed === true;
+        if (delayed === untrack(localCatalogDelayed)) return;
+        setLocalCatalogDelayed(delayed);
+        if (delayed) {
+          catalogNotice = setTimeout(() => {
+            catalogNotice = undefined;
+            setLocalCatalogStale(true);
+          }, LOCAL_CATALOG_NOTICE_MS);
+        } else {
+          clearTimeout(catalogNotice);
+          catalogNotice = undefined;
+          setLocalCatalogStale(false);
+        }
       });
       notifyLocalReadReady(next);
     },

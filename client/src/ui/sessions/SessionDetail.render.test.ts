@@ -1970,3 +1970,35 @@ it.each(["live", "reopened"] as const)("opens the exact images for idle and busy
   expect(vi.mocked(bridge.attachmentFetch).mock.calls.every(([, ref]) =>
     messages.some(message => ref.request_id === message.ref.request_id && ref.index === message.ref.index && ref.conversation_id === scope.conversation_id))).toBe(true);
 });
+
+it("keeps transient catalog delays silent and reports a prolonged delay or disconnect", async () => {
+  const row = { ...fixtureRow(), status: "working", activity: "busy" };
+  const key = await open(row);
+  const scheduled = put({ ...fixtureRow("Scheduled"), status: "scheduled" });
+  setStateFilter("active");
+  await flush();
+  const order = listRows().map((entry) => entry.id);
+  expect(order).toContain(scheduled);
+  const service = { connected: true, epoch: "fixture", generation: 1, background: {},
+    attention_counts: null, automatic_approvals: null, details_available: true, code: "" };
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  for (const [revision, delayed] of [[1, false], [2, true], [3, false], [4, true], [5, false]] as const) {
+    receive({ ...emptyBatch(), desktop_service: { ...service, local_catalog_delayed: delayed },
+      upserts: [{ computer: "", key: key.slice(1), row: { ...row, summary: `Catalog write ${revision}` } }] });
+    await flush();
+    expect.soft(host.textContent).not.toContain("List update delayed");
+    expect.soft(listRows().map((entry) => entry.id)).toEqual(order);
+    expect.soft(selected()?.key).toBe(key);
+  }
+  receive({ ...emptyBatch(), desktop_service: { ...service, local_catalog_delayed: true } });
+  vi.advanceTimersByTime(14_999);
+  expect(host.textContent).not.toContain("List update delayed");
+  vi.advanceTimersByTime(1);
+  expect(host.textContent).toContain("List update delayed");
+  receive({ ...emptyBatch(), desktop_service: { ...service, connected: false },
+    computers: [{ computer: "", status: "reconnecting", attempt: 1 }] });
+  await flush();
+  expect(host.textContent).toContain("is offline.");
+  expect(host.textContent).not.toContain("List update delayed");
+});

@@ -199,8 +199,10 @@ const online = (s: Session) => computerFresh(s.computer);
 export function matchesFilter(s: Session, f: StateFilter): boolean {
   switch (f) {
     case "all": return true;
-    case "attention": return filterAttention(s, online(s));
-    case "active": return isWorking(s, computerConnected(s.computer)) || filterActive(s, online(s));
+    // Keep last-known membership during a connected refresh. Action
+    // eligibility still reads catalog freshness where the action runs.
+    case "attention": return filterAttention(s, computerConnected(s.computer));
+    case "active": return filterActive(s, computerConnected(s.computer));
     case "paused": return s.status === "paused";
     case "archived": return s.state === "archived";
   }
@@ -225,8 +227,9 @@ export const counts = createMemo(() => {
   for (const s of orderedRows()) {
     all++;
     const up = online(s);
-    const workingNow = isWorking(s, computerConnected(s.computer));
-    if (workingNow || isActive(s, up)) active++;
+    const connected = computerConnected(s.computer);
+    const workingNow = isWorking(s, connected);
+    if (isActive(s, connected)) active++;
     if (countedAttention(s, up)) attention++;
     if (workingNow) working++;
     if (s.status === "paused") paused++;
