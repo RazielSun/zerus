@@ -1077,6 +1077,9 @@ fn cold_missing_empty_busy_and_locked_observations_keep_one_stream() {
         stream.quiescent_through_pong();
         if point.is_empty() {
             fixture.publish(0);
+        } else {
+            // Hold the injected contention through all admission attempts.
+            fixture.write_gate("initial-release", "");
         }
         stream.snapshot(&fixture.names);
     }

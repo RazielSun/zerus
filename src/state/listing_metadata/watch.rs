@@ -425,13 +425,14 @@ pub(crate) fn pause(point: &str, revision: Option<i64>) -> anyhow::Result<()> {
         }
     }
     let entered = directory.join(format!("{point}-entered"));
-    if entered.exists() {
+    if !entered.exists() {
+        checked(storage::atomic(
+            &entered,
+            &revision.map_or_else(String::new, |value| value.to_string()),
+        ))?;
+    } else if point != "initial" {
         return Ok(());
     }
-    checked(storage::atomic(
-        &entered,
-        &revision.map_or_else(String::new, |value| value.to_string()),
-    ))?;
     let release = directory.join(format!("{point}-release"));
     let until = Instant::now() + Duration::from_secs(20);
     while !release.exists() {
