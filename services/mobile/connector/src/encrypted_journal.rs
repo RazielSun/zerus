@@ -15,8 +15,8 @@ pub(crate) const INVENTORY_OPT_IN: &str = "encrypted_inventory_first_opt_in_v1";
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct InventoryOptIn<'a> {
-    pub request_id: &'a str,
-    pub digest: &'a str,
+    request_id: &'a str,
+    digest: &'a str,
     signature: String,
 }
 
@@ -40,7 +40,7 @@ impl<'a> InventoryOptIn<'a> {
         format!("zerus-inventory-first-opt-in-v1\0{workspace}\0{request_id}\0{digest}").into_bytes()
     }
 
-    pub(crate) fn verify(&self, workspace: &str, gateway: &DevicePublic) -> bool {
+    fn verify(&self, workspace: &str, gateway: &DevicePublic) -> bool {
         let Ok(key) = crypto::decode_fixed::<32>(&gateway.signing_public_key) else {
             return false;
         };
@@ -56,6 +56,40 @@ impl<'a> InventoryOptIn<'a> {
                 )
                 .is_ok()
     }
+}
+
+/// Read the bounded admission marker and verify it against the configured
+/// gateway and the exact durable encrypted request. Both callers use their
+/// existing read transaction so the evidence comes from one journal view.
+pub(crate) fn inventory_proof(
+    db: &Connection,
+    authority: Option<(&str, &DevicePublic)>,
+) -> rusqlite::Result<Option<bool>> {
+    let record: Option<Vec<u8>> = db
+        .query_row(
+            "SELECT CASE WHEN typeof(value)='text' AND length(CAST(value AS BLOB))<=512
+                         THEN CAST(value AS BLOB) ELSE X'' END FROM metadata WHERE key=?",
+            [INVENTORY_OPT_IN],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(record) = record else {
+        return Ok(None);
+    };
+    let proof = serde_json::from_slice::<InventoryOptIn<'_>>(&record)
+        .ok()
+        .filter(|proof| {
+            authority.is_some_and(|(workspace, gateway)| proof.verify(workspace, gateway))
+        });
+    let Some(proof) = proof else {
+        return Ok(Some(false));
+    };
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM encrypted_requests WHERE request_id=? AND digest=?)",
+        params![proof.request_id, proof.digest],
+        |row| row.get(0),
+    )
+    .map(Some)
 }
 
 impl Journal {
@@ -186,6 +220,7 @@ impl Journal {
     pub(crate) fn inventory_reader_until(
         &self,
         workspace: &str,
+        gateway: &DevicePublic,
         device: &str,
         generation: u64,
         now: u64,
@@ -193,12 +228,18 @@ impl Journal {
         if !self.has_inventory_readers()? {
             return Ok(None);
         }
-        Ok(self.db.query_row(
+        let tx = self.db.unchecked_transaction()?;
+        let until = tx.query_row(
             "SELECT expires_at FROM encrypted_inventory_readers WHERE workspace=?1 AND device=?2
              AND generation=?3 AND opted_at<=?4 AND expires_at>?4",
             params![workspace, device, generation, now],
             |row| row.get(0),
-        ).optional()?)
+        ).optional()?;
+        if until.is_some() && inventory_proof(&tx, Some((workspace, gateway)))? != Some(true) {
+            return Ok(None);
+        }
+        tx.commit()?;
+        Ok(until)
     }
 
     /// Bounded pressure turns commit independently of the later result admission.

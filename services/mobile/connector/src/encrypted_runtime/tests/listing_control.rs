@@ -394,36 +394,13 @@ async fn inventory_is_per_phone_and_only_pages_a_retained_local_revision() {
     assert!(journal
         .inventory_reader_until(
             workspace,
+            me,
             &computer.public().device_id,
             1,
             crate::now() as u64
         )
         .unwrap()
         .is_none());
-    let expired_id = "00000000-0000-4000-8000-000000000009";
-    let opt_in = inventory_wire(
-        &f,
-        &profile,
-        &expired,
-        expired_id,
-        inventory::READER,
-        json!({"schema":1,"request_id":expired_id}),
-    );
-    engine.receive(&profile, opt_in).await.unwrap();
-    journal
-        .encrypted_delivered(expired_id, crate::now())
-        .unwrap();
-    let db = rusqlite::Connection::open(profile.state_dir.join(crate::journal::JOURNAL)).unwrap();
-    assert_eq!(
-        db.execute(
-            "UPDATE encrypted_inventory_readers SET opted_at=1,expires_at=86401 WHERE device=?",
-            [&expired.public().device_id],
-        )
-        .unwrap(),
-        1,
-    );
-    drop(db);
-
     let small = json!({"host":"test","sessions":[]});
     let rows: Vec<_> = (0..400).map(|i| json!({
         "name":format!("codex/fixture/{i:05}"), "run_id":format!("fixture-run-{i}"),
@@ -471,6 +448,30 @@ async fn inventory_is_per_phone_and_only_pages_a_retained_local_revision() {
     assert_eq!(phone_bytes(0, &legacy), std::slice::from_ref(&original));
     assert!(matches!(publish(big.clone()).await, Err(Failure::Retry)));
     assert_eq!(receiver.requests().len(), 4);
+
+    let expired_id = "00000000-0000-4000-8000-000000000009";
+    let opt_in = inventory_wire(
+        &f,
+        &profile,
+        &expired,
+        expired_id,
+        inventory::READER,
+        json!({"schema":1,"request_id":expired_id}),
+    );
+    engine.receive(&profile, opt_in).await.unwrap();
+    journal
+        .encrypted_delivered(expired_id, crate::now())
+        .unwrap();
+    let db = rusqlite::Connection::open(profile.state_dir.join(crate::journal::JOURNAL)).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE encrypted_inventory_readers SET opted_at=1,expires_at=86401 WHERE device=?",
+            [&expired.public().device_id],
+        )
+        .unwrap(),
+        1,
+    );
+    drop(db);
 
     let opt_in = inventory_wire(
         &f,
@@ -557,6 +558,142 @@ async fn inventory_is_per_phone_and_only_pages_a_retained_local_revision() {
     assert_eq!(
         inventory_receipt(&f, &profile, id).1["error"],
         inventory::UNAVAILABLE
+    );
+    assert!(f.connector.native.calls.borrow().is_empty());
+    receiver.finish().await;
+}
+
+#[tokio::test]
+async fn inventory_refuses_a_corrupt_first_opt_in_on_reopen() {
+    assert_inventory_refuses_unproven_lease(|db| {
+        db.execute(
+            "UPDATE metadata SET value=json_set(value,'$.signature', ?2) WHERE key=?1",
+            rusqlite::params![crate::journal::INVENTORY_OPT_IN, crypto::encode(&[0; 64])],
+        )
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn inventory_refuses_a_missing_first_opt_in_on_reopen() {
+    assert_inventory_refuses_unproven_lease(|db| {
+        db.execute(
+            "DELETE FROM metadata WHERE key=?",
+            [crate::journal::INVENTORY_OPT_IN],
+        )
+    })
+    .await;
+}
+
+async fn assert_inventory_refuses_unproven_lease(
+    change_proof: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<usize>,
+) {
+    let mut f = Fixture::new();
+    let receiver = Receiver::new();
+    let profile = receiver.bind(&mut f);
+    let gateway = &profile.identity.device;
+    let rows: Vec<_> = (0..300)
+        .map(|i| {
+            json!({
+                "name":format!("codex/fixture/{i:05}"), "run_id":format!("run-{i}"),
+                "conversation_id":format!("conversation-{i}"), "phase":"ready",
+                "last_event_at":i, "details":"x".repeat(4_000),
+            })
+        })
+        .collect();
+    let snapshot = json!({"host":"test","sessions":rows});
+    let retained = {
+        let engine = f.engine();
+        let opt_in = inventory_wire(
+            &f,
+            &profile,
+            &f.phone,
+            REQUEST,
+            inventory::READER,
+            json!({"schema":1,"request_id":REQUEST}),
+        );
+        engine.receive(&profile, opt_in).await.unwrap();
+        assert_eq!(
+            inventory_receipt(&f, &profile, REQUEST).1["state"],
+            "completed"
+        );
+        engine
+            .snapshot(
+                &profile,
+                MACHINE,
+                &gateway.device_id,
+                "Private computer",
+                snapshot.clone(),
+                Value::Null,
+            )
+            .await
+            .unwrap();
+        engine.inventory.take().unwrap()
+    };
+    let snapshots = || {
+        receiver
+            .requests()
+            .into_iter()
+            .filter(|(line, _)| line.starts_with("POST /v2/node/snapshot "))
+            .collect::<Vec<_>>()
+    };
+    let published = snapshots();
+    assert_eq!(published.len(), 1);
+    let wire: EncryptedEnvelope =
+        serde_json::from_value(published[0].1["envelope"].clone()).unwrap();
+    let plain = crypto::open(&f.phone, gateway, &wire.header, &wire).unwrap();
+    let packet: Value = serde_json::from_slice(&plain).unwrap();
+    let revision = packet["snapshot"]["inventory"]["revision"]
+        .as_str()
+        .unwrap();
+    assert!(packet["snapshot"]["inventory"]["light"].as_u64().unwrap() > 0);
+
+    drop(f.connector);
+    let db = rusqlite::Connection::open(profile.state_dir.join(crate::journal::JOURNAL)).unwrap();
+    assert_eq!(change_proof(&db).unwrap(), 1);
+    drop(db);
+    f.connector = Fixture::open_connector(&profile);
+    let engine = f.engine();
+    let published_again = engine
+        .snapshot(
+            &profile,
+            MACHINE,
+            &gateway.device_id,
+            "Private computer",
+            snapshot,
+            Value::Null,
+        )
+        .await;
+    // Exercise the page's own lease gate even when a prior verified listing
+    // remains in memory. An empty cache alone would also refuse a page.
+    engine.inventory.replace(Some(retained));
+    let id = "00000000-0000-4000-8000-000000000022";
+    let page = inventory_wire(
+        &f,
+        &profile,
+        &f.phone,
+        id,
+        inventory::ROWS,
+        json!({"schema":1,"request_id":id,"revision":revision,"after":null}),
+    );
+    engine.receive(&profile, page).await.unwrap();
+    let (_, receipt) = inventory_receipt(&f, &profile, id);
+    assert_eq!(
+        (
+            matches!(published_again, Err(Failure::Retry)),
+            snapshots().len(),
+            receipt["state"].as_str(),
+            receipt["error"].as_str(),
+            receipt["result"].is_null(),
+        ),
+        (
+            true,
+            1,
+            Some("failed"),
+            Some("Inventory reader opt-in is required"),
+            true
+        ),
+        "a live lease without its first authenticated opt-in granted inventory access",
     );
     assert!(f.connector.native.calls.borrow().is_empty());
     receiver.finish().await;

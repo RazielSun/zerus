@@ -159,9 +159,10 @@ exact replay returns the retained encrypted receipt without renewing the
 opt-in. The opt-in schema first appears in the journal when a Phone opts in.
 The read-only checker accepts a dormant journal or the exact inventory schema
 with a first-opt-in record signed by the configured gateway and tied to the
-original authenticated request in the journal. Reader expiry and result
-retention leave that proof intact. Routes to peer computers keep their
-existing inventory protocol.
+original authenticated request in the journal. The live connector requires
+the same proof before a lease can authorize tiered listing or paging. Reader
+expiry and result retention leave that proof intact. Routes to peer computers
+keep their existing inventory protocol.
 
 An opted-in phone receives the existing bytes whenever the legacy heartbeat
 fits, including its validated archive preview. When the current inventory

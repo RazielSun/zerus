@@ -9,10 +9,8 @@
 use crate::config::{self, Environment, Finding, WorkspaceIdentity};
 use crate::error::{FOREIGN_BINDING, PRIVATE_DIRECTORY};
 use crate::fsguard::{self, LockState};
-use crate::journal::{
-    InventoryOptIn, ADDED_COLUMNS, INDEXES, INVENTORY_OPT_IN, JOURNAL, LOCK, SIDECARS,
-};
-use rusqlite::{params, Connection, ErrorCode, OpenFlags, OptionalExtension};
+use crate::journal::{inventory_proof, ADDED_COLUMNS, INDEXES, JOURNAL, LOCK, SIDECARS};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -282,31 +280,10 @@ fn read_journal(path: &Path, workspace: Option<&WorkspaceIdentity>) -> rusqlite:
         None
     };
     let inventory_proof = if has("metadata") {
-        let proof: Option<String> = tx
-            .query_row(
-                "SELECT CASE WHEN length(CAST(value AS BLOB))<=512 THEN value ELSE '' END
-             FROM metadata WHERE key=?",
-                [INVENTORY_OPT_IN],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(proof) = proof {
-            let authenticated = workspace
-                .zip(serde_json::from_str::<InventoryOptIn<'_>>(&proof).ok())
-                .filter(|(workspace, proof)| {
-                    proof.verify(&workspace.workspace, &workspace.gateway)
-                });
-            Some(match authenticated {
-                Some((_, proof)) if has("encrypted_requests") => tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM encrypted_requests WHERE request_id=? AND digest=?)",
-                    params![proof.request_id, proof.digest],
-                    |row| row.get(0),
-                )?,
-                _ => false,
-            })
-        } else {
-            None
-        }
+        let authority = workspace
+            .filter(|_| has("encrypted_requests"))
+            .map(|w| (w.workspace.as_str(), &w.gateway));
+        inventory_proof(&tx, authority)?
     } else {
         None
     };

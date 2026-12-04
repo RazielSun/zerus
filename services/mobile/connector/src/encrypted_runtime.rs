@@ -163,6 +163,7 @@ impl<N: Native + 'static> Engine<'_, N> {
         }
         journal(self.connector.journal.inventory_reader_until(
             &profile.membership.workspace_id,
+            &profile.identity.device,
             &device.device_id,
             device.key_generation,
             now,
