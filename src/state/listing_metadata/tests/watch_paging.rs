@@ -435,18 +435,17 @@ fn watch_waits_for_a_matching_certificate_before_opening_a_walk() {
 
     let state = fixture.state.clone();
     let started = Instant::now();
-    let publish = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(200));
+    let mut current_revision = None;
+    let walk = WatchWalk::start_with_retry(&state, || {
+        // The rejected read has closed its SQLite transaction. Complete the
+        // writer before reopening so they cannot race to recover the WAL.
+        assert!(started.elapsed() >= Duration::from_millis(20));
+        assert!(current_revision.is_none(), "fresh certificate did not admit the next read");
         fixture.add(10);
         let (_, revision) = fixture.publish(generation);
-        eprintln!("Matching certificate published after {:?}", started.elapsed());
-        (revision, fixture)
-    });
-    let walk = WatchWalk::start(&state);
-    let elapsed = started.elapsed();
-    let (current_revision, fixture) = publish.join().unwrap();
-    let walk = walk.unwrap_or_else(|error| panic!("Watch refused after {elapsed:?}: {error}"));
-    assert!(elapsed >= Duration::from_millis(200), "{elapsed:?}");
+        current_revision = Some(revision);
+    }).unwrap();
+    let current_revision = current_revision.expect("Watch must refuse the initial cut and wait");
     let page = walk.page(None, 10).unwrap();
     assert!(page.next.is_none());
     let listed = page.rows.iter().map(|(_, seed)| string(&seed["record"], "name").to_owned())

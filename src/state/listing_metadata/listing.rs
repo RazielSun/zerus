@@ -843,7 +843,9 @@ pub(in crate::state) fn merge(
                 }
                 let mut record = seed["record"].clone();
                 let witness = if let Some(reader) = reader {
-                    let stamp = seed["native_stamp"].as_str().ok_or_else(|| anyhow::anyhow!("Missing public native version"))?;
+                    let stamp = seed["native_stamp"].as_str().ok_or_else(|| {
+                        anyhow::anyhow!(source!("Missing public native version"))
+                    })?;
                     if reader.source_matches(source, stamp)? {
                         Some(witnesses.push(source, stamp, None, witness_limit)?)
                     } else {

@@ -21,6 +21,17 @@ pub(crate) struct WatchWalk {
 
 impl WatchWalk {
     pub(crate) fn start(root: &Path) -> anyhow::Result<Self> {
+        Self::start_with_retry(
+            root,
+            #[cfg(all(test, target_os = "linux"))]
+            || {},
+        )
+    }
+
+    pub(super) fn start_with_retry(
+        root: &Path,
+        #[cfg(all(test, target_os = "linux"))] mut before_reopen: impl FnMut(),
+    ) -> anyhow::Result<Self> {
         let started = Instant::now();
         let until = started + START_RETRY_BUDGET;
         let until = storage::listing_scope::deadline().map_or(until, |outer| until.min(outer));
@@ -34,6 +45,8 @@ impl WatchWalk {
             if !wait_for_publication(until) {
                 break;
             }
+            #[cfg(all(test, target_os = "linux"))]
+            before_reopen();
             retries += 1;
             // Drop every failed read before waiting. A new observation must
             // prove full coverage again, including membership and the gap.
@@ -266,7 +279,7 @@ impl WatchCut {
         Ok(SavedChange::Replace(SavedReplacement { cut, source: key.0, row, stamp }))
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn observe(root: &Path) -> anyhow::Result<Self> {
         Ok(WatchWalk::start(root)?.original)
     }
