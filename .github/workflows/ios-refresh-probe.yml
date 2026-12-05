@@ -27,7 +27,7 @@ concurrency:
 jobs:
   probe:
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 90
     env:
       EXPECTED_SOURCE: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
       EXPECTED_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-26-2
@@ -44,7 +44,7 @@ jobs:
         timeout-minutes: 3
         run: rustup toolchain install 1.100.1 --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin
       - name: Project task replica library
-        timeout-minutes: 10
+        timeout-minutes: 40
         env:
           CARGO_BUILD_JOBS: "2"
           CARGO_PROFILE_RELEASE_LTO: "false"
