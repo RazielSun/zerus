@@ -26,7 +26,7 @@ def main() -> int:
     runtime = os.environ["EXPECTED_RUNTIME"]
     device = os.environ["EXPECTED_DEVICE_TYPE"]
 
-    def run(name: str, command: list, timeout: float = 60, check: bool = True) -> str:
+    def run(name: str, command: list, timeout: float = 180, check: bool = True) -> str:
         started = time.monotonic()
         done = subprocess.run([str(part) for part in command], capture_output=True, text=True, timeout=timeout)
         (evidence / f"{name}.stdout").write_text(done.stdout)
@@ -68,8 +68,8 @@ def main() -> int:
                 shot += 1
                 if shot % 3 == 0:
                     run(f"screenshot-{shot:02d}", ["xcrun", "simctl", "io", identifier, "screenshot",
-                                                   evidence / f"screen-{shot:02d}.png"], 30, False)
-            run("screenshot-final", ["xcrun", "simctl", "io", identifier, "screenshot", evidence / "screen-final.png"], 30, False)
+                                                   evidence / f"screen-{shot:02d}.png"], 60, False)
+            run("screenshot-final", ["xcrun", "simctl", "io", identifier, "screenshot", evidence / "screen-final.png"], 60, False)
             if target.exists():
                 result = json.loads(target.read_text())
             try:
