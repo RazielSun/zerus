@@ -248,7 +248,7 @@ struct ConversationView: View {
             // The inspection and canonical history can finish in either order; later polls keep the delayed gate.
             if model.activityVerified && model.readPositionReady && !model.detailBusy && !model.olderLoading { openedTarget = target.key }
         }
-        .onChange(of: ContentSignature(revision: model.revision, own: model.ownSendId(target), verified: model.activityVerified,
+        .onChange(of: ContentSignature(rows: model.rowsRevision, own: model.ownSendId(target), verified: model.activityVerified,
                                        boundary: unreadBoundary, ready: readReady, newer: model.hasNewer, questions: questions.count)) {
             applyContent(target: target, keys: keys, events: events, questions: questions, unreadBoundary: unreadBoundary, readReady: readReady)
         }
@@ -567,7 +567,7 @@ struct ConversationView: View {
 }
 
 private struct ContentSignature: Equatable {
-    let revision: Int
+    let rows: Int
     let own: String
     let verified: Bool
     let boundary: String
