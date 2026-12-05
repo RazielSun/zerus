@@ -1374,6 +1374,40 @@ function sessionComposer(row: ViewRow): ComposerView {
   };
 }
 
+it("keeps one inherited Codex person row and the current message in page context", async () => {
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(500);
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
+  onTestFinished(() => { height.mockRestore(); width.mockRestore(); });
+  const row = fixtureRow("Forked Activity");
+  const request = uuid(99117);
+  const current: LocalMessage = {
+    id: request, text: "Current request", status: "sent", attachments: [], run_id: row.run_id!, conversation_id: row.conversation_id!,
+    submitted_at: 200, error: "", uncertain: false, message_id: null, submitted_text: null, source: null, voice: null,
+  };
+  let draft = { ...sessionComposer(row), available: true, unavailable_reason: "", can_send: true, local: [current] };
+  vi.mocked(bridge.composerOpen).mockImplementation(async session => session?.name === row.name ? draft : null);
+  await open(row);
+  const inherited = [
+    { type: "UserPromptSubmit", source: "codex_transcript", inherited_from: "codex/example/parent", conversation_id: "parent", message_id: "msg_parent", detail: "Parent prompt", at: 100 },
+    { type: "UserPromptSubmit", source: "codex_transcript", inherited_from: "codex/example/parent", conversation_id: "parent", message_id: "event-parent", detail: "Parent prompt", at: 100.001 },
+    { type: "AgentMessage", source: "codex_transcript", inherited_from: "codex/example/parent", conversation_id: "parent", message_id: "reply-parent", detail: "Parent reply", at: 101 },
+  ];
+  draft = { ...draft, local: [] };
+  receive({ ...emptyBatch(), composer: draft, activity: [{ computer: "", key: `run:${row.run_id}`, kind: "state", payload: {
+    rev: 1, value: { run_id: row.run_id, conversation_id: row.conversation_id, inherited_history: inherited },
+  } }] });
+  await vi.waitFor(() => expect(host.textContent).toContain("Parent reply"));
+  const rows = [...host.querySelectorAll<HTMLElement>(".act-virtual-row")];
+  const rowId = (item: HTMLElement) => item.querySelector<HTMLElement>("[id]")?.id ?? item.id;
+  const parent = rows.filter(item => item.textContent?.includes("Parent prompt"));
+  expect(parent).toHaveLength(1);
+  expect(rowId(parent[0])).toBe("item-pcodex_transcript:parent:UserPromptSubmit:msg_parent");
+  const currentRow = rows.findIndex(item => rowId(item) === `item-local-${request}`);
+  const fork = rows.findIndex(item => item.textContent?.includes("Forked here"));
+  expect(fork).toBeGreaterThan(rows.findIndex(item => rowId(item) === rowId(parent[0])));
+  expect(currentRow).toBeGreaterThan(fork);
+});
+
 it.each(["en", "ru"] as const)("dismisses a past Kimi compaction notice without using a delivery action in %s", async (lang) => {
   transport.language = lang;
   const labels = lang === "ru" ? {

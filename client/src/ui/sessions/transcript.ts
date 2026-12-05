@@ -596,6 +596,19 @@ export function mergeLocal(events: readonly ActivityEvent[], local: readonly Loc
 const PROVIDER_SOURCES = new Set(["codex_transcript", "claude_transcript", "kimi_wire"]);
 const MESSAGE_TYPES = new Set(["SessionCleared", "UserPromptSubmit", "UserPromptQueued", "UserMessage", "TurnStarted", "QuestionAnswered", "AgentMessage", "Stop"]);
 
+function inheritedPromptCopy(events: readonly ActivityEvent[], message: ActivityEvent): boolean {
+  if (message.type !== "UserPromptSubmit" || message.source !== "codex_transcript" || !message.inherited_from) return false;
+  const id = message.message_id ?? "";
+  return events.some(event => {
+    const other = event.message_id ?? "";
+    return event.type === message.type && event.source === message.source
+      && event.inherited_from === message.inherited_from
+      && event.conversation_id === message.conversation_id && event.detail === message.detail
+      && !!id && !!other && id.startsWith("msg_") !== other.startsWith("msg_")
+      && Math.abs((event.at ?? 0) - (message.at ?? 0)) <= 0.01;
+  });
+}
+
 /** The inspection keeps up to 100 main journal messages independently of its
  * tool-event tail. Merge that bounded window for display only; tool cursors and
  * older-page requests continue to use the source's original journal events. */
@@ -611,6 +624,9 @@ export function mergeMessages(given: readonly ActivityEvent[], summary?: Record<
     const key = eventKey(message);
     const prior = known.get(key);
     if (prior === undefined) {
+      // Codex's event and response forms of one inherited prompt share text,
+      // thread and adjacent occurrence time despite their different native IDs.
+      if (inheritedPromptCopy(events, message)) return;
       known.set(key, events.length);
       events.push(message);
       changed = true;
@@ -1420,7 +1436,8 @@ function placeOriginals(positions: Map<string, OriginalRow>, items: readonly Tra
         const time = journalTimes.get(row.id) ?? 0;
         return time > 0 && time < original.at;
       });
-      index = Math.max(index, prior + 1);
+      const forkMarker = ordinary[prior + 1]?.id.startsWith("forked-") ? 1 : 0;
+      index = Math.max(index, prior + 1 + forkMarker);
     }
     original.index = index;
     const settled = item.receipt && !item.receiptUnconfirmed && evidenceOrder(item) === 2;
@@ -1602,6 +1619,7 @@ export function createTranscriptProjection() {
       // Take provenance from the incoming history, before inserting any
       // provider summaries, transport receipts, or locally projected rows.
       const journalTimes = new Map(history.filter(event => opencodePromptId(event)
+        || (eventAt(event) > 0 && !!event.inherited_from && PROVIDER_SOURCES.has(event.source ?? ""))
         || (Number.isSafeInteger(event.seq) && event.seq! > 0
           && (!event.source || event.source === "journal" || PROVIDER_SOURCES.has(event.source) || event.source === "dsh_native")))
         .map(event => [keyFor(event, eventKey(event)), eventAt(event)]));
