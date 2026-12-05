@@ -39,7 +39,7 @@ pub(super) fn check_mutation(record: &Value) -> super::Result<()> {
     if pending(record) {
         return Err(WAIT.into());
     }
-    super::storage::check_transfer(record)
+    Ok(())
 }
 
 /// Only completion observations of the already verified original run may

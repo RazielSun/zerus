@@ -8,7 +8,6 @@ use std::process::{Child, ExitStatus};
 pub(super) fn owned_pending(record: &Value) -> bool { record.get("original_owner").is_some() }
 
 pub(super) fn check_relaunch(record: &Value) -> Result<()> {
-    storage::check_transfer(record)?;
     if owned_pending(record) { return Err("Original creation still reserved; review without replay".into()); }
     if record.get("claude_gateway").is_some() {
         return Err("Start a new OmniRoute test session from Settings".into());

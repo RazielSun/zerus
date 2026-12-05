@@ -89,10 +89,15 @@ impl Layout {
         {
             return Err("The new launch no longer matches its original identity".into());
         }
+        if record.get("layout_transition").is_some() {
+            return Err("A new launch cannot inherit an original layout transition".into());
+        }
         if self == Self::Id {
             record["layout"] = json!("id");
             storage::publish_new_id(writer, record)
         } else {
+            #[cfg(unix)]
+            storage::native_domain::check_legacy_creation(string(record, "name"))?;
             storage::write(record)
         }
     }

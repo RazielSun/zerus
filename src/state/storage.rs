@@ -274,19 +274,6 @@ pub(super) fn in_id_layout(record: &Value) -> bool {
     record["layout"] == "id"
 }
 
-pub(super) const TRANSFER_PENDING: &str = "The original session layout transition is unfinished; recover it by session ID before changing this session";
-
-pub(super) fn check_transfer(record: &Value) -> Result<()> {
-    #[cfg(unix)]
-    let blocked = owner_transfer::blocked(record);
-    #[cfg(not(unix))]
-    let blocked = record.get("layout_transition").is_some();
-    if blocked {
-        return Err(TRANSFER_PENDING.into());
-    }
-    Ok(())
-}
-
 /// Whether `record`, read from `sessions/<id>.json`, is that session's own
 /// record: it says it lives in the ID layout and carries that canonical ID.
 /// Every reader of the ID layout, native ones included, checks this first;
@@ -620,7 +607,6 @@ pub(super) fn current_of(record: &Value) -> Result<Option<Value>> {
 /// label's path, the ID index entry, and, for the ID layout, its label-index
 /// entry, which goes only after the record (the index stays a superset).
 pub(super) fn remove_record(record: &Value) -> Result<()> {
-    check_transfer(record)?;
     let path = own_path(record)?;
     if in_id_layout(record) {
         if path.exists() {
@@ -660,11 +646,12 @@ pub(super) fn own_path(record: &Value) -> Result<PathBuf> {
 
 pub(super) fn write(record: &mut Value) -> Result<()> {
     refuse_picker_io()?;
-    check_transfer(record)?;
     record["updated"] = json!(now());
     let (path, by_id) = write_path(record)?;
+    // Once the floor is active, a later fleet downgrade cannot free an old key.
     #[cfg(unix)]
-    if !by_id
+    if crate::swarm::session_labels::NATIVE_CONTINUITY
+        && !by_id
         && matches!(fs::symlink_metadata(&path), Err(error) if error.kind() == io::ErrorKind::NotFound)
     {
         native_domain::check_legacy_creation(string(record, "name"))?;

@@ -180,7 +180,7 @@ pub(super) fn dispatch_with_terminal(
         }
         if let Some(scope)=scope {scope.result(new,string(&record,"run_id"),string(&record,"conversation_id"),Some(id));}
     } else {
-        let mut record = if record_path(old).exists() {
+        let record = if record_path(old).exists() {
             Some(read(old)?)
         } else {
             None
@@ -197,12 +197,11 @@ pub(super) fn dispatch_with_terminal(
                 "{new}: a live or saved session already uses this name"
             ));
         }
-        let transfer_pending = record
-            .as_ref()
-            .is_some_and(|record| storage::check_transfer(record).is_err());
         if let Some(record) = &record {
-            if !creation || !transfer_pending || dry || terminating::pending(record) {
-                terminating::check_mutation(record)?;
+            terminating::check_mutation(record)?;
+            #[cfg(unix)]
+            if creation && dry {
+                storage::owner_transfer::refuse_pending(record)?;
             }
             if live_panes.is_some() && !matches(record, live_panes) {
                 return Err(format!("{old}: live pane does not match its saved binding"));
@@ -214,6 +213,7 @@ pub(super) fn dispatch_with_terminal(
             }
         }
         if old != new && !dry {
+            let mut record = record;
             let id = if live_panes.is_some() {
                 Some(session_id(&terminal)?)
             } else {
@@ -234,6 +234,10 @@ pub(super) fn dispatch_with_terminal(
                 let needs_layout = !storage::in_id_layout(source)
                     && launch_identity::Layout::for_terminal_label(new, occupied)
                         == launch_identity::Layout::Id;
+                #[cfg(unix)]
+                let transfer_pending = storage::owner_transfer::blocked(source);
+                #[cfg(not(unix))]
+                let transfer_pending = false;
                 if transfer_pending || needs_layout {
                     #[cfg(unix)]
                     {
@@ -283,7 +287,6 @@ pub(super) fn dispatch_with_terminal(
                     && record["supervisor"].is_object()
                     && !attempts::identities_gone(record)
             });
-            let mut record = record;
             if let Some(record) = &mut record { processes::compact(record); }
             // The terminal moves to the new label by its `$N`, under the
             // writer lock (P3b); recovery compares its name with `terminal`.

@@ -2056,7 +2056,6 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
     if !matches(&record, panes_of(&panes, &record)) {
         return Ok(0);
     }
-    storage::check_transfer(&record)?;
     if !terminating::completion_hook(&record, kind) {
         eprintln!("hgs is terminating this session; no new work or binding was admitted");
         return Ok(2);

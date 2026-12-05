@@ -411,6 +411,10 @@ fn start_in(
         read(name)?
     };
     terminating::check_mutation(&record)?;
+    #[cfg(unix)]
+    if creation {
+        storage::owner_transfer::refuse_pending(&record)?;
+    }
     if let Some(scope)=scope {scope.check(&record)?;}
     if expected_run.is_some_and(|id| id != string(&record, "run_id"))
         || expected_conversation.is_some_and(|id| id != string(&record, "conversation_id"))

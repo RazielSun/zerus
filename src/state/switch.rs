@@ -237,7 +237,10 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
         let _guard = lock(None)?;
         let current = read(name)?;
         original.check(&current)?;
-        storage::check_transfer(&current)?;
+        #[cfg(unix)]
+        if creation {
+            storage::owner_transfer::refuse_pending(&current)?;
+        }
         // Resume can publish a terminal before its supervisor changes the
         // saved binding. Sample both under the same lock used to launch it.
         let snapshot = live()?;

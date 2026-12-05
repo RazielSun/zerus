@@ -9,6 +9,8 @@ use std::{io::Read, os::unix::fs::MetadataExt, time::Instant};
 
 const DIRECTORY: &str = "session-layout-transitions";
 const MARKER: &str = "layout_transition";
+const TRANSFER_PENDING: &str =
+    "The original session layout transition is unfinished; recover it by session ID before changing this session";
 const JOB_BYTES: usize = 64 << 10;
 const JOURNAL_BYTES: usize = (18 << 20) + (1 << 10);
 
@@ -762,6 +764,14 @@ fn commit(
     held.write_new(&held.transaction, "complete.json", &encoded(&complete)?)?;
     session_index::note(&after, session_index::Kind::IdRecord);
     Ok(after)
+}
+
+/// Admission for a source used by the new writer floor.
+pub(in crate::state) fn refuse_pending(record: &Value) -> Result<()> {
+    if blocked(record) {
+        return Err(TRANSFER_PENDING.into());
+    }
+    Ok(())
 }
 
 /// Negative per-record fence only. Records without this marker require no
