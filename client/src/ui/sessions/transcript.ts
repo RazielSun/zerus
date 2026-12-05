@@ -1420,7 +1420,8 @@ function placeOriginals(positions: Map<string, OriginalRow>, items: readonly Tra
         const time = journalTimes.get(row.id) ?? 0;
         return time > 0 && time < original.at;
       });
-      index = Math.max(index, prior + 1);
+      const forkMarker = ordinary[prior + 1]?.id.startsWith("forked-") ? 1 : 0;
+      index = Math.max(index, prior + 1 + forkMarker);
     }
     original.index = index;
     const settled = item.receipt && !item.receiptUnconfirmed && evidenceOrder(item) === 2;
@@ -1599,9 +1600,9 @@ export function createTranscriptProjection() {
         trimBindings();
         return groupCodexBusyActivity(items, verified, summary, scope, discarded);
       }
-      // Take provenance from the incoming history, before inserting any
-      // provider summaries, transport receipts, or locally projected rows.
-      const journalTimes = new Map(history.filter(event => opencodePromptId(event)
+      // Include inherited Watch rows in native occurrence-time provenance.
+      const journalTimes = new Map(provider.filter(event => opencodePromptId(event)
+        || (eventAt(event) > 0 && !!event.inherited_from && PROVIDER_SOURCES.has(event.source ?? ""))
         || (Number.isSafeInteger(event.seq) && event.seq! > 0
           && (!event.source || event.source === "journal" || PROVIDER_SOURCES.has(event.source) || event.source === "dsh_native")))
         .map(event => [keyFor(event, eventKey(event)), eventAt(event)]));
