@@ -367,7 +367,10 @@ mod launch_project;
 pub(crate) use launch_project::with_launch_binding;
 pub(crate) mod placement;
 mod session_project;
-pub(crate) use session_project::{with_pinned_session_binding, with_session_project_binding, Pinned, SESSION_PROJECT_CHANGED};
+pub(crate) use session_project::{
+    with_pinned_binding, with_pinned_session_binding, with_session_project_binding, Pinned,
+    SESSION_PROJECT_CHANGED,
+};
 pub(crate) mod launches;
 
 use serde_json::{json, Value};
@@ -1960,6 +1963,11 @@ pub fn dispatch(args: &[String]) -> Result<i32> {
     dispatch_scoped(args, true)
 }
 
+pub(crate) fn run_creation(args: &[String], layout: launch_identity::Layout) -> Result<i32> {
+    session_operations()?;
+    lifecycle::run(args, Some(layout))
+}
+
 pub(crate) fn dispatch_scoped(args: &[String], allow_local_namespace: bool) -> Result<i32> {
     if args.first().is_some_and(|verb| verb == "send-verified") {
         return Err(crate::cli::VERIFIED_SEND_USAGE.into());
@@ -2115,7 +2123,7 @@ pub(crate) fn dispatch_scoped(args: &[String], allow_local_namespace: bool) -> R
     }
     // Launch arguments belong to the agent, including a possible --dry-run.
     if command == "run" {
-        return lifecycle::run(args);
+        return lifecycle::run(args, None);
     }
     if command == "hook" {
         return hooks::hook();

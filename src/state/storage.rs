@@ -648,6 +648,14 @@ pub(super) fn write(record: &mut Value) -> Result<()> {
     refuse_picker_io()?;
     record["updated"] = json!(now());
     let (path, by_id) = write_path(record)?;
+    // Once the floor is active, a later fleet downgrade cannot free an old key.
+    #[cfg(unix)]
+    if crate::swarm::session_labels::NATIVE_CONTINUITY
+        && !by_id
+        && matches!(fs::symlink_metadata(&path), Err(error) if error.kind() == io::ErrorKind::NotFound)
+    {
+        native_domain::check_legacy_creation(string(record, "name"))?;
+    }
     atomic_record(&path, record)?;
     if by_id {
         // A session in the ID layout never writes at a label's path.
@@ -663,12 +671,10 @@ thread_local! {
     pub(super) static BEFORE_NEW_ID: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Dormant P3e primitive: publish a NEW, preallocated identity, never move or
+/// Publish a NEW, preallocated identity from the admitted creation recipe, never move or
 /// recreate a prior one. Caller retains the actual Root writer. Terminal IDs
 /// create and retain their Fresh input lock/kind before record publication.
-/// No production writer calls this until the complete fleet floor is enabled.
 /// An error is not a no-effect witness and must never re-mint a native request.
-#[allow(dead_code)]
 pub(super) fn publish_new_id(_writer: &Guard, record: &mut Value) -> Result<()> {
     use super::provider_binding::Provider;
     use super::repositories::directory::Directory;

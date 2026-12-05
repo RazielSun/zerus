@@ -60,7 +60,7 @@ pub(super) fn agent_help(executable: &str) -> Result<String> {
     }
 }
 
-pub(super) fn run(args: &[String]) -> Result<i32> {
+pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) -> Result<i32> {
     let first_count: usize = args
         .first()
         .ok_or("missing launch argument count")?
@@ -77,6 +77,32 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
     let mut name = required_env("HGS_SESSION")?;
     let agent = required_env("HGS_AGENT")?;
     let allocation=launch_identity::Allocation::take()?;
+    let creation_config = if creation.is_some() {
+        let config = crate::config::Config::load().map_err(|error| error.message)?;
+        if !launch_identity::writer_enabled(&config) {
+            return Err(launch_identity::WRITER_CLOSED.into());
+        }
+        if first_count != 0
+            || allocation.is_none()
+            || !AGENTS.contains(&agent.as_str())
+            || [
+                "HGS_EXPECTED_ID",
+                "HGS_FRESH_REPLACES",
+                "HGS_ARCHIVE_ID",
+                "HGS_RESUME_SESSION_ID",
+            ]
+            .iter()
+            .any(|key| nonempty_env(key).is_some())
+            || (nonempty_env("HGS_REQUESTED_ID").is_some()
+                && !(agent == "kimi" && nonempty_env("HGS_FORK_PARENT_ID").is_some()))
+            || crate::claude_gateway::is_recipe(&base)
+        {
+            return Err("The new creation recipe no longer matches its launch".into());
+        }
+        Some(config)
+    } else {
+        None
+    };
     let switch_project = crate::swarm::SwitchProject::take(&name).filter(|_| allocation.is_some());
     home_var(&agent)?;
     let experimental = crate::claude_gateway::is_recipe(&base);
@@ -213,21 +239,62 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
     // project waits until after it.
     let (switch_project, fork_project, child_project, session_id) = {
         let _guard = lock(None)?;
-        let actual_name = backend::current()
-            .pane_info(
+        let (terminal, creation_terminal) = if let Some(layout) = creation {
+            let config = creation_config
+                .as_ref()
+                .expect("checked creation configuration");
+            if !launch_identity::writer_enabled(config) {
+                return Err(launch_identity::WRITER_CLOSED.into());
+            }
+            let observation = backend::current().pane_info(
+                backend::Target::Pane(&pane),
+                &[
+                    backend::PaneField::SessionName,
+                    backend::PaneField::SessionId,
+                    backend::PaneField::PanePid,
+                ],
+            )?;
+            let fields = observation.fields();
+            let [terminal, session, pid] = fields.as_slice() else {
+                return Err("The new launch's terminal is unavailable".into());
+            };
+            // The Unix launcher execs this supervisor as the pane's root.
+            // An inherited TMUX_PANE alone cannot designate another terminal.
+            if requested_terminal.as_deref() != Some(*terminal)
+                || pid.parse::<u32>().ok() != Some(std::process::id())
+            {
+                return Err("The new launch's terminal identity changed".into());
+            }
+            layout.check_terminal(
+                &name,
+                allocation.as_ref().expect("validated allocation"),
+                terminal,
+            )?;
+            if layout == launch_identity::Layout::First
+                && launch_identity::Layout::for_terminal_label(
+                    &name,
+                    labels::terminal_taken(&name)?,
+                ) != layout
+            {
+                return Err("The newly allocated label is no longer available".into());
+            }
+            (terminal.to_string(), Some(session.to_string()))
+        } else {
+            let observation = backend::current().pane_info(
                 backend::Target::Pane(&pane),
                 &[backend::PaneField::SessionName],
-            )?
-            .value()
-            .to_owned();
-        if actual_name.is_empty() {
+            )?;
+            (observation.value().to_owned(), None)
+        };
+        if terminal.is_empty() {
             return Err("launch pane has no session name".into());
         }
         // The terminal the launch asked for keeps the session's label (P3b).
         // Any other name is adopted as the label, as before, but never one
         // that another session claims as its terminal.
-        let terminal = actual_name;
-        name = launch_label(&name, &terminal, requested_terminal.as_deref(), records)?;
+        if creation.is_none() {
+            name = launch_label(&name, &terminal, requested_terminal.as_deref(), records)?;
+        }
         // The session in the ID layout this run resumes is selected under its
         // label, so every read of that label reaches its own record and
         // verifies its ID (P3a).
@@ -235,7 +302,7 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
             session_id::select(&name, id);
         }
         let mut replaced = None;
-        if expected.is_none() && record_path(&name).exists() {
+        if creation.is_none() && expected.is_none() && record_path(&name).exists() {
             let previous = read(&name)?;
             supervisor::check_relaunch(&previous)?;
             if replaces.as_deref().is_some_and(|run| run != string(&previous, "run_id")) {
@@ -383,14 +450,30 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
             || allocation.run()!=string(&record,"run_id")) {
             return Err("The new launch no longer matches its original identity".into());
         }
-        backend::current().set_run_marker(&terminal, &token)?;
+        if let Some(session) = creation_terminal {
+            backend::current().set_creation_run_marker(&session, &token)?;
+        } else {
+            backend::current().set_run_marker(&terminal, &token)?;
+        }
         if let Some(owner)=super::worktree_lifecycle::for_folder(std::path::Path::new(string(&record,"launch_dir"))) {
             record["worktree_owner"]=owner;
         }
-        if infer_project {
+        let by_id = creation == Some(launch_identity::Layout::Id);
+        if infer_project && !by_id {
             placement::prepare(&mut record, &cwd);
         }
-        write(&mut record)?;
+        if let Some(layout) = creation {
+            layout.publish(
+                &_guard,
+                allocation.as_ref().expect("validated allocation"),
+                &mut record,
+            )?;
+            if by_id {
+                session_id::select(&name, string(&record, "session_id"));
+            }
+        } else {
+            write(&mut record)?;
+        }
         // A launch that replaces a session in the ID layout without keeping
         // its ID (a retry, or a new session over a stopped one) is written at
         // the label's path. The replaced record goes once the new one is
@@ -405,10 +488,9 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
         }
         // A child its proven parent launched is placed after the state lock
         // is released, like a fork (zerus-d5twt).
-        let child_project = record
-            .get("parent")
-            .filter(|link| infer_project && crate::swarm::placing_parent(link))
-            .map(|link| (link.clone(), record["conversation_id"].clone()));
+        let child_project = (infer_project
+            && (by_id || crate::swarm::placing_parent(&record["parent"])))
+        .then(|| (record["parent"].clone(), record["conversation_id"].clone()));
         // Keep this exact newly-created binding pinned during optional initial
         // placement. A removal/replacement must not inherit the old folder's
         // inference. The swarm lock is nonblocking and Git shares one 3s cap.
@@ -427,23 +509,76 @@ pub(super) fn run(args: &[String]) -> Result<i32> {
             string(&record, "session_id").to_owned(),
         )
     };
+    let by_id = creation == Some(launch_identity::Layout::Id);
     if let Some((project, conversation)) = switch_project {
         if let Ok(config) = crate::config::Config::load() {
-            project.place(&config, &name, &token, &conversation);
+            if by_id {
+                crate::swarm::place_created_id(
+                    &config,
+                    &name,
+                    &session_id,
+                    &token,
+                    &conversation,
+                    crate::swarm::CreatedFrom::Switch(&project),
+                );
+            } else {
+                project.place(&config, &name, &token, &conversation);
+            }
         }
     }
     // A child starts in its parent's project, waiting for a busy catalog
     // outside the state lock while this run still holds its binding.
     if let Some((parent, conversation)) = child_project {
         if let Ok(config) = crate::config::Config::load() {
-            crate::swarm::place_child_session(&config, &name, &cwd, &token, &conversation, &parent);
+            if by_id {
+                crate::swarm::place_created_id(
+                    &config,
+                    &name,
+                    &session_id,
+                    &token,
+                    &conversation,
+                    crate::swarm::CreatedFrom::Directory(&cwd, &parent),
+                );
+            } else {
+                crate::swarm::place_child_session(
+                    &config,
+                    &name,
+                    &cwd,
+                    &token,
+                    &conversation,
+                    &parent,
+                );
+            }
         }
     }
     // A fork's inherited project waits for a busy catalog outside the state
     // lock, writing only while this run still holds its binding (zerus-wx3k).
     if let Some((source, archive, id, conversation)) = fork_project {
         if let Ok(config) = crate::config::Config::load() {
-            crate::swarm::inherit_fork_project(&config, &name, &source, archive.as_deref(), id.as_deref(), &token, &conversation);
+            if by_id {
+                crate::swarm::place_created_id(
+                    &config,
+                    &name,
+                    &session_id,
+                    &token,
+                    &conversation,
+                    crate::swarm::CreatedFrom::Fork {
+                        name: &source,
+                        archive: archive.as_deref(),
+                        id: id.as_deref(),
+                    },
+                );
+            } else {
+                crate::swarm::inherit_fork_project(
+                    &config,
+                    &name,
+                    &source,
+                    archive.as_deref(),
+                    id.as_deref(),
+                    &token,
+                    &conversation,
+                );
+            }
         }
     }
     std::env::set_var("HGS_RUN_ID", &token);
@@ -1010,7 +1145,7 @@ fn distinct_labels(names: Vec<String>) -> Result<Vec<String>> {
 /// 8 characters of its session ID, else with the whole ID. It only mints a
 /// free name: an occupied one is never attached to or reused, and when a
 /// terminal takes the name before the launch, the launch fails.
-fn pick_terminal(record: &Value, snapshot: &Snapshot) -> Result<String> {
+pub(super) fn pick_terminal(record: &Value, snapshot: &Snapshot) -> Result<String> {
     let label = string(record, "name");
     let id = string(record, "session_id");
     let mut names = vec![label.to_owned()];
@@ -1058,7 +1193,7 @@ fn launch_label(
 /// could mint, such as its own resume still starting. A terminal another
 /// session's launch started, or that hgs never started, does not count. An
 /// environment that cannot be read refuses, and nothing is launched.
-fn already_live(record: &Value, snapshot: &Snapshot) -> Result<bool> {
+pub(super) fn already_live(record: &Value, snapshot: &Snapshot) -> Result<bool> {
     if terminal_live(snapshot, record)? {
         return Ok(true);
     }

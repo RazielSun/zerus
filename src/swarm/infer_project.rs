@@ -62,7 +62,7 @@ pub(crate) fn inherit_fork_project(
     run_id: &str,
     conversation: &Value,
 ) {
-    place_inherited(config, name, run_id, conversation, |store, _, end| {
+    place_inherited(config, name, None, run_id, conversation, |store, _, end| {
         if let Some(project) = inherited(&store.data, name, source, archive, source_id)
             .filter(|_| Instant::now() < end)
         {
@@ -70,6 +70,95 @@ pub(crate) fn inherit_fork_project(
         }
         Ok(())
     });
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum CreatedFrom<'a> {
+    Directory(&'a Path, &'a Value),
+    Fork {
+        name: &'a str,
+        archive: Option<&'a str>,
+        id: Option<&'a str>,
+    },
+    Switch(&'a SwitchProject),
+}
+
+/// Initial membership belongs to the new SID. A label head can describe a
+/// different holder and is neither a destination nor a substitute source.
+pub(crate) fn place_created_id(
+    config: &Config,
+    name: &str,
+    id: &str,
+    run: &str,
+    conversation: &Value,
+    source: CreatedFrom<'_>,
+) {
+    place_inherited(
+        config,
+        name,
+        Some(id),
+        run,
+        conversation,
+        |store, _, end| {
+            let data = &mut store.data;
+            let Some(primary) = data.id_memberships.as_ref() else {
+                return Ok(());
+            };
+            let actor = &data.node_id;
+            if !data.imported || primary.resolve(&data.catalog, actor, id)?.is_some() {
+                return Ok(());
+            }
+            let project = match source {
+                CreatedFrom::Directory(directory, parent) => {
+                    let inherited = placing_parent(parent)
+                        && parent["machine"].as_str() == Some(actor.as_str());
+                    let project = inherited
+                        .then(|| {
+                            exact_source_project(
+                                data,
+                                parent["name"].as_str()?,
+                                None,
+                                parent["session_id"].as_str(),
+                            )
+                        })
+                        .flatten();
+                    project
+                        .filter(|project| project_alive(data, project))
+                        .or_else(|| {
+                            infer_directory(data, directory, end, |path| {
+                                crate::state::worktree_catalog_until(path, end)
+                            })
+                        })
+                }
+                CreatedFrom::Fork { name, archive, id } => {
+                    exact_source_project(data, name, archive, id).map(|project| {
+                        if project_alive(data, &project) {
+                            project
+                        } else {
+                            INBOX.to_owned()
+                        }
+                    })
+                }
+                CreatedFrom::Switch(project) => project
+                    .choice
+                    .as_ref()
+                    .filter(|choice| {
+                        project.target == name
+                            && choice.swarm == data.catalog.swarm_id
+                            && project_alive(data, &choice.project)
+                    })
+                    .map(|choice| choice.project.clone()),
+            };
+            if let Some(project) = project.filter(|_| Instant::now() < end) {
+                data.id_memberships
+                    .as_mut()
+                    .expect("checked ID memberships")
+                    .set(&data.catalog, actor, actor, id, json!(project))?;
+                store.save_catalog_only()?;
+            }
+            Ok(())
+        },
+    );
 }
 
 /// One Switch launch's placement, captured before it can archive its source.
@@ -90,14 +179,24 @@ struct SwitchChoice {
 }
 
 impl SwitchProject {
-    pub(crate) fn capture(config: &Config, source: &str, target: &str, record: &Value) -> Self {
+    pub(crate) fn capture(
+        config: &Config,
+        source: &str,
+        target: &str,
+        record: &Value,
+        creation: bool,
+    ) -> Self {
         let capture = || -> Option<SwitchChoice> {
             if !config.dir.join("swarm/catalog.json").is_file() {
                 return None;
             }
             let end = Instant::now() + Duration::from_secs(3);
             let store = LockedStore::load_scoped_until(config, end).ok()??;
-            let project = source_project(&store.data, source, None, record["session_id"].as_str())?;
+            let project = if creation {
+                exact_source_project(&store.data, source, None, record["session_id"].as_str())?
+            } else {
+                source_project(&store.data, source, None, record["session_id"].as_str())?
+            };
             if Instant::now() >= end || !project_alive(&store.data, &project) {
                 return None;
             }
@@ -135,25 +234,32 @@ impl SwitchProject {
         let Some(choice) = self.choice.as_ref().filter(|_| name == self.target) else {
             return;
         };
-        place_inherited(config, name, run_id, conversation, |store, binding, end| {
-            let Some(id) = binding["session_id"].as_str() else {
-                return Ok(());
-            };
-            let Some(key) = switch_destination(&store.data, choice, name, id)? else {
-                return Ok(());
-            };
-            if Instant::now() < end {
-                super::session_project::assign_project(
-                    &mut store.data,
-                    &key,
-                    name,
-                    Some(id),
-                    &choice.project,
-                )?;
-                store.save_catalog_only()?;
-            }
-            Ok(())
-        });
+        place_inherited(
+            config,
+            name,
+            None,
+            run_id,
+            conversation,
+            |store, binding, end| {
+                let Some(id) = binding["session_id"].as_str() else {
+                    return Ok(());
+                };
+                let Some(key) = switch_destination(&store.data, choice, name, id)? else {
+                    return Ok(());
+                };
+                if Instant::now() < end {
+                    super::session_project::assign_project(
+                        &mut store.data,
+                        &key,
+                        name,
+                        Some(id),
+                        &choice.project,
+                    )?;
+                    store.save_catalog_only()?;
+                }
+                Ok(())
+            },
+        );
     }
 }
 
@@ -195,6 +301,7 @@ fn switch_destination(
 fn place_inherited(
     config: &Config,
     name: &str,
+    session_id: Option<&str>,
     run_id: &str,
     conversation: &Value,
     place: impl Fn(&mut LockedStore, &Value, Instant) -> anyhow::Result<()>,
@@ -204,14 +311,20 @@ fn place_inherited(
     }
     let end = Instant::now() + Duration::from_secs(3);
     loop {
-        let attempt =
-            crate::state::with_pinned_session_binding(name, run_id, conversation, end, |binding| {
+        let attempt = crate::state::with_pinned_binding(
+            name,
+            session_id,
+            run_id,
+            conversation,
+            end,
+            |binding| {
                 let Ok(mut store) = LockedStore::try_load_scoped(config) else {
                     return Ok(false);
                 };
                 place(&mut store, binding, end)?;
                 anyhow::Ok(true)
-            });
+            },
+        );
         if !retry(&attempt) || Instant::now() >= end {
             return;
         }
@@ -460,6 +573,25 @@ fn source_project(
     archive: Option<&str>,
     id: Option<&str>,
 ) -> Option<String> {
+    source_project_for(store, source, archive, id, false)
+}
+
+fn exact_source_project(
+    store: &Store,
+    source: &str,
+    archive: Option<&str>,
+    id: Option<&str>,
+) -> Option<String> {
+    source_project_for(store, source, archive, id, true)
+}
+
+fn source_project_for(
+    store: &Store,
+    source: &str,
+    archive: Option<&str>,
+    id: Option<&str>,
+    require_exact: bool,
+) -> Option<String> {
     if !store.imported {
         return None;
     }
@@ -506,7 +638,7 @@ fn source_project(
     }
     // An archive owns its ID, not its former label. Use a legacy label
     // only when the corresponding operation has its exact ID twin.
-    if archive.is_some() && !matched {
+    if (archive.is_some() || require_exact) && !matched {
         return None;
     }
     project_from_heads(versions)
