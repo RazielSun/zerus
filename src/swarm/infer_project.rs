@@ -323,7 +323,8 @@ fn place_inherited(
                 };
                 place(&mut store, binding, end)?;
                 anyhow::Ok(true)
-            });
+            },
+        );
         if !retry(&attempt) || Instant::now() >= end {
             return;
         }
