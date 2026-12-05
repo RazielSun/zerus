@@ -342,6 +342,14 @@ fn previous_main_snapshot_matches_every_git_blob_and_uses_the_locked_base64() {
         assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
         output.stdout
     };
+    let available = std::process::Command::new("git")
+        .args(["cat-file", "-e", &format!("{COMMIT}^{{commit}}")])
+        .current_dir(&repository).output().unwrap();
+    if !available.status.success() {
+        // Depth-one CI checkouts need exactly the pinned commit and its tree.
+        // A missing object or failed fetch is a failed provenance control.
+        git(&["fetch", "--depth=1", "--no-tags", "origin", COMMIT]);
+    }
     let mut list_args = vec!["ls-tree", "-r", "--name-only", COMMIT, "--"];
     list_args.extend(PATHS);
     let listed = git(&list_args);
