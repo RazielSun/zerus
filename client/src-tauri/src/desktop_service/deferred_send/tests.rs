@@ -227,3 +227,49 @@ fn a_retained_preinput_refusal_shows_its_reason_without_submission_or_replay_aut
     r.refusal.as_mut().unwrap().conversation_id = "other-conversation".into();
     assert_eq!(settled(&r, &v.plan), None);
 }
+
+/// The previous main helper's strict v1 checkpoint shape, pinned before the
+/// local fresh-Clear marker existed. It intentionally rejects every new key.
+#[allow(dead_code)]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviousV1Checkpoint {
+    version: u32,
+    kind: checkpoint::Kind,
+    request_id: String,
+    receipts: String,
+    draft_revision: u64,
+    message_sha256: String,
+    run_id: String,
+    conversation_id: String,
+    #[serde(default)]
+    question: Option<checkpoint::Question>,
+    #[serde(default)]
+    start: Option<checkpoint::Start>,
+    #[serde(default)]
+    retry_of: Option<String>,
+    consent: bool,
+    #[serde(default)]
+    send_request_id: Option<String>,
+}
+
+#[test]
+fn reviewer_v1_wire_omits_the_local_clear_marker_and_reloads_it() {
+    let (mut checkpoint, stdin) = original("fresh send");
+    checkpoint.fresh_clear_id = Some("11111111-1111-4111-8111-111111111111".into());
+    let offered = intent(&scope(), SESSION, &checkpoint, &stdin).unwrap();
+    let mut unmarked = checkpoint.clone();
+    unmarked.fresh_clear_id = None;
+    assert_eq!(offered.checkpoint, serde_json::to_string(&unmarked).unwrap());
+    let previous: PreviousV1Checkpoint = serde_json::from_str(&offered.checkpoint).unwrap();
+    assert_eq!(previous.request_id, checkpoint.request_id);
+
+    let root = tempfile::tempdir().unwrap();
+    let store = zerus_client_core::drafts::DraftStore::open(root.path().join("drafts"));
+    store.save_durable("private", zerus_client_core::drafts::StoredDraft {
+        checkpoint: Some(Box::new(checkpoint.clone())), ..Default::default()
+    }, |_| {});
+    store.flush();
+    let reloaded = zerus_client_core::drafts::read_draft(&root.path().join("drafts"), "private");
+    assert_eq!(reloaded.draft.checkpoint.as_deref(), Some(&checkpoint));
+}

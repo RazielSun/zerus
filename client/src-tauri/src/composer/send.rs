@@ -4812,7 +4812,7 @@ pub(crate) mod tests {
 
     #[test]
     fn reviewer_fresh_clear_keeps_unknown_delivery_of_the_first_send() {
-        let root = dir("verified-fresh-send");
+        let root = dir("reviewer-fresh-send-unknown");
         let (c, fake) = send_hub(&root);
         let id = "11111111-1111-4111-8111-111111111111";
         let clear_id = "22222222-2222-4222-8222-222222222222";
