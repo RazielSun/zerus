@@ -596,47 +596,6 @@ export function mergeLocal(events: readonly ActivityEvent[], local: readonly Loc
 const PROVIDER_SOURCES = new Set(["codex_transcript", "claude_transcript", "kimi_wire"]);
 const MESSAGE_TYPES = new Set(["SessionCleared", "UserPromptSubmit", "UserPromptQueued", "UserMessage", "TurnStarted", "QuestionAnswered", "AgentMessage", "Stop"]);
 
-function foldInheritedPrompts(events: readonly ActivityEvent[]): readonly ActivityEvent[] {
-  const groups = new Map<string, number[]>();
-  for (let index = 0; index < events.length; index++) {
-    const event = events[index];
-    if (event.type !== "UserPromptSubmit" || event.source !== "codex_transcript" || !event.inherited_from) continue;
-    const key = JSON.stringify([event.inherited_from, event.conversation_id, event.detail]);
-    const group = groups.get(key);
-    if (group) group.push(index); else groups.set(key, [index]);
-  }
-  const client = (event: ActivityEvent) => {
-    const id = event.codex_client_id;
-    return typeof id === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) ? id : "";
-  };
-  const adjacent = (left: number, right: number) => {
-    if (right !== left + 1) return false;
-    const first = events[left], second = events[right];
-    const a = first.message_id ?? "", b = second.message_id ?? "";
-    const at = eventAt(first), otherAt = eventAt(second);
-    return !!a && !!b && a.startsWith("msg_") !== b.startsWith("msg_")
-      && (!first.codex_client_id || !second.codex_client_id || first.codex_client_id === second.codex_client_id)
-      && at > 0 && otherAt > 0 && Math.abs(at - otherAt) <= 0.01;
-  };
-  // Decide each text group as a whole; ambiguity preserves every row.
-  const copies = new Set<number>();
-  for (const rows of groups.values()) {
-    const proven: Array<[number, number]> = [];
-    for (let position = 1; position < rows.length; position++) {
-      const left = rows[position - 1], right = rows[position];
-      if (!adjacent(left, right)) continue;
-      const a = events[left].message_id ?? "", b = events[right].message_id ?? "";
-      const response = a.startsWith("msg_") ? a.slice(4) : b.slice(4);
-      const fallback = (a.startsWith("msg_") ? b : a).split(":").at(-1);
-      if (client(events[right]) || (!!response && !!fallback && response === fallback)) proven.push([left, right]);
-    }
-    if (proven.length === 1) copies.add(proven[0][1]);
-    else if (!proven.length && rows.length === 2 && adjacent(rows[0], rows[1])
-      && !events[rows[0]].codex_client_id && !events[rows[1]].codex_client_id) copies.add(rows[1]);
-  }
-  return copies.size ? events.filter((_, index) => !copies.has(index)) : events;
-}
-
 /** The inspection keeps up to 100 main journal messages independently of its
  * tool-event tail. Merge that bounded window for display only; tool cursors and
  * older-page requests continue to use the source's original journal events. */
@@ -894,7 +853,6 @@ function pingStop(events: readonly ActivityEvent[], from: number): number {
 
 /** Journal identity stays intact in the store; only rendered rows adopt a send's key. */
 function transcriptItems(events: readonly ActivityEvent[], summary?: Record<string, unknown>, context = false): TranscriptItem[] {
-  events = foldInheritedPrompts(events);
   const items: TranscriptItem[] = context ? recordedContext(summary) : [];
   // A fork's history from its sources (zerus-b4qk): each source's rows under
   // its own label, then a marker where this session's own activity begins.

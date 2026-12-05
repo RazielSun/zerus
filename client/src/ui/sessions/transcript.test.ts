@@ -1403,41 +1403,11 @@ it("moves the terminal acknowledgement without consuming independent equal nativ
 
 const inheritedPrompt: ActivityEvent = { type: "UserPromptSubmit", source: "codex_transcript",
   inherited_from: "codex/example/parent", conversation_id: "parent", detail: "Repeat" };
-
-it("retains two inherited event forms with independent client identities", () => {
-  const first = { ...inheritedPrompt, message_id: "msg_first", at: 100,
-    codex_client_id: "12800000-2000-4000-8000-000000000001" };
-  const second = { ...inheritedPrompt, message_id: "parent:420", at: 100.004,
-    codex_client_id: "12800000-2000-4000-8000-000000000002" };
-  expect(buildTranscript([], { inherited_history: [first, second] }).filter(item => item.kind === "user"))
-    .toMatchObject([{ id: "pcodex_transcript:parent:UserPromptSubmit:msg_first" },
-      { id: "pcodex_transcript:parent:UserPromptSubmit:parent:420" }]);
+const inheritedRow = (id: string, millis: number, extra: Partial<ActivityEvent> = {}): ActivityEvent => ({
+  ...inheritedPrompt, at: 100 + millis / 1000, message_id: id, ...extra,
 });
-
-it("retains inherited event forms without a usable occurrence time", () => {
-  const first = { ...inheritedPrompt, message_id: "msg_first", at: 0 };
-  const second = { ...inheritedPrompt, message_id: "parent:420", at: 0 };
-  expect(buildTranscript([], { inherited_history: [first, second] }).filter(item => item.kind === "user"))
-    .toHaveLength(2);
-});
-
-it("pairs a mirrored inherited prompt with only one event form", () => {
-  const first = { ...inheritedPrompt, message_id: "msg_first", at: 100 };
-  const second = { ...inheritedPrompt, message_id: "parent:420", at: 100.004,
-    codex_client_id: "12800000-2000-4000-8000-000000000001" };
-  const third = { ...inheritedPrompt, message_id: "parent:421", at: 100.008 };
-  expect(buildTranscript([], { inherited_history: [first, second, third] }).filter(item => item.kind === "user"))
-    .toMatchObject([{ id: "pcodex_transcript:parent:UserPromptSubmit:msg_first" },
-      { id: "pcodex_transcript:parent:UserPromptSubmit:parent:421" }]);
-});
-
-it("collapses a mirrored prompt in a detached inherited page", () => {
-  const first = { ...inheritedPrompt, message_id: "msg_first", at: 100 };
-  const second = { ...inheritedPrompt, message_id: "parent:420", at: 100.004 };
-  expect(buildTranscript([], { inherited_history: [first, second], inherited_history_detached: true })
-    .filter(item => item.kind === "user")).toHaveLength(1);
-});
-
+const firstClient = "12800000-2000-4000-8000-000000000001";
+const secondClient = "12800000-2000-4000-8000-000000000002";
 const inheritedProjection = (lane: string, rows: ActivityEvent[]) => {
   if (lane === "watch") {
     const provider_messages = rows.map(({ type, ...row }) => ({ ...row, type: "Inherited", inherited_type: type }));
@@ -1446,52 +1416,61 @@ const inheritedProjection = (lane: string, rows: ActivityEvent[]) => {
   return buildTranscript([], { inherited_history: rows, inherited_history_detached: lane === "detached" });
 };
 
-it.each(["settled", "watch", "detached"])("consumes both members of one inherited mirror pair in %s", lane => {
-  const first = { ...inheritedPrompt, at: 100, message_id: "msg_first" };
-  const copy = { ...inheritedPrompt, at: 100.004, message_id: "parent:420",
-    codex_client_id: "12800000-2000-4000-8000-000000000001" };
-  const second = { ...inheritedPrompt, at: 100.008, message_id: "msg_second" };
-  expect(inheritedProjection(lane, [first, copy, second]).filter(item => item.kind === "user").map(row => row.id))
-    .toEqual(["pcodex_transcript:parent:UserPromptSubmit:msg_first",
-      "pcodex_transcript:parent:UserPromptSubmit:msg_second"]);
-});
+const retainCorpus: Record<string, ActivityEvent[]> = {
+  "alternating independent responses": [
+    inheritedRow("msg_first", 0), inheritedRow("parent:420", 4), inheritedRow("msg_third", 8),
+  ],
+  "a mirror between independent responses": [
+    inheritedRow("parent:100", 0), inheritedRow("msg_second", 2),
+    inheritedRow("parent:420", 4, { codex_client_id: firstClient }), inheritedRow("msg_third", 8),
+  ],
+  "adjacent no-client response then fallback": [inheritedRow("msg_first", 0), inheritedRow("parent:420", 4)],
+  "adjacent no-client fallback then response": [inheritedRow("parent:420", 0), inheritedRow("msg_second", 4)],
+  "right-only client ID on an unrelated event": [
+    inheritedRow("msg_first", 0), inheritedRow("parent:420", 4, { codex_client_id: secondClient }),
+  ],
+  "reversed event and response with an offset suffix match": [
+    inheritedRow("parent:420", 0, { codex_client_id: firstClient }), inheritedRow("msg_420", 4),
+  ],
+  "untimed rows": [inheritedRow("msg_first", 0, { at: 0 }), inheritedRow("parent:420", 4, { at: 0 })],
+  "distinct client IDs": [
+    inheritedRow("msg_first", 0, { codex_client_id: firstClient }),
+    inheritedRow("parent:420", 4, { codex_client_id: secondClient }),
+  ],
+  "two independently provable pairs": [
+    inheritedRow("msg_first", 0), inheritedRow("parent:140", 2, { codex_client_id: firstClient }),
+    inheritedRow("msg_second", 4), inheritedRow("parent:440", 6, { codex_client_id: secondClient }),
+  ],
+  "a provable pair and same-text bystander": [
+    inheritedRow("msg_first", 0), inheritedRow("parent:140", 2, { codex_client_id: firstClient }),
+    inheritedRow("msg_unpaired", 100),
+  ],
+  "same-text rows separated in occurrence": [
+    inheritedRow("msg_first", 0), inheritedRow("parent:140", 2), inheritedRow("msg_unpaired", 100),
+  ],
+  "an alternating sequence with similar text": [
+    inheritedRow("msg_first", 0, { detail: "Repeat one" }),
+    inheritedRow("parent:420", 4, { detail: "Repeat two" }),
+    inheritedRow("msg_second", 8, { detail: "Repeat one" }),
+  ],
+  "a canonical event and two fallback rows": [
+    inheritedRow("msg_first", 0), inheritedRow("parent:420", 4, { codex_client_id: firstClient }),
+    inheritedRow("parent:421", 8),
+  ],
+};
+for (const [name, rows] of Object.entries(retainCorpus)) {
+  it.each(["settled", "watch", "detached"])(`retains every inherited row: ${name} in %s`, lane => {
+    const expected = rows.map(row => `pcodex_transcript:parent:UserPromptSubmit:${row.message_id}`);
+    expect(inheritedProjection(lane, rows).filter(item => item.kind === "user").map(row => row.id)).toEqual(expected);
+  });
+}
 
-it("retains distinct same-form inherited prompts around an intervening reply", () => {
-  const first = { ...inheritedPrompt, at: 100, message_id: "msg_first", source_offset: "parent:100",
-    codex_client_id: "12800000-2000-4000-8000-000000000001" };
-  const reply = { ...inheritedPrompt, type: "AgentMessage", at: 100.004, message_id: "parent-reply",
-    source_offset: "parent:200", detail: "Done" };
-  const second = { ...inheritedPrompt, at: 100.008, message_id: "parent:420", source_offset: "parent:420" };
-  expect(inheritedProjection("watch", [first, reply, second]).filter(item => item.kind !== "context").map(row => row.id))
+it.each(["settled", "watch", "detached"])("retains inherited prompts around an intervening reply in %s", lane => {
+  const first = inheritedRow("msg_first", 0, { source_offset: "parent:100", codex_client_id: firstClient });
+  const reply = inheritedRow("parent-reply", 4, { type: "AgentMessage", source_offset: "parent:200", detail: "Done" });
+  const second = inheritedRow("parent:420", 8, { source_offset: "parent:420" });
+  expect(inheritedProjection(lane, [first, reply, second]).filter(item => item.kind !== "context").map(row => row.id))
     .toEqual(["pcodex_transcript:parent:UserPromptSubmit:msg_first",
       "pcodex_transcript:parent:AgentMessage:parent-reply",
       "pcodex_transcript:parent:UserPromptSubmit:parent:420"]);
-});
-
-it("never collapses an alternating sequence of similar inherited prompts", () => {
-  const first = { ...inheritedPrompt, at: 100, message_id: "msg_first", detail: "Repeat one" };
-  const middle = { ...inheritedPrompt, at: 100.004, message_id: "parent:420", detail: "Repeat two" };
-  const second = { ...inheritedPrompt, at: 100.008, message_id: "msg_second", detail: "Repeat one" };
-  expect(inheritedProjection("watch", [first, middle, second]).filter(item => item.kind === "user"))
-    .toHaveLength(3);
-});
-
-it.each(["settled", "watch", "detached"])("retains three independent same-text responses in %s", lane => {
-  const first = { ...inheritedPrompt, at: 100, message_id: "msg_first", source_offset: "parent:100" };
-  const second = { ...inheritedPrompt, at: 100.004, message_id: "parent:420", source_offset: "parent:420" };
-  const third = { ...inheritedPrompt, at: 100.008, message_id: "msg_third", source_offset: "parent:720" };
-  expect(inheritedProjection(lane, [first, second, third]).filter(item => item.kind === "user").map(row => row.id))
-    .toEqual(["msg_first", "parent:420", "msg_third"]
-      .map(id => `pcodex_transcript:parent:UserPromptSubmit:${id}`));
-});
-
-it.each(["settled", "watch", "detached"])("folds only the proven mirror between independent responses in %s", lane => {
-  const first = { ...inheritedPrompt, at: 100, message_id: "parent:100", source_offset: "parent:100" };
-  const response = { ...inheritedPrompt, at: 100.002, message_id: "msg_second", source_offset: "parent:220" };
-  const event = { ...inheritedPrompt, at: 100.004, message_id: "parent:420", source_offset: "parent:420",
-    codex_client_id: "12800000-2000-4000-8000-000000000001" };
-  const third = { ...inheritedPrompt, at: 100.008, message_id: "msg_third", source_offset: "parent:720" };
-  expect(inheritedProjection(lane, [first, response, event, third]).filter(item => item.kind === "user").map(row => row.id))
-    .toEqual(["parent:100", "msg_second", "msg_third"]
-      .map(id => `pcodex_transcript:parent:UserPromptSubmit:${id}`));
 });

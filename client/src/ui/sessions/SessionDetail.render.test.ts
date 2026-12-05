@@ -1374,7 +1374,7 @@ function sessionComposer(row: ViewRow): ComposerView {
   };
 }
 
-it("keeps one inherited Codex person row and the current message in page context", async () => {
+it("keeps inherited Codex person rows and the current message in page context", async () => {
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(500);
   const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
   onTestFinished(() => { height.mockRestore(); width.mockRestore(); });
@@ -1400,15 +1400,17 @@ it("keeps one inherited Codex person row and the current message in page context
   const rows = [...host.querySelectorAll<HTMLElement>(".act-virtual-row")];
   const rowId = (item: HTMLElement) => item.querySelector<HTMLElement>("[id]")?.id ?? item.id;
   const parent = rows.filter(item => item.textContent?.includes("Parent prompt"));
-  expect(parent).toHaveLength(1);
-  expect(rowId(parent[0])).toBe("item-pcodex_transcript:parent:UserPromptSubmit:msg_parent");
+  expect(parent.map(rowId)).toEqual([
+    "item-pcodex_transcript:parent:UserPromptSubmit:msg_parent",
+    "item-pcodex_transcript:parent:UserPromptSubmit:event-parent",
+  ]);
   const currentRow = rows.findIndex(item => rowId(item) === `item-local-${request}`);
   const fork = rows.findIndex(item => item.textContent?.includes("Forked here"));
-  expect(fork).toBeGreaterThan(rows.findIndex(item => rowId(item) === rowId(parent[0])));
+  expect(fork).toBeGreaterThan(rows.findIndex(item => rowId(item) === rowId(parent[1])));
   expect(currentRow).toBeGreaterThan(fork);
 });
 
-it("keeps one Watch inherited prompt and places its current receipt in conversation order", async () => {
+it("keeps Watch inherited prompts and places the current receipt in conversation order", async () => {
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(500);
   const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
   onTestFinished(() => { height.mockRestore(); width.mockRestore(); });
@@ -1446,6 +1448,7 @@ it("keeps one Watch inherited prompt and places its current receipt in conversat
   expect(rows.map(rowId)).toEqual([
     "item-inherited-pcodex_transcript:parent:UserPromptSubmit:msg_parent",
     "item-pcodex_transcript:parent:UserPromptSubmit:msg_parent",
+    "item-pcodex_transcript:parent:UserPromptSubmit:event-parent",
     "item-pcodex_transcript:parent:AgentMessage:reply-parent",
     `item-forked-local-${request}`,
     `item-local-${request}`,
