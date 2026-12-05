@@ -441,6 +441,17 @@ it.each(["en", "ru"] as const)("keeps a synthetic manager's native queue and ref
   await flush();
   expect(editor().value).toBe(draft);
 
+  publish({ ...released, text_epoch: 4, uncertain: false, status: "", status_error: false, local: [] });
+  expect(host.querySelector(".cmp-status")).toBeNull();
+  expect(button(labels.allow)).toBeUndefined();
+  expect(draftSend().disabled).toBe(false);
+  expect(editor().value).toBe(draft);
+  publish({ ...released, text_epoch: 5, uncertain: true, status: unknown.error, status_error: true, local: [unknown] });
+  await vi.waitFor(() => expect(button(labels.allow)).toBeDefined());
+  expect(host.querySelector(".cmp-status")?.getAttribute("aria-label")).toBe(unknown.error);
+  expect(draftSend().disabled).toBe(true);
+  expect(editor().value).toBe(draft);
+
   const submitted = nativeWire?.pending_zerus_submission ?? {
     request_id: uuid(99903), run_id: selectedRow.run_id, conversation_id: actualConversation,
     submitted_at: +new Date(2026, 10, 26, 9, 7) / 1000, sender: "codex/example/helper",
