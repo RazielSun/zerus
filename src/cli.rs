@@ -1565,6 +1565,9 @@ fn run(args: &[String]) -> Result<i32> {
         if count.required {
             let mut plain = args.to_vec();
             plain[0] = n.to_string();
+            if let Some(layout) = count.creation {
+                return state::run_creation(&plain, layout).map_err(|error| Error::new(1, error));
+            }
             return state_command("run", &plain);
         }
         return state_command("run", args);
@@ -3678,7 +3681,16 @@ fn rename(config: &Config, args: &[String], mut dry: bool) -> Result<i32> {
     }
     let result = state_command("rename", &state_args)?;
     if result == 0 && !dry && archive.is_none() && config.tab {
-        if let Err(error) = terminal().refresh_titles(new) {
+        let rename_title = if state::session_id::selected()
+            .is_some_and(|selection| selection.name == new && selection.id_layout)
+        {
+            state::terminal_of(new)
+                .map_err(|error| Error::new(1, error))
+                .and_then(|target| terminal().refresh_titles(&target))
+        } else {
+            terminal().refresh_titles(new)
+        };
+        if let Err(error) = rename_title {
             eprintln!("hgs: session renamed; could not update a terminal title: {error}");
         }
     }
@@ -4007,6 +4019,7 @@ struct LaunchOptions {
     tag: String,
     fresh: bool,
     new_only: bool,
+    require_creation: bool,
     resume: bool,
     resume_id: Option<String>,
     remote_control: bool,
@@ -4083,6 +4096,7 @@ impl LaunchOptions {
                 }
                 "--fresh" => options.fresh = true,
                 "--new" => options.new_only = true,
+                "--require-session-creation-v1" => options.require_creation = true,
                 "--bare" => options.bare = true,
                 "--rc" => options.remote_control = true,
                 "--dry-run" => options.dry = true,
@@ -4283,6 +4297,11 @@ fn launch(
     }
     let (directory, project) = resolve_project(config, command, &options)?;
     let command_name = basename(command);
+    if options.require_creation
+        && (!options.new_only || !matches!(command_name.as_str(), "claude" | "codex" | "kimi"))
+    {
+        return Err(Error::new(1, state::launch_identity::WRITER_CLOSED));
+    }
     if state::parent_link::claimed_launch() && !matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "dsh" | "opencode") {
         return Err(Error::new(1, "--parent is available for Claude, Codex, Kimi, DeepSeek and OpenCode launches"));
     }
@@ -4392,16 +4411,43 @@ fn launch(
             }
         )
     });
-    let existing = session_exists(&session);
-    if !options.tag.is_empty() && !existing && !binding_exists(config, &session)? {
+    let tracked = matches!(command_name.as_str(), "claude" | "codex" | "kimi")
+        && env::var("HGS_TRACKING").as_deref() != Ok("0");
+    let terminal_exists = session_exists(&session);
+    let creation = if options.new_only
+        && tracked
+        && !experimental
+        && options.resume_id.is_none()
+        && state::launch_identity::writer_enabled(config)
+    {
+        Some(
+            state::launch_identity::Layout::for_creation(&session, terminal_exists)
+                .map_err(|error| Error::new(1, error))?,
+        )
+    } else {
+        None
+    };
+    if options.require_creation && creation.is_none() {
+        return Err(Error::new(1, state::launch_identity::WRITER_CLOSED));
+    }
+    let existing = creation.is_none() && terminal_exists;
+    if creation.is_none()
+        && !options.tag.is_empty()
+        && !existing
+        && !binding_exists(config, &session)?
+    {
         if let Some(problem) = zerus_client_core::actions::tag_problem(&options.tag) {
             return Err(Error::new(1, problem));
         }
     }
-    if state::parent_link::claimed_launch() && (existing || binding_exists(config, &session)?) {
+    if creation.is_none()
+        && state::parent_link::claimed_launch()
+        && (existing || binding_exists(config, &session)?)
+    {
         return Err(Error::new(1, "--parent applies only to new sessions; use hgs parent adopt for an existing session"));
     }
-    if explicit_account
+    if creation.is_none()
+        && explicit_account
         && (existing || (!options.fresh && binding_exists(config, &session)?))
     {
         return Err(Error::new(1, "This session already has an account. Open it from Sessions, or choose a new session name."));
@@ -4413,7 +4459,7 @@ fn launch(
                 .map_err(|error| Error::new(1, error))?;
         }
     }
-    if options.new_only && (existing || binding_exists(config, &session)?) {
+    if creation.is_none() && options.new_only && (existing || binding_exists(config, &session)?) {
         return Err(Error::new(
             1,
             format!(
@@ -4426,7 +4472,7 @@ fn launch(
         && !explicit_account
         && options.resume_id.is_none()
         && !existing
-        && (options.fresh || !binding_exists(config, &session)?)
+        && (creation.is_some() || options.fresh || !binding_exists(config, &session)?)
     {
         options.account = crate::accounts::default_account(config, &command_name)?;
         if let Some(id) = &options.account {
@@ -4529,7 +4575,7 @@ fn launch(
         && !existing
         && !auto
         && options.resume_id.is_none()
-        && (options.fresh || !binding_exists(config, &session)?)
+        && (creation.is_some() || options.fresh || !binding_exists(config, &session)?)
         && ["codex", "claude", "kimi"].contains(&command_name.as_str()) {
         crate::accounts::apply_model_defaults(config, options.account.as_deref().unwrap_or(""), &command_name, &mut base)?;
     }
@@ -4590,7 +4636,8 @@ fn launch(
     environment.extend(account_environment);
     environment.extend(hint_environment);
     environment.extend(platform::gui_env());
-    if !options.fresh
+    if creation.is_none()
+        && !options.fresh
         && (requested_saved || (options.resume_id.is_none() && binding_exists(config, &session)?))
     {
         if !options.detached && !options.dry {
@@ -4613,8 +4660,6 @@ fn launch(
             Ok(rc)
         };
     }
-    let tracked = matches!(command_name.as_str(), "claude" | "codex" | "kimi")
-        && env::var("HGS_TRACKING").as_deref() != Ok("0");
     if experimental && !tracked {
         return Err(Error::new(
             1,
@@ -4622,16 +4667,39 @@ fn launch(
         ));
     }
     let allocation = tracked.then(state::launch_identity::Allocation::fresh);
-    let helper = if tracked && !options.dry {
+    if creation.is_some() && !options.dry {
+        state::launch_identity::helper::require_creation(&executable)
+            .map_err(|error| Error::new(1, error))?;
+    }
+    let helper = if creation.is_none() && tracked && !options.dry {
         Some(state::launch_identity::helper::Observed::probe(&executable))
     } else {
         None
     };
-    let count = match (&helper, &allocation) {
-        (Some(helper), Some(allocation)) => helper
-            .count(allocation.session(), allocation.run(), if auto { resume.len() } else { 0 })
-            .map_err(|error| Error::new(1, error))?,
-        _ => if auto { resume.len().to_string() } else { "0".into() },
+    let mut launch_terminal = session.clone();
+    let count = if let Some(layout) = creation {
+        let allocation = allocation.as_ref().expect("tracked creation allocation");
+        launch_terminal = layout
+            .terminal(&session, allocation)
+            .map_err(|error| Error::new(1, error))?;
+        layout.count(allocation)
+    } else {
+        match (&helper, &allocation) {
+            (Some(helper), Some(allocation)) => helper
+                .count(
+                    allocation.session(),
+                    allocation.run(),
+                    if auto { resume.len() } else { 0 },
+                )
+                .map_err(|error| Error::new(1, error))?,
+            _ => {
+                if auto {
+                    resume.len().to_string()
+                } else {
+                    "0".into()
+                }
+            }
+        }
     };
     // The Unix login shell is the pane's root process. On Windows PowerShell
     // runs under `--run` as well: the host starts every root process as a new
@@ -4662,7 +4730,7 @@ fn launch(
         words
     };
     let mut spec = LaunchSpec {
-        name: session.clone(),
+        name: launch_terminal.clone(),
         cwd: directory,
         env: environment,
         command,
@@ -4681,8 +4749,7 @@ fn launch(
     if tracked {
         spec.env.extend([
             format!("HGS_SESSION={session}"),
-            // A new session's terminal is its label (zerus-ucck P3b).
-            format!("HGS_TERMINAL_NAME={session}"),
+            format!("HGS_TERMINAL_NAME={launch_terminal}"),
             format!("HGS_AGENT={command_name}"),
             format!(
                 "HGS_ACCOUNT_ID={}",
@@ -4742,9 +4809,15 @@ fn launch(
     let start = Instant::now();
     let exit = terminal().launch(&spec)?;
     let rc = exit.code;
+    if creation == Some(state::launch_identity::Layout::Id) {
+        state::session_id::select(
+            &session,
+            allocation.as_ref().expect("tracked creation").session(),
+        );
+    }
     if !report_startup_failure(&session)
         && !exit.server_died
-        && !session_exists(&session)
+        && !session_exists(&launch_terminal)
         && start.elapsed().as_secs() < 3
     {
         eprintln!("hgs: session {session} ended immediately — command not found on this box? try --dry-run");

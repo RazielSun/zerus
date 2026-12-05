@@ -334,6 +334,7 @@ pub(super) struct Switch<'a> {
     pub project: &'a crate::swarm::SwitchProject,
     pub transfer: &'a switch::transfer::Prepared,
     pub restored: Option<&'a RestoredSource>,
+    pub creation: bool,
     pub archive_stage: Option<(&'a str, &'a session_action::Scope)>,
     #[cfg(target_os = "linux")]
     pub handoff: Option<(&'a mut switch::handoff::Handoff, &'a Value, &'a str)>,
@@ -386,12 +387,23 @@ fn start_in(
     // Read-only capability I/O stays outside the shared state writer. The
     // resulting mode is frozen for the original operation below.
     let executable = runner_executable()?;
-    let helper = if dry {
+    let creation = switch
+        .as_ref()
+        .map_or_else(launch_identity::writer_enabled_here, |switch| {
+            switch.creation
+        });
+    if creation && !dry {
+        launch_identity::helper::require_creation(&executable)?;
+    }
+    let helper = if dry || creation {
         None
     } else {
         Some(launch_identity::helper::Observed::probe(&executable))
     };
     let _guard = lock(None)?;
+    if creation && !launch_identity::writer_enabled_here() {
+        return Err(launch_identity::WRITER_CLOSED.into());
+    }
     let source = if archive_id.is_none() { Some(source::Selected::capture(name)?) } else { None };
     let record = if let Some(id) = archive_id {
         archive::read_archive(name, id)?
@@ -436,13 +448,17 @@ fn start_in(
         }
         None => record,
     };
-    // Live and saved sessions keep unique names; an archived session's name
-    // is free for a new one (names are labels, archives are found by ID).
-    let mut occupied: std::collections::BTreeSet<String> = snapshot.keys().cloned().collect();
-    for record in records()? {
-        occupied.insert(string(&record, "name").into());
-    }
-    let target = choose_name(name, tag, &occupied)?;
+    // Keep the requested label when its new identity can be published.
+    // Otherwise the legacy fork chooses a free suffix among live and saved rows.
+    let target = if creation {
+        choose_name(name, tag, &Default::default())?
+    } else {
+        let mut occupied: std::collections::BTreeSet<String> = snapshot.keys().cloned().collect();
+        for record in records()? {
+            occupied.insert(string(&record, "name").into());
+        }
+        choose_name(name, tag, &occupied)?
+    };
     if switch.as_ref().and_then(|switch| switch.archive_stage)
         .is_some_and(|(expected, _)| target != expected)
     {
@@ -453,10 +469,24 @@ fn start_in(
     let allocation=launch_identity::Allocation::fresh();
     let observe_startup = cfg!(target_os = "linux") && account.is_some()
         && archive_id.is_none() && record["agent"] == "codex";
-    let count = match &helper {
-        Some(helper) if observe_startup => helper.saved_count(allocation.session(), allocation.run())?,
-        Some(helper) => helper.count(allocation.session(), allocation.run(), 0)?,
-        None => "0".into(),
+    let (terminal, count) = if creation {
+        let layout =
+            launch_identity::Layout::for_creation(&target, snapshot.contains_key(&target))?;
+        let terminal = if layout == launch_identity::Layout::Id {
+            launch_identity::terminal_for_id(&target, &allocation, &snapshot)?
+        } else {
+            target.clone()
+        };
+        (terminal, layout.count(&allocation))
+    } else {
+        let count = match &helper {
+            Some(helper) if observe_startup => {
+                helper.saved_count(allocation.session(), allocation.run())?
+            }
+            Some(helper) => helper.count(allocation.session(), allocation.run(), 0)?,
+            None => "0".into(),
+        };
+        (target.clone(), count)
     };
     let agent = string(record, "agent").to_owned();
     // Check the saved recipe before the only operation that can create history.
@@ -482,8 +512,7 @@ fn start_in(
     let lineage = journal::fork_lineage(record);
     let mut environment = BTreeMap::from([
         ("HGS_SESSION", target.clone()),
-        // A fork's terminal is its own new label (zerus-ucck P3b).
-        ("HGS_TERMINAL_NAME", target.clone()),
+        ("HGS_TERMINAL_NAME", terminal.clone()),
         ("HGS_AGENT", agent.clone()),
         (
             "HGS_STATE_DIR",
@@ -524,16 +553,20 @@ fn start_in(
     if let Some(switch) = &switch {
         environment.insert(crate::swarm::SWITCH_PROJECT_ENV, switch.project.encode());
     }
-    environment.extend(helper.as_ref().map_or_else(
-        || allocation.environment(),
-        |helper| helper.environment(&allocation),
-    ));
+    environment.extend(if creation {
+        allocation.environment()
+    } else {
+        helper.as_ref().map_or_else(
+            || allocation.environment(),
+            |helper| helper.environment(&allocation),
+        )
+    });
     for key in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME"] {
         environment.insert(key, String::new());
     }
     environment.insert(home_var(&agent).map_err(kept)?, string(record, "agent_home").into());
     let spec = backend::LaunchSpec {
-        name: target.clone(),
+        name: terminal,
         cwd: string(record, "launch_dir").into(),
         env: environment
             .into_iter()

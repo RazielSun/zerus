@@ -140,6 +140,11 @@ fn durable_cuts_never_reissue_unknown_jobs_and_recovery_is_per_sid() {
         control(&format!("cut:{n}"));
     }
 }
+
+#[test]
+fn rename_admission_recovers_only_the_pinned_original_after_a_durable_cut() {
+    control("rename-runtime-cut");
+}
 #[test]
 fn conflicting_and_irregular_job_data_never_becomes_an_empty_before_image() {
     for case in [
@@ -289,6 +294,36 @@ fn fixture() {
     let writer = lock(None).unwrap();
     let until = Instant::now() + Duration::from_secs(15);
     let legacy = legacy_record_path(string(&data.original, "name"));
+    if case == "rename-runtime-cut" {
+        data.original["pid"] = json!(i32::MAX);
+        assert!(attempts::identities_gone(&data.original));
+        atomic(&legacy, &data.original.to_string()).unwrap();
+        let panes = Snapshot::new();
+        cut::arm(9);
+        let interrupted = for_rename(&writer, &data.original, &panes, None, until);
+        cut::disarm();
+        assert!(interrupted.is_err());
+        let bytes = fs::read(&legacy).unwrap();
+        let mut current = value(&bytes).unwrap();
+        assert!(blocked(&current));
+        assert!(storage::write(&mut current).is_err());
+        assert!(terminating::check_mutation(&current).is_err());
+        assert!(for_rename(&writer, &current, &panes, None, until).is_err());
+        let mut substituted = current.clone();
+        substituted["conversation_id"] = json!("another-conversation");
+        assert!(for_rename(&writer, &substituted, &panes, Some(&data.sid), until).is_err());
+        assert_eq!(fs::read(&legacy).unwrap(), bytes);
+        let after = for_rename(&writer, &current, &panes, Some(&data.sid), until).unwrap();
+        assert!(terminating::check_mutation(&after).is_ok());
+        data.check(&after);
+        let mut later = data.original.clone();
+        later["session_id"] = json!(uuid::Uuid::new_v4());
+        later["run_id"] = json!(uuid::Uuid::new_v4());
+        let error = storage::write(&mut later).unwrap_err();
+        assert!(error.contains("legacy input key is reserved"), "{error}");
+        assert!(!legacy.exists());
+        return;
+    }
     if case.starts_with("cid-") {
         let cid = match case.as_str() {
             "cid-missing" | "cid-race-missing-to-null" => None,

@@ -80,10 +80,30 @@ pub(crate) fn with_pinned_session_binding<T>(
     deadline: std::time::Instant,
     write: impl FnOnce(&Value) -> T,
 ) -> anyhow::Result<Pinned<T>> {
+    with_pinned_binding(name, None, run_id, conversation, deadline, write)
+}
+
+pub(crate) fn with_pinned_binding<T>(
+    name: &str,
+    session_id: Option<&str>,
+    run_id: &str,
+    conversation: &Value,
+    deadline: std::time::Instant,
+    write: impl FnOnce(&Value) -> T,
+) -> anyhow::Result<Pinned<T>> {
     let Some(_writer) = super::storage::writer_until(deadline).map_err(anyhow::Error::msg)? else {
         return Ok(Pinned::Busy);
     };
-    let (provider, path) = binding_location(name);
+    let (provider, path) = if let Some(id) = session_id {
+        let Some(path) = storage::id_record_path(id)
+            .filter(|_| provider_binding::Provider::named(name).is_none())
+        else {
+            return Ok(Pinned::Changed);
+        };
+        (None, path)
+    } else {
+        binding_location(name)
+    };
     let _provider = match provider {
         Some(provider) => {
             let lock = root().join(provider).join("bindings.lock");
@@ -98,7 +118,10 @@ pub(crate) fn with_pinned_session_binding<T>(
     let Ok(record) = binding_metadata(&path, name, provider) else {
         return Ok(Pinned::Changed);
     };
-    if string(&record, "run_id") != run_id || record["conversation_id"] != *conversation {
+    if session_id.is_some_and(|id| id != string(&record, "session_id"))
+        || string(&record, "run_id") != run_id
+        || record["conversation_id"] != *conversation
+    {
         return Ok(Pinned::Changed);
     }
     Ok(Pinned::Written(write(&record)))

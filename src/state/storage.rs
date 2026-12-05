@@ -274,6 +274,19 @@ pub(super) fn in_id_layout(record: &Value) -> bool {
     record["layout"] == "id"
 }
 
+pub(super) const TRANSFER_PENDING: &str = "The original session layout transition is unfinished; recover it by session ID before changing this session";
+
+pub(super) fn check_transfer(record: &Value) -> Result<()> {
+    #[cfg(unix)]
+    let blocked = owner_transfer::blocked(record);
+    #[cfg(not(unix))]
+    let blocked = record.get("layout_transition").is_some();
+    if blocked {
+        return Err(TRANSFER_PENDING.into());
+    }
+    Ok(())
+}
+
 /// Whether `record`, read from `sessions/<id>.json`, is that session's own
 /// record: it says it lives in the ID layout and carries that canonical ID.
 /// Every reader of the ID layout, native ones included, checks this first;
@@ -607,6 +620,7 @@ pub(super) fn current_of(record: &Value) -> Result<Option<Value>> {
 /// label's path, the ID index entry, and, for the ID layout, its label-index
 /// entry, which goes only after the record (the index stays a superset).
 pub(super) fn remove_record(record: &Value) -> Result<()> {
+    check_transfer(record)?;
     let path = own_path(record)?;
     if in_id_layout(record) {
         if path.exists() {
@@ -646,8 +660,15 @@ pub(super) fn own_path(record: &Value) -> Result<PathBuf> {
 
 pub(super) fn write(record: &mut Value) -> Result<()> {
     refuse_picker_io()?;
+    check_transfer(record)?;
     record["updated"] = json!(now());
     let (path, by_id) = write_path(record)?;
+    #[cfg(unix)]
+    if !by_id
+        && matches!(fs::symlink_metadata(&path), Err(error) if error.kind() == io::ErrorKind::NotFound)
+    {
+        native_domain::check_legacy_creation(string(record, "name"))?;
+    }
     atomic_record(&path, record)?;
     if by_id {
         // A session in the ID layout never writes at a label's path.
@@ -663,12 +684,10 @@ thread_local! {
     pub(super) static BEFORE_NEW_ID: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Dormant P3e primitive: publish a NEW, preallocated identity, never move or
+/// Publish a NEW, preallocated identity from the admitted creation recipe, never move or
 /// recreate a prior one. Caller retains the actual Root writer. Terminal IDs
 /// create and retain their Fresh input lock/kind before record publication.
-/// No production writer calls this until the complete fleet floor is enabled.
 /// An error is not a no-effect witness and must never re-mint a native request.
-#[allow(dead_code)]
 pub(super) fn publish_new_id(_writer: &Guard, record: &mut Value) -> Result<()> {
     use super::provider_binding::Provider;
     use super::repositories::directory::Directory;

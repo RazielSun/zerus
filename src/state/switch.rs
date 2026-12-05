@@ -221,16 +221,23 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
         Some(_) => fork::choose_name(name, Some(&tag), &Default::default())?,
         None => launched.clone(),
     };
-    if target == *name && request.keep {
+    let creation = request.keep && launch_identity::writer_enabled(&config);
+    if !creation && target == *name && request.keep {
         return Err(format!("{target}: the kept session already uses this name; choose another name"));
     }
-    if target != *name && (live()?.contains_key(&target) || storage::label_taken(&target)) {
-        return Err(format!("{target}: a live or saved session already uses this name; choose another name"));
+    if !creation
+        && target != *name
+        && (live()?.contains_key(&target) || storage::label_taken(&target))
+    {
+        return Err(format!(
+            "{target}: a live or saved session already uses this name; choose another name"
+        ));
     }
     let restored = {
         let _guard = lock(None)?;
         let current = read(name)?;
         original.check(&current)?;
+        storage::check_transfer(&current)?;
         // Resume can publish a terminal before its supervisor changes the
         // saved binding. Sample both under the same lock used to launch it.
         let snapshot = live()?;
@@ -254,8 +261,13 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
             }
             archivable(&current, live_pane)?;
         }
-        if target != *name && (snapshot.contains_key(&target) || storage::label_taken(&target)) {
-            return Err(format!("{target}: a live or saved session already uses this name; choose another name"));
+        if !creation
+            && target != *name
+            && (snapshot.contains_key(&target) || storage::label_taken(&target))
+        {
+            return Err(format!(
+                "{target}: a live or saved session already uses this name; choose another name"
+            ));
         }
         restored
     };
@@ -277,7 +289,8 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     } else {
         (tag, target.clone())
     };
-    let project_placement = crate::swarm::SwitchProject::capture(&config, name, &stage, &record);
+    let project_placement =
+        crate::swarm::SwitchProject::capture(&config, name, &stage, &record, creation);
     {
         let _guard = lock(None)?;
         let current = read(name)?;
@@ -297,7 +310,11 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
             string(&record, "run_id"),
             string(&record, "conversation_id"),
             fork::Switch {
-                account, project: &project_placement, transfer: prepared, restored: restored.as_ref(),
+                account,
+                project: &project_placement,
+                transfer: prepared,
+                restored: restored.as_ref(),
+                creation,
                 archive_stage: (!request.keep).then_some((stage.as_str(), &original)),
                 #[cfg(target_os = "linux")]
                 handoff: handoff.as_mut().map(|handoff| (handoff, &intent, target.as_str())),
@@ -329,6 +346,9 @@ pub(super) fn run(args: &[String], dry: bool) -> Result<i32> {
     let mut launch = Command::new(executable);
     // --new: a name held meanwhile refuses; it never attaches or resumes.
     launch.args([request.agent.as_str(), directory.as_str(), "--new", "-n", stage_tag.as_str()]);
+    if creation {
+        launch.arg("--require-session-creation-v1");
+    }
     launch.env(crate::swarm::SWITCH_PROJECT_ENV, project_placement.encode());
     if let Some(account) = &request.account {
         launch.args(["--account", account.as_str()]);
