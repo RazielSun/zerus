@@ -220,9 +220,10 @@ impl Checkpoint {
             && digest(&self.message_sha256)
             && id(&self.run_id)
             && id(&self.conversation_id)
-            && self.fresh_clear_id.as_deref().is_none_or(|id| {
-                self.kind == Kind::Send && canonical_uuid(id)
-            })
+            && self
+                .fresh_clear_id
+                .as_deref()
+                .is_none_or(|id| self.kind == Kind::Send && canonical_uuid(id))
             && self
                 .retry_of
                 .as_deref()

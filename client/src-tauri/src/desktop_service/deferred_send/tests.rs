@@ -65,6 +65,14 @@ fn vendored_files(at: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+fn frozen_path(path: &std::path::Path) -> std::path::PathBuf {
+    if path == std::path::Path::new("client/core/src/text.rs.vendored") {
+        std::path::PathBuf::from("client/core/src/text.rs")
+    } else {
+        path.to_path_buf()
+    }
+}
+
 fn frozen_verify(inputs: &[String]) -> Vec<String> {
     let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let snapshot = manifest.join("src/desktop_service/deferred_send/tests/previous-main-97faada3");
@@ -74,7 +82,7 @@ fn frozen_verify(inputs: &[String]) -> Vec<String> {
     vendored_files(&snapshot, &mut files);
     for file in files {
         let relative = file.strip_prefix(&snapshot).unwrap();
-        let destination = frozen.join(relative);
+        let destination = frozen.join(frozen_path(relative));
         std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
         std::fs::copy(file, destination).unwrap();
     }
@@ -358,12 +366,14 @@ fn previous_main_snapshot_matches_every_git_blob_and_uses_the_locked_base64() {
     vendored_files(&snapshot, &mut vendored);
     vendored.sort();
     let mut actual = vendored.iter().map(|path| {
-        path.strip_prefix(&snapshot).unwrap().components().map(|part| part.as_os_str().to_str().unwrap()).collect::<Vec<_>>().join("/")
+        frozen_path(path.strip_prefix(&snapshot).unwrap()).components()
+            .map(|part| part.as_os_str().to_str().unwrap()).collect::<Vec<_>>().join("/")
     }).collect::<Vec<_>>();
     actual.sort();
     assert_eq!(actual, expected);
     for original in &actual {
-        let bytes = std::fs::read(snapshot.join(original)).unwrap();
+        let vendored = if original == "client/core/src/text.rs" { "client/core/src/text.rs.vendored" } else { original };
+        let bytes = std::fs::read(snapshot.join(vendored)).unwrap();
         let blob = git(&["cat-file", "blob", &format!("{COMMIT}:{original}")]);
         assert_eq!(Sha256::digest(&bytes), Sha256::digest(&blob), "{original}");
     }
