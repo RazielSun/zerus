@@ -1436,3 +1436,41 @@ it("collapses a mirrored prompt in a detached inherited page", () => {
   expect(buildTranscript([], { inherited_history: [first, second], inherited_history_detached: true })
     .filter(item => item.kind === "user")).toHaveLength(1);
 });
+
+const inheritedProjection = (lane: string, rows: ActivityEvent[]) => {
+  if (lane === "watch") {
+    const provider_messages = rows.map(({ type, ...row }) => ({ ...row, type: "Inherited", inherited_type: type }));
+    return createTranscriptProjection().build([], { provider_messages });
+  }
+  return buildTranscript([], { inherited_history: rows, inherited_history_detached: lane === "detached" });
+};
+
+it.each(["settled", "watch", "detached"])("consumes both members of one inherited mirror pair in %s", lane => {
+  const first = { ...inheritedPrompt, at: 100, message_id: "msg_first" };
+  const copy = { ...inheritedPrompt, at: 100.004, message_id: "parent:420",
+    codex_client_id: "12800000-2000-4000-8000-000000000001" };
+  const second = { ...inheritedPrompt, at: 100.008, message_id: "msg_second" };
+  expect(inheritedProjection(lane, [first, copy, second]).filter(item => item.kind === "user").map(row => row.id))
+    .toEqual(["pcodex_transcript:parent:UserPromptSubmit:msg_first",
+      "pcodex_transcript:parent:UserPromptSubmit:msg_second"]);
+});
+
+it("retains distinct same-form inherited prompts around an intervening reply", () => {
+  const first = { ...inheritedPrompt, at: 100, message_id: "msg_first", source_offset: "parent:100",
+    codex_client_id: "12800000-2000-4000-8000-000000000001" };
+  const reply = { ...inheritedPrompt, type: "AgentMessage", at: 100.004, message_id: "parent-reply",
+    source_offset: "parent:200", detail: "Done" };
+  const second = { ...inheritedPrompt, at: 100.008, message_id: "parent:420", source_offset: "parent:420" };
+  expect(inheritedProjection("watch", [first, reply, second]).filter(item => item.kind !== "context").map(row => row.id))
+    .toEqual(["pcodex_transcript:parent:UserPromptSubmit:msg_first",
+      "pcodex_transcript:parent:AgentMessage:parent-reply",
+      "pcodex_transcript:parent:UserPromptSubmit:parent:420"]);
+});
+
+it("never collapses an alternating sequence of similar inherited prompts", () => {
+  const first = { ...inheritedPrompt, at: 100, message_id: "msg_first", detail: "Repeat one" };
+  const middle = { ...inheritedPrompt, at: 100.004, message_id: "parent:420", detail: "Repeat two" };
+  const second = { ...inheritedPrompt, at: 100.008, message_id: "msg_second", detail: "Repeat one" };
+  expect(inheritedProjection("watch", [first, middle, second]).filter(item => item.kind === "user"))
+    .toHaveLength(3);
+});

@@ -597,23 +597,22 @@ const PROVIDER_SOURCES = new Set(["codex_transcript", "claude_transcript", "kimi
 const MESSAGE_TYPES = new Set(["SessionCleared", "UserPromptSubmit", "UserPromptQueued", "UserMessage", "TurnStarted", "QuestionAnswered", "AgentMessage", "Stop"]);
 
 function foldInheritedPrompts(events: readonly ActivityEvent[]): readonly ActivityEvent[] {
-  const paired = new Set<number>(), copies = new Set<number>();
-  for (let index = 0; index < events.length; index++) {
+  const consumed = new Set<number>(), copies = new Set<number>();
+  for (let index = 1; index < events.length; index++) {
     const message = events[index];
-    if (message.type !== "UserPromptSubmit" || message.source !== "codex_transcript" || !message.inherited_from) continue;
-    const id = message.message_id ?? "", at = eventAt(message);
-    if (!id || at <= 0) continue;
-    const prior = events.findIndex((event, candidate) => {
-      const other = event.message_id ?? "", otherAt = eventAt(event);
-      return candidate < index && !paired.has(candidate) && event.type === message.type && event.source === message.source
-        && event.inherited_from === message.inherited_from
-        && event.conversation_id === message.conversation_id && event.detail === message.detail
-        && !!other && id.startsWith("msg_") !== other.startsWith("msg_")
-        && (!message.codex_client_id || !event.codex_client_id || message.codex_client_id === event.codex_client_id)
-        && otherAt > 0 && Math.abs(otherAt - at) <= 0.01;
-    });
-    if (prior >= 0) {
-      paired.add(prior);
+    if (consumed.has(index) || message.type !== "UserPromptSubmit" || message.source !== "codex_transcript" || !message.inherited_from) continue;
+    const id = message.message_id ?? "", at = eventAt(message), prior = index - 1;
+    if (!id || at <= 0 || consumed.has(prior)) continue;
+    const event = events[prior], other = event.message_id ?? "", otherAt = eventAt(event);
+    const matches = event.type === message.type && event.source === message.source
+      && event.inherited_from === message.inherited_from
+      && event.conversation_id === message.conversation_id && event.detail === message.detail
+      && !!other && id.startsWith("msg_") !== other.startsWith("msg_")
+      && (!message.codex_client_id || !event.codex_client_id || message.codex_client_id === event.codex_client_id)
+      && otherAt > 0 && Math.abs(otherAt - at) <= 0.01;
+    if (matches) {
+      consumed.add(prior);
+      consumed.add(index);
       copies.add(index);
     }
   }
