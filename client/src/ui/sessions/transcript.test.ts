@@ -1400,3 +1400,39 @@ it("moves the terminal acknowledgement without consuming independent equal nativ
   expect((hydrated[0] as ActivityItem).at).toBe((rows[0] as ActivityItem).at);
   expect(projection.build([native, copy, manual], scope)).toMatchObject([original, { id: "s1" }, { id: "s2" }]);
 });
+
+const inheritedPrompt: ActivityEvent = { type: "UserPromptSubmit", source: "codex_transcript",
+  inherited_from: "codex/example/parent", conversation_id: "parent", detail: "Repeat" };
+
+it("retains two inherited event forms with independent client identities", () => {
+  const first = { ...inheritedPrompt, message_id: "msg_first", at: 100,
+    codex_client_id: "12800000-2000-4000-8000-000000000001" };
+  const second = { ...inheritedPrompt, message_id: "parent:420", at: 100.004,
+    codex_client_id: "12800000-2000-4000-8000-000000000002" };
+  expect(buildTranscript([], { inherited_history: [first, second] }).filter(item => item.kind === "user"))
+    .toMatchObject([{ id: "pcodex_transcript:parent:UserPromptSubmit:msg_first" },
+      { id: "pcodex_transcript:parent:UserPromptSubmit:parent:420" }]);
+});
+
+it("retains inherited event forms without a usable occurrence time", () => {
+  const first = { ...inheritedPrompt, message_id: "msg_first", at: 0 };
+  const second = { ...inheritedPrompt, message_id: "parent:420", at: 0 };
+  expect(buildTranscript([], { inherited_history: [first, second] }).filter(item => item.kind === "user"))
+    .toHaveLength(2);
+});
+
+it("pairs a mirrored inherited prompt with only one event form", () => {
+  const first = { ...inheritedPrompt, message_id: "msg_first", at: 100 };
+  const second = { ...inheritedPrompt, message_id: "parent:420", at: 100.004 };
+  const third = { ...inheritedPrompt, message_id: "parent:421", at: 100.008 };
+  expect(buildTranscript([], { inherited_history: [first, second, third] }).filter(item => item.kind === "user"))
+    .toMatchObject([{ id: "pcodex_transcript:parent:UserPromptSubmit:msg_first" },
+      { id: "pcodex_transcript:parent:UserPromptSubmit:parent:421" }]);
+});
+
+it("collapses a mirrored prompt in a detached inherited page", () => {
+  const first = { ...inheritedPrompt, message_id: "msg_first", at: 100 };
+  const second = { ...inheritedPrompt, message_id: "parent:420", at: 100.004 };
+  expect(buildTranscript([], { inherited_history: [first, second], inherited_history_detached: true })
+    .filter(item => item.kind === "user")).toHaveLength(1);
+});

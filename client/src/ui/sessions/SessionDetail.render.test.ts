@@ -1408,6 +1408,51 @@ it("keeps one inherited Codex person row and the current message in page context
   expect(currentRow).toBeGreaterThan(fork);
 });
 
+it("keeps one Watch inherited prompt and places its current receipt in conversation order", async () => {
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(500);
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
+  onTestFinished(() => { height.mockRestore(); width.mockRestore(); });
+  const row = { ...fixtureRow("Forked Activity"), name: "codex/example/fork", agent: "codex" };
+  const request = uuid(99117);
+  const current: LocalMessage = {
+    id: request, text: "Current request", status: "sent", attachments: [], run_id: row.run_id!, conversation_id: row.conversation_id!,
+    submitted_at: 200, error: "", uncertain: false, message_id: null, submitted_text: null, source: null, voice: null,
+  };
+  let draft = { ...sessionComposer(row), available: true, unavailable_reason: "", can_send: true, local: [current] };
+  vi.mocked(bridge.composerOpen).mockImplementation(async session => session?.name === row.name ? draft : null);
+  await open(row);
+  const inherited = [
+    { type: "UserPromptSubmit", source: "codex_transcript", inherited_from: "codex/example/parent", conversation_id: "parent", message_id: "msg_parent", detail: "Parent prompt", at: 100 },
+    { type: "UserPromptSubmit", source: "codex_transcript", inherited_from: "codex/example/parent", conversation_id: "parent", message_id: "event-parent", detail: "Parent prompt", at: 100.001 },
+    { type: "AgentMessage", source: "codex_transcript", inherited_from: "codex/example/parent", conversation_id: "parent", message_id: "reply-parent", detail: "Parent reply", at: 101 },
+  ];
+  await vi.waitFor(() => expect(host.querySelector(`#item-local-${request}`)).not.toBeNull());
+  const scope = { run_id: row.run_id, conversation_id: row.conversation_id };
+  const receipt = { ...scope, type: "UserPromptSubmit", source: "hgs_delivery", seq: 10,
+    detail: current.text, message_id: request, at: 201 };
+  const reply = { ...scope, type: "AgentMessage", seq: 11, detail: "Child reply", at: 205 };
+  const provider_messages = inherited.map(({ type, ...event }) => ({ ...event, type: "Inherited", inherited_type: type }));
+  draft = { ...draft, local: [] };
+  const key = `run:${row.run_id}`;
+  receive({ ...emptyBatch(), composer: draft, activity: [
+    { computer: "", key, kind: "replace", payload: { events: [receipt, reply], cursor: 11 } },
+    { computer: "", key, kind: "state", payload: {
+      rev: 1, value: { ...scope, codex_inherited_history: true, provider_messages },
+    } },
+  ] });
+  await vi.waitFor(() => expect(host.textContent).toContain("Parent reply"));
+  const rows = [...host.querySelectorAll<HTMLElement>(".act-virtual-row")];
+  const rowId = (item: HTMLElement) => item.querySelector<HTMLElement>("[id]")?.id ?? item.id;
+  expect(rows.map(rowId)).toEqual([
+    "item-inherited-pcodex_transcript:parent:UserPromptSubmit:msg_parent",
+    "item-pcodex_transcript:parent:UserPromptSubmit:msg_parent",
+    "item-pcodex_transcript:parent:AgentMessage:reply-parent",
+    `item-forked-local-${request}`,
+    `item-local-${request}`,
+    "item-s11",
+  ]);
+});
+
 it.each(["en", "ru"] as const)("dismisses a past Kimi compaction notice without using a delivery action in %s", async (lang) => {
   transport.language = lang;
   const labels = lang === "ru" ? {

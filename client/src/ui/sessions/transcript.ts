@@ -596,17 +596,28 @@ export function mergeLocal(events: readonly ActivityEvent[], local: readonly Loc
 const PROVIDER_SOURCES = new Set(["codex_transcript", "claude_transcript", "kimi_wire"]);
 const MESSAGE_TYPES = new Set(["SessionCleared", "UserPromptSubmit", "UserPromptQueued", "UserMessage", "TurnStarted", "QuestionAnswered", "AgentMessage", "Stop"]);
 
-function inheritedPromptCopy(events: readonly ActivityEvent[], message: ActivityEvent): boolean {
-  if (message.type !== "UserPromptSubmit" || message.source !== "codex_transcript" || !message.inherited_from) return false;
-  const id = message.message_id ?? "";
-  return events.some(event => {
-    const other = event.message_id ?? "";
-    return event.type === message.type && event.source === message.source
-      && event.inherited_from === message.inherited_from
-      && event.conversation_id === message.conversation_id && event.detail === message.detail
-      && !!id && !!other && id.startsWith("msg_") !== other.startsWith("msg_")
-      && Math.abs((event.at ?? 0) - (message.at ?? 0)) <= 0.01;
-  });
+function foldInheritedPrompts(events: readonly ActivityEvent[]): readonly ActivityEvent[] {
+  const paired = new Set<number>(), copies = new Set<number>();
+  for (let index = 0; index < events.length; index++) {
+    const message = events[index];
+    if (message.type !== "UserPromptSubmit" || message.source !== "codex_transcript" || !message.inherited_from) continue;
+    const id = message.message_id ?? "", at = eventAt(message);
+    if (!id || at <= 0) continue;
+    const prior = events.findIndex((event, candidate) => {
+      const other = event.message_id ?? "", otherAt = eventAt(event);
+      return candidate < index && !paired.has(candidate) && event.type === message.type && event.source === message.source
+        && event.inherited_from === message.inherited_from
+        && event.conversation_id === message.conversation_id && event.detail === message.detail
+        && !!other && id.startsWith("msg_") !== other.startsWith("msg_")
+        && (!message.codex_client_id || !event.codex_client_id || message.codex_client_id === event.codex_client_id)
+        && otherAt > 0 && Math.abs(otherAt - at) <= 0.01;
+    });
+    if (prior >= 0) {
+      paired.add(prior);
+      copies.add(index);
+    }
+  }
+  return copies.size ? events.filter((_, index) => !copies.has(index)) : events;
 }
 
 /** The inspection keeps up to 100 main journal messages independently of its
@@ -624,9 +635,6 @@ export function mergeMessages(given: readonly ActivityEvent[], summary?: Record<
     const key = eventKey(message);
     const prior = known.get(key);
     if (prior === undefined) {
-      // Codex's event and response forms of one inherited prompt share text,
-      // thread and adjacent occurrence time despite their different native IDs.
-      if (inheritedPromptCopy(events, message)) return;
       known.set(key, events.length);
       events.push(message);
       changed = true;
@@ -869,6 +877,7 @@ function pingStop(events: readonly ActivityEvent[], from: number): number {
 
 /** Journal identity stays intact in the store; only rendered rows adopt a send's key. */
 function transcriptItems(events: readonly ActivityEvent[], summary?: Record<string, unknown>, context = false): TranscriptItem[] {
+  events = foldInheritedPrompts(events);
   const items: TranscriptItem[] = context ? recordedContext(summary) : [];
   // A fork's history from its sources (zerus-b4qk): each source's rows under
   // its own label, then a marker where this session's own activity begins.
@@ -1616,9 +1625,8 @@ export function createTranscriptProjection() {
         trimBindings();
         return groupCodexBusyActivity(items, verified, summary, scope, discarded);
       }
-      // Take provenance from the incoming history, before inserting any
-      // provider summaries, transport receipts, or locally projected rows.
-      const journalTimes = new Map(history.filter(event => opencodePromptId(event)
+      // Include inherited Watch rows in native occurrence-time provenance.
+      const journalTimes = new Map(provider.filter(event => opencodePromptId(event)
         || (eventAt(event) > 0 && !!event.inherited_from && PROVIDER_SOURCES.has(event.source ?? ""))
         || (Number.isSafeInteger(event.seq) && event.seq! > 0
           && (!event.source || event.source === "journal" || PROVIDER_SOURCES.has(event.source) || event.source === "dsh_native")))
