@@ -156,7 +156,7 @@ pub(crate) fn public_index_error(error: &anyhow::Error) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 fn gap(root: &Path) {
     let _ = gap_at(root, store::Index::Shared);
 }
