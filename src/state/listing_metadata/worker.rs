@@ -222,7 +222,7 @@ pub(in crate::state) fn entry() -> Result<i32> {
                     // it, leaving the first Certified step waiting on Shared.
                     let pending = publication_pending(&error);
                     if last_state != "unavailable" || !pending {
-                        gap_at(&root.path, index);
+                        let _ = gap_at(&root.path, index);
                         status(&root.path, index, "unavailable", &public_index_error(&error));
                     }
                     last_state = "unavailable".into();

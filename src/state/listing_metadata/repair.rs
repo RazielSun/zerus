@@ -863,7 +863,15 @@ impl Background {
                 Ok(changes) => changes,
                 Err(error) => {
                     store.db.execute("UPDATE meta SET ready=0 WHERE id=1", [])?;
-                    gap_at(&store.root.path, self.storage);
+                    let gap = publisher_trace::Gap::mark(
+                        &store.root.path,
+                        self.storage,
+                        publisher_trace::Phase::Repair,
+                        Some(&error),
+                    );
+                    if self.storage == store::Index::Shared {
+                        gap.record(&store.root.path, None);
+                    }
                     return Err(error);
                 }
             };
