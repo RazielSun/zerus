@@ -1,13 +1,43 @@
 use super::*;
 
 #[cfg(target_os = "linux")]
-use std::os::unix::net::UnixDatagram;
+use std::os::{
+    fd::AsRawFd,
+    unix::net::{SocketAddr, UnixDatagram},
+};
 
 #[cfg(target_os = "linux")]
-fn traced_fixture() -> (tempfile::TempDir, UnixDatagram) {
-    // Keep the address inside Linux's sockaddr_un limit even when TMPDIR is long.
-    let root = tempfile::tempdir_in("/tmp").unwrap();
-    enable(root.path());
+struct TracedRoot {
+    directory: tempfile::TempDir,
+    short_path: Option<(File, PathBuf)>,
+}
+
+#[cfg(target_os = "linux")]
+impl TracedRoot {
+    fn path(&self) -> &Path {
+        self.short_path
+            .as_ref()
+            .map_or(self.directory.path(), |(_, path)| path.as_path())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn traced_fixture() -> (TracedRoot, UnixDatagram) {
+    let directory = fixture();
+    let address = directory.path().join(publisher_trace::SOCKET_PATH);
+    // Keep the fixture on the requested filesystem even with a long TMPDIR.
+    // The test-owned descriptor keeps the short Linux address valid.
+    let short_path = if SocketAddr::from_pathname(address).is_err() {
+        let held = File::open(directory.path()).unwrap();
+        let path = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+        Some((held, path))
+    } else {
+        None
+    };
+    let root = TracedRoot {
+        directory,
+        short_path,
+    };
     let socket = UnixDatagram::bind(root.path().join(publisher_trace::SOCKET_PATH)).unwrap();
     socket.set_nonblocking(true).unwrap();
     (root, socket)
@@ -128,6 +158,34 @@ fn publisher_busy_past_the_deadline_marks_a_gap() {
             .unwrap(),
         0
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn publisher_gap_without_trace_listener_keeps_canonical_result() {
+    let root = fixture();
+    let path = path(root.path());
+    let value = record();
+    let _holder = Store::open(root.path()).unwrap();
+    let listing = root.path().join("listing-metadata");
+    let entries = || {
+        fs::read_dir(&listing)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let mut expected = entries();
+    expected.insert("coverage-lost.json".into());
+    let mut calls = 0;
+    write_at(root.path(), &path, &value, |publication| {
+        assert!(publication.is_none());
+        calls += 1;
+        storage::atomic_observed(&path, &value.to_string(), publication)
+    })
+    .unwrap();
+    assert_eq!(calls, 1);
+    assert_eq!(entries(), expected);
+    assert_eq!(fs::read_to_string(path).unwrap(), value.to_string());
 }
 
 #[cfg(target_os = "linux")]
