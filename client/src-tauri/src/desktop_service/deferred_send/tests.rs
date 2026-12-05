@@ -1,6 +1,8 @@
 use super::*;
 use zerus_client_core::operation_recovery::deferred_input::{self as checkpoint, Checkpoint};
 
+mod previous_main_97faada3;
+
 const SESSION: &str = "claude/private-send";
 const EPOCH: &str = "33333333-3333-4333-8333-333333333333";
 
@@ -228,31 +230,6 @@ fn a_retained_preinput_refusal_shows_its_reason_without_submission_or_replay_aut
     assert_eq!(settled(&r, &v.plan), None);
 }
 
-/// The previous main helper's strict v1 checkpoint shape, pinned before the
-/// local fresh-Clear marker existed. It intentionally rejects every new key.
-#[allow(dead_code)]
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PreviousV1Checkpoint {
-    version: u32,
-    kind: checkpoint::Kind,
-    request_id: String,
-    receipts: String,
-    draft_revision: u64,
-    message_sha256: String,
-    run_id: String,
-    conversation_id: String,
-    #[serde(default)]
-    question: Option<checkpoint::Question>,
-    #[serde(default)]
-    start: Option<checkpoint::Start>,
-    #[serde(default)]
-    retry_of: Option<String>,
-    consent: bool,
-    #[serde(default)]
-    send_request_id: Option<String>,
-}
-
 #[test]
 fn reviewer_v1_wire_omits_the_local_clear_marker_and_reloads_it() {
     let (mut checkpoint, stdin) = original("fresh send");
@@ -261,8 +238,16 @@ fn reviewer_v1_wire_omits_the_local_clear_marker_and_reloads_it() {
     let mut unmarked = checkpoint.clone();
     unmarked.fresh_clear_id = None;
     assert_eq!(offered.checkpoint, serde_json::to_string(&unmarked).unwrap());
-    let previous: PreviousV1Checkpoint = serde_json::from_str(&offered.checkpoint).unwrap();
-    assert_eq!(previous.request_id, checkpoint.request_id);
+    let offered_bytes = serde_json::to_vec(&offered).unwrap();
+    let verified = previous_main_97faada3::verify_offered(&offered_bytes).unwrap();
+    assert_eq!(verified.plan.request_id, checkpoint.request_id);
+    assert_eq!(verified.intent.request_id, checkpoint.request_id);
+    assert_eq!(verified.binding.request_id, checkpoint.request_id);
+    assert!(verified.plan.fingerprint().is_some());
+    let mut leaked = offered.clone();
+    leaked.checkpoint = serde_json::to_string(&checkpoint).unwrap();
+    let leaked_bytes = serde_json::to_vec(&leaked).unwrap();
+    assert_eq!(previous_main_97faada3::verify_offered(&leaked_bytes).err(), Some("invalid_deferred_send_checkpoint"));
 
     let root = tempfile::tempdir().unwrap();
     let store = zerus_client_core::drafts::DraftStore::open(root.path().join("drafts"));
