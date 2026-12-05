@@ -1423,7 +1423,8 @@ it("retains inherited event forms without a usable occurrence time", () => {
 
 it("pairs a mirrored inherited prompt with only one event form", () => {
   const first = { ...inheritedPrompt, message_id: "msg_first", at: 100 };
-  const second = { ...inheritedPrompt, message_id: "parent:420", at: 100.004 };
+  const second = { ...inheritedPrompt, message_id: "parent:420", at: 100.004,
+    codex_client_id: "12800000-2000-4000-8000-000000000001" };
   const third = { ...inheritedPrompt, message_id: "parent:421", at: 100.008 };
   expect(buildTranscript([], { inherited_history: [first, second, third] }).filter(item => item.kind === "user"))
     .toMatchObject([{ id: "pcodex_transcript:parent:UserPromptSubmit:msg_first" },
@@ -1473,4 +1474,24 @@ it("never collapses an alternating sequence of similar inherited prompts", () =>
   const second = { ...inheritedPrompt, at: 100.008, message_id: "msg_second", detail: "Repeat one" };
   expect(inheritedProjection("watch", [first, middle, second]).filter(item => item.kind === "user"))
     .toHaveLength(3);
+});
+
+it.each(["settled", "watch", "detached"])("retains three independent same-text responses in %s", lane => {
+  const first = { ...inheritedPrompt, at: 100, message_id: "msg_first", source_offset: "parent:100" };
+  const second = { ...inheritedPrompt, at: 100.004, message_id: "parent:420", source_offset: "parent:420" };
+  const third = { ...inheritedPrompt, at: 100.008, message_id: "msg_third", source_offset: "parent:720" };
+  expect(inheritedProjection(lane, [first, second, third]).filter(item => item.kind === "user").map(row => row.id))
+    .toEqual(["msg_first", "parent:420", "msg_third"]
+      .map(id => `pcodex_transcript:parent:UserPromptSubmit:${id}`));
+});
+
+it.each(["settled", "watch", "detached"])("folds only the proven mirror between independent responses in %s", lane => {
+  const first = { ...inheritedPrompt, at: 100, message_id: "parent:100", source_offset: "parent:100" };
+  const response = { ...inheritedPrompt, at: 100.002, message_id: "msg_second", source_offset: "parent:220" };
+  const event = { ...inheritedPrompt, at: 100.004, message_id: "parent:420", source_offset: "parent:420",
+    codex_client_id: "12800000-2000-4000-8000-000000000001" };
+  const third = { ...inheritedPrompt, at: 100.008, message_id: "msg_third", source_offset: "parent:720" };
+  expect(inheritedProjection(lane, [first, response, event, third]).filter(item => item.kind === "user").map(row => row.id))
+    .toEqual(["parent:100", "msg_second", "msg_third"]
+      .map(id => `pcodex_transcript:parent:UserPromptSubmit:${id}`));
 });
