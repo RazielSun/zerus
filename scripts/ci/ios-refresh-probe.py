@@ -54,11 +54,14 @@ def main() -> int:
         video = subprocess.Popen(["xcrun", "simctl", "io", identifier, "recordVideo", "--codec=h264", "--force",
                                   str(evidence / "probe.mp4")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            run("launch", ["xcrun", "simctl", "launch", identifier, BUNDLE,
-                           "-zerus-demo", "-zerus-open", "0", "-zerus-refresh-probe"], 60)
+            # `simctl launch` can stay attached well past the app's start on a cold runner; the probe's own result
+            # file is the readiness signal, so the launcher only writes to files and is reaped afterwards.
+            with open(evidence / "launch.stdout", "w") as out, open(evidence / "launch.stderr", "w") as err:
+                launcher = subprocess.Popen(["xcrun", "simctl", "launch", "--terminate-running-process", identifier, BUNDLE,
+                                             "-zerus-demo", "-zerus-open", "0", "-zerus-refresh-probe"], stdout=out, stderr=err)
             container = Path(run("container", ["xcrun", "simctl", "get_app_container", identifier, BUNDLE, "data"]).strip())
             target = container / "Documents" / RESULT
-            deadline = time.monotonic() + 90
+            deadline = time.monotonic() + 300
             shot = 0
             while time.monotonic() < deadline and not target.exists():
                 time.sleep(2)
@@ -69,6 +72,11 @@ def main() -> int:
             run("screenshot-final", ["xcrun", "simctl", "io", identifier, "screenshot", evidence / "screen-final.png"], 30, False)
             if target.exists():
                 result = json.loads(target.read_text())
+            try:
+                print(f"launch: exit {launcher.wait(5)}", flush=True)
+            except subprocess.TimeoutExpired:
+                launcher.kill()
+                print("launch: still attached, stopped", flush=True)
         finally:
             video.send_signal(signal.SIGINT)
             try:
@@ -88,7 +96,7 @@ def main() -> int:
             for key in ("stable", "reading_away_from_end", "replays", "verified_drops", "content_passes", "drift_points"):
                 stream.write(f"| {key} | {result.get(key)} |\n")
     if result is None:
-        print("::error::The probe wrote no result within 90 seconds.")
+        print("::error::The probe wrote no result within 300 seconds.")
         return 1
     if not result.get("valid"):
         print("::error::The probe could not place a reader away from the end of the preview conversation.")
