@@ -136,7 +136,7 @@ fn put_meta(db: &Connection, key: &str, value: &str) -> Result<()> {
     .map(drop)
     .map_err(Into::into)
 }
-fn schema(db: &Connection) -> Result<()> {
+fn schema(db: &Connection) -> IndexResult<()> {
     sql(db.execute_batch("PRAGMA temp_store=MEMORY;
         CREATE TABLE IF NOT EXISTS catalog_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS archive_rows(id TEXT PRIMARY KEY,name TEXT NOT NULL,run TEXT NOT NULL,conversation TEXT NOT NULL,at REAL NOT NULL,search TEXT NOT NULL,stamp TEXT NOT NULL,seen TEXT NOT NULL);
@@ -783,9 +783,9 @@ pub(super) struct Builder {
 impl Builder {
     #[cfg(all(test, unix))]
     pub(super) fn new(until: Instant) -> Result<Self> {
-        Self::with_root(Arc::new(RootPin::capture()?), until)
+        Ok(Self::with_root(Arc::new(RootPin::capture()?), until)?)
     }
-    fn with_root(state: Arc<RootPin>, until: Instant) -> Result<Self> {
+    fn with_root(state: Arc<RootPin>, until: Instant) -> IndexResult<Self> {
         let db = open_in(Arc::clone(&state), true, until)?;
         let data_version = sql(db.query_row("PRAGMA data_version", [], |row| row.get(0)))?;
         Ok(Self {
@@ -1176,6 +1176,20 @@ fn worker_inner(team: bool, budget: Duration) -> Result<i32> {
         }
         Ok(None)
     };
+    let open_builder = || {
+        let retry_until = until.min(Instant::now() + PAGE_BUDGET);
+        loop {
+            match Builder::with_root(Arc::clone(&state), until) {
+                // Ordinary background startup can wait for an archive writer
+                // to finish without holding the canonical writer lock.
+                Err(error)
+                    if !team
+                        && error.contended()
+                        && listing_metadata::wait_for_publication(retry_until) => {}
+                result => return result,
+            }
+        }
+    };
     let mut builder = {
         let _writer = writer()?;
         #[cfg(all(test, unix))]
@@ -1184,7 +1198,7 @@ fn worker_inner(team: bool, budget: Duration) -> Result<i32> {
                 hook();
             }
         });
-        Builder::with_root(Arc::clone(&state), until)?
+        open_builder()?
     };
     #[cfg(all(test, unix))]
     AFTER_BUILDER_OPEN.with(|slot| {
@@ -1209,7 +1223,7 @@ fn worker_inner(team: bool, budget: Duration) -> Result<i32> {
                 if restarts >= 8 {
                     return Ok(1);
                 }
-                builder = Builder::with_root(Arc::clone(&state), until)?;
+                builder = open_builder()?;
             }
         }
     }
