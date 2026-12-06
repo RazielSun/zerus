@@ -1131,6 +1131,33 @@ pub(super) fn composer_empty(agent: &str, screen: &str, cursor_x: usize, cursor_
     composer_empty_for_model(agent, screen, cursor_x, cursor_y, None)
 }
 
+/// Codex draws a full-width rule above and below the composer when its theme
+/// does not shade the input. Adjacent, matching rules enclose only the empty
+/// placeholder, so the status area can wrap or disappear independently.
+fn codex_empty_between_rules(above: &str, prompt: &str, below: &str) -> bool {
+    const PLACEHOLDER: &str = "Ask Codex to do anything";
+    let rule_width = |row| {
+        let cells = styled_cells(row, &mut TerminalStyle::default());
+        cells.iter().all(|(ch, cell)| *ch == '─' && !cell.background && !cell.inverse && !cell.dim)
+            .then_some(cells.len())
+    };
+    let Some(width) = rule_width(above) else { return false; };
+    // Codex leaves two cells at the left of the textarea and one at the right.
+    let available = width.saturating_sub(3);
+    if available < "Ask Codex".len() || rule_width(below) != Some(width) {
+        return false;
+    }
+    let cells = styled_cells(prompt, &mut TerminalStyle::default());
+    let [(marker, style), (' ', _), text @ ..] = cells.as_slice() else { return false; };
+    if !matches!(marker, '›' | '»') || style.dim || style.inverse
+        || text.iter().any(|(ch, cell)| cell.inverse || (!ch.is_whitespace() && !cell.dim))
+    {
+        return false;
+    }
+    let visible: String = text.iter().map(|(ch, _)| ch).collect();
+    visible.trim_end() == PLACEHOLDER[..available.min(PLACEHOLDER.len())].trim_end()
+}
+
 // A local model has no GPT prefix. Accept its native footer only when the
 // model/effort label matches this exact session's confirmed or launch model.
 fn codex_model_footer(footer: &str, model: Option<&str>) -> bool {
@@ -1157,10 +1184,10 @@ fn codex_status_row(plain: &str, model: Option<&str>) -> bool {
 fn codex_warning_footer(row: &str) -> bool {
     let plain: String = styled_row(row).iter().map(|(ch, _)| ch).collect();
     let Some(rest) = plain.trim().strip_prefix("⚠ ") else { return false; };
-    let Some((count, tail)) = rest.split_once(' ') else { return false; };
+    let (count, tail) = rest.split_once(' ').unwrap_or((rest, ""));
     !count.is_empty() && count.len() <= 9 && count.bytes().all(|ch| ch.is_ascii_digit())
         && count.parse::<u32>().is_ok_and(|value| value > 0)
-        && matches!(tail, "warning · f2 to view" | "warnings · f2 to view")
+        && matches!(tail, "" | "warning · f2 to view" | "warnings · f2 to view" | "· f2")
 }
 
 // The live goal indicator uses a compact descending duration, e.g. 0s or 11h 51m.
@@ -1189,6 +1216,7 @@ fn codex_shortcuts_footer(plain: &str) -> bool {
     }
     let Some(tail) = [
         "← for agents · ? for shortcuts",
+        "← for agents",
         "enter/esc latest · ? shortcuts",
     ]
     .iter()
@@ -1308,9 +1336,7 @@ pub(super) fn codex_wrapped_empty(
     }
     let last = rows.len() - 1;
     let shortcuts = &rows[last].0;
-    if !shortcuts
-        .trim_start()
-        .starts_with("← for agents · ? for shortcuts")
+    if !shortcuts.trim_start().starts_with("← for agents")
         || !codex_shortcuts_footer(shortcuts)
         || !rows[first..].iter().all(|r| r.1)
     {
@@ -1372,7 +1398,9 @@ pub(super) fn codex_wrapped_empty(
         .or_else(|| {
             // A named thread can wrap its title after a complete model/cwd row.
             // The title is decoration, never an identity or input-authority source.
-            if model.is_none() || last - first != 2 || !rows[first..last].iter().all(|row| row.2) {
+            if model.is_none() || last - first != 2 || !rows[first..last].iter().all(|row| row.2)
+                || !shortcuts.trim_start().starts_with("← for agents · ? for shortcuts")
+            {
                 return None;
             }
             std::iter::once(cwd)
@@ -1439,6 +1467,11 @@ fn composer_empty_for_model(agent: &str, screen: &str, cursor_x: usize, cursor_y
         .unwrap_or("");
     if !prompt_empty(agent, row, previous, screen, cursor_x) {
         return false;
+    }
+    if agent == "codex" && lines.get(cursor_y + 1).is_some_and(|below| {
+        codex_empty_between_rules(previous, row, below)
+    }) {
+        return true;
     }
     let prompt_cells = styled_row(row);
     let placeholder = prompt_cells
@@ -4090,10 +4123,44 @@ mod tests {
         ));
     }
     #[test]
+    fn codex_bordered_composer_proves_its_own_input_boundary() {
+        let frame = |width: usize, input: &str, status: &str| {
+            let rule = "─".repeat(width);
+            format!("\x1b[38;2;128;128;128m{rule}\n\x1b[1m\x1b[39m›\x1b[0m {input}\n\x1b[38;2;128;128;128m{rule}\n{status}")
+        };
+        let full = "\x1b[2mAsk Codex to do anything\x1b[0m";
+        let clipped = "\x1b[2mAsk Codex\x1b[0m";
+        let status = "  ~/project with\n  spaces\n  ← for agents       ⚠ 2 · f2";
+        assert!(composer_empty("codex", &frame(40, full, status), 2, 1));
+        assert!(composer_empty("codex", &frame(40, full, ""), 2, 1));
+        assert!(composer_empty("codex", &frame(12, clipped, "  ⚠ 2"), 2, 1));
+        assert!(!composer_empty("codex", &frame(40, clipped, status), 2, 1));
+        assert!(!composer_empty("codex", &frame(40, full, status), 3, 1));
+        for input in [
+            "Ask Codex to do anything",
+            "\x1b[2mResume paused goal?\x1b[0m",
+            "\x1b[2;7mAsk Codex to do anything\x1b[0m",
+            "\x1b[2mAsk Codex to do anything\x1b[0m\n  retained draft",
+        ] {
+            assert!(!composer_empty("codex", &frame(40, input, status), 2, 1), "{input:?}");
+        }
+        let rules = frame(40, full, status);
+        for changed in [
+            rules.replacen(&"─".repeat(40), &"─".repeat(39), 1),
+            rules.replace("\n\x1b[1m", "\n[Image #1]\n\x1b[1m"),
+            rules.replace("\x1b[1m\x1b[39m›", "\x1b[2m\x1b[39m›"),
+        ] {
+            for y in [1, 2] {
+                assert!(!composer_empty("codex", &changed, 2, y), "{changed:?}");
+            }
+        }
+    }
+
+    #[test]
     fn codex_0167_agents_shortcuts_footer_preserves_the_empty_composer_boundary() {
         let screen = "\n\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m\n\n  GPT-6.1-Sol default · /fixture\n  ← for agents · ? for shortcuts                  ⚠ 4 warnings · f2 to view";
         assert!(composer_empty("codex", screen, 2, 1));
-        for footer in ["← for agents · ? for shortcuts", "← for agents · ? for shortcuts   ⚠ 1 warning · f2 to view", "? for shortcuts"] {
+        for footer in ["← for agents · ? for shortcuts", "← for agents · ? for shortcuts   ⚠ 1 warning · f2 to view", "? for shortcuts", "← for agents", "← for agents   ⚠ 2 · f2", "← for agents   ⚠ 2"] {
             assert!(composer_empty("codex", &screen.replace("← for agents · ? for shortcuts                  ⚠ 4 warnings · f2 to view", footer), 2, 1));
         }
         for footer in ["← for agents · ? for shortcuts draft", "← for agents · ? for shortcuts ⚠ 4 warnings · f2 to view draft", "← for agents · ? for shortcuts ⚠ 0 warnings · f2 to view", "← for agents · ? for shortcuts ⚠ 4 warnings · enter to approve", "← for agents · ? for shortcuts\n  more input", "← for agents · Approve command?"] {

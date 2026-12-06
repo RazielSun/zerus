@@ -1038,6 +1038,17 @@ class NativeCodexStartup(StartupFixture):
         self.launch()
         self.deliver_first()
 
+    def test_first_native_turn_after_terminal_resize(self):
+        config = self.native_home / 'config.toml'
+        config.write_text(config.read_text() + '\n[tui]\nstatus_line=["current-dir"]\n')
+        self.launch()
+        self.until('Native composer before resizing', lambda: 'Ask Codex' in self.screen())
+        target = '=' + self.name + ':'
+        self.t('resize-window', '-t', target, '-x', '28', '-y', '12')
+        self.until('Native composer at its new height', lambda: len(self.screen().splitlines()) == 12
+                   and 'Ask Codex' in self.screen())
+        self.deliver_first()
+
     def test_explicit_native_hook_trust_then_first_turn(self):
         self.launch(trust=True)
         card = self.until('The native hook trust choice must stay explicit', lambda: next(
