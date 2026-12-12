@@ -51,13 +51,19 @@ it("warns with every offline machine name in its accessible tooltip, without exp
   expect(calls.retry).not.toHaveBeenCalled();
 });
 
-it("keeps the existing explicit Retry, suppresses its duplicate service action, and follows reconnection", () => {
+it("offers an icon-only Retry, suppresses its duplicate service action, and follows reconnection", () => {
   machines([["", "ended"]]); const host = mount();
-  const retry = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Retry now")!;
+  const retry = host.querySelector<HTMLButtonElement>('button[aria-label="Retry now"]')!;
+  expect(retry.title).toBe("Retry now");
+  expect(retry.textContent).toBe("");
+  expect(retry.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
   retry.click(); expect(calls.retry).toHaveBeenCalledTimes(1); expect(calls.page).not.toHaveBeenCalled();
   desktopService.apply({ ...healthy(), connected: false });
-  expect([...host.querySelectorAll("button")].some((b) => b.textContent === "Retry now")).toBe(false);
+  expect(host.querySelectorAll("button")).toHaveLength(1);
+  desktopService.apply(healthy());
+  expect(host.querySelector(".machines-retry")).not.toBeNull();
   machines([["", "live"]]);
+  expect(host.querySelectorAll("button")).toHaveLength(1);
   expect(host.querySelector(".machines-status")?.classList.contains("warn")).toBe(false);
   expect(host.querySelector(".machines-status")?.textContent).toBe("1/1");
 });
