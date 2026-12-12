@@ -1,3 +1,4 @@
+import { countBlocks } from "./countBlocks";
 import { batch, createMemo, createSignal, untrack } from "solid-js";
 import { createStore } from "solid-js/store";
 import { catalog, computerConnected, orderedRows } from "./catalog";
@@ -219,9 +220,9 @@ export function listedByFilter(s: Session, f: StateFilter): boolean {
   return (f === "attention" || f === "active") && s.state !== "archived" && s.key === selectedKey() && s.key === readSelectionKey();
 }
 
-export const counts = createMemo(() => {
+const countParts = createMemo(() => countBlocks(orderedRows(), (rows) => {
   let all = 0, active = 0, attention = 0, working = 0, paused = 0;
-  for (const s of orderedRows()) {
+  for (const s of rows) {
     all++;
     const connected = computerConnected(s.computer);
     const workingNow = isWorking(s, connected);
@@ -231,7 +232,8 @@ export const counts = createMemo(() => {
     if (s.status === "paused") paused++;
   }
   return { all, active, attention, working, paused };
-});
+}));
+export const counts = createMemo(() => countParts()());
 
 export const STATUS_LABEL: Record<Status, string> = {
   attention: trNoop("Needs attention"),

@@ -618,7 +618,7 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
 export const { catalog, activityTarget, revision, applyBatch, onReplaced, setDraftKeys, hasDraftKey, plainRows, plainComputers, sessionRowId, gitInterests } = createCatalog(appMarks, applyMachines);
 
 /** Rows in display order. */
-export const orderedRows = () => catalog.order.map((id) => catalog.rows[id]).filter(Boolean);
+export const orderedRows = createMemo(() => catalog.order.map((id) => catalog.rows[id]).filter(Boolean));
 
 /** A computer whose stream is down shows its rows as last known. */
 export function computerOffline(computer: ComputerId): boolean {

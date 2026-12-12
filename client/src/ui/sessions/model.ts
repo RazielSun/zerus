@@ -1,3 +1,4 @@
+import { countBlocks } from "../../store/countBlocks";
 import { groupRows, type Row } from "./group-rows";
 import { teams } from "../../store/teams";
 import { agentTeamIndex, agentTeamProjects } from "./agent-teams";
@@ -84,7 +85,6 @@ export const membersByGroup = createMemo(() => groupMembers(catalog.order, catal
  * count counts. The machine scope is part of `scoped`.
  */
 export const inStateTab = (s: Session, f: StateFilter) => listedByFilter(s, f) && scoped()(s, projectOf(s));
-const matchesLiveFilters = (s: Session, f: StateFilter, q: string) => inStateTab(s, f) && sessionMatchesSearch(s, q);
 
 /** Whether the filters list an owner once its collapsed project is revealed. */
 export function listedSessionIgnoringCollapse(id: string): boolean {
@@ -123,32 +123,60 @@ export const parentKeyOf = createMemo(() => parentIndex(orderedRows(), (computer
 export const [hiddenFormerParentKey, setHiddenFormerParentKey] = createSignal<string>();
 
 /** The live list's inputs: the filters, grouping and row state the list reads. */
-function listScope() {
+function listScope(byProject = false) {
   const f = stateFilter();
   const q = search().trim();
   const hosts = machineFilter();
-  const visible = (s: Session) => matchesLiveFilters(s, f, q);
   const agentTeams = agentTeamIndex(teams.available(), teams.listed(), teams.team(), orderedRows(), (s) => machineCards[s.computer]?.machine_id);
+  // Team placement can depend on the project selection. Ordinary groups
+  // are independent and can be filtered after their cards have been built.
+  const independent = byProject && !agentTeams.size && grouping().loaded && grouping().headers.length > 1;
+  const projects = independent ? [] : projectFilter();
+  const matches = compileScopes({ machines: hosts, projects, accounts: accountFilter(), folder: folderFilter() });
+  const visible = (s: Session) => listedByFilter(s, f) && matches(s, projectOf(s)) && sessionMatchesSearch(s, q);
   return {
-    agentTeams, grouping: grouping(), members: agentTeamProjects(membersByGroup(), agentTeams, visible, projectFilter()), visible, online, projects: projectFilter(),
+    independent, agentTeams, grouping: grouping(), members: agentTeamProjects(membersByGroup(), agentTeams, visible, projects), visible, online, projects,
     connected: (s: Session) => computerConnected(s.computer),
     expanded: (k: string) => !!expandedChildren[k], compact: (k: string) => !!compactRows[k], filter: f, hosts, query: q,
     accounts: accountFilter(), folder: folderFilter(),
     includeCompleted: flag("workspace/showCompletedSubagents"),
     selected: { key: selectedKey(), subagent: subagentOpen(), conversation: selected()?.conversationId },
-    roster: (s: Session) => rosterFor(s, s.key === selectedKey() ? followedFor(s.key).value : undefined),
+    roster: (s: Session) => s.key === selectedKey() ? rosterFor(s, followedFor(s.key).value) : s.subagents ?? [],
     childDraft: (s: Session, child: { id: string }) => hasDraftKey(`${s.computer}\n${s.name}\n${s.conversationId ?? ""}\n${child.id}`),
     parentKey: parentKeyOf(), projectOf: (key: string) => groups[key]?.group, teamCollapsed, teamExpanded, favorite,
     containers: true, hiddenFormerParentKey: hiddenFormerParentKey(), machineOf: (s: Session) => machineCards[s.computer]?.machine_id,
   };
 }
 
-export const listRows = createMemo<Row[]>(() => {
-  if (stateFilter() === "archived") return archiveRows();
-  const scope = listScope();
-  const out = groupRows(scope);
-  return withCreations(out, scope);
+// Own one computation per project so changing selection can reuse the
+// ordered cards, including their parent chains and child rows.
+const sections = createMemo(() => {
+  if (stateFilter() === "archived") return undefined;
+  const scope = listScope(true);
+  const input = { ...scope, headerCounts: countBlocks };
+  if (!scope.independent) return { scope, single: createMemo(() => groupRows(input)) };
+  const groups = scope.grouping.headers.map(header => {
+    const rows = createMemo(() => groupRows({ ...input, grouping: { ...scope.grouping, headers: [header] }, forceHeader: true }));
+    const summary = createMemo(() => countBlocks(rows(), part => summarize(part, online)));
+    return { id: header.id, rows, summary };
+  });
+  return { scope, groups };
 });
+
+const visibleList = createMemo(() => {
+  const model = sections();
+  if (!model) return { rows: archiveRows() };
+  if (model.single) return { rows: withCreations(model.single(), model.scope) };
+  const projects = projectFilter();
+  const wanted = new Set(projects);
+  const groups = wanted.size ? model.groups.filter(group => wanted.has(group.id)) : model.groups;
+  const out: Row[] = [];
+  for (const group of groups) for (const row of group.rows()) out.push(row);
+  const rows = withCreations(out, { ...model.scope, projects });
+  // An adopted creation can temporarily add a card outside the filters.
+  return { rows, groups: rows === out ? groups : undefined };
+});
+export const listRows = createMemo(() => visibleList().rows);
 
 /**
  * The live list's rows with every project and parent team open: the logical
@@ -176,29 +204,80 @@ export function summarize(rows: readonly Row[], up: (s: Session) => boolean) {
   return { shown, working, attention };
 }
 
-export const shownSummary = createMemo(() => summarize(listRows(), online));
+const summaryParts = createMemo(() => {
+  const { rows, groups } = visibleList();
+  if (!groups) return countBlocks(rows, part => summarize(part, online));
+  return createMemo(() => {
+    const total = { shown: 0, working: 0, attention: 0 };
+    for (const group of groups) {
+      const part = group.summary()();
+      total.shown += part.shown;
+      total.working += part.working;
+      total.attention += part.attention;
+    }
+    return total;
+  });
+});
+export const shownSummary = createMemo(() => summaryParts()());
 
-/**
- * Each state tab's count: the rows it lists before the text search, as
- * inStateTab composes them (the scope, then listedByFilter), with the scope
- * read once per row.
- */
-export const filterCounts = createMemo(() => {
+// A project filter selects existing totals. Its own picker still counts every
+// project, while the two other pickers follow the project selection.
+const otherScopes = createMemo(() => ({
+  machines: machineFilter(), projects: [], accounts: accountFilter(), folder: folderFilter(),
+}));
+const matchesOtherScopes = createMemo(() => compileScopes(otherScopes()));
+function tabCounts(rows: readonly Session[]) {
   let all = 0, active = 0, attention = 0, working = 0, paused = 0;
-  const inScope = scoped();
-  for (const s of orderedRows()) {
-    if (!inScope(s, projectOf(s))) continue;
-    if (listedByFilter(s, "all")) all++;
+  const inScope = matchesOtherScopes();
+  for (const s of rows) {
+    if (!inScope(s, "")) continue;
+    all++;
     if (listedByFilter(s, "active")) active++;
     if (listedByFilter(s, "attention")) attention++;
-    if (listedByFilter(s, "all") && isWorking(s, online(s))) working++;
+    if (isWorking(s, online(s))) working++;
     if (listedByFilter(s, "paused")) paused++;
   }
   return { all, active, attention, working, paused };
+}
+
+const perProject = createMemo(() => Array.from(membersByGroup(), ([id, rows]) => ({
+  id,
+  tabs: countBlocks(rows, tabCounts),
+  choices: createMemo(() => scopeCounts(rows, () => id, otherScopes(), s => listedByFilter(s, stateFilter()))),
+})));
+const selectedProjects = createMemo(() => new Set(projectFilter()));
+
+export const filterCounts = createMemo(() => {
+  const wanted = selectedProjects();
+  const total = { all: 0, active: 0, attention: 0, working: 0, paused: 0 };
+  for (const group of perProject()) {
+    if (wanted.size && !wanted.has(group.id)) continue;
+    const part = group.tabs();
+    total.all += part.all;
+    total.active += part.active;
+    total.attention += part.attention;
+    total.working += part.working;
+    total.paused += part.paused;
+  }
+  return total;
 });
 
-export const pickerCounts = createMemo(() => scopeCounts(stateFilter() === "archived" ? archive.rows() : orderedRows(), projectOf, scopes(),
-  (s) => stateFilter() === "archived" ? archive.includes((s as { archivedAt?: number }).archivedAt ?? 0) : listedByFilter(s, stateFilter())));
+export const pickerCounts = createMemo(() => {
+  if (stateFilter() === "archived") {
+    return scopeCounts(archive.rows(), projectOf, scopes(), s => archive.includes((s as { archivedAt?: number }).archivedAt ?? 0));
+  }
+  const wanted = selectedProjects();
+  const machine = new Map<string, number>(), project = new Map<string, number>(), account = new Map<string, number>();
+  for (const group of perProject()) {
+    const part = group.choices();
+    const count = part.project.get(group.id);
+    if (count) project.set(group.id, count);
+    if (wanted.size && !wanted.has(group.id)) continue;
+    for (const [key, value] of part.machine) machine.set(key, (machine.get(key) ?? 0) + value);
+    for (const [key, value] of part.account) account.set(key, (account.get(key) ?? 0) + value);
+  }
+  return { machine, project, account };
+});
 
 /** Machines with their session counts, in first-seen order (the machine filter's choices). */
 export const machineChoices = createMemo(() => {

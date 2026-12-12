@@ -95,3 +95,26 @@ it("keeps the last folder answer while another folder is checked, without detach
   scan(observer.takeRecords()); observer.disconnect();
   expect(detached || !page.isConnected).toBe(false);
 });
+
+it("bounds the mounted list and reaches all 5,000 projects in catalog order", async () => {
+  const many = Array.from({ length: 5000 }, (_, i) => ({
+    ...project, id: `catalog-${i}`, name: `Project ${i}`, folders: [], is_default: !i,
+  }));
+  setProjectsPage(view(many));
+  const host = document.createElement("div"); document.body.append(host);
+  dispose = render(() => createComponent(ProjectsScreen, {}), host);
+  await flush();
+  const options = () => host.querySelectorAll<HTMLElement>(".proj-list [role=option]");
+  const next = () => host.querySelector<HTMLButtonElement>(".proj-pages button:last-child")!;
+  expect(options()).toHaveLength(200);
+  expect(options()[0].getAttribute("aria-setsize")).toBe("5000");
+  for (let i = 1; i < 25; ++i) next().click();
+  expect(next().disabled).toBe(true);
+  expect(options()[199].dataset.id).toBe("catalog-4999");
+  expect(options()[0].getAttribute("aria-selected")).toBe("true");
+  host.querySelector<HTMLButtonElement>(".proj-pages button:first-child")!.click();
+  expect(options()[0].dataset.id).toBe("catalog-4600");
+  setProjectsPage(view(many.slice(0, 501)));
+  await flush();
+  expect(options()[0].dataset.id).toBe("catalog-0");
+});
