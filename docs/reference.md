@@ -8493,6 +8493,9 @@ Monthly quota, billing and sign-in failures still require manual action.
 **Session usage limit** is separate from a temporary rate limit. Its default mode,
 **Wait for reset**, schedules a continuation at the provider's reset time, using
 the failure's date and reported timezone. The toolbar shows that reset time.
+Claude Code's Z.AI Coding Plan HTTP 429 error with code `1308` uses its full
+reset date and time in UTC+08:00, regardless of the computer's timezone. The
+worker waits through the displayed second because Z.AI's error omits milliseconds.
 If the deadline is unknown, ambiguous or was already reached when the turn failed, recovery needs attention
 instead of starting short retries. **Retry on a schedule** uses the same delay
 syntax as other classes: `300, 0` retries about every five minutes until stopped,
