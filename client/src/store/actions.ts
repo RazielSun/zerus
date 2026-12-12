@@ -63,7 +63,7 @@ export function createActions(
   notificationMarks: Pick<Marks, "currentNotificationRow" | "applyNotifications" | "notificationRevisionOf"> = appMarks,
   /** Where notices show: the window's bus for the app, a private one in tests. */
   bus: NoticeBus = createNoticeBus(),
-  cleanupReport?: (out: Extract<Outcome, { outcome: "done" }>, row: ActionRow) => void,
+  cleanupReport?: (out: Extract<Outcome, { outcome: "done" }>, row: ActionRow, prompt: boolean) => void,
   delayEnd?: EndDriver,
 ) {
   /** The write in flight per session (its kind), and whether an interrupt is. */
@@ -122,12 +122,11 @@ export function createActions(
   }
 
   /** The worktree lines of an Archive or Terminate (Qt's worktreeCleanupFinished), shown also during a selection batch. */
-  function reportCleanup(out: Outcome, row: ActionRow) {
+  function reportCleanup(out: Outcome, row: ActionRow, prompt = true) {
     if (out.outcome !== "done" || !out.cleanup) return;
     const cleanup = out.cleanup;
-    if (cleanup.status === "removed") notify("info", tr("Worktree removed automatically. The branch and archived conversation are kept."));
-    else if (cleanup.status === "kept" || cleanup.status === "unconfirmed") {
-      if (cleanupReport) cleanupReport(out, row);
+    if (cleanup.status === "kept" || cleanup.status === "unconfirmed") {
+      if (cleanupReport) cleanupReport(out, row, prompt);
       else notify("warn", tr("Working folder kept for review."), false, sessionNoticeKey(row.computer, row.name), tr("Session archived"));
     }
   }
@@ -175,7 +174,7 @@ export function createActions(
     }
     if (!options.delay && action.kind !== "interrupt" && updating(target.computer, target.name)) return failed("busy");
     const { out, busy } = await call(target, action, options.cleanupId, options.delay);
-    if (!busy) { if (options.quiet) reportCleanup(out, row); else report(action, out, row, !!options.cleanupId, options.noticeKey); }
+    if (!busy) { if (options.quiet) reportCleanup(out, row, false); else report(action, out, row, !!options.cleanupId, options.noticeKey); }
     return out;
   }
 
@@ -518,7 +517,7 @@ export function bindSearchActionRow(lookup: (key: string) => Session | undefined
 export function bindArchivedRows(lookup: (key: string) => Session | undefined) { archivedRow = lookup; }
 
 const app = createActions(withArchived(appCatalog, (key) => archivedRow(key) ?? searchRow(key)), (computer) => !computerOffline(computer), () => selection(), appMarks, appBus,
-  (out, row) => { void import("./cleanupNotices").then((m) => m.reportCleanup(out, row)).catch(() => {
+  (out, row, prompt) => { void import("./cleanupNotices").then((m) => m.reportCleanup(out, row, prompt)).catch(() => {
     appBus.notify("warn", tr("Working folder kept for review."), false, sessionNoticeKey(row.computer, row.name), tr("Session archived"));
   }); }, async (row, action, execute, current, remove, cleanupId) => {
     const { endActions } = await import("./endActions");
