@@ -243,6 +243,7 @@ pub(crate) fn consultation_notice(consultation: &Consultation, caller: &Value, a
             "requester_name": requester_name,
             "requester_reference": consultation.requester_reference.clone(),
             "advisor_name": consultation.advisor_name.clone(),
+            "advisor_reference": consultation.advisor_reference.clone(),
             "advisor_agent": consultation.advisor_agent.clone(),
             "advisor_account": consultation.advisor_account.clone(),
             "checkpoint": consultation.checkpoint.clone(),
@@ -314,7 +315,8 @@ fn assignment_notice(run: &str, previous: Option<&Binding>, next: Option<&Bindin
     json!({"type":"Notification","source":"zerus_advisor","origin":"task_notification",
         "message_id":format!("advisor-setting-{}", uuid::Uuid::new_v4()), "at":now_secs(),
         "agent_id":"", "run_id":run,"detail":detail,
-        "advisor_assignment":{"change":change,"advisor_name":name}})
+        "advisor_assignment":{"change":change,"advisor_name":name,
+            "advisor_reference":next.or(previous).map(|bound| &bound.advisor.reference)}})
 }
 
 pub(super) fn started_context(config: &Config, who: &Actor, out: &Value) -> Option<String> {
@@ -1681,6 +1683,7 @@ mod tests {
             Some(consultation.requester_reference.as_str())
         );
         assert_eq!(advisor["advisor_name"].as_str(), Some(consultation.advisor_name.as_str()));
+        assert_eq!(advisor["advisor_reference"].as_str(), Some(consultation.advisor_reference.as_str()));
         assert_eq!(advisor["advisor_agent"].as_str(), Some("codex"));
         assert_eq!(advisor["advisor_account"].as_str(), Some("advisor@example.invalid"));
         assert_eq!(notice["source"].as_str(), Some("zerus_advisor"));

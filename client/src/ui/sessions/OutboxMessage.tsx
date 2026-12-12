@@ -37,6 +37,14 @@ export function DeliveryHeader(props: { item: ActivityItem } | { outbox: OutboxI
     return it.outbox?.state === "waiting" && !it.outbox.target_changed && !it.outbox.blockedBy
       ? tr("Waiting for the agent to become ready") : transport;
   };
+  const delivery = () => {
+    const queue = it.outbox;
+    if (queue?.state === "failed") return "failed";
+    if (queue?.state === "unknown" || queue?.blockedBy || queue?.target_changed || it.local?.uncertain || it.receiptUnconfirmed) return "unknown";
+    if (it.local?.error) return "failed";
+    if (queue || it.inbox || it.receiptQueued) return "waiting";
+    return it.receipt || it.local?.stampHint ? "sent" : "waiting";
+  };
   let stamp: HTMLSpanElement | undefined;
   statusMotion(() => stamp, label);
   return <>
@@ -48,11 +56,12 @@ export function DeliveryHeader(props: { item: ActivityItem } | { outbox: OutboxI
       </time>
     }</Show>
     <Show when={label()}>{(text) =>
-      <span ref={stamp} class={it.receipt ? "act-receipt" : "act-stamp"} title={hint()}
+      <span ref={stamp} data-delivery={delivery()} data-undelivered={it.inbox?.state === "not_delivered" || undefined} class={it.receipt ? "act-receipt" : "act-stamp"} title={hint()}
         classList={{ failed: it.outbox?.state === "unknown" || it.outbox?.state === "failed" || !!it.local?.error || !!it.local?.uncertain,
           sent: !!it.local?.stampHint }}>
+        <Icon name={delivery() === "failed" ? "circle-alert" : delivery() === "unknown" ? "circle-question-mark"
+          : delivery() === "sent" ? "check" : "clock"} size={11} />
         <span class="ell">{text()}</span>
-        <Show when={it.receipt && !it.receiptUnconfirmed}><Icon name="check" size={11} /></Show>
       </span>
     }</Show>
   </>;

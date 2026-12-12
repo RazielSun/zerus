@@ -3,6 +3,10 @@ use super::{creation_clone::Scope, digest};
 use serde::{Deserialize, Serialize};
 use zerus_desktop_migration::canonical_uuid;
 
+fn identity(id: &str) -> bool {
+    canonical_uuid(id) && id != uuid::Uuid::nil().to_string()
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Intent {
@@ -16,14 +20,18 @@ pub struct Intent {
 
 impl Intent {
     pub fn valid(&self) -> bool {
+        self.session.starts_with("codex/") && self.valid_person_input()
+    }
+
+    /// The window requests this separately from an Advisor-only admission.
+    pub fn valid_person_input(&self) -> bool {
         self.scope.valid()
-            && canonical_uuid(&self.request_id)
-            && self.request_id != uuid::Uuid::nil().to_string()
-            && self.session.starts_with("codex/")
+            && identity(&self.request_id)
+            && (self.session.starts_with("codex/") || self.session.starts_with("claude/"))
             && self.session.len() <= 512
             && !self.session.chars().any(char::is_control)
-            && canonical_uuid(&self.run_id)
-            && canonical_uuid(&self.conversation_id)
+            && identity(&self.run_id)
+            && identity(&self.conversation_id)
             && digest(&self.input_sha256)
     }
 }

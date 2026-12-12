@@ -818,7 +818,7 @@ export function mergeRoutes(events: readonly ActivityEvent[], routes: readonly R
   const out: DisplayEvent[] = events.slice();
   for (const route of [...routes].sort((a, b) => a.at - b.at)) {
     const line: RouteLine = { requestId: route.requestId, role: route.role, child: route.child.name, reference: route.child.reference,
-      parent: route.parent.name, preview: route.question.preview, ...(route.outcome ? { outcome: route.outcome } : {}) };
+      parent: route.parent.name, parentId: route.parent.sessionId, childId: route.child.sessionId, preview: route.question.preview, ...(route.outcome ? { outcome: route.outcome } : {}) };
     const event: DisplayEvent = { type: "QuestionRoute", at: route.at, activity_display_key: `route-${route.requestId}`, [ROUTE]: line };
     const text = route.text;
     const folds = text === undefined ? [] : out.flatMap((e, i) => !routeOf(e) && e.type !== "LocalMessage" && e.source !== "hgs_voice"
@@ -883,7 +883,7 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
     const id = typeof e.activity_display_key === "string" ? e.activity_display_key : eventKey(e);
     if (e.inherited_from !== source) {
       inherit();
-      if (e.inherited_from) items.push({ id: `inherited-${id}`, kind: "context", at: "", body: tr("Inherited from %1: the history this fork began from", e.inherited_from) });
+      if (e.inherited_from) items.push({ id: `inherited-${id}`, kind: "context", at: "", mentions: [{ name: e.inherited_from }], body: tr("Inherited from %1: the history this fork began from", e.inherited_from) });
       else if (source) items.push({ id: `forked-${id}`, kind: "context", at: "", body: tr("Forked here: this session's own activity continues below") });
       source = e.inherited_from;
       marked = items.length;
@@ -898,7 +898,7 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
     }
     const route = routeOf(e);
     if (route) {
-      items.push({ id, kind: "receipt", at, sender: route.outcome === "not_sent" ? tr("Question not sent to %1", route.parent.split("/").at(-1) ?? route.parent) : route.outcome === "uncertain" ? tr("Question delivery to %1 uncertain", route.parent.split("/").at(-1) ?? route.parent) : route.role === "child" ? tr("Question sent to the parent session") : tr("Question from a child session"), route });
+      items.push({ id, kind: "receipt", at, tone: route.outcome === "not_sent" ? "error" : route.outcome === "uncertain" ? "review" : "peer", sender: route.outcome === "not_sent" ? tr("Question not sent to %1", route.parent.split("/").at(-1) ?? route.parent) : route.outcome === "uncertain" ? tr("Question delivery to %1 uncertain", route.parent.split("/").at(-1) ?? route.parent) : route.role === "child" ? tr("Question sent to the parent session") : tr("Question from a child session"), route });
       i++; continue;
     }
     if (warm) {
@@ -924,7 +924,7 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
       i++; continue;
     }
     if (openCodeCompaction(e)) {
-      items.push({ id, kind: "report", at, title: eventTitle(e.type), body: e.detail });
+      items.push({ id, kind: "report", at, tone: e.type === "CompactFailure" ? "error" : "quiet", title: eventTitle(e.type), body: e.detail });
       i++; continue;
     }
     if (e.type === "AgentThinking") {
@@ -934,7 +934,8 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
     if (role === "notice") {
       const child = e.child_policy_advisory?.child?.name;
       if (e.type === "Notification" && e.source === "zerus_child_policy" && typeof child === "string" && child) {
-        items.push({ id, kind: "system", at, sender: tr("Child provider refusal"),
+        items.push({ id, kind: "system", at, tone: "error", sender: tr("Child provider refusal"),
+          mentions: [{ name: child, sessionId: e.child_policy_advisory?.child.session_id, conversation: e.child_policy_advisory?.child.conversation_id }],
           body: tr("The provider blocked a request in %1.", child) });
         i++; continue;
       }
@@ -944,7 +945,7 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
         const body = assignment.change === "assigned" ? tr("Assigned %1", name)
           : assignment.change === "changed" ? tr("Changed to %1", name)
           : tr("Removed advisor %1", name);
-        items.push({ id, kind: "system", at, sender: tr("Advisor"), body });
+        items.push({ id, kind: "system", at, tone: "peer", mentions: [{ name, reference: assignment.advisor_reference }], sender: tr("Advisor"), body });
         i++; continue;
       }
       const advisor = e.advisor_consultation;
@@ -957,7 +958,9 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
           typeof advisor.requester_name === "string" && advisor.requester_name
             ? tr("Requested by %1", advisor.requester_name)
             : undefined;
-        items.push({ id, kind: "system", at, sender: tr("Advisor consultation"),
+        items.push({ id, kind: "system", at, tone: "peer", sender: tr("Advisor consultation"),
+          mentions: [{ name: advisor.advisor_name, reference: advisor.advisor_reference },
+            ...(requester ? [{ name: advisor.requester_name, reference: advisor.requester_reference }] : [])],
           body: [
             `${advisorOutcomeLabel(advisor.outcome)} — ${tr("with %1 (%2)", advisor.advisor_name, advisor.advisor_agent)}`,
             ...(requester ? [requester] : []),
@@ -967,8 +970,10 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
         i++; continue;
       }
       const report = typeof e.report === "string" ? e.report : "";
-      if (e.origin === "subagent_report") items.push({ id, kind: "report", at, title: preview(e.detail) || tr("Subagent report"), body: report || e.detail, sender: e.sender || undefined });
-      else items.push({ id, kind: "system", at, sender: e.origin === "peer_message" ? tr("Message from %1", e.sender ?? tr("another session")) : tr("Background task"), body: report || e.detail });
+      const mentions = typeof e.sender === "string" && e.sender ? [{ name: e.sender, reference: e.sender_reference }] : undefined;
+      if (e.origin === "subagent_report") items.push({ id, kind: "report", at, tone: "peer", mentions, title: preview(e.detail) || tr("Subagent report"), body: report || e.detail, sender: e.sender || undefined });
+      else if (e.origin === "peer_message") items.push({ id, kind: "system", at, tone: "peer", mentions, mentionsInHeader: true, sender: tr("Message from %1", e.sender ?? tr("another session")), body: report || e.detail });
+      else items.push({ id, kind: "system", at, sender: tr("Background task"), body: report || e.detail });
       i++; continue;
     }
     if (role === "user" && e.source === "hgs_voice") {
@@ -985,6 +990,7 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
       let receipt: string | undefined;
       let receiptHint: string | undefined;
       let receiptUnconfirmed = false;
+      let receiptQueued = false;
       let inbox: InboxItem | undefined;
       let displayTime = at;
       // OpenCode reports its inbox: a waiting message is queued, and after
@@ -1014,6 +1020,7 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
           const next = events[j];
           if ((next.type === "UserPromptSubmit" || next.type === "TurnStarted") && next.detail === e.detail) accepted = true;
         }
+        receiptQueued = !accepted;
         receipt = accepted ? tr("Sent") : tr("Queued at this time");
       }
       // An answer to a question card, or a message holding Codex replies (ActivityView.cpp:1036-1038).
@@ -1022,7 +1029,7 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
       const label = role !== "user" ? undefined : e.type === "UserPromptQueued" ? tr("You (queued)")
         : e.type === "QuestionAnswered" || replies ? tr("You (answer)") : undefined;
       items.push({ id, kind: role === "user" ? "user" : "agent", at: displayTime, body: role === "user" ? ownMessageText(e) : e.detail ?? "",
-        ...(role === "user" ? { bodyTruncated: ownMessageTruncated(e) } : {}),
+        ...(role === "user" ? { bodyTruncated: ownMessageTruncated(e) } : {}), ...(receiptQueued && { receiptQueued }),
         echoBody: typeof e.attachment_echo === "string" ? e.attachment_echo : undefined,
         attachments: attachments(e), receipt, ...(receiptHint ? { receiptHint } : {}), label, replies, ...(receiptUnconfirmed ? { receiptUnconfirmed } : {}), ...(inbox ? { inbox } : {}) });
       i++; continue;
@@ -1044,7 +1051,7 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
     const toolEvents = group.map(toolEvent);
     const shownTools = tools.slice(0, 3).join(", ") + (tools.length > 3 ? " …" : "");
     if (group.length === 1) {
-      items.push({ id, kind: "tool", at: timeText(last.at), title: `${eventTitle(e.type)}${e.tool ? ` / ${e.tool}` : ""}`, body: preview(e.detail), events: toolEvents, warn: attention(e) });
+      items.push({ id, kind: "tool", at: timeText(last.at), title: `${eventTitle(e.type)}${e.tool ? ` / ${e.tool}` : ""}`, body: preview(e.detail), events: toolEvents, warn: attention(e), tone: e.type === "PermissionRequest" ? "review" : e.type === "PostToolUseFailure" || e.type === "StopFailure" ? "error" : "quiet" });
     } else {
       const running = group.filter(event => event.type === "ToolProgress").length;
       const count = calls === 1 ? tr("1 tool call") : tr("%1 tool calls", calls);

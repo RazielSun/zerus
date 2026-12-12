@@ -113,7 +113,10 @@ pub(crate) fn marked_pending(
     (mark.session == string(record, "name")
         && mark.run_id == string(record, "run_id")
         && mark.conversation_id == conversation
-        && mark.input_sha256 == string(&receipt, "digest"))
+        && mark.input_sha256 == string(&receipt, "digest")
+        && receipt["sender"].is_null()
+        && receipt["origin"].is_null()
+        && receipt["submitted_at"].as_f64().is_some_and(|at| at * 1000.0 >= mark.at as f64))
     .then(|| (request.to_owned(), receipt, mark))
 }
 
@@ -220,10 +223,9 @@ pub(super) fn decide(
 /// writer saw Claude's own typed user row of the message and recorded that
 /// row's `promptId` in the receipt (`native_input`); the hook's `prompt_id`
 /// must be exactly that. No fresh text-and-time match is made at use. A
-/// queue entry, which no recorded consumer joins to a turn, witnesses
-/// nothing; neither does a Codex or Kimi send, whose sender records no native
-/// input identity: those sends still work, but grant nothing. Until then a
-/// bound turn grants nothing; a send left uncertain never does.
+/// Codex send must have observed a new native turn at Enter, with exactly
+/// the ID the prompt hook bound. Appending to an existing turn, entering a
+/// queue, or accepting input without a native identity grants nothing.
 pub(crate) fn delivered(record: &Value, receipt: &Value, native: &Value) -> bool {
     if receipt["status"] != "submitted" || native.is_null() {
         return false;
@@ -233,6 +235,11 @@ pub(crate) fn delivered(record: &Value, receipt: &Value, native: &Value) -> bool
             receipt["native"] == "transcript"
                 && receipt["native_input"]["prompt_id"].as_str().is_some()
                 && receipt["native_input"]["prompt_id"] == *native
+        }
+        "codex" => {
+            receipt["transport"] == "terminal"
+                && receipt["codex_terminal_turn_id"] == *native
+                && native.as_str().is_some_and(|turn| !turn.is_empty())
         }
         _ => false,
     }
@@ -554,13 +561,32 @@ mod tests {
             &receipt("submitted", json!("transcript"), witnessed.clone()),
             &Value::Null
         ));
-        // Codex and Kimi senders witness no native input: no grant.
+        // A Claude witness cannot establish delivery for another provider.
         for agent in ["codex", "kimi", "opencode"] {
             assert!(!delivered(
                 &json!({"agent": agent}),
                 &receipt("submitted", json!("transcript"), witnessed.clone()),
                 &bound
             ));
+        }
+    }
+
+    #[test]
+    fn codex_delivery_requires_the_new_terminal_turn_seen_by_send_and_hook() {
+        let record = json!({"agent":"codex"});
+        let native = json!("turn-7");
+        let receipt = json!({"status":"submitted","transport":"terminal","codex_terminal_turn_id":native});
+        assert!(delivered(&record, &receipt, &native));
+        assert!(!delivered(&record, &receipt, &json!("turn-8")));
+        for (key, value) in [
+            ("transport", json!("codex_queue")),
+            ("status", json!("in_progress")),
+            ("status", json!("uncertain")),
+            ("codex_terminal_turn_id", Value::Null),
+        ] {
+            let mut other = receipt.clone();
+            other[key] = value;
+            assert!(!delivered(&record, &other, &native));
         }
     }
 

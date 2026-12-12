@@ -1225,6 +1225,12 @@ fn serve(config: &Config, location: Location, background_mode: bool) -> Result<(
                                     ),
                                 }
                             }
+                            (Some(authority), _) if authority.operation() == "person_composer_input" => {
+                                match authority.into_request(&mut frontend_order) {
+                                    Ok(permit) => person_mark::register(&location, &mut store, &epoch, permit),
+                                    Err(_) => frontend_refused(hello.request.as_ref(), "frontend_identity_expired"),
+                                }
+                            }
                             (Some(authority), _) if authority.operation() == "advisor_composer_input" => {
                                 match authority.into_request(&mut frontend_order) {
                                     Ok(permit) => advisor_input::register(&location, &mut store, &epoch, permit),
@@ -1590,6 +1596,7 @@ fn serve(config: &Config, location: Location, background_mode: bool) -> Result<(
                                         | "task_message_input_release"
                                         | "deferred_send"
                                         | "advisor_composer_input"
+                                        | "person_composer_input"
                                         | "deferred_answer"
                                         | "compact_to_send"
                                         | "session_resume"
