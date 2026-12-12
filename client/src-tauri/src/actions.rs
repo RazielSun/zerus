@@ -1462,7 +1462,7 @@ pub(crate) async fn dispatch_composer_as(
         request_id,
         move |hgs, inv, read| {
             if let (Some(service), Some(id), Some(stdin)) = (&service, &inv.request_id, &inv.stdin) {
-                crate::desktop_service::deferred_send::advisor_input(Some(service.clone()), &original, id, stdin);
+                crate::desktop_service::deferred_send::composer_input(Some(service.clone()), &original, id, stdin);
             }
             match read {
                 Some(read) => read.run(hgs, inv),
@@ -1511,7 +1511,7 @@ pub(crate) async fn dispatch_outbox_as(
                 return zerus_client_core::Exit::StartFailed("Guarded Send changed.".into());
             }
             if let Some(stdin) = &inv.stdin {
-                crate::desktop_service::deferred_send::advisor_input(service.clone(), &composer_target, &request, stdin);
+                crate::desktop_service::deferred_send::composer_input(service.clone(), &composer_target, &request, stdin);
             }
             let admission = admission.clone();
             let unoffered = Arc::clone(&unoffered);

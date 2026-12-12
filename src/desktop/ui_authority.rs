@@ -724,6 +724,7 @@ impl Validated {
                     | Request::TaskMessageInputRelease { .. }
                     | Request::DeferredSend { .. }
                     | Request::AdvisorComposerInput { .. }
+                    | Request::PersonComposerInput { .. }
                     | Request::VerifiedSend { .. }
                     | Request::DeferredAnswer { .. }
                     | Request::TeamPersonDecide { .. }
@@ -768,6 +769,13 @@ impl Validated {
         self.check()?;
         let Request::DeferredSend { intent } = self.0 else {
             anyhow::bail!("not a deferred send");
+        };
+        Ok(*intent)
+    }
+    pub(super) fn person_composer_input(self) -> Result<zerus_client_core::desktop::advisor_input::Intent> {
+        self.check()?;
+        let Request::PersonComposerInput { intent } = self.0 else {
+            anyhow::bail!("expected a person composer input");
         };
         Ok(*intent)
     }
@@ -1778,7 +1786,7 @@ fn validate(
             "deferred send does not match the native service frontend"
         );
     }
-    if let Request::AdvisorComposerInput { intent } = &envelope.request {
+    if let Request::AdvisorComposerInput { intent } | Request::PersonComposerInput { intent } = &envelope.request {
         ensure!(
             reply.request.ownership_mode == Some(zerus_client_core::desktop::ownership::Mode::Service)
                 && intent.scope.configuration == configuration,
@@ -1920,6 +1928,7 @@ enum OrderedOperation {
     TaskMessageInputRelease,
     DeferredSend,
     AdvisorComposerInput,
+    PersonComposerInput,
     VerifiedSend,
     DeferredAnswer,
     TeamPersonDecide,
@@ -1955,6 +1964,7 @@ impl From<&Request> for OrderedOperation {
             Request::TaskMessageInputRelease { .. } => Self::TaskMessageInputRelease,
             Request::DeferredSend { .. } => Self::DeferredSend,
             Request::AdvisorComposerInput { .. } => Self::AdvisorComposerInput,
+            Request::PersonComposerInput { .. } => Self::PersonComposerInput,
             Request::VerifiedSend { .. } => Self::VerifiedSend,
             Request::DeferredAnswer { .. } => Self::DeferredAnswer,
             Request::TeamPersonDecide { .. } => Self::TeamPersonDecide,
@@ -3341,6 +3351,31 @@ mod tests {
         if let Request::AdvisorComposerInput { intent } = &mut envelope.request {
             intent.input_sha256 = "c".repeat(64);
         }
+        assert!(validate(&envelope, &caller, &frontend, &reply, &"a".repeat(64)).is_err());
+    }
+
+    #[test]
+    fn person_composer_input_requires_its_own_native_permit() {
+        use zerus_client_core::desktop::{advisor_input::Intent, creation_clone::Scope, ownership::Mode};
+        let (mut envelope, caller, frontend, mut reply) = fixture();
+        let mut input = Intent {
+            scope: Scope { configuration: "a".repeat(64), service_epoch: id(91) },
+            request_id: id(92), session: "claude/example/requester".into(), run_id: id(93),
+            conversation_id: id(94), input_sha256: "b".repeat(64),
+        };
+        envelope.request = Request::PersonComposerInput { intent: Box::new(input.clone()) };
+        reply.request.request_id = envelope.request.id().into();
+        reply.request.fingerprint = envelope.request.fingerprint();
+        reply.request.ownership_mode = Some(Mode::Native);
+        assert!(validate(&envelope, &caller, &frontend, &reply, &"a".repeat(64)).is_err());
+        reply.request.ownership_mode = Some(Mode::Service);
+        validate(&envelope, &caller, &frontend, &reply, &"a".repeat(64)).unwrap();
+        let permit = || Validated::fixture(&serde_json::json!(envelope.request));
+        assert!(permit().into_request().is_err());
+        assert!(permit().advisor_composer_input().is_err());
+        assert_eq!(permit().person_composer_input().unwrap(), input);
+        input.input_sha256 = "c".repeat(64);
+        envelope.request = Request::PersonComposerInput { intent: Box::new(input) };
         assert!(validate(&envelope, &caller, &frontend, &reply, &"a".repeat(64)).is_err());
     }
 

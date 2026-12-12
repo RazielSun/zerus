@@ -123,27 +123,21 @@ task ownership or permission proof.
 
 `person_request` in the JSON reply shows whether the person's own message lets
 this session act for the person now (zerus-46l1q): `request_id`, `origin`
-(`desktop`), `age_seconds` and `expires_in_seconds`, or `null`. A desktop
-composer message the window admits through its deferred send writes a person
-mark in the desktop store, in the same transaction as its original row, naming
-the exact session, run, conversation and `hgs send` stdin digest. Question
-routes, `hgs send`, launches, team hand-outs, task dispatch, timers, recovery
-and keep-warm never write one; a first message to a conversation not yet known,
-a full ledger (4096 marks) and macOS, which refuses every deferred send
-original, write none. The Claude, Codex or Kimi prompt hook that reports exactly
-that receipt's text, after it was sent and outside any running tool call, starts
-the person turn; one message starts at most one, within twelve hours of its
-admission. Any later prompt of the main agent, any input receipt, any answer
-delivered into the session, a run or conversation change, or twelve hours end
-it. The hook records the native identity of the input it reports (Claude's
-`prompt_id`, Codex's `turn_id`, Kimi's user `turn_id`). The turn grants nothing
-until the send itself witnessed exactly that input: Claude's send writer records
-the typed user row that proved its submission in its receipt (`native_input`,
-the row's `promptId` and `uuid`), and the hook's `prompt_id` must be that
-`promptId`. A queue entry witnesses nothing, and neither do Codex and Kimi
-sends, whose senders record no native input: they send as before and grant
-nothing. Only Linux writes marks; on macOS and Windows the person's own message
-lets no agent act yet.
+(`desktop`), `age_seconds` and `expires_in_seconds`, or `null`. The desktop service records the exact
+session, run, conversation, request ID and stdin digest at deferred-send
+admission or with a native Composer permit before a direct or outbox send.
+The latter requires a local Claude or Codex session on Linux or macOS with
+service ownership. An unknown conversation, a full ledger (4096 marks), or an
+unavailable service leaves the send without a mark. A CLI send on its own,
+a question route, task dispatch, launch, timer or recovery cannot create one.
+
+The main prompt hook must report the submitted text after admission outside a
+running tool call. Claude requires the same prompt ID on the witnessed typed
+transcript row. Codex requires the same new turn ID observed at Enter. A queue
+entry alone, a busy append or an uncertain result grants nothing. A message
+can bind once within twelve hours of admission. A subsequent main prompt,
+input receipt, answer, change of run or conversation, or twelve hours from
+binding ends the turn. See [person requests](person-requests.md).
 Each command proves it again from the live record, the mark and the receipt;
 the mark is read only from the store of its own configuration, so a copied or
 redirected state folder carries none. Nothing is exported to an environment

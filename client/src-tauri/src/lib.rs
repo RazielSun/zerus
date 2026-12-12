@@ -1077,7 +1077,7 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
                             };
                             let service = sending.state::<commands::AppState>().desktop_service();
                             if target.clear.is_none() {
-                                desktop_service::deferred_send::advisor_input(service.clone(), &bound, &checkpoint.request_id, stdin);
+                                desktop_service::deferred_send::composer_input(service.clone(), &bound, &checkpoint.request_id, stdin);
                             }
                             desktop_service::termination_outcome::verified_send(service, target, session, checkpoint, stdin, hold)
                         }),
