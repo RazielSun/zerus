@@ -1034,6 +1034,59 @@ class StartupFixture(test_pause.Harness):
         self.assertEqual(sum(row['texts'][-1:] == [text] for row in self.server.requests), 1)
 
 class NativeCodexStartup(StartupFixture):
+    def message(self, text):
+        record = self.binding(self.name)
+        payload = dict(request_id=str(uuid.uuid4()), expected_run_id=record['run_id'],
+                       expected_conversation_id=record['conversation_id'], text=text)
+        return subprocess.run([str(test_pause.HGS), 'send', self.name, '--json'],
+                              input=json.dumps(payload), env=self.env, text=True,
+                              capture_output=True, timeout=20)
+
+    def exit_with_ctrl_c(self):
+        self.t('send-keys', '-t', '=' + self.name + ':', 'C-c')
+        test_pause.Archive.wait_stopped(self, self.name)
+        rows = test_pause.Archive.rows(self, self.name)
+        self.assertEqual(len(rows), 1, self.binding(self.name).get('completion_reason'))
+        self.assertEqual(rows[0]['state'], 'archived')
+        self.assertEqual(rows[0]['run_id'], self.run_id)
+        self.assertFalse(self.binding(self.name))
+        return rows[0]
+
+    def test_ctrl_c_before_first_message_archives_the_native_conversation(self):
+        self.launch()
+        # The composer can appear before the native thread is ready.
+        self.until('Codex must finish loading the fixture model',
+                   lambda: 'gpt-6.1-sol' in self.screen().lower() and self.inspect().get('first_message_can_send'))
+        original = self.binding(self.name)
+        row = self.exit_with_ctrl_c()
+        self.assertEqual(row['session_id'], original['session_id'])
+        self.assertEqual(self.server.requests, [])
+        rollouts = list((self.native_home / 'sessions').rglob('rollout-*.jsonl'))
+        self.assertEqual(len(rollouts), 1)
+        with rollouts[0].open() as rollout:
+            conversation = json.loads(rollout.readline())['payload']['id']
+        self.assertEqual(row['conversation_id'], conversation)
+        self.assertIn('restore', row['allowed_actions'])
+        self.hgs('resume', self.name, '--archive', row['archive_id'], '-d')
+        self.until('Restore must reach the original conversation',
+                   lambda: self.binding(self.name).get('run_id') not in (None, self.run_id)
+                   and self.inspect().get('resume_message_can_send'))
+        self.assertEqual(self.binding(self.name)['conversation_id'], conversation)
+        text = 'Synthetic first message after Restore.'
+        result = self.message(text)
+        self.assertEqual(result.returncode, 0, result.stderr + '\n' + self.screen())
+        self.until('The first restored turn must finish', lambda: self.turn_completed(text))
+        self.assertEqual(self.binding(self.name)['conversation_id'], conversation)
+        self.assertFalse((self.root / 'state/archives' / (row['archive_id'] + '.json')).exists())
+
+    def test_ctrl_c_after_first_message_archives_the_same_conversation(self):
+        self.launch()
+        self.deliver_first()
+        original = self.binding(self.name)
+        row = self.exit_with_ctrl_c()
+        self.assertEqual(row['conversation_id'], original['conversation_id'])
+        self.assertIn('restore', row['allowed_actions'])
+
     def test_fresh_native_launch_reaches_its_first_turn_through_the_real_hooks(self):
         self.launch()
         self.deliver_first()
@@ -1082,14 +1135,6 @@ class NativeCodexStartup(StartupFixture):
                                     capture_output=True, timeout=20)
             self.assertEqual(result.returncode, 0, result.stderr + '\n' + self.screen())
 
-        def message(text):
-            record = self.binding(self.name)
-            payload = dict(request_id=str(uuid.uuid4()), expected_run_id=record['run_id'],
-                           expected_conversation_id=record['conversation_id'], text=text)
-            return subprocess.run([str(test_pause.HGS), 'send', self.name, '--json'],
-                                  input=json.dumps(payload), env=self.env, text=True,
-                                  capture_output=True, timeout=20)
-
         self.launch(trust=True)
         initial = self.until('The initial native hook review must be explicit', card)
         answer(initial)
@@ -1108,7 +1153,7 @@ class NativeCodexStartup(StartupFixture):
         self.assertEqual((hooks.read_bytes(), hooks.stat().st_mtime_ns), (original, stamp))
         self.assertIsNone(card(), 'An unchanged registration must not request trust again')
         unchanged = 'Synthetic unchanged-hook resume.'
-        result = message(unchanged)
+        result = self.message(unchanged)
         self.assertEqual(result.returncode, 0, result.stderr + '\n' + self.screen())
         self.until('The resumed turn must finish', lambda: self.turn_completed(unchanged))
 
@@ -1135,7 +1180,7 @@ class NativeCodexStartup(StartupFixture):
                 self.assertEqual(review['conversation_id'], conversation)
                 self.assertEqual(review['run_id'], self.binding(self.name)['run_id'])
                 self.assertNotEqual(review['question_hash'], initial['question_hash'])
-                result = message('MUST NOT ENTER THE HOOK TRUST DIALOG')
+                result = self.message('MUST NOT ENTER THE HOOK TRUST DIALOG')
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('hook trust review', result.stderr)
                 self.assertIn('› 1. Review hooks', self.screen())
@@ -1143,7 +1188,7 @@ class NativeCodexStartup(StartupFixture):
                                      for request in self.server.requests for text in request['texts']))
                 answer(review)  # This fixture's explicit decision; never automatic trust.
                 text = 'Synthetic after ' + mode + ' hook review.'
-                result = message(text)
+                result = self.message(text)
                 self.assertEqual(result.returncode, 0, result.stderr + '\n' + self.screen())
                 self.until('The original resumed conversation must complete its turn',
                            lambda: self.turn_completed(text))

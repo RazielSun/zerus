@@ -3936,6 +3936,12 @@ os.execvp("codex", ["codex", *sys.argv[1:]])
         self.assertEqual([record["run_id"] for record in self.attempts()], [failed["run_id"]])
         self.assert_launcher_runs(failed["run_id"], self.binding(name)["run_id"])
 
+    def test_project_launcher_returning_zero_without_codex_is_not_an_archive(self):
+        self.gate.write_text("0")
+        name = self.launch("--new")
+        self.assertEqual(self.wait_failed(name)["exit_code"], 0)
+        self.assert_unconfirmed_not_saved(name)
+
     def test_failed_wrapper_can_retry_requested_id_under_same_name(self):
         self.gate.write_text("7")
         name = self.launch()

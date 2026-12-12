@@ -187,12 +187,14 @@ archives remain available for reading their saved Activity and identifiers.
 Zerus leaves existing account files and running programs in place, and retained
 session and archive records still protect their working folders.
 
-A Claude or Codex session that exited before its first message reported a
-conversation ID but wrote no transcript. Its archive therefore does not offer
-Restore, and gives the reason "This session ended before its first message"
-(zerus-wyrqg). The archive summary checks this with one metadata read of the
-saved transcript (Claude's transcript, Codex's rollout): it must be a
-non-empty regular file. The restore's own check stays the authority.
+If you quit Codex with Ctrl+C at an empty prompt before the first message,
+look in **Archive**. Codex can save a conversation as it exits. When Zerus
+can verify that conversation, **Restore** lets you send the first message
+there. A quicker exit can leave only the session name and launch details.
+For Claude and Codex, Restore requires a conversation ID and a non-empty
+regular transcript file. If either is missing the archive explains that the
+session ended before its first message (zerus-wyrqg). The archive summary
+checks the file with one metadata read. Restore checks again.
 
 The session list context menu offers **Clear session…** for a live session
 where a stopped one offers **Start fresh…**. For a session that is not open, it
@@ -492,8 +494,8 @@ account environment setup. A custom `run_kimi.sh` keeps its own argument
 contract and is never invoked a second time for help; `--bare` selects the
 native Kimi launch behavior described here.
 
-A launch interrupted before conversation confirmation is not a Saved session.
-Repeat the same command without `--fresh`; the diagnostic attempt is preserved in
+A failed launch before conversation confirmation is not a Saved session.
+Repeat the same command without `--fresh`. The diagnostic attempt is preserved in
 `attempts/`, and native history is retained. Old untracked sessions cannot be safely
 paused: launch the intended conversation with its explicit native ID to bind it.
 
@@ -1486,10 +1488,18 @@ whitespace. `--dry-run` validates without mutation; `HGS_TAB=0` disables title u
 
 **Saved sessions** are unfinished conversations paused explicitly or left after
 process interruption, tmux loss or reboot. **Archive** contains completed
-conversations. For automatic archiving, a tracked run needs both native main
+sessions. Automatic archiving of a conversation needs both native main
 conversation completion and a successful process exit without evidence of pause
 or an external signal. `SessionEnd`, an SSH disconnect or a completed reply alone
 is insufficient. Older ambiguous records are not reclassified automatically.
+
+Codex may delay `SessionStart` until the first prompt. On a fresh launch,
+Zerus can also identify the conversation from the main process's `SessionEnd`
+when the process still holds the matching native rollout open. If a direct
+interactive Codex launch exits successfully before any hook or input, Zerus
+archives the launch without a conversation ID and keeps its working folder.
+An unconfirmed project launcher exit, a failed startup or a pending resume
+does not qualify.
 
 ```sh
 hgs archive codex/my-project/review                 # stopped sessions only
