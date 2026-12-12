@@ -1,6 +1,7 @@
 import { Dropdown } from "../lib/Dropdown";
 import { TextInput } from "../lib/TextField";
-import { For, Index, Show, Switch, Match, createEffect, createMemo, createSignal, lazy, Suspense, onCleanup } from "solid-js";
+import { For, Index, Show, Switch, Match, createEffect, createMemo, createSignal, lazy, Suspense, on, onCleanup } from "solid-js";
+import { accountCards, keepAccountList } from "./account-list";
 import { Icon } from "../lib/icons";
 import { MachineTile } from "../components/MachineTile";
 import { MachineLabel } from "../components/MachineLabel";
@@ -531,9 +532,14 @@ export function AccountsScreen() {
   const changed = () => { closeManagement(); clearManagementNotice(); setSelectedSubscription(undefined); };
   const clearFilters = () => { changed(); setQuery(""); setProvider("*"); setAccountMachine("*"); };
   const visible = createMemo(() => visibleAccounts(view(), accountMachine(), { query: query(), provider: provider(), sort: sort() }));
+  const cards = accountCards(visible);
   // The usage-plan keys of the filtered machine; an older core lists none.
-  const subscriptions = createMemo(() => (view().subscriptions ?? []).filter((s) => accountMachine() === "*" || s.host === accountMachine()));
-  const pickedSubscription = () => subscriptions().find((s) => s.key === selectedSubscription());
+  const plans = createMemo(() => new Map((view().subscriptions ?? [])
+    .filter(s => accountMachine() === "*" || s.host === accountMachine()).map(s => [s.key, s])));
+  const pickedSubscription = () => {
+    const key = selectedSubscription();
+    return key === undefined ? undefined : plans().get(key);
+  };
   const offline = createMemo(() => view().hosts.filter((host) => !host.online));
   const allOffline = () => !!offline().length && offline().length === view().hosts.length;
   const connectionIssue = () => offline().length > 0 || view().notices.length > 0;
@@ -562,6 +568,15 @@ export function AccountsScreen() {
   const sortLabel = () => sortOptions().find((option) => option.value === sort())?.textValue;
   // The rows' reset times re-render every 15 s; one timer serves every row.
   const now = useNow(15_000);
+  let list: HTMLDivElement | undefined;
+  const layout = keepAccountList(() => list, view, now);
+  const reveal = () => {
+    layout.cancel();
+    list?.querySelector<HTMLElement>(".acct-row.on")?.scrollIntoView({ block: "nearest" });
+  };
+  // Only deliberate navigation reveals the selection. A catalog or usage
+  // update can change even the selected account's key without a gesture.
+  createEffect(on([query, provider, accountMachine, sort], reveal));
   // An Overview card asks for a profile: select its account once it is listed.
   createEffect(() => {
     const key = requestedProfile();
@@ -574,27 +589,25 @@ export function AccountsScreen() {
     setSelectedAccount(account.key);
     setSelectedProfile(key);
     setRequestedProfile(undefined);
+    queueMicrotask(reveal);
   });
   // A picked subscription whose computer left the view picks nothing.
   createEffect(() => {
     const key = selectedSubscription();
     if (key !== undefined && !pickedSubscription()) setSelectedSubscription(undefined);
   });
-  const current = () => selectedSubscription() !== undefined ? undefined : visible().find((a) => a.key === selectedAccount()) ?? visible()[0];
+  const current = createMemo(() => selectedSubscription() !== undefined ? undefined
+    : visible().find((a) => a.key === selectedAccount())
+      ?? visible().find((a) => a.members.some(m => m.key === selectedProfile()))
+      ?? visible()[0]);
   const filterName = () => view().hosts.find((h) => h.computer === accountMachine())?.name ?? cachedMachineName() ?? tr("Unavailable");
-  // Selection stays in view as the list scrolls or the filter changes; arrow keys move it.
-  let list: HTMLDivElement | undefined;
-  createEffect(() => {
-    const key = current()?.key;
-    if (!key || !list) return;
-    queueMicrotask(() => list?.querySelector<HTMLElement>(".acct-row.on")?.scrollIntoView({ block: "nearest" }));
-  });
   const step = (e: KeyboardEvent) => {
     const rows = [...(list?.querySelectorAll<HTMLButtonElement>(".acct-row") ?? [])];
     const at = rows.findIndex((r) => r === document.activeElement);
     const next = e.key === "ArrowDown" ? at + 1 : e.key === "ArrowUp" ? at - 1 : e.key === "Home" ? 0 : e.key === "End" ? rows.length - 1 : undefined;
     if (next === undefined || !rows.length) return;
     e.preventDefault();
+    layout.cancel();
     const row = rows[Math.max(0, Math.min(rows.length - 1, next))];
     row.focus();
     row.click();
@@ -639,7 +652,7 @@ export function AccountsScreen() {
               <Show when={filtered() && !controlsDisabled()}><button type="button" class="icon-btn small" aria-label={tr("Clear filters")} title={tr("Clear filters")} onClick={clearFilters}><Icon name="x" size={14} /></button></Show>
             </div>
           </div>
-          <div class="acct-scroll" ref={list} onKeyDown={step}>
+          <div class="acct-scroll" ref={list} onKeyDown={step} onScroll={layout.onScroll}>
             <Show when={!view().no_hosts}>
               {/* Two lists of their own: the accounts, then the subscriptions under their caption. */}
               <div role="list" aria-label={tr("Agent accounts")}>
@@ -647,16 +660,21 @@ export function AccountsScreen() {
                   <Show when={visible().length} fallback={<Show when={!missingAccounts()}>
                     <p class="muted acct-none">{query().trim() || provider() !== "*" ? tr("No accounts match these filters.") : accountMachine() === "*" ? tr("No accounts.") : tr("No accounts on %1.", filterName())}</p>
                   </Show>}>
-                    <Index each={visible()}>{(a) => <div role="listitem"><AccountRow a={a()} now={now()} selected={current()?.key === a().key} /></div>}</Index>
+                    <For each={[...cards().keys()]}>{key => {
+                      const account = () => cards().get(key)!;
+                      return <div role="listitem"><AccountRow a={account()} now={now()} selected={current()?.key === account().key} /></div>;
+                    }}</For>
                   </Show>
                   <Show when={view().truncated > 0}><p class="dim acct-none">{tr("%1 more accounts are not shown.", view().truncated)}</p></Show>
                 </Show>
               </div>
               {/* The Subscriptions list is its own: it follows the machine filter, and a search names accounts only. */}
-              <Show when={subscriptions().length && !query().trim()}>
+              <Show when={plans().size && !query().trim()}>
                 <p class="acct-sub-head">{tr("Subscriptions")}</p>
                 <div role="list" aria-label={tr("Subscriptions")}>
-                  <Index each={subscriptions()}>{(s) => <div role="listitem"><SubscriptionRow s={s()} now={now()} selected={selectedSubscription() === s().key} /></div>}</Index>
+                  <For each={[...plans().keys()]}>{key =>
+                    <div role="listitem"><SubscriptionRow s={plans().get(key)!} now={now()} selected={selectedSubscription() === key} /></div>
+                  }</For>
                 </div>
               </Show>
             </Show>
