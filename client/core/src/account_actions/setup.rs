@@ -539,7 +539,7 @@ mod tests {
     #[test]
     fn keyed_calls_pin_the_key_and_cannot_fall_back_to_an_old_writer() {
         let row = |id: &str, cred: &str| json!({"id":"zai","key_saved":true,"key_id":id,"opencode":id=="legacy","key_count":2,"usage_binding":{"source":"zai","credential":cred}});
-        let mut catalog = json!({"profiles":[],"revision":"r1","subscriptions":[row("legacy","0123456789abcdef"),row("aaaabbbbcccc","aaaa1111bbbb2222")]});
+        let mut catalog = json!({"profiles":[],"revision":"r1","subscriptions":[row("legacy","7777aaaa3333ffff"),row("aaaabbbbcccc","aaaa1111bbbb2222")]});
         let host = Host::capture(
             ComputerId("studio".into()),
             "11111111-1111-4111-8111-111111111111".into(),
@@ -571,7 +571,7 @@ mod tests {
                 &catalog,
                 KeyEdit::Import {
                     account: "profile",
-                    credential: "0123abcd4567efab",
+                    credential: "8888bbbb7777cccc",
                     label: "Second",
                 },
             )
@@ -623,14 +623,14 @@ mod tests {
             "stdin is bytes: the JSON object, `api_key` first"
         );
         assert!(!call.args.concat().contains("fixture-secret"));
-        let binding = Some("0123456789abcdef");
-        let stale = json!({"revision":"r2","subscriptions":[{"id":"zai","key_saved":true,"usage_binding":{"source":"zai","credential":"0123456789abcdef"}}]});
+        let binding = Some("7777aaaa3333ffff");
+        let stale = json!({"revision":"r2","subscriptions":[{"id":"zai","key_saved":true,"usage_binding":{"source":"zai","credential":"7777aaaa3333ffff"}}]});
         assert_eq!(
             host.usage_key_call(&stale, "zai", "", "fixture-secret", binding)
                 .unwrap_err(),
             CHANGED
         );
-        let saved = json!({"revision":"r1","subscriptions":[{"id":"zai","key_saved":true,"usage_binding":{"source":"zai","credential":"0123456789abcdef"}}]});
+        let saved = json!({"revision":"r1","subscriptions":[{"id":"zai","key_saved":true,"usage_binding":{"source":"zai","credential":"7777aaaa3333ffff"}}]});
         assert_eq!(
             host.usage_key_call(&saved, "zai", "", "fixture-secret", None)
                 .unwrap_err(),
@@ -687,11 +687,11 @@ mod tests {
         )
         .unwrap();
         // Ruling D2-P47: the dialog pinned the key whose marker is
-        // 0123456789abcdef; a terminal replaced it before the save, and a key
+        // 7777aaaa3333ffff; a terminal replaced it before the save, and a key
         // edit never moves the catalog revision. Only the row tells.
         let replaced = json!({"revision":"r1","subscriptions":[{"id":"zai","key_saved":true,"label":"Terminal",
-            "usage_binding":{"source":"zai","credential":"fedcba9876543210"}}]});
-        let pinned = Some("0123456789abcdef");
+            "usage_binding":{"source":"zai","credential":"ffff2222bbbb1111"}}]});
+        let pinned = Some("7777aaaa3333ffff");
         assert_eq!(
             host.usage_key_call(&replaced, "zai", "Work", "fixture-secret", pinned)
                 .map(|_| ()),
@@ -732,28 +732,28 @@ mod tests {
         );
         assert_eq!(
             marker(json!([{"id":"zai","key_saved":true,
-                "usage_binding":{"source":"zai","credential":"0123456789abcdef"}}])),
-            Ok(Some("0123456789abcdef".to_owned())),
+                "usage_binding":{"source":"zai","credential":"7777aaaa3333ffff"}}])),
+            Ok(Some("7777aaaa3333ffff".to_owned())),
             "the top-level marker names the saved key"
         );
         // A listing of an older hgs names the key in its cached snapshot only.
         assert_eq!(
             marker(
-                json!([{"id":"zai","key_saved":true,"usage":{"usage_binding":{"source":"zai","credential":"0123456789abcdef"}}}])
+                json!([{"id":"zai","key_saved":true,"usage":{"usage_binding":{"source":"zai","credential":"7777aaaa3333ffff"}}}])
             ),
-            Ok(Some("0123456789abcdef".to_owned())),
+            Ok(Some("7777aaaa3333ffff".to_owned())),
             "the snapshot's marker is the fallback"
         );
         for changed in [
             // Ruling D2-P35: a present-but-invalid marker reads "none", and
             // the snapshot's marker is no fallback to it.
             json!([{"id":"zai","key_saved":true,"usage_binding":{"credential":"none"},
-                "usage":{"usage_binding":{"credential":"0123456789abcdef"}}}]),
+                "usage":{"usage_binding":{"credential":"7777aaaa3333ffff"}}}]),
             json!([{"id":"zai","key_saved":true,"usage_binding":{"credential":"fedcba98"}}]),
             json!([{"id":"zai","key_saved":true}]),
             json!([{"id":"zai","key_saved":"true"}]),
-            json!([{"id":"other","key_saved":true,"usage_binding":{"credential":"0123456789abcdef"}}]),
-            json!([{"id":"zai","key_saved":false},{"id":"zai","key_saved":true,"usage_binding":{"credential":"0123456789abcdef"}}]),
+            json!([{"id":"other","key_saved":true,"usage_binding":{"credential":"7777aaaa3333ffff"}}]),
+            json!([{"id":"zai","key_saved":false},{"id":"zai","key_saved":true,"usage_binding":{"credential":"7777aaaa3333ffff"}}]),
         ] {
             assert_eq!(
                 marker(changed.clone()),

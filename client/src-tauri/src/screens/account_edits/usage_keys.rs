@@ -383,7 +383,7 @@ mod tests {
         catalog["subscriptions"] = serde_json::json!([{"id":"zai","name":"Z.ai GLM Coding Plan","host":"https://api.z.ai","key_saved":saved,"label":if saved {"Work"} else {""},"usage":null}]);
         if saved {
             catalog["subscriptions"][0]["usage_binding"] =
-                serde_json::json!({"source":"zai","credential":"0123456789abcdef"});
+                serde_json::json!({"source":"zai","credential":"7777aaaa3333ffff"});
         }
     }
     fn put(screens: &Screens, computer: &ComputerId, catalog: Value) {
@@ -440,7 +440,7 @@ mod tests {
         // The key was replaced from a terminal in between: the row still has
         // one and the revision did not move, so only its marker tells (D2-P43).
         catalog["subscriptions"][0]["usage_binding"]["credential"] =
-            serde_json::json!("fedcba9876543210");
+            serde_json::json!("ffff2222bbbb1111");
         put(&screens, &computer, catalog);
         assert_eq!(
             screens

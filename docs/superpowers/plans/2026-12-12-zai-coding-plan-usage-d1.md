@@ -791,7 +791,7 @@ printf '%s\n200' "$ZAI_REPLY"
         let home = zai_home("https://api.z.ai/api/anthropic", "synthetic-zai-key");
         let data = json!({"status": "ok", "identity": {"plan": "GLM Coding Plan Max", "email": "person@example.test"},
             "windows": [{"id": "five_hour", "used_percent": 42, "window_minutes": 300}],
-            "usage_binding": {"source": "zai", "credential": "0123456789abcdef"},
+            "usage_binding": {"source": "zai", "credential": "7777aaaa3333ffff"},
             "api_key": "private"});
         let signature = signature_for(home.path(), "claude", None);
         let cache = config.dir.join("account-status");
@@ -804,7 +804,7 @@ printf '%s\n200' "$ZAI_REPLY"
         let (status, _, _) = catalog_snapshot(&config, "work", "claude", home.path());
         assert_eq!(status["identity"]["plan"], "GLM Coding Plan Max");
         assert_eq!(status["windows"][0]["used_percent"], 42);
-        assert_eq!(status["usage_binding"], json!({"source": "zai", "credential": "0123456789abcdef"}));
+        assert_eq!(status["usage_binding"], json!({"source": "zai", "credential": "7777aaaa3333ffff"}));
         assert!(!status.to_string().contains("private"));
     }
 ```
@@ -814,7 +814,7 @@ In `src/desktop/teams/native/tests.rs`:
 ```rust
 #[test]
 fn a_plan_reply_is_signed_in_only_as_its_own_sign_in_says() {
-    let marker = json!({"source":"zai","credential":"0123456789abcdef"});
+    let marker = json!({"source":"zai","credential":"7777aaaa3333ffff"});
     let mut data = json!({"id":"a","provider":"claude","status":"ok","auth_status":"",
         "windows":[{"used_percent":20,"window_minutes":300,"resets_at":1796953417}],"usage_binding":marker});
     // Plan usage alone never signs an account in; Accounts follows auth_status alone.
@@ -937,14 +937,14 @@ In `client/core/src/views/usage.rs` tests:
 ```rust
     #[test]
     fn binding_reads_three_states_and_flags_the_usage_without_sending_it() {
-        let marker = json!({"source": "zai", "credential": "0123456789abcdef"});
+        let marker = json!({"source": "zai", "credential": "7777aaaa3333ffff"});
         assert!(matches!(binding(&json!({"usage_binding": marker})), Binding::Plan(_)));
         assert!(matches!(binding(&json!({"usage_binding": null})), Binding::Unknown));
         assert!(matches!(binding(&json!({"usage_binding": "zai"})), Binding::None));
         assert!(matches!(binding(&json!({})), Binding::None));
         let bound = usage(&json!({"status": "unavailable", "usage_binding": marker}));
         assert!(bound.plan_bound);
-        assert!(!serde_json::to_string(&bound).unwrap().contains("0123456789abcdef"));
+        assert!(!serde_json::to_string(&bound).unwrap().contains("7777aaaa3333ffff"));
         assert!(!usage(&json!({"status": "ok"})).plan_bound);
     }
 ```
@@ -952,7 +952,7 @@ In `client/core/src/views/usage.rs` tests:
 In `client/core/src/views/session_usage.rs` tests:
 
 ```rust
-    fn zai() -> Value { json!({"source": "zai", "credential": "0123456789abcdef"}) }
+    fn zai() -> Value { json!({"source": "zai", "credential": "7777aaaa3333ffff"}) }
 
     fn plan_reply() -> Value {
         json!({"status": "ok", "provider": "claude", "usage_binding": zai(),
@@ -965,7 +965,7 @@ In `client/core/src/views/session_usage.rs` tests:
         for reply in [
             json!({"status": "unavailable", "provider": "claude"}),
             json!({"status": "unavailable", "provider": "claude", "usage_binding": {"source": "zai", "credential": "ffffffffffffffff"}}),
-            json!({"status": "unavailable", "provider": "claude", "usage_binding": {"source": "other-vendor", "credential": "0123456789abcdef"}}),
+            json!({"status": "unavailable", "provider": "claude", "usage_binding": {"source": "other-vendor", "credential": "7777aaaa3333ffff"}}),
         ] {
             let mut state = SessionUsageState::default();
             let mut slots = AccountsState::default();
@@ -1000,7 +1000,7 @@ In `client/core/src/views/accounts.rs` tests, beside the test that calls
 ```rust
     #[test]
     fn plan_usage_does_not_make_a_signed_out_account_signed_in() {
-        let marker = json!({"source": "zai", "credential": "0123456789abcdef"});
+        let marker = json!({"source": "zai", "credential": "7777aaaa3333ffff"});
         let bound = usage::usage(&json!({"status": "ok", "auth_status": "signed_out", "usage_binding": marker}));
         assert!(bound.plan_bound);
         let row = member(true, true, "claude", &bound, "studio");

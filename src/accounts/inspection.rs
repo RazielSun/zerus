@@ -2860,7 +2860,7 @@ printf '\n429'
         let home = zai_home("https://api.z.ai/api/anthropic", "synthetic-zai-key");
         let data = json!({"status": "ok", "identity": {"plan": "GLM Coding Plan Max", "email": "person@example.test"},
             "windows": [{"id": "five_hour", "used_percent": 42, "window_minutes": 300}],
-            "usage_binding": {"source": "zai", "credential": "0123456789abcdef"},
+            "usage_binding": {"source": "zai", "credential": "7777aaaa3333ffff"},
             "api_key": "private"});
         let signature = signature_for(home.path(), "claude", None);
         let cache = config.dir.join("account-status");
@@ -2880,7 +2880,7 @@ printf '\n429'
         assert_eq!(status["windows"][0]["used_percent"], 42);
         assert_eq!(
             status["usage_binding"],
-            json!({"source": "zai", "credential": "0123456789abcdef"})
+            json!({"source": "zai", "credential": "7777aaaa3333ffff"})
         );
         assert!(!status.to_string().contains("private"));
     }
@@ -2889,25 +2889,25 @@ printf '\n429'
     fn a_damaged_marker_names_no_plan() {
         // Only a whole marker reaches the listing, whatever part of it is damaged.
         for damaged in [
-            json!({"source": "zai", "credential": "0123456789abcde"}),
-            json!({"source": "zai", "credential": "0123456789abcdeg"}),
-            json!({"source": "zai", "credential": "0123456789abcdef0"}),
-            json!({"source": "", "credential": "0123456789abcdef"}),
-            json!({"credential": "0123456789abcdef"}),
+            json!({"source": "zai", "credential": "7777aaaa3333fff"}),
+            json!({"source": "zai", "credential": "7777aaaa3333fffg"}),
+            json!({"source": "zai", "credential": "7777aaaa3333ffff0"}),
+            json!({"source": "", "credential": "7777aaaa3333ffff"}),
+            json!({"credential": "7777aaaa3333ffff"}),
             json!({"source": "zai"}),
             Value::Null,
             json!("zai"),
             // Whole only once a control character is cleaned out of it.
             json!({"source": "zai", "credential": "0123456789abcd\tef"}),
             // A source of nothing but control characters names no plan.
-            json!({"source": "\u{7}", "credential": "0123456789abcdef"}),
+            json!({"source": "\u{7}", "credential": "7777aaaa3333ffff"}),
         ] {
             assert!(
                 plan_marker(&json!({"usage_binding": damaged})).is_none(),
                 "{damaged}"
             );
         }
-        let whole = json!({"source": "zai", "credential": "0123456789abcdef"});
+        let whole = json!({"source": "zai", "credential": "7777aaaa3333ffff"});
         assert_eq!(plan_marker(&json!({"usage_binding": whole})), Some(whole));
         // A reply without the field is about no plan.
         assert!(plan_marker(&json!({"status": "ok"})).is_none());
@@ -2915,13 +2915,13 @@ printf '\n429'
         // listing fields are.
         let cut = plan_marker(&json!({"usage_binding": {
             "source": format!("za\u{7}i{}", "x".repeat(300)),
-            "credential": "0123456789abcdef"
+            "credential": "7777aaaa3333ffff"
         }}))
         .unwrap();
         assert_eq!(cut["source"].as_str().unwrap().chars().count(), 256);
         assert!(!cut["source"].as_str().unwrap().contains('\u{7}'));
         assert!(cut["source"].as_str().unwrap().starts_with("zai"));
-        assert_eq!(cut["credential"], "0123456789abcdef");
+        assert_eq!(cut["credential"], "7777aaaa3333ffff");
     }
 
     #[test]

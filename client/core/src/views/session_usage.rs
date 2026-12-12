@@ -394,7 +394,7 @@ mod tests {
     }
 
     fn zai() -> Value {
-        json!({"source": "zai", "credential": "0123456789abcdef"})
+        json!({"source": "zai", "credential": "7777aaaa3333ffff"})
     }
 
     fn plan_reply() -> Value {
@@ -408,7 +408,7 @@ mod tests {
         for reply in [
             json!({"status": "unavailable", "provider": "claude"}),
             json!({"status": "unavailable", "provider": "claude", "usage_binding": {"source": "zai", "credential": "ffffffffffffffff"}}),
-            json!({"status": "unavailable", "provider": "claude", "usage_binding": {"source": "other-vendor", "credential": "0123456789abcdef"}}),
+            json!({"status": "unavailable", "provider": "claude", "usage_binding": {"source": "other-vendor", "credential": "7777aaaa3333ffff"}}),
         ] {
             let mut state = SessionUsageState::default();
             let mut slots = AccountsState::default();

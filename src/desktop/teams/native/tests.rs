@@ -71,7 +71,7 @@ fn usage_inspection_checks_identity_authentication_and_reset_units() {
 }
 #[test]
 fn a_plan_reply_is_signed_in_only_as_its_own_sign_in_says() {
-    let marker = json!({"source":"zai","credential":"0123456789abcdef"});
+    let marker = json!({"source":"zai","credential":"7777aaaa3333ffff"});
     let mut data = json!({"id":"a","provider":"claude","status":"ok","auth_status":"",
         "windows":[{"used_percent":20,"window_minutes":300,"resets_at":1796953417}],"usage_binding":marker});
     // Plan usage alone never signs an account in; Accounts follows auth_status alone.
