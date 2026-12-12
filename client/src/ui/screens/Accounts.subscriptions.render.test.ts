@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createComponent } from "solid-js";
+import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { usageKeyApply, usageKeyOpen } from "../../bridge";
 import * as accounts from "../../store/accounts";
@@ -192,6 +192,36 @@ describe("Subscriptions on Accounts", () => {
     expect(subscriptionDetail(host)).toBeNull();
     expect(picked(row(host))).toBe(false);
     expect(main(host)).toContain("DeepSeek API");
+  });
+
+  it("keeps focused rows through loading and reveals a selection only on navigation", async () => {
+    const plan = saved("reading");
+    const initial = { ...emptyAccounts(), snapshot: true, accounts: [account], subscriptions: [plan] };
+    const [page, publish] = createSignal(initial);
+    vi.spyOn(accounts, "accountsPage").mockImplementation(page);
+    const host = document.createElement("div"); document.body.append(host);
+    dispose = render(() => createComponent(AccountsScreen, {}), host);
+    const card = host.querySelector<HTMLButtonElement>(".acct-row")!;
+    const original = row(host);
+    card.click();
+    original.focus();
+    await Promise.resolve();
+    const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+    publish({ ...initial, busy: true, pending: 2 });
+    const otherMember = { ...member, key: "remote-profile" };
+    const other = { ...account, key: "another", label: "Another", members: [otherMember] };
+    const resolved = { ...account, key: "known", label: "Resolved", members: [{ ...member, key: "new" }, member] };
+    publish({ ...initial, accounts: [other, resolved], subscriptions: [saved("earlier"), plan] });
+    await Promise.resolve();
+    expect(scroll).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(original);
+    expect(host.querySelectorAll(".acct-sub-row")[1]).toBe(original);
+    expect(host.querySelector(".acct-row.on")).toBe(card);
+    expect(card.querySelector("b")?.textContent).toBe("Resolved");
+    accounts.setRequestedProfile(otherMember.key);
+    await Promise.resolve();
+    expect(scroll.mock.instances.at(-1)).toBe(host.querySelector(".acct-row.on"));
+    expect(main(host)).toContain("Another");
   });
 
   it("opens the key dialog of the picked computer for Replace and Remove", () => {
