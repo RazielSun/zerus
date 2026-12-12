@@ -877,6 +877,9 @@ export interface CreationCard {
   updated?: number;
   /** The destination project's id. */
   group: string;
+  /** Display fields from the operation. Older hosts supply only the plain log. */
+  project?: string; destination?: string; branch?: string;
+  previous_steps?: { at: number; caption: string }[];
   /** "" for this computer, else the alias. */
   host: string;
   /** The computer's identity: its machine card's host, else the alias. */
