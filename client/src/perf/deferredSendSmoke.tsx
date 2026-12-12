@@ -83,6 +83,26 @@ async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void)
     const field = editor.getBoundingClientRect();
     const button = send.getBoundingClientRect();
     const reference = q(".cmp-reference").getBoundingClientRect();
+    if (document.hasFocus()) {
+      // Start from text input so the next controls get keyboard focus styling.
+      editor.focus();
+      const style = getComputedStyle(editor), focused = editor.getBoundingClientRect();
+      check(style.outlineStyle === "solid" && parseFloat(style.outlineWidth) >= 2
+        && parseFloat(style.outlineOffset) === -parseFloat(style.outlineWidth) && style.boxShadow === "none"
+        && parseFloat(style.borderRadius) > 0 && focused.width === field.width && focused.height === field.height,
+        `single rounded editor ring at ${width}`);
+      const tools = q(".cmp-toolbar-tools");
+      for (const selector of [".cmp-attachments", ".cmp-reference", ".cmp-queue"]) {
+        const control = q(selector);
+        control.focus();
+        const focus = getComputedStyle(control);
+        const edge = parseFloat(focus.outlineWidth) + parseFloat(focus.outlineOffset);
+        const rect = control.getBoundingClientRect(), clip = tools.getBoundingClientRect();
+        check(control.matches(":focus-visible") && focus.outlineStyle !== "none"
+          && rect.left - edge >= clip.left && rect.right + edge <= clip.right
+          && rect.top - edge >= clip.top && rect.bottom + edge <= clip.bottom, `${selector} focus fits at ${width}`);
+      }
+    }
     const indicatorNode = q(".cmp-work-indicator");
     const indicator = indicatorNode.getBoundingClientRect();
     const labelBounds = q(".cmp-live-label").getBoundingClientRect();
