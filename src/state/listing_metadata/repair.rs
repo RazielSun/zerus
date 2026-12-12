@@ -659,7 +659,8 @@ fn try_point(
     stats: &mut Stats,
     #[cfg(test)] before_commit: &mut Option<PointCommitHook>,
 ) -> anyhow::Result<bool> {
-    if store.index != store::Index::Certified || !batch.caught_up || batch.restart || batch.keys.len() != 1 {
+    if store.index != store::Index::Certified || !batch.caught_up || batch.restart || batch.keys.is_empty()
+        || batch.keys.len() > point::PROOF_ROWS as usize {
         return Ok(false);
     }
     let Some(cut) = store.active_cut()? else { return Ok(false) };
@@ -671,57 +672,79 @@ fn try_point(
     if !ready || revision != cut.high_water || !store.matches_certificate(&cut) {
         return Ok(false);
     }
-    let key = batch.keys[0].clone();
     let dirs = directories(store)?;
     let gap = gap_stamp(store)?;
-    if gap != old_gap || !same_point_namespace(&old_dirs, &dirs, &key)? {
-        return Ok(false);
+    let until = Instant::now() + Duration::from_millis(50);
+    let mut replacements = Vec::new();
+    let mut replacement_charge = 0;
+    let mut retained_charge = 0;
+    let mut seed_bytes = 0;
+    for key in &batch.keys {
+        if Instant::now() >= until || gap != old_gap || !same_point_namespace(&old_dirs, &dirs, key)? {
+            return Ok(false);
+        }
+        let Some((old_seed, old_stamp, from_revision)): Option<(String, String, i64)> = store.db.query_row(
+            "SELECT p.seed,p.stamp,s.revision FROM snapshots p JOIN sources s ON s.source=p.source
+             WHERE p.generation=?1 AND p.source=?2 AND s.tombstone=0 AND s.issue IS NULL
+               AND s.seed=p.seed AND s.stamp=p.stamp AND s.revision BETWEEN 1 AND ?3
+               AND length(CAST(p.seed AS BLOB))<=262144 AND length(CAST(p.stamp AS BLOB))<=1024",
+            params![cut.generation, key.0, revision],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).optional()? else { return Ok(false) };
+        let Ok(Observation::Known { seed: Some(seed), stamp: Some(stamp) }) = observe(store, key, stats) else {
+            return Ok(false);
+        };
+        if stamp == old_stamp || !saved_prompt_change(key, &old_seed, &seed).unwrap_or(false) {
+            return Ok(false);
+        }
+        let charge = (key.0.len() + old_seed.len() + old_stamp.len() + 64) as i64;
+        retained_charge += charge;
+        replacement_charge += (key.0.len() + seed.len() + stamp.len() + 64) as i64;
+        seed_bytes += seed.len() + old_seed.len();
+        if retained_charge > point::PROOF_BYTES || replacement_charge > point::PROOF_BYTES {
+            return Ok(false);
+        }
+        replacements.push((key.clone(), old_seed, old_stamp, from_revision, seed, stamp, charge));
     }
-    let Some((old_seed, old_stamp, from_revision)): Option<(String, String, i64)> = store.db.query_row(
-        "SELECT p.seed,p.stamp,s.revision FROM snapshots p JOIN sources s ON s.source=p.source
-         WHERE p.generation=?1 AND p.source=?2 AND s.tombstone=0 AND s.issue IS NULL
-           AND s.seed=p.seed AND s.stamp=p.stamp AND s.revision BETWEEN 1 AND ?3
-           AND length(CAST(p.seed AS BLOB))<=262144 AND length(CAST(p.stamp AS BLOB))<=1024",
-        params![cut.generation, key.0, revision],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    ).optional()? else { return Ok(false) };
-    let Ok(Observation::Known { seed: Some(seed), stamp: Some(stamp) }) = observe(store, &key, stats) else {
-        return Ok(false);
+    let single = match replacements.as_slice() {
+        [(key, _, _, _, _, stamp, _)] => Some((key, stamp.as_str())),
+        _ => None,
     };
-    if stamp == old_stamp || !saved_prompt_change(&key, &old_seed, &seed).unwrap_or(false) {
-        return Ok(false);
-    }
-    let charge = (key.0.len() + old_seed.len() + old_stamp.len() + 64) as i64;
-    if !point::reserve(store, charge)? {
-        return Ok(false);
-    }
-    let Some(canonical) = store.point_fence(&cut, &key, &stamp)? else { return Ok(false) };
-    let next = revision.checked_add(1).ok_or_else(|| anyhow::anyhow!("Display revision is exhausted"))?;
+    let Some(canonical) = store.point_fence(&cut, single)? else { return Ok(false) };
+    // A single commit and certificate cover the entire burst. Each key gets
+    // its own contiguous revision so older journal readers can still follow.
     let tx = store.db.unchecked_transaction()?;
-    // Keep the base proof in the same SQLite view as the replacement.
-    let replacement_charge = (key.0.len() + seed.len() + stamp.len() + 64) as i64;
-    if !point::reserve_proof(store, &cut, replacement_charge)? {
+    let count = replacements.len() as i64;
+    if !point::reserve_proof(store, &cut, replacement_charge, count)?
+        || !point::reserve(store, retained_charge, count)? {
         return Ok(false);
     }
-    tx.execute(
-        "INSERT INTO point_versions VALUES(?1,?2,?3,?4,?5,?6,?7)",
-        params![next, cut.generation, key.0, from_revision, old_seed, old_stamp, charge],
-    )?;
-    tx.execute("UPDATE meta SET revision=?1 WHERE id=1", [next])?;
-    tx.execute(
-        "UPDATE sources SET seed=?2,stamp=?3,revision=?4 WHERE source=?1",
-        params![key.0, seed, stamp, next],
-    )?;
-    tx.execute(
-        "UPDATE snapshots SET seed=?3,stamp=?4 WHERE generation=?1 AND source=?2",
-        params![cut.generation, key.0, seed, stamp],
-    )?;
-    Store::record_change(&tx, &key, Some(&seed), Some(&stamp), false)?;
+    let mut next = revision;
+    for (key, old_seed, old_stamp, from_revision, seed, stamp, charge) in &replacements {
+        if Instant::now() >= until {
+            return Ok(false);
+        }
+        next = next.checked_add(1).ok_or_else(|| anyhow::anyhow!("Display revision is exhausted"))?;
+        tx.execute(
+            "INSERT INTO point_versions VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![next, cut.generation, key.0, from_revision, old_seed, old_stamp, charge],
+        )?;
+        tx.execute("UPDATE meta SET revision=?1 WHERE id=1", [next])?;
+        tx.execute(
+            "UPDATE sources SET seed=?2,stamp=?3,revision=?4 WHERE source=?1",
+            params![key.0, seed, stamp, next],
+        )?;
+        tx.execute(
+            "UPDATE snapshots SET seed=?3,stamp=?4 WHERE generation=?1 AND source=?2",
+            params![cut.generation, key.0, seed, stamp],
+        )?;
+        Store::record_change(&tx, key, Some(seed), Some(stamp), false)?;
+    }
     tx.execute(
         "UPDATE generations SET high_water=?2,dirs=?3 WHERE generation=?1",
         params![cut.generation, next, dirs],
     )?;
-    let published = store.certify(coverage, Some(canonical), Some(&cut), Some(&key))?;
+    let published = store.certify(coverage, Some(canonical), Some(&cut), Some(&batch.keys[0]))?;
     #[cfg(test)]
     if let Some(hook) = before_commit.take() {
         hook()?;
@@ -736,16 +759,20 @@ fn try_point(
     // versions are visible until the source, fence and namespace recheck.
     store.verify()?;
     if !stable || watch::WatchIndexDisabled::observed(&store.root.path)
-        || store.source_stamp(&key)?.as_deref() != Some(stamp.as_str())
         || directories(store)? != dirs || gap_stamp(store)? != gap
         || !store.covers(&published)
     {
         return Ok(false);
     }
+    for (key, _, _, _, _, stamp, _) in &replacements {
+        if store.source_stamp(key)?.as_deref() != Some(stamp.as_str()) {
+            return Ok(false);
+        }
+    }
     tx.commit()?;
     stats.entries = batch.entries;
-    stats.rows = 1;
-    stats.seed_bytes = seed.len() + old_seed.len();
+    stats.rows = replacements.len();
+    stats.seed_bytes = seed_bytes;
     stats.complete = true;
     stats.done = true;
     stats.published_cut = Some(published);
@@ -891,6 +918,23 @@ impl Background {
             let changes = self.changes.as_mut().unwrap();
             #[allow(unused_mut)]
             let mut batch = changes.drain(STEP_ENTRIES)?;
+            #[cfg(target_os = "linux")]
+            if !batch.restart && batch.caught_up && batch.entries > 0 && batch.entries < STEP_ENTRIES
+                && batch.keys.len() <= point::PROOF_ROWS as usize && store.index == store::Index::Certified
+            {
+                // Inotify can wake mid-rename or mid-burst. One short drain
+                // on the publisher keeps the same event budget and avoids
+                // falling back to cloning a generation for the second half.
+                std::thread::sleep(Duration::from_millis(4));
+                let extra = changes.drain(STEP_ENTRIES - batch.entries)?;
+                batch.entries += extra.entries;
+                batch.caught_up = extra.caught_up;
+                batch.restart |= extra.restart;
+                batch.rename |= extra.rename;
+                batch.keys.extend(extra.keys);
+                batch.keys.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+                batch.keys.dedup_by(|a, b| a.0 == b.0);
+            }
             #[cfg(target_os = "linux")]
             if try_point(
                 &store, &coverage, changes, &mut batch, &mut point_stats,

@@ -112,8 +112,8 @@ impl Store {
                 "Display page verification timed out"
             );
             let source: String = row.get(0)?;
-            let (seed, stamp): (String, String) = match &previous {
-                Some(previous) if previous.source == source => (previous.seed.clone(), previous.stamp.clone()),
+            let (seed, stamp): (String, String) = match previous.as_ref().and_then(|versions| versions.iter().find(|v| v.source == source)) {
+                Some(previous) => (previous.seed.clone(), previous.stamp.clone()),
                 _ => (row.get(1)?, row.get(2)?),
             };
             anyhow::ensure!(

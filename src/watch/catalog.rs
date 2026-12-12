@@ -134,6 +134,32 @@ pub(super) fn slots(rows: &mut [(String, Value)]) -> BTreeMap<String, Slot> {
     slots
 }
 
+/// Only the indexed builder marks rows with a proven saved source.
+/// Every other row must have a unique, refreshable terminal identity.
+pub(super) fn live_subset(
+    rows: &[(String, Value)],
+    slots: &BTreeMap<String, Slot>,
+    by_name: &BTreeMap<String, Vec<usize>>,
+) -> Option<Vec<usize>> {
+    let mut live = Vec::new();
+    if !slots.values().any(|slot| slot.saved_source.is_some()) {
+        return None;
+    }
+    for (index, (key, row)) in rows.iter().enumerate() {
+        if slots.get(key)?.saved_source.is_some() {
+            continue;
+        }
+        let name = row["name"].as_str()?;
+        if live.len() >= 128 || name.is_empty() || by_name.get(name)?.len() != 1
+            || row["tracked"] != true || row["state"] != "running" || super::source::native(name)
+        {
+            return None;
+        }
+        live.push(index);
+    }
+    Some(live)
+}
+
 impl Sent {
     pub(super) fn of(row: &Value, digest: Digest32) -> Self {
         let text = |key| row.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
@@ -292,6 +318,22 @@ mod tests {
         assert!(slots["name:codex/p/b"].saved_source.is_none());
         assert_eq!(slots["run:r2"].saved_source.as_deref(), Some("c.json"));
         assert!(rows.iter().all(|(_, row)| row.get(crate::state::WATCH_SAVED_SOURCE).is_none()));
+    }
+
+    #[test]
+    fn only_certified_saved_rows_can_skip_the_terminal_safety_read() {
+        let (mut rows, _) = split(json!({"sessions":[
+            {"name":"codex/p/live","run_id":"live","tracked":true,"state":"running"},
+            {"name":"codex/p/old","run_id":"old","_watch_saved_source":"old.json"}
+        ]}));
+        let slots = slots(&mut rows);
+        let mut names = BTreeMap::from([("codex/p/live".to_owned(), vec![0])]);
+        assert_eq!(live_subset(&rows, &slots, &names), Some(vec![0]));
+        names.get_mut("codex/p/live").unwrap().push(1);
+        assert!(live_subset(&rows, &slots, &names).is_none());
+        names.get_mut("codex/p/live").unwrap().pop();
+        rows[0].1["tracked"] = false.into();
+        assert!(live_subset(&rows, &slots, &names).is_none());
     }
 
     #[test]

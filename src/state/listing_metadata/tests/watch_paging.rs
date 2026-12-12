@@ -693,6 +693,38 @@ fn supersession_waits_for_coverage_of_the_intact_new_generation() {
 }
 
 #[test]
+fn saved_burst_keeps_a_complete_predecessor_and_checks_the_entire_interval() {
+    let mut fixture = Fixture::new(20);
+    fixture.publish(0);
+    let original = fixture.reader().active_cut().unwrap().unwrap();
+    let applied = watch::WatchCut::observe(&fixture.state).unwrap();
+    for name in &fixture.names {
+        fixture.replace_prompt(name, "A single burst");
+    }
+    let step = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
+    assert_eq!(step.cloned_rows, 0);
+    let cut = step.published_cut.unwrap();
+    assert_eq!(cut.generation, original.generation);
+    assert_eq!(cut.high_water, original.high_water + 20);
+    let watch::SavedChange::Replace(batch) = applied.saved_change(&fixture.state).unwrap() else { panic!() };
+    assert_eq!(batch.rows.len(), 20);
+    batch.verify(&fixture.state).unwrap();
+    let cursor = pages::Cursor::after_cut(&original, "");
+    let reader = fixture.reader();
+    let old = reader.page_limit(Some(&cursor), 128).unwrap();
+    assert_eq!(old.rows.len(), 20);
+    assert!(old.rows.iter().all(|(_, v)| v["record"]["prompt"] != "A single burst"));
+    let current = reader.page_limit(None, 128).unwrap();
+    assert_eq!(current.rows.len(), 20);
+    assert!(current.rows.iter().all(|(_, v)| v["record"]["prompt"] == "A single burst"));
+    drop(reader);
+    let writer = Store::open_index(&fixture.state, store::Index::Certified).unwrap();
+    writer.db.execute("DELETE FROM point_versions WHERE until_revision=?1", [cut.high_water - 1]).unwrap();
+    assert!(fixture.reader().page_limit(Some(&cursor), 1).is_err());
+    assert!(applied.saved_change(&fixture.state).is_err());
+}
+
+#[test]
 fn held_watch_recovers_two_replacements_from_its_applied_cut_in_one_delta() {
     let mut fixture = Fixture::new(2);
     fixture.publish(0);
@@ -871,7 +903,7 @@ fn staged_point_rollback_preserves_cuts_and_reclamation_recovers_capacity() {
         ).unwrap();
     }
     tx.commit().unwrap();
-    assert!(!point::reserve(&writer, 1024).unwrap());
+    assert!(!point::reserve(&writer, 1024, 1).unwrap());
     drop(writer);
 
     let idle = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
@@ -879,7 +911,7 @@ fn staged_point_rollback_preserves_cuts_and_reclamation_recovers_capacity() {
     let reader = fixture.reader();
     let remaining: i64 = reader.db.query_row("SELECT items FROM point_history", [], |row| row.get(0)).unwrap();
     assert!((1..=128).contains(&(4096 - remaining)));
-    assert!(point::reserve(&reader, 1024).unwrap());
+    assert!(point::reserve(&reader, 1024, 1).unwrap());
     drop(reader);
 
     fixture.replace_prompt(&other, "Never certified");
@@ -930,14 +962,14 @@ fn idle_reclamation_obeys_the_history_byte_reservation() {
         ).unwrap();
     }
     tx.commit().unwrap();
-    assert!(!point::reserve(&writer, 1024).unwrap());
+    assert!(!point::reserve(&writer, 1024, 1).unwrap());
     drop(writer);
     let step = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
     assert!(step.complete && step.published_cut.is_none());
     let reader = fixture.reader();
     let bytes: i64 = reader.db.query_row("SELECT bytes FROM point_history", [], |row| row.get(0)).unwrap();
     assert!((1..=512 << 10).contains(&((16 << 20) - bytes)));
-    assert!(point::reserve(&reader, 1024).unwrap());
+    assert!(point::reserve(&reader, 1024, 1).unwrap());
 }
 
 #[test]
@@ -1158,17 +1190,17 @@ fn final_reopen_preserves_the_published_catalog_on_contention_or_hard_error() {
             }
             _ => "",
         };
+        // Even a held final verification must leave the control loop live.
         stream.ping();
+        stream.quiescent_through_pong();
         fixture.write_gate(
             "final-release",
             if diagnostic.is_empty() { fault } else { "" },
         );
         if diagnostic.is_empty() {
-            stream.quiescent_through_pong();
             stream.replacement_delta(previous, &added, &keys[&removed]);
         } else {
             stream.listing_failure(diagnostic);
-            stream.quiescent_through_pong();
         }
     }
 }
