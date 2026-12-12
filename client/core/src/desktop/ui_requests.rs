@@ -172,7 +172,9 @@ impl Request {
             Self::TaskMessage { intent } => &intent.request_id,
             Self::TaskMessageInputRelease { release } => &release.release_id,
             Self::DeferredSend { intent } => &intent.request_id,
-            Self::AdvisorComposerInput { intent } | Self::PersonComposerInput { intent } => &intent.request_id,
+            Self::AdvisorComposerInput { intent } | Self::PersonComposerInput { intent } => {
+                &intent.request_id
+            }
             Self::VerifiedSend { intent } => &intent.send.request_id,
             Self::DeferredAnswer { intent } => &intent.request_id,
             Self::TeamPersonDecide { intent } => &intent.plan.request_id,

@@ -10531,14 +10531,23 @@ an `AgentMessage` between tools or Claude's `AgentThinking`, the same object
 `inspect` lists in `provider_messages`, with the same privacy filters. Its `id`
 is the message's `message_id`, or `{type}@{at}#{hash}` (16 hex digits of the
 SHA-256 of its `detail`) when that is empty. A changed message with the same
-`id` comes again with a higher `rev`; frames arrive in order. A client adds it
-to the `provider_messages` of the latest `state`: it replaces the entry with the
-same non-empty `message_id` and `type`, is dropped as a repeat of one with the
-same `type` and `detail` within 3 s of its `at`, and is otherwise inserted in
-`at` order, keeping the newest 100. The next `state` replaces the list and
-includes these messages, so a client that ignores `event` still sees them,
-summaries being re-read every 2 s while the agent is busy. A replaced or
-shortened transcript, or a new conversation, is followed again from its end.
+`id` comes again with a higher `rev`. A client merges each frame into the latest
+`state` by type and native identity, falling back to matching text within 3 s
+when an ID is missing. Distinct message IDs survive identical text. Replies
+and user body candidates have independent windows of up to 100 messages.
+
+The private `activity-offsets-v1` cache stores positions and fingerprints
+of eligible native lines. It contains no message text or image data. Inspection
+checks the source and reads one missing page of up to 8 MiB, with up to 1 MiB
+of overlap for a split line. Oversized lines are skipped through the next LF.
+Watch fills remaining gaps in the background while subscribed. The optional
+`provider_window` reports `partial` and the last byte boundary still awaiting
+coverage (`unscanned_through`). A partial summary can retain previously received
+rows whose `transcript_end` falls at or before that boundary, only for the same
+agent, run, conversation and opaque `generation`. A fresh copy takes precedence.
+An explicit `stream_truncated` list can similarly retain omitted rows. A complete
+summary replaces the window. Clear and source changes reset it. Replacement,
+truncation or changed indexed lines invalidate the cached positions.
 Kimi, DeepSeek and OpenCode messages arrive only through `state`.
 
 A session that leaves the catalog ends its subscription with the error

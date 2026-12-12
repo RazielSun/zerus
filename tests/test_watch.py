@@ -420,6 +420,58 @@ class WatchStream(unittest.TestCase):
         self.assertNotIn('PRIVATE_REASONING', ''.join(stream.raw))
         self.assertEqual(stream.close(), 0)
 
+    def test_activity_backfills_large_tool_outputs_and_keeps_replies_on_reconnect(self):
+        transcript = (self.root / f'rollout-{self.conversation_id}.jsonl').resolve()
+        header = json.dumps(dict(type='session_meta', payload=dict(id=self.conversation_id))) + '\n'
+        image = '{"type":"response_item","payload":{"type":"custom_tool_call_output","output":"'
+        image += 'PRIVATE_IMAGE' + 'x' * (17 * 1024 * 1024) + '"}}\n'
+        with transcript.open('w') as file:
+            file.write(header + self.transcript_line('Earlier commentary.'))
+            file.write(image)
+            file.write(self.transcript_line('Later commentary.', at='2026-10-27T12:01:00Z'))
+        self.record.update(transcript=str(transcript))
+        self.write_record()
+
+        def subscribe():
+            stream, *_ = self.start()
+            stream.send(op='subscribe', topic='activity', session=self.session())
+            return stream, stream.next(lambda f: f['t'] == 'state')['value']
+
+        def details(state):
+            return [row['detail'] for row in state['provider_messages']]
+
+        stream, initial = subscribe()
+        self.assertTrue(initial['provider_window']['partial'])
+        self.assertEqual(details(initial), ['Later commentary.'])
+        complete = stream.next(lambda f: f['t'] == 'state' and not f['value']['provider_window']['partial'])['value']
+        self.assertEqual(details(complete), ['Earlier commentary.', 'Later commentary.'])
+        with transcript.open('a') as file:
+            file.write(self.transcript_line('Live commentary.', at='2026-10-27T12:02:00Z'))
+        live = stream.next(lambda f: f['t'] == 'event')['event']
+        self.assertEqual(live['detail'], 'Live commentary.')
+        with transcript.open('a') as file:
+            file.write(image)
+            file.write(self.transcript_line('After the burst.', at='2026-10-27T12:03:00Z'))
+        # Even the first partial refresh keeps indexed replies. A live-only
+        # row inside the gap is recovered once the background page lands.
+        def has_burst(frame):
+            if frame['t'] != 'state':
+                return False
+            rows = details(frame['value'])
+            self.assertEqual(rows[:2], details(complete))
+            return rows[-1] == 'After the burst.' and not frame['value']['provider_window']['partial']
+
+        finished = stream.next(has_burst, timeout=15)['value']
+        expected = details(complete) + ['Live commentary.', 'After the burst.']
+        self.assertEqual(details(finished), expected)
+        self.assertIn(live, finished['provider_messages'])
+        self.assertNotIn('PRIVATE_IMAGE', ''.join(stream.raw))
+        self.assertEqual(stream.close(), 0)
+        again, reopened = subscribe()
+        self.assertEqual(details(reopened), expected)
+        self.assertEqual(initial['provider_window']['generation'], reopened['provider_window']['generation'])
+        self.assertEqual(again.close(), 0)
+
     def test_processes_state_matches_inspect_and_follows_the_binding(self):
         stream, *_ = self.start()
         stream.send(op='subscribe', topic='processes', session=self.session())

@@ -5,6 +5,9 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 
+mod index;
+pub(super) use index::backfill;
+
 // A transcript line longer than this is never a public message.
 const LINE_BYTES: usize = 1024 * 1024;
 
@@ -109,10 +112,16 @@ fn repeated(recent: &[Value], message: &Value) -> bool {
     }
     // A typed Claude row has its own UUID even when two prompts are equal.
     if message.get("claude_prompt_id").is_some() {
-        return recent.iter().rev().take(4).any(|row| row == message);
+        return recent.iter().rev().take(4).any(|row| {
+            row["claude_prompt_id"] == message["claude_prompt_id"]
+                && row["message_id"] == message["message_id"]
+                && row["detail"] == message["detail"]
+        });
     }
     message["type"] != "AgentThinking" && recent.iter().rev().take(4).any(|m| {
         m["type"] == message["type"]
+            && (string(m, "message_id").is_empty() || string(message, "message_id").is_empty()
+                || m["message_id"] == message["message_id"])
             && m["detail"] == message["detail"]
             && (m["at"].as_f64().unwrap_or(0.0) - message["at"].as_f64().unwrap_or(0.0)).abs() < 3.0
     })
@@ -129,10 +138,10 @@ pub(super) fn read(record: &Value) -> Result<Vec<Value>> {
 }
 
 fn read_activity(record: &Value) -> Result<Vec<Value>> {
-    recent(record).map(|(rows, _, _)| rows)
+    recent(record, &mut Value::Null).map(|(rows, _, _)| rows)
 }
 
-pub(super) fn recent(record: &Value) -> Result<(Vec<Value>, bool, bool)> {
+pub(super) fn recent(record: &Value, output: &mut Value) -> Result<(Vec<Value>, bool, bool)> {
     if string(record, "agent") == "kimi" {
         return kimi_messages::read(record).map(|rows| (rows, false, false));
     }
@@ -141,31 +150,15 @@ pub(super) fn recent(record: &Value) -> Result<(Vec<Value>, bool, bool)> {
     };
     let mut file = File::open(&path).map_err(|e| e.to_string())?;
     let first = first_line(&mut file, agent, id)?;
-    let offset = file
-        .metadata()
-        .map_err(|e| e.to_string())?
-        .len()
-        .saturating_sub(8 * 1024 * 1024);
-    file.seek(SeekFrom::Start(offset))
-        .map_err(|e| e.to_string())?;
-    let mut bytes = Vec::new();
-    file.take(8 * 1024 * 1024)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    let mut messages: Vec<Value> = Vec::new();
     let chain = codex_fork_history::chain(record, &path, &first);
     let fork_history = chain.unavailable || !chain.sources.is_empty();
     let since = if chain.paginated { 0.0 } else { own_since(record) };
-    for (index, line) in bytes.split_inclusive(|b| *b == b'\n').enumerate() {
-        if (offset > 0 && index == 0) || line.len() > LINE_BYTES || !line.ends_with(b"\n") {
-            continue;
-        }
-        for message in line_messages(agent, id, line) {
-            if own(&message, since) && !repeated(&messages, &message) {
-                messages.push(message);
-            }
-        }
+    let cache = output.is_object().then(index::directory).flatten();
+    let page = index::page(record, &mut file, &first, since, cache.as_deref(), None)?;
+    if output.is_object() {
+        output["provider_window"] = page.window;
     }
+    let mut messages = page.messages;
     let mut unavailable = chain.unavailable;
     let mut budget = 8 * 1024 * 1024;
     for mut source in chain.sources {
@@ -348,7 +341,8 @@ impl Tail {
                 self.partial.as_slice()
             };
             if line.len() <= LINE_BYTES {
-                for message in line_messages(&self.agent, &self.conversation, line) {
+                for mut message in line_messages(&self.agent, &self.conversation, line) {
+                    message["transcript_end"] = json!(self.offset - rest.len() as u64);
                     if own(&message, self.since) && !repeated(&self.recent, &message) {
                         self.recent.push(message.clone());
                         messages.push(message);

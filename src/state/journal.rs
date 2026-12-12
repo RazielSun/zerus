@@ -1720,7 +1720,7 @@ pub(super) fn inspection_with(
             output["kimi_turns_complete"] = json!(complete);
             (messages, false, false)
         })
-    } else { provider_messages::recent(&record) };
+    } else { provider_messages::recent(&record, &mut output) };
     match messages {
         Ok((messages, inherited_unavailable, fork_history)) => {
             // Display-only body candidates never become extra user rows in
@@ -1762,6 +1762,7 @@ pub(super) fn inspection_with(
         output["last_message"] = json!("");
         output["provider_messages"] = json!([]);
         output["user_message_bodies"] = json!([]);
+        output.as_object_mut().unwrap().remove("provider_window");
         output["kimi_turns"] = json!([]);
         output["kimi_turns_complete"] = json!(false);
         output["cache_hint"] = Value::Null;
