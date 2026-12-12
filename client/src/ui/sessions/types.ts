@@ -313,6 +313,8 @@ export interface ActivityItem {
   /** A local message row (this app's send) and its buttons. */
   local?: LocalItem;
   outbox?: OutboxItem;
+  /** Original enqueue time retained through the local and journal handoff. */
+  queuedAt?: number;
   /** An OpenCode inbox message (ActivityView.cpp:1036-1087): its native id, the run and conversation it was shown under, and whether the session offers Remove for it. */
   inbox?: InboxItem;
   /** Codex question replies the message holds, shown as Question and Your answer blocks (ActivityView.cpp:347-363). */

@@ -1486,7 +1486,7 @@ function placeOriginals(positions: Map<string, OriginalRow>, items: readonly Tra
         const previous = old.attachments?.[index];
         return previous?.name === file.name ? { ...previous, ...file } : file;
       }) ?? old.attachments;
-      item = { ...item, at: old.at || item.at, attachments: files,
+      item = { ...item, at: old.at || item.at, queuedAt: old.queuedAt ?? item.queuedAt, attachments: files,
         echoBody: old.attachments?.length ? undefined : item.echoBody };
       original.item = item;
     } else {
@@ -1676,7 +1676,7 @@ export function createTranscriptProjection() {
       const items = transcriptItems(verified, summary, !provider.length, detailed);
       // Waiting entries appear at the live end in FIFO order. Legacy
       // entries without a timestamp keep their place as well.
-      for (const row of queued) items.push({ id: `local-${row.request_id}`, kind: "user", at: timeText(row.queued_at),
+      for (const row of queued) items.push({ id: `local-${row.request_id}`, kind: "user", at: timeText(row.queued_at), queuedAt: row.queued_at,
         body: row.text ?? row.preview, attachments: attachments({ attachments: row.attachments }), outbox: row });
       for (const row of terminalOnly) {
         const receipt: TerminalReceiptItem = {

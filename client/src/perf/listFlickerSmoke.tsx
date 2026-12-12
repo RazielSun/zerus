@@ -17,7 +17,7 @@ import { receive } from "../store/session";
 import { creationAdmitted, creations } from "../store/creations";
 import { setInspectorOpen, setInspectorTab } from "../store/inspector";
 import { restoreSettings, setSetting } from "../store/settings";
-import { selectedKey, setSelectedKey } from "../store/ui";
+import { selectedKey, setCompactRows, setSelectedKey } from "../store/ui";
 import type { AdvisorBinding } from "../bridge";
 import { emptyBatch, type Batch, type CreationCard, type ViewRow } from "../types";
 import { applySkin, skins } from "../skin/runtime";
@@ -122,6 +122,39 @@ async function sample(name: string, drive: () => Promise<void>, detector = false
   else check(otherFrames === 0, `${name}: ${otherFrames} frames repainted ${changedKeys.size} other rows (${[...changedKeys].slice(0, 4).join(", ")})`);
 }
 
+async function anchoredBatches() {
+  const scroller = document.querySelector<HTMLElement>(".sp-scroll")!;
+  scroller.scrollTop = 500;
+  await frame(); await frame();
+  const edge = scroller.getBoundingClientRect().top;
+  const [key, anchor] = [...snapshot()].find(([, row]) => row.top >= edge + 8)!;
+  const steady = (label: string) => {
+    const current = snapshot().get(key);
+    check(current?.node === anchor.node && Math.abs(current.top - anchor.top) <= 1, `${label}: visible row moved or remounted`);
+  };
+  // No membership change: even an offscreen compact row changes the offset.
+  setCompactRows("\nrun:run-0", true);
+  steady("height change");
+  await sleep(300);
+  steady("settled height change");
+  setCompactRows("\nrun:run-0", false);
+  await frame();
+  steady("restored height");
+  // The range jumps further than the six rows of overscan in both directions.
+  const upserts = Array.from({ length: 12 }, (_, i) => ({ computer: "", key: `run:batch-${i}`,
+    row: view(100 + i, { run_id: `batch-${i}` }) }));
+  receive(batchOf({ upserts, groups: upserts.map(({ computer, key }) => ({ computer, key, group: defaultProject(), rank: 0 })) }));
+  steady("prepend");
+  check(scroller.scrollTop > 1200, "bulk prepend did not cross the overscan window");
+  await frame();
+  steady("first frame after prepend");
+  receive(batchOf({ removes: upserts.map(({ computer, key }) => ({ computer, key, reason: null })) }));
+  steady("trim");
+  await sleep(300);
+  steady("settled trim");
+  cases.push({ name: "height changes and large updates above the viewport", before: anchor.top, after: snapshot().get(key)?.top });
+}
+
 async function lifecycle() {
   const scroller = document.querySelector<HTMLElement>(".sp-scroll")!;
   scroller.scrollTop = 500;
@@ -215,7 +248,26 @@ async function visibleChanges() {
   check(!scroller.querySelector(".sp-exiting-row") && steady(), "archive did not settle on the same scroller and row");
   check(Math.abs((anchor?.getBoundingClientRect().top ?? 0) - before) <= 1, "archive left a gap by the old position");
 
+  // Two commits can arrive before the first paint. The second must start
+  // where the first is visible, without jumping to its destination.
+  insert();
+  const midway = anchor!.getBoundingClientRect().top;
+  archive();
+  check(Math.abs(midway - before) <= 1 && Math.abs(anchor!.getBoundingClientRect().top - before) <= 1, "same-turn reversal flashed the inserted position");
+  await sleep(280);
+  const badge = anchor!.querySelector<HTMLElement>(".sbadge")!;
+  const update = (row: ViewRow) => applyBatch(batchOf({ upserts: [{ computer: "", key: anchorKey, row }] }));
+  const working = view(0, { status: "working", caption: "Working", turn_started: now - 30, phase: "working", activity: "busy" });
+  update(working);
+  const transition = badge.getAnimations().find(animation => animation instanceof Animation && animation.effect instanceof KeyframeEffect
+    && animation.effect.getKeyframes().some(frame => frame.width));
+  check(!!transition && steady(), "status width did not animate in place");
+  update({ ...working, summary: "Another update" });
+  check(!!transition && badge.getAnimations().includes(transition), "a summary interrupted the status change");
   await setSetting("workspace/reduceMotion", true, { persist: false });
+  update(view(0));
+  check(!badge.getAnimations().some(animation => animation.effect instanceof KeyframeEffect
+    && animation.effect.getKeyframes().some(frame => frame.width)), "reduced motion still animated status width");
   insert();
   await frame();
   check(live(added)?.getAnimations().length === 0 && steady(), "reduced motion still animated insertion");
@@ -311,6 +363,7 @@ async function run() {
   }, true);
 
   await visibleChanges();
+  await anchoredBatches();
   await lifecycle();
   const inspectorHost = document.createElement("div");
   inspectorHost.className = "work";

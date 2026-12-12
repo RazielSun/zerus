@@ -92,6 +92,7 @@ async function run() {
   const { composer } = await import("../store/composer");
   composer.apply(view);
   const root = document.getElementById("root")!;
+  if (params.has("narrow")) root.style.width = "318px";
   render(() => <>
     <header class="preview-title">release-review</header>
     <div class="detail-tabs preview-tabs"><strong>Activity</strong><span class="muted">Terminal</span><span class="muted">Details</span></div>
@@ -158,7 +159,7 @@ async function run() {
   if (scroller.scrollWidth !== scroller.clientWidth) failures.push("Transcript has horizontal overflow");
   if (stress && [...root.querySelectorAll(".act-table-wrap, .act-code")].filter(el => el.scrollWidth > el.clientWidth).length < 2)
     failures.push("Wide Markdown does not own its horizontal scroll");
-  const traces: Record<string, { top: number; height: number; width: number; gap: number }[]> = {};
+  const traces: Record<string, { top: number; painted: number; height: number; width: number; gap: number }[]> = {};
   if (sendTransition) {
     const request = "00000000-0000-4000-8000-000000000001";
     const files = params.has("with-file") ? [{
@@ -180,16 +181,24 @@ async function run() {
     const watch = async (label: string, target: () => HTMLElement | null, sameHeight?: number) => {
       const frames: (typeof traces)[string] = [];
       traces[label] = frames;
-      for (let frame = 0; frame < 10; frame++) {
+      const until = performance.now() + 260;
+      do {
         await paintFrame();
-        const bounds = target()?.getBoundingClientRect();
-        if (bounds) frames.push({ top: bounds.top, height: bounds.height, width: bounds.width,
+        const card = target();
+        const bounds = card?.getBoundingClientRect();
+        const layout = card?.closest(".act-virtual-row")?.getBoundingClientRect();
+        if (bounds && layout) frames.push({ top: layout.top, painted: bounds.top, height: bounds.height, width: bounds.width,
           gap: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight });
-      }
+      } while (performance.now() < until);
       const last = frames.at(-1);
-      if (!last || !frames.every(frame => near(frame.top, last.top) && near(frame.height, sameHeight ?? last.height)
-        && near(frame.width, last.width) && Math.abs(frame.gap) <= 1))
-        failures.push(`${label}: card changed position or size after it appeared`);
+      if (!last || !near(last.painted, last.top) || !frames.every((frame, i) => near(frame.top, last.top)
+        && near(frame.height, sameHeight ?? last.height) && near(frame.width, last.width) && Math.abs(frame.gap) <= 1
+        && (sameHeight !== undefined ? near(frame.painted, last.top) : frame.painted >= last.top - 1
+          && (!i || frame.painted <= frames[i - 1].painted + 1))))
+        failures.push(`${label}: unstable layout, end pin or backwards motion`);
+      if (sameHeight === undefined && last && !matchMedia("(prefers-reduced-motion: reduce)").matches
+        && last.height + 10 < scroller.clientHeight && new Set(frames.map(f => Math.round(f.painted))).size < 3)
+        failures.push(`${label}: the appended card snapped into place`);
       return last;
     };
     const waiting: WaitingMessage = {
@@ -200,6 +209,14 @@ async function run() {
     composer.apply({ ...nextDraft, rev: 2, waiting_in_zerus: [waiting] });
     const queued = await watch("Queued", outgoing);
     const original = outgoing();
+    const meta = () => [original.querySelector("time"), original.querySelector(".act-stamp, .act-receipt"),
+      original.querySelector(".act-copy"), original.querySelector(".act-body")];
+    const slots = meta().map(node => ({ node, rect: node?.getBoundingClientRect() }));
+    const verifySlots = () => meta().forEach((node, i) => {
+      const was = slots[i], rect = node?.getBoundingClientRect();
+      if (!was.rect || node !== was.node || !rect || !near(rect.left, was.rect.left) || !near(rect.top, was.rect.top))
+        failures.push(`Delivery replaced or displaced slot ${i}`);
+    });
     const send = root.querySelector<HTMLButtonElement>(".cmp-send")!;
     const sendAppearance = () => {
       const style = getComputedStyle(send), rect = send.getBoundingClientRect();
@@ -209,12 +226,14 @@ async function run() {
     if (send.disabled) failures.push("Send accepts a draft while the earlier message is waiting");
     composer.apply({ ...nextDraft, rev: 3, waiting_in_zerus: [{ ...waiting, state: "reserved" }] });
     await watch("Checking delivery", outgoing, queued?.height);
+    verifySlots();
     if (outgoing().querySelector(".act-stamp")?.textContent?.trim() !== "Checking delivery")
       failures.push("The reserved card shows the delivery check");
     if (!send.disabled || sendAppearance() !== beforeReservation)
       failures.push("Send stays in place and keeps its appearance during the reservation");
     composer.apply({ ...view, rev: 4, text_epoch: 3, local: [pending] });
     await watch("Sending", outgoing, queued?.height);
+    verifySlots();
     const bubble = outgoing().querySelector(".act-body")!;
     const before = bubble.getBoundingClientRect();
     const date = outgoing().querySelector(".act-time")!.textContent;
@@ -235,12 +254,37 @@ async function run() {
       composer.apply({ ...view, rev: 6, local: [] });
     });
     await watch("In history", outgoing, queued?.height);
+    verifySlots();
     if (original !== outgoing() || outgoing().querySelector(".act-receipt")?.textContent !== "Sent"
       || (scroller.textContent?.match(/Send the exact results\./g) ?? []).length !== 1)
       failures.push("The history receipt updates the original card in place");
     setPreviewEvents(previous => [...previous, event(history.length + 13, "AgentMessage",
       "### Migration\n\nThe verification passed.\n\n- Saved drafts reopened.\n- Existing sessions kept running.", { at: pending.submitted_at + 20 })]);
     await watch("New reply", () => scroller.querySelector<HTMLElement>(".act-virtual-row:last-child > .act-msg.k-agent"));
+    // Interrupt a live append with another one before the first settles.
+    const shortReply = (seq: number) => setPreviewEvents(previous => [...previous,
+      event(history.length + seq, "AgentMessage", "Update " + seq, { at: pending.submitted_at + seq + 10 })]);
+    const moving = scroller.querySelector<HTMLElement>(".act-virtual-row:last-child > .act-msg.k-agent")!;
+    shortReply(14);
+    await paintFrame(); await paintFrame();
+    // Freeze the intermediate frame. WebKit's compositor can advance the
+    // old animation even during the synchronous layout of the new reply.
+    const active = moving.getAnimations();
+    for (const animation of active) animation.pause();
+    await Promise.all(active.map(animation => animation.ready));
+    const midway = moving.getBoundingClientRect().top;
+    shortReply(15);
+    await Promise.resolve();
+    if (!near(moving.getBoundingClientRect().top, midway)) failures.push("Interrupted glide jumped to the first destination");
+    await sleep(280);
+    const { setSetting, restoreSettings } = await import("../store/settings");
+    await setSetting("workspace/reduceMotion", true, { persist: false });
+    shortReply(16);
+    await paintFrame();
+    if (scroller.querySelector(".act-virtual-row:last-child > .act-msg")?.getAnimations().length
+      || Math.abs(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight) > 1)
+      failures.push("Reduced motion failed to settle the live append immediately");
+    restoreSettings();
     scroller.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -180 }));
     scroller.scrollBy({ top: -180, behavior: "instant" });
     await sleep(350);
@@ -248,7 +292,17 @@ async function run() {
     const edge = scroller.getBoundingClientRect().top;
     const anchor = visible.find(item => item.getBoundingClientRect().bottom > edge);
     const position = anchor?.getBoundingClientRect().top;
-    setPreviewEvents(previous => [...previous, event(history.length + 14, "AgentMessage", "A later reply while reading.",
+    // Queue refreshes and edits introduce fresh request IDs without a send.
+    for (const rev of [7, 8]) {
+      const request_id = `00000000-0000-4000-8000-00000000000${rev}`;
+      composer.apply({ ...nextDraft, rev, text_epoch: 3, waiting_in_zerus: [
+        { ...waiting, request_id, text: rev === 7 ? "Waiting" : "Edited waiting message", attachments: [] },
+      ] });
+      await paintFrame(); await paintFrame();
+      if (!anchor?.isConnected || position === undefined || !near(anchor.getBoundingClientRect().top, position) || following())
+        failures.push("Changing the queue interrupted reading");
+    }
+    setPreviewEvents(previous => [...previous, event(history.length + 17, "AgentMessage", "A later reply while reading.",
       { at: pending.submitted_at + 120 })]);
     for (let frame = 0; frame < 10; frame++) {
       await paintFrame();

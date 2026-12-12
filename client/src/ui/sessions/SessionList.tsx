@@ -6,7 +6,7 @@ import { openSession } from "../../store/desk";
 import { sessionTerminalEntry } from "../../store/sessionTerminal";
 import { groupOf } from "../../store/organization";
 import { taskDragOver, taskDrop } from "../../store/taskAssignment";
-import { For, Show, Suspense, batch, createMemo, createComputed, createEffect, createSignal, lazy, on, onCleanup } from "solid-js";
+import { For, Show, Suspense, batch, createMemo, createEffect, createSignal, lazy, on, onCleanup } from "solid-js";
 import { createVirtualizer } from "@tanstack/solid-virtual";
 import { Icon } from "../lib/icons";
 import { tr, trNoop } from "../../i18n";
@@ -58,6 +58,7 @@ import { leaf, native } from "./paths";
 import { appendAccountChoices, bindingState, type AccountChoice } from "./scope-filters";
 import type { ClearControl, SessionRef } from "../../types";
 import { motionReduced } from "../motion";
+import { hold, MORPH } from "./row-motion";
 import { listMotion } from "./list-motion";
 import { composer } from "../../store/composer";
 import { composerClearControl } from "../../bridge";
@@ -102,38 +103,18 @@ const openMenu = (e: MouseEvent, items: MenuEntry[], sessionKey?: string) => {
 // badges glide from their old place (FLIP, transform only), the detail lines
 // fade, and the rows below slide with the same timing (FLIP on the independent
 // translate property, so the virtualizer's own transform stays free).
-// No morph animation finishes by itself (zerus-bkbb). An accelerated animation
-// that leaves its active phase, even one filling forwards, hands its layer back
-// to the last committed (pre-morph) transform until the next main-thread
-// commit, and vblank-paced 144 Hz WebKitGTK presented that frame: the row and
-// every row below at their expanded places. Each animation runs its motion and
-// then holds the end value while still active; endMorph cancels them all on the
-// main thread, in one commit with the final style. Offset keyframes with a
-// cubic-bezier easing keep to the Safari 16 / macOS 14.0 WKWebView floor (CSS
-// linear() needs Safari 17.2).
-const MORPH = { duration: 220, easing: "cubic-bezier(.33, 1, .68, 1)" } as const;
-/** How long every morph animation stays active: well past endMorph. */
-const HOLD = 1000;
 const FLIP = [".sc-title", ".sbadge", ".agent-badge", ".sc-mute"];
 const DETAIL_LINES = ".sc-l2, .sc-l3, .sc-foot";
 let morphTimer: number | undefined;
 let held: Animation[] = [];
-/** The rows' glides, retargeted (not stacked) when another morph starts. */
-let glides: Animation[] = [];
 /** Faded copies of a collapsing card's detail lines, removed by endMorph. */
 let fading: HTMLElement[] = [];
 
-/** `from` until `start` ms, eased to `to` over `span` ms, then `to` while active. */
-function hold(el: Element, from: Keyframe, to: Keyframe, start = 0, span: number = MORPH.duration, easing: string = MORPH.easing): Animation {
-  const head: Keyframe[] = start > 0 ? [{ ...from, offset: 0 }, { ...from, offset: start / HOLD, easing }] : [{ ...from, offset: 0, easing }];
-  return el.animate([...head, { ...to, offset: (start + span) / HOLD }, { ...to, offset: 1 }], { duration: HOLD, fill: "both" });
-}
-
 function endMorph() {
-  for (const a of [...held, ...glides]) a.cancel();
+  for (const a of held) a.cancel();
   for (const g of fading) g.remove();
+  clearTimeout(morphTimer);
   held = [];
-  glides = [];
   fading = [];
   for (const card of document.querySelectorAll(".sp-scroll .scard.morph")) card.classList.remove("morph");
 }
@@ -146,17 +127,8 @@ function setRowCompact(key: string, compact: boolean) {
   const before = FLIP.map((sel) => row.querySelector(sel)?.getBoundingClientRect());
   const from = card.getBoundingClientRect().height;
   const ghosts = compact ? [...card.querySelectorAll<HTMLElement>(DETAIL_LINES)].map((n) => n.cloneNode(true) as HTMLElement) : [];
-  // Where every row is seen now, an earlier glide included; then that glide
-  // gives way so the new one starts from the same place.
-  const seen = new Map([...document.querySelectorAll<HTMLElement>(".sp-scroll .vrow[data-key]")].map((el) => [el, el.getBoundingClientRect().top]));
-  for (const a of glides) a.cancel();
-  glides = [];
   clearTimeout(morphTimer);
   setCompactRows(key, compact); // Solid updates the rows synchronously.
-  for (const [el, top] of seen) {
-    const dy = top - el.getBoundingClientRect().top;
-    if (el.isConnected && Math.abs(dy) > 0.5) glides.push(hold(el, { translate: `0 ${dy}px` }, { translate: "0 0" }));
-  }
   const next = row.querySelector<HTMLElement>(".scard");
   if (next) {
     const to = next.getBoundingClientRect().height;
@@ -499,7 +471,7 @@ function useRows(strip: boolean) {
   // A plain element, not a signal: a reactive getter makes the virtualizer
   // observe the box during render, before it is attached and sized.
   let scrollEl: HTMLElement | undefined;
-  const motion = listMotion(hold);
+  const motion = listMotion();
   let play: (() => void) | undefined;
   onCleanup(motion.cancel);
   createEffect(() => { if (motionReduced()) motion.cancel(); });
@@ -510,7 +482,7 @@ function useRows(strip: boolean) {
   const shape = createMemo(() => rows().map((r) => ({ id: r.id, height: rowHeight(r, strip) })), [], {
     equals: (a, b) => a.length === b.length && a.every((r, i) => r.id === b[i].id && r.height === b[i].height),
   });
-  const layout = createMemo(() => {
+  const dimensions = createMemo(() => {
     const entries = shape();
     const indexOf = new Map<string, number>();
     let offset = 0;
@@ -526,15 +498,16 @@ function useRows(strip: boolean) {
   let restoreOffset: number | undefined;
   // Capture from the old layout before the virtualizer updates the spacer.
   // WebKit can otherwise drop its anchor when an insert and removal share a batch.
-  createComputed(on([layout, scope], ([next, scope], previous) => {
+  const layout = createMemo(on([dimensions, scope], ([next, scope], previous): ReturnType<typeof dimensions> => {
     restoreOffset = undefined;
     play = undefined;
-    if (!previous || previous[1] !== scope) { motion.cancel(); return; }
+    if (!previous || previous[1] !== scope) { motion.cancel(); return next; }
     const old = previous[0];
-    if (old.entries.length === next.entries.length && old.entries.every(({ id }, index) => id === next.entries[index].id)) return;
+    // One owner for row translations, including height-only changes (team
+    // summaries, compact rows). A second change can interrupt either kind.
     if (scrollEl) play = motion.prepare(scrollEl, old.indexOf, next.indexOf);
     const top = scrollEl?.scrollTop ?? 0;
-    if (!top || !scrollEl || stateFilter() === "archived") return;
+    if (!top || !scrollEl || stateFilter() === "archived") return next;
     let first = 0;
     let end = old.entries.length;
     while (first < end) {
@@ -546,9 +519,13 @@ function useRows(strip: boolean) {
     for (let i = first; i < old.entries.length && old.offsets[i] < bottom; i++) {
       const index = next.indexOf.get(old.entries[i].id);
       if (index === undefined) continue;
-      restoreOffset = top + next.offsets[index] - old.offsets[i];
+      restoreOffset = Math.max(0, Math.min(next.total - scrollEl.clientHeight, top + next.offsets[index] - old.offsets[i]));
+      // Render the anchored range in this commit. Waiting for the scroll
+      // event can unmount the entire viewport on inserts larger than overscan.
+      virtualizer.scrollOffset = restoreOffset;
       break;
     }
+    return next;
   }));
   const virtualizer = createVirtualizer({
     get count() { return layout().entries.length; },
@@ -564,16 +541,14 @@ function useRows(strip: boolean) {
     if (restoreOffset !== undefined && restoreOffset !== scrollEl?.scrollTop) {
       virtualizer.scrollToOffset(restoreOffset, { behavior: "instant" });
     }
-    if (play) queueMicrotask(play);
+    play?.();
+    play = undefined;
   }));
   const byId = createMemo(() => new Map(rows().map((r) => [r.id, r])));
-  const items = createMemo(() => virtualizer.getVirtualItems());
-  // The virtualizer supplies the range. Keys, offsets and spacer use one
-  // committed layout even while its observed range is catching up.
-  const keys = createMemo<string[]>(() => {
-    const entries = layout().entries;
-    return items().flatMap(({ index }) => entries[index] ? [entries[index].id] : []);
-  }, [], { equals: (a, b) => a.length === b.length && a.every((k, i) => k === b[i]) });
+  // Read keys and range together. Applying the previous indexes to a new
+  // layout briefly drops surviving DOM nodes after a large prepend or trim.
+  const keys = createMemo<string[]>(() => virtualizer.getVirtualItems().map(item => String(item.key)),
+    [], { equals: (a, b) => a.length === b.length && a.every((k, i) => k === b[i]) });
   const gitKeys = createMemo(() => keys().flatMap((id) => {
     const row = byId().get(id);
     return row?.type === "card" ? [row.session.key] : row?.type === "child" ? [row.parent.key] : [];
@@ -648,6 +623,8 @@ export function SessionList() {
   });
   const accountChoices = createMemo(() => filterAccounts().map((a) => ({ ...a, count: a.bindings.reduce((n, b) => n + (pickerCounts().account.get(b) ?? 0), 0) })));
   const list = useRows(false);
+  onCleanup(endMorph);
+  createEffect(() => { if (motionReduced()) endMorph(); });
   const [stripGitRows, setStripGitRows] = createSignal<string[]>([]);
   const [gitWindowHidden, setGitWindowHidden] = createSignal(windowVisibility.hidden());
   onCleanup(windowVisibility.onChange(() => setGitWindowHidden(windowVisibility.hidden())));

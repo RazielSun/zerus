@@ -72,6 +72,7 @@
   .act-scroll[aria-busy="true"] { visibility: hidden; }
   /* It takes the focus only from code (a toolbar chip that hides), as Qt's browser does; no ring. */
   .act-scroll:focus { outline: none; }
+  .act-scroll > .act-col { overflow-y: clip; }
   .act-col { --act-gutter: 12px; position: relative; box-sizing: border-box; min-height: 100%; width: min(var(--col), calc(100% - 32px)); margin: 0 auto; padding: 10px 0 18px; display: flex; flex-direction: column; gap: 10px; font-size: calc(var(--fs-base) * var(--content-scale, 1)); }
   /* Column edges: 10 px handles just outside the column. A 2 px line shows on
      hover and while dragging; nothing else moves. */
@@ -102,7 +103,8 @@
   .act-msg header { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; font-size: var(--fs-sm); }
   .act-msg header b { color: var(--z-color-accent); }
   .act-message-head { min-height: 22px; white-space: normal; }
-  .act-message-head > :is(.act-stamp, .act-receipt) { min-width: 0; }
+  .act-message-head > :is(.act-stamp, .act-receipt) { min-width: 0; display: inline-flex; align-items: center; }
+  .k-user .act-message-head > :is(b, .act-time) { max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none; }
   .act-message-head > .act-receipt > svg { flex: none; }
   .act-msg.k-receipt header b { color: var(--z-color-violet); }
   .act-msg:is(.k-system, .k-cleared) {
@@ -120,18 +122,29 @@
   /* The local send stamp is separate from the message time. */
   .act-stamp { color: var(--z-color-dim); font-size: var(--fs-xs); }
   .act-stamp.sent { color: var(--z-color-accent-muted); }
-  :root:not([data-reduce-motion="1"]) .act-message-head .act-stamp { transition: color var(--z-motion-fast); }
+  :root:not([data-reduce-motion="1"]) .act-message-head :is(.act-stamp, .act-receipt) { transition: color var(--z-motion-fast); }
   /* The warning colour, mixed toward the text colour so it keeps its
      contrast on the tinted user bubble in every skin. */
   .act-stamp.failed { color: color-mix(in srgb, var(--z-color-warn) 78%, var(--z-color-text)); }
   .act-error { margin-top: 6px; font-size: var(--fs-sm); color: color-mix(in srgb, var(--z-color-warn) 78%, var(--z-color-text)); white-space: pre-wrap; }
   .act-local-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; white-space: normal; }
   .act-outbox { position: relative; }
-  .act-outbox header { flex-wrap: wrap; row-gap: 2px; padding-inline-end: 30px; }
+  /* Keep the same line count through all delivery states. On narrow cards
+     give the stamp a dedicated line, including after the queue releases it. */
+  .act-col .act-msg.k-user:not(.media) { container-type: inline-size; }
+  .act-outbox .act-message-head > .grow { min-width: 30px; }
+  @container (max-width: 360px) {
+    .k-user .act-message-head { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr) auto; row-gap: 2px; }
+    .k-user .act-message-head > :is(b, .act-time) { max-width: none; }
+    .k-user .act-message-head > .grow { display: none; }
+    .k-user .act-message-head > :is(.act-stamp, .act-receipt) { grid-area: 2 / 1 / 3 / -1; }
+    .k-user .act-message-head > .act-copy { grid-column: 3; }
+    .act-outbox .act-time { margin-inline-end: 30px; }
+  }
   .act-outbox-preview { margin: 0; overflow-wrap: anywhere; }
   .act-outbox-actions { margin-top: 2px; }
   .act-outbox-actions:has(> .icon-btn:only-child) { margin-top: 0; }
-  .act-outbox .act-outbox-actions .icon-btn { position: absolute; inset-inline-end: 9px; inset-block-start: 5px; }
+  .act-outbox .act-outbox-actions .icon-btn { position: absolute; inset-inline-end: calc(var(--act-gutter) + 30px); inset-block-start: 9px; }
   .act-outbox-confirm { margin-top: 6px; font-size: var(--fs-sm); white-space: normal; }
   .act-outbox-confirm p { margin: 0; }
   .act-inbox-hint { margin-top: 6px; font-size: var(--fs-sm); color: var(--z-color-text-muted, inherit); white-space: pre-wrap; }

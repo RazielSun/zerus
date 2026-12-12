@@ -6,6 +6,7 @@ import { composer } from "../../store/composer";
 import { setDetailTab } from "../../store/ui";
 import { askedTimeOf, zonedTimeOf } from "../lib/dates";
 import { Icon } from "../lib/icons";
+import { statusMotion } from "./row-motion";
 import type { ActivityItem, OutboxItem } from "./types";
 
 export const OutboxScope = createContext<{ rows: () => readonly OutboxItem[]; inbox?: () => ActivityItem[]; done: () => void }>();
@@ -22,18 +23,38 @@ export const outboxStamp = (item: OutboxItem) => {
   }
 };
 
-export function OutboxHeader(props: { item: OutboxItem; deliveryHint?: string }) {
+/** One time and one status slot for the lifetime of an outgoing message.
+ * The queue actions still disappear as soon as the composer releases them. */
+export function DeliveryHeader(props: { item: ActivityItem } | { outbox: OutboxItem }) {
+  const it: Partial<ActivityItem> = "item" in props ? props.item : props;
+  const queued = () => queuedDate(it.queuedAt ?? it.outbox?.queued_at);
+  const label = () => it.outbox ? outboxStamp(it.outbox) : it.local?.stamp ?? it.receipt;
+  const hint = () => {
+    const match = it.codexBusyMatch;
+    const transport = it.local ? it.local.stampHint ?? it.local.stamp : it.receiptHint;
+    if (match) return [transport, tr("Codex input at %1", match.at), tr("The match does not confirm delivery of the Zerus send.")]
+      .filter(Boolean).join("\n");
+    return it.outbox?.state === "waiting" && !it.outbox.target_changed && !it.outbox.blockedBy
+      ? tr("Waiting for the agent to become ready") : transport;
+  };
+  let stamp: HTMLSpanElement | undefined;
+  statusMotion(() => stamp, label);
   return <>
-    <Show when={queuedDate(props.item.queued_at)} fallback={<span class="act-time">{tr("Queue time unavailable")}</span>}>{(at) =>
+    <Show when={queued()} fallback={<Show when={it.at || it.outbox}>
+      <span class="act-time">{it.outbox ? tr("Queue time unavailable") : it.at}</span>
+    </Show>}>{(at) =>
       <time class="act-time" dateTime={at().toISOString()} title={tr("Queued in Zerus at %1", zonedTimeOf(at()))}>
         {askedTimeOf(at())}
       </time>
     }</Show>
-    <span class="act-stamp ell" classList={{ failed: props.item.state === "unknown" || props.item.state === "failed" }}
-      title={props.deliveryHint ?? (props.item.state === "waiting" && !props.item.target_changed && !props.item.blockedBy
-        ? tr("Waiting for the agent to become ready") : undefined)}>
-      {outboxStamp(props.item)}
-    </span>
+    <Show when={label()}>{(text) =>
+      <span ref={stamp} class={it.receipt ? "act-receipt" : "act-stamp"} title={hint()}
+        classList={{ failed: it.outbox?.state === "unknown" || it.outbox?.state === "failed" || !!it.local?.error || !!it.local?.uncertain,
+          sent: !!it.local?.stampHint }}>
+        <span class="ell">{text()}</span>
+        <Show when={it.receipt && !it.receiptUnconfirmed}><Icon name="check" size={11} /></Show>
+      </span>
+    }</Show>
   </>;
 }
 
