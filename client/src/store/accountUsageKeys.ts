@@ -3,7 +3,7 @@ import {usageKeyOpen,usageKeyApply,usageKeyClose,type UsageKeyAction,type UsageK
 import {notify} from "./actions";
 import type {Text} from "../text";
 /** What the usage-key dialog shows: the edit the hub admitted and the element it opens from. */
-export interface UsageKeyPrompt extends UsageKeyView {origin:HTMLElement}
+export interface UsageKeyPrompt extends UsageKeyView {subscription:string;origin:HTMLElement}
 interface Port {open(subscription:string,action:UsageKeyAction):Promise<UsageKeyView>;apply(handle:string,values:UsageKeyValues):Promise<UsageKeyResult>;close(handle:string):Promise<unknown>;error(text:string):void}
 export function createAccountUsageKeys(port:Port) {
  const [prompt,setPrompt]=createSignal<UsageKeyPrompt>(),[busy,setBusy]=createSignal(false),[applied,setApplied]=createSignal(false),[notice,setNotice]=createSignal<Text|null>(null);let generation=0;
@@ -11,7 +11,7 @@ export function createAccountUsageKeys(port:Port) {
  return {prompt,busy,applied,notice,close,clearNotice:()=>setNotice(null),
   async open(subscription:string,action:UsageKeyAction,origin:HTMLElement) {
    if(busy())return;close();setApplied(false);setNotice(null);const current=generation;setBusy(true);
-   try {const view=await port.open(subscription,action);if(current!==generation){await port.close(view.handle);return;}setPrompt({...view,origin});}
+   try {const view=await port.open(subscription,action);if(current!==generation){await port.close(view.handle);return;}setPrompt({...view,subscription,origin});}
    catch(e){if(current===generation)port.error(String(e));}finally{setBusy(false);}
   },
   // Keep the dialog visible while saving. Its cleanup uses the apply result to restore focus.
@@ -19,9 +19,10 @@ export function createAccountUsageKeys(port:Port) {
    const p=prompt();if(!p||busy()||p.handle!==handle)return;setBusy(true);
    try {
     const result = await port.apply(handle, values);
-    if (prompt() === p) setApplied(true);
-    setBusy(false);
-    setNotice(result.notices[0] ?? null);
+    if (prompt() === p) {
+     setApplied(true);
+     setNotice(result.notices[0] ?? null);
+    }
    } catch(e) {port.error(String(e));} finally {setBusy(false);if(prompt()?.handle===handle)setPrompt(undefined);}
   },
  };

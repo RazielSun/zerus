@@ -31,7 +31,7 @@ function open(action: UsageKeyAction, label = "", busy = false, applied = () => 
   const host = document.body.appendChild(document.createElement("div"));
   const close = vi.fn(), confirm = vi.fn();
   const dispose = render(() => createComponent(AccountUsageKeyDialog, {
-    prompt: { handle: "key-1", action, id: "zai", name: "Z.ai GLM Coding Plan", label, machine: "arch", origin },
+    prompt: { handle: "key-1", action, id: "zai", name: "Z.ai GLM Coding Plan", label, machine: "arch", subscription: "arch\u001fzai", origin },
     busy, applied, close, confirm,
   }), host);
   return { host, origin, close, confirm, dispose };
@@ -134,6 +134,12 @@ function pickedSubscription() {
   return row;
 }
 
+function addKey() {
+  const button = document.body.appendChild(document.createElement("button"));
+  button.setAttribute("data-usage-key-add", "");
+  return button;
+}
+
 it("while busy the remove variant disables both its buttons and removes nothing", async () => {
   const d = open("remove", "", true);
   try {
@@ -158,30 +164,44 @@ it("returns the focus to the button the dialog opened from", async () => {
   expect(document.activeElement).toBe(d.origin);
 });
 
-it("after an applied add or remove the focus goes to the subscription's row in the list", async () => {
+it("after an applied add the focus goes to the subscription's row in the list", async () => {
   const row = pickedSubscription();
-  for (const action of ["add", "remove"] as const) {
-    const d = open(action, "", false, () => true);
-    await settled();
-    d.dispose();
-    expect(d.origin.isConnected).toBe(true);
-    expect(document.activeElement, `focus after ${action}`).toBe(row);
-  }
+  const d = open("add", "", false, () => true);
+  await settled();
+  d.dispose();
+  expect(document.activeElement).toBe(row);
 });
 
-it("a replace returns the focus to its button", async () => {
+it("after an applied remove the focus goes to the add key button", async () => {
+  const add = addKey();
+  const d = open("remove", "", false, () => true);
+  await settled();
+  d.dispose();
+  expect(document.activeElement).toBe(add);
+});
+
+it.each([true, false])("a replace returns the focus to its button (applied: %s)", async applied => {
   pickedSubscription();
-  const d = open("replace", "", false, () => true);
+  const d = open("replace", "", false, () => applied);
   await settled();
   d.dispose();
   expect(document.activeElement).toBe(d.origin);
 });
 
-it("an origin that is already gone hands the focus to the list row", async () => {
+it("a replace whose origin is gone returns the focus to the selected row", async () => {
   const row = pickedSubscription();
+  addKey();
   const d = open("replace");
   await settled();
   d.origin.remove();
   d.dispose();
   expect(document.activeElement).toBe(row);
+});
+
+it("an add that was not applied returns the focus to its origin", async () => {
+  pickedSubscription();
+  const d = open("add");
+  await settled();
+  d.dispose();
+  expect(document.activeElement).toBe(d.origin);
 });

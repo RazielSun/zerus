@@ -432,8 +432,6 @@ function SubscriptionRow(props: { s: Subscription; now: number; selected: boolea
       <Show when={tier()}><span class="acct-sub-tier ell">{tier()}</span></Show>
       <span class="row acct-row-tags">
         <span class="row acct-machines"><span class="acct-mchip"><MachineLabel alias={props.s.machine} dimmed={!props.s.online} /></span></span>
-        <span class="grow" />
-        <Show when={!props.s.key_saved}><span class="acct-perm">{tr("No key")}</span></Show>
       </span>
       {/* The plan's limits in the Overview card's compact meters; the reset shows from 90%. */}
       <Show when={props.s.usage.windows.length}>
@@ -466,16 +464,11 @@ function SubscriptionDetail(props: { s: Subscription }) {
       <div class="acct-status">
         <Show when={s().detail}>{(line) => <Status kind={subscriptionTone(s().state)}>{trText(line())}</Status>}</Show>
         <Actions class="acct-sub-actions">
-          <Show when={s().key_saved} fallback={
-            <button class="btn" disabled={!editable()} onClick={(event) => edit("add", event.currentTarget)}><Icon name="key-round" size={13} />{tr("Add key")}</button>
-          }>
-            <button class="btn" disabled={!editable()} onClick={(event) => edit("replace", event.currentTarget)}><Icon name="key-round" size={13} />{tr("Replace…")}</button>
-            <button class="btn danger" disabled={!editable()} onClick={(event) => edit("remove", event.currentTarget)}><Icon name="trash" size={13} />{tr("Remove…")}</button>
-          </Show>
+          <button class="btn" disabled={!editable()} onClick={(event) => edit("replace", event.currentTarget)}><Icon name="key-round" size={13} />{tr("Replace…")}</button>
+          <button class="btn danger" disabled={!editable()} onClick={(event) => edit("remove", event.currentTarget)}><Icon name="trash" size={13} />{tr("Remove…")}</button>
         </Actions>
       </div>
       <UsagePanel s={s()} />
-      <Show when={accountUsageKeys.notice()}>{(text) => <Status kind="ok">{trText(text())}</Status>}</Show>
     </div>
   );
 }
@@ -517,7 +510,7 @@ function AccountConnection(props: { offline: readonly AccountHost[]; allOffline:
 }
 
 export function AccountsScreen() {
-  onCleanup(closeManagement);
+  onCleanup(() => { closeManagement(); accountUsageKeys.clearNotice(); });
   const view = accountsPage;
   const [query, setQuery] = createSignal("");
   const [provider, setProvider] = createSignal("*");
@@ -533,9 +526,12 @@ export function AccountsScreen() {
   const clearFilters = () => { changed(); setQuery(""); setProvider("*"); setAccountMachine("*"); };
   const visible = createMemo(() => visibleAccounts(view(), accountMachine(), { query: query(), provider: provider(), sort: sort() }));
   const cards = accountCards(visible);
-  // The usage-plan keys of the filtered machine; an older core lists none.
-  const plans = createMemo(() => new Map((view().subscriptions ?? [])
-    .filter(s => accountMachine() === "*" || s.host === accountMachine()).map(s => [s.key, s])));
+  // The view also exposes keyless sources as targets for the header's Add key action.
+  const planSources = createMemo(() => (view().subscriptions ?? [])
+    .filter(s => accountMachine() === "*" || s.host === accountMachine()));
+  const addTarget = createMemo(() => planSources().find(s => !s.key_saved && s.online)
+    ?? planSources().find(s => !s.key_saved));
+  const plans = createMemo(() => new Map(planSources().filter(s => s.key_saved).map(s => [s.key, s])));
   const pickedSubscription = () => {
     const key = selectedSubscription();
     return key === undefined ? undefined : plans().get(key);
@@ -568,6 +564,7 @@ export function AccountsScreen() {
   const sortLabel = () => sortOptions().find((option) => option.value === sort())?.textValue;
   // The rows' reset times re-render every 15 s; one timer serves every row.
   const now = useNow(15_000);
+  let pane: HTMLElement | undefined;
   let list: HTMLDivElement | undefined;
   const layout = keepAccountList(() => list, view, now);
   const reveal = () => {
@@ -584,19 +581,56 @@ export function AccountsScreen() {
     if (!account) return;
     // Explicit account navigation must not be hidden by this pane's text/agent filters.
     setQuery(""); setProvider("*");
-    closeManagement();accountManagement.clearNotice();
+    closeManagement();accountManagement.clearNotice();accountUsageKeys.clearNotice();
     setSelectedSubscription(undefined);
     setSelectedAccount(account.key);
     setSelectedProfile(key);
     setRequestedProfile(undefined);
     queueMicrotask(reveal);
   });
-  // A picked subscription whose computer left the view picks nothing.
+  // An Add can finish before the updated view reaches the webview.
+  const [awaitingSaved, setAwaitingSaved] = createSignal<string>();
+  const [focusAfterEdit, setFocusAfterEdit] = createSignal<{ subscription: string; action: "add" | "remove" }>();
+  createEffect(on(accountUsageKeys.prompt, (prompt) => {
+    if (prompt) setFocusAfterEdit(undefined);
+  }, { defer: true }));
+  createEffect(on(accountUsageKeys.applied, (applied) => {
+    const prompt = accountUsageKeys.prompt();
+    if (!applied || !prompt || prompt.action === "replace") return;
+    setFocusAfterEdit({ subscription: prompt.subscription, action: prompt.action });
+    if (prompt.action === "add") {
+      setQuery("");
+      setAwaitingSaved(prompt.subscription);
+      setSelectedSubscription(prompt.subscription);
+    }
+  }, { defer: true }));
+  // Clear a pick that is no longer listed, except while its successful Add is arriving.
   createEffect(() => {
     const key = selectedSubscription();
-    if (key !== undefined && !pickedSubscription()) setSelectedSubscription(undefined);
+    if (key !== undefined && !pickedSubscription()) {
+      if (key === awaitingSaved() && planSources().some(s => s.key === key)) return;
+      setSelectedSubscription(undefined);
+    }
+    setAwaitingSaved(undefined);
   });
-  const current = createMemo(() => selectedSubscription() !== undefined ? undefined
+  // The dialog may close before the view adds its focus target or removes its origin.
+  createEffect(() => {
+    const edit = focusAfterEdit();
+    if (!edit) return;
+    const adding = edit.action === "add";
+    const source = planSources().find(s => s.key === edit.subscription);
+    if (source?.key_saved !== adding) return;
+    queueMicrotask(() => {
+      if (focusAfterEdit() !== edit || !pane?.isConnected) return;
+      setFocusAfterEdit(undefined);
+      const active = document.activeElement;
+      if (active && active !== document.body && active.isConnected) return;
+      if (adding && selectedSubscription() !== edit.subscription) return;
+      const selector = adding ? ".acct-sub-row[aria-current='true']" : "[data-usage-key-add]";
+      pane.querySelector<HTMLElement>(selector)?.focus();
+    });
+  });
+  const current = createMemo(() => pickedSubscription() ? undefined
     : visible().find((a) => a.key === selectedAccount())
       ?? visible().find((a) => a.members.some(m => m.key === selectedProfile()))
       ?? visible()[0]);
@@ -614,7 +648,7 @@ export function AccountsScreen() {
   };
   return (
     <div class="acct-page">
-      <section class="acct-pane" style={{ "--pane-w": `${sessionsWidth()}px` }} aria-label={tr("Agent accounts")}>
+      <section ref={pane} class="acct-pane" style={{ "--pane-w": `${sessionsWidth()}px` }} aria-label={tr("Agent accounts")}>
         <div class="acct-panel">
           <div class="acct-toolbar">
             <header class="acct-head">
@@ -627,6 +661,16 @@ export function AccountsScreen() {
                 disabled={controlsDisabled() || allOffline() || managementBusy()} onClick={event=>{accountManagement.close();accountUsageKeys.close();accountManagement.clearNotice();accountUsageKeys.clearNotice();void accountSetup.open("add",event.currentTarget,"","",accountMachine());}}>
                 <Icon name="add" size={16} /><span>{tr("Add account")}</span>
               </button>
+              <Show when={addTarget()}>{target =>
+                <button type="button" class="btn acct-header-add-key" data-usage-key-add aria-label={tr("Add key")}
+                  title={target().online ? tr("Add key") : tr("%1 is offline.", target().machine)}
+                  disabled={!target().online || managementBusy()} onClick={event => {
+                    closeManagement(); clearManagementNotice();
+                    void accountUsageKeys.open(target().key, "add", event.currentTarget);
+                  }}>
+                  <Icon name="key-round" size={16} />
+                </button>
+              }</Show>
             </header>
             <div class="acct-search">
               <Icon name="search" size={16} />
@@ -652,6 +696,7 @@ export function AccountsScreen() {
               <Show when={filtered() && !controlsDisabled()}><button type="button" class="icon-btn small" aria-label={tr("Clear filters")} title={tr("Clear filters")} onClick={clearFilters}><Icon name="x" size={14} /></button></Show>
             </div>
           </div>
+          <Show when={accountUsageKeys.notice()}>{(text) => <Status kind="ok">{trText(text())}</Status>}</Show>
           <div class="acct-scroll" ref={list} onKeyDown={step} onScroll={layout.onScroll}>
             <Show when={!view().no_hosts}>
               {/* Two lists of their own: the accounts, then the subscriptions under their caption. */}
