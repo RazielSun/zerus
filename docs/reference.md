@@ -7693,14 +7693,19 @@ OpenCode account's entry; its signature includes the source and the key's
 SHA-256, so a replaced or removed key discards the previous windows.
 
 On the desktop, **Accounts** ends its list with a **Subscriptions** caption and
-one row per plan source of the filtered machines, saved key or none. A row
-shows the person's label for the key, or the plan's name without one; the
-plan's tier once Z.ai reports it; the computer; the plan's limit meters from
-the cached usage; and **No key** for a computer that has none. The rows follow
-the machine filter and hide while the search box has text. Picking one shows
-the plan, how its limits stand in the row's own words, and the actions on the
-key: **Add key** for a computer without one, **Replace…** and **Remove…**
-otherwise, each enabled only while that computer is online. Add and Replace
+one row for each saved usage-plan key of the filtered machines. A plan source
+without a key adds no row. The caption appears only when there is a saved key
+to list. The header has an icon button beside **Add account** while a filtered
+computer has a plan source without a key. Its tooltip is **Add key**, and it
+acts on the first such computer that is online. When all computers without a
+key are offline, the button is disabled and its tooltip names the first
+offline computer. A listed row shows the person's label for the key, or the
+plan's name without one, along with the plan's tier once Z.ai reports it, the
+computer and the plan's limit meters from the cached usage. Picking a row shows
+the plan's status and offers **Replace…** and **Remove…**, each enabled only
+while that computer is online. The edit notice appears under the header. After
+Add, the new row is selected. The rows follow the machine filter and hide while
+the search box has text. Add and Replace
 open the API-key dialog for the computer's Z.ai Coding Plan key, with an
 optional name and the key; **Remove…** asks for confirmation and says what
 shows no limits until a key is saved again. A saved key's limits are read

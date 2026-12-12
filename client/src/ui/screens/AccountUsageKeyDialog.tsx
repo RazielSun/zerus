@@ -25,12 +25,14 @@ export default function AccountUsageKeyDialog(props: { prompt: UsageKeyPrompt; b
     forgetKey();
     dialog.close();
     const origin = view.origin.isConnected ? view.origin : undefined;
-    if (!origin || ((view.action === "add" || remove) && props.applied())) {
-      const row = document.querySelector<HTMLElement>(".acct-sub-row[aria-current='true']");
-      (row ?? origin)?.focus();
-    } else {
-      origin.focus();
+    const applied = props.applied();
+    if (remove && applied) {
+      document.querySelector<HTMLElement>("[data-usage-key-add]")?.focus();
+      return;
     }
+    const row = document.querySelector<HTMLElement>(".acct-sub-row[aria-current='true']");
+    const target = view.action === "add" && applied ? row ?? origin : origin ?? row;
+    (target ?? document.querySelector<HTMLElement>("[data-usage-key-add]"))?.focus();
   });
   const submit = (event: Event) => {
     event.preventDefault();

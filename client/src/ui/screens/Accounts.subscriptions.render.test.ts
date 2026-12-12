@@ -7,7 +7,7 @@ import * as accounts from "../../store/accounts";
 import { accountSetup } from "../../store/accountSetup";
 import { accountUsageKeys } from "../../store/accountUsageKeys";
 import { NOW, projected, usageOf } from "../../store/testing";
-import { emptyAccounts, emptyUsage, type Account, type Profile, type Subscription, type Usage } from "../../types";
+import { emptyAccounts, emptyUsage, type Account, type AccountsView, type Profile, type Subscription, type Usage } from "../../types";
 import { AccountsScreen } from "./Accounts";
 
 vi.mock("../../bridge", async (original) => ({
@@ -29,6 +29,7 @@ vi.mock("../../i18n", async original => {
 });
 let dispose: (() => void) | undefined;
 afterEach(() => { dispose?.(); dispose = undefined; document.body.replaceChildren(); vi.restoreAllMocks(); locale.language = "en";
+  vi.mocked(usageKeyOpen).mockReset(); vi.mocked(usageKeyApply).mockReset();
   accounts.setAccountMachine("*"); accounts.setRequestedProfile(undefined); });
 
 const PLAN = "Z.ai GLM Coding Plan", TIER = "GLM Coding Plan Max";
@@ -64,7 +65,11 @@ const account: Account = { key: "dsh-key", label: "DeepSeek API", provider: "dsh
   usage: member.usage, permission: { source: "Bypass" }, identity_lines: [], identity_note: null };
 
 function show(subscriptions: Subscription[], listed?: Account) {
-  vi.spyOn(accounts, "accountsPage").mockReturnValue({ ...emptyAccounts(), snapshot: true, accounts: listed ? [listed] : [], subscriptions });
+  const page = { ...emptyAccounts(), snapshot: true, accounts: listed ? [listed] : [], subscriptions };
+  return showPage(() => page);
+}
+function showPage(page: () => AccountsView) {
+  vi.spyOn(accounts, "accountsPage").mockImplementation(page);
   const host = document.createElement("div"); document.body.append(host);
   dispose = render(() => createComponent(AccountsScreen, {}), host);
   return host;
@@ -91,22 +96,65 @@ const accountDetail = (host: HTMLElement) => (detail(host)?.querySelector(".acct
 const stubOpen = () => vi.spyOn(accountUsageKeys, "open").mockResolvedValue(undefined);
 const type = (input: HTMLInputElement, value: string) => { input.value = value; input.dispatchEvent(new Event("input", { bubbles: true })); };
 const submit = (host: HTMLElement) => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+const addKey = (host: HTMLElement) => host.querySelector<HTMLButtonElement>("header.acct-head button[data-usage-key-add]");
+const savedNotice = (machine: string) => ({ source: "Z.ai Coding Plan key saved on %1.", args: [{ kind: "verbatim" as const, value: machine }] });
+const removedNotice = "Z.ai Coding Plan key removed from %1.";
+const paneNotice = (host: HTMLElement) => host.querySelector(".acct-toolbar + .set-status.k-ok");
+
+async function applyAdd(updateBeforeReply: boolean) {
+  const plan = subscription("focus-add");
+  const initial = { ...emptyAccounts(), snapshot: true, subscriptions: [plan] };
+  const [page, publish] = createSignal(initial);
+  const publishSaved = () => publish({ ...initial, subscriptions: [saved(plan.host)] });
+  vi.mocked(usageKeyOpen).mockResolvedValueOnce({
+    handle: "focus-add", action: "add", id: "zai", name: PLAN, label: "", machine: "arch",
+  });
+  vi.mocked(usageKeyApply).mockImplementationOnce(async () => {
+    if (updateBeforeReply) publishSaved();
+    return { notices: [savedNotice("arch")] };
+  });
+  const host = showPage(page);
+  addKey(host)!.click();
+  await vi.waitFor(() => expect(host.querySelector("#ak-key")).not.toBeNull());
+  type(host.querySelector<HTMLInputElement>("#ak-key")!, "fixture-secret");
+  submit(host);
+  await vi.waitFor(() => expect(host.querySelector("dialog.dlg")).toBeNull());
+  return { host, publishSaved };
+}
 
 describe("Subscriptions on Accounts", () => {
-  it.each(["en", "ru"] as const)("lists a plan without a key under a Subscriptions caption, and its detail offers Add key in %s", language => {
+  it.each(["en", "ru"] as const)("a computer without a key adds no row and no caption in %s", language => {
     locale.language = language;
-    const text = (en: string, ru: string) => language === "ru" ? ru : en;
-    // Each case names its own computer: the picked row stays picked across screens.
+    const label = language === "ru" ? "Добавить ключ" : "Add key";
     const host = show([subscription(`a-${language}`)]);
-    expect(host.querySelector(".acct-sub-head")?.textContent).toBe(text("Subscriptions", "Подписки"));
-    expect(title(row(host))).toBe(PLAN);
-    expect(row(host).textContent).toContain("arch");
-    expect(row(host).textContent).toContain(text("No key", "Без ключа"));
-    expect(picked(row(host))).toBe(false);
+    expect.soft(host.querySelectorAll(".acct-sub-row")).toHaveLength(0);
+    expect.soft(host.querySelector(".acct-sub-head")).toBeNull();
+    expect.soft(host.querySelectorAll("header.acct-head [data-usage-key-add]")).toHaveLength(1);
+    expect.soft(addKey(host)?.textContent).toBe("");
+    expect.soft(addKey(host)?.getAttribute("aria-label")).toBe(label);
+    expect.soft(addKey(host)?.title).toBe(label);
+    expect.soft(addKey(host)?.previousElementSibling?.classList.contains("acct-header-add")).toBe(true);
+  });
+
+  it("only saved keys are listed", () => {
+    const host = show([saved("arch"), subscription("mac", { machine: "mac" })]);
+    const rows = [...host.querySelectorAll<HTMLElement>(".acct-sub-row")];
+    expect(rows.map(title)).toEqual(["Work"]);
+    expect(host.querySelector(".acct-sub-head")?.textContent).toBe("Subscriptions");
+  });
+
+  it("a keyless subscription cannot be picked", () => {
+    const plan = saved("selection");
+    const initial = { ...emptyAccounts(), snapshot: true, accounts: [account], subscriptions: [plan] };
+    const [page, publish] = createSignal(initial);
+    const host = showPage(page);
     row(host).click();
     expect(picked(row(host))).toBe(true);
-    expect(main(host)).toContain(text("No key is saved on arch.", "На arch нет сохранённого ключа."));
-    expect(actions(host)).toEqual([text("Add key", "Добавить ключ")]);
+    publish({ ...initial, subscriptions: [subscription(plan.host)] });
+    expect.soft(subscriptionDetail(host)).toBeNull();
+    expect.soft(accountDetail(host)?.querySelector("h2")?.textContent).toBe("DeepSeek API");
+    publish(initial);
+    expect(picked(row(host))).toBe(false);
   });
 
   it("titles a saved key with the person's name, puts the plan tier on the row's next line, and details it with Replace, Remove and a Plan usage panel", () => {
@@ -152,8 +200,17 @@ describe("Subscriptions on Accounts", () => {
     expect(host.querySelector(".acct-sub-head")?.closest('[role="list"]')).toBeNull();
   });
 
+  it("keyboard navigation steps from an account to the saved subscription", () => {
+    const host = show([subscription("keyboard-keyless"), saved("keyboard-saved")], account);
+    const agent = host.querySelector<HTMLButtonElement>(".acct-row:not(.acct-sub-row)")!;
+    agent.focus();
+    agent.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    const focused = document.activeElement;
+    expect(focused instanceof HTMLElement && picked(focused) && title(focused)).toBe("Work");
+  });
+
   it("follows the machine filter, and hides while the search box has text", () => {
-    const host = show([subscription("d")]);
+    const host = show([saved("d"), subscription("mac", { machine: "mac" })]);
     accounts.setAccountMachine("d");
     expect(host.querySelectorAll(".acct-sub-row")).toHaveLength(1);
     accounts.setAccountMachine("elsewhere");
@@ -234,13 +291,79 @@ describe("Subscriptions on Accounts", () => {
     expect(open.mock.calls).toEqual([["f\u001fzai", "replace", replace], ["f\u001fzai", "remove", remove]]);
   });
 
-  it("opens the key dialog of the picked computer to add a key it has none of", () => {
+  it.each([false, true])("add key opens the dialog for a machine without one (second keyless machine: %s)", async multiple => {
+    const missing = subscription("mac", { machine: "mac" });
+    const plans = [saved("arch"), missing, ...(multiple ? [subscription("other")] : [])];
+    vi.mocked(usageKeyOpen).mockResolvedValueOnce({
+      handle: "add-mac", action: "add", id: "zai", name: PLAN, label: "", machine: "mac",
+    });
+    const host = show(plans);
+    const add = addKey(host);
+    add?.click();
+    await vi.dynamicImportSettled();
+    expect.soft(vi.mocked(usageKeyOpen).mock.lastCall).toEqual([missing.key, "add"]);
+    expect(host.querySelector("dialog.dlg h2")?.textContent).toBe("Z.ai Coding Plan key on mac");
+  });
+
+  it("no add button while every machine has a key", () => {
+    const initial = { ...emptyAccounts(), snapshot: true, subscriptions: [saved("arch"), subscription("mac")] };
+    const [page, publish] = createSignal(initial);
+    const host = showPage(page);
+    expect.soft(addKey(host)).not.toBeNull();
+    publish({ ...initial, subscriptions: [saved("arch"), saved("mac")] });
+    expect(addKey(host)).toBeNull();
+  });
+
+  it("add key is disabled while its machine is offline", () => {
     const open = stubOpen();
-    const host = show([subscription("g")]);
-    row(host).click();
-    const [add] = host.querySelectorAll<HTMLButtonElement>(".acct-sub-actions button");
-    add!.click();
-    expect(open).toHaveBeenCalledExactlyOnceWith("g\u001fzai", "add", add);
+    const host = show([subscription("mac", { machine: "mac", online: false })]);
+    const add = addKey(host);
+    expect.soft(add?.disabled).toBe(true);
+    expect.soft(add?.title).toBe("mac is offline.");
+    add?.click();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("add key prefers a machine that is online", async () => {
+    const mac = subscription("mac", { machine: "mac", online: false });
+    const arch = subscription("arch");
+    vi.mocked(usageKeyOpen).mockResolvedValueOnce({
+      handle: "add-arch", action: "add", id: "zai", name: PLAN, label: "", machine: arch.machine,
+    });
+    const host = show([mac, arch]);
+    const add = addKey(host);
+    expect.soft(add?.disabled).toBe(false);
+    add?.click();
+    await vi.dynamicImportSettled();
+    expect.soft(usageKeyOpen).toHaveBeenCalledExactlyOnceWith(arch.key, "add");
+    expect(host.querySelector("dialog.dlg h2")?.textContent).toBe("Z.ai Coding Plan key on arch");
+  });
+
+  it("add key stays disabled while every machine without a key is offline", () => {
+    const mac = subscription("mac", { machine: "mac", online: false });
+    const arch = subscription("arch", { online: false });
+    const host = show([mac, arch, saved("online")]);
+    expect.soft(addKey(host)?.disabled).toBe(true);
+    expect(addKey(host)?.title).toBe("mac is offline.");
+  });
+
+  it.each(["account", "usage key"])("the header disables Add key during a busy %s edit", edit => {
+    vi.spyOn(edit === "account" ? accountSetup : accountUsageKeys, "busy").mockReturnValue(true);
+    const host = show([subscription("busy-edit")]);
+    expect(addKey(host)?.disabled).toBe(true);
+  });
+
+  it("the header's Add key closes account setup and clears management notices", () => {
+    const close = vi.spyOn(accountSetup, "close");
+    const clear = vi.spyOn(accountSetup, "clearNotice");
+    const open = stubOpen();
+    const plan = subscription("close-setup");
+    const host = show([plan]);
+    const add = addKey(host);
+    add?.click();
+    expect.soft(close).toHaveBeenCalledOnce();
+    expect.soft(clear).toHaveBeenCalledOnce();
+    expect(open).toHaveBeenCalledExactlyOnceWith(plan.key, "add", add);
   });
 
   it("says that an offline computer is offline beside its key actions, and keeps them disabled", () => {
@@ -276,19 +399,18 @@ describe("Subscriptions on Accounts", () => {
     expect(setup).toHaveBeenCalledExactlyOnceWith("add", add, "", "", "*");
   });
 
-  it("shows the notice the store holds below the picked subscription's limits, in the core's words", () => {
-    vi.spyOn(accountUsageKeys, "notice").mockReturnValue({ source: "Z.ai Coding Plan key saved on %1.", args: [{ kind: "verbatim", value: "arch" }] });
+  it("shows the store's success notice once, below the toolbar", () => {
+    vi.spyOn(accountUsageKeys, "notice").mockReturnValue(savedNotice("arch"));
     const host = show([saved("k")]);
     row(host).click();
-    expect(main(host)).toMatch(/Plan usage[\s\S]*Z\.ai Coding Plan key saved on arch\./);
-    // The notice is the detail's last line, a success notice as the account-setup one is.
-    expect(subscriptionDetail(host)?.lastElementChild?.textContent).toBe("Z.ai Coding Plan key saved on arch.");
-    expect(subscriptionDetail(host)?.querySelector(":scope > .set-status.k-ok")?.textContent).toBe("Z.ai Coding Plan key saved on arch.");
+    expect.soft(paneNotice(host)?.textContent).toBe("Z.ai Coding Plan key saved on arch.");
+    expect.soft(main(host)).not.toContain("Z.ai Coding Plan key saved on arch.");
+    expect(host.textContent?.match(/Z\.ai Coding Plan key saved on arch\./g)).toHaveLength(1);
   });
 
   it("mounts the key dialog for the store's prompt, whose confirmation reaches the store with the handle", async () => {
     const confirm = vi.spyOn(accountUsageKeys, "confirm").mockResolvedValue(undefined);
-    vi.spyOn(accountUsageKeys, "prompt").mockReturnValue({ handle: "key-1", action: "add", id: "zai", name: PLAN, label: "", machine: "arch",
+    vi.spyOn(accountUsageKeys, "prompt").mockReturnValue({ handle: "key-1", action: "add", id: "zai", name: PLAN, label: "", machine: "arch", subscription: "i\u001fzai",
       origin: document.createElement("button") });
     const host = show([saved("i")]);
     await vi.dynamicImportSettled();
@@ -299,25 +421,51 @@ describe("Subscriptions on Accounts", () => {
     expect(confirm).toHaveBeenCalledExactlyOnceWith({ label: "Work", api_key: "fixture-secret" }, "key-1");
   });
 
-  it("after add the focus rests on the subscription's row in the list", async () => {
-    const plan = subscription("focus");
+  it.each(["before", "after"] as const)("after a key is added its row is listed and selected (view updates %s the reply)", async when => {
+    const { host, publishSaved } = await applyAdd(when === "before");
+    if (when === "after") publishSaved();
+    await Promise.resolve();
+    expect.soft(usageKeyApply).toHaveBeenCalledWith("focus-add", { label: "", api_key: "fixture-secret" });
+    expect.soft([...host.querySelectorAll<HTMLElement>(".acct-sub-row")].map(title)).toEqual(["Work"]);
+    expect.soft(picked(row(host))).toBe(true);
+    expect.soft(subscriptionDetail(host)?.querySelector("h2")?.textContent).toBe("Work");
+    expect.soft(paneNotice(host)?.textContent).toBe("Z.ai Coding Plan key saved on arch.");
+    expect(document.activeElement).toBe(row(host));
+  });
+
+  it.each(["before", "after"] as const)("after a key is removed its row leaves the list (view updates %s the reply)", async when => {
+    const plan = saved("focus-remove");
+    const initial = { ...emptyAccounts(), snapshot: true, subscriptions: [plan] };
+    const [page, publish] = createSignal(initial);
+    const publishRemoved = () => publish({ ...initial, subscriptions: [subscription(plan.host)] });
     vi.mocked(usageKeyOpen).mockResolvedValueOnce({
-      handle: "focus-add", action: "add", id: "zai", name: PLAN, label: "", machine: "arch",
+      handle: "focus-remove", action: "remove", id: plan.id, name: PLAN, label: plan.label, machine: plan.machine,
     });
-    vi.mocked(usageKeyApply).mockResolvedValueOnce({ notices: [] });
-    const host = show([plan]);
-    const subscriptionRow = row(host);
-    subscriptionRow.click();
-    const add = host.querySelector<HTMLButtonElement>(".acct-sub-actions button")!;
-    add.focus();
-    add.click();
-    await vi.waitFor(() => expect(host.querySelector("#ak-key")).not.toBeNull());
-    type(host.querySelector<HTMLInputElement>("#ak-key")!, "fixture-secret");
-    submit(host);
+    vi.mocked(usageKeyApply).mockImplementationOnce(async () => {
+      if (when === "before") publishRemoved();
+      return { notices: [{ source: removedNotice, args: [{ kind: "verbatim", value: plan.machine }] }] };
+    });
+    const host = showPage(page);
+    row(host).click();
+    host.querySelector<HTMLButtonElement>(".acct-sub-actions button.danger")!.click();
+    await vi.dynamicImportSettled();
+    host.querySelector<HTMLButtonElement>("dialog .solid-danger")!.click();
     await vi.waitFor(() => expect(host.querySelector("dialog.dlg")).toBeNull());
-    expect(usageKeyOpen).toHaveBeenCalledWith(plan.key, "add");
-    expect(usageKeyApply).toHaveBeenCalledWith("focus-add", { label: "", api_key: "fixture-secret" });
-    expect(add.isConnected).toBe(true);
-    expect(document.activeElement).toBe(subscriptionRow);
+    if (when === "after") publishRemoved();
+    await Promise.resolve();
+    expect.soft(host.querySelector(".acct-sub-row")).toBeNull();
+    expect.soft(subscriptionDetail(host)).toBeNull();
+    expect.soft(paneNotice(host)?.textContent).toBe("Z.ai Coding Plan key removed from arch.");
+    expect.soft(addKey(host)).not.toBeNull();
+    expect(document.activeElement).toBe(addKey(host));
+  });
+
+  it("a focus the person moved is kept when the view arrives late", async () => {
+    const { host, publishSaved } = await applyAdd(false);
+    const search = host.querySelector<HTMLInputElement>(".acct-search input")!;
+    search.focus();
+    publishSaved();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(search);
   });
 });

@@ -75,10 +75,11 @@
   .acct-page { flex: 1; min-width: 0; min-height: 0; display: flex; }
   .acct-pane { width: var(--pane-w); max-width: 100%; flex: none; position: relative; display: flex; flex-direction: column; min-height: 0; background: var(--z-color-pane); border-right: 1px solid var(--z-color-divider); container: accounts-pane / inline-size; }
   .acct-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 12px 12px 0; }
-  .acct-toolbar { --acct-control-size: calc(28px * var(--z-density-scale, 1)); flex: none; display: grid; gap: 8px; position: relative; z-index: 1; border-bottom: 1px solid var(--z-color-divider); }
+  .acct-toolbar { --acct-control-size: calc(28px * var(--z-density-scale, 1)); flex: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; position: relative; z-index: 1; border-bottom: 1px solid var(--z-color-divider); }
   .acct-head { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
   .acct-head h1 { margin: 0; font-size: var(--fs-xl); font-weight: 650; letter-spacing: -.015em; }
   .acct-head button { flex: none; }
+  .acct-header-add-key.btn { width: var(--acct-control-size); padding: 0; }
   .acct-search { position: relative; }
   .acct-search > svg { position: absolute; inset-inline-start: 10px; top: 50%; translate: 0 -50%; color: var(--z-color-muted); pointer-events: none; }
   .acct-search > input { width: 100%; padding-inline-start: 34px; }

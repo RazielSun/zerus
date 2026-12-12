@@ -356,10 +356,13 @@ leaves the retained reply as it is. Every other case keeps today's rule.
   the key state (amended on 2026-12-12 while delivery 2 ran: the row's title
   is the person's label, or the plan's name without one, and the plan tier
   is its own line under it, since with one source the plan's name never
-  differs). A row without a key offers **Add key**; a row with one offers
-  **Replace**, **Remove** and the usual Refresh usage. The five-minute refresh
-  runs `account inspect --usage-key ID --refresh` through the existing usage
-  slots.
+  differs). A row without a key offers **Add key**; (amended on 2026-12-12 at
+  the owner's direction, "show only what exists and is configured": a plan
+  source without a key adds no row; **Add key** is a button in the pane's
+  header, offered while a filtered machine's plan source has none) a row with
+  one offers **Replace**, **Remove** and the usual Refresh usage. The
+  five-minute refresh runs `account inspect --usage-key ID --refresh` through
+  the existing usage slots.
 - A row's state is its own: no key, or the usage status. A failed or
   rate-limited refresh keeps the last windows and says so in the row's own
   words; the sign-in texts of agent accounts do not apply. When a replaced
