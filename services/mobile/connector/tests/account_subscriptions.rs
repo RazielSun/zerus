@@ -8,12 +8,12 @@ const NOW: f64 = 1_792_267_200.0;
 fn listing() -> Value {
     json!({"revision": "r1", "profiles": [], "subscriptions": [{
         "id": "zai", "name": "Z.ai GLM Coding Plan", "host": "https://api.z.ai", "key_saved": true, "label": "Work",
-        "usage_binding": {"source": "zai", "credential": "0123456789abcdef"},
+        "usage_binding": {"source": "zai", "credential": "7777aaaa3333ffff"},
         "api_key": "synthetic-zai-key",
         "usage": {"status": "ok", "plan": "GLM Coding Plan Max",
             "windows": [{"id": "five_hour", "label": "", "used_percent": 42, "window_minutes": 300}],
             "identity": {"plan": "GLM Coding Plan Max"}, "checked_at": 1_792_267_200_u64, "attempted_at": 1_792_267_200_u64,
-            "retry_at": null, "usage_binding": {"source": "zai", "credential": "0123456789abcdef"}}}]})
+            "retry_at": null, "usage_binding": {"source": "zai", "credential": "7777aaaa3333ffff"}}}]})
 }
 
 #[test]
@@ -34,7 +34,7 @@ fn subscriptions_keys_and_markers_never_reach_the_phone() {
         "synthetic-zai-key",
         "second-synthetic-key",
         "112233aabbcc",
-        "0123456789abcdef",
+        "7777aaaa3333ffff",
         "GLM Coding Plan",
         "subscriptions",
         "api.z.ai",
@@ -47,7 +47,7 @@ fn subscriptions_keys_and_markers_never_reach_the_phone() {
     let launch = accounts::launch_catalog(&raw).unwrap();
     assert!(
         !launch.to_string().contains("synthetic-zai-key")
-            && !launch.to_string().contains("0123456789abcdef"),
+            && !launch.to_string().contains("7777aaaa3333ffff"),
         "{launch}"
     );
     assert!(launch["accounts"].as_array().unwrap().is_empty());
@@ -74,7 +74,7 @@ fn plan_bound_listing() -> Value {
             "api_key": "synthetic-zai-key",
             "windows": [{"id": "five_hour", "used_percent": 42, "window_minutes": 300}],
             "identity": {"plan": "GLM Coding Plan Max"},
-            "usage_binding": {"source": "zai", "credential": "0123456789abcdef"}}}]})
+            "usage_binding": {"source": "zai", "credential": "7777aaaa3333ffff"}}}]})
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn a_plan_bound_account_in_a_keychain_state_reads_unknown_in_the_launch_catalog(
         1,
         "the plan's windows still reach the phone"
     );
-    assert!(!launch.to_string().contains("0123456789abcdef"), "{launch}");
+    assert!(!launch.to_string().contains("7777aaaa3333ffff"), "{launch}");
     assert!(
         !launch.to_string().contains("synthetic-zai-key"),
         "{launch}"
@@ -108,7 +108,7 @@ fn a_plan_bound_account_s_plan_usage_reaches_the_heartbeat_snapshot_without_a_si
         1,
         "the plan's windows still reach the phone"
     );
-    assert!(!view.to_string().contains("0123456789abcdef"), "{view}");
+    assert!(!view.to_string().contains("7777aaaa3333ffff"), "{view}");
     assert!(!view.to_string().contains("synthetic-zai-key"), "{view}");
     assert!(account["usage"].get("usage_binding").is_none());
 }

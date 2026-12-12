@@ -657,7 +657,7 @@ mod tests {
 
     #[test]
     fn binding_reads_three_states_and_flags_the_usage_without_sending_it() {
-        let marker = json!({"source": "zai", "credential": "0123456789abcdef"});
+        let marker = json!({"source": "zai", "credential": "7777aaaa3333ffff"});
         assert!(matches!(
             binding(&json!({"usage_binding": marker})),
             Binding::Plan(_)
@@ -675,7 +675,7 @@ mod tests {
         assert!(bound.plan_bound);
         assert!(!serde_json::to_string(&bound)
             .unwrap()
-            .contains("0123456789abcdef"));
+            .contains("7777aaaa3333ffff"));
         assert!(!usage(&json!({"status": "ok"})).plan_bound);
     }
 
@@ -700,7 +700,7 @@ mod tests {
 
     #[test]
     fn the_same_plan_marker_leaves_out_the_plan_name_and_no_other_field() {
-        let marker = json!({"source": "zai", "credential": "0123456789abcdef"});
+        let marker = json!({"source": "zai", "credential": "7777aaaa3333ffff"});
         let reply = |marker: Option<Value>, identity: Value| {
             let mut reply =
                 json!({"provider": "claude", "auth_status": "signed_in", "identity": identity});

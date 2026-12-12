@@ -1752,7 +1752,7 @@ mod tests {
 
     #[test]
     fn a_signed_out_plan_bound_profile_with_an_email_stays_its_own_row() {
-        let marker = json!({"source": "zai", "credential": "0123456789abcdef"});
+        let marker = json!({"source": "zai", "credential": "7777aaaa3333ffff"});
         // With the account ID of the e-mail's account row, and with the e-mail alone.
         for identity in [
             json!({"email": "person@example.com", "account_id": "acct-1"}),
@@ -1916,7 +1916,7 @@ mod tests {
 
     #[test]
     fn plan_usage_does_not_make_a_signed_out_account_signed_in() {
-        let marker = json!({"source": "zai", "credential": "0123456789abcdef"});
+        let marker = json!({"source": "zai", "credential": "7777aaaa3333ffff"});
         let bound = usage::usage(
             &json!({"status": "ok", "auth_status": "signed_out", "usage_binding": marker}),
         );
@@ -2203,7 +2203,7 @@ mod tests {
         // The row's own marker names another credential than its snapshot's:
         // the revision is the row's.
         state.finish_catalog(&local, Ok(catalog(json!([
-            {"id":"zai","key_saved":true,"label":"Work","usage_binding":{"source":"zai","credential":"0123456789abcdef"},"usage":{"status":"ok","usage_binding":{"source":"zai","credential":"fedcba9876543210"}}},
+            {"id":"zai","key_saved":true,"label":"Work","usage_binding":{"source":"zai","credential":"7777aaaa3333ffff"},"usage":{"status":"ok","usage_binding":{"source":"zai","credential":"ffff2222bbbb1111"}}},
             {"id":"other","key_saved":false},
             {"id":"","key_saved":true}]))), 0, std::slice::from_ref(&local));
         let fleet = [entry("", "live", 0)];
@@ -2216,7 +2216,7 @@ mod tests {
                 saved[0].0.subscription,
                 saved[0].0.home.is_empty()
             ),
-            ("zai", "0123456789abcdef", true, true),
+            ("zai", "7777aaaa3333ffff", true, true),
             "the row's own marker is the revision, not its snapshot's"
         );
         // The subscription's inspect gives it a usage slot and a queued read.
@@ -2293,12 +2293,12 @@ mod tests {
         state.finish_catalog(
             &local,
             Ok(json!({"revision": "r1", "profiles": [], "subscriptions": [
-                row("fifteen", "0123456789abcde"),
-                row("sixteen", "0123456789abcdef"),
-                row("seventeen", "0123456789abcdef0"),
-                row("nonhex", "0123456789abcdeZ"),
+                row("fifteen", "7777aaaa3333fff"),
+                row("sixteen", "7777aaaa3333ffff"),
+                row("seventeen", "7777aaaa3333ffff0"),
+                row("nonhex", "7777aaaa3333fffZ"),
                 {"id": "null", "key_saved": true, "usage_binding": null,
-                 "usage": {"usage_binding": {"source": "zai", "credential": "0123456789abcdef"}}},
+                 "usage": {"usage_binding": {"source": "zai", "credential": "7777aaaa3333ffff"}}},
             ]})),
             0,
             std::slice::from_ref(&local),
@@ -2312,7 +2312,7 @@ mod tests {
             revisions,
             [
                 ("fifteen", "none"),
-                ("sixteen", "0123456789abcdef"),
+                ("sixteen", "7777aaaa3333ffff"),
                 ("seventeen", "none"),
                 ("nonhex", "none"),
                 ("null", "none"),
@@ -2373,7 +2373,7 @@ mod tests {
     fn sub_row(saved: bool, usage: Value) -> Value {
         let mut row = json!({"id":"zai","name":"Z.ai GLM Coding Plan","host":"https://api.z.ai","key_saved":saved,"label":"Work","usage":usage});
         if saved {
-            row["usage_binding"] = json!({"source":"zai","credential":"0123456789abcdef"});
+            row["usage_binding"] = json!({"source":"zai","credential":"7777aaaa3333ffff"});
         }
         row
     }
@@ -2398,7 +2398,7 @@ mod tests {
             entry("old", "live", 0),
         ];
         let mut state = AccountsState::default();
-        let marker = json!({"source":"zai","credential":"0123456789abcdef"});
+        let marker = json!({"source":"zai","credential":"7777aaaa3333ffff"});
         state.finish_catalog(&hosts[0], Ok(json!({"profiles":[],"subscriptions":[sub_row(true, json!({"status":"ok",
             "identity":{"plan":"GLM Coding Plan Max"},"windows":[{"id":"five_hour","used_percent":42,"window_minutes":300}],"usage_binding":marker}))]})), 0, &hosts);
         state.finish_catalog(
@@ -2412,7 +2412,7 @@ mod tests {
         assert!(
             !serde_json::to_string(&rows)
                 .unwrap()
-                .contains("0123456789abcdef"),
+                .contains("7777aaaa3333ffff"),
             "the marker stays in the core"
         );
         assert_eq!(
@@ -2493,10 +2493,10 @@ mod tests {
         // carries the new key's marker and no usage. The previous reply is
         // dropped and the new key is read at once; the row reads `checking`
         // until that read answers.
-        let replaced = json!({"source":"zai","credential":"fedcba9876543210"});
+        let replaced = json!({"source":"zai","credential":"ffff2222bbbb1111"});
         state.finish_catalog(
             &hosts[0],
-            Ok(json!({"profiles":[],"subscriptions":[sub_row_of_key("fedcba9876543210", Value::Null)]})),
+            Ok(json!({"profiles":[],"subscriptions":[sub_row_of_key("ffff2222bbbb1111", Value::Null)]})),
             800_001,
             &hosts,
         );
@@ -2552,7 +2552,7 @@ mod tests {
         );
         let wire = serde_json::to_string(&rows).unwrap();
         assert!(
-            !wire.contains("0123456789abcdef") && !wire.contains("fedcba9876543210"),
+            !wire.contains("7777aaaa3333ffff") && !wire.contains("ffff2222bbbb1111"),
             "the markers stay in the core"
         );
     }
@@ -2563,7 +2563,7 @@ mod tests {
     fn a_rate_limited_row_without_windows_and_an_offline_row_have_their_own_words() {
         let hosts = [ComputerId::local(), ComputerId::from("studio")];
         let fleet = [entry("", "live", 0), entry("studio", "live", 0)];
-        let marker = json!({"source":"zai","credential":"0123456789abcdef"});
+        let marker = json!({"source":"zai","credential":"7777aaaa3333ffff"});
         let snapshot = json!({"status":"ok","windows":[{"id":"five_hour","used_percent":42}],"usage_binding":marker});
         let mut state = AccountsState::default();
         state.finish_catalog(
@@ -2631,14 +2631,14 @@ mod tests {
         };
         let mut state = AccountsState::default();
         // A key was added: it has no snapshot until its first read.
-        state.finish_catalog(&local, Ok(listing("r1", "0123456789abcdef")), 0, hosts);
+        state.finish_catalog(&local, Ok(listing("r1", "7777aaaa3333ffff")), 0, hosts);
         let (r, _) = refs(&fleet, &state).remove(0);
         state.ensure_usage(&r, true, 1_000, false);
         state.dispatch(&|_: &ComputerId| true);
         state.finish_usage(
             &r,
             Some(json!({"id":"zai","status":"ok","identity":{"plan":"GLM Coding Plan Max"},
-                "windows":[{"id":"five_hour","used_percent":42}],"usage_binding":marker("0123456789abcdef")})),
+                "windows":[{"id":"five_hour","used_percent":42}],"usage_binding":marker("7777aaaa3333ffff")})),
         );
         let rows = subscriptions(&fleet, &state);
         assert_eq!(
@@ -2652,7 +2652,7 @@ mod tests {
         );
         // The key was replaced a millisecond later: no snapshot again, so the
         // listing carries the new key's marker alone.
-        state.finish_catalog(&local, Ok(listing("r2", "fedcba9876543210")), 1_001, hosts);
+        state.finish_catalog(&local, Ok(listing("r2", "ffff2222bbbb1111")), 1_001, hosts);
         let (next, _) = refs(&fleet, &state).remove(0);
         assert_eq!(next.key(), r.key(), "the same subscription, another key");
         state.ensure_usage(&next, true, 1_001, false);
@@ -2694,7 +2694,7 @@ mod tests {
     fn a_row_without_a_key_reads_no_slot_and_no_row_carries_the_marker() {
         let hosts = [ComputerId::local(), ComputerId::from("studio")];
         let fleet = [entry("", "live", 0), entry("studio", "live", 0)];
-        let marker = json!({"source":"zai","credential":"0123456789abcdef"});
+        let marker = json!({"source":"zai","credential":"7777aaaa3333ffff"});
         let snapshot = json!({"status":"ok","windows":[{"id":"five_hour","used_percent":42}],"usage_binding":marker});
         let mut state = AccountsState::default();
         // A malformed listing names one id twice: the saved key's slot is the
@@ -2803,7 +2803,7 @@ mod tests {
         }
         let wire = serde_json::to_string(&rows).unwrap();
         assert!(
-            !wire.contains("usage_binding") && !wire.contains("0123456789abcdef"),
+            !wire.contains("usage_binding") && !wire.contains("7777aaaa3333ffff"),
             "the marker and the fingerprint stay in the core"
         );
     }

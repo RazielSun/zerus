@@ -35,8 +35,8 @@ if args[3] == "usage-key":
     if args[4] == "accounts":
         assert args[5] == "zai" and "--json" in args
         assert "--with-bindings" in args
-        print(json.dumps([{"id": "managed", "label": "Managed", "saved": False, "credential": "123456789abcedfe"},
-                          {"id": "duplicate", "label": "Already added", "saved": True, "credential": "0123456789abcdef"}]))
+        print(json.dumps([{"id": "managed", "label": "Managed", "saved": False, "credential": "aaaa7777eeee1111"},
+                          {"id": "duplicate", "label": "Already added", "saved": True, "credential": "7777aaaa3333ffff"}]))
         sys.exit()
     if args[4] == "--multi":
         assert args[6] == "zai"
@@ -56,7 +56,7 @@ if args[3] == "usage-key":
             if "--from-account" in args:
                 assert args[args.index("--from-account") + 1] == "managed"
                 assert "--json" not in args
-                assert args[args.index("--expect-account") + 1] == "123456789abcedfe"
+                assert args[args.index("--expect-account") + 1] == "aaaa7777eeee1111"
                 label, key = args[args.index("--label") + 1], "synthetic-profile"
             else:
                 body = json.load(sys.stdin)

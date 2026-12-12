@@ -777,7 +777,7 @@ fn listing() -> Value {
         "usage": {"status": "ok", "plan": "GLM Coding Plan Max",
             "windows": [{"id": "five_hour", "label": "", "used_percent": 42, "window_minutes": 300}],
             "identity": {"plan": "GLM Coding Plan Max"}, "checked_at": 1_792_267_200_u64, "attempted_at": 1_792_267_200_u64,
-            "retry_at": null, "usage_binding": {"source": "zai", "credential": "0123456789abcdef"}}}]})
+            "retry_at": null, "usage_binding": {"source": "zai", "credential": "7777aaaa3333ffff"}}}]})
 }
 
 #[test]
@@ -788,7 +788,7 @@ fn subscriptions_keys_and_markers_never_reach_the_phone() {
     let view = cache.view(NOW).to_string();
     for withheld in [
         "synthetic-zai-key",
-        "0123456789abcdef",
+        "7777aaaa3333ffff",
         "GLM Coding Plan",
         "subscriptions",
         "api.z.ai",
@@ -801,7 +801,7 @@ fn subscriptions_keys_and_markers_never_reach_the_phone() {
     let launch = accounts::launch_catalog(&raw).unwrap();
     assert!(
         !launch.to_string().contains("synthetic-zai-key")
-            && !launch.to_string().contains("0123456789abcdef"),
+            && !launch.to_string().contains("7777aaaa3333ffff"),
         "{launch}"
     );
     assert!(launch["accounts"].as_array().unwrap().is_empty());
@@ -828,7 +828,7 @@ fn plan_bound_listing() -> Value {
             "api_key": "synthetic-zai-key",
             "windows": [{"id": "five_hour", "used_percent": 42, "window_minutes": 300}],
             "identity": {"plan": "GLM Coding Plan Max"},
-            "usage_binding": {"source": "zai", "credential": "0123456789abcdef"}}}]})
+            "usage_binding": {"source": "zai", "credential": "7777aaaa3333ffff"}}}]})
 }
 
 #[test]
@@ -841,7 +841,7 @@ fn a_plan_bound_account_in_a_keychain_state_reads_unknown_in_the_launch_catalog(
         1,
         "the plan's windows still reach the phone"
     );
-    assert!(!launch.to_string().contains("0123456789abcdef"), "{launch}");
+    assert!(!launch.to_string().contains("7777aaaa3333ffff"), "{launch}");
     assert!(
         !launch.to_string().contains("synthetic-zai-key"),
         "{launch}"
@@ -862,7 +862,7 @@ fn a_plan_bound_account_s_plan_usage_reaches_the_heartbeat_snapshot_without_a_si
         1,
         "the plan's windows still reach the phone"
     );
-    assert!(!view.to_string().contains("0123456789abcdef"), "{view}");
+    assert!(!view.to_string().contains("7777aaaa3333ffff"), "{view}");
     assert!(!view.to_string().contains("synthetic-zai-key"), "{view}");
     assert!(account["usage"].get("usage_binding").is_none());
 }
@@ -914,14 +914,14 @@ In `client/core/src/views/accounts.rs` tests:
         let mut state = AccountsState::default();
         let catalog = |rows: Value| json!({"revision":"r1","profiles":[],"subscriptions":rows});
         state.finish_catalog(&local, Ok(catalog(json!([
-            {"id":"zai","key_saved":true,"label":"Work","usage":{"status":"ok","usage_binding":{"source":"zai","credential":"0123456789abcdef"}}},
+            {"id":"zai","key_saved":true,"label":"Work","usage":{"status":"ok","usage_binding":{"source":"zai","credential":"7777aaaa3333ffff"}}},
             {"id":"other","key_saved":false},
             {"id":"","key_saved":true}]))), 0, std::slice::from_ref(&local));
         let fleet = [entry("", "live", 0)];
         let refs = refs(&fleet, &state);
         assert_eq!(refs.len(), 1);
         assert_eq!((refs[0].0.id.as_str(), refs[0].0.auth_revision.as_str(), refs[0].0.subscription, refs[0].0.home.is_empty()),
-            ("zai", "0123456789abcdef", true, true));
+            ("zai", "7777aaaa3333ffff", true, true));
         // Review Focus 2: the key was replaced and its snapshot is gone.
         state.finish_catalog(&local, Ok(catalog(json!([{"id":"zai","key_saved":true,"usage":null}]))), 1, std::slice::from_ref(&local));
         assert_eq!(refs(&fleet, &state)[0].0.auth_revision, "none");
@@ -941,10 +941,10 @@ In `client/core/src/views/schedule.rs` tests:
     #[test]
     fn a_replaced_subscription_key_drops_the_old_windows_and_reads_at_once() {
         let mut s = AccountsState::default();
-        let key = sub("0123456789abcdef").key();
-        s.ensure_usage(&sub("0123456789abcdef"), true, 1_000, false);
-        s.finish_usage(&sub("0123456789abcdef"), Some(json!({"id":"zai","status":"ok",
-            "usage_binding":{"source":"zai","credential":"0123456789abcdef"},"windows":[{"id":"five_hour","used_percent":40}]})));
+        let key = sub("7777aaaa3333ffff").key();
+        s.ensure_usage(&sub("7777aaaa3333ffff"), true, 1_000, false);
+        s.finish_usage(&sub("7777aaaa3333ffff"), Some(json!({"id":"zai","status":"ok",
+            "usage_binding":{"source":"zai","credential":"7777aaaa3333ffff"},"windows":[{"id":"five_hour","used_percent":40}]})));
         assert_eq!(s.usage[&key].data.as_ref().unwrap()["windows"].as_array().unwrap().len(), 1);
         s.ensure_usage(&sub("none"), true, 60_000, false);
         assert!(s.usage[&key].data.is_none() && s.usage[&key].pending, "not five minutes yet, but the key changed");
@@ -953,10 +953,10 @@ In `client/core/src/views/schedule.rs` tests:
     #[test]
     fn a_reply_of_another_plan_replaces_the_retained_one_even_when_unavailable() {
         let mut s = AccountsState::default();
-        let r = sub("0123456789abcdef");
+        let r = sub("7777aaaa3333ffff");
         s.ensure_usage(&r, true, 1_000, false);
         s.finish_usage(&r, Some(json!({"id":"zai","status":"ok",
-            "usage_binding":{"source":"zai","credential":"0123456789abcdef"},"windows":[{"id":"five_hour","used_percent":40}]})));
+            "usage_binding":{"source":"zai","credential":"7777aaaa3333ffff"},"windows":[{"id":"five_hour","used_percent":40}]})));
         // The key was replaced after the listing was read: the listing's revision did not move yet.
         s.ensure_usage(&r, true, 400_000, false);
         // What hgs sends for a key without a snapshot: unavailable, no windows.
@@ -1053,7 +1053,7 @@ git commit -m "feat(core): read a subscription's usage through the account slots
         let hosts = [ComputerId::local(), ComputerId::from("studio"), ComputerId::from("old")];
         let fleet = [entry("", "live", 0), entry("studio", "live", 0), entry("old", "live", 0)];
         let mut state = AccountsState::default();
-        let marker = json!({"source":"zai","credential":"0123456789abcdef"});
+        let marker = json!({"source":"zai","credential":"7777aaaa3333ffff"});
         state.finish_catalog(&hosts[0], Ok(json!({"profiles":[],"subscriptions":[sub_row(true, json!({"status":"ok",
             "identity":{"plan":"GLM Coding Plan Max"},"windows":[{"id":"five_hour","used_percent":42,"window_minutes":300}],"usage_binding":marker}))]})), 0, &hosts);
         state.finish_catalog(&hosts[1], Ok(json!({"profiles":[],"subscriptions":[sub_row(false, Value::Null)]})), 0, &hosts);
@@ -1085,7 +1085,7 @@ git commit -m "feat(core): read a subscription's usage through the account slots
         let rows = subscriptions(&fleet, &state);
         assert_eq!((rows[0].state, rows[0].usage.windows.len()), (SubscriptionState::Unavailable, 0));
         assert_eq!(words(&rows[0].detail), Some("Plan usage could not be read on %1. Refresh to try again.".into()));
-        assert!(!serde_json::to_string(&rows).unwrap().contains("0123456789abcdef"), "the marker stays in the core");
+        assert!(!serde_json::to_string(&rows).unwrap().contains("7777aaaa3333ffff"), "the marker stays in the core");
     }
 ```
 
@@ -1298,7 +1298,7 @@ In `client/src-tauri/src/screens.rs` tests:
     fn a_saved_subscription_is_inspected_through_the_usage_slots() {
         let catalog = json!({"host":"workstation","revision":"rev-2","defaults":{},"removed_profiles":[],"profiles":[],
             "subscriptions":[{"id":"zai","name":"Z.ai GLM Coding Plan","host":"https://api.z.ai","key_saved":true,"label":"Work","usage":null}]});
-        let usage = r#"{"id":"zai","kind":"subscription","name":"Z.ai GLM Coding Plan","source":"Z.ai","status":"ok","windows":[{"id":"five_hour","label":"","used_percent":42,"window_minutes":300}],"identity":{"plan":"GLM Coding Plan Max"},"checked_at":1793000000,"attempted_at":1793000000,"retry_at":null,"usage_binding":{"source":"zai","credential":"0123456789abcdef"}}"#;
+        let usage = r#"{"id":"zai","kind":"subscription","name":"Z.ai GLM Coding Plan","source":"Z.ai","status":"ok","windows":[{"id":"five_hour","label":"","used_percent":42,"window_minutes":300}],"identity":{"plan":"GLM Coding Plan Max"},"checked_at":1793000000,"attempted_at":1793000000,"retry_at":null,"usage_binding":{"source":"zai","credential":"7777aaaa3333ffff"}}"#;
         let h = harness(json!({"account ls": {"stdout": catalog.to_string()}, "account inspect --usage-key zai --refresh": {"stdout": usage}}), true);
         h.screens.set_visible(Screen::Accounts, true);
         h.run(0);

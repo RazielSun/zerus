@@ -691,10 +691,10 @@ mod tests {
     #[test]
     fn a_replaced_subscription_key_drops_the_old_windows_and_reads_at_once() {
         let mut s = AccountsState::default();
-        let key = sub("0123456789abcdef").key();
-        s.ensure_usage(&sub("0123456789abcdef"), true, 1_000, false);
-        s.finish_usage(&sub("0123456789abcdef"), Some(json!({"id":"zai","status":"ok",
-            "usage_binding":{"source":"zai","credential":"0123456789abcdef"},"windows":[{"id":"five_hour","used_percent":40}]})));
+        let key = sub("7777aaaa3333ffff").key();
+        s.ensure_usage(&sub("7777aaaa3333ffff"), true, 1_000, false);
+        s.finish_usage(&sub("7777aaaa3333ffff"), Some(json!({"id":"zai","status":"ok",
+            "usage_binding":{"source":"zai","credential":"7777aaaa3333ffff"},"windows":[{"id":"five_hour","used_percent":40}]})));
         assert_eq!(
             s.usage[&key].data.as_ref().unwrap()["windows"]
                 .as_array()
@@ -712,10 +712,10 @@ mod tests {
     #[test]
     fn a_reply_of_another_plan_replaces_the_retained_one_even_when_unavailable() {
         let mut s = AccountsState::default();
-        let r = sub("0123456789abcdef");
+        let r = sub("7777aaaa3333ffff");
         s.ensure_usage(&r, true, 1_000, false);
         s.finish_usage(&r, Some(json!({"id":"zai","status":"ok",
-            "usage_binding":{"source":"zai","credential":"0123456789abcdef"},"windows":[{"id":"five_hour","used_percent":40}]})));
+            "usage_binding":{"source":"zai","credential":"7777aaaa3333ffff"},"windows":[{"id":"five_hour","used_percent":40}]})));
         // The key was replaced after the listing was read: the listing's revision did not move yet.
         s.ensure_usage(&r, true, 400_000, false);
         // What hgs sends for a key without a snapshot: unavailable, no windows.

@@ -2381,7 +2381,7 @@ mod tests {
     fn a_saved_subscription_is_inspected_through_the_usage_slots() {
         let catalog = json!({"host":"workstation","revision":"rev-2","defaults":{},"removed_profiles":[],"profiles":[],
             "subscriptions":[{"id":"zai","name":"Z.ai GLM Coding Plan","host":"https://api.z.ai","key_saved":true,"label":"Work","usage":null}]});
-        let usage = r#"{"id":"zai","kind":"subscription","name":"Z.ai GLM Coding Plan","source":"Z.ai","status":"ok","windows":[{"id":"five_hour","label":"","used_percent":42,"window_minutes":300}],"identity":{"plan":"GLM Coding Plan Max"},"checked_at":1793000000,"attempted_at":1793000000,"retry_at":null,"usage_binding":{"source":"zai","credential":"0123456789abcdef"}}"#;
+        let usage = r#"{"id":"zai","kind":"subscription","name":"Z.ai GLM Coding Plan","source":"Z.ai","status":"ok","windows":[{"id":"five_hour","label":"","used_percent":42,"window_minutes":300}],"identity":{"plan":"GLM Coding Plan Max"},"checked_at":1793000000,"attempted_at":1793000000,"retry_at":null,"usage_binding":{"source":"zai","credential":"7777aaaa3333ffff"}}"#;
         let h = harness(
             json!({"account ls": {"stdout": catalog.to_string()}, "account inspect --usage-key zai --refresh": {"stdout": usage}}),
             true,
