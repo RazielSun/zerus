@@ -444,7 +444,7 @@ function SubscriptionRow(props: { s: Subscription; now: number; selected: boolea
 /** The picked usage-plan key: which plan it is, how its limits stand, and the actions on the key. */
 function SubscriptionDetail(props: { s: Subscription }) {
   const s = () => props.s;
-  // The tier Z.ai reports, else the plan's name when the title alone does not name the plan.
+  // The reported tier, else the plan's name when the title alone does not name the plan.
   const plan = () => s().usage.identity.plan || s().name;
   const edit = (action: UsageKeyAction, origin: HTMLButtonElement) => {
     closeManagement();clearManagementNotice();
@@ -540,8 +540,17 @@ export function AccountsScreen() {
   // The view also exposes keyless sources as targets for the header's Add key action.
   const planSources = createMemo(() => (view().subscriptions ?? [])
     .filter(s => accountMachine() === "*" || s.host === accountMachine()));
-  const canAdd = (s: Subscription) => s.key_count == null ? !s.key_saved : s.key_count < 16;
-  const addTarget = createMemo(() => planSources().find(s => canAdd(s) && s.online) ?? planSources().find(canAdd));
+  // Every saved key of the same plan on a computer offers the same Add action.
+  const addTargets = createMemo(() => {
+    const targets = new Map<string, Subscription>();
+    for (const s of planSources()) {
+      if (s.key_count == null ? s.key_saved : s.key_count >= 16) continue;
+      const key = s.key_count == null ? s.key : [s.host, s.id, "new"].join("\u001f");
+      if (!targets.has(key)) targets.set(key, s);
+    }
+    return [...targets].map(([key, s]) => ({ key, online: s.online, machine: s.machine, name: s.name || s.id }));
+  });
+  const addTarget = createMemo(() => addTargets().find(s => s.online) ?? addTargets()[0]);
   const plans = createMemo(() => new Map(planSources().filter(s => s.key_saved).map(s => [s.key, s])));
   const pickedSubscription = () => {
     const key = selectedSubscription();
@@ -678,9 +687,7 @@ export function AccountsScreen() {
                   title={target().online ? tr("Add key") : tr("%1 is offline.", target().machine)}
                   disabled={!target().online || managementBusy()} onClick={event => {
                     closeManagement(); clearManagementNotice();
-                    const s = target();
-                    const key = s.key_count == null ? s.key : [s.host, s.id, "new"].join("\u001f");
-                    void accountUsageKeys.open(key, "add", event.currentTarget);
+                    void accountUsageKeys.open(target().key, "add", event.currentTarget);
                   }}>
                   <Icon name="key-round" size={16} />
                 </button>
@@ -765,7 +772,12 @@ export function AccountsScreen() {
       </main>
       <Show when={accountDistribution.prompt()}>{prompt=><Suspense><AccountDistributionDialog prompt={prompt()}/></Suspense>}</Show>
       <Show when={accountSetup.prompt()}>{prompt=><Suspense><AccountSetupDialog prompt={prompt()} busy={accountSetup.busy()} close={accountSetup.close} confirm={(values,handle)=>void accountSetup.confirm(values,handle)}/></Suspense>}</Show>
-      <Show when={accountUsageKeys.prompt()}>{prompt=><Suspense><AccountUsageKeyDialog prompt={prompt()} busy={accountUsageKeys.busy()} applied={accountUsageKeys.applied} close={accountUsageKeys.close} confirm={(values,handle)=>void accountUsageKeys.confirm(values,handle)}/></Suspense>}</Show>
+      <Show when={accountUsageKeys.prompt()}>{prompt => <Suspense>
+        <AccountUsageKeyDialog prompt={prompt()} busy={accountUsageKeys.busy()} applied={accountUsageKeys.applied}
+          targets={addTargets().filter(t => t.online)}
+          changeTarget={(key, handle) => accountUsageKeys.open(key, "add", prompt().origin, handle)}
+          close={accountUsageKeys.close} confirm={(values,handle)=>void accountUsageKeys.confirm(values,handle)}/>
+      </Suspense>}</Show>
       <Show when={accountManagement.prompt()}>{prompt=><Suspense><Switch><Match when={prompt().kind==="permissions" || prompt().kind==="model" || prompt().kind==="scope" || prompt().kind==="cache_expiry"}><AccountDefaultsDialog prompt={prompt()} close={accountManagement.close} confirm={(values,handle)=>void accountManagement.confirm(values,handle)}/></Match><Match when={true}><AccountCatalogDialog prompt={prompt()} close={accountManagement.close} confirm={(label,handle)=>void accountManagement.confirm(label,handle)}/></Match></Switch></Suspense>}</Show>
     </div>
   );

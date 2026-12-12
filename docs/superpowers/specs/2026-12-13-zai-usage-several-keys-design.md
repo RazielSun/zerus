@@ -7,7 +7,11 @@ The [implementation plan](../plans/2026-12-13-zai-usage-several-keys.md) lists t
 
 Accounts ends with **Subscriptions**, one row per saved key in insertion order.
 The header offers **Add key** while a filtered computer has room. It prefers
-the first online candidate and names the destination in the dialog. Filtering
+the first online candidate and names the destination in the dialog. The Plan
+field offers each eligible plan and computer once, using the catalog name. A
+single destination is read-only. Changing the destination clears all inputs
+and requests a fresh handle and account list. The plan, key source and
+session limit pickers use the same themed dropdown as Settings. Filtering
 by computer targets a particular machine. An offline candidate cannot be edited.
 On success select and focus the exact new row returned by the writer, regardless
 of whether the catalog or the reply arrives first. Preserve subsequent navigation.

@@ -1,6 +1,7 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 import { steadyTitle } from "../lib/steady-title";
 import { AgentBadge } from "./SessionCard";
+import { Dropdown } from "../lib/Dropdown";
 import { Icon } from "../lib/icons";
 import { ChipPopover } from "./ChipPopover";
 import { UsageMeters, type UsageIndicator } from "../components/UsageMeter";
@@ -67,20 +68,18 @@ export function AccountUsageChip(props: { session: Session }) {
           <Show when={rateLimitNotice(u(), now())}><span class="dim">{rateLimitNotice(u(), now())}</span></Show>
         </button>
         <Show when={scope() && keys().length && (keys().length > 1 || override())}>
-          <select class="usage-plan-key" disabled={!online() || !settingsLoaded()}
-            aria-label={tr("Z.ai limits for this session")}
+          <Dropdown class="usage-plan-key" disabled={!online() || !settingsLoaded()}
+            aria-label={tr("Plan limits for this session")}
             title={tr("Choose which limits to display for this session. OpenCode keeps its own credentials.")}
-            value={override()} onChange={event => {
-              const id = event.currentTarget.value;
+            value={override()} options={[
+              { value: "", label: defaultLabel() },
+              ...(override() && !keys().some(k => k.id === override())
+                ? [{ value: override(), disabled: true, label: tr("Key removed") }] : []),
+              ...keys().map(key => ({ value: key.id, label: key.label })),
+            ]} onChange={id => {
               if (id && !keys().some(k => k.id === id)) return;
               void setSetting(PLAN_KEYS, withPlanChoice(text(PLAN_KEYS), scope(), id));
-            }}>
-            <option value="">{defaultLabel()}</option>
-            <Show when={override() && !keys().some(k => k.id === override())}>
-              <option value={override()} disabled>{tr("Key removed")}</option>
-            </Show>
-            <For each={keys()}>{key => <option value={key.id} selected={key.id === override()}>{key.label}</option>}</For>
-          </select>
+            }} />
         </Show>
         <button type="button" class="icon-btn small usage-refresh" disabled={!online() || u().refreshing || usageRetryWaiting(u(), now())} aria-label={tr("Refresh usage")}
           title={refreshTip.title()} onPointerEnter={refreshTip.enter} onPointerLeave={refreshTip.leave} onClick={() => void refreshSessionUsage(true)}>

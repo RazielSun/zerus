@@ -5,7 +5,7 @@ const origin={} as HTMLElement;
 const key="workstation\u001fzai";
 function fixture() {
  const open=vi.fn(async(_subscription:string,action:UsageKeyAction):Promise<UsageKeyView>=>({handle:"key-1",action,id:"zai",name:"Z.ai GLM Coding Plan",label:"",machine:"workstation"}));
- const apply=vi.fn(async():Promise<UsageKeyResult>=>({notices:[{source:"Z.ai Coding Plan key saved on %1.",args:[{kind:"verbatim",value:"workstation"}]}]}));
+ const apply=vi.fn(async():Promise<UsageKeyResult>=>({notices:[{source:"Subscription key saved on %1.",args:[{kind:"verbatim",value:"workstation"}]}]}));
  const close=vi.fn(async()=>{}),error=vi.fn();
  return {open,apply,close,error,state:createAccountUsageKeys({open,apply,close,error})};
 }
@@ -14,6 +14,41 @@ describe("usage-key dialog ownership",()=>{
   const t = fixture();
   await t.state.open(key, "add", origin);
   expect(t.state.prompt()).toMatchObject({ subscription: key, id: "zai" });
+ });
+ it("ignores an obsolete picker and invalidates the first handle after a plan change", async () => {
+  const t = fixture();
+  await t.state.open(key, "add", origin);
+  const target = "workstation\u001fexample";
+  await t.state.open(target, "add", origin, "stale");
+  expect(t.open).toHaveBeenCalledTimes(1);
+  t.open.mockResolvedValueOnce({handle: "second", action: "add", id: "example", name: "Example Pro", label: "", machine: "workstation"});
+  await t.state.open(target, "add", origin, "key-1");
+  await t.state.confirm({api_key: "fixture-secret"}, "key-1");
+  expect(t.apply).not.toHaveBeenCalled();
+  expect(t.state.prompt()).toMatchObject({handle: "second", subscription: target});
+  expect(t.close).toHaveBeenCalledExactlyOnceWith("key-1");
+ });
+ it("closes both handles when leaving during a plan change", async () => {
+  const t = fixture();
+  await t.state.open(key, "add", origin);
+  t.open.mockResolvedValueOnce({handle: "late", action: "add", id: "example", name: "Example Pro", label: "", machine: "workstation"});
+  const pending = t.state.open("workstation\u001fexample", "add", origin, "key-1");
+  t.state.close("key-1");
+  await pending;
+  expect(t.state.prompt()).toBeUndefined();
+  expect(t.close.mock.calls).toEqual([["key-1"], ["late"]]);
+  expect(t.apply).not.toHaveBeenCalled();
+ });
+ it("a refused plan change cannot save to the previous computer", async () => {
+  const t = fixture();
+  await t.state.open(key, "add", origin);
+  t.open.mockRejectedValueOnce(new Error("offline"));
+  await t.state.open("other\u001fzai", "add", origin, "key-1");
+  expect(t.state.prompt()).toBeUndefined();
+  expect(t.error).toHaveBeenCalledWith("Error: offline");
+  expect(t.close).toHaveBeenCalledExactlyOnceWith("key-1");
+  await t.state.confirm({api_key: "fixture-secret"}, "key-1");
+  expect(t.apply).not.toHaveBeenCalled();
  });
  it("a save that finishes after navigation leaves no notice in the next view", async () => {
    const t = fixture();
@@ -33,7 +68,7 @@ describe("usage-key dialog ownership",()=>{
   expect(t.apply).not.toHaveBeenCalled();
  });
  it("opens Remove for its confirmation and applies nothing by itself",async()=>{const t=fixture();await t.state.open(key,"remove",origin);expect(t.open).toHaveBeenCalledExactlyOnceWith(key,"remove");expect(t.state.prompt()?.action).toBe("remove");expect(t.apply).not.toHaveBeenCalled();t.state.close("key-1");expect(t.close).toHaveBeenCalledWith("key-1");expect(t.apply).not.toHaveBeenCalled();});
- it("submits one handle once, even from two concurrent confirms",async()=>{const t=fixture();await t.state.open(key,"add",origin);expect(t.state.prompt()?.handle).toBe("key-1");await Promise.all([t.state.confirm({label:"Work",api_key:"fixture-secret"},"key-1"),t.state.confirm({},"key-1")]);expect(t.apply).toHaveBeenCalledExactlyOnceWith("key-1",{label:"Work",api_key:"fixture-secret"});expect(t.state.notice()?.source).toBe("Z.ai Coding Plan key saved on %1.");expect(t.state.busy()).toBe(false);await t.state.confirm({},"key-1");expect(t.apply).toHaveBeenCalledTimes(1);expect(t.state.prompt()).toBeUndefined();t.state.clearNotice();expect(t.state.notice()).toBeNull();});
+ it("submits one handle once, even from two concurrent confirms",async()=>{const t=fixture();await t.state.open(key,"add",origin);expect(t.state.prompt()?.handle).toBe("key-1");await Promise.all([t.state.confirm({label:"Work",api_key:"fixture-secret"},"key-1"),t.state.confirm({},"key-1")]);expect(t.apply).toHaveBeenCalledExactlyOnceWith("key-1",{label:"Work",api_key:"fixture-secret"});expect(t.state.notice()?.source).toBe("Subscription key saved on %1.");expect(t.state.busy()).toBe(false);await t.state.confirm({},"key-1");expect(t.apply).toHaveBeenCalledTimes(1);expect(t.state.prompt()).toBeUndefined();t.state.clearNotice();expect(t.state.notice()).toBeNull();});
  it("a foreign handle neither closes nor submits the open dialog",async()=>{const t=fixture();await t.state.open(key,"replace",origin);t.state.close("other");expect(t.state.prompt()?.handle).toBe("key-1");expect(t.close).not.toHaveBeenCalled();await t.state.confirm({api_key:"fixture-secret"},"other");expect(t.apply).not.toHaveBeenCalled();expect(t.state.prompt()?.handle).toBe("key-1");});
  it("a refused apply is reported and leaves no prompt",async()=>{const t=fixture();t.apply.mockRejectedValueOnce(new Error("Accounts changed on this machine. Refresh before saving."));await t.state.open(key,"add",origin);await t.state.confirm({api_key:"fixture-secret"},"key-1");expect(t.error).toHaveBeenCalledWith("Error: Accounts changed on this machine. Refresh before saving.");expect(t.state.prompt()).toBeUndefined();expect(t.state.notice()).toBeNull();expect(t.state.busy()).toBe(false);});
  it("applied is true only after this dialog's own apply succeeded", async () => {

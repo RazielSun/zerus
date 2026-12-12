@@ -171,6 +171,12 @@
   .acct-row-usage { display: flex; min-width: 0; overflow: hidden; }
   /* Subscriptions: the usage-plan keys of the computers, a list of their own after the accounts.
      A key tile has the agent tile's size and outline, in the pane's muted colors instead of an agent's. */
+  dialog.acct-key-dialog { width: 460px; }
+  .acct-key-dialog > form { display: flex; flex-direction: column; min-height: 0; }
+  .acct-key-dialog .acct-key-plan { font-weight: 500; overflow-wrap: anywhere; }
+  @media (max-width: 440px) {
+    .acct-key-dialog .form-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  }
   .acct-sub-head { padding: 10px 10px 6px; font-size: var(--fs-xs); color: var(--z-color-dim); }
   .acct-sub-row .acct-av { box-sizing: border-box; display: grid; place-items: center; width: 34px; height: 34px; padding-top: 0; border-radius: 9px; border: 1px solid var(--z-color-card-border); background: var(--z-color-field); color: var(--z-color-muted); }
   .acct-sub-tier { font-size: var(--fs-xs); color: var(--z-color-text-2); }

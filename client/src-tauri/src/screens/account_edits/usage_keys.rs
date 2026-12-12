@@ -136,7 +136,9 @@ impl Screens {
             handle: handle.clone(),
             action,
             id: row.id.clone(),
-            name: if action == UsageKeyAction::Remove {
+            // Keep the plan visible even for a named key. Include the
+            // distinguishing hint only when editing an unnamed saved key.
+            name: if !add && row.label.is_empty() {
                 name.clone()
             } else {
                 row.name.clone()
@@ -243,7 +245,7 @@ impl Screens {
             let machine = Arg::Verbatim(plan.machine.clone());
             let notice = match plan.action {
                 UsageKeyAction::Remove => {
-                    zerus_client_core::text!("Z.ai Coding Plan key removed from %1.", machine)
+                    zerus_client_core::text!("Subscription key removed from %1.", machine)
                 }
                 UsageKeyAction::Use => zerus_client_core::text!(
                     "OpenCode sessions on %1 now show limits for %2 by default.",
@@ -251,7 +253,7 @@ impl Screens {
                     Arg::Verbatim(plan.name)
                 ),
                 UsageKeyAction::Add | UsageKeyAction::Replace => {
-                    zerus_client_core::text!("Z.ai Coding Plan key saved on %1.", machine)
+                    zerus_client_core::text!("Subscription key saved on %1.", machine)
                 }
             };
             let subscription = if plan.target.key_id.as_deref() == Some("new") {
@@ -456,6 +458,29 @@ mod tests {
                 .is_err(),
             "one admission with every other edit"
         );
+    }
+
+    #[test]
+    fn key_dialog_preserves_the_admitted_plan_and_key_name() {
+        let (screens, pump, binding) = fixture();
+        let mut catalog = screens.lock().accounts.catalogs[&binding.computer]
+            .data
+            .clone()
+            .unwrap();
+        with_subscriptions(&mut catalog, true);
+        let row = &mut catalog["subscriptions"][0];
+        row["id"] = serde_json::json!("example");
+        row["name"] = serde_json::json!("Example Pro");
+        row["usage_binding"]["source"] = serde_json::json!("example");
+        put(&screens, &binding.computer, catalog);
+        for action in [UsageKeyAction::Replace, UsageKeyAction::Remove] {
+            let view = screens
+                .usage_key_open(&pump, "\u{1f}example", action)
+                .unwrap();
+            assert_eq!(view.id, "example");
+            assert_eq!(view.name, "Example Pro");
+            assert_eq!(view.label, "Work");
+        }
     }
 
     #[test]
@@ -688,10 +713,7 @@ mod tests {
         let result = screens
             .usage_key_apply(&pump, request(add.handle.clone(), "Work", "fixture-secret"))
             .unwrap();
-        assert_eq!(
-            result.notices[0].source,
-            "Z.ai Coding Plan key saved on %1."
-        );
+        assert_eq!(result.notices[0].source, "Subscription key saved on %1.");
         assert!(
             screens
                 .usage_key_apply(&pump, request(add.handle, "", "fixture-secret"))
@@ -711,12 +733,13 @@ mod tests {
             "the Replace handle is consumed once"
         );
         let remove = open(UsageKeyAction::Remove);
+        assert_eq!(remove.name, "Z.ai GLM Coding Plan");
         let result = screens
             .usage_key_apply(&pump, request(remove.handle.clone(), "", ""))
             .unwrap();
         assert_eq!(
             result.notices[0].source,
-            "Z.ai Coding Plan key removed from %1."
+            "Subscription key removed from %1."
         );
         assert!(
             !screens
