@@ -421,6 +421,68 @@ describe("Subscriptions on Accounts", () => {
     expect(confirm).toHaveBeenCalledExactlyOnceWith({ label: "Work", api_key: "fixture-secret" }, "key-1");
   });
 
+  const first = saved("arch", { key: "arch\u001fzai\u001flegacy", key_id: "legacy", key_count: 2, opencode: true });
+  const second = saved("arch", { key: "arch\u001fzai\u001f123456789abc", key_id: "123456789abc", key_count: 2,
+    label: "", key_hint: "1234", opencode: false });
+
+  it("uses the chosen row for OpenCode once without a dialog", async () => {
+    vi.mocked(usageKeyOpen).mockResolvedValueOnce({
+      handle: "choose", action: "use", id: "zai", name: PLAN, label: "", machine: "arch",
+    });
+    vi.mocked(usageKeyApply).mockResolvedValueOnce({ notices: [] });
+    const host = show([first, second]);
+    const rows = [...host.querySelectorAll<HTMLButtonElement>(".acct-sub-row")];
+    expect(rows.map(title)).toEqual(["Work", PLAN + " (1234)"]);
+    rows[0]!.click();
+    expect(main(host)).toContain("OpenCode sessions show these limits by default. Choose a different key in the session footer.");
+    rows[1]!.click();
+    const use = [...subscriptionDetail(host)!.querySelectorAll("button")].find(b => b.textContent === "Set as default for OpenCode limits")!;
+    use.focus();
+    use.click();
+    expect(document.activeElement === rows[1]).toBe(true);
+    use.click();
+    await vi.waitFor(() => expect(usageKeyApply).toHaveBeenCalledExactlyOnceWith("choose", {}));
+    expect(usageKeyOpen).toHaveBeenCalledExactlyOnceWith(second.key, "use");
+    expect(host.querySelector("dialog")).toBeNull();
+    expect(addKey(host)).not.toBeNull();
+  });
+
+  it("hides Add key at the storage limit", () => {
+    expect(addKey(show([{ ...first, key_count: 16 }]))).toBeNull();
+  });
+
+  it.each(["before", "after"] as const)("imports a second key and focuses the new row (view updates %s the reply)", async when => {
+    const initial = { ...emptyAccounts(), snapshot: true, subscriptions: [{ ...first, key_count: 1 }] };
+    const [page, publish] = createSignal<AccountsView>(initial);
+    const publishSaved = () => publish({ ...initial, subscriptions: [first, second] });
+    vi.mocked(usageKeyOpen).mockResolvedValueOnce({
+      handle: "import", action: "add", id: "zai", name: PLAN, label: "", machine: "arch",
+      accounts: [{ id: "study", label: "Research", saved: false }],
+    });
+    vi.mocked(usageKeyApply).mockImplementationOnce(async () => {
+      if (when === "before") publishSaved();
+      return { notices: [savedNotice("arch")], subscription: second.key };
+    });
+    const host = showPage(page);
+    row(host).click();
+    addKey(host)!.click();
+    await vi.waitFor(() => expect(host.querySelector("#ak-source")).not.toBeNull());
+    expect(usageKeyOpen).toHaveBeenCalledExactlyOnceWith("arch\u001fzai\u001fnew", "add");
+    const source = host.querySelector<HTMLSelectElement>("#ak-source")!;
+    expect(document.activeElement).toBe(source);
+    source.value = "study";
+    source.dispatchEvent(new Event("change", { bubbles: true }));
+    type(host.querySelector<HTMLInputElement>("#ak-name")!, "");
+    submit(host);
+    await vi.waitFor(() => expect(host.querySelector("dialog.dlg")).toBeNull());
+    expect(usageKeyApply).toHaveBeenCalledExactlyOnceWith("import", { account: "study", label: "" });
+    if (when === "after") publishSaved();
+    await Promise.resolve();
+    const added = host.querySelectorAll(".acct-sub-row")[1]!;
+    expect(picked(added)).toBe(true);
+    expect(document.activeElement === added).toBe(true);
+  });
+
   it.each(["before", "after"] as const)("after a key is added its row is listed and selected (view updates %s the reply)", async when => {
     const { host, publishSaved } = await applyAdd(when === "before");
     if (when === "after") publishSaved();

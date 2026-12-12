@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { steadyTitle } from "../lib/steady-title";
 import { AgentBadge } from "./SessionCard";
 import { Icon } from "../lib/icons";
@@ -9,7 +9,8 @@ import { followSessionUsage, refreshSessionUsage, sessionUsage, startSessionUsag
 import { setAccountMachine, setRequestedProfile, loadAccounts } from "../../store/accounts";
 import { setPage } from "../../store/ui";
 import { openInspector } from "../../store/inspector";
-import { text } from "../../store/settings";
+import { setSetting, settingsLoaded, text } from "../../store/settings";
+import { PLAN_KEYS, planChoices, planScope, withPlanChoice } from "./session-plan-keys";
 import { composer } from "../../store/composer";
 import { computerOffline } from "../../store/catalog";
 import { followedFor } from "../../store/actions";
@@ -24,14 +25,28 @@ const toneClass = (tone: string) => tone === "danger" ? "danger" : tone === "war
 /** AccountUsage::Button and RefreshButton in the bottom status bar. */
 export function AccountUsageChip(props: { session: Session }) {
   const now = useNow(30_000);
+  const scope = () => {
+    const s = props.session;
+    return s.cmd === "opencode" ? planScope(s.computer, s.conversationId, s.runId) : "";
+  };
+  const choices = createMemo(() => planChoices(text(PLAN_KEYS)));
+  const override = () => scope() ? choices().get(scope()) ?? "" : "";
   onMount(startSessionUsage);
   createEffect(() => {
     const s = props.session;
-    followSessionUsage(s.tracked && !s.archiveId ? { host: s.computer, name: s.name, run_id: s.runId ?? "" } : null, s.cmd);
+    const plan = override();
+    followSessionUsage(s.tracked && !s.archiveId ? {
+      host: s.computer, name: s.name, run_id: s.runId ?? "", ...(plan ? { plan_key: plan } : {}),
+    } : null, s.cmd);
   });
   onCleanup(() => { followSessionUsage(null); stopSessionUsage(); });
   const u = sessionUsage;
   const online = () => !computerOffline(props.session.computer);
+  const keys = () => u().plan_keys ?? [];
+  const defaultLabel = () => {
+    const key = keys().find(k => k.opencode);
+    return key ? tr("Default (%1)", key.label) : tr("No default");
+  };
   const openAccount = () => {
     const s = props.session;
     setAccountMachine(s.computer);
@@ -51,6 +66,22 @@ export function AccountUsageChip(props: { session: Session }) {
           <UsageMeters windows={windowsAt(u().windows, now())} loading={usageLoading(u())} summary={footerUsageSummary(u())} summaryTitle={footerUsageTitle(u())} indicator={text("workspace/usageIndicator") as UsageIndicator} />
           <Show when={rateLimitNotice(u(), now())}><span class="dim">{rateLimitNotice(u(), now())}</span></Show>
         </button>
+        <Show when={scope() && keys().length && (keys().length > 1 || override())}>
+          <select class="usage-plan-key" disabled={!online() || !settingsLoaded()}
+            aria-label={tr("Z.ai limits for this session")}
+            title={tr("Choose which limits to display for this session. OpenCode keeps its own credentials.")}
+            value={override()} onChange={event => {
+              const id = event.currentTarget.value;
+              if (id && !keys().some(k => k.id === id)) return;
+              void setSetting(PLAN_KEYS, withPlanChoice(text(PLAN_KEYS), scope(), id));
+            }}>
+            <option value="">{defaultLabel()}</option>
+            <Show when={override() && !keys().some(k => k.id === override())}>
+              <option value={override()} disabled>{tr("Key removed")}</option>
+            </Show>
+            <For each={keys()}>{key => <option value={key.id} selected={key.id === override()}>{key.label}</option>}</For>
+          </select>
+        </Show>
         <button type="button" class="icon-btn small usage-refresh" disabled={!online() || u().refreshing || usageRetryWaiting(u(), now())} aria-label={tr("Refresh usage")}
           title={refreshTip.title()} onPointerEnter={refreshTip.enter} onPointerLeave={refreshTip.leave} onClick={() => void refreshSessionUsage(true)}>
           <Show when={!u().refreshing} fallback={<span class="su-spin"><Icon name="refresh-cw" size={12} /></span>}><Icon name="refresh-cw" size={12} /></Show>

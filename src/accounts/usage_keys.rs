@@ -67,15 +67,245 @@ fn path(config: &Config, id: &str) -> PathBuf {
         .join(format!("{id}.json"))
 }
 
-// The key saved for a source, or None when the source is not in the table, no
-// file is saved, the file is not a private regular file linked once of at most
-// 8 KiB, or its key is not usable.
-pub(super) fn get(config: &Config, id: &str) -> Option<SavedKey> {
-    source(id)?;
-    let saved: SavedKey = deepseek::read_private(&path(config, id), 8192)?;
-    zai_usage::usable(&saved.api_key).then_some(saved)
+const CAPACITY: usize = 16;
+const STORE_LIMIT: usize = 8192;
+const CHANGED: &str = "The key changed since it was read. Read the list again.";
+const DAMAGED: &str =
+    "The usage key file is damaged. Check it before clearing it with account usage-key rm zai.";
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    id: String,
+    api_key: String,
+    #[serde(default)]
+    label: String,
+}
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Store {
+    keys: Vec<Entry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    opencode: Option<String>,
 }
 
+fn valid_key_id(id: &str) -> bool {
+    id == "legacy"
+        || (id.len() == 12
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+fn changed() -> Error {
+    Error::new(1, CHANGED)
+}
+fn damaged() -> Error {
+    Error::new(1, DAMAGED)
+}
+
+impl Store {
+    fn check(mut self) -> Result<Self> {
+        let mut ids = BTreeSet::new();
+        let mut keys = BTreeSet::new();
+        if self.keys.len() > CAPACITY
+            || self.keys.iter().any(|e| {
+                !valid_key_id(&e.id)
+                    || !ids.insert(e.id.as_str())
+                    || !zai_usage::usable(&e.api_key)
+                    || !keys.insert(zai_usage::fingerprint(&e.api_key))
+                    || (!e.label.is_empty() && validate_label(&e.label).is_err())
+            })
+            || self
+                .opencode
+                .as_ref()
+                .is_some_and(|id| !ids.contains(id.as_str()))
+        {
+            return Err(damaged());
+        }
+        self.choose_sole();
+        Ok(self)
+    }
+    fn choose_sole(&mut self) {
+        if let [only] = self.keys.as_slice() {
+            self.opencode = Some(only.id.clone());
+        }
+    }
+    fn find(&self, id: Option<&str>) -> Option<usize> {
+        let id = id.or(self.opencode.as_deref())?;
+        self.keys.iter().position(|e| e.id == id)
+    }
+    fn target(&self, args: &[String]) -> Result<Option<usize>> {
+        let id = arg(args, "--key");
+        let index = self.find(id);
+        if let Some(expected) = arg(args, "--expect") {
+            if id.is_none()
+                || index.is_none_or(|i| {
+                    zai_usage::marker(&self.keys[i].api_key)["credential"] != expected
+                })
+            {
+                return Err(changed());
+            }
+        }
+        Ok(index)
+    }
+    fn duplicate(&self, key: &str, replacing: Option<usize>) -> Result<()> {
+        let fingerprint = zai_usage::fingerprint(key);
+        for (i, e) in self.keys.iter().enumerate() {
+            if Some(i) != replacing && zai_usage::fingerprint(&e.api_key) == fingerprint {
+                let name = if e.label.is_empty() || e.label.contains(key) {
+                    &e.id
+                } else {
+                    &e.label
+                };
+                return Err(Error::new(
+                    1,
+                    format!("This key is already saved as {name}."),
+                ));
+            }
+        }
+        Ok(())
+    }
+    fn insert(&mut self, args: &[String], api_key: String, label: String) -> Result<String> {
+        let target = arg(args, "--key");
+        let index = self.target(args)?;
+        if index.is_none() && target.is_some_and(|id| id != "new") {
+            return Err(changed());
+        }
+        self.duplicate(&api_key, index)?;
+        if let Some(i) = index {
+            let item = &mut self.keys[i];
+            item.api_key = api_key;
+            item.label = label;
+            return Ok(item.id.clone());
+        }
+        if self.keys.len() >= CAPACITY {
+            return Err(Error::new(1, "A plan can have at most 16 saved keys."));
+        }
+        let id = loop {
+            let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
+            if self.find(Some(&id)).is_none() {
+                break id;
+            }
+        };
+        self.keys.push(Entry {
+            id: id.clone(),
+            api_key,
+            label,
+        });
+        if target.is_none() {
+            self.opencode = Some(id.clone())
+        }
+        self.choose_sole();
+        Ok(id)
+    }
+}
+
+// Older writers unconditionally replace or unlink the singleton. Once migrated,
+// even an empty new store must take precedence over a later downgrade's file.
+fn collection(config: &Config, id: &str) -> PathBuf {
+    path(config, id).with_extension("v2.json")
+}
+fn exists(file: &Path) -> Result<bool> {
+    match fs::symlink_metadata(file) {
+        Ok(meta) if meta.is_file() => Ok(true),
+        Ok(_) => Err(damaged()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(damaged()),
+    }
+}
+fn load(config: &Config, id: &str) -> Result<Store> {
+    source(id).ok_or_else(unknown_source)?;
+    let multi = collection(config, id);
+    if exists(&multi)? {
+        return deepseek::read_private::<Store>(&multi, STORE_LIMIT as u64)
+            .ok_or_else(damaged)?
+            .check();
+    }
+    let old = path(config, id);
+    if !exists(&old)? {
+        return Ok(Store::default());
+    }
+    let saved: SavedKey = deepseek::read_private(&old, STORE_LIMIT as u64).ok_or_else(damaged)?;
+    Store {
+        keys: vec![Entry {
+            id: "legacy".into(),
+            api_key: saved.api_key,
+            label: saved.label,
+        }],
+        opencode: None,
+    }
+    .check()
+}
+
+fn encode(store: &Store) -> Result<Vec<u8>> {
+    let bytes = serde_json::to_vec(store).map_err(|_| damaged())?;
+    if bytes.len() > STORE_LIMIT {
+        return Err(Error::new(
+            1,
+            "The usage keys exceed the 8 KiB storage limit.",
+        ));
+    }
+    Ok(bytes)
+}
+fn persist_store(config: &Config, id: &str, store: &Store) -> Result<()> {
+    let bytes = encode(store)?;
+    let multi = collection(config, id);
+    let dir = multi.parent().unwrap();
+    let migrating = !exists(&multi)? && exists(&path(config, id))?;
+    private_dir(&config.dir.join("keys"))?;
+    private_dir(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    platform::make_private(tmp.as_file())?;
+    tmp.write_all(&bytes)?;
+    tmp.as_file().sync_all()?;
+    platform::persist(tmp, &multi)
+        .map_err(|_| Error::new(1, "The usage key could not be saved."))?;
+    platform::sync_dir(dir)?;
+    if migrating {
+        remove(config, id)?;
+        platform::sync_dir(dir)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn get(config: &Config, id: &str) -> Option<SavedKey> {
+    for_session(config, id, None).0
+}
+
+/// Resolve the footer choice and its alternatives from one private snapshot.
+/// A missing override must never fall back to another key's quota.
+pub(super) fn for_session(
+    config: &Config,
+    id: &str,
+    requested: Option<&str>,
+) -> (Option<SavedKey>, Vec<Value>) {
+    let Ok(mut store) = load(config, id) else {
+        return (None, Vec::new());
+    };
+    let choices = if store.keys.len() > 1 || requested.is_some() {
+        store.keys.iter().map(|item| {
+            let label = if item.label.is_empty() {
+                format!("Z.ai ({})", &zai_usage::fingerprint(&item.api_key)[12..16])
+            } else {
+                item.label.clone()
+            };
+            json!({"id":item.id,"label":label,"opencode":store.opencode.as_ref()==Some(&item.id)})
+        }).collect()
+    } else {
+        Vec::new()
+    };
+    let selected = store.find(requested).map(|i| {
+        let item = store.keys.swap_remove(i);
+        SavedKey {
+            api_key: item.api_key,
+            label: item.label,
+        }
+    });
+    (selected, choices)
+}
+
+#[cfg(test)]
 // Saves the key of a source in place of the saved one, in a private directory
 // tree of its own. A source outside the table is refused.
 pub(super) fn set(config: &Config, id: &str, key: &SavedKey) -> Result<()> {
@@ -111,39 +341,39 @@ pub(super) fn remove(config: &Config, id: &str) -> Result<bool> {
     }
 }
 
-// One row per source, in table order, from the store and the shared cache
-// only: no request is made. A row names a saved key by its label and its
-// marker, the latter whether or not `usage` holds a snapshot, and never
-// prints the key.
+// Read cached snapshots only. The count on an empty row advertises support
+// for the multi-key commands even before the first key is added.
 pub(super) fn rows(config: &Config) -> Vec<Value> {
-    SOURCES
-        .iter()
-        .map(|source| {
-            let saved = get(config, source.id);
-            let mut row = json!({
-                "id": source.id,
-                "name": source.name,
-                "host": source.host,
-                "key_saved": saved.is_some(),
-                "usage": null,
-            });
-            if let Some(key) = saved {
-                row["label"] = json!(key.label);
-                row["usage_binding"] = zai_usage::marker(&key.api_key);
-                row["usage"] = zai_usage::cached(&config.dir, &key.api_key)
-                    .map(|snapshot| zai_usage::public(&snapshot, &key.api_key))
-                    .unwrap_or(Value::Null);
-            }
-            row
-        })
-        .collect()
+    let mut rows = Vec::new();
+    for source in &SOURCES {
+        let store = load(config, source.id).unwrap_or_default();
+        let base = json!({"id":source.id,"name":source.name,"host":source.host,
+            "key_saved":!store.keys.is_empty(),"key_count":store.keys.len(),"usage":null});
+        if store.keys.is_empty() {
+            rows.push(base);
+            continue;
+        }
+        let snapshot = zai_usage::cached_snapshots(&config.dir);
+        for item in store.keys {
+            let mut row = base.clone();
+            row["key_id"] = json!(item.id);
+            row["opencode"] = json!(store.opencode.as_ref() == Some(&item.id));
+            row["label"] = json!(item.label);
+            row["usage_binding"] = zai_usage::marker(&item.api_key);
+            row["usage"] = snapshot(&item.api_key)
+                .map(|s| zai_usage::public(&s, &item.api_key))
+                .unwrap_or(Value::Null);
+            rows.push(row);
+        }
+    }
+    rows
 }
 
 // Whether any source of the table has a key saved on this computer.
 pub(crate) fn any_saved(config: &Config) -> bool {
     SOURCES
         .iter()
-        .any(|source| get(config, source.id).is_some())
+        .any(|source| load(config, source.id).is_ok_and(|s| !s.keys.is_empty()))
 }
 
 // The source that sessions of `provider` spend, once its key is saved here:
@@ -152,7 +382,7 @@ pub(crate) fn bound_source(config: &Config, provider: &str) -> Option<&'static s
     SOURCES
         .iter()
         .find(|source| source.providers.contains(&provider))
-        .filter(|source| get(config, source.id).is_some())
+        .filter(|source| load(config, source.id).is_ok_and(|s| !s.keys.is_empty()))
         .map(|source| source.id)
 }
 
@@ -257,9 +487,63 @@ pub(super) fn verify(
     }
 }
 
-// `usage-key set` for the table row `dispatch` validated: the request, the
-// catalog revision, one question to Z.ai, and only then the store. A step
-// that refuses leaves the saved key as it was.
+// The native Claude profile and managed profiles use the same local route
+// as inspection. Hidden profiles can only be named explicitly by ID.
+fn profile_key(config: &Config, catalog: &Catalog, id: &str) -> Option<(String, String)> {
+    let (home, label) = if id == "native-claude" {
+        (
+            native_home(config, "claude"),
+            catalog
+                .native_labels
+                .get(id)
+                .map(String::as_str)
+                .unwrap_or(default_label("claude")),
+        )
+    } else {
+        let profile = catalog.profiles.get(id)?;
+        if profile.provider != "claude" {
+            return None;
+        }
+        (profile_home(config, id), profile.label.as_str())
+    };
+    if !fs::symlink_metadata(&home).ok()?.is_dir()
+        || !fs::symlink_metadata(home.join("settings.json"))
+            .ok()?
+            .is_file()
+    {
+        return None;
+    }
+    let key = inspection::zai_route(&home)?;
+    if label.contains(&key) || id.contains(&key) {
+        return None;
+    }
+    Some((key, label.to_owned()))
+}
+fn accounts(config: &Config, args: &[String], row: &Source) -> Result<Value> {
+    let bytes = read(config)?;
+    check_revision(&bytes, args)?;
+    let catalog = decode(&bytes)?;
+    let store = load(config, row.id)?;
+    let mut profiles = Vec::new();
+    for id in std::iter::once("native-claude")
+        .chain(catalog.profiles.keys().map(String::as_str))
+        .filter(|id| !catalog.hidden_profiles.contains(*id))
+        .take(256)
+    {
+        if let Some((key, label)) = profile_key(config, &catalog, id) {
+            let mut item =
+                json!({"id":id,"label":label,"saved":store.duplicate(&key,None).is_err()});
+            // Only the native host needs the marker. It retains it with the
+            // one-use handle, outside the webview.
+            if args.iter().any(|a| a == "--with-bindings") {
+                item["credential"] = zai_usage::marker(&key)["credential"].clone();
+            }
+            profiles.push(item);
+        }
+    }
+    Ok(Value::Array(profiles))
+}
+
 fn save(
     config: &Config,
     args: &[String],
@@ -268,25 +552,46 @@ fn save(
     bytes: &[u8],
     row: &'static Source,
 ) -> Result<Value> {
-    let (key, label) = read_request(terminal, bytes)?;
     let _lock = locked(config)?;
-    check_revision(&read(config)?, args)?;
-    verify(config, url, &key, row).map_err(|reason| Error::new(1, reason))?;
-    set(
-        config,
-        row.id,
-        &SavedKey {
-            api_key: key,
-            label,
-        },
-    )
-    .map_err(|_| Error::new(1, "The usage key could not be saved."))?;
-    list(config)
+    let catalog = read(config)?;
+    check_revision(&catalog, args)?;
+    let (key, label) = if let Some(id) = arg(args, "--from-account") {
+        let (key, default) = profile_key(config, &decode(&catalog)?, id).ok_or_else(|| {
+            Error::new(
+                1,
+                format!("{id} has no Z.ai GLM Coding Plan key in its settings."),
+            )
+        })?;
+        if arg(args, "--expect-account")
+            .is_some_and(|expected| zai_usage::marker(&key)["credential"] != expected)
+        {
+            return Err(changed());
+        }
+        let label = arg(args, "--label").unwrap_or(&default);
+        if !label.is_empty() {
+            validate_label(label)?;
+        }
+        (key, label.trim().to_owned())
+    } else {
+        read_request(terminal, bytes)?
+    };
+    if label.contains(&key) {
+        return Err(Error::new(
+            1,
+            "Choose a name that does not contain the API key.",
+        ));
+    }
+    let mut store = load(config, row.id)?;
+    let id = store.insert(args, key, label)?;
+    let index = store.find(Some(&id)).ok_or_else(changed)?;
+    encode(&store)?;
+    verify(config, url, &store.keys[index].api_key, row).map_err(|why| Error::new(1, why))?;
+    persist_store(config, row.id, &store)?;
+    let mut listing = list(config)?;
+    listing["saved_key_id"] = json!(id);
+    Ok(listing)
 }
 
-// `usage-key rm`: the catalog revision, then the store. A key that is already
-// gone is no error: the listing shows what the person wanted. A dry run
-// removes nothing and answers the same listing.
 fn remove_key(
     config: &Config,
     args: &[String],
@@ -295,30 +600,93 @@ fn remove_key(
 ) -> Result<Value> {
     let _lock = locked(config)?;
     check_revision(&read(config)?, args)?;
-    if !dry {
-        remove(config, source.id)?;
+    let choose = args.get(1).is_some_and(|s| s == "use");
+    let mut store = match load(config, source.id) {
+        Ok(store) => store,
+        Err(_) if !choose && arg(args, "--key").is_none() && arg(args, "--expect").is_none() => {
+            // Only an explicit unqualified removal can clear a damaged store.
+            if !dry {
+                persist_store(config, source.id, &Store::default())?;
+            }
+            return list(config);
+        }
+        Err(e) => return Err(e),
+    };
+    if let Some(i) = store.target(args)? {
+        if choose {
+            store.opencode = Some(store.keys[i].id.clone());
+        } else {
+            let removed = store.keys.remove(i);
+            if store.opencode.as_ref() == Some(&removed.id) {
+                store.opencode = None
+            }
+            store.choose_sole();
+        }
+        if !dry {
+            persist_store(config, source.id, &store)?;
+        }
+    } else if choose {
+        return Err(changed());
+    } else if arg(args, "--key").is_none() && !store.keys.is_empty() {
+        return Err(Error::new(1, "Choose a usage key to remove with --key ID."));
     }
     list(config)
 }
 
-/// `account usage-key set|rm SOURCE`, with the dry run the account dispatch
-/// read off the arguments. Both print the account listing.
+fn options(args: &[String], flags: &[&str], values: &[&str]) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    let mut parts = args.iter().map(String::as_str);
+    while let Some(k) = parts.next() {
+        if !seen.insert(k)
+            || !(flags.contains(&k)
+                || (values.contains(&k)
+                    && parts.next().is_some_and(|v| {
+                        !v.starts_with("--") && (!v.is_empty() || k == "--label")
+                    })))
+        {
+            return Err(Error::new(1, "Invalid usage key arguments."));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<Value> {
+    // Old hgs ignores new flags on set and rm. It must see an unknown verb
+    // instead if the executable changes between a fresh listing and a write.
+    let guarded = args.get(1).is_some_and(|s| s == "--multi");
+    let args = if guarded { &args[1..] } else { args };
     let row = source(args.get(2).map(String::as_str).unwrap_or("")).ok_or_else(unknown_source)?;
-    match args.get(1).map(String::as_str) {
-        Some("set") if !dry && args.iter().any(|arg| arg == "--json") => {
-            // Nothing is read from a terminal, which is no pipe. One byte past
-            // the limit tells an oversized request from one at it.
+    let has = |name: &str| args[3..].iter().any(|a| a == name);
+    let op = args[1].as_str();
+    if op == "accounts" && has("--json") {
+        options(&args[3..], &["--json", "--with-bindings"], &["--revision"])?;
+        return accounts(config, args, row);
+    }
+    let import = has("--from-account");
+    let mut values = vec!["--key", "--expect", "--revision"];
+    if op == "set" && import {
+        values.extend(["--from-account", "--label", "--expect-account"])
+    }
+    options(&args[3..], &["--dry-run", "--json"], &values)?;
+    let key = arg(args, "--key");
+    if key.is_some_and(|k| !valid_key_id(k) && !(op == "set" && k == "new"))
+        || (has("--expect") && !key.is_some_and(valid_key_id))
+        || (op == "use" && key.is_none())
+        || (guarded
+            && (key.is_none() || !has("--revision") || (key != Some("new") && !has("--expect"))))
+    {
+        return Err(changed());
+    }
+    match op {
+        "set" if !dry && (import || has("--json")) => {
             let terminal = std::io::stdin().is_terminal();
             let mut bytes = Vec::new();
-            if !terminal {
-                std::io::stdin()
-                    .take(MAX_REQUEST as u64 + 1)
-                    .read_to_end(&mut bytes)?;
+            if !terminal && !import {
+                std::io::stdin().take(MAX_REQUEST as u64 + 1).read_to_end(&mut bytes)?;
             }
             save(config, args, &zai_usage::url(), terminal, &bytes, row)
         }
-        Some("rm") => remove_key(config, args, dry, row),
+        "rm" | "use" => remove_key(config, args, dry, row),
         _ => Err(Error::new(
             1,
             "Use account usage-key set zai --json with a key on stdin, or account usage-key rm zai --revision R.",
@@ -326,13 +694,32 @@ pub(super) fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<Va
     }
 }
 
-/// `account inspect --usage-key ID`: the saved key's usage through the shared
-/// cache. `--refresh` changes nothing: there is no per-account entry to skip,
-/// and the cache keeps its intervals.
-pub(super) fn inspect(config: &Config, id: &str) -> Result<Value> {
+#[cfg(test)]
+fn inspect(config: &Config, id: &str) -> Result<Value> {
+    inspect_key(config, id, &[])
+}
+
+pub(super) fn inspect_key(config: &Config, id: &str, args: &[String]) -> Result<Value> {
     let row = source(id).ok_or_else(unknown_source)?;
-    let key = get(config, id)
-        .ok_or_else(|| Error::new(1, format!("No {} key is saved on this computer.", row.name)))?;
+    options(args, &["--refresh", "--json"], &["--key", "--usage-key"])?;
+    let requested = arg(args, "--key");
+    let store = load(config, id)?;
+    let index = store.find(requested).ok_or_else(|| {
+        if requested.is_some() {
+            return changed();
+        }
+        if store.keys.len() > 1 {
+            let ids = store
+                .keys
+                .iter()
+                .map(|e| e.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Error::new(1, format!("Choose a usage key with --key ID: {ids}."));
+        }
+        Error::new(1, format!("No {} key is saved on this computer.", row.name))
+    })?;
+    let key = &store.keys[index];
     let snapshot = zai_usage::get(
         &config.dir,
         &key.api_key,
@@ -341,6 +728,9 @@ pub(super) fn inspect(config: &Config, id: &str) -> Result<Value> {
         || zai_usage::http_from(&zai_usage::url(), &key.api_key, row.parser, row.refusal),
     )?;
     let mut reply = json!({"id":row.id,"kind":"subscription","name":row.name,"source":row.vendor});
+    if requested.is_some() {
+        reply["key_id"] = json!(key.id)
+    }
     if let Some(fields) = zai_usage::public(&snapshot, &key.api_key).as_object() {
         for (field, value) in fields {
             reply[field] = value.clone();
@@ -498,6 +888,335 @@ mod tests {
 
     fn words(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn seed(config: &Config, key: &str) {
+        zai_usage::get(&config.dir, key, &Value::Null, inspection::now, || {
+            zai_usage::Reply::Usage(zai_usage::parse(USAGE_REPLY.as_bytes()).unwrap())
+        })
+        .unwrap();
+    }
+    #[test]
+    fn multiple_keys_migrate_once_bind_explicitly_and_fence_stale_mutations() {
+        let _lock = crate::accounts::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let c = config(root.path());
+        let src = source("zai").unwrap();
+        set(&c, "zai", &saved("First")).unwrap();
+        let new = collection(&c, "zai");
+        assert_eq!(rows(&c)[0]["key_id"], "legacy");
+        assert!(!new.exists());
+        let add = |token: &str| {
+            seed(&c, token);
+            save(
+                &c,
+                &words(&["usage-key", "set", "zai", "--key", "new", "--json"]),
+                "http://127.0.0.1:9",
+                false,
+                &body(token),
+                src,
+            )
+        };
+        let b = add("synthetic-second").unwrap();
+        assert_eq!(b["subscriptions"][0]["opencode"], true);
+        assert_eq!(b["subscriptions"][1]["opencode"], false);
+        assert!(new.is_file() && !path(&c, "zai").exists());
+        assert!(!b.to_string().contains("synthetic-second"));
+        let id = b["saved_key_id"].as_str().unwrap();
+        assert!(valid_key_id(id));
+        let marker = b["subscriptions"][1]["usage_binding"]["credential"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            inspect_key(&c, "zai", &words(&["--key", id])).unwrap()["key_id"],
+            id
+        );
+        assert!(add("synthetic-second")
+            .unwrap_err()
+            .message
+            .contains("Work"));
+        // A downgraded writer can recreate and unlink only the old singleton.
+        set(&c, "zai", &saved("Older writer")).unwrap();
+        assert_eq!(get(&c, "zai").unwrap().label, "First");
+        remove(&c, "zai").unwrap();
+        let third = add("synthetic-third").unwrap();
+        assert_eq!(third["subscriptions"][1]["key_id"], id);
+        assert!(rows(&c).iter().all(|r| r["key_count"] == 3));
+        let rev = revision(&[]);
+        let change = |op: &str, pin: &str| {
+            dispatch(
+                &c,
+                &words(&[
+                    "usage-key",
+                    "--multi",
+                    op,
+                    "zai",
+                    "--key",
+                    id,
+                    "--expect",
+                    pin,
+                    "--revision",
+                    &rev,
+                ]),
+                false,
+            )
+        };
+        change("use", marker).unwrap();
+        assert_eq!(get(&c, "zai").unwrap().api_key, "synthetic-second");
+        seed(&c, "synthetic-fourth");
+        let replace = words(&[
+            "usage-key",
+            "set",
+            "zai",
+            "--key",
+            id,
+            "--expect",
+            marker,
+            "--json",
+        ]);
+        let saved = save(
+            &c,
+            &replace,
+            "http://127.0.0.1:9",
+            false,
+            &body("synthetic-fourth"),
+            src,
+        )
+        .unwrap();
+        assert_eq!(saved["subscriptions"][1]["key_id"], id);
+        assert_eq!(saved["subscriptions"][1]["opencode"], true);
+        let before = fs::read(&new).unwrap();
+        for op in ["rm", "use"] {
+            assert_eq!(change(op, marker).unwrap_err().message, CHANGED);
+        }
+        assert_eq!(
+            save(
+                &c,
+                &replace,
+                "http://127.0.0.1:9",
+                false,
+                &body("synthetic-fifth"),
+                src
+            )
+            .unwrap_err()
+            .message,
+            CHANGED
+        );
+        assert_eq!(fs::read(&new).unwrap(), before);
+        change(
+            "rm",
+            saved["subscriptions"][1]["usage_binding"]["credential"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(get(&c, "zai").is_none());
+        // The provider still qualifies for a per-conversation quota choice.
+        assert_eq!(bound_source(&c, "zai-coding-plan"), Some("zai"));
+        let (chosen, choices) = for_session(&c, "zai", Some("legacy"));
+        assert_eq!(chosen.unwrap().api_key, KEY);
+        assert!(choices.len() == 2 && choices.iter().all(|v| v["opencode"] == false));
+        assert!(for_session(&c, "zai", Some(id)).0.is_none());
+        assert!(inspect(&c, "zai").unwrap_err().message.contains("legacy"));
+        assert!(dispatch(&c, &words(&["usage-key", "rm", "zai"]), false).is_err());
+        assert_eq!(rows(&c).len(), 2);
+        let third_id = third["saved_key_id"].as_str().unwrap();
+        assert_eq!(
+            inspect_key(&c, "zai", &words(&["--key", third_id])).unwrap()["key_id"],
+            third_id
+        );
+        dispatch(
+            &c,
+            &words(&[
+                "usage-key",
+                "rm",
+                "zai",
+                "--key",
+                "legacy",
+                "--revision",
+                &rev,
+            ]),
+            false,
+        )
+        .unwrap();
+        assert_eq!(get(&c, "zai").unwrap().api_key, "synthetic-third");
+        assert_eq!(bound_source(&c, "zai-coding-plan"), Some("zai"));
+    }
+
+    #[test]
+    fn profile_import_only_reads_eligible_local_profiles_and_never_lists_tokens() {
+        let _lock = crate::accounts::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let c = config(root.path());
+        // Never consult an inherited Claude account in this test.
+        let _env = inspection::tests::EnvVars::set(&[("CLAUDE_CONFIG_DIR", None)]);
+        let mut catalog = Catalog::default();
+        for (id, provider, url) in [
+            ("primary", "claude", "https://api.z.ai/api/anthropic"),
+            ("other", "claude", "https://example.test/"),
+            ("hidden", "claude", "https://api.z.ai"),
+            ("foreign", "codex", "https://api.z.ai"),
+        ] {
+            let home = profile_home(&c, id);
+            fs::create_dir_all(&home).unwrap();
+            fs::write(
+                home.join("settings.json"),
+                json!({"env":{"ANTHROPIC_AUTH_TOKEN":KEY,"ANTHROPIC_BASE_URL":url}}).to_string(),
+            )
+            .unwrap();
+            catalog.profiles.insert(
+                id.to_owned(),
+                Profile {
+                    provider: provider.into(),
+                    label: format!("Plan {id}"),
+                },
+            );
+        }
+        catalog.hidden_profiles.insert("hidden".into());
+        super::super::save(&c, &catalog).unwrap();
+        let rev = revision(&read(&c).unwrap());
+        let picker = || {
+            dispatch(
+                &c,
+                &words(&["usage-key", "accounts", "zai", "--json", "--revision", &rev]),
+                false,
+            )
+        };
+        assert_eq!(
+            picker().unwrap(),
+            json!([{"id":"primary","label":"Plan primary","saved":false}])
+        );
+        let import = |id: &str| {
+            dispatch(
+                &c,
+                &words(&[
+                    "usage-key",
+                    "--multi",
+                    "set",
+                    "zai",
+                    "--key",
+                    "new",
+                    "--revision",
+                    &rev,
+                    "--from-account",
+                    id,
+                ]),
+                false,
+            )
+        };
+        for id in ["other", "foreign", "unknown", "native-claude"] {
+            assert!(import(id).is_err());
+        }
+        seed(&c, KEY);
+        let offered = dispatch(
+            &c,
+            &words(&["usage-key", "accounts", "zai", "--json", "--with-bindings"]),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            offered[0]["credential"],
+            zai_usage::marker(KEY)["credential"]
+        );
+        // Profile settings are independent of accounts.json's revision.
+        let stale = words(&[
+            "usage-key",
+            "--multi",
+            "set",
+            "zai",
+            "--from-account",
+            "primary",
+            "--expect-account",
+            "0123456789abcdef",
+            "--key",
+            "new",
+            "--revision",
+            &rev,
+        ]);
+        assert_eq!(dispatch(&c, &stale, false).unwrap_err().message, CHANGED);
+        assert!(load(&c, "zai").unwrap().keys.is_empty());
+        let added = import("primary").unwrap();
+        assert_eq!(added["subscriptions"][0]["label"], "Plan primary");
+        assert!(!added.to_string().contains(KEY));
+        assert_eq!(picker().unwrap()[0]["saved"], true);
+        assert!(import("primary")
+            .unwrap_err()
+            .message
+            .contains("Plan primary"));
+        assert!(!picker().unwrap().to_string().contains(KEY));
+        let native = root.path().join(".claude");
+        fs::create_dir_all(&native).unwrap();
+        for (id, dir, token) in [
+            ("native-claude", native, "fixture-native-token"),
+            ("hidden", profile_home(&c, "hidden"), "fixture-hidden-token"),
+        ] {
+            fs::write(
+                dir.join("settings.json"),
+                json!({"env":{"ANTHROPIC_API_KEY":token,
+                "ANTHROPIC_BASE_URL":"https://api.z.ai"}})
+                .to_string(),
+            )
+            .unwrap();
+            seed(&c, token);
+            let added = import(id).unwrap();
+            assert!(!added.to_string().contains(token));
+        }
+        let visible = picker().unwrap();
+        assert_eq!(visible[0]["id"], "native-claude");
+        assert_eq!(visible[0]["saved"], true);
+        assert_eq!(visible.as_array().unwrap().len(), 2);
+        assert!(!visible.to_string().contains("hidden"));
+    }
+
+    #[test]
+    fn capacity_bad_records_and_damaged_store_never_drop_saved_keys_on_set() {
+        let mut store = Store::default();
+        let args = words(&["--key", "new"]);
+        for n in 0..CAPACITY {
+            store
+                .insert(&args, format!("key-{n}"), String::new())
+                .unwrap();
+        }
+        assert!(store
+            .insert(&args, "another".into(), String::new())
+            .is_err());
+        assert_eq!(store.keys.len(), CAPACITY);
+        store.keys[0].api_key = "x".repeat(4096);
+        store.keys[1].api_key = "y".repeat(4096);
+        assert!(encode(&store).is_err());
+        store.keys[1].id = store.keys[0].id.clone();
+        assert!(store.check().is_err());
+        let root = tempfile::tempdir().unwrap();
+        let c = config(root.path());
+        let file = collection(&c, "zai");
+        deepseek::write_private(&file, &json!({"keys":[],"opencode":"legacy"})).unwrap();
+        let before = fs::read(&file).unwrap();
+        assert_eq!(rows(&c)[0]["key_count"], 0);
+        assert_eq!(
+            save(
+                &c,
+                &set_args(),
+                "http://127.0.0.1:9",
+                false,
+                &body(KEY),
+                source("zai").unwrap()
+            )
+            .unwrap_err()
+            .message,
+            DAMAGED
+        );
+        assert_eq!(fs::read(&file).unwrap(), before);
+        dispatch(
+            &c,
+            &words(&["usage-key", "rm", "zai", "--revision", &revision(&[])]),
+            false,
+        )
+        .unwrap();
+        assert!(load(&c, "zai").unwrap().keys.is_empty());
     }
 
     #[test]
@@ -1111,7 +1830,7 @@ mod tests {
         assert_eq!(without.len(), 1);
         assert_eq!(
             without[0],
-            json!({"id":"zai","name":"Z.ai GLM Coding Plan","host":"https://api.z.ai","key_saved":false,"usage":null})
+            json!({"id":"zai","name":"Z.ai GLM Coding Plan","host":"https://api.z.ai","key_saved":false,"key_count":0,"usage":null})
         );
         set(&config, "zai", &saved("Work")).unwrap();
         let file = config.dir.join("keys/usage/zai.json");

@@ -7648,70 +7648,78 @@ session, never a shared master, so the forward ends with the sign-in. If port 14
 is already in use here, for example by another Codex sign-in, SSH only warns, and
 the browser cannot finish until that sign-in ends.
 
-A Z.ai GLM Coding Plan key saved on a computer lives in a store of its own:
-`keys/usage/zai.json` in the `hgs` configuration directory, a private regular
-file of at most 8 KiB holding the key and the person's label. It is in no
-profile home, so account export and copy never include it, and no listing,
-reply or log prints the key.
-`hgs [@host] account usage-key set zai --json [--revision R]` reads
-`{"api_key": "…", "label": "…"}` from a stdin that is not a terminal; the
-label may be absent or empty. It refuses a request that is not an object
-whose only fields are those two, a key that is empty, over 4096 bytes or holds
-whitespace or a control character, and, when given and not empty, a label
-that is not 1–160 characters free of control characters; such a label is
-trimmed only after that check. It then asks Z.ai for the key's usage once,
-through the shared cache above, which answers without a request while it
-holds fresh usage for the key, and writes the file only when usage comes
-back. A key without a plan is refused with Z.ai's reason; a Z.ai that cannot
-be reached or is rate limiting leaves the previous key as it was.
-`hgs account usage-key rm zai --revision R` removes the file, and removing a
-key that is already gone is not an error. Both check a given revision against
-the catalog, as the other account edits do (a key never moves it), and print
-the account listing. That listing, `hgs account ls`, carries a top-level
-`subscriptions` array with one row per source: `id`, `name`, `host`,
-`key_saved`, and, when a key is saved, `label`, `usage_binding` and `usage`.
-`usage_binding` is the saved key's marker, the same object as on an inspection
-reply, there whether or not a snapshot is cached: a replaced key has no
-snapshot until its first read, and this field is what lets the GUI drop the
-previous key's windows at once. `usage` is the public snapshot (`status`, `windows`,
-`checked_at`, `attempted_at`, `retry_at`, `identity` with the plan, and its own
-`usage_binding`) that the shared cache holds for the saved key, or `null`. It
-makes no request. `hgs account ls --provider P` carries an
-empty `subscriptions`. `hgs account inspect --usage-key zai [--refresh]`
-answers the row's `id`, `kind` (`subscription`), `name` and `source` (`Z.ai`)
-with those same public usage fields, and takes no account or session.
-`--refresh` changes nothing: the cache keeps its intervals.
+Zerus keeps up to 16 Z.ai GLM Coding Plan keys per computer in the private
+file `keys/usage/zai.v2.json` under the `hgs` configuration directory. The whole
+file is limited to 8 KiB. It stays outside profile homes and account exports.
+The old `keys/usage/zai.json` singleton is read as key `legacy`. The first
+successful edit publishes the new file before removing the old one. Even an
+empty new file takes precedence over a later downgrade's singleton. Edits made
+with an older binary after migration are separate and do not overwrite or
+repopulate the collection. Inspect a damaged file before deliberately clearing
+it with `hgs account usage-key rm zai`. Adding a key never clears it.
 
-An OpenCode session whose current model provider is `zai-coding-plan` binds to
-the saved key: `account inspect --session` reads the session through the
-running service and never starts it, and answers the plan's windows and tier
-with `source` "OpenCode" and the marker. A session on another provider keeps
-today's reply. When the service does not answer the reply is
-`status: "unavailable"` with `usage_binding: null` and is not cached. The
-bound reply is cached under a key that includes the source, never in the
-OpenCode account's entry; its signature includes the source and the key's
-SHA-256, so a replaced or removed key discards the previous windows.
+### Plan key commands
 
-On the desktop, **Accounts** ends its list with a **Subscriptions** caption and
-one row for each saved usage-plan key of the filtered machines. A plan source
-without a key adds no row. The caption appears only when there is a saved key
-to list. The header has an icon button beside **Add account** while a filtered
-computer has a plan source without a key. Its tooltip is **Add key**, and it
-acts on the first such computer that is online. When all computers without a
-key are offline, the button is disabled and its tooltip names the first
-offline computer. A listed row shows the person's label for the key, or the
-plan's name without one, along with the plan's tier once Z.ai reports it, the
-computer and the plan's limit meters from the cached usage. Picking a row shows
-the plan's status and offers **Replace…** and **Remove…**, each enabled only
-while that computer is online. The edit notice appears under the header. After
-Add, the new row is selected. The rows follow the machine filter and hide while
-the search box has text. Add and Replace
-open the API-key dialog for the computer's Z.ai Coding Plan key, with an
-optional name and the key; **Remove…** asks for confirmation and says what
-shows no limits until a key is saved again. A saved key's limits are read
-again every five minutes, through the same usage slots as an account's. The
-key itself is never shown: the row, the details and the dialog have only its
-name, and Replace starts from an empty key field.
+Use `hgs @host account` in place of `hgs account` to operate on another computer.
+All reads and writes of a profile's key happen on that computer.
+
+| Command | Result |
+|---|---|
+| `hgs account usage-key accounts zai --json` | List eligible visible Claude profiles, including native, with `id`, `label` and `saved`. |
+| `hgs account usage-key set zai --key new --from-account PROFILE [--label NAME]` | Save an independent copy from a Claude profile. The label defaults to the profile name. Hidden profiles require their exact ID. |
+| `hgs account usage-key set zai --key new --json` | Add a key from private JSON stdin. |
+| `hgs account usage-key set zai --key ID --json [--expect MARKER]` | Replace one key and label in place. |
+| `hgs account usage-key use zai --key ID [--expect MARKER] --revision R` | Choose which limits OpenCode sessions display by default on this computer. |
+| `hgs account usage-key rm zai --key ID [--expect MARKER] --revision R` | Remove that copy. |
+| `hgs account inspect --usage-key zai [--key ID] [--refresh]` | Read one saved key's plan limits. |
+| `hgs account inspect --session NAME --plan-key ID --refresh` | Request that key's limits for a matching OpenCode session without changing its credentials. |
+
+For a paste, supply `{"api_key":"…","label":"…"}` through a private pipe.
+Only these fields are accepted. The key must be nonempty, at most 4096 bytes
+and free of whitespace and control characters. The label is optional and may
+be empty. Otherwise it must contain visible text, at most 160 characters and
+no control characters. An import reads the profile's own Claude settings for
+the Z.ai route. No key is printed. The shared cache verifies a plan before a
+write. An unreachable or rate-limited service leaves existing keys intact.
+A duplicate is refused. Replacing a key preserves its ID and insertion order.
+
+The original `set zai --json` replaces the default or adds and selects one if
+none is chosen. An unqualified removal targets the default. A single key is
+automatically the default. Removing the default while two or more remain
+leaves it unset. Unqualified inspection then requires an explicit ID.
+A supplied `--revision R` guards the catalog. The catalog revision does not
+move on a key edit. Use `--expect MARKER` with the row's `usage_binding.credential`
+to reject an intervening replacement under the writer lock.
+
+`hgs account ls` reports `subscriptions` in saved order. Each row has `id`,
+`name`, `host`, `key_count` and `key_saved`. Saved rows include `key_id`, `label`,
+`opencode`, `usage_binding` and cached `usage` or null. A source without keys
+has one unsaved row. Listing never polls the service. Filtering by provider
+returns an empty subscriptions array. The inspection reply includes
+`kind` (`subscription`), `id`, `name`, `source`, the requested key ID when
+specified and the public usage fields. Refresh respects the cache cooldowns.
+
+### Subscriptions in Accounts
+
+The list shows only saved keys. **Add key** in the header targets the first
+online computer with available capacity in the current filter. Select a
+computer first to target it. Paste a key or choose **From an account**.
+Already saved profiles are disabled. The new row is selected after saving.
+Each row shows the label or plan name, computer, tier and available meters.
+An unnamed key among several includes four characters from its public marker.
+**Replace…** opens an empty password field. **Remove…** confirms deletion of
+the saved copy. Offline computers are read-only. Older peers support the
+original single-key paste workflow.
+
+OpenCode sessions whose verified current model uses `zai-coding-plan` can
+display the computer default or another saved key selected in the session
+footer. The desktop remembers up to 512 choices on this device by computer
+and conversation, using the run when no conversation ID is available.
+A missing selection never displays a different key's limits. To follow
+changes to the default, choose the default entry again. These controls only
+choose which quota Zerus displays. Zerus neither reads nor changes OpenCode's
+credentials. If the running service cannot confirm the provider, the lookup
+is unavailable. Inspecting usage never starts that service.
 
 `accounts.json` stores metadata and selected permission modes; authorization stays
 in the profile's own directory. Managed profiles clear inherited API tokens;

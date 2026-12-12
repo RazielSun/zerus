@@ -25,7 +25,7 @@ const NOTICES: usize = 16;
 const OPENCODE_PROVIDERS: usize = 64;
 
 /// A profile's or a subscription's usage is kept per host, ID and home
-/// (AccountUsageRef::key); a subscription's home is empty.
+/// (AccountUsageRef::key); a subscription uses its key ID as home, empty on legacy peers.
 pub type UsageKey = (ComputerId, String, String);
 
 /// The profile an inspect reads (AccountUsageRef::profile), or a saved
@@ -212,8 +212,7 @@ pub enum SubscriptionState {
 /// marker or the fingerprint in its revision: both stay in the core.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Subscription {
-    /// `host + U+001F + id` (AccountCatalog::profileKey): what a usage-key
-    /// dialog opens with.
+    /// Host, plan ID and optional key ID, separated by U+001F.
     pub key: String,
     pub host: ComputerId,
     pub machine: String,
@@ -225,6 +224,11 @@ pub struct Subscription {
     /// The person's name for the key; empty without a saved key.
     pub label: String,
     pub key_saved: bool,
+    pub key_id: String,
+    /// Absent on a peer that supports only the original single-key commands.
+    pub key_count: Option<usize>,
+    pub opencode: bool,
+    pub key_hint: String,
     pub state: SubscriptionState,
     /// The status line under the row; None while the usage is ready.
     pub detail: Option<Text>,
@@ -380,8 +384,16 @@ fn usage_ref(host: &ComputerId, raw: &Value) -> UsageRef {
     }
 }
 
+pub fn valid_key_id(id: &str) -> bool {
+    id == "legacy"
+        || (id.len() == 12
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
 /// A `subscriptions` row of `account ls`'s ref, or None for a row without an
-/// id. `key_saved` is not read here: a row without a key gets its ref as well,
+/// id. A row without a key gets its ref as well,
 /// and only [`refs`] leaves such a row out. The revision is the `credential`
 /// of the saved key's marker: the one the row carries at its top level
 /// (`usage_binding`), there whether or not a snapshot is cached, or else the
@@ -394,6 +406,26 @@ pub fn subscription_ref(host: &ComputerId, raw: &Value) -> Option<UsageRef> {
     if id.is_empty() {
         return None;
     }
+    let key_id = text(raw, "key_id");
+    if raw.get("key_count").is_some()
+        && (id.contains(char::is_control)
+            || (raw["key_saved"] == true
+                && (raw["usage_binding"]["source"] != id
+                    || raw["usage_binding"]["credential"].as_str().is_none_or(|v| {
+                        v.len() != 16 || !v.bytes().all(|b| b.is_ascii_hexdigit())
+                    }))))
+    {
+        return None;
+    }
+    match raw.get("key_count") {
+        Some(n) => match (n.as_u64()?, raw["key_saved"].as_bool()?) {
+            (0, false) if raw.get("key_id").is_none() => {}
+            (1..=16, true) if valid_key_id(&key_id) && raw["opencode"].is_boolean() => {}
+            _ => return None,
+        },
+        None if raw.get("key_id").is_some() => return None,
+        None => {}
+    }
     let credential = raw
         .get("usage_binding")
         // A listing of an hgs without the field names the key in its snapshot.
@@ -405,7 +437,7 @@ pub fn subscription_ref(host: &ComputerId, raw: &Value) -> Option<UsageRef> {
     Some(UsageRef {
         host: host.clone(),
         id,
-        home: String::new(),
+        home: key_id,
         provider: String::new(),
         // The marker carries the first 16 characters of the key's hexadecimal
         // fingerprint; anything else is no credential this version knows.
@@ -551,7 +583,10 @@ fn subscription_usage(
     r: &UsageRef,
     state: &AccountsState,
 ) -> Usage {
-    inspected_usage(entry, raw, r, state, raw.get("usage"))
+    let seed = raw
+        .get("usage")
+        .filter(|cached| r.home.is_empty() || cached["usage_binding"] == raw["usage_binding"]);
+    inspected_usage(entry, raw, r, state, seed)
 }
 
 /// The state and status line of a subscription row. A failed refresh comes
@@ -1286,8 +1321,26 @@ fn subscription(entry: &FleetEntry, raw: &Value, state: &AccountsState) -> Optio
             },
         )
     };
+    let mut key = format!("{}\u{1f}{}", entry.computer.0, r.id);
+    if !r.home.is_empty() {
+        key.push('\u{1f}');
+        key.push_str(&r.home);
+    }
+    let key_count = raw["key_count"].as_u64().map(|n| n as usize);
+    let key_hint = if key_count.is_some_and(|n| n > 1)
+        && text(raw, "label").is_empty()
+        && r.auth_revision.len() == 16
+    {
+        r.auth_revision[12..].to_owned()
+    } else {
+        String::new()
+    };
     Some(Subscription {
-        key: format!("{}\u{1f}{}", entry.computer.0, r.id),
+        key,
+        key_count,
+        key_hint,
+        key_id: r.home,
+        opencode: flag(raw, "opencode"),
         host: entry.computer.clone(),
         machine,
         online,
@@ -2094,6 +2147,55 @@ mod tests {
     }
 
     #[test]
+    fn subscription_keys_keep_distinct_reads_and_drop_stale_replies() {
+        let local = ComputerId::local();
+        let hosts = std::slice::from_ref(&local);
+        let fleet = [entry("", "live", 0)];
+        let mut state = AccountsState::default();
+        let row = |id: &str, marker: &str| json!({"id":"zai","key_count":2,"key_id":id,"opencode":id=="legacy","key_saved":true,"usage_binding":{"source":"zai","credential":marker}});
+        let first = row("legacy", "1111222233334444");
+        let second = row("000011112222", "aaaabbbbccccdddd");
+        let catalog = json!({"profiles":[],"subscriptions":[first,second]});
+        state.finish_catalog(&local, Ok(catalog.clone()), 0, hosts);
+        let rows = subscriptions(&fleet, &state);
+        assert!(rows[0].opencode && !rows[1].opencode);
+        assert_ne!(rows[0].key, rows[1].key);
+        assert_eq!(rows[1].key_hint, "dddd");
+        assert_eq!(rows[1].key, "\u{1f}zai\u{1f}000011112222");
+        for (r, _) in refs(&fleet, &state) {
+            state.ensure_usage(&r, true, 0, false);
+        }
+        state.finish_catalog(&local, Ok(catalog), 1, hosts);
+        assert_eq!((state.usage.len(), state.queue.len()), (2, 2));
+        let in_flight = state.dispatch(&|_| true);
+        let (a, b) = (&in_flight[0], &in_flight[1]);
+        let reply = |r: &UsageRef| {
+            Some(
+                json!({"id":"zai","key_id":r.home,"status":"ok","usage_binding":{"source":"zai","credential":r.auth_revision}}),
+            )
+        };
+        state.finish_usage(b, reply(a));
+        assert!(state.usage[&b.key()].failed && state.usage[&b.key()].data.is_none());
+        let next = UsageRef {
+            auth_revision: "0000111122223333".into(),
+            ..a.clone()
+        };
+        state.ensure_usage(&next, true, 2, false);
+        state.finish_usage(a, reply(a));
+        assert!(state.usage[&a.key()].pending && state.usage[&a.key()].data.is_none());
+        assert_eq!(state.dispatch(&|_| true), vec![next.clone()]);
+        state.finish_usage(&next, reply(&next));
+        assert_eq!(state.usage[&a.key()].data, reply(&next));
+        state.finish_catalog(
+            &local,
+            Ok(json!({"profiles":[],"subscriptions":[first]})),
+            2,
+            hosts,
+        );
+        assert!(!state.usage.contains_key(&b.key()));
+    }
+
+    #[test]
     fn subscriptions_become_refs_only_with_a_saved_key_and_carry_their_marker_as_revision() {
         let local = ComputerId::local();
         let mut state = AccountsState::default();
@@ -2673,6 +2775,10 @@ mod tests {
             "name",
             "label",
             "key_saved",
+            "key_id",
+            "key_count",
+            "key_hint",
+            "opencode",
             "state",
             "detail",
             "usage",

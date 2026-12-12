@@ -23,6 +23,7 @@ beforeAll(async () => {
           export const tr = (s, ...args) => s.replace(/%(\\d+)/g, (_, n) => String(args[n - 1]));`;
         if (id === bridge) return `export const inTauri = () => false;`;
         if (id === stores) return `export const state = {usage: {}, now: 0};
+          export const settingsLoaded = () => true, setSetting = () => {};
           export const sessionUsage = () => state.usage, useNow = () => () => state.now, computerOffline = () => false, text = () => 'rails';
           export const startSessionUsage = () => {}, stopSessionUsage = () => {}, followSessionUsage = () => {}, refreshSessionUsage = () => {};
           export const setAccountMachine = () => {}, setRequestedProfile = () => {}, loadAccounts = () => {}, setPage = () => {}, openInspector = () => {}, AgentBadge = () => "";
@@ -32,7 +33,7 @@ beforeAll(async () => {
           import {AccountUsageChip} from '/src/ui/sessions/UsageChips.tsx';
           import {state} from '${stores}';
           export const render = (usage, now) => { state.usage = usage; state.now = now;
-            return renderToString(() => createComponent(AccountUsageChip, {session: {tracked: true, computer: '', agent: 'claude'}})); };`;
+            return renderToString(() => createComponent(AccountUsageChip, {session: {tracked: true, computer: '', agent: usage.provider, cmd: usage.provider, conversationId: 'ses_fixture'}})); };`;
       },
     }, solid({ ssr: true })],
   });
@@ -48,4 +49,16 @@ it("keeps the real footer meters visible with the sample age and cooldown", () =
   expect(html).toMatch(/class="icon-btn small usage-refresh" disabled/);
   expect(render(usage, NOW + 100)).not.toMatch(/class="icon-btn small usage-refresh" disabled/);
   expect(render({ ...usage, status: "ok", retry_at: null }, NOW)).not.toContain("rate limited");
+});
+
+it("offers the OpenCode limit choice on matching sessions only", () => {
+  const usage = usageOf({ provider: "opencode", plan_keys: [
+    { id: "legacy", label: "Work", opencode: true }, { id: "aaaa22223333", label: "Study", opencode: false },
+  ] });
+  const html = render(usage, NOW);
+  expect(html).toContain("Z.ai limits for this session");
+  expect(html).toContain("Default (Work)");
+  expect(html).toContain("Study");
+  expect(render({ ...usage, provider: "claude" }, NOW)).not.toContain("usage-plan-key");
+  expect(render({ ...usage, plan_keys: [] }, NOW)).not.toContain("usage-plan-key");
 });

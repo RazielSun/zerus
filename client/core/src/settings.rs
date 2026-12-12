@@ -195,6 +195,7 @@ pub const KEYS: &[Key] = &[
     client("sessions/collapsedTeams", Kind::Text("")),
     client("sessions/expandedTeams", Kind::Text("")),
     client("sessions/favorites", Kind::Text("")),
+    client("sessions/openCodePlanKeys", Kind::Text("")),
     key("workspace/animateActivity", Kind::Flag(true)),
     key("workspace/showCompletedSubagents", Kind::Flag(false)),
     key("workspace/reduceMotion", Kind::Flag(false)),

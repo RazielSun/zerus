@@ -18,12 +18,22 @@ fn listing() -> Value {
 
 #[test]
 fn subscriptions_keys_and_markers_never_reach_the_phone() {
-    let raw = listing();
+    let mut raw = listing();
+    let mut second = raw["subscriptions"][0].clone();
+    second["api_key"] = json!("second-synthetic-key");
+    raw["subscriptions"].as_array_mut().unwrap().push(second);
+    for (i, key) in ["legacy", "112233aabbcc"].into_iter().enumerate() {
+        raw["subscriptions"][i]["key_count"] = json!(2);
+        raw["subscriptions"][i]["key_id"] = json!(key);
+        raw["subscriptions"][i]["opencode"] = json!(i == 0);
+    }
     let mut cache = accounts::AccountCache::default();
     cache.apply_catalog(accounts::catalog(&raw), NOW);
     let view = cache.view(NOW).to_string();
     for withheld in [
         "synthetic-zai-key",
+        "second-synthetic-key",
+        "112233aabbcc",
         "0123456789abcdef",
         "GLM Coding Plan",
         "subscriptions",

@@ -30,6 +30,16 @@ describe("shared session usage in the footer", () => {
     resolve({ ...usage(), refreshing: true }); await pending;
     expect(sessionUsage().refreshing).toBe(true);
   });
+  it("a per-session quota choice drops the old request even on the same run", async () => {
+    let resolve!: (value: Usage) => void;
+    bridge.sessionUsage.mockReturnValueOnce(new Promise((r) => { resolve = r; })).mockResolvedValueOnce({ ...usage(), id: "selected" });
+    followSessionUsage(target(), "opencode");
+    followSessionUsage({ ...target(), plan_key: "legacy" }, "opencode");
+    await tick();
+    resolve(usage()); await tick();
+    expect(sessionUsage().id).toBe("selected");
+    expect(bridge.sessionUsage).toHaveBeenLastCalledWith({ ...target(), plan_key: "legacy" }, true);
+  });
   it("a new run clears old account data and drops a late reply", async () => {
     let resolve!: (value: Usage) => void;
     bridge.sessionUsage.mockReturnValueOnce(new Promise((r) => { resolve = r; })).mockResolvedValueOnce({ ...usage(), id: "new-account" });

@@ -35,6 +35,14 @@
   .statusbar .machines-status.warn { color: var(--z-color-warn); }
   .statusbar .machines-status:hover, .statusbar .machines-status:focus-visible { background: var(--z-color-hover); }
   .statusbar .machines-retry { flex: none; margin-inline-start: -10px; }
+  .session-usage-strip select.usage-plan-key {
+    appearance: none; max-width: 160px; height: 22px; padding: 0 20px 0 6px;
+    border: 1px solid var(--z-color-divider); border-radius: var(--z-radius-sm);
+    color: var(--z-color-text); font: inherit; line-height: 20px; text-overflow: ellipsis;
+    background: linear-gradient(45deg, transparent 50%, currentColor 50%) right 10px center / 4px 4px no-repeat,
+                linear-gradient(135deg, currentColor 50%, transparent 50%) right 6px center / 4px 4px no-repeat,
+                var(--z-color-pane);
+  }
   .statusbar .usage-refresh { flex: none; width: 22px; height: 22px; padding: 0; }
   .statusbar .cleanup-result { flex-shrink: 0; white-space: pre; }
   /* Limit meters (AccountUsage::Button): 11 px text in the pace colour; see UsageMeter.tsx. */

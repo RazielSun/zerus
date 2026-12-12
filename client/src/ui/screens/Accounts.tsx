@@ -411,7 +411,7 @@ function Detail(props: { a: Account }) {
 }
 
 /** What names a subscription: the person's label for its key, else the plan's name. */
-const subscriptionName = (s: Subscription) => s.label || s.name;
+const subscriptionName = (s: Subscription) => s.label || (s.key_hint ? `${s.name} (${s.key_hint})` : s.name);
 
 /** The status line's tone for a subscription's own state, like a member's (`tone`). */
 const subscriptionTone = (state: SubscriptionState): "ok" | "busy" | "muted" | "warn" =>
@@ -461,9 +461,20 @@ function SubscriptionDetail(props: { s: Subscription }) {
         </div>
       </div>
       <Show when={plan() !== subscriptionName(s())}><p class="muted">{tr("Plan: %1", plan())}</p></Show>
+      <Show when={(s().key_count ?? 0) > 1 && s().opencode}>
+        <p class="muted">{tr("OpenCode sessions show these limits by default. Choose a different key in the session footer.")}</p>
+      </Show>
       <div class="acct-status">
         <Show when={s().detail}>{(line) => <Status kind={subscriptionTone(s().state)}>{trText(line())}</Status>}</Show>
         <Actions class="acct-sub-actions">
+          <Show when={(s().key_count ?? 0) > 1 && !s().opencode}>
+            <button type="button" class="btn" disabled={!editable()} onClick={event => {
+              // This button goes away on success, possibly after the reply.
+              // Move keyboard focus before the asynchronous changes and leave later navigation alone.
+              event.currentTarget.closest(".acct-page")?.querySelector<HTMLElement>(".acct-sub-row[aria-current='true']")?.focus({ preventScroll: true });
+              edit("use", event.currentTarget);
+            }}>{tr("Set as default for OpenCode limits")}</button>
+          </Show>
           <button class="btn" disabled={!editable()} onClick={(event) => edit("replace", event.currentTarget)}><Icon name="key-round" size={13} />{tr("Replace…")}</button>
           <button class="btn danger" disabled={!editable()} onClick={(event) => edit("remove", event.currentTarget)}><Icon name="trash" size={13} />{tr("Remove…")}</button>
         </Actions>
@@ -529,8 +540,8 @@ export function AccountsScreen() {
   // The view also exposes keyless sources as targets for the header's Add key action.
   const planSources = createMemo(() => (view().subscriptions ?? [])
     .filter(s => accountMachine() === "*" || s.host === accountMachine()));
-  const addTarget = createMemo(() => planSources().find(s => !s.key_saved && s.online)
-    ?? planSources().find(s => !s.key_saved));
+  const canAdd = (s: Subscription) => s.key_count == null ? !s.key_saved : s.key_count < 16;
+  const addTarget = createMemo(() => planSources().find(s => canAdd(s) && s.online) ?? planSources().find(canAdd));
   const plans = createMemo(() => new Map(planSources().filter(s => s.key_saved).map(s => [s.key, s])));
   const pickedSubscription = () => {
     const key = selectedSubscription();
@@ -596,19 +607,20 @@ export function AccountsScreen() {
   }, { defer: true }));
   createEffect(on(accountUsageKeys.applied, (applied) => {
     const prompt = accountUsageKeys.prompt();
-    if (!applied || !prompt || prompt.action === "replace") return;
-    setFocusAfterEdit({ subscription: prompt.subscription, action: prompt.action });
+    if (!applied || !prompt || (prompt.action !== "add" && prompt.action !== "remove")) return;
+    const subscription = accountUsageKeys.savedRow() ?? prompt.subscription;
+    setFocusAfterEdit({ subscription, action: prompt.action });
     if (prompt.action === "add") {
       setQuery("");
-      setAwaitingSaved(prompt.subscription);
-      setSelectedSubscription(prompt.subscription);
+      setAwaitingSaved(subscription);
+      setSelectedSubscription(subscription);
     }
   }, { defer: true }));
   // Clear a pick that is no longer listed, except while its successful Add is arriving.
   createEffect(() => {
     const key = selectedSubscription();
     if (key !== undefined && !pickedSubscription()) {
-      if (key === awaitingSaved() && planSources().some(s => s.key === key)) return;
+      if (key === awaitingSaved() && planSources().some(s => s.key === key || key.startsWith(`${s.host}\u001f${s.id}\u001f`))) return;
       setSelectedSubscription(undefined);
     }
     setAwaitingSaved(undefined);
@@ -619,12 +631,12 @@ export function AccountsScreen() {
     if (!edit) return;
     const adding = edit.action === "add";
     const source = planSources().find(s => s.key === edit.subscription);
-    if (source?.key_saved !== adding) return;
+    if (!!source?.key_saved !== adding) return;
     queueMicrotask(() => {
       if (focusAfterEdit() !== edit || !pane?.isConnected) return;
       setFocusAfterEdit(undefined);
       const active = document.activeElement;
-      if (active && active !== document.body && active.isConnected) return;
+      if (active && active !== document.body && active.isConnected && !active.matches("[data-usage-key-add]")) return;
       if (adding && selectedSubscription() !== edit.subscription) return;
       const selector = adding ? ".acct-sub-row[aria-current='true']" : "[data-usage-key-add]";
       pane.querySelector<HTMLElement>(selector)?.focus();
@@ -666,7 +678,9 @@ export function AccountsScreen() {
                   title={target().online ? tr("Add key") : tr("%1 is offline.", target().machine)}
                   disabled={!target().online || managementBusy()} onClick={event => {
                     closeManagement(); clearManagementNotice();
-                    void accountUsageKeys.open(target().key, "add", event.currentTarget);
+                    const s = target();
+                    const key = s.key_count == null ? s.key : [s.host, s.id, "new"].join("\u001f");
+                    void accountUsageKeys.open(key, "add", event.currentTarget);
                   }}>
                   <Icon name="key-round" size={16} />
                 </button>

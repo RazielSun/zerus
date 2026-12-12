@@ -1,7 +1,7 @@
 //! Usage-plan key edits on the existing catalog writer: one `subscriptions` row
 //! of `account ls`, guarded as every account edit is.
 use super::*;
-use zerus_client_core::account_actions::setup::{usage_key_marker, Host};
+use zerus_client_core::account_actions::setup::{Host, KeyEdit, UsageAccount, UsageKeyTarget};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -9,15 +9,15 @@ pub enum UsageKeyAction {
     Add,
     Replace,
     Remove,
+    Use,
 }
 pub(super) struct Plan {
     action: UsageKeyAction,
     host: Host,
-    id: String,
     machine: String,
-    /// The credential of the saved key's marker the row carried when the
-    /// dialog opened; None when the row had no key (ruling D2-P43).
-    binding: Option<String>,
+    name: String,
+    target: UsageKeyTarget,
+    accounts: std::collections::BTreeMap<String, String>,
 }
 #[derive(Debug, Serialize)]
 pub struct UsageKeyView {
@@ -27,6 +27,9 @@ pub struct UsageKeyView {
     name: String,
     label: String,
     machine: String,
+    accounts: Vec<UsageAccount>,
+    key_count: Option<usize>,
+    opencode: bool,
 }
 #[derive(Deserialize)]
 pub struct UsageKeyRequest {
@@ -35,10 +38,13 @@ pub struct UsageKeyRequest {
     label: String,
     #[serde(default)]
     api_key: String,
+    #[serde(default)]
+    account: String,
 }
 #[derive(Debug, Serialize)]
 pub struct UsageKeyResult {
     notices: Vec<Text>,
+    subscription: Option<String>,
 }
 
 impl Screens {
@@ -64,47 +70,85 @@ impl Screens {
             state.busy = true;
             Busy(&self.0.edits)
         };
-        let view = self.accounts(false);
+        // The text shown to the person and the per-key pin must come from
+        // the same catalog. Release the hub before any local or remote I/O.
+        let mut hub = self.current();
+        let view = self.accounts_of(&mut hub);
+        let add_target = if action == UsageKeyAction::Add {
+            subscription.strip_suffix("\u{1f}new")
+        } else {
+            None
+        };
         let row = view
             .subscriptions
             .iter()
-            .find(|s| s.key == subscription)
+            .find(|s| match add_target {
+                Some(target) => {
+                    s.key_count.is_some() && format!("{}\u{1f}{}", s.host.0, s.id) == target
+                }
+                None => s.key == subscription,
+            })
             .ok_or(account_actions::CHANGED)?;
         if !row.online {
             return Err(format!("{} is offline.", row.machine));
         }
-        // The action is the one the row offered when the person chose it: a
-        // Replace or a Remove needs a saved key, an Add a row without one.
-        if row.key_saved != (action != UsageKeyAction::Add) {
+        let add = action == UsageKeyAction::Add;
+        if (add && row.key_saved && add_target.is_none())
+            || (!add && !row.key_saved)
+            || (action == UsageKeyAction::Use && (row.opencode || row.key_count.unwrap_or(0) < 2))
+        {
             return Err(account_actions::CHANGED.into());
         }
+        let key_id = row
+            .key_count
+            .map(|_| if add { "new" } else { row.key_id.as_str() });
+        let catalog = hub
+            .accounts
+            .catalogs
+            .get(&row.host)
+            .and_then(|s| s.data.clone())
+            .ok_or(account_actions::CHANGED)?;
+        drop(hub);
         let machine_id = pump
             .machine(&row.host)
             .and_then(|m| m.machine_id)
             .ok_or(account_actions::CHANGED)?;
-        let (host, binding) = {
-            let hub = self.current();
-            let catalog = hub
-                .accounts
-                .catalogs
-                .get(&row.host)
-                .and_then(|s| s.data.as_ref())
-                .ok_or(account_actions::CHANGED)?;
-            let host = Host::capture(row.host.clone(), machine_id, catalog)?;
-            let binding = usage_key_marker(&row.host, catalog, &row.id)?;
-            // The catalog can refresh between reading the view and pinning the key.
-            if binding.is_some() != row.key_saved {
-                return Err(account_actions::CHANGED.into());
-            }
-            (host, binding)
+        let host = Host::capture(row.host.clone(), machine_id, &catalog)?;
+        let target = UsageKeyTarget::capture(&host, &catalog, &row.id, key_id)?;
+        if key_id.is_none() && row.key_saved != target.has_binding() {
+            return Err(account_actions::CHANGED.into());
+        }
+        let accounts = target.accounts(&host, &self.0.hgs)?;
+        let offered = accounts
+            .iter()
+            .filter(|a| !a.saved)
+            .map(|a| (a.id.clone(), a.credential.clone()))
+            .collect();
+        let name = if !row.label.is_empty() {
+            row.label.clone()
+        } else if !row.key_hint.is_empty() {
+            format!("{} ({})", row.name, row.key_hint)
+        } else {
+            row.name.clone()
         };
         let handle = uuid::Uuid::new_v4().to_string();
         let shown = UsageKeyView {
             handle: handle.clone(),
             action,
             id: row.id.clone(),
-            name: row.name.clone(),
-            label: row.label.clone(),
+            name: if action == UsageKeyAction::Remove {
+                name.clone()
+            } else {
+                row.name.clone()
+            },
+            label: if add {
+                String::new()
+            } else {
+                row.label.clone()
+            },
+            accounts,
+            key_count: row.key_count,
+            opencode: row.opencode,
             machine: row.machine.clone(),
         };
         let mut state = self
@@ -121,9 +165,10 @@ impl Screens {
             Plan {
                 action,
                 host,
-                id: row.id.clone(),
                 machine: row.machine.clone(),
-                binding,
+                target,
+                name,
+                accounts: offered,
             },
         ));
         Ok(shown)
@@ -158,55 +203,84 @@ impl Screens {
         if !setup::same_machine(pump, &plan.host) {
             return Err(account_actions::CHANGED.into());
         }
-        self.catalog_begin(&plan.host.computer, |catalog| {
-            plan.host.verify(catalog)?;
-            // The core's builder checks the row this action needs, with an
-            // empty key and label: nothing of the request is read here.
-            match plan.action {
-                UsageKeyAction::Remove => {
-                    plan.host
-                        .remove_usage_key_call(catalog, &plan.id, plan.binding.as_deref())
-                }
-                UsageKeyAction::Add | UsageKeyAction::Replace => {
-                    plan.host
-                        .usage_key_call(catalog, &plan.id, "", "", plan.binding.as_deref())
-                }
+        let key = request.api_key.trim();
+        let label = request.label.trim();
+        let edit = match plan.action {
+            UsageKeyAction::Remove
+                if request.api_key.is_empty()
+                    && request.account.is_empty()
+                    && request.label.is_empty() =>
+            {
+                KeyEdit::Remove
             }
-            .map(|_| ())
+            UsageKeyAction::Use
+                if request.api_key.is_empty()
+                    && request.account.is_empty()
+                    && request.label.is_empty() =>
+            {
+                KeyEdit::Use
+            }
+            UsageKeyAction::Add if request.api_key.is_empty() => KeyEdit::Import {
+                account: &request.account,
+                credential: plan
+                    .accounts
+                    .get(&request.account)
+                    .ok_or(account_actions::CHANGED)?,
+                label,
+            },
+            UsageKeyAction::Add | UsageKeyAction::Replace
+                if request.account.is_empty() && !key.is_empty() =>
+            {
+                KeyEdit::Paste { key, label }
+            }
+            _ => return Err(account_actions::CHANGED.into()),
+        };
+        self.catalog_begin(&plan.host.computer, |catalog| {
+            plan.target.verify(&plan.host, catalog)
         })?;
         let execute = || {
-            let (catalog, notice) = match plan.action {
-                UsageKeyAction::Remove => (
-                    plan.host
-                        .remove_usage_key(&self.0.hgs, &plan.id, plan.binding.as_deref())?,
-                    zerus_client_core::text!(
-                        "Z.ai Coding Plan key removed from %1.",
-                        Arg::Verbatim(plan.machine.clone())
-                    ),
+            let catalog = plan.target.execute(&plan.host, &self.0.hgs, edit)?;
+            let machine = Arg::Verbatim(plan.machine.clone());
+            let notice = match plan.action {
+                UsageKeyAction::Remove => {
+                    zerus_client_core::text!("Z.ai Coding Plan key removed from %1.", machine)
+                }
+                UsageKeyAction::Use => zerus_client_core::text!(
+                    "OpenCode sessions on %1 now show limits for %2 by default.",
+                    machine,
+                    Arg::Verbatim(plan.name)
                 ),
-                UsageKeyAction::Add | UsageKeyAction::Replace => (
-                    plan.host.set_usage_key(
-                        &self.0.hgs,
-                        &plan.id,
-                        request.label.trim(),
-                        request.api_key.trim(),
-                        plan.binding.as_deref(),
-                    )?,
-                    zerus_client_core::text!(
-                        "Z.ai Coding Plan key saved on %1.",
-                        Arg::Verbatim(plan.machine.clone())
-                    ),
-                ),
+                UsageKeyAction::Add | UsageKeyAction::Replace => {
+                    zerus_client_core::text!("Z.ai Coding Plan key saved on %1.", machine)
+                }
+            };
+            let subscription = if plan.target.key_id.as_deref() == Some("new") {
+                let key = catalog["saved_key_id"]
+                    .as_str()
+                    .ok_or(account_actions::CHANGED)?;
+                UsageKeyTarget::capture(&plan.host, &catalog, &plan.target.source, Some(key))?;
+                Some(format!(
+                    "{}\u{1f}{}\u{1f}{}",
+                    plan.host.computer.0, plan.target.source, key
+                ))
+            } else {
+                None
             };
             Ok((
                 catalog,
                 UsageKeyResult {
                     notices: vec![notice],
+                    subscription,
                 },
             ))
         };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(execute))
             .unwrap_or_else(|_| Err(READ_FAILED.into()));
+        if result.is_ok() {
+            self.lock()
+                .session_usage
+                .plan_keys_changed(&plan.host.computer);
+        }
         self.edit_finish(
             &plan.host.computer,
             result
@@ -300,6 +374,7 @@ mod tests {
             handle,
             label: label.into(),
             api_key: api_key.into(),
+            account: String::new(),
         }
     }
     /// The listing's `zai` row, without a key or with one. A saved row carries
@@ -453,6 +528,68 @@ mod tests {
             !scratch.0.join("calls.jsonl").exists(),
             "no child runs for a closed or foreign handle"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn usage_key_add_import_use_and_remove_are_pinned_to_the_row() {
+        let (scratch, hgs) = fake_hgs();
+        let (screens, pump, binding) = super::super::tests::fixture_at(hgs);
+        let mut catalog = screens.lock().accounts.catalogs[&binding.computer]
+            .data
+            .clone()
+            .unwrap();
+        with_subscriptions(&mut catalog, false);
+        catalog["subscriptions"][0]["key_count"] = serde_json::json!(0);
+        put(&screens, &binding.computer, catalog.clone());
+        let file = scratch.0.join("catalog.json");
+        std::fs::write(&file, catalog.to_string()).unwrap();
+        let open = |key: &str, action| screens.usage_key_open(&pump, key, action).unwrap();
+        let add = || open("\u{1f}zai\u{1f}new", UsageKeyAction::Add);
+        for (profile, token) in [
+            ("duplicate", ""),
+            ("unknown", ""),
+            ("managed", "fixture-secret"),
+        ] {
+            let shown = add();
+            assert_eq!(shown.accounts.len(), 2);
+            assert!(!serde_json::to_string(&shown)
+                .unwrap()
+                .contains("credential"));
+            let mut input = request(shown.handle, "Managed", token);
+            input.account = profile.into();
+            assert!(screens.usage_key_apply(&pump, input).is_err());
+        }
+        let mut input = request(add().handle, "Work", "");
+        input.account = "managed".into();
+        let first = screens
+            .usage_key_apply(&pump, input)
+            .unwrap()
+            .subscription
+            .unwrap();
+        let second = screens
+            .usage_key_apply(&pump, request(add().handle, "Next", "fixture-secret"))
+            .unwrap()
+            .subscription
+            .unwrap();
+        assert_ne!(first, second);
+        let apply = |id: &str, action, token| {
+            let shown = open(id, action);
+            assert!(shown.accounts.is_empty());
+            screens
+                .usage_key_apply(&pump, request(shown.handle, "", token))
+                .unwrap()
+        };
+        apply(&second, UsageKeyAction::Use, "");
+        let read = || serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(read()["subscriptions"][1]["opencode"], true);
+        apply(&second, UsageKeyAction::Replace, "updated-fixture-secret");
+        apply(&second, UsageKeyAction::Remove, "");
+        assert_eq!(read()["subscriptions"][0]["opencode"], true);
+        assert_eq!(read()["subscriptions"][0]["label"], "Work");
+        let calls = std::fs::read_to_string(scratch.0.join("calls.jsonl")).unwrap();
+        assert!(!calls.contains("fixture-secret") && !calls.contains("synthetic-profile"));
+        assert_eq!(calls.matches("--expect\"").count(), 3);
     }
 
     #[test]

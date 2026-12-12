@@ -802,11 +802,12 @@ export async function accountSetupApply(handle:string,values:AccountSetupValues)
 }
 export async function accountSetupClose(handle:string) {if(inTauri())await invoke("account_setup_close",{handle});}
 /** A usage-plan key dialog for one subscription row (`Subscription.key`); nothing changes until `usageKeyApply`. */
-export type UsageKeyAction="add"|"replace"|"remove";
-export interface UsageKeyView {handle:string;action:UsageKeyAction;id:string;name:string;label:string;machine:string}
-export interface UsageKeyValues {label?:string;api_key?:string}
+export type UsageKeyAction="add"|"replace"|"remove"|"use";
+export interface UsageAccount {id:string;label:string;saved:boolean}
+export interface UsageKeyView {handle:string;action:UsageKeyAction;id:string;name:string;label:string;machine:string;accounts?:UsageAccount[];key_count?:number|null;opencode?:boolean}
+export interface UsageKeyValues {label?:string;api_key?:string;account?:string}
 /** Notices are the core's prose, translated in the webview. */
-export interface UsageKeyResult {notices:Text[]}
+export interface UsageKeyResult {notices:Text[];subscription?:string|null}
 export async function usageKeyOpen(subscription:string,action:UsageKeyAction):Promise<UsageKeyView> {
   if(!inTauri())throw new Error(DESKTOP_ONLY);
   return invoke("account_usage_key_open",{subscription,action});

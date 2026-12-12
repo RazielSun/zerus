@@ -206,7 +206,13 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
        hgs [@host] account mark ID [--color #RRGGBB|none] [--emoji EMOJI|none] [--if-unset] [--revision REV]   the account's color and emoji on session cards everywhere
        hgs [@host] account set-key native-dsh --json   save API key from private JSON stdin
        hgs [@host] account usage-key set zai --json   save a usage key from private JSON stdin once Z.ai answers its plan
-       hgs [@host] account usage-key rm zai --revision REV   remove the saved usage key
+       hgs [@host] account usage-key set zai --key new|ID [--expect MARKER] --json   add or replace a plan key
+       hgs [@host] account usage-key accounts zai --json   list eligible Claude profiles without their keys
+       hgs [@host] account usage-key set zai --key new --from-account PROFILE [--label NAME]   copy a key locally
+       hgs [@host] account usage-key rm zai [--key ID] [--expect MARKER] --revision REV   remove a saved usage key
+       hgs [@host] account usage-key use zai --key ID [--expect MARKER] --revision REV   choose the limits shown for OpenCode
+       hgs [@host] account inspect --session NAME --plan-key ID --refresh   show these limits on a matching OpenCode session
+       hgs [@host] account inspect --usage-key zai --key ID [--refresh]   the exact key's plan limits
        hgs [@host] account start native-opencode   start the shared OpenCode service if none runs; inspection never starts it
        hgs [@host] account favorite native-opencode --model PROVIDER/MODEL --favorite on|off --request-id UUID   star an OpenCode model on that computer
        hgs [@host] account models native-opencode [--location DIR]   every OpenCode model of that computer and folder as JSON; never starts OpenCode

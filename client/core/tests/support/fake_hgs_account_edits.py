@@ -32,6 +32,52 @@ if args[3] == "usage-key":
         # saved and the row is left as it was.
         print("Z.ai did not report a GLM Coding Plan for this key.", file=sys.stderr)
         sys.exit(1)
+    if args[4] == "accounts":
+        assert args[5] == "zai" and "--json" in args
+        assert "--with-bindings" in args
+        print(json.dumps([{"id": "managed", "label": "Managed", "saved": False, "credential": "123456789abcedfe"},
+                          {"id": "duplicate", "label": "Already added", "saved": True, "credential": "0123456789abcdef"}]))
+        sys.exit()
+    if args[4] == "--multi":
+        assert args[6] == "zai"
+        assert args[args.index("--revision") + 1] == catalog["revision"]
+        op, target = args[5], args[args.index("--key") + 1]
+        rows = [r for r in catalog["subscriptions"] if r["key_saved"]]
+        catalog.pop("saved_key_id", None)
+        if target == "new":
+            assert op == "set" and "--expect" not in args
+            row = dict(id="zai", key_id=f"{len(rows) + 1:012x}", key_saved=True,
+                       name="Z.ai GLM Coding Plan", opencode=not rows)
+            rows.append(row)
+        else:
+            row = next(r for r in rows if r["key_id"] == target)
+            assert row["usage_binding"]["credential"] == args[args.index("--expect") + 1]
+        if op == "set":
+            if "--from-account" in args:
+                assert args[args.index("--from-account") + 1] == "managed"
+                assert "--json" not in args
+                assert args[args.index("--expect-account") + 1] == "123456789abcedfe"
+                label, key = args[args.index("--label") + 1], "synthetic-profile"
+            else:
+                body = json.load(sys.stdin)
+                label, key = body["label"], body["api_key"]
+            row.update(label=label, usage_binding={"source": "zai",
+                       "credential": hashlib.sha256(key.encode()).hexdigest()[:16]})
+            catalog["saved_key_id"] = row["key_id"]
+        elif op == "use":
+            for entry in rows:
+                entry["opencode"] = entry is row
+        else:
+            assert op == "rm"
+            rows.remove(row)
+        for entry in rows:
+            entry["key_count"] = len(rows)
+            if len(rows) == 1:
+                entry["opencode"] = True
+        catalog["subscriptions"] = rows or [{"id": "zai", "key_count": 0, "key_saved": False}]
+        (root / "catalog.json").write_text(json.dumps(catalog))
+        print(json.dumps(catalog))
+        sys.exit()
     row = next(p for p in catalog["subscriptions"] if p["id"] == args[5])
     assert args[args.index("--revision") + 1] == catalog["revision"]
     if args[4] == "set":
