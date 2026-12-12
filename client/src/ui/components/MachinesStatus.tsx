@@ -44,7 +44,10 @@ export function MachinesStatus(props: { mode: () => BridgeMode | "starting" }) {
       <Icon name="monitor" size={14} /><span class="tabular" aria-hidden="true">{live()}/{computers().length}</span>
     </button>
     <Show when={connectionError() && !serviceStatus(desktopService.state())?.retry}>
-      <button type="button" class="btn small ghost" onClick={() => { void fleetRefresh().catch((error) => toast(tr("Connection"), String(error), "error", true)); }}>{tr("Retry now")}</button>
+      <button type="button" class="icon-btn small machines-retry" title={tr("Retry now")} aria-label={tr("Retry now")}
+        onClick={() => { void fleetRefresh().catch((error) => toast(tr("Connection"), String(error), "error", true)); }}>
+        <Icon name="refresh-cw" size={14} />
+      </button>
     </Show>
   </Show>;
 }
