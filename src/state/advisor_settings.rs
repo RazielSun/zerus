@@ -273,16 +273,32 @@ fn retire_projected(db: &Connection, requester: &str) -> rusqlite::Result<usize>
 
 pub(super) fn decorate(rows: &mut [Value]) {
     let Ok(Store { db: Some(db) }) = Store::open(&root(), false) else { return };
+    decorate_from(&db, rows);
+}
+
+// Project only the join keys alongside the binding ID. Details can draw the
+// current name from its catalog before the selected-session read completes.
+fn decorate_from(db: &Connection, rows: &mut [Value]) {
     let Ok(mut query) = db.prepare(
-        "SELECT json_extract(binding, '$.id') FROM advisor_sessions WHERE session_id=?1",
+        "SELECT json_extract(binding, '$.id'), json_extract(binding, '$.advisor.session_id'),
+                json_extract(binding, '$.advisor.conversation')
+           FROM advisor_sessions WHERE session_id=?1 AND binding IS NOT NULL",
     ) else { return };
     for row in rows {
         let id = string(row, "session_id");
         if !session_id::canonical(id) || !string(row, "archive_id").is_empty() {
             continue;
         }
-        if let Ok(Some(binding)) = query.query_row([id], |entry| entry.get::<_, Option<String>>(0)).optional() {
+        if let Ok((binding, target, conversation)) = query.query_row([id], |entry| {
+            Ok((entry.get::<_, String>(0)?, entry.get::<_, Option<String>>(1)?, entry.get::<_, Option<String>>(2)?))
+        }) {
             row["advisor_binding_id"] = json!(binding);
+            if let (Some(target), Some(conversation)) = (target, conversation) {
+                if session_id::canonical(&target) {
+                    row["advisor_session_id"] = json!(target);
+                    row["advisor_conversation"] = json!(conversation);
+                }
+            }
         }
     }
 }
@@ -290,6 +306,24 @@ pub(super) fn decorate(rows: &mut [Value]) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn advisor_listing_adds_only_identity_keys_to_saved_requesters() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut store = Store::open(fixture.path(), true).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let target = uuid::Uuid::new_v4().to_string();
+        let binding = json!({"id":"first", "advisor":{"session_id":target, "conversation":"conv",
+            "name":"codex/example/old", "account":"example", "reference":"private"}}).to_string();
+        store.set_binding(&id, Some(&binding), "requester", "", &json!({})).unwrap();
+        let mut rows = [json!({"session_id":id}), json!({"session_id":id,"archive_id":"archive"}),
+            json!({"session_id":target})];
+        decorate_from(store.db.as_ref().unwrap(), &mut rows);
+        assert_eq!(rows[0], json!({"session_id":id, "advisor_binding_id":"first",
+            "advisor_session_id":target, "advisor_conversation":"conv"}));
+        assert_eq!(rows[1], json!({"session_id":id,"archive_id":"archive"}));
+        assert_eq!(rows[2], json!({"session_id":target}));
+    }
 
     #[test]
     fn advisor_replacement_reviews_the_exact_set_and_commits_all_pages_and_notices_together() {

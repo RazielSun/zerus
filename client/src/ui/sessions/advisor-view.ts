@@ -91,6 +91,12 @@ export function advisorOverdue(wait: AdvisorWaitEvidence, now: number): boolean 
   return wait.created > 0 && (wait.deadline ?? (wait.created + ADVISOR_DEADLINE_SECS)) < now;
 }
 
+/** Availability from the catalog alone. Consulting always requires a checked wait. */
+export function advisorAvailability(live: Pick<AdvisorLiveView, "processState" | "activity">): AdvisorState {
+  if (live.processState !== "running") return "unavailable";
+  return live.activity === "busy" ? "busy" : "assigned";
+}
+
 export function advisorFieldOf(
   binding: AdvisorBinding | null | undefined,
   live: AdvisorLiveView | null | undefined = null,
@@ -159,12 +165,7 @@ export function advisorFieldOf(
     }
     return { state: "consulting", identity, reference, openWait, waitsFailed: live.waitsFailed, key };
   }
-  const state: AdvisorState = alive
-    ? live.activity === "busy"
-      ? "busy"
-      : "assigned"
-    : "unavailable";
-  return { state, identity, reference, waitsFailed: live.waitsFailed, key };
+  return { state: advisorAvailability(live), identity, reference, waitsFailed: live.waitsFailed, key };
 }
 
 /** The state word shown in the interface; "none" and "unresolved" are distinct. */

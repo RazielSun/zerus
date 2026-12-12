@@ -38,7 +38,26 @@
   .irow-val { flex: 1; min-width: 0; }
   .advisor-value { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; vertical-align: middle; }
   .advisor-value svg { flex: none; }
-  .advisor-usage { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-top: 6px; }
+  .advisor-value.link[aria-busy="true"] { color: var(--z-color-accent); }
+  .advisor-placeholder { width: 10ch; height: .85em; border-radius: var(--z-radius-sm); background: var(--z-color-hover); }
+  .advisor-action:disabled { opacity: .55; cursor: default; }
+  .advisor-card .icard-head { container: advisor-header / inline-size; }
+  .advisor-card .icard-toggle { flex: none; }
+  .advisor-card .icard-aside { flex: 1; justify-content: flex-end; max-width: none; }
+  .advisor-usage { display: flex; align-items: center; gap: 6px; }
+  .advisor-usage .btn { flex: none; }
+  .advisor-usage-count, .advisor-usage.paired .advisor-usage-label { display: none; }
+  .advisor-usage.paired .advisor-usage-count { display: inline-flex; align-items: center; gap: 4px; }
+  @container advisor-header (max-width: 300px) {
+    .advisor-usage-label, .advisor-usage.paired .advisor-replace { display: none; }
+    .advisor-usage-count { display: inline-flex; align-items: center; gap: 4px; }
+  }
+  .advisor-meta { display: grid; grid-template-rows: 0fr; opacity: 0; }
+  .advisor-meta.expanded { grid-template-rows: 1fr; opacity: 1; }
+  .advisor-meta > div { min-height: 0; min-width: 0; overflow: hidden; margin: 0 -6px; padding: 0 6px; }
+  :root:not([data-reduce-motion="1"]) .advisor-meta {
+    transition: grid-template-rows var(--z-motion-base) var(--ease), opacity var(--z-motion-fast);
+  }
   dialog.dlg.advisor-picker { width: 540px; height: min(510px, calc(100vh - 64px)); overflow: hidden; }
   .advisor-picker > form { display: flex; flex-direction: column; flex: 1; min-height: 0; }
   .advisor-picker-body { display: flex; flex: 1; flex-direction: column; min-height: 0; gap: 10px; margin: 4px 16px 10px; overflow: auto; }
