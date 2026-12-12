@@ -4611,8 +4611,11 @@ the captured choices before any clone, worktree or agent starts. The initial
 **Saving request…** stage is visible even while storage or the selected computer
 is slow. A save failure keeps the card and dispatches no next step.
 
-Select the card to see its current stage, elapsed time, bounded diagnostics and
-retained checkout/branch. Stages distinguish folder and repository checks,
+Select the card to see its current stage, elapsed time, computer, agent,
+project and checkout. Up to five recent stages show above the current one.
+Consecutive repeats are combined in this summary. Expand **Full log** for
+the copyable diagnostic text, including the original timestamps, repeated
+checks and retained checkout and branch. Stages distinguish folder and repository checks,
 cloning, worktree creation, checkout verification, agent startup and confirmation
 of the real session. After 30 seconds without a stage update, the detail view
 explains that preparation is taking longer than usual. It never invents a
