@@ -44,7 +44,7 @@ import { sameDraft, styleOfPlatform, withReference, type DraftBinding } from "./
 // controls are below it; the draft and action admission stay in the store.
 
 // Editor height at 100% content scale, 76-720 px, remembered per viewer.
-const EDITOR = { initial: 114, min: 76, max: 720 };
+const EDITOR = { initial: 144, min: 76, max: 720 };
 const HEIGHT_KEY = "zerus-client-editor-height";
 const savedHeight = (() => { try { return Number(localStorage.getItem(HEIGHT_KEY)) || 0; } catch { return 0; } })();
 // Reference an existing file loads with its first use (zerus-5wmh.13.5).
@@ -218,6 +218,22 @@ export function Composer() {
     ? { anchor: editor.selectionEnd, position: editor.selectionStart }
     : { anchor: editor.selectionStart, position: editor.selectionEnd };
   const remember = () => { const c = caret(); composer.select(c.anchor, c.position); };
+  // WebKit can leave the caret offscreen after insertText, notably for
+  // multiline edits. Follow only a collapsed caret at the end of this edit.
+  let revealFrame: number | undefined;
+  onCleanup(() => { if (revealFrame !== undefined) cancelAnimationFrame(revealFrame); });
+  const editDraft = (event: InputEvent & { currentTarget: HTMLTextAreaElement }) => {
+    const field = event.currentTarget, c = caret();
+    composer.input(field.value, c.anchor, c.position);
+    if (revealFrame !== undefined || event.isComposing || c.anchor !== c.position || c.position !== field.textLength
+      || document.activeElement !== field) return;
+    revealFrame = requestAnimationFrame(() => {
+      revealFrame = undefined;
+      if (field !== editor || document.activeElement !== field || textComposing(field)
+        || field.selectionStart !== field.selectionEnd || field.selectionEnd !== field.textLength) return;
+      field.scrollTop = field.scrollHeight;
+    });
+  };
   // A text Rust hands back (a higher epoch, another composer) brings its cursor; other views leave the field alone.
   const handedBack = createMemo(() => `${v()?.handle ?? ""}:${v()?.text_epoch ?? ""}`);
   createEffect(on(handedBack, () => {
@@ -384,7 +400,7 @@ export function Composer() {
       <VoicePreview voice={voice} />
       <TextArea ref={editor} historyKey={handedBack()} class="cmp-editor" hidden={!input()} style={{ height: `${editorHeight() * contentScale()}px` }} aria-label={tr("Message to selected agent")}
         placeholder={suggestion() || tr("Message this agent…")} readOnly={composer.locked()} disabled={!v()} value={composer.text()} title={editorTip()}
-        onInput={(e) => { const c = caret(); composer.input(e.currentTarget.value, c.anchor, c.position); }}
+        onInput={editDraft}
         onSelect={remember} onKeyUp={remember} onMouseUp={remember}
         onBlur={() => { void composer.flush(); }} onKeyDown={onKey} onBeforeInput={continueList} onPaste={onPaste} />
       <Show when={input() && composer.hint()}><div class="cmp-hint" role="status">{composer.hint()}</div></Show>
