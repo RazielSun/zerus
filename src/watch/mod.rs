@@ -1330,7 +1330,9 @@ impl<'a> Watch<'a> {
     }
 
     fn activity(&mut self, now: Instant) {
+        let mut available = !self.subs.iter().any(|s| s.backfill.as_ref().is_some_and(activity::Backfill::running));
         for index in 0..self.subs.len() {
+            activity::Backfill::poll(&mut self.subs[index], &mut available);
             if self.subs[index].resync.is_some() {
                 continue;
             }
@@ -2143,6 +2145,7 @@ fn send_window(out: &Out, sub: &mut Subscription, events: Vec<Value>, cursor: i6
 /// `state` when the summary changed apart from observation times.
 fn send_state(out: &Out, sub: &mut Subscription, inspection: &Value) {
     let mut value = activity::state_value(inspection);
+    activity::Backfill::schedule(sub, &value);
     sub.busy = activity::busy(&value);
     let digest = activity::state_digest(&value);
     if sub.state == Some(digest) {

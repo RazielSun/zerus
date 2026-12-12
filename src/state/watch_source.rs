@@ -169,6 +169,10 @@ impl Timeline {
         TranscriptTail::open(&self.record)
     }
 
+    pub(crate) fn backfill(&self, generation: &str) -> Result<bool> {
+        provider_messages::backfill(&self.record, generation)
+    }
+
     /// Events after `after` as `inspect` shapes them, oldest first: the first
     /// `limit`, or with `newest` the last `limit`.
     pub(crate) fn events(&self, db: &Connection, after: i64, limit: usize, newest: bool) -> Result<Vec<Value>> {
