@@ -17,12 +17,12 @@ afterEach(() => { document.body.replaceChildren(); fixture.language = "en"; });
 
 /** The dialog's prose in the test's language: [English, Russian]. */
 const BODY = [
-  "Sessions that use the Z.ai Coding Plan show its limits. The key stays on this computer and is not given to any agent.",
-  "Сессии, использующие Z.ai Coding Plan, показывают его лимиты. Ключ остаётся на этом компьютере и не передаётся агентам.",
+  "Zerus saves the key on the selected computer to check limits. Agents never receive it.",
+  "Zerus хранит ключ на выбранном компьютере для проверки лимитов и не передаёт его агентам.",
 ];
 const CONSEQUENCES = [
-  "Sessions that use the Z.ai Coding Plan on arch show no limits until a key is saved again.\n\nOpenCode and other tools keep their own keys. Zerus only forgets the copy it saved.",
-  "Сессии, использующие Z.ai Coding Plan на arch, не показывают лимиты, пока ключ не будет сохранён заново.\n\nOpenCode и другие инструменты сохраняют свои ключи. Zerus забывает только сохранённую им копию.",
+  "Sessions using this saved key will stop showing plan limits. Other tools keep their own keys.",
+  "В сессиях, которые используют этот ключ, перестанут отображаться лимиты. Ключи в других приложениях останутся без изменений.",
 ];
 
 /** Mounts the dialog the Accounts screen mounts for a prompt of the arch computer. */
@@ -47,7 +47,9 @@ it.each(["en", "ru"] as const)("the key form names the plan and the computer, an
   const d = open("add");
   try {
     await settled();
-    expect(d.host.querySelector("h2")?.textContent).toBe(text("Z.ai Coding Plan key on arch", "Ключ Z.ai Coding Plan на arch"));
+    expect(d.host.querySelector("h2")?.textContent).toBe(text("Add subscription key", "Добавить ключ подписки"));
+    expect(d.host.querySelector(".acct-key-plan")?.textContent).toBe(text("Z.ai GLM Coding Plan on arch", "Z.ai GLM Coding Plan на arch"));
+    expect(d.host.querySelector("#ak-plan")).toBeNull();
     expect(d.host.querySelector(".dlg-body")?.textContent).toContain(BODY[language === "ru" ? 1 : 0]);
     const name = d.host.querySelector<HTMLInputElement>("#ak-name")!;
     const key = d.host.querySelector<HTMLInputElement>("#ak-key")!;
@@ -95,12 +97,25 @@ it.each(["en","ru"] as const)("import wipes pasted bytes and submits only the se
     { id: "existing", label: "Work", saved: true }, { id: "study", label: "Study", saved: false },
   ]);
   try {
-    const source = d.host.querySelector<HTMLSelectElement>("#ak-source")!;
-    expect(source.querySelector<HTMLOptionElement>('option[value="existing"]')?.disabled).toBe(true);
+    const source = d.host.querySelector<HTMLButtonElement>("#ak-source.dropdown-trigger")!;
     const key = d.host.querySelector<HTMLInputElement>("#ak-key")!;
     type(key, "fixture-secret");
-    source.value = "study";
-    source.dispatchEvent(new Event("change", { bubbles: true }));
+    source.click();
+    expect(d.host.querySelector(".menu-label")?.textContent).toBe(language === "ru" ? "Из аккаунта" : "From an account");
+    const saved = d.host.querySelector<HTMLButtonElement>('[role="option"][data-value="existing"]')!;
+    expect(saved.getAttribute("aria-disabled")).toBe("true");
+    saved.click();
+    expect(key.value).toBe("fixture-secret");
+    const press = (key: string) => source.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    press("ArrowDown");
+    press("Escape");
+    expect(key.value).toBe("fixture-secret");
+    expect(d.close).not.toHaveBeenCalled();
+    press("Enter");
+    press("ArrowDown");
+    press("Enter");
+    expect(document.activeElement).toBe(source);
+    expect(d.confirm).not.toHaveBeenCalled();
     expect(key.value).toBe("");
     expect(d.host.querySelector("#ak-key")).toBeNull();
     const name = d.host.querySelector<HTMLInputElement>("#ak-name")!;
@@ -126,7 +141,8 @@ it.each(["en", "ru"] as const)("the remove variant asks for confirmation, focuse
   const d = open("remove", "Work");
   try {
     await settled();
-    expect(d.host.querySelector("h2")?.textContent).toBe(text("Remove the Z.ai Coding Plan key on arch", "Удалить ключ Z.ai Coding Plan на arch"));
+    expect(d.host.querySelector("h2")?.textContent).toBe(text("Remove subscription key", "Удалить ключ подписки"));
+    expect(d.host.querySelector(".acct-key-plan")?.textContent).toBe("Z.ai GLM Coding Plan (Work)");
     const body = d.host.querySelector(".dlg-body")?.textContent ?? "";
     expect(body).toContain(text("Remove the saved key from arch?", "Удалить сохранённый ключ на arch?"));
     expect(body).toContain(CONSEQUENCES[language === "ru" ? 1 : 0]);

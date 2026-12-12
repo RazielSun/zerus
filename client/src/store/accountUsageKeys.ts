@@ -10,9 +10,14 @@ export function createAccountUsageKeys(port:Port) {
  const [savedRow,setSavedRow]=createSignal<string>();
  const close=(handle?:string)=>{const p=prompt();if(handle&&p?.handle!==handle)return;generation++;setPrompt(undefined);if(p)void port.close(p.handle).catch(()=>{});};
  return {prompt,busy,applied,savedRow,notice,close,clearNotice:()=>setNotice(null),
-  async open(subscription:string,action:UsageKeyAction,origin:HTMLElement) {
+  async open(subscription:string,action:UsageKeyAction,origin:HTMLElement,previousHandle?:string) {
    if (busy()) return;
-   close();
+   // A change of plan keeps the modal mounted during the new admission.
+   // No apply can run while busy. Retire the old handle on either outcome.
+   const previous = prompt();
+   if (previousHandle !== undefined) {
+    if (previous?.handle !== previousHandle || previous.action !== "add" || action !== "add" || previous.origin !== origin) return;
+   } else close();
    setSavedRow(undefined);
    setApplied(false);
    setNotice(null);
@@ -28,10 +33,14 @@ export function createAccountUsageKeys(port:Port) {
      const result = await port.apply(view.handle, {});
      if (current === generation) setNotice(result.notices[0] ?? null);
     } else {
+     if (previousHandle !== undefined) void port.close(previousHandle).catch(() => {});
      setPrompt({ ...view, subscription, origin });
     }
    } catch (error) {
-    if (current === generation) port.error(String(error));
+    if (current === generation) {
+     if (previousHandle !== undefined) close(previousHandle);
+     port.error(String(error));
+    }
    } finally {
     setBusy(false);
    }

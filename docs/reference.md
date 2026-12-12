@@ -7727,9 +7727,14 @@ specified and the public usage fields. Refresh respects the cache cooldowns.
 
 ### Subscriptions in Accounts
 
-The list shows only saved keys. **Add key** in the header targets the first
-online computer with available capacity in the current filter. Select a
-computer first to target it. Paste a key or choose **From an account**.
+The list shows only saved keys. **Add key** offers the plans reported by
+online computers with available capacity in the current filter. The first
+available plan and computer are selected initially. If several are available,
+use **Plan** to change the destination. Changing it clears the form and loads
+the eligible accounts on that computer. Z.ai GLM Coding Plan is currently
+the only plan supported by the CLI for separate usage keys.
+
+Paste a key or choose a profile under **From an account**.
 Already saved profiles are disabled. The new row is selected after saving.
 Each row shows the label or plan name, computer, tier and available meters.
 An unnamed key among several includes four characters from its public marker.
