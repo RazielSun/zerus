@@ -1663,6 +1663,12 @@ The fixtures check large updates above the viewport, compact rows, interrupted
 transitions, delivery status changes and queue edits while reading. Omit
 `&narrow` to exercise the same send at normal width.
 
+Use `scripts/activity-conversation-preview.html?editor` to check the session
+message field. At 100% scale the default height is 144 px. Drag the grip to
+customize it or double-click the grip to restore the default. The fixture
+checks resizing, caret visibility after a long edit and editing near the start
+without jumping back to the end. Add `&narrow` to exercise wrapped text.
+
 Switching sessions or returning to the Activity tab restores the visible message
 and its viewport offset. A view left at the end continues following new events;
 Latest and Enter on a session row explicitly return to the end. Reading metadata

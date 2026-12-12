@@ -179,6 +179,37 @@ async function run() {
   if (stress && [...root.querySelectorAll(".act-table-wrap, .act-code")].filter(el => el.scrollWidth > el.clientWidth).length < 2)
     failures.push("Wide Markdown does not own its horizontal scroll");
   const traces: Record<string, { top: number; painted: number; height: number; width: number; gap: number }[]> = {};
+  if (params.has("editor")) {
+    const field = root.querySelector<HTMLTextAreaElement>(".session-composer .cmp-editor")!;
+    const grip = root.querySelector<HTMLElement>(".cmp-resize")!;
+    const resize = (key: string) => grip.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    resize("Home");
+    if (field.offsetHeight !== 144) failures.push("Default message height did not reset");
+    resize("ArrowUp");
+    if (field.offsetHeight !== 164) failures.push("Custom message height did not apply");
+    resize("Home");
+    field.focus();
+    const css = getComputedStyle(field);
+    if (parseFloat(css.borderBottomWidth) <= parseFloat(css.outlineWidth))
+      failures.push("The caret can touch the focus ring when WebKit scrolls the padding away");
+    const insert = (text: string) => document.execCommand("insertText", false, text);
+    if (!insert("Check the last line after wrapping. ".repeat(48) + "\nFinal line")) failures.push("Message edit failed");
+    await paintFrame();
+    const tail = () => field.scrollHeight - field.clientHeight - field.scrollTop;
+    if (field.scrollHeight <= field.clientHeight || tail() > 1 || field.selectionEnd !== field.textLength)
+      failures.push("The last line of a long edit is outside the scrollport");
+    field.setSelectionRange(3, 3);
+    field.scrollTop = 0;
+    insert("x");
+    await paintFrame();
+    if (field.scrollTop > 1 || field.selectionEnd !== 4) failures.push("Editing near the start jumped to the bottom");
+    field.setSelectionRange(field.textLength, field.textLength);
+    insert("\nAnother line");
+    field.setSelectionRange(1, 1);
+    field.scrollTop = 0;
+    await paintFrame();
+    if (field.scrollTop > 1) failures.push("A pending scroll overrode a newer caret position");
+  }
   if (sendTransition) {
     const request = "00000000-0000-4000-8000-000000000001";
     const files = params.has("with-file") ? [{

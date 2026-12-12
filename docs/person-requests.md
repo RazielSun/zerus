@@ -65,7 +65,7 @@ P = product check, I = written rule only.
 | I5 | startup trust and permission changes remain manual | D only | AGENTS.md and CLAUDE.md, automatic approvals paragraph |
 | I6 | Teams window confirmation and the team pages' Never lists | M1-M7, T8 | `team.md:32-37`, `:49`; `team-lead.md:42-43`, `:51-54`; `team-planning.md:42-43`; `team-rework.md:34-35` |
 | I7 | cancel-attempt and plans are the person's | T4, T6 | `tasks.md:26`, `:35`, `:37` |
-| I8 | commit, push, gateway, status semantics, Stable publication | none; already at request | AGENTS.md and CLAUDE.md |
+| I8 | commit, push, gateway, status semantics, Stable publication | Standing owner authorization covers ordinary Astra delivery through local Arch and Mac updates. Separate owner decisions still apply to gateways, status semantics and Stable publication. | AGENTS.md and CLAUDE.md |
 
 Trust, approvals and sign-in are kept out of the parent question route
 (`src/state/parent_link.rs:267-289`, `src/desktop/question_route.rs:16-18`); that
