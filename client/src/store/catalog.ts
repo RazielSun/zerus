@@ -266,6 +266,21 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
   const replacedListeners = new Set<(oldId: string, newId: string) => void>();
   // Current named rows, for an upsert/removal split in either arrival order.
   const currentNames = new Map<string, Set<string>>();
+  // Session references survive renames. Update the index with the catalog,
+  // never by walking the session list for a rendered event or a link click.
+  const conversations = new Map<string, Set<string>>();
+  const activityTarget = (computer: string, name: string, conversation?: string, archive?: string, machineBound = false) => {
+    const ids = conversation ? conversations.get(conversation) : currentNames.get(JSON.stringify([computer, name]));
+    if (!ids || ids.size > 16) return;
+    let found: Session | undefined;
+    for (const id of ids) {
+      const row = catalog.rows[id];
+      if (!row || (!machineBound && row.computer !== computer) || (row.archiveId || "") !== (archive || "")) continue;
+      if (found) return;
+      found = row;
+    }
+    return found;
+  };
   const appearedAfter = new Map<string, { id: string; name: string }>();
   const nameKey = (row: Session) => JSON.stringify([row.computer, row.name]);
   const forgetCurrent = (id: string, row: Session | undefined) => {
@@ -273,6 +288,11 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
     const identity = nameKey(row), entries = currentNames.get(identity);
     entries?.delete(id);
     if (entries?.size === 0) currentNames.delete(identity);
+    if (row.conversationId) {
+      const group = conversations.get(row.conversationId);
+      group?.delete(id);
+      if (!group?.size) conversations.delete(row.conversationId);
+    }
   };
   const currentSuccessor = (id: string, row: Session): Session | undefined => {
     const successor = appearedAfter.get(id), next = successor && catalog.rows[successor.id];
@@ -386,6 +406,11 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
       if (previous?.size === 1) appearedAfter.set(previous.values().next().value!, { id, name: identity });
     }
     forgetCurrent(id, catalog.rows[id]);
+    if (next.conversationId) {
+      const group = conversations.get(next.conversationId) ?? new Set<string>();
+      group.add(id);
+      conversations.set(next.conversationId, group);
+    }
     if (catalog.rows[id]) setCatalog("rows", id, reconcile(next));
     else {
       setCatalog("rows", id, next);
@@ -586,11 +611,11 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
     return index;
   });
 
-  return { catalog, applyBatch, onReplaced, setDraftKeys, hasDraftKey: (key: string) => drafts.has(key), revision, plainRows, plainComputers, sessionRowId, gitInterests: git.interests };
+  return { catalog, activityTarget, applyBatch, onReplaced, setDraftKeys, hasDraftKey: (key: string) => drafts.has(key), revision, plainRows, plainComputers, sessionRowId, gitInterests: git.interests };
 }
 
 /** The app's catalog. Tests build their own with `createCatalog`. */
-export const { catalog, revision, applyBatch, onReplaced, setDraftKeys, hasDraftKey, plainRows, plainComputers, sessionRowId, gitInterests } = createCatalog(appMarks, applyMachines);
+export const { catalog, activityTarget, revision, applyBatch, onReplaced, setDraftKeys, hasDraftKey, plainRows, plainComputers, sessionRowId, gitInterests } = createCatalog(appMarks, applyMachines);
 
 /** Rows in display order. */
 export const orderedRows = () => catalog.order.map((id) => catalog.rows[id]).filter(Boolean);

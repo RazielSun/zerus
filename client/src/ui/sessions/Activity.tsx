@@ -1,3 +1,4 @@
+import { MentionText, ActivityLink } from "./ActivityLink";
 import { createQueuedOriginalNavigation } from "./queued-original-navigation";
 import { DeliveryHeader, OutboxActions, OutboxScope } from "./OutboxMessage";
 import { earlierInputRefusal, EARLIER_INPUT_PENDING, sendErrorText } from "./send-error";
@@ -217,7 +218,7 @@ const mediaTime = (ms: number) => {
 function DeliveryGlyph(props: { item: MediaMessage }) {
   const s = props.item.state;
   return (
-    <span class="vm-state" classList={{ issue: voiceStateIssue(s) }} title={voiceStateDetail(s)} role="img" aria-label={tr(VOICE_STATE_LABEL[s])}>
+    <span class="vm-state" data-state={s} classList={{ issue: voiceStateIssue(s) }} title={voiceStateDetail(s)} role="img" aria-label={tr(VOICE_STATE_LABEL[s])}>
       <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <Show when={s === "submitted"} fallback={
           <Show when={s === "cancelled"} fallback={
@@ -228,6 +229,7 @@ function DeliveryGlyph(props: { item: MediaMessage }) {
           }><path d="M5 5L13 13M13 5L5 13" /></Show>
         }><path d="M3 9L7 13L15 5" /></Show>
       </svg>
+      <span>{tr(VOICE_STATE_LABEL[s])}</span>
     </span>
   );
 }
@@ -342,7 +344,6 @@ function MediaCard(props: { item: MediaMessage; scope?: AttachmentScope; sourceI
     <article class="act-msg k-user media" id={`item-${it.id}`} classList={{ inherited: !!it.inherited }}>
       <header>
         <b>{video ? tr("You (video)") : tr("You (voice)")}</b>
-        <span class="grow" />
         <span class="act-time">{it.at}</span>
         <DeliveryGlyph item={it} />
       </header>
@@ -629,11 +630,15 @@ export function OutgoingMessage(props: { item: ActivityItem; scope?: AttachmentS
 function ItemBody(props: { item: ActivityItem; scope?: AttachmentScope }) {
   const it = () => props.item;
   const inboxScope = useContext(InboxScope);
+  const query = useContext(HighlightQuery);
   return (
     <div class="act-body">
       <Show when={!it().outbox || it().outbox?.text !== undefined}
         fallback={<p class="wrap-pre act-outbox-preview">{it().body || tr("Message with files")}</p>}>
-        <Show when={it().kind === "user" || it().kind === "receipt"} fallback={<Body text={it().body ?? ""} />}>
+        <Show when={it().kind === "user" || it().kind === "receipt"} fallback={<Show when={it().kind === "system" && it().mentions && it().tone && !it().mentionsInHeader}
+          fallback={<Body text={it().body ?? ""} />}>
+          <div class="act-notice-text"><MentionText text={it().body ?? ""} links={it().mentions} query={query()} /></div>
+        </Show>}>
           {/* A Codex question reply reads as Question and Your answer blocks (ActivityView.cpp:347-363). */}
           <Show when={it().replies?.length} fallback={<OwnMessageBody
             text={it().body || (it().outbox ? tr("Message with files") : "")}
@@ -648,7 +653,10 @@ function ItemBody(props: { item: ActivityItem; scope?: AttachmentScope }) {
           </Show>
         </Show>
       </Show>
-      <Show when={it().local?.error}><p class="act-error">{
+      <Show when={it().codexBusyMatch}>{(match) => <p class="act-inbox-hint">
+        {tr("Codex input at %1", match().at)}. {tr("The match does not confirm delivery of the Zerus send.")}
+      </p>}</Show>
+      <Show when={it().local?.error}><p class="act-error" data-uncertain={it().local?.uncertain || undefined}>{
         !it().local!.uncertain && earlierInputRefusal(it().local!.error)
           ? composer.view()?.previous_message_pending === true ? tr(EARLIER_INPUT_PENDING)
             : tr("The agent had not confirmed the earlier message.")
@@ -711,13 +719,15 @@ function EchoBody(props: { item: ActivityItem; scope?: AttachmentScope }) {
 function RouteReceipt(props: { item: ActivityItem; open: boolean; onToggle: () => void }) {
   const route = () => props.item.route!;
   return (
-    <article class="act-msg k-receipt act-route" id={`item-${props.item.id}`}>
-      <header><b>{props.item.sender}</b><span class="grow" /><span class="act-time">{props.item.at}</span></header>
+    <article data-tone={props.item.tone} class="act-msg k-receipt act-route" id={`item-${props.item.id}`}>
+      <header><b>{props.item.sender}</b><span class="act-time">{props.item.at}</span></header>
       <div class="act-body">
-        <p class="act-route-line"><span class="mono">{route().role === "child" ? route().parent : route().child}</span>
+        <p class="act-route-line"><span class="mono"><ActivityLink target={route().role === "child"
+          ? { name: route().parent, sessionId: route().parentId }
+          : { name: route().child, sessionId: route().childId, reference: route().reference }} /></span>
           <Show when={route().preview}><q class="act-route-preview">{route().preview}</q></Show></p>
         <div class="row act-route-ref">
-          <span class="mono ell" title={route().reference}>{route().reference}</span>
+          <span class="mono ell" title={route().reference}><ActivityLink target={{ name: route().child, sessionId: route().childId, reference: route().reference }}>{route().reference}</ActivityLink></span>
           <button class="icon-btn small" title={tr("Copy session reference")} onClick={() => copyText(route().reference, tr("The session reference is on the clipboard"))}><Icon name="copy" size={12} /></button>
         </div>
         <Show when={route().text}>
@@ -737,7 +747,7 @@ function Item(props: {
   const [open, toggleOpen] = layoutDisclosure(() => props.expanded, props.onExpanded);
   const it = props.item;
   if (it.kind === "media") return <MediaCard item={it} scope={rowScope(it, props.scope)} sourceId={props.sourceId} postersEnabled={props.postersEnabled} expanded={props.expanded} onExpanded={props.onExpanded} />;
-  if (it.kind === "context") return <div class="act-label eyebrow" id={`item-${it.id}`}>{it.body}</div>;
+  if (it.kind === "context") return <div class="act-label eyebrow" id={`item-${it.id}`}><MentionText text={it.body ?? ""} links={it.mentions} /></div>;
   if (it.kind === "receipt" && it.route) return <RouteReceipt item={it} open={open()} onToggle={toggleOpen} />;
   // Thinking and subagent reports are Markdown, as in Qt (ActivityView.cpp:942-975).
   if (it.kind === "thinking") return (
@@ -752,11 +762,11 @@ function Item(props: {
   );
   if (it.kind === "report")
     return (
-      <div class="act-notice" id={`item-${it.id}`} classList={{ open: open(), inherited: !!it.inherited }}>
-        <div class="row"><Icon name="bot" size={13} /><b>{it.title}</b><Show when={it.sender}><span class="muted">{tr("from %1", it.sender!)}</span></Show><span class="grow" />
+      <div class="act-notice" data-tone={it.tone} id={`item-${it.id}`} classList={{ open: open(), inherited: !!it.inherited }}>
+        <div class="row act-report-head"><b>{it.title}</b><Show when={it.sender}><span class="muted"><MentionText text={tr("from %1", it.sender!)} links={it.mentions} /></span></Show>
+          <span class="act-time">{it.at}</span><span class="grow" />
           <Show when={it.body}><button type="button" class="icon-btn small act-copy" aria-label={tr("Copy as Markdown")} title={tr("Copy as Markdown")}
             onClick={() => copyText(it.body ?? "", tr("The reply is on the clipboard"))}><Icon name="copy" size={12} /></button></Show>
-          <span class="act-time">{it.at}</span>
         </div>
         <Show when={it.body}>{body => <>
           <button type="button" class="link" aria-expanded={open()} onClick={toggleOpen}>{open() ? tr("▾ Hide report") : tr("▸ Show report")}</button>
@@ -766,17 +776,17 @@ function Item(props: {
     );
   const reply = it.kind === "agent";
   const ownMessage = it.kind === "user";
-  const messageCard = reply || ownMessage;
   const timestamp = () => <Show when={it.at}><span class="act-time">{it.at}</span></Show>;
   const metadata = () => (
     <header class="act-message-head">
-      <b>{it.label ?? (ownMessage ? tr("You") : reply ? tr("Agent") : it.sender ?? "Zerus")}</b>
-      {ownMessage ? <DeliveryHeader item={it} /> : reply && timestamp()}
+      <b><Show when={it.kind === "system" && it.tone === "error"}><Icon name="circle-alert" size={12} class="act-refusal" /></Show>
+        <MentionText text={it.label ?? (ownMessage ? tr("You") : reply ? tr("Agent") : it.sender ?? "Zerus")}
+          links={it.mentionsInHeader ? it.mentions : undefined} /></b>
+      {ownMessage ? <DeliveryHeader item={it} /> : timestamp()}
       <span class="grow" />
       <Show when={!it.excerpt && it.body}><button type="button" class="icon-btn small act-copy"
         aria-label={tr("Copy as Markdown")} title={tr("Copy as Markdown")}
         onClick={() => copyText(it.body ?? "", ownMessage ? "" : tr("The reply is on the clipboard"))}><Icon name="copy" size={12} /></button></Show>
-      {!messageCard && timestamp()}
     </header>
   );
   return (
@@ -785,7 +795,7 @@ function Item(props: {
         onMore={(index) => props.onMore?.(index)} process={props.process} />
     }>
       <Show when={ownMessage && it.compactTerminalReceipt} fallback={
-        <article class={`act-msg k-${it.kind}`} id={`item-${it.id}`} data-blocked-by-request={it.outbox?.blockedBy?.requestId}
+        <article data-tone={it.tone} class={`act-msg k-${it.kind}`} id={`item-${it.id}`} data-blocked-by-request={it.outbox?.blockedBy?.requestId}
           aria-label={reply ? it.label ?? tr("Agent") : undefined}
           classList={{ inherited: !!it.inherited, "act-outbox": !!it.outbox }}>
           {metadata()}

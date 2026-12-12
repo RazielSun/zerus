@@ -443,6 +443,7 @@ export interface ActivityEvent {
   turn_origin?: string;
   report?: string;
   sender?: string;
+  sender_reference?: string;
   activity_key?: string;
   message_id?: string;
   /** Host-authored policy refusal observed in a verified local child. */
@@ -460,6 +461,7 @@ export interface ActivityEvent {
     requester_name: string;
     requester_reference: string;
     advisor_name: string;
+    advisor_reference?: string;
     advisor_agent: string;
     advisor_account: string;
     checkpoint: string;
@@ -468,6 +470,7 @@ export interface ActivityEvent {
   advisor_assignment?: {
     change: "assigned" | "changed" | "removed";
     advisor_name: string;
+    advisor_reference?: string;
   };
   /** OpenCode's inbox: a waiting message is `queued`, and after Stop it stays `not_delivered` until it is sent or removed. */
   delivery_state?: string;

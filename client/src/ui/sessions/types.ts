@@ -278,6 +278,8 @@ export interface RouteLine {
   child: string;
   reference: string;
   parent: string;
+  parentId?: string;
+  childId?: string;
   /** At most 300 characters of the child's first question, one line. */
   preview: string;
   /** The parent's exact received text, kept only when its own message folded into this line. */
@@ -285,6 +287,11 @@ export interface RouteLine {
 }
 
 export interface ActivityItem {
+  /** Semantic role before localization. Delivery only affects its own stamp. */
+  tone?: "peer" | "quiet" | "review" | "error";
+  mentionsInHeader?: boolean;
+  receiptQueued?: boolean;
+  mentions?: import("./activity-reference").SessionMention[];
   id: string;
   kind: "user" | "agent" | "tool" | "tools" | "question" | "approval" | "system" | "receipt" | "thinking" | "report" | "voice" | "cleared" | "context" | "warm";
   at: string;

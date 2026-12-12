@@ -1,3 +1,4 @@
+import { MentionText } from "./ActivityLink";
 import { For, Show, createEffect, createMemo, createSignal, on, useContext } from "solid-js";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { inTauri } from "../../bridge";
@@ -204,7 +205,7 @@ export function QueuePanel() {
             <div class="act-queue-text">
               <For each={pending().native}>{item => <div class="act-queue-message">
                 <div class="act-queue-meta">
-                  <Show when={item.sender}>{sender => <span class="act-queue-source">{tr("Sender shown by agent: %1", sender())}</span>}</Show>
+                  <Show when={item.sender}>{sender => <span class="act-queue-source"><MentionText text={tr("Sender shown by agent: %1", sender())} links={item.mentions} /></span>}</Show>
                   <span class="act-queue-time">{item.at || tr("Queue time unavailable")}</span>
                   <Show when={item.inbox?.state === "not_delivered"}>{tr("Not delivered")}</Show>
                 </div>

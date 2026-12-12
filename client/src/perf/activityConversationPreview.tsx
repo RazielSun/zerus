@@ -14,6 +14,7 @@ import "../ui/styles/client.css";
 import "../ui/styles/motion.css";
 
 const params = new URLSearchParams(location.search);
+const cards = params.has("cards");
 const stress = params.has("stress");
 const tools = params.has("tools");
 const touchTools = params.get("tools") === "touch";
@@ -31,13 +32,21 @@ const events = [
   event(2, "AgentMessage", "The desktop smoke tests passed. I’m checking the migration separately because it runs only for existing installations.\n\n"
     + "**Passed**\n\n- A clean install opens Activity and loads the newest messages.\n- Updating preserves drafts and keeps existing sessions running."),
   event(3, "UserMessage", "Please verify the migration against an existing profile and give me the exact result."),
-  event(4, "Notification", "The previous build is available for comparison.", { origin: "peer_message", sender: "release-check" }),
+  event(4, "Notification", "The previous build is available for comparison.", { origin: "peer_message", sender: "claude/example/release-check" }),
   event(5, "AgentMessage", "The migration completed successfully against the existing profile. All five saved drafts reopened, and the reading position stayed in place.\n\n"
     + "The build is ready for **Dev**. I recorded the result in the release checklist."),
+  ...(cards ? [
+    event(6, "Notification", "Provider refused", { origin: "task_notification", source: "zerus_child_policy",
+      child_policy_advisory: { scope: "session", child: { name: "claude/example/release-check", session_id: "11111111-2222-4333-8444-555555555555", conversation_id: "peer", run_id: "check" },
+        event: { kind: "provider_policy", source: "example", event_id: "notice", turn_id: "turn", at: 1793002000 } } }),
+    event(7, "SessionCleared", "Context cleared"),
+    event(8, "UserMessage", "Verify the queue.", { delivery_state: "not_delivered", message_id: "msg_0008", source: "opencode_native", queued_at: 1793002030 }),
+    event(9, "Notification", "Tests complete", { origin: "subagent_report", sender: "claude/example/release-check", report: "Twelve checks passed." }),
+  ] : []),
   ...(stress ? [
     event(6, "UserMessage", "Review ".repeat(18) + "example/session/migration-check-".repeat(4)),
     event(7, "AgentMessage", "The Markdown below keeps its own scroll when the pane is narrow.\n\n"
-      + "| Check | Expected | Result | Platform | Profile | Evidence |\n|---|---|---|---|---|---|\n| Migration | Drafts retained | Passed | Linux | Existing | Local |\n\n"
+      + "| Check | Expected | Result | Platform | Profile | Evidence | Run | Locale | Version |\n|---|---|---|---|---|---|---|---|---|\n| Migration | Drafts retained | Passed | Linux | Existing | Local | One | English | Dev |\n\n"
       + "```text\n" + "very-long-example-path/".repeat(12) + "\n```"),
   ] : []),
   ...(tools ? [
@@ -82,7 +91,8 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 async function run() {
   applySkin(skin());
   if (!sendTransition) document.documentElement.dataset.reduceMotion = "1";
-  applyBatch({ ...emptyBatch(), computers: [{ computer: "", status: "live", attempt: 0 }], upserts: [{ computer: "", key, row }] });
+  applyBatch({ ...emptyBatch(), computers: [{ computer: "", status: "live", attempt: 0 }], upserts: [{ computer: "", key, row },
+    { computer: "", key: "run:check", row: { ...row, name: "claude/example/release-check", session_id: "11111111-2222-4333-8444-555555555555", conversation_id: "peer", run_id: "check" } }] });
   setSelectedKey(toSession("", key, row).key);
   const { loadMarkdown } = await import("../ui/sessions/markdown");
   if (tools) await (await import("../store/settings")).setSetting("workspace/activityDetailedOutput", true, { persist: false });
@@ -129,8 +139,11 @@ async function run() {
   })) failures.push("Messages use full-width cards with the original colors");
   if (getComputedStyle(root).backgroundColor !== surface
     || [...root.querySelectorAll(".activity-wrap, .activity")].some(el => getComputedStyle(el).backgroundColor !== "rgba(0, 0, 0, 0)")
-    || getComputedStyle(root.querySelector(".act-msg.k-system")!).backgroundColor !== tile)
-    failures.push("Activity uses the original background and notice color");
+    || !root.querySelector('.act-msg.k-system[data-tone="peer"] .act-session-link')
+    || getComputedStyle(root.querySelector(".act-msg.k-system")!).backgroundColor === tile)
+    failures.push("The original surface and a separate, linked peer message are visible");
+  if (cards && (!root.querySelector('.act-refusal') || !root.querySelector('.k-cleared')
+    || !root.querySelector('[data-undelivered][data-delivery="waiting"]'))) failures.push("Activity signals are missing");
   const replyBody = agent.querySelector(".act-body")!;
   const body = replyBody.getBoundingClientRect();
   if (body.left <= column.left || !near(body.right, timeRight)) failures.push("Agent response uses the padded card");
@@ -149,7 +162,13 @@ async function run() {
       failures.push("Copy is hidden until hover or keyboard focus");
   }
   const otherTimes = () => [...scroller.querySelectorAll(".act-time")].filter(el => !el.closest(".act-msg:is(.k-user, .k-agent)"));
-  if (otherTimes().some(el => !near(el.getBoundingClientRect().right, timeRight))) failures.push("Notices and tools share a date alignment");
+  const timeFollowsLabel = (el: Element) => {
+    const label = el.previousElementSibling;
+    if (!label || label.matches(".grow, .act-copy")) return false;
+    const time = el.getBoundingClientRect(), before = label.getBoundingClientRect();
+    return time.top >= before.bottom || Math.abs(time.left - before.right) <= 12;
+  };
+  if (otherTimes().some(el => !timeFollowsLabel(el))) failures.push("Notices and tools keep time beside the label");
   for (const [message, original] of [[user, events[0].detail], [agent, events[1].detail]] as const) {
     message.querySelector<HTMLButtonElement>(".act-copy")?.click();
     await Promise.resolve();
@@ -325,7 +344,7 @@ async function run() {
     const after = header.getBoundingClientRect(), output = root.querySelector(".act-tool-events")?.getBoundingClientRect();
     if (header.getAttribute("aria-expanded") !== "true" || !output || output.top < after.bottom || Math.abs(after.top - before.top) > 1 || following())
       failures.push(`Tools did not expand below a stable heading (${before.top} → ${after.top})`);
-    if (otherTimes().some(el => !near(el.getBoundingClientRect().right, timeRight))) failures.push("Expanded tools share the date alignment");
+    if (otherTimes().some(el => !timeFollowsLabel(el))) failures.push("Expanded tools keep time beside the label");
     header.scrollIntoView({ block: "start", behavior: "instant" });
     await sleep(100);
   }

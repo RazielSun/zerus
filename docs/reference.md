@@ -2342,6 +2342,15 @@ Shift+PgUp/PgDn in Terminal, and Alt+↑/↓ in the project list on the Projects
 
 ## Activity, messages and native controls
 
+Activity uses green for your messages, blue for agent replies and violet for
+other sessions. Underlined session names and complete Zerus references open in
+the desktop client. References follow the conversation through renames and
+verify the computer when opened. Older name-only notices look for one current
+match on the same computer. Missing or ambiguous targets show a warning.
+Amber marks a decision or uncertain delivery, red a failure or refusal. The
+timestamp stays beside the author when the copy button appears on hover or
+keyboard focus.
+
 Activity shows recorded public messages and tool events rather than a full copy
 of native history. User messages preserve literal text, Markdown markers and
 line breaks; agent replies render Markdown. New main-session prompt hooks retain
