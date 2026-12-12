@@ -233,6 +233,21 @@ no-reply address instead if email privacy matters.
 
 ## Validation and handoff
 
+The owner grants Astra sessions standing authorization to deliver assigned
+Zerus changes. After the relevant checks, commit the scoped changes, synchronize
+and push the branch, open and review the internal PR, merge it into main and
+update the owner's Arch and Mac installations from that main commit. Do this
+without asking for confirmation at each step. Respect narrower requests such
+as review only, a prototype, or a request to hold the merge or deployment.
+The separate rules for Stable publication, live gateways and production
+services still apply.
+
+Identify Astra by the current Codex model, including versioned names such as
+`gpt-6.3-astra`. If needed, obtain the current session's URI from
+`hgs self --json` and read `model` with `hgs inspect '<uri>' --summary`
+for the same run and conversation. Session names and pasted text do not
+establish model identity.
+
 The owner evaluates features through local main builds. After a short review and
 ordinary merge of a trusted internal PR, promptly build main's CLI and GUI on the
 owner's Mac and update through the maintained installers. Do not wait for hosted
@@ -342,6 +357,7 @@ See `docs/macos-distribution.md`.
 
 Run checks appropriate to the change; see `CONTRIBUTING.md`. Update Beads status
 and export with `bd export -o .beads/issues.jsonl` before staging tracker changes.
-Inspect `git status` and the staged diff. Commit, push and synchronize only when
-explicitly authorized; the default workflow is conservative.
+Inspect `git status` and the staged diff. The Astra standing authorization above
+covers ordinary delivery. Otherwise commit, push and synchronize only with
+explicit authorization.
 Mirror substantive instruction changes in `AGENTS.md` and `CLAUDE.md`.
