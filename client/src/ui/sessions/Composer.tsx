@@ -393,12 +393,12 @@ export function Composer() {
       )}</Show>
       <div class="cmp-toolbar">
         <div class="cmp-toolbar-tools">
-          <Show when={!child() && !subagentOpen()}><QueuePanel /></Show>
           <AttachmentsChip canPick={input()} />
           <span class="cmp-files" hidden={!input()}>
             <button type="button" class="icon-btn cmp-attach cmp-reference" disabled={!v() || composer.locked()} aria-label={tr("Reference an existing file")}
               title={tr("Reference an existing file")} onClick={openReference}><Icon name="file-text" size={16} /></button>
           </span>
+          <Show when={!child() && !subagentOpen()}><QueuePanel /></Show>
           <VoiceToolbar voice={voice} />
           <button type="button" class="tchip icon" classList={{ accent: activityDetails() }} aria-pressed={activityDetails()}
             aria-label={tr("Detailed output")} title={tr("Detailed output")} onClick={() => setActivityDetails(!activityDetails())}>

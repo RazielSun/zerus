@@ -2642,6 +2642,10 @@ it("manages the selected Activity queue without borrowing the draft or counting 
   expect(chip.textContent).toBe("3");
   expect(chip.getAttribute("aria-label")).toBe("Queue (3)");
   expect(chip.querySelector("svg")).not.toBeNull();
+  const tools = host.querySelectorAll(".cmp-toolbar-tools button");
+  expect(tools[0]).toBe(host.querySelector(".cmp-attachments"));
+  expect(tools[1]).toBe(host.querySelector(".cmp-reference"));
+  expect(tools[2]).toBe(chip);
   expect(pop()).toBeNull();
   chip.click();
   expect(order()).toEqual(["First", "Second", "Third"]);
