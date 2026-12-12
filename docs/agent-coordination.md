@@ -137,9 +137,11 @@ a row and **Next** or **Previous** to browse 32 sessions at a time.
 Open **Details → Advisor** in the advisor session itself to see how many
 sessions use it. Choose **Replace…**, pick another saved session on the
 same computer and select **Review changes**. Check both names and the count,
-then select **Replace advisor**. All assignments change together. If the
-group changed since the review, a requester cannot be resolved or the new
-advisor would advise itself, all assignments stay as they were. Close and
+then select **Replace advisor**. The count includes saved sessions, even
+when paused or stopped. Archived or forgotten sessions keep their old
+settings and stay outside the count. All reviewed assignments change together.
+If the group changed since the review, a lookup fails or the new advisor
+would advise itself, all assignments stay as they were. Close and
 reopen the picker to review a changed group. Requests already sent stay
 with their original recipient. New consultations use the new advisor.
 
