@@ -1,6 +1,7 @@
 //! Advisor assignments keyed by durable requester session ID.
 use super::*;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::time::Duration;
 
@@ -12,6 +13,9 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS advisor_sessions (
     role INTEGER,
     binding TEXT
 ) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS advisor_users ON advisor_sessions(
+    json_extract(binding,'$.machine'), json_extract(binding,'$.advisor.session_id'), session_id
+) WHERE json_valid(binding);
 CREATE TABLE IF NOT EXISTS advisor_settings_events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     requester TEXT NOT NULL,
@@ -31,6 +35,42 @@ pub(crate) struct Store {
 pub(crate) struct Snapshot {
     pub binding: Option<String>,
     pub version: i64,
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct Usage {
+    pub count: usize,
+    pub revision: String,
+}
+
+pub(crate) struct Replacement {
+    pub binding: String,
+    pub journal_name: String,
+    pub conversation: String,
+    pub event: Value,
+}
+
+const USERS: &str = "FROM advisor_sessions WHERE json_valid(binding)
+    AND json_extract(binding,'$.machine')=?1 AND json_extract(binding,'$.advisor.session_id')=?2";
+
+// A count alone cannot detect one session leaving while another joins.
+// Stream the exact membership into the review token, including reassignments
+// to the same advisor. Never send the list of requesters to the renderer.
+fn usage(db: &Connection, machine: &str, advisor: &str) -> rusqlite::Result<Usage> {
+    let mut statement = db.prepare(&format!(
+        "SELECT session_id, json_extract(binding,'$.id') {USERS} ORDER BY session_id"
+    ))?;
+    let mut rows = statement.query(params![machine, advisor])?;
+    let mut hash = Sha256::new();
+    hash.update(machine);
+    hash.update(advisor);
+    let mut count = 0;
+    while let Some(row) = rows.next()? {
+        hash.update(row.get::<_, String>(0)?);
+        hash.update(row.get::<_, String>(1)?);
+        count += 1;
+    }
+    Ok(Usage { count, revision: format!("{:x}", hash.finalize()) })
 }
 
 fn private_file(path: &Path, create: bool) -> Result<Option<fs::File>> {
@@ -111,6 +151,12 @@ impl Store {
         conversation: &str, event: &Value) -> Result<()> {
         let db = self.db.as_mut().ok_or("Advisor settings are read-only.")?;
         let tx = db.transaction().map_err(|error| error.to_string())?;
+        Self::write(&tx, id, binding, journal_name, conversation, event)?;
+        tx.commit().map_err(|error| error.to_string())
+    }
+
+    fn write(tx: &Connection, id: &str, binding: Option<&str>, journal_name: &str,
+        conversation: &str, event: &Value) -> Result<()> {
         tx.execute("INSERT INTO advisor_sessions(session_id, binding) VALUES (?1, ?2)
             ON CONFLICT(session_id) DO UPDATE SET binding=excluded.binding",
             params![id, binding]).map_err(|error| error.to_string())?;
@@ -119,8 +165,49 @@ impl Store {
         tx.execute("INSERT INTO advisor_settings_events(requester,journal_name,conversation,event,projected)
             VALUES (?1,?2,?3,?4,?5)", params![id, journal_name, conversation, event.to_string(), conversation.is_empty()])
             .map_err(|error| error.to_string())?;
-        retire_projected(&tx, id).map_err(|error| error.to_string())?;
-        tx.commit().map_err(|error| error.to_string())
+        retire_projected(tx, id).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    pub(crate) fn usage(&self, machine: &str, advisor: &str) -> Result<Option<Usage>> {
+        let Some(db) = &self.db else { return Ok(None) };
+        Ok(Some(usage(db, machine, advisor).map_err(|e| e.to_string())?))
+    }
+
+    /// Validate the review and change the entire group in one transaction.
+    /// The ordinary Activity read projects each durable notice independently.
+    pub(crate) fn replace(&mut self, machine: &str, advisor: &str, revision: &str,
+        mut build: impl FnMut(&str, &str) -> Result<Replacement>) -> Result<usize> {
+        let db = self.db.as_mut().ok_or("Advisor settings are read-only.")?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let review = usage(&tx, machine, advisor).map_err(|e| e.to_string())?;
+        if review.count == 0 || review.revision != revision {
+            return Err("Advisor assignments changed. Review them again.".into());
+        }
+        let mut after = String::new();
+        let mut updated = 0;
+        {
+            let mut query = tx.prepare(&format!(
+                "SELECT session_id, binding {USERS} AND session_id>?3 ORDER BY session_id LIMIT 64"
+            )).map_err(|e| e.to_string())?;
+            while updated < review.count {
+                let page = query.query_map(params![machine, advisor, after], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                }).map_err(|e| e.to_string())?.collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(|e| e.to_string())?;
+                if page.is_empty() { return Err("Incomplete Advisor assignments.".into()); }
+                for (id, previous) in page {
+                    let change = build(&id, &previous)?;
+                    Self::write(&tx, &id, Some(&change.binding), &change.journal_name,
+                        &change.conversation, &change.event)?;
+                    after = id;
+                    updated += 1;
+                }
+            }
+        }
+        tx.commit().map_err(|error| error.to_string())?;
+        Ok(updated)
     }
 
     /// The setting and outbox entry are one commit. Projection can be retried
@@ -177,6 +264,46 @@ pub(super) fn decorate(rows: &mut [Value]) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn advisor_replacement_reviews_the_exact_set_and_commits_all_pages_and_notices_together() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut store = Store::open(fixture.path(), true).unwrap();
+        let data = |id: &str, advisor: &str| json!({
+            "id":id, "machine":"local", "advisor":{"session_id":advisor}
+        }).to_string();
+        for i in 0..70 {
+            let id = format!("requester-{i:02}");
+            store.set_binding(&id, Some(&data(&id, "old")), &id, "conv", &json!({})).unwrap();
+        }
+        store.set_binding("other", Some(&data("unrelated", "another")), "other", "", &json!({})).unwrap();
+        let review = store.usage("local", "old").unwrap().unwrap();
+        assert_eq!(review.count, 70);
+        assert_eq!(store.usage("remote", "old").unwrap().unwrap().count, 0);
+        store.set_binding("requester-00", Some(&data("reassigned", "old")), "first", "conv", &json!({})).unwrap();
+        assert!(store.replace("local", "old", &review.revision, |_, _| unreachable!()).is_err());
+        let current = store.usage("local", "old").unwrap().unwrap();
+        let change = |id: &str, _: &str| Ok(Replacement {
+            binding: data(id, "new"), journal_name: id.into(), conversation: "conv".into(),
+            event: json!({"change":"changed"}),
+        });
+        let before = store.snapshot("requester-00").unwrap();
+        let failed = store.replace("local", "old", &current.revision, |id, old| {
+            if id == "requester-69" { return Err("self".into()); }
+            change(id, old)
+        });
+        assert_eq!(failed.unwrap_err(), "self");
+        assert_eq!(store.snapshot("requester-00").unwrap().version, before.version);
+        assert_eq!(store.replace("local", "old", &current.revision, change).unwrap(), 70);
+        assert!(store.snapshot("requester-00").unwrap().version > before.version);
+        assert_eq!(store.usage("local", "new").unwrap().unwrap().count, 70);
+        assert_eq!(store.binding("other").unwrap().unwrap(), data("unrelated", "another"));
+        assert!(store.replace("local", "old", &current.revision, change).is_err());
+        let notices: usize = store.db.as_ref().unwrap().query_row(
+            "SELECT count(*) FROM advisor_settings_events WHERE projected=0 AND json_extract(event,'$.change')='changed'",
+            [], |row| row.get(0)).unwrap();
+        assert_eq!(notices, 70);
+    }
 
     #[test]
     fn advisor_store_accepts_a_state_alias_and_refuses_a_database_symlink() {

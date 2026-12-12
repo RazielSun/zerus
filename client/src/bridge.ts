@@ -437,9 +437,12 @@ export interface AdvisorBinding {
   advisor: AdvisorIdentity;
 }
 
-export async function advisorBinding(computer: string, requester: string): Promise<{ binding: AdvisorBinding | null }> {
+export interface AdvisorUsage { count: number; revision: string }
+export interface AdvisorSettings { binding: AdvisorBinding | null; usage?: AdvisorUsage | null }
+
+export async function advisorBinding(computer: string, requester: string): Promise<AdvisorSettings> {
   if (!inTauri()) return { binding: null };
-  return invoke<{ binding: AdvisorBinding | null }>("advisor_binding", { computer, requester });
+  return invoke<AdvisorSettings>("advisor_binding", { computer, requester });
 }
 
 /** One open wait of a waiter: the in-flight consultation evidence. */
@@ -495,6 +498,11 @@ export async function advisorConsulting(
 export async function selectAdvisor(computer: string, requester: string, reference: string): Promise<void> {
   if (!inTauri()) throw "Actions need the desktop app.";
   await invoke<void>("select_advisor", { computer, requester, reference });
+}
+
+export async function replaceAdvisor(computer: string, advisor: string, reference: string, revision: string): Promise<number> {
+  if (!inTauri()) throw "Actions need the desktop app.";
+  return invoke<number>("replace_advisor", { computer, advisor, reference, revision });
 }
 
 export async function clearAdvisor(computer: string, requester: string): Promise<void> {

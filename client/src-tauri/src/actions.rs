@@ -2405,6 +2405,22 @@ pub async fn select_advisor(
     ).await.map(|_| ())
 }
 
+/// Change the reviewed set of assignments on the advisor's own computer.
+#[tauri::command]
+pub async fn replace_advisor(
+    computer: String,
+    advisor: String,
+    reference: String,
+    revision: String,
+) -> Result<usize, String> {
+    let response = advisor_call(
+        &computer,
+        serde_json::json!({"op":"replace", "advisor":advisor, "reference":reference, "revision":revision}),
+    ).await?;
+    response["replaced"].as_u64().and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(|| "The advisor replacement result is unknown.".to_owned())
+}
+
 /// Clear one saved session's advisor assignment.
 #[tauri::command]
 pub async fn clear_advisor(computer: String, requester: String) -> Result<(), String> {

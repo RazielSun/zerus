@@ -2466,6 +2466,23 @@ class AdvisorSettings(Fixture):
         self.assertIsNone(setting("status", requester=one)["binding"])
         self.assertEqual(setting("status", requester=two)["binding"], second)
 
+        review = setting("status", requester=advisor_b)["usage"]
+        self.assertEqual(review["count"], 1)
+        setting("select", requester=one, reference=advisor_b)
+        self.assertIn("assignments changed", setting("replace", advisor=advisor_b,
+                      reference=advisor_a, revision=review["revision"], ok=False))
+        self.assertEqual(setting("status", requester=two)["binding"], second)
+        current = setting("status", requester=advisor_b)["usage"]
+        self.assertEqual(current["count"], 2)
+        result = setting("replace", advisor=advisor_b, reference=advisor_a, revision=current["revision"])
+        self.assertEqual(result["replaced"], 2)
+        self.assertEqual(setting("status", requester=advisor_b)["usage"]["count"], 0)
+        self.assertEqual(setting("status", requester=advisor_a)["usage"]["count"], 2)
+        for requester in (one, two):
+            assigned = setting("status", requester=requester)["binding"]
+            self.assertEqual(assigned["advisor"]["session_id"], advisor_a)
+            self.assertNotIn(assigned["id"], (first["id"], second["id"]))
+
 
 class AdvisorConsultation(DeliveryFixture):
     # Native hook admission recognizes the original Codex process by argv.

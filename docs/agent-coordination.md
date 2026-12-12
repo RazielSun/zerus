@@ -128,6 +128,21 @@ has an advisor. Activity in an established conversation shows assignment,
 replacement and removal as Zerus notices. Retries reuse the same version and
 notice. Activity also retries a projection held up by a busy journal.
 
+Hover over the Advisor icon to see the advisor's session name. Click the
+icon to open that session and highlight its row, expanding collapsed groups.
+The session picker shows the agent, title, full name and status. Search by
+name, title or ID. Exact matches come first. Use the arrow keys to select
+a row and **Next** or **Previous** to browse 32 sessions at a time.
+
+Open **Details → Advisor** in the advisor session itself to see how many
+sessions use it. Choose **Replace…**, pick another saved session on the
+same computer and select **Review changes**. Check both names and the count,
+then select **Replace advisor**. All assignments change together. If the
+group changed since the review, a requester cannot be resolved or the new
+advisor would advise itself, all assignments stay as they were. Close and
+reopen the picker to review a changed group. Requests already sent stay
+with their original recipient. New consultations use the new advisor.
+
 The requester can read its assignment with `hgs task advisor-binding --json`
 and `{"op":"status"}` on stdin. The start acknowledgement for a managed task
 supplies conditional Advisor instructions when the requester has a binding.
