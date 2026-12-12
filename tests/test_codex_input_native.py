@@ -1082,6 +1082,10 @@ class NativeCodexStartup(StartupFixture):
     def test_ctrl_c_after_first_message_archives_the_same_conversation(self):
         self.launch()
         self.deliver_first()
+        # Stop arrives before the TUI settles. Ctrl+C during the turn can
+        # interrupt it instead of closing the idle composer.
+        self.until('Codex must finish the turn and return to the composer',
+                   lambda: 'Ask Codex' in self.screen().partition('Worked for')[2])
         original = self.binding(self.name)
         row = self.exit_with_ctrl_c()
         self.assertEqual(row['conversation_id'], original['conversation_id'])
