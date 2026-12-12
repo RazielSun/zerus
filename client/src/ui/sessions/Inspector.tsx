@@ -15,7 +15,7 @@ import { taskProject } from "../../store/taskContext";
 import "../styles/tasks.css";
 import { object, text } from "../screens/tasks-ui";
 import { homeShort, sessionAccount, sessionGoal, sessionPlan, usageRows } from "./inspector-data";
-import { advisorFieldOf, advisorOverdue, advisorStateLabel, type AdvisorField } from "./advisor-view";
+import { advisorAvailability, advisorFieldOf, advisorOverdue, advisorStateLabel, type AdvisorField } from "./advisor-view";
 import { AdvisorPicker, usageLabel } from "./AdvisorPicker";
 import { showInSessionList } from "./ShowInList";
 import { machineCards } from "../../store/machines";
@@ -207,7 +207,7 @@ function Details() {
   const advisorRead = () => {
     const answer = advisorSettings.latest;
     const scope = advisorScope();
-    if (answer?.scope.requester === scope?.requester && answer?.scope.computer === scope?.computer) return answer?.data;
+    if (scope?.online && answer?.scope === scope) return answer.data;
   };
   // The bounded open-wait journal read. A failed read is distinct from an
   // empty journal: the field then never claims the absence of a wait.
@@ -228,6 +228,24 @@ function Details() {
     if (scope?.online) void refetchAdvisor();
     if (scope?.online && scope.run && scope.conversation) void refetch();
   }, { defer: true }));
+  // Use the exact catalog identity for the first paint. A selected-session
+  // read supersedes it, including an explicit removal. Only that read may
+  // enable actions or supply evidence for a consultation.
+  const advisorRow = createMemo(() => {
+    const scope = advisorScope();
+    if (!scope?.online) return;
+    const read = advisorRead();
+    const id = read ? read.binding?.advisor.session_id : scope.bindingId && s().advisorSessionId;
+    const conversation = read ? read.binding?.advisor.conversation : s().advisorConversation;
+    if (!id || conversation === undefined) return;
+    const key = sessionRowId().get(`${scope.computer}\n${id}\n${conversation}`);
+    const row = key ? catalog.rows[key] : undefined;
+    if (row && !row.archiveId && row.state !== "archived") return row;
+  });
+  const advisorIdentity = createMemo(() => {
+    const row = advisorRow(), saved = advisorRead()?.binding?.advisor;
+    return row ? { name: row.name, agent: row.cmd, account: row.accountId || saved?.account || "" } : saved;
+  });
   const advisor = createMemo<AdvisorField | undefined>(() => {
     const scope = advisorScope();
     if (!scope?.online) return undefined;
@@ -236,20 +254,12 @@ function Details() {
     const binding = read.binding;
     if (binding === undefined) return undefined;
     if (binding === null) return { state: "none" };
-    // The live view is the catalog row of the exact durable session ID and its
-    // bound conversation: one map read through the catalog's durable-identity
-    // index, never a catalog scan — it follows a rename but never resolves a
-    // changed conversation under the same ID. No row: the binding no longer
-    // resolves to a saved session.
-    const rowId = sessionRowId().get(
-      `${scope.computer}\n${binding.advisor.session_id}\n${binding.advisor.conversation}`,
-    );
-    const row = rowId === undefined ? undefined : catalog.rows[rowId];
+    const row = advisorRow();
     if (!row) return advisorFieldOf(binding, null, now());
     const result = advisorWaits.latest;
     const journal = result?.scope === scope ? result : undefined;
     return advisorFieldOf(binding, {
-      identity: { name: row.name, agent: row.cmd, account: row.accountId || "" },
+      identity: advisorIdentity()!,
       processState: row.processState,
       activity: row.activity,
       run: row.runId || "",
@@ -278,7 +288,20 @@ function Details() {
     if (picker && (scope?.requester !== picker.requester || scope.computer !== picker.computer || !scope.online))
       setAdvisorPicker(undefined);
   });
-  const advisorName = () => advisor()?.identity?.name ?? tr(advisor() ? "none" : "Not reported");
+  const loadingAdvisor = () => advisorScope()?.online && !advisorRead() && advisorSettings.loading;
+  const hasAdvisor = () => !!advisorIdentity() || (!!loadingAdvisor() && !!advisorScope()?.bindingId);
+  const advisorStatus = () => {
+    const field = advisor(), row = advisorRow();
+    if (field?.identity) return advisorStateLabel(field.state);
+    if (row) return advisorStateLabel(advisorAvailability(row));
+  };
+  const advisorName = () => {
+    const identity = advisorIdentity();
+    if (identity) return identity.name;
+    if (loadingAdvisor() && hasAdvisor()) return "";
+    return tr(advisor() || loadingAdvisor() ? "none" : "Not reported");
+  };
+  const advisorUsage = () => advisorRead()?.usage?.count || 0;
   // The manual continuation path: cancel the exact overdue open wait. The
   // deliberate owner operation changes only that dependency; the journal is
   // refetched so the field never replays a cancelled wait.
@@ -304,10 +327,10 @@ function Details() {
   // recorded account string alone.
   const advisorAccount = createMemo(() => {
     const scope = advisorScope();
-    const binding = advisorRead()?.binding;
-    if (!scope?.online || !binding) return undefined;
+    const identity = advisorIdentity();
+    if (!scope?.online || !identity) return undefined;
     return sessionAccount(
-      { computer: scope.computer, cmd: binding.advisor.agent, accountProvider: binding.advisor.agent, accountId: binding.advisor.account },
+      { computer: scope.computer, cmd: identity.agent, accountProvider: identity.agent, accountId: identity.account },
       accountsPage(),
     );
   });
@@ -319,39 +342,54 @@ function Details() {
   return <div class="insp-body"><Card id="details-id" title={tr(identity().title)}><Row icon="key-round" mono title={tr(identity().title)} copy={identity().value || undefined} copyName={tr("Copy %1: %2", tr(identity().title), identity().value)} onCopy={() => void copyIdentity(snapshotOf(s()), details())}>{value(identity().value)}</Row></Card>
     <Card id="details-session" title={tr("Session")}><Row icon="message-square" label={tr("name")} mono title={s().name} copy={s().name}>{s().name}</Row><Row icon="monitor" label={tr("machine")} copy={s().machine}>{s().machine}</Row><Row icon="folder" label={tr("directory")} mono title={s().cwdPath} copy={s().cwdPath}>{value(s().cwdPath)}</Row><Row icon="git-branch" label={tr("branch")} copy={s().branch}>{value(s().branch)}</Row><Row icon="layers" label={tr("project")} copy={grouping().headers.find((p) => p.id === groupOf(s().key))?.name}>{grouping().headers.find((p) => p.id === groupOf(s().key))?.name ?? tr("Not reported")}</Row><Row icon="clock" label={tr("last event")}>{s().updatedAt ? eventTimeOf(new Date(s().updatedAt! * 1000)) : tr("Not reported")}</Row><Show when={s().state !== "archived"}><KeepWarmRow session={s()} inspected={raw()} online={!computerOffline(s().computer)} /></Show></Card>
     <Card id="details-account" title={tr("Account")}><Row icon="user-round-cog" label={tr("account")} title={profileId() ? tr("Profile %1", profileId()) : undefined} copy={accountCopy()} tail={<Show when={account().tag}><span class="acct-pid tabular" title={tr("Profile %1", profileId())}>{account().tag}</span></Show>}>{accountText()}</Row><Row icon="hard-drive" label={tr("agent home")} mono title={home() || undefined} copy={home() || undefined}>{value(homeShort(home()))}</Row><Row icon="sparkles" label={tr("model")} copy={s().model || undefined}>{value(s().model)} {s().effort}</Row></Card>
-    <Card id="details-advisor" title={tr("Advisor")} aside={
-      <Show when={advisor()?.identity}><span class="muted">{advisorStateLabel(advisor()!.state)}</span></Show>
-    }>
-      <Row icon="bot" mono={!!advisor()?.identity} tail={<>
-        <Show when={advisor()?.key}>{(key) => (
-          <button type="button" class="icon-btn small" title={tr("Open the advisor session")}
-            aria-label={tr("Open the advisor session")}
-            onClick={() => { setSubagentOpen(undefined); setSelectedKey(key()); setDetailTab("activity"); showInSessionList(); }}>
+    <Card id="details-advisor" class="advisor-card" title={tr("Advisor")} aside={<>
+      <Show when={advisorStatus()}>{status => <span class="muted ell" title={status()}>{status()}</span>}</Show>
+      <Show when={advisorUsage()}>
+        <div class="advisor-usage" classList={{ paired: hasAdvisor() }}>
+          <span class="advisor-usage-label ell">{usageLabel(advisorUsage())}</span>
+          <button type="button" class="btn small" aria-haspopup="dialog" onClick={replace}
+            aria-label={tr("Replace advisor")} title={tr("Replace advisor") + " (" + usageLabel(advisorUsage()) + ")"}>
+            <span class="advisor-usage-count tabular"><Icon name="users" size={13} />{advisorUsage()}</span>
+            <span class="advisor-replace">{tr("Replace…")}</span>
+          </button>
+        </div>
+      </Show>
+    </>}>
+      <Row icon="bot" mono={hasAdvisor()} tail={
+        <Show when={hasAdvisor()}>
+          <button type="button" class="icon-btn small advisor-action" title={tr("Open the advisor session")}
+            aria-label={tr("Open the advisor session")} disabled={!advisor()?.key}
+            onClick={() => {
+              const key = advisor()?.key;
+              if (!key) return;
+              setSubagentOpen(undefined); setSelectedKey(key); setDetailTab("activity"); showInSessionList();
+            }}>
             <Icon name="external-link" size={14} />
           </button>
-        )}</Show>
-        <Show when={advisor()?.reference}>{(reference) => (
-          <button type="button" class="icon-btn small" title={tr("Copy advisor reference")}
-            aria-label={tr("Copy advisor reference")} onClick={() => void copyValue(reference())}>
+          <button type="button" class="icon-btn small advisor-action" title={tr("Copy advisor reference")}
+            aria-label={tr("Copy advisor reference")} disabled={!advisor()?.reference}
+            onClick={() => { const reference = advisor()?.reference; if (reference) void copyValue(reference); }}>
             <Icon name="copy" size={14} />
           </button>
-        )}</Show>
-      </>}>
-        <Show when={advisorScope()?.online && advisorRead()} fallback={advisorName()}>
-          <button type="button" class="link advisor-value" aria-haspopup="dialog"
-            title={advisor()?.identity?.name || tr("Choose an advisor")} onClick={openAdvisorPicker}>
-            <span class="ell">{advisorName()}</span><Icon name="chevron-down" size={13} />
-          </button>
         </Show>
+      }>
+        <button type="button" class="link advisor-value" aria-haspopup="dialog"
+          disabled={!advisorRead()} aria-busy={loadingAdvisor() || undefined}
+          title={advisorIdentity()?.name || tr("Choose an advisor")} onClick={openAdvisorPicker}>
+          <span class="ell" classList={{ "advisor-placeholder": !advisorName() }}>{advisorName()}</span>
+          <Icon name="chevron-down" size={13} />
+        </button>
       </Row>
-      <Show when={advisor()}>
-        <Show when={advisor()!.identity}>
-          <Row icon="cpu" label={tr("agent")} copy={advisor()!.identity?.agent}>{value(advisor()!.identity?.agent)}</Row>
-          <Row icon="user-round-cog" label={tr("account")} copy={advisorAccount()?.account?.usage.identity.email || advisorAccount()?.account?.label || advisor()!.identity?.account}
+      <div class="advisor-meta" classList={{ expanded: hasAdvisor() }} inert={!hasAdvisor()}>
+        <div>
+          <Row icon="cpu" label={tr("agent")} copy={advisorIdentity()?.agent}>{advisorIdentity()?.agent || ""}</Row>
+          <Row icon="user-round-cog" label={tr("account")} copy={advisorAccount()?.account?.usage.identity.email || advisorAccount()?.account?.label || advisorIdentity()?.account}
             tail={<Show when={advisorAccount()?.tag}><span class="acct-pid tabular" title={advisorAccount()?.profile?.id ? tr("Profile %1", advisorAccount()!.profile!.id) : undefined}>{advisorAccount()!.tag}</span></Show>}>
-            {advisorAccountText() || value(advisor()!.identity?.account)}
+            {advisorAccountText() || advisorIdentity()?.account || (advisorRead()?.binding ? tr("Not reported") : "")}
           </Row>
-        </Show>
+        </div>
+      </div>
+      <Show when={advisor()}>
         <Show when={advisor()!.openWait && advisor()!.state !== "consulting"}>
           <div class="hint">{advisor()!.openWait!.overdue || advisorOverdue(advisor()!.openWait!, now())
             ? tr("The advisor's open wait is past its deadline; the manual continuation path applies.")
@@ -363,12 +401,6 @@ function Details() {
         <Show when={advisor()!.waitsFailed && !advisor()!.openWait}>
           <div class="hint">{tr("The open-wait journal could not be read; this field shows the live advisor alone.")}</div>
         </Show>
-      </Show>
-      <Show when={advisorRead()?.usage?.count}>
-        <div class="advisor-usage">
-          <span>{usageLabel(advisorRead()?.usage?.count ?? 0)}</span>
-          <button type="button" class="btn small" aria-haspopup="dialog" onClick={replace}>{tr("Replace…")}</button>
-        </div>
       </Show>
       <Show when={advisorPicker()} keyed>{(scope) => (
         <AdvisorPicker computer={scope.computer} requester={scope.requester} assigned={scope.assigned}

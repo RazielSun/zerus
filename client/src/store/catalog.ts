@@ -218,6 +218,8 @@ export function toSession(computer: ComputerId, key: string, v: ViewRow, marks: 
     notificationRevision: typeof v.notification_revision === "number" ? v.notification_revision : undefined,
     keepWarm: keepWarmOf(v.keep_warm),
     advisorBindingId: optional(v.advisor_binding_id),
+    advisorSessionId: optional(v.advisor_session_id),
+    advisorConversation: v.advisor_conversation,
     questionRouting: questionRoutingOf(v.question_routing),
   };
   return Object.assign(base, marks.overlay(base));

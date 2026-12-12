@@ -288,8 +288,12 @@ async function details(host: HTMLElement) {
     name: view(4).name, session_id: advisorSession, agent: "codex", account: "example",
     run: "run-4", conversation: "conversation-4", reference: "",
   } };
-  const row = { ...view(2), session_id: sessionId, advisor_binding_id: binding.id };
+  const row = { ...view(2), session_id: sessionId, advisor_binding_id: binding.id,
+    advisor_session_id: advisorSession, advisor_conversation: binding.advisor.conversation };
+  const other = { ...view(5), session_id: "01865099-ed2f-4dee-bf28-859b72b329b1", advisor_binding_id: "other",
+    advisor_session_id: advisorSession, advisor_conversation: binding.advisor.conversation };
   applyBatch(batchOf({ upserts: [{ computer: "", key, row },
+    { computer: "", key: "run:run-5", row: other },
     { computer: "", key: "run:run-4", row: view(4, { session_id: advisorSession }) }] }));
   setSelectedKey(`\n${key}`);
   setInspectorTab("details");
@@ -298,6 +302,13 @@ async function details(host: HTMLElement) {
   await frame(); await frame();
   const card = host.querySelector("#icard-details-session");
   check(!!card, "Details was hidden by its initial Advisor read");
+  const field = () => host.querySelector<HTMLButtonElement>(".advisor-value");
+  const height = () => host.querySelector("#icard-details-advisor")!.getBoundingClientRect().height;
+  const initialHeight = height(), initialButton = field();
+  const fieldWidth = () => field()?.getBoundingClientRect().width;
+  const initialWidth = fieldWidth();
+  check(initialButton?.textContent?.includes(binding.advisor.name), "cold Advisor selection flashed a placeholder");
+  check(initialButton?.disabled, "the preview enabled editing before verification");
   const originalReply = replyAdvisor;
   originalReply?.({ binding });
   await frame(); await frame();
@@ -307,6 +318,56 @@ async function details(host: HTMLElement) {
   const settled = host.querySelector("#icard-details-session");
   check(!!settled, "Details did not open after the read");
   check(host.querySelector(".advisor-value")?.textContent?.includes(binding.advisor.name), "Details did not show the resolved Advisor");
+  const assignedHeight = height();
+  check(initialHeight === assignedHeight, `Advisor grew after the binding read (${initialHeight} to ${assignedHeight})`);
+  check(fieldWidth() === initialWidth && !field()?.disabled, "Advisor changed width when actions became available");
+  setSelectedKey("\nrun:run-5");
+  await frame();
+  const late = replyAdvisor;
+  check(field() === initialButton && field()?.textContent?.includes(binding.advisor.name) && height() === assignedHeight,
+    "switching requesters briefly dropped the shared Advisor");
+  check(field()?.disabled, "previous session's settings were reused while switching");
+  setSelectedKey("\nrun:run-4");
+  await frame();
+  const unassigned = field();
+  check(unassigned?.textContent?.includes("none"), "unset Advisor flashed Not reported");
+  late?.({ binding });
+  await frame();
+  check(field() === unassigned && !field()?.textContent?.includes(binding.advisor.name), "late response crossed sessions");
+  await sleep(350);
+  const unsetHeight = height();
+  replyAdvisor?.({ binding: null, usage: { count: 2, revision: "two" } });
+  replyWaits?.();
+  await frame(); await frame();
+  check(height() === unsetHeight && field() === unassigned,
+    `usage read changed the Advisor field (${unsetHeight} to ${height()})`);
+  setSelectedKey(`\n${key}`);
+  await frame();
+  check(field()?.textContent?.includes(binding.advisor.name), "returning to a session lost its Advisor");
+  replyAdvisor?.({ binding });
+  replyWaits?.();
+  await sleep(350);
+
+  // An older host has no join keys. Reserve the assigned layout while its
+  // details load. A new conversation under the same ID is also not a match.
+  for (const identity of [{}, { advisor_session_id: advisorSession, advisor_conversation: "older" }]) {
+    applyBatch(batchOf({ upserts: [{ computer: "", key: "run:run-5",
+      row: view(5, { session_id: other.session_id, advisor_binding_id: other.advisor_binding_id, ...identity }) }] }));
+    setSelectedKey("\nrun:run-5");
+    await frame();
+    check(field()?.disabled && !field()?.textContent && height() === assignedHeight,
+      "an unverified target showed another session's name or collapsed the assigned layout");
+    replyAdvisor?.({ binding: { ...binding, id: other.advisor_binding_id } });
+    replyWaits?.();
+    await frame(); await frame();
+    check(field()?.textContent?.includes(binding.advisor.name) && height() === assignedHeight,
+      "delayed Advisor details did not fill the reserved space");
+    setSelectedKey(`\n${key}`);
+    await frame();
+    replyAdvisor?.({ binding });
+    replyWaits?.();
+    await frame();
+  }
 
   applyBatch(batchOf({ upserts: [{ computer: "", key, row: { ...row, advisor_binding_id: "binding-next" } }] }));
   await frame(); await frame();
