@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Icon } from "../lib/icons";
+import { DraftImage } from "./ImageFrame";
 import { composer } from "../../store/composer";
 import { inTauri } from "../../bridge";
 import type { AttachmentView } from "../../types";
@@ -115,9 +116,9 @@ export function AttachmentsChip(props: { canPick: boolean }) {
                   if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); remove(i()); }
                   if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openFile(i()); }
                 }}>
-                <span class="att-thumb" classList={{ file: !image(a()) }}>
-                  <Show when={image(a())} fallback={<Icon name="file-text" size={16} />}><img src={src(a())} alt="" /></Show>
-                </span>
+                <Show when={image(a())} fallback={<span class="att-thumb file"><Icon name="file-text" size={16} /></span>}>
+                  <DraftImage url={src(a())} />
+                </Show>
                 <span class="att-text"><span class="ell"><span class="att-ref">{reference}</span> {a().name}</span><span class="dim tabular">{kib(a().bytes)}</span></span>
                 <button type="button" class="icon-btn small att-remove" aria-label={tr("Remove attachment %1", a().name)} title={tr("Remove")} disabled={composer.locked()}
                   onClick={(e) => { e.stopPropagation(); remove(i()); }}><Icon name="x" size={13} /></button>
@@ -131,7 +132,7 @@ export function AttachmentsChip(props: { canPick: boolean }) {
           <Show when={!items().length && !composer.view()?.removed}><div class="dim att-empty">{tr("No attachments.")}</div></Show>
           <Show when={current()}>{(a) => (
             <div class="att-preview" aria-hidden="true">
-              <Show when={image(a())} fallback={<pre class="mono">{a().excerpt ?? ""}</pre>}><img src={src(a())} alt="" /></Show>
+              <Show when={image(a())} fallback={<pre class="mono">{a().excerpt ?? ""}</pre>}><DraftImage url={src(a())} /></Show>
               <div class="att-preview-cap"><span class="ell">{a().name}</span><span class="dim tabular">{kib(a().bytes)}</span></div>
             </div>
           )}</Show>

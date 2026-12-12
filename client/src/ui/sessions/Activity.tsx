@@ -16,7 +16,8 @@ import { searchPreview, clearSearchPreview } from "../../store/searchSelection";
 import { SearchHighlight } from "./SearchHighlight";
 import { For, Show, batch, createContext, createEffect, createMemo, createSignal, createUniqueId, on, onCleanup, onMount, untrack, useContext, type JSX } from "solid-js";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { createImageHandoff, fittedImage } from "./attachment-image";
+import { createImageHandoff } from "./attachment-image";
+import { ImageFrame } from "./ImageFrame";
 import { attachmentFetch, attachmentMedia, attachmentOpen, attachmentPin, attachmentUnpin, copyVerbatim, inTauri } from "../../bridge";
 import { posterUrl, visiblePoster } from "./video-poster";
 import { createVirtualizer, elementScroll, type Range } from "@tanstack/solid-virtual";
@@ -480,24 +481,24 @@ function AttachmentCard(props: { file: ItemAttachment; scope?: AttachmentScope }
   createEffect(on([target, remote], ([, state]) => {
     handoff.remote(state?.kind === "ready" ? state.url : undefined);
   }));
-  const size = () => {
-    const state = remote();
-    return props.file.image_size ?? (state?.kind === "ready" ? state.fetched.image_size ?? undefined : undefined);
-  };
+  const loading = () => !!handoff.url() || (!!localPath() && !handoff.localSource())
+    || (!!target() && remote()?.kind !== "failed");
   const thumbnailError = (url: string, image: HTMLImageElement) => {
     if (!handoff.broken(url, () => image.isConnected)) return;
     const now = target(), state = remote();
     if (now && state?.kind === "ready" && state.url === url) previews.failed(now.computer, now.ref, receiptGeneration());
   };
   const image = (source: string) => <img src={source}
-    style={{ ...fittedImage(size()), display: handoff.url() === source ? undefined : "none" }} alt=""
+    style={{ display: handoff.visible() === source ? undefined : "none" }} alt=""
     onLoad={(event) => handoff.loaded(source, () => event.currentTarget.isConnected)}
     onError={(event) => thumbnailError(source, event.currentTarget)} />;
   return <button type="button" class="att-card" aria-disabled={!target()} tabindex={target() ? 0 : -1}
     title={target() ? props.file.caption : tr("Attachment: %1", props.file.name)} onClick={() => { const now=target(); if(now) void openAttachment(now.computer,now.ref); }}>
     <Show when={props.file.image}>
-      <span class="att-thumb"><Show when={handoff.localSource()} keyed>{(source) => image(source)}</Show>
-        <Show when={handoff.remoteSource()} keyed>{(source) => image(source.url)}</Show></span>
+      <ImageFrame ready={!!handoff.visible()} loading={loading()}>
+        <Show when={handoff.localSource()} keyed>{(source) => image(source)}</Show>
+        <Show when={handoff.remoteSource()} keyed>{(source) => image(source.url)}</Show>
+      </ImageFrame>
     </Show>
     <span class="att-caption">{props.file.caption}</span>
     <span class="dim">{props.file.meta}</span>
