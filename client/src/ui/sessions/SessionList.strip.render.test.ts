@@ -33,6 +33,7 @@ import { menu, selectedKey, setMenu, setPage, setPeek, setSelectedKey, setStripM
 import { dragItem, setDragItem } from "./organize";
 import { receive } from "../../store/session";
 import { advisorBinding, moveToProject } from "../../bridge";
+import { listReveal, listRevealPulse } from "../../store/listReveal";
 
 const KEY = "\nrun:tile";
 let dispose: (() => void) | undefined;
@@ -101,8 +102,12 @@ it.each(["regular", "compact", "strip"] as const)("opens the exact Advisor from 
   const badge = host.querySelector<HTMLButtonElement>("button.sc-advisor")!;
   expect(badge.parentElement?.closest("button")).toBeNull();
   expect(advisorBinding).not.toHaveBeenCalled();
+  badge.dispatchEvent(new Event("pointerenter"));
+  await vi.waitFor(() => expect(badge.title).toContain("codex/fixture/advisor"));
+  vi.mocked(advisorBinding).mockClear();
   badge.click();
   await vi.waitFor(() => expect(selectedKey()).toBe("\nrun:advisor"));
+  expect((listReveal() ?? listRevealPulse())?.row).toBe("\nrun:advisor");
   expect(advisorBinding).toHaveBeenCalledExactlyOnceWith("", requester);
 });
 

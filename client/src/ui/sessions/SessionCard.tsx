@@ -1,4 +1,5 @@
 import { statusMotion } from "./row-motion";
+import { advisorBinding, type AdvisorBinding } from "../../bridge";
 import { TeamStrip } from "./TeamStrip";
 import type { TeamSummary } from "../../store/teams";
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
@@ -7,7 +8,7 @@ import { FavoriteMark } from "./FavoriteMark";
 import { tr, trNoop } from "../../i18n";
 import { AGENT_LABEL, Icon } from "../lib/icons";
 import { terminal } from "../../store/terminal";
-import { catalog, computerConnected, computerFresh, computerOffline } from "../../store/catalog";
+import { catalog, computerConnected, computerFresh, computerOffline, sessionRowId } from "../../store/catalog";
 import { quietAttention, visibleUnreadReply } from "../../store/attention";
 import { optionalQuestionCount, optionalQuestionCountText } from "./optional-questions";
 import { now } from "../../store/ui";
@@ -192,10 +193,34 @@ export function SupervisedMark(props: { session: Session }) {
 }
 
 export function AdvisorMark(props: { session: Session; onOpen?: (session: Session) => void }) {
+  // Only resolve on demand, once per mounted badge and binding. Follow a
+  // rename by durable identity and conversation, never by display name.
+  const [resolved, setResolved] = createSignal<AdvisorBinding>();
+  let loading = false;
+  const resolve = async () => {
+    const { computer, sessionId, advisorBindingId } = props.session;
+    if (loading || !sessionId || !advisorBindingId || resolved()?.id === advisorBindingId) return;
+    loading = true;
+    try {
+      const { binding } = await advisorBinding(computer, sessionId);
+      if (binding?.id === advisorBindingId) setResolved(binding);
+    } catch { /* The generic action remains available. */ }
+    finally { loading = false; }
+  };
+  const tooltip = () => {
+    const binding = resolved();
+    if (binding && binding.id === props.session.advisorBindingId) {
+      const advisor = binding.advisor;
+      const key = sessionRowId().get(`${props.session.computer}\n${advisor.session_id}\n${advisor.conversation}`);
+      const row = key && catalog.rows[key];
+      if (row && row.state !== "archived") return tr("Open advisor %1", row.name);
+    }
+    return tr("Open the advisor session");
+  };
   return (
     <Show when={props.session.advisorBindingId}>
       <button type="button" class="sc-advisor accent" aria-label={tr("Open the advisor session")}
-        title={tr("Open the advisor session")} disabled={!props.onOpen}
+        title={tooltip()} disabled={!props.onOpen} onPointerEnter={resolve} onFocus={resolve}
         onPointerDown={(event) => event.stopPropagation()}
         onDblClick={(event) => event.stopPropagation()}
         onDragStart={(event) => { event.preventDefault(); event.stopPropagation(); }}

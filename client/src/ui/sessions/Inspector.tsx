@@ -16,7 +16,8 @@ import "../styles/tasks.css";
 import { object, text } from "../screens/tasks-ui";
 import { homeShort, sessionAccount, sessionGoal, sessionPlan, usageRows } from "./inspector-data";
 import { advisorFieldOf, advisorOverdue, advisorStateLabel, type AdvisorField } from "./advisor-view";
-import { AdvisorPicker } from "./AdvisorPicker";
+import { AdvisorPicker, usageLabel } from "./AdvisorPicker";
+import { showInSessionList } from "./ShowInList";
 import { machineCards } from "../../store/machines";
 import { filterFolder, clearFolderFilter } from "../../store/folderFilter";
 import { of, sameKey, native } from "./paths";
@@ -223,6 +224,8 @@ function Details() {
   const waitTick = useNow(30_000);
   createEffect(on(waitTick, () => {
     const scope = advisorScope();
+    // Another session can start or stop using this one as its advisor.
+    if (scope?.online) void refetchAdvisor();
     if (scope?.online && scope.run && scope.conversation) void refetch();
   }, { defer: true }));
   const advisor = createMemo<AdvisorField | undefined>(() => {
@@ -256,13 +259,25 @@ function Details() {
     }, now());
   });
   const [advisorPicker, setAdvisorPicker] = createSignal<{
-    computer: string; requester: string; assigned: boolean;
+    computer: string; requester: string; assigned: boolean; current?: string;
+    replacement?: bridge.AdvisorUsage & { name: string };
   }>();
   const openAdvisorPicker = () => {
     const scope = advisorScope();
     const data = advisorRead();
-    if (scope?.online && data) setAdvisorPicker({ ...scope, assigned: !!data.binding });
+    if (scope?.online && data) setAdvisorPicker({ ...scope, assigned: !!data.binding, current: data.binding?.advisor.session_id });
   };
+  const replace = () => {
+    const scope = advisorScope(), usage = advisorRead()?.usage;
+    if (scope?.online && usage?.count) setAdvisorPicker({
+      ...scope, assigned: false, replacement: { ...usage, name: s().name },
+    });
+  };
+  createEffect(() => {
+    const picker = advisorPicker(), scope = advisorScope();
+    if (picker && (scope?.requester !== picker.requester || scope.computer !== picker.computer || !scope.online))
+      setAdvisorPicker(undefined);
+  });
   const advisorName = () => advisor()?.identity?.name ?? tr(advisor() ? "none" : "Not reported");
   // The manual continuation path: cancel the exact overdue open wait. The
   // deliberate owner operation changes only that dependency; the journal is
@@ -311,7 +326,7 @@ function Details() {
         <Show when={advisor()?.key}>{(key) => (
           <button type="button" class="icon-btn small" title={tr("Open the advisor session")}
             aria-label={tr("Open the advisor session")}
-            onClick={() => { setSelectedKey(key()); setDetailTab("activity"); }}>
+            onClick={() => { setSubagentOpen(undefined); setSelectedKey(key()); setDetailTab("activity"); showInSessionList(); }}>
             <Icon name="external-link" size={14} />
           </button>
         )}</Show>
@@ -349,11 +364,19 @@ function Details() {
           <div class="hint">{tr("The open-wait journal could not be read; this field shows the live advisor alone.")}</div>
         </Show>
       </Show>
+      <Show when={advisorRead()?.usage?.count}>
+        <div class="advisor-usage">
+          <span>{usageLabel(advisorRead()?.usage?.count ?? 0)}</span>
+          <button type="button" class="btn small" aria-haspopup="dialog" onClick={replace}>{tr("Replace…")}</button>
+        </div>
+      </Show>
       <Show when={advisorPicker()} keyed>{(scope) => (
         <AdvisorPicker computer={scope.computer} requester={scope.requester} assigned={scope.assigned}
-          onClose={() => setAdvisorPicker(undefined)}
-          onChanged={() => {
+          current={scope.current} replacement={scope.replacement}
+          onClose={() => { setAdvisorPicker(undefined); if (scope.replacement) void refetchAdvisor(); }}
+          onChanged={count => {
             setAdvisorPicker(undefined);
+            if (count) notify("info", count === 1 ? tr("Advisor changed for 1 session.") : tr("Advisor changed for %n sessions.", count));
             void refetchAdvisor();
             void refetch();
           }} />

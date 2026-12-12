@@ -86,6 +86,7 @@ enum Configure {
     Consulting { requester: String, run: String, conversation: String },
     Select { requester: String, reference: String },
     Clear { requester: String },
+    Replace { advisor: String, reference: String, revision: String },
 }
 
 /// One consultation's request, read from stdin. The summary is the intended
@@ -363,6 +364,52 @@ fn check_producer(agent: &str, name: &str, run: &str, conversation: &str) -> Res
     Ok(())
 }
 
+fn selection(machine: &str, who: &Actor, advisor: Advisor) -> Binding {
+    Binding {
+        id: uuid::Uuid::new_v4().to_string(),
+        machine: machine.to_owned(),
+        at: now(),
+        authorized_by: who.clone(),
+        advisor,
+    }
+}
+
+/// Keep old binding IDs immutable for open waits and their delivery receipts.
+/// Each requester receives its own new ID, version and Activity notice.
+fn replace_assignments(
+    settings: &mut advisor_settings::Store,
+    machine: &str,
+    who: &Actor,
+    source: &str,
+    target: &Advisor,
+    revision: &str,
+    resolve: impl Fn(&str) -> Result<Advisor>,
+) -> Result<usize> {
+    if source == target.session_id {
+        return Err(fail("Choose a different advisor."));
+    }
+    settings.replace(machine, source, revision, |id, raw| {
+        if id == target.session_id {
+            return Err("The replacement uses this advisor. Clear its assignment first.".into());
+        }
+        let previous = parse_binding(raw).map_err(|e| e.to_string())?;
+        let requester = resolve(require_session_id(id).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        let selected = selection(machine, who, target.clone());
+        let data = serde_json::to_string(&selected).map_err(|e| e.to_string())?;
+        if data.len() as u64 > LIMIT {
+            return Err("The advisor binding exceeds its byte limit.".into());
+        }
+        let event = assignment_notice(&requester, Some(&previous), Some(&selected));
+        Ok(advisor_settings::Replacement {
+            binding: data,
+            event,
+            journal_name: requester.journal_name,
+            conversation: requester.conversation,
+        })
+    }).map_err(fail)
+}
+
 /// `hgs task advisor-binding --json`: local per-session assignments.
 /// A selection resolves a durable UUID or a Zerus session reference, and
 /// persists the exact identity verified at that moment.
@@ -379,6 +426,7 @@ pub(super) fn configure(config: &Config, args: &[String]) -> Result<Value> {
     let here = crate::swarm::local_node_id(config).map_err(fail)?;
     match req {
         Configure::Status { requester } => {
+            let include_usage = requester.is_some();
             let requester = requester.or_else(|| {
                 crate::state::session_graph::caller_record()?
                     .get("session_id")?.as_str().map(str::to_owned)
@@ -387,7 +435,11 @@ pub(super) fn configure(config: &Config, args: &[String]) -> Result<Value> {
                 return Ok(json!({"binding": null}));
             };
             let settings = advisor_settings::Store::open(&config.state, false).map_err(fail)?;
-            Ok(json!({"binding": binding(&settings, &requester)?}))
+            let mut answer = json!({"binding": binding(&settings, &requester)?});
+            if include_usage {
+                answer["usage"] = json!(settings.usage(&here, &requester).map_err(fail)?);
+            }
+            Ok(answer)
         }
         Configure::Prepare => prepare(config, &here),
         Configure::Resolve { reference } => {
@@ -510,7 +562,7 @@ pub(super) fn configure(config: &Config, args: &[String]) -> Result<Value> {
                 .collect::<Vec<_>>();
             Ok(json!({"binding": bound, "waits": waits}))
         }
-        Configure::Select { .. } | Configure::Clear { .. } => {
+        Configure::Select { .. } | Configure::Clear { .. } | Configure::Replace { .. } => {
             let (response, requester) = with_lock(config, || {
                 let who = actor(&here, &[], false)?;
                 let request = person_request_for(
@@ -518,6 +570,17 @@ pub(super) fn configure(config: &Config, args: &[String]) -> Result<Value> {
                     "Only the person, or an agent at the person's own request, can change Advisor settings.",
                 )?;
                 match req {
+                    Configure::Replace { advisor, reference, revision } => {
+                        let source = resolve_advisor(config, &here, require_session_id(&advisor)?)?;
+                        let target = resolve_advisor(config, &here, &reference)?;
+                        let _authority = recheck_held(request.as_ref(), &here, person_deadline())?;
+                        let mut settings = advisor_settings::Store::open(&config.state, true).map_err(fail)?;
+                        let count = replace_assignments(
+                            &mut settings, &here, &who, &source.session_id, &target, &revision,
+                            |id| resolve_advisor(config, &here, id),
+                        )?;
+                        Ok((json!({"replaced": count}), None))
+                    }
                     Configure::Select { requester, reference } => {
                         let requester = resolve_advisor(config, &here, require_session_id(&requester)?)?;
                         let advisor = resolve_advisor(config, &here, &reference)?;
@@ -531,20 +594,14 @@ pub(super) fn configure(config: &Config, args: &[String]) -> Result<Value> {
                                 && previous.advisor.session_id == advisor.session_id
                                 && previous.advisor.conversation == advisor.conversation
                                 && previous.advisor.account == advisor.account) {
-                            return Ok((json!({"binding": previous}), requester.session_id));
+                            return Ok((json!({"binding": previous}), Some(requester.session_id)));
                         }
-                        let selected = Binding {
-                            id: uuid::Uuid::new_v4().to_string(),
-                            machine: here.clone(),
-                            at: now(),
-                            authorized_by: who,
-                            advisor,
-                        };
+                        let selected = selection(&here, &who, advisor);
                         let data = serde_json::to_string(&selected).map_err(fail)?;
                         let event = assignment_notice(&requester, previous.as_ref(), Some(&selected));
                         settings.set_binding(&requester.session_id, Some(&data), &requester.journal_name,
                             &requester.conversation, &event).map_err(fail)?;
-                        Ok((json!({"binding": selected}), requester.session_id))
+                        Ok((json!({"binding": selected}), Some(requester.session_id)))
                     }
                     Configure::Clear { requester } => {
                         let requester = resolve_advisor(config, &here, require_session_id(&requester)?)?;
@@ -555,12 +612,14 @@ pub(super) fn configure(config: &Config, args: &[String]) -> Result<Value> {
                             settings.set_binding(&requester.session_id, None, &requester.journal_name,
                                 &requester.conversation, &event).map_err(fail)?;
                         }
-                        Ok((json!({"binding": null}), requester.session_id))
+                        Ok((json!({"binding": null}), Some(requester.session_id)))
                     }
                     _ => unreachable!(),
                 }
             })?;
-            let _ = advisor_settings::Store::project(&config.state, &requester);
+            if let Some(requester) = requester {
+                let _ = advisor_settings::Store::project(&config.state, &requester);
+            }
             Ok(response)
         }
     }
@@ -1405,6 +1464,52 @@ pub(super) fn consult(config: &Config, args: &[String]) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacement_updates_each_hook_and_refuses_self_assignment_or_changed_membership() {
+        let state = tempfile::tempdir().unwrap();
+        let mut settings = advisor_settings::Store::open(state.path(), true).unwrap();
+        let machine = uuid::Uuid::new_v4().to_string();
+        let session = |tag: &str| Advisor {
+            session_id: uuid::Uuid::new_v4().to_string(),
+            name: format!("codex/example/{tag}"),
+            agent: "codex".into(),
+            journal_name: format!("codex/example/{tag}"),
+            account: "example".into(),
+            run: uuid::Uuid::new_v4().to_string(),
+            conversation: uuid::Uuid::new_v4().to_string(),
+            reference: String::new(),
+        };
+        let old = session("first");
+        let new = session("second");
+        let clients = [session("one"), session("two")];
+        let resolve = |id: &str| clients.iter().find(|r| r.session_id == id).cloned().ok_or_else(|| fail("missing"));
+        let original = clients.each_ref().map(|client| {
+            let selected = selection(&machine, &Actor::Person, old.clone());
+            let data = serde_json::to_string(&selected).unwrap();
+            settings.set_binding(&client.session_id, Some(&data), &client.journal_name,
+                &client.conversation, &json!({})).unwrap();
+            selected.id
+        });
+        let usage = settings.usage(&machine, &old.session_id).unwrap().unwrap();
+        let apply = |store: &mut advisor_settings::Store, target: &Advisor| {
+            replace_assignments(store, &machine, &Actor::Person, &old.session_id, target, &usage.revision, resolve)
+        };
+        assert!(apply(&mut settings, &old).is_err());
+        assert!(apply(&mut settings, &clients[1]).is_err());
+        assert_eq!(apply(&mut settings, &new).unwrap(), 2);
+        assert!(apply(&mut settings, &new).is_err());
+        let mut ids = std::collections::HashSet::new();
+        for client in clients {
+            let bound = binding(&settings, &client.session_id).unwrap().unwrap();
+            assert_eq!(bound.advisor.session_id, new.session_id);
+            assert!(!original.contains(&bound.id));
+            let record = json!({"session_id":client.session_id, "run_id":client.run, "conversation_id":client.conversation});
+            let context = turn_context(state.path(), &record).unwrap();
+            assert!(context.text.contains(&bound.id) && context.text.contains(&new.name));
+            assert!(ids.insert(bound.id));
+        }
+    }
 
     #[test]
     fn a_hook_advances_only_to_the_version_it_rendered() {

@@ -60,6 +60,7 @@ import type { ClearControl, SessionRef } from "../../types";
 import { motionReduced } from "../motion";
 import { hold, MORPH } from "./row-motion";
 import { listMotion } from "./list-motion";
+import { showInSessionList } from "./ShowInList";
 import { composer } from "../../store/composer";
 import { composerClearControl } from "../../bridge";
 import { flag } from "../../store/settings";
@@ -1048,6 +1049,7 @@ async function openAdvisorSession(session: Session): Promise<void> {
     }
     openSession({ computer: target.computer, key: target.catalogKey, attention: true, preserveFilters: true },
       { keepFiltersIf: listedSessionIgnoringCollapse });
+    if (selectedKey() === key) showInSessionList();
   } catch (error) {
     if (current()) notify("error", String(error), false, "advisor-open", tr("Advisor"));
   }

@@ -6,6 +6,7 @@
 //     --url http://127.0.0.1:<port>/scripts/list-flicker-smoke.html
 // in its own private Xvfb by default, or with --real-display under
 // flock -w 1800 /tmp/zerus-arch-display.lock.
+import "../ui/styles/base.css";
 import { Suspense } from "solid-js";
 import { render } from "solid-js/web";
 import { SessionList } from "../ui/sessions/SessionList";
@@ -18,10 +19,9 @@ import { creationAdmitted, creations } from "../store/creations";
 import { setInspectorOpen, setInspectorTab } from "../store/inspector";
 import { restoreSettings, setSetting } from "../store/settings";
 import { selectedKey, setCompactRows, setSelectedKey } from "../store/ui";
-import type { AdvisorBinding } from "../bridge";
+import type { AdvisorBinding, AdvisorSettings } from "../bridge";
 import { emptyBatch, type Batch, type CreationCard, type ViewRow } from "../types";
 import { applySkin, skins } from "../skin/runtime";
-import "../ui/styles/base.css";
 import "../ui/styles/app.css";
 import "../ui/styles/sessions.css";
 import "../ui/styles/detail.css";
@@ -31,13 +31,15 @@ import "../ui/styles/motion.css";
 const native = window as unknown as { __TAURI_INTERNALS__?: { invoke: (command: string) => Promise<unknown> } };
 let showCreations!: (cards: CreationCard[]) => void;
 const creationsReply = new Promise<CreationCard[]>((resolve) => { showCreations = resolve; });
-let replyAdvisor: ((value: { binding: AdvisorBinding | null }) => void) | undefined;
+let replyAdvisor: ((value: AdvisorSettings) => void) | undefined;
+let replacements = 0;
 let replyWaits: (() => void) | undefined;
 native.__TAURI_INTERNALS__ = { invoke: (command) => {
   if (command === "creations_view") return creationsReply;
   if (command === "advisor_binding") {
-    return new Promise<{ binding: AdvisorBinding | null }>((resolve) => { replyAdvisor = resolve; });
+    return new Promise<AdvisorSettings>((resolve) => { replyAdvisor = resolve; });
   }
+  if (command === "replace_advisor") { replacements++; return Promise.resolve(3); }
   if (command === "advisor_consulting") {
     return new Promise((resolve) => { replyWaits = () => resolve({ waits: [] }); });
   }
@@ -310,11 +312,26 @@ async function details(host: HTMLElement) {
   await frame(); await frame();
   check(!!replyAdvisor && replyAdvisor !== originalReply, "an Advisor binding change did not request fresh settings");
   check(!!settled && host.querySelector("#icard-details-session") === settled, "Details disappeared during an Advisor refresh");
-  replyAdvisor?.({ binding: null });
+  replyAdvisor?.({ binding: null, usage: { count: 3, revision: "fixture" } });
   replyWaits?.();
   await frame(); await frame();
   check(!!settled && host.querySelector("#icard-details-session") === settled, "an Advisor refresh replaced a Details card");
   check(host.querySelector(".advisor-value")?.textContent?.includes("none"), "Details did not show the updated assignment");
+  host.querySelector<HTMLButtonElement>(".advisor-usage button")?.click();
+  await frame(); await frame();
+  const dialog = document.querySelector<HTMLDialogElement>(".advisor-picker");
+  const target = dialog?.querySelector<HTMLButtonElement>(".session-picker-row");
+  check(!!dialog?.open && target?.title === binding.advisor.name && !!target.querySelector(".agent-tile")
+    && !!target.querySelector(".sbadge"), "Advisor replacement did not show the compact session row");
+  target?.click();
+  const submit = dialog?.querySelector<HTMLButtonElement>('button[type="submit"]');
+  submit?.click();
+  check(!replacements && !!dialog?.querySelector(".advisor-picker-review")?.textContent?.includes(binding.advisor.name),
+    "Advisor replacement skipped the review");
+  submit?.click();
+  await frame(); await frame();
+  check(replacements === 1 && !dialog?.isConnected && selectedKey() === "\n" + key,
+    "Advisor replacement lost the selected session or submitted twice");
   cases.push({ name: "Details while Advisor settings are delayed" });
 }
 
