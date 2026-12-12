@@ -2442,16 +2442,18 @@ class AgentAnswers(DeliveryFixture):
 @unittest.skipUnless(TMUX and HGS.is_file(), "needs the CLI and isolated tmux fixture")
 class AdvisorSettings(Fixture):
     def test_saved_sessions_can_be_selected_directly_and_bindings_are_independent(self):
-        sessions = [str(uuid.uuid4()) for _ in range(4)]
+        sessions = [str(uuid.uuid4()) for _ in range(5)]
+        paths = {}
         for index, sid in enumerate(sessions):
             name = f"codex/fixture/session-{index}"
             # Saved candidates for configuration. None is this test's caller.
             path = self.state / (hashlib.sha256(name.encode()).hexdigest() + ".json")
+            paths[sid] = path
             path.write_text(json.dumps(dict(version=1, name=name, agent="codex",
                 session_id=sid, conversation_id=str(uuid.uuid4()), run_id=str(uuid.uuid4()),
                 paused=True, created=time.time())))
 
-        one, two, advisor_a, advisor_b = sessions
+        one, two, advisor_a, advisor_b, forgotten = sessions
         def setting(op, ok=True, **fields):
             return self.hgs("advisor-binding", "--json", text=json.dumps(dict(op=op, **fields)), ok=ok)
 
@@ -2466,6 +2468,10 @@ class AdvisorSettings(Fixture):
         self.assertIsNone(setting("status", requester=one)["binding"])
         self.assertEqual(setting("status", requester=two)["binding"], second)
 
+        retained = setting("select", requester=forgotten, reference=advisor_b)["binding"]
+        before = setting("status", requester=advisor_b)["usage"]
+        self.assertEqual(before["count"], 2)
+        paths[forgotten].unlink()
         review = setting("status", requester=advisor_b)["usage"]
         self.assertEqual(review["count"], 1)
         setting("select", requester=one, reference=advisor_b)
@@ -2478,6 +2484,7 @@ class AdvisorSettings(Fixture):
         self.assertEqual(result["replaced"], 2)
         self.assertEqual(setting("status", requester=advisor_b)["usage"]["count"], 0)
         self.assertEqual(setting("status", requester=advisor_a)["usage"]["count"], 2)
+        self.assertEqual(setting("status", requester=forgotten)["binding"], retained)
         for requester in (one, two):
             assigned = setting("status", requester=requester)["binding"]
             self.assertEqual(assigned["advisor"]["session_id"], advisor_a)

@@ -53,22 +53,62 @@ pub(crate) struct Replacement {
 const USERS: &str = "FROM advisor_sessions WHERE json_valid(binding)
     AND json_extract(binding,'$.machine')=?1 AND json_extract(binding,'$.advisor.session_id')=?2";
 
-// A count alone cannot detect one session leaving while another joins.
-// Stream the exact membership into the review token, including reassignments
-// to the same advisor. Never send the list of requesters to the renderer.
-fn usage(db: &Connection, machine: &str, advisor: &str) -> rusqlite::Result<Usage> {
-    let mut statement = db.prepare(&format!(
-        "SELECT session_id, json_extract(binding,'$.id') {USERS} ORDER BY session_id"
-    ))?;
-    let mut rows = statement.query(params![machine, advisor])?;
+pub(crate) struct Requester {
+    pub journal_name: String,
+    pub conversation: String,
+    pub run: String,
+}
+
+/// Assignments outlive forgotten and archived sessions. Only a verified
+/// absence removes a requester from the review. An incomplete index lookup
+/// or ambiguous identity must never be treated as an absent session.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn saved_requester(id: &str) -> Result<Option<Requester>> {
+    let records = session_index::metadata_records_for_id_unrepaired(id)?;
+    match records.as_slice() {
+        [] => Ok(None),
+        [record] => Ok(Some(Requester {
+            journal_name: journal::journal_name(record).to_owned(),
+            conversation: string(record, "conversation_id").to_owned(),
+            run: string(record, "run_id").to_owned(),
+        })),
+        _ => Err("Multiple saved sessions match an Advisor requester.".into()),
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn saved_requester(_id: &str) -> Result<Option<Requester>> {
+    Err("The advisor binding is available on Linux and macOS.".into())
+}
+
+// Review and commit walk the same ordered set. Hash only saved requesters,
+// including each binding ID to catch reassignments with the same count.
+// Advance past missing records as well as those the callback updates.
+fn visit(db: &Connection, machine: &str, advisor: &str,
+    mut include: impl FnMut(&str, &str) -> Result<bool>) -> Result<Usage> {
+    let mut query = db.prepare(&format!(
+        "SELECT session_id, binding, json_extract(binding,'$.id') {USERS}
+         AND session_id>?3 ORDER BY session_id LIMIT 64"
+    )).map_err(|e| e.to_string())?;
     let mut hash = Sha256::new();
     hash.update(machine);
     hash.update(advisor);
     let mut count = 0;
-    while let Some(row) = rows.next()? {
-        hash.update(row.get::<_, String>(0)?);
-        hash.update(row.get::<_, String>(1)?);
-        count += 1;
+    let mut after = String::new();
+    loop {
+        let page = query.query_map(params![machine, advisor, after], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+        }).map_err(|e| e.to_string())?.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| e.to_string())?;
+        if page.is_empty() { break; }
+        for (id, raw, binding_id) in page {
+            if include(&id, &raw)? {
+                hash.update(&id);
+                hash.update(binding_id);
+                count += 1;
+            }
+            after = id;
+        }
     }
     Ok(Usage { count, revision: format!("{:x}", hash.finalize()) })
 }
@@ -169,45 +209,31 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn usage(&self, machine: &str, advisor: &str) -> Result<Option<Usage>> {
+    pub(crate) fn usage(&self, machine: &str, advisor: &str,
+        is_saved: impl Fn(&str) -> Result<bool>) -> Result<Option<Usage>> {
         let Some(db) = &self.db else { return Ok(None) };
-        Ok(Some(usage(db, machine, advisor).map_err(|e| e.to_string())?))
+        let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
+        visit(&tx, machine, advisor, |id, _| is_saved(id)).map(Some)
     }
 
-    /// Validate the review and change the entire group in one transaction.
-    /// The ordinary Activity read projects each durable notice independently.
+    /// Check the exact group we actually updated before committing. A session
+    /// restored or archived since review invalidates all staged writes and notices.
     pub(crate) fn replace(&mut self, machine: &str, advisor: &str, revision: &str,
-        mut build: impl FnMut(&str, &str) -> Result<Replacement>) -> Result<usize> {
+        mut build: impl FnMut(&str, &str) -> Result<Option<Replacement>>) -> Result<usize> {
         let db = self.db.as_mut().ok_or("Advisor settings are read-only.")?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
-        let review = usage(&tx, machine, advisor).map_err(|e| e.to_string())?;
-        if review.count == 0 || review.revision != revision {
+        let applied = visit(&tx, machine, advisor, |id, previous| {
+            let Some(change) = build(id, previous)? else { return Ok(false) };
+            Self::write(&tx, id, Some(&change.binding), &change.journal_name,
+                &change.conversation, &change.event)?;
+            Ok(true)
+        })?;
+        if applied.count == 0 || applied.revision != revision {
             return Err("Advisor assignments changed. Review them again.".into());
         }
-        let mut after = String::new();
-        let mut updated = 0;
-        {
-            let mut query = tx.prepare(&format!(
-                "SELECT session_id, binding {USERS} AND session_id>?3 ORDER BY session_id LIMIT 64"
-            )).map_err(|e| e.to_string())?;
-            while updated < review.count {
-                let page = query.query_map(params![machine, advisor, after], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                }).map_err(|e| e.to_string())?.collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(|e| e.to_string())?;
-                if page.is_empty() { return Err("Incomplete Advisor assignments.".into()); }
-                for (id, previous) in page {
-                    let change = build(&id, &previous)?;
-                    Self::write(&tx, &id, Some(&change.binding), &change.journal_name,
-                        &change.conversation, &change.event)?;
-                    after = id;
-                    updated += 1;
-                }
-            }
-        }
         tx.commit().map_err(|error| error.to_string())?;
-        Ok(updated)
+        Ok(applied.count)
     }
 
     /// The setting and outbox entry are one commit. Projection can be retried
@@ -277,17 +303,25 @@ mod tests {
             store.set_binding(&id, Some(&data(&id, "old")), &id, "conv", &json!({})).unwrap();
         }
         store.set_binding("other", Some(&data("unrelated", "another")), "other", "", &json!({})).unwrap();
-        let review = store.usage("local", "old").unwrap().unwrap();
+        let review = store.usage("local", "old", |_| Ok(true)).unwrap().unwrap();
         assert_eq!(review.count, 70);
-        assert_eq!(store.usage("remote", "old").unwrap().unwrap().count, 0);
+        assert_eq!(store.usage("remote", "old", |_| Ok(true)).unwrap().unwrap().count, 0);
         store.set_binding("requester-00", Some(&data("reassigned", "old")), "first", "conv", &json!({})).unwrap();
-        assert!(store.replace("local", "old", &review.revision, |_, _| unreachable!()).is_err());
-        let current = store.usage("local", "old").unwrap().unwrap();
-        let change = |id: &str, _: &str| Ok(Replacement {
+        let current = store.usage("local", "old", |_| Ok(true)).unwrap().unwrap();
+        let change = |id: &str, _: &str| Ok(Some(Replacement {
             binding: data(id, "new"), journal_name: id.into(), conversation: "conv".into(),
             event: json!({"change":"changed"}),
-        });
+        }));
+        assert!(store.replace("local", "old", &review.revision, change).is_err());
         let before = store.snapshot("requester-00").unwrap();
+        let hidden = store.usage("local", "old", |id| Ok(id != "requester-01")).unwrap().unwrap();
+        assert_eq!(hidden.count, 69);
+        assert!(store.replace("local", "old", &hidden.revision, change).is_err());
+        assert!(store.replace("local", "old", &hidden.revision, |id, raw| {
+            if id == "requester-02" { return Ok(None); }
+            change(id, raw)
+        }).is_err());
+        assert!(store.usage("local", "old", |_| Err("metadata unavailable".into())).is_err());
         let failed = store.replace("local", "old", &current.revision, |id, old| {
             if id == "requester-69" { return Err("self".into()); }
             change(id, old)
@@ -296,7 +330,7 @@ mod tests {
         assert_eq!(store.snapshot("requester-00").unwrap().version, before.version);
         assert_eq!(store.replace("local", "old", &current.revision, change).unwrap(), 70);
         assert!(store.snapshot("requester-00").unwrap().version > before.version);
-        assert_eq!(store.usage("local", "new").unwrap().unwrap().count, 70);
+        assert_eq!(store.usage("local", "new", |_| Ok(true)).unwrap().unwrap().count, 70);
         assert_eq!(store.binding("other").unwrap().unwrap(), data("unrelated", "another"));
         assert!(store.replace("local", "old", &current.revision, change).is_err());
         let notices: usize = store.db.as_ref().unwrap().query_row(
