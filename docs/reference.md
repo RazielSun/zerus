@@ -5179,22 +5179,29 @@ fingerprint and runs `git worktree remove`, one worktree at a time. It uses
 `origin/HEAD`; other branches are kept. A failure is reported for that worktree
 and never retried automatically.
 
-After **Terminate**, explicit **Move to archive**, or a confirmed clean native
-exit, the owning CLI automatically removes only verified Zerus-created
-checkouts that are clean, have no local ignored data, have no remaining session
-or process, and are proven integrated by ancestry, identical tree or equivalent
-patches. It never fetches or deletes the branch. Ownership requires both a
-private creation receipt and the matching nonce in Git's per-worktree metadata;
-older or externally created worktrees remain manual. Folder/branch naming is
-not ownership evidence. Automatic cleanup has bounded checks and never changes
-a successful archive into a failed termination. A lost removal acknowledgement
-is reported as unconfirmed, with no automatic replay.
+After **Move to archive**, **Terminate** or a confirmed clean native exit,
+the owning CLI can release the last session's clean Zerus worktree. The
+original archive must still match the launch checkout. The named branch must
+retain its exact head, even when it has commits that have not merged. Restore
+recreates the folder from that branch. Cleanup never fetches or deletes it.
+Ownership requires both a private creation receipt and the matching nonce in
+Git's per-worktree metadata. Older or externally created worktrees remain
+manual. A name or age alone never establishes ownership.
+
+The archive rule may remove verified generated caches, as described below.
+Modified, staged and untracked files or other ignored data keep the folder.
+For a single interactive archive with these files, the desktop offers **Keep
+folder** by default, file and commit inspection, and **Remove folder**.
+A fresh check and separate matching consents for local data and changes are
+required before removal. Batch actions and recovered notifications use the
+existing folder review. A failed cleanup never changes a successful archive
+into a failed termination.
 
 **Settings > Worktrees** controls cleanup on the selected computer across all
 its projects. Each computer keeps its own policy. The master switch and the
 three independent rules default to on:
 
-- Clean an integrated managed worktree after its last session is archived or
+- Clean a managed worktree after its last session is archived or
   terminated.
 - Periodically clean unused integrated managed worktrees after **24 hours** of
   Git inactivity by default (configurable from 1 to 8760 hours). This also covers
@@ -5205,8 +5212,14 @@ three independent rules default to on:
 Periodic maintenance runs with the existing host recovery service, independently
 of whether automatic provider-error recovery is enabled or the GUI is open. It
 imports at most 64 old ownership receipts and checks at most one queued worktree
-per 30-second round. An indexed private queue schedules retained worktrees for a
-later hourly check; it does not rescan project disks or journals. Archive metadata
+per 30-second round. A verified refusal before removal due only to processes
+schedules a fresh archive check after one minute. This requires the original
+archive, owner, branch head and enabled archive rule. It never stops a program.
+Other retained checkouts use the ordinary hourly periodic rule. Each round can
+also retire up to 32 stale queue entries in two seconds after verifying the
+folder and Git registration are both absent. This drops only queue metadata.
+Reservations, unresolved journals and new owners are protected. A late check
+cannot replace a newer reservation or reschedule a replacement checkout. Archive metadata
 checks verify compact reference metadata against the complete native archive-file
 roster and exact file versions, at most 5000 entries and 32 MiB within their
 deadline. Ordinary archive catalog migration/reconciliation builds this metadata;
@@ -5233,10 +5246,13 @@ ordinary catalog reconciliation absorbs them. Missing or corrupt updates never
 substitute for a stale base row.
 
 All automatic rules use fresh native checks under the repository/session locks.
-They preserve branches, changed/untracked files and **all ignored local data**,
-including build caches. Running executables inside the checkout protect it even
-when their current directory is elsewhere. An incomplete or inaccessible process
-inventory also keeps the checkout. These checks cover the owning user's processes;
+The independent periodic rule still requires integration by ancestry, identical
+tree or equivalent patches and preserves **all ignored local data**. Known
+programs using the checkout protect it even when their working directory is
+elsewhere. For the exact managed archive only, a complete inventory may omit
+paths that the OS denies with EACCES or EPERM. This grants no authority to
+signal anything. An incomplete inventory keeps the folder. Periodic sweeps
+outside that archive rule also retain folders on permission denials. These checks cover the owning user's processes;
 Windows currently retains automatic candidates because process folders cannot be
 verified there. Cleanup reserves its removal intent
 durably before invoking Git. An interrupted or unconfirmed attempt stays for
@@ -5260,7 +5276,7 @@ incomplete or invalid policies keep folders instead of enabling defaults.
 step and respects the same policy and protections. Reads never start a sweep;
 creation, removal, sweep and policy writes reject `--dry-run`.
 
-The desktop reports successful automatic cleanup, or keeps **Folder kept:
+The desktop quietly completes automatic archive cleanup or keeps **Folder kept:
 <folder>** after Terminate/Archive (**Cleanup unconfirmed:** when the outcome is
 unconfirmed). This global reminder names the retained checkout; its tooltip and
 accessible description identify the source session, computer, full folder and
@@ -5272,7 +5288,7 @@ recreate an automatically removed checkout on explicit **Restore**; a changed
 branch or occupied destination is refused. Browsing and dry runs never recreate
 a folder. Plain Pause never cleans up.
 
-Desktop **Terminate** also offers **Remove the unused worktree after stopping**,
+Desktop **Terminate** separately offers **Stop programs using the folder and remove it** when other programs are present,
 including for a selection of sessions. The choice is remembered on this desktop.
 The choice is bound to the checkout ownership recorded at that session's launch.
 A replacement checkout at the same path or branch is kept for manual review;
@@ -5300,7 +5316,7 @@ It refuses an incomplete or changing census, changed ownership, ambiguous hard
 links, nested mounts, or a custodian using the checkout. The discovery budget is
 five seconds, 64 programs, 65,536 filesystem objects and 8 MiB of retained relative
 names; the wire reply is capped at 64 KiB and expires after five minutes. Actual
-permission denials are omitted only from this explicit-Remove discovery; a
+permission denials are omitted from this explicit-Remove discovery; a
 readable cwd or open file still establishes membership. The existing generic
 worktree review and background cleanup keep their conservative process policy.
 
@@ -5357,7 +5373,7 @@ offers and unfinished program stops cannot be cleared or dismissed. Closing the
 review only closes it; it never clears results or releases an action.
 
 The original folder is checked on its owning computer. A verified Zerus-created,
-clean, integrated checkout can be removed with tool-declared generated caches
+clean checkout with a retained branch head can be removed with tool-declared generated caches
 without another confirmation. Supported cache proofs include Cargo's cache-directory
 tag, source-backed Python bytecode, package-manager metadata, Gradle build metadata
 and a CMake build bound to this checkout. A directory name alone does not establish
@@ -5366,8 +5382,8 @@ process use keep the folder for explicit review. The branch and conversation are
 retained, and managed archive restoration records the exact retained head before
 removal. An already completed native cleanup is reported directly; an uncertain
 native cleanup is never restarted by the desktop. Cancellation, failed termination
-and unconfirmed removal never trigger a retry. Background maintenance keeps its
-existing policy and preserves all ignored data.
+and unconfirmed removal never trigger a retry. Independent periodic
+maintenance preserves all ignored data.
 
 The cleanup review always shows integration evidence, even when local files
 remain. Git integration uses local refs, not a fresh remote check. The selected

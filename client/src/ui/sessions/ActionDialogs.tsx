@@ -334,9 +334,9 @@ export function TerminateDialog(props: { row: ActionRow; close: () => void }) {
             .catch((error) => notify("error", String(error), true));
         } : undefined} /></Show>
         <Show when={offer()}>
-          <label class="check" style={{ "margin-top": "10px" }}><input type="checkbox" checked={remove()} onChange={(e) => setRemove(e.currentTarget.checked)} /> {tr("Remove the working folder after stopping")}</label>
+          <label class="check" style={{ "margin-top": "10px" }}><input type="checkbox" checked={remove()} onChange={(e) => setRemove(e.currentTarget.checked)} /> {programs().length ? tr("Stop programs using the folder and remove it") : tr("Remove the working folder after stopping")}</label>
           <Show when={remove()}><TerminationPrograms programs={programs()} /></Show>
-          <p class="hint" style={{ "margin-top": "6px" }}>{tr("Removal runs in the background after exact successful termination, only for a verified generated worktree. Unknown local data keeps the folder for review. Computer: %1", props.row.machine)}</p>
+          <p class="hint" style={{ "margin-top": "6px" }}>{programs().length ? tr("Archive cleanup keeps your branch and checks for local changes. This option also stops the listed programs on %1.", props.row.machine) : tr("Archive cleanup keeps your branch and checks for local changes on %1.", props.row.machine)}</p>
         </Show>
         <ChildSessions action="terminate" offer={children} checked={alsoChildren()} onChange={setAlsoChildren} />
       </div>

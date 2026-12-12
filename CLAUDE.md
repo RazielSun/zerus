@@ -125,21 +125,27 @@ worktree choices available. Destructive UI actions require explicit confirmation
 Worktree maintenance is configured per owning computer in Settings > Worktrees.
 Its default-enabled lifecycle, periodic integrated-checkout and missing-checkout
 rules require verified Zerus ownership and fresh session/process/file checks.
-Keep branches and all ignored local data; age and naming never authorize removal.
+Keep branches and exact Restore identity. Only the matching launch-owned archive
+may release a clean checkout before merge, with verified generated caches.
+Preserve all other local data and ask before discarding it. For that archive,
+a complete native inventory may exclude EACCES/EPERM paths. Known occupants
+and incomplete checks still block. A verified pre-removal process refusal can
+be rechecked with the original archive, owner and head. Never stop programs for
+archive cleanup. Independent periodic cleanup requires integration and preserves
+all ignored data. Age and naming never authorize removal.
 An unconfirmed automatic removal stays for manual review across every trigger.
 An existing incomplete or malformed policy must fail closed, never re-enable
 default cleanup rules.
 Use bounded indexed queue reads and bounded archive metadata checks; see
 the worktree cleanup section in `docs/reference.md`.
 
-Explicit desktop termination cleanup may remove verified generated caches only
-after its Remove worktree choice and exact successful termination. Keep branch
+The separate desktop Stop and Remove action requires the explicit Remove
+worktree choice and exact successful termination. Keep branch
 and archive-restore identity. Bind cleanup to the checkout ownership recorded
 at session launch and bind removal fingerprints to that nonce. Missing or
 replaced ownership, unknown local data, source changes, other session references
 and unconfirmed process use require fresh manual review, except for the explicit
-permission-denial rule below. Background maintenance continues to preserve all
-ignored data. Uncertain removals are never replayed.
+permission-denial rule below. Uncertain removals are never replayed.
 An explicit manual review may also remove a registered linked worktree that
 Zerus did not create, after a separate destructive confirmation showing its
 native-selected path, computer, kept branch and reviewed local data. Fresh
@@ -150,8 +156,8 @@ archive identities; an unowned checkout may need manual recreation for Restore.
 Termination cleanup runs in the background after its original confirmation.
 Show removed, kept and unknown outcomes with explicit review actions. Only a
 verified refusal before deletion may be checked for a new removal; never replay
-an unknown outcome. Outside the explicit Terminate/Remove permission-denial
-exception, manual acceptance of unreadable process paths lasts five minutes for
+an unknown outcome. Outside the archive and Terminate/Remove exceptions,
+manual acceptance of unreadable process paths lasts five minutes for
 the exact checkout review and tolerates unrelated process churn. Fresh known-use,
 session, ownership and file protections still apply; automatic cleanup never
 uses that manual acceptance.
