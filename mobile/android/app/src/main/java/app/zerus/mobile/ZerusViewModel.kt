@@ -523,12 +523,13 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         }
         projectionJobs[target.key]=target to job;job.start()
     }
-    private fun loadHistory(target:Target,direction:String,cursor:String="",latest:Boolean=false):Job? {
+    private fun loadHistory(target:Target,direction:String,cursor:String="",latest:Boolean=false,quiet:Boolean=false):Job? {
         if(selected?.target != target || olderLoading) return null
         if(target.run.isBlank() || target.conversation.isBlank() || connections.none { it.id==target.connectionId }) { olderError=historyReason(target);return null }
         val navigation=navigationId
         val intent=historyViewIntent
         lastHistoryWasLatest=false
+        quietPaging=quiet
         lastHistoryRequest=Triple(target,direction,cursor)
         olderLoading=true;olderError=""
         if(direction in setOf("","around","unread") && !unreadBoundaryCaptured) readPositionReady=false
@@ -598,6 +599,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         val intent=++historyViewIntent
         val previous=olderJob
         latestNavigationIntent=intent
+        quietPaging=false
         lastHistoryWasLatest=true
         // Retire the old view's observers, retaining every shared native read's
         // original identity. They may finish but cannot publish an older window.
@@ -918,6 +920,28 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
     var historyCached by mutableStateOf(false); private set
     /** When the shown conversation's messages were observed (wall clock), null for a saved copy without a time (zerus-a4mub.10). */
     var conversationObservedAt by mutableStateOf<Long?>(null); private set
+    private var checkingCache by mutableStateOf(false)
+    private var cacheJob: Job? = null
+    private var openingInspection by mutableStateOf(false)
+    private var quietPaging by mutableStateOf(false)
+    // Keep a conversation failure through unrelated notices and automatic retries.
+    private var detailFailure by mutableStateOf("")
+    val conversationSync by derivedStateOf {
+        val target = selected?.target
+        if (target == null || demo) ConversationSyncState()
+        else ConversationSyncState(
+            loaded = activity != null || conversationEvents.isNotEmpty() || conversationQuestions.isNotEmpty(),
+            cached = historyCached && activity != null,
+            refreshing = detailBusy,
+            refreshVisible = detailBusy && (openingInspection || detailProgress),
+            checkingCache = checkingCache,
+            paging = olderLoading,
+            offline = detailReadOffline || !activityVerified && computerReportedOffline(target),
+            failure = detailFailure,
+            observedAt = conversationObservedAt,
+            quietPaging = olderLoading && quietPaging,
+        )
+    }
     /** The open conversation's own last read failed for a lost connection, not a refusal. */
     private var detailReadOffline by mutableStateOf(false)
     /** This conversation's own last read failure, while it is the shown error. Presentation only. */
@@ -1293,6 +1317,10 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         if(install.changed) currentHistoryHeads-=ConversationReadPolicies.key(frame.target)
         if(guarded!=null) historyWindows[frame.target.key]=guarded
         activeFrame = frame; activeFrameVerified = verified
+        if (verified) {
+            detailFailure = ""
+            detailReadOffline = false
+        }
         if (frame.presentation == null) { activityVerified = false /* BEGIN QUESTION_AVAILABILITY_PROBE writer-install-wait-presentation */; questionVerificationProbe(QuestionUiProbe.VerificationWriter.INSTALL_WAIT_PRESENTATION) /* END QUESTION_AVAILABILITY_PROBE writer-install-wait-presentation */; historyCached = activity != null }
         frame.presentation?.let { prepared ->
             androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
@@ -1362,7 +1390,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
                     // supplies its opening history. New canonical evidence still
                     // invalidates completeness and requires the ordinary repair.
                     if(!historyComplete || frame.observedAt>=lastHistoryReadCompletedAt)
-                        HistoryRequests.refreshAtHead(window)?.let { (direction,cursor) -> loadHistory(frame.target,direction,cursor) }
+                        HistoryRequests.refreshAtHead(window)?.let { (direction,cursor) -> loadHistory(frame.target,direction,cursor,quiet=true) }
                 }
             }
             if (activityVerified && messages.any { it.requestId in merged.recordedRequestIds && (it.status != "recorded" || merged.exactRepresentations[it.requestId]?.let { proof -> proof != it.coverage } == true) }) {
@@ -3161,17 +3189,23 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         if (warm != null) installFrame(warm, false)
         else if (!demo) {
             val navigation = navigationId
-            viewModelScope.launch {
-                val raw = runCatching { historyCache.read(session.target) }.getOrNull() ?: return@launch
-                val frame = withContext(Dispatchers.Default) {
-                    val decoded = ConversationDisplayCache.decode(raw)
-                    val inspected=NativeParser.events(decoded.raw)
-                    Frame(session.target, decoded.raw, if(following) inspected.ifEmpty { decoded.events } else decoded.events, NativeParser.questions(decoded.raw), 0,
-                        raw.toString().toByteArray(Charsets.UTF_8).size, decoded.truncated,inspectedEvents=inspected)
-                }
-                if (navigationId == navigation && selected?.target == session.target && !activityVerified && activeFrame == null) {
-                    rememberFrame(frame); installFrame(frame, false)
-                }
+            checkingCache = true
+            cacheJob = viewModelScope.launch {
+                try {
+                    val raw = historyCache.read(session.target) ?: return@launch
+                    val frame = withContext(Dispatchers.Default) {
+                        val decoded = ConversationDisplayCache.decode(raw)
+                        val inspected = NativeParser.events(decoded.raw)
+                        Frame(session.target, decoded.raw, if (following) inspected.ifEmpty { decoded.events } else decoded.events,
+                            NativeParser.questions(decoded.raw), 0, raw.toString().toByteArray(Charsets.UTF_8).size,
+                            decoded.truncated, inspectedEvents = inspected)
+                    }
+                    if (navigationId == navigation && selected?.target == session.target && !activityVerified && activeFrame == null) {
+                        rememberFrame(frame); installFrame(frame, false)
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { /* A missing or unreadable display cache leaves the live read running. */ }
+                finally { if (navigationId == navigation) checkingCache = false }
             }
         }
         if(!demo && readTrackingReady) {
@@ -3181,7 +3215,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             restoreHistory(session.target)
         }
         if (demo) { conversationEvents = Demo.events; conversationQuestions = emptyList() }
-        else refreshActivity()
+        else refreshActivity(explicit = false, freshInspection = false, opening = true)
     }
     fun childSendReason(target:Target):String {
         if(target.agentId.isBlank()) return ""
@@ -3240,6 +3274,12 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
     private fun cancelDetail() {
         cancelTerminalAvailability()
         if(detailReadErrorOwner!=null) error=""
+        cacheJob?.cancel()
+        checkingCache = false
+        openingInspection = false
+        detailReadOffline = false
+        detailFailure = ""
+        conversationObservedAt = null
         detailGate.cancel(); detailJob?.cancel(); detailTimer?.cancel()
         detailBusy = false; detailProgress = false;latestNavigationIntent=null
         presentationRevision++; presentationJob?.cancel()
@@ -3261,7 +3301,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
     /** Cancelling a visible timer only stops its wait, never the retained read. */
     internal suspend fun awaitActivityRead() { detailJob?.join() }
 
-    private fun refreshActivity(explicit: Boolean, freshInspection: Boolean, ownerCurrent: () -> Boolean = { true }) {
+    private fun refreshActivity(explicit: Boolean, freshInspection: Boolean, opening: Boolean = false, ownerCurrent: () -> Boolean = { true }) {
         if (demo || terminalVisible || latestNavigationIntent!=null) return
         val original = selected ?: return
         // Background refresh must not start another inspection
@@ -3276,6 +3316,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         detailProgress = detailGate.visible()
         if (!start.newRequest) return
         val operation = start.operation
+        openingInspection = opening
         detailBusy = true
         detailJob?.cancel(); detailTimer?.cancel()
         detailTimer = viewModelScope.launch {
@@ -3365,7 +3406,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
                 detailGate.owns(operation.id) && navigationId == navigation && (!freshInspection || ownerCurrent()) &&
                     connections.any { it == connection } && (originalHere || publishedHere)
             if (invalidate) {
-                activeFrameVerified = false; activityVerified = false /* BEGIN QUESTION_AVAILABILITY_PROBE writer-inspect-failed */; questionVerificationProbe(QuestionUiProbe.VerificationWriter.INSPECT_FAILED) /* END QUESTION_AVAILABILITY_PROBE writer-inspect-failed */; historyCached = activity != null; error = ReadFailure.message(e, "conversation");detailReadErrorOwner=original.target to navigation;detailReadOffline=e is java.io.IOException;if(!olderLoading) { readPositionReady=true;captureUnreadBoundary(original.target,conversationEvents) }
+                activeFrameVerified = false; activityVerified = false /* BEGIN QUESTION_AVAILABILITY_PROBE writer-inspect-failed */; questionVerificationProbe(QuestionUiProbe.VerificationWriter.INSPECT_FAILED) /* END QUESTION_AVAILABILITY_PROBE writer-inspect-failed */; historyCached = activity != null; error = ReadFailure.message(e, "conversation");detailReadErrorOwner=original.target to navigation;detailReadOffline=e is java.io.IOException;detailFailure=error;if(!olderLoading) { readPositionReady=true;captureUnreadBoundary(original.target,conversationEvents) }
             }
         }
         finally {
