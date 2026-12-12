@@ -375,7 +375,7 @@ fn codex(home: &Path, native: bool) -> Value {
 // The GLM Coding Plan key of a Claude profile, from its own settings only: the
 // base URL's authority must be api.z.ai, and the token, or else the API key,
 // must be usable. Another host, a port or userinfo is no plan.
-fn zai_route(home: &Path) -> Option<String> {
+pub(super) fn zai_route(home: &Path) -> Option<String> {
     let settings = read_json(&home.join("settings.json"));
     let env = &settings["env"];
     let after_scheme = env["ANTHROPIC_BASE_URL"].as_str()?.split_once("://")?.1;
@@ -998,13 +998,16 @@ struct SessionPlan {
     key: usage_keys::SavedKey,
 }
 
-fn session_plan(config: &Config, provider: &str, context: Option<&Value>) -> Option<SessionPlan> {
-    if provider != "opencode" {
-        return None;
-    }
-    let source = usage_keys::source(context?["usage_source"].as_str()?)?;
-    let key = usage_keys::get(config, source.id)?;
-    Some(SessionPlan { source, key })
+fn session_plan(config: &Config, provider: &str, context: Option<&Value>, requested: Option<&str>) -> (Option<SessionPlan>, Vec<Value>) {
+    let Some(source) = context
+        .filter(|_| provider == "opencode")
+        .and_then(|c| c["usage_source"].as_str())
+        .and_then(usage_keys::source)
+    else {
+        return (None, Vec::new());
+    };
+    let (key, choices) = usage_keys::for_session(config, source.id, requested);
+    (key.map(|key| SessionPlan { source, key }), choices)
 }
 
 // Whether the OpenCode service did not answer which plan the session spends:
@@ -1076,7 +1079,7 @@ pub(super) fn inspect(config: &Config, args: &[String]) -> Result<Value> {
             ));
         }
         let id = args.get(at + 1).map(String::as_str).unwrap_or("");
-        return usage_keys::inspect(config, id);
+        return usage_keys::inspect_key(config, id, &args[1..]);
     }
     let session = arg(args, "--session");
     let context = session
@@ -1119,7 +1122,8 @@ fn inspect_with(config: &Config, args: &[String], context: Option<Value>) -> Res
         }
     }
     let kimi = (profile.provider == "kimi").then(|| KimiProbe::load(&home));
-    let plan = session_plan(config, &profile.provider, context.as_ref());
+    let requested = arg(args, "--plan-key");
+    let (plan, choices) = session_plan(config, &profile.provider, context.as_ref(), requested);
     let unknown = binding_unknown(&profile.provider, context.as_ref());
     // A bound session has a signature and an entry of its own.
     let signature = signature_for(&home, &profile.provider, kimi.as_ref());
@@ -1201,12 +1205,20 @@ fn inspect_with(config: &Config, args: &[String], context: Option<Value>) -> Res
     if let Some(c) = context {
         data["run_id"] = c["run_id"].clone();
         data["session"] = json!(session);
+        // Only a session inspection receives this display metadata. It never
+        // enters the shared cache, the launch catalog or an account listing.
+        if !choices.is_empty() {
+            data["plan_keys"] = Value::Array(choices);
+            if let Some(key) = requested.filter(|_| plan.is_some()) {
+                data["plan_key"] = json!(key);
+            }
+        }
     }
     Ok(data)
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::io::Write;
 
@@ -1235,10 +1247,10 @@ mod tests {
     }
 
     /// Restores every named variable on drop, including a previously unset one.
-    struct EnvVars(Vec<(&'static str, Option<std::ffi::OsString>)>);
+    pub(in crate::accounts) struct EnvVars(Vec<(&'static str, Option<std::ffi::OsString>)>);
 
     impl EnvVars {
-        fn set(pairs: &[(&'static str, Option<&str>)]) -> Self {
+        pub(in crate::accounts) fn set(pairs: &[(&'static str, Option<&str>)]) -> Self {
             let saved = pairs
                 .iter()
                 .map(|(key, _)| (*key, env::var_os(key)))
@@ -3100,6 +3112,21 @@ printf '\n429'
         ))
         .unwrap();
         assert_eq!(stored["data"]["status"], "configured");
+
+        let mut explicit = session();
+        explicit.extend(["--plan-key".into(), "legacy".into()]);
+        let selected = inspect_with(&config, &explicit, Some(context(json!("zai")))).unwrap();
+        assert_eq!(selected["plan_key"], "legacy");
+        assert_eq!(selected["plan_keys"][0]["id"], "legacy");
+        assert!(!selected.to_string().contains("synthetic-zai-key"));
+        explicit.pop();
+        explicit.push("123456abcdef".into());
+        let removed = inspect_with(&config, &explicit, Some(context(json!("zai")))).unwrap();
+        assert!(removed["windows"].as_array().unwrap().is_empty());
+        assert!(removed.get("usage_binding").is_none());
+        assert_eq!(removed["plan_keys"][0]["id"],"legacy");
+        let unknown = inspect_with(&config, &explicit, Some(context(Value::Null))).unwrap();
+        assert!(unknown.get("plan_keys").is_none());
 
         // The key was removed since: the bound entry is never served again,
         // the session answers today's reply from the account's own entry.

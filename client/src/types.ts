@@ -608,6 +608,7 @@ export type Screen = "overview" | "projects" | "machines" | "accounts";
 export interface ProjectedWindow { id: string; label: string; used: number; minutes: number | null; resets_at: number | null }
 export interface Identity { email: string; name: string; plan: string; organization: string; account_id: string; auth_method: string }
 export interface Usage {
+  plan_keys?: { id: string; label: string; opencode: boolean }[];
   /** The account profile id, when the source reports one. */
   id?: string;
   status: string;
@@ -641,7 +642,7 @@ export interface ModelUsage { model: string; requests: number; cache_hit: number
 export interface DayUsage { day: string; models: ModelUsage[] }
 /** `partial`: the totals are incomplete. `reading`: logs wait for a later refresh. `unreadable`: logs set aside, not counted. */
 export interface LocalUsage { today: string; partial: boolean; reading: boolean; unreadable: number; days: DayUsage[] }
-export interface SessionUsageRef { host: ComputerId; name: string; run_id: string }
+export interface SessionUsageRef { host: ComputerId; name: string; run_id: string; plan_key?: string }
 export const emptyUsage = (provider = ""): Usage => ({
   status: "loading", provider, label: "", auth_status: "", checked_at: null, seeded: false,
   identity: { email: "", name: "", plan: "", organization: "", account_id: "", auth_method: "" },
@@ -678,6 +679,7 @@ export interface Subscription {
   /** The computer id, U+001F and the plan's source id: what a usage-key dialog opens with. */
   key: string; host: ComputerId; machine: string; online: boolean;
   id: string; name: string; label: string; key_saved: boolean;
+  key_id?: string; key_count?: number | null; key_hint?: string; opencode?: boolean;
   state: SubscriptionState; detail: Text | null; usage: Usage;
 }
 export interface AccountsView {

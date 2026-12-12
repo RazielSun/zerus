@@ -240,6 +240,14 @@ fn local_usage(value: &Value) -> Option<LocalUsage> {
     })
 }
 
+/// Safe display choices on an OpenCode session inspection only.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PlanKey {
+    pub id: String,
+    pub label: String,
+    pub opencode: bool,
+}
+
 /// One account's usage as the screens show it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Usage {
@@ -280,6 +288,8 @@ pub struct Usage {
     /// The marker itself stays in the core.
     #[serde(skip)]
     pub plan_bound: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub plan_keys: Vec<PlanKey>,
 }
 
 const MONTH_DAYS: [i64; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];

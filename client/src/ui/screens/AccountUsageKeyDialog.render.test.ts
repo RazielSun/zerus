@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { render } from "solid-js/web";
 import { createComponent } from "solid-js";
-import type { UsageKeyAction } from "../../bridge";
+import type { UsageAccount, UsageKeyAction } from "../../bridge";
 import AccountUsageKeyDialog from "./AccountUsageKeyDialog";
 
 const fixture = vi.hoisted(() => ({ language: "en" as "en" | "ru" }));
@@ -26,12 +26,12 @@ const CONSEQUENCES = [
 ];
 
 /** Mounts the dialog the Accounts screen mounts for a prompt of the arch computer. */
-function open(action: UsageKeyAction, label = "", busy = false, applied = () => false) {
+function open(action: UsageKeyAction, label = "", busy = false, applied = () => false, accounts?: UsageAccount[]) {
   const origin = document.body.appendChild(document.createElement("button"));
   const host = document.body.appendChild(document.createElement("div"));
   const close = vi.fn(), confirm = vi.fn();
   const dispose = render(() => createComponent(AccountUsageKeyDialog, {
-    prompt: { handle: "key-1", action, id: "zai", name: "Z.ai GLM Coding Plan", label, machine: "arch", subscription: "arch\u001fzai", origin },
+    prompt: { accounts, handle: "key-1", action, id: "zai", name: "Z.ai GLM Coding Plan", label, machine: "arch", subscription: "arch\u001fzai", origin },
     busy, applied, close, confirm,
   }), host);
   return { host, origin, close, confirm, dispose };
@@ -86,6 +86,28 @@ it.each(["Cancel", "Escape", "the Close button"] as const)("a typed key is wiped
     d.dispose();
     expect(key.isConnected).toBe(false);
     expect(key.value).toBe("");
+  } finally { d.dispose(); }
+});
+
+it.each(["en","ru"] as const)("import wipes pasted bytes and submits only the selected account and label in %s", language => {
+  fixture.language = language;
+  const d = open("add", "", false, () => false, [
+    { id: "existing", label: "Work", saved: true }, { id: "study", label: "Study", saved: false },
+  ]);
+  try {
+    const source = d.host.querySelector<HTMLSelectElement>("#ak-source")!;
+    expect(source.querySelector<HTMLOptionElement>('option[value="existing"]')?.disabled).toBe(true);
+    const key = d.host.querySelector<HTMLInputElement>("#ak-key")!;
+    type(key, "fixture-secret");
+    source.value = "study";
+    source.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(key.value).toBe("");
+    expect(d.host.querySelector("#ak-key")).toBeNull();
+    const name = d.host.querySelector<HTMLInputElement>("#ak-name")!;
+    expect(name.value).toBe("Study");
+    type(name, "Research");
+    submit(d.host);
+    expect(d.confirm).toHaveBeenCalledExactlyOnceWith({ account: "study", label: "Research" }, "key-1");
   } finally { d.dispose(); }
 });
 

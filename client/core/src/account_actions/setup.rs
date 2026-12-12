@@ -277,6 +277,219 @@ pub fn usage_key_marker(
     }
 }
 
+/// A captured subscription edit. A missing key ID is a legacy peer. "new"
+/// creates a row, and a stored key ID always pins the observed credential.
+pub struct UsageKeyTarget {
+    pub source: String,
+    pub key_id: Option<String>,
+    binding: Option<String>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct UsageAccount {
+    pub id: String,
+    pub label: String,
+    pub saved: bool,
+    #[serde(skip_serializing)]
+    pub credential: String,
+}
+pub enum KeyEdit<'a> {
+    Paste {
+        key: &'a str,
+        label: &'a str,
+    },
+    Import {
+        account: &'a str,
+        credential: &'a str,
+        label: &'a str,
+    },
+    Remove,
+    Use,
+}
+
+impl UsageKeyTarget {
+    pub fn has_binding(&self) -> bool {
+        self.binding.is_some()
+    }
+    pub fn capture(
+        host: &Host,
+        catalog: &Value,
+        source: &str,
+        key_id: Option<&str>,
+    ) -> Result<Self, String> {
+        let binding = match key_id {
+            None => {
+                let marker = usage_key_marker(&host.computer, catalog, source)?;
+                if catalog["subscriptions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|r| r["id"] == source && r.get("key_count").is_some())
+                {
+                    return Err(CHANGED.into());
+                }
+                marker
+            }
+            Some(target) => {
+                let rows = catalog["subscriptions"].as_array().ok_or(CHANGED)?;
+                if rows.len() > MAX_MEMBERS {
+                    return Err(CHANGED.into());
+                }
+                let rows = rows
+                    .iter()
+                    .filter(|r| r["id"] == source)
+                    .collect::<Vec<_>>();
+                let count = rows
+                    .first()
+                    .and_then(|r| r["key_count"].as_u64())
+                    .ok_or(CHANGED)?;
+                if count > 16 || count.max(1) as usize != rows.len() {
+                    return Err(CHANGED.into());
+                }
+                let mut ids = std::collections::BTreeSet::new();
+                let mut found = None;
+                for row in rows {
+                    let r = crate::views::accounts::subscription_ref(&host.computer, row)
+                        .ok_or(CHANGED)?;
+                    if row["key_count"] != count
+                        || !ids.insert(r.home.clone())
+                        || (count != 0 && r.auth_revision == "none")
+                    {
+                        return Err(CHANGED.into());
+                    }
+                    if r.home == target {
+                        found = Some(r.auth_revision);
+                    }
+                }
+                if target == "new" && count < 16 {
+                    None
+                } else {
+                    Some(found.ok_or(CHANGED)?)
+                }
+            }
+        };
+        Ok(Self {
+            source: source.into(),
+            key_id: key_id.map(str::to_owned),
+            binding,
+        })
+    }
+    pub fn verify(&self, host: &Host, catalog: &Value) -> Result<(), String> {
+        host.verify(catalog)?;
+        let current = Self::capture(host, catalog, &self.source, self.key_id.as_deref())?;
+        if current.binding != self.binding {
+            return Err(CHANGED.into());
+        }
+        Ok(())
+    }
+    pub fn accounts(&self, host: &Host, hgs: &Path) -> Result<Vec<UsageAccount>, String> {
+        if self.key_id.as_deref() != Some("new") {
+            return Ok(Vec::new());
+        }
+        let call = host.invocation(&[
+            "usage-key",
+            "accounts",
+            &self.source,
+            "--json",
+            "--with-bindings",
+            "--revision",
+            &host.revision,
+        ]);
+        let exit = crate::run::run_limited(hgs, &call, &[], 256 * 1024).map_err(|_| CHANGED)?;
+        let crate::actions::Exit::Code {
+            code: 0, stdout, ..
+        } = exit
+        else {
+            return Err(CHANGED.into());
+        };
+        let accounts: Vec<UsageAccount> = serde_json::from_slice(&stdout).map_err(|_| CHANGED)?;
+        let mut ids = std::collections::BTreeSet::new();
+        if accounts.len() > MAX_MEMBERS
+            || accounts.iter().any(|a| {
+                a.id.is_empty()
+                    || a.id.len() > 80
+                    || a.id.starts_with('-')
+                    || !a
+                        .id
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+                    || !valid_label(&a.label)
+                    || a.credential.len() != 16
+                    || !a.credential.bytes().all(|c| c.is_ascii_hexdigit())
+                    || !ids.insert(&a.id)
+            })
+        {
+            return Err(CHANGED.into());
+        }
+        Ok(accounts)
+    }
+    fn call(&self, host: &Host, catalog: &Value, edit: KeyEdit<'_>) -> Result<Invocation, String> {
+        self.verify(host, catalog)?;
+        let Some(key_id) = self.key_id.as_deref() else {
+            return match edit {
+                KeyEdit::Paste { key, label } => {
+                    host.usage_key_call(catalog, &self.source, label, key, self.binding.as_deref())
+                }
+                KeyEdit::Remove => {
+                    host.remove_usage_key_call(catalog, &self.source, self.binding.as_deref())
+                }
+                _ => Err(CHANGED.into()),
+            };
+        };
+        let verb = match edit {
+            KeyEdit::Use if self.binding.is_some() => "use",
+            KeyEdit::Remove if self.binding.is_some() => "rm",
+            KeyEdit::Paste { .. } => "set",
+            KeyEdit::Import { .. } if key_id == "new" => "set",
+            _ => return Err(CHANGED.into()),
+        };
+        let mut call = host.invocation(&[
+            "usage-key",
+            "--multi",
+            verb,
+            &self.source,
+            "--key",
+            key_id,
+            "--revision",
+            &host.revision,
+        ]);
+        if let Some(marker) = &self.binding {
+            call.args.extend(["--expect".into(), marker.clone()]);
+        }
+        match edit {
+            KeyEdit::Paste { key, label } => {
+                call.args.push("--json".into());
+                call.stdin = Some(
+                    json!({"api_key":key,"label":label})
+                        .to_string()
+                        .into_bytes(),
+                );
+            }
+            KeyEdit::Import {
+                account,
+                credential,
+                label,
+            } => {
+                call.args.extend([
+                    "--from-account".into(),
+                    account.into(),
+                    "--expect-account".into(),
+                    credential.into(),
+                    "--label".into(),
+                    label.into(),
+                ]);
+            }
+            _ => {}
+        }
+        Ok(call)
+    }
+    pub fn execute(&self, host: &Host, hgs: &Path, edit: KeyEdit<'_>) -> Result<Value, String> {
+        let catalog = host.fresh(hgs)?;
+        let call = self.call(host, &catalog, edit)?;
+        run_catalog(hgs, &call)
+    }
+}
+
 pub fn valid_label(s: &str) -> bool {
     let s = s.trim();
     !s.is_empty() && s.chars().count() <= 160 && !s.chars().any(char::is_control)
@@ -323,6 +536,59 @@ mod tests {
         assert!(valid_id("codex-example"));
         assert!(!valid_id("--other"));
     }
+    #[test]
+    fn keyed_calls_pin_the_key_and_cannot_fall_back_to_an_old_writer() {
+        let row = |id: &str, cred: &str| json!({"id":"zai","key_saved":true,"key_id":id,"opencode":id=="legacy","key_count":2,"usage_binding":{"source":"zai","credential":cred}});
+        let mut catalog = json!({"profiles":[],"revision":"r1","subscriptions":[row("legacy","0123456789abcdef"),row("aaaabbbbcccc","aaaa1111bbbb2222")]});
+        let host = Host::capture(
+            ComputerId("studio".into()),
+            "11111111-1111-4111-8111-111111111111".into(),
+            &catalog,
+        )
+        .unwrap();
+        let target = UsageKeyTarget::capture(&host, &catalog, "zai", Some("aaaabbbbcccc")).unwrap();
+        for edit in [
+            KeyEdit::Use,
+            KeyEdit::Remove,
+            KeyEdit::Paste {
+                key: "fixture-secret",
+                label: "Second",
+            },
+        ] {
+            let call = target.call(&host, &catalog, edit).unwrap();
+            assert!(call.args.iter().any(|a| a == "--multi"));
+            assert!(call.args.windows(2).any(|a| a == ["--key", "aaaabbbbcccc"]));
+            assert!(call
+                .args
+                .windows(2)
+                .any(|a| a == ["--expect", "aaaa1111bbbb2222"]));
+            assert!(!call.args.join(" ").contains("fixture-secret"));
+        }
+        let add = UsageKeyTarget::capture(&host, &catalog, "zai", Some("new")).unwrap();
+        let import = add
+            .call(
+                &host,
+                &catalog,
+                KeyEdit::Import {
+                    account: "profile",
+                    credential: "0123abcd4567efab",
+                    label: "Second",
+                },
+            )
+            .unwrap();
+        assert!(import.stdin.is_none());
+        assert!(import
+            .args
+            .windows(2)
+            .any(|a| a == ["--from-account", "profile"]));
+        catalog["subscriptions"][0]["usage_binding"]["credential"] = json!("bbbb0000aaaa1111");
+        assert!(target.verify(&host, &catalog).is_ok());
+        catalog["subscriptions"][1]["usage_binding"]["credential"] = json!("bbbb0000aaaa1111");
+        assert!(target.verify(&host, &catalog).is_err());
+        catalog["subscriptions"] = json!([{"id":"zai","key_saved":false}]);
+        assert!(add.verify(&host, &catalog).is_err());
+    }
+
     #[test]
     fn usage_key_calls_carry_the_key_on_stdin_under_the_catalog_revision() {
         let host = Host::capture(ComputerId("studio".into()), "11111111-1111-4111-8111-111111111111".into(),

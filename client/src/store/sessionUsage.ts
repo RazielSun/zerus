@@ -15,7 +15,12 @@ async function pull(force: boolean): Promise<void> {
   const request = ++sequence;
   try {
     const next = await bridge.sessionUsage(mine, force);
-    if (request === sequence && target === mine) setSnapshot(next);
+    if (request === sequence && target === mine) {
+      // A choice can take a read to settle. Keep its menu mounted and focused
+      // while the new quota is loading, without retaining any old meters.
+      setSnapshot(previous => next.refreshing && !next.plan_keys && previous.plan_keys
+        ? { ...next, plan_keys: previous.plan_keys } : next);
+    }
   } catch {
     if (request === sequence && target === mine) {
       setSnapshot((previous) => ({ ...previous, refreshing: false, refresh_error: true }));
@@ -26,11 +31,13 @@ async function pull(force: boolean): Promise<void> {
 /** Follows a live session, or null while its strip is hidden. A new run gets no old data. */
 export function followSessionUsage(next: SessionUsageRef | null, agent = ""): void {
   // Renders of the same binding keep its snapshot and any open limit popover.
-  if (provider === agent && (target === next || (!!target && !!next && target.host === next.host && target.name === next.name && target.run_id === next.run_id))) return;
+  const same = provider === agent && (target === next || (!!target && !!next
+    && target.host === next.host && target.name === next.name && target.run_id === next.run_id));
+  if (same && target?.plan_key === next?.plan_key) return;
   target = next;
   provider = agent;
-  setSnapshot(emptyUsage(provider));
-  void pull(false);
+  setSnapshot(previous => same ? { ...emptyUsage(provider), plan_keys: previous.plan_keys } : emptyUsage(provider));
+  void pull(same);
 }
 
 /** Refresh usage shares a read already in flight; it never repeats one. */

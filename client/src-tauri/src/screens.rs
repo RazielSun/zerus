@@ -609,7 +609,10 @@ impl Screens {
                 // A saved usage-plan key reads its limits through its own
                 // inspect; a profile through its own.
                 let read = if r.subscription {
-                    Read::SubscriptionUsage { id: r.id.clone() }
+                    Read::SubscriptionUsage {
+                        id: r.id.clone(),
+                        key_id: r.home.clone(),
+                    }
                 } else {
                     Read::AccountUsage { id: r.id.clone() }
                 };
@@ -649,6 +652,7 @@ impl Screens {
                         &target.host,
                         &Read::SessionAccountUsage {
                             name: target.name.clone(),
+                            plan_key: target.plan_key.clone(),
                         },
                     )
                     .ok()
@@ -3602,6 +3606,7 @@ mod tests {
             host: ComputerId::local(),
             name: "claude/sample-project/review".into(),
             run_id: "run-1".into(),
+            plan_key: String::new(),
         };
         let first = h.screens.session_usage(Some(target.clone()), false);
         assert!(first.refreshing);

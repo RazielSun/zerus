@@ -24,6 +24,14 @@ describe("usage-key dialog ownership",()=>{
    await pending;
    expect(t.state.notice()).toBeNull();
  });
+ it("navigation during a choice closes the handle before apply", async () => {
+  const t = fixture();
+  const pending = t.state.open(key, "use", origin);
+  t.state.close();
+  await pending;
+  expect(t.close).toHaveBeenCalledExactlyOnceWith("key-1");
+  expect(t.apply).not.toHaveBeenCalled();
+ });
  it("opens Remove for its confirmation and applies nothing by itself",async()=>{const t=fixture();await t.state.open(key,"remove",origin);expect(t.open).toHaveBeenCalledExactlyOnceWith(key,"remove");expect(t.state.prompt()?.action).toBe("remove");expect(t.apply).not.toHaveBeenCalled();t.state.close("key-1");expect(t.close).toHaveBeenCalledWith("key-1");expect(t.apply).not.toHaveBeenCalled();});
  it("submits one handle once, even from two concurrent confirms",async()=>{const t=fixture();await t.state.open(key,"add",origin);expect(t.state.prompt()?.handle).toBe("key-1");await Promise.all([t.state.confirm({label:"Work",api_key:"fixture-secret"},"key-1"),t.state.confirm({},"key-1")]);expect(t.apply).toHaveBeenCalledExactlyOnceWith("key-1",{label:"Work",api_key:"fixture-secret"});expect(t.state.notice()?.source).toBe("Z.ai Coding Plan key saved on %1.");expect(t.state.busy()).toBe(false);await t.state.confirm({},"key-1");expect(t.apply).toHaveBeenCalledTimes(1);expect(t.state.prompt()).toBeUndefined();t.state.clearNotice();expect(t.state.notice()).toBeNull();});
  it("a foreign handle neither closes nor submits the open dialog",async()=>{const t=fixture();await t.state.open(key,"replace",origin);t.state.close("other");expect(t.state.prompt()?.handle).toBe("key-1");expect(t.close).not.toHaveBeenCalled();await t.state.confirm({api_key:"fixture-secret"},"other");expect(t.apply).not.toHaveBeenCalled();expect(t.state.prompt()?.handle).toBe("key-1");});

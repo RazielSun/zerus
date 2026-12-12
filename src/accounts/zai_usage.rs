@@ -311,14 +311,22 @@ pub(super) fn get(
     Ok(data)
 }
 
-/// The snapshot the shared cache holds for `key`, as [`get`] left it; `None`
-/// when the cache has none for the key, cannot be read, or holds an entry that
-/// is no snapshot. No request is made and nothing is written.
+/// A listing reads the bounded usage cache once, even with several keys.
+/// Nothing is written and no quota request is made.
+pub(super) fn cached_snapshots(config_dir: &Path) -> impl Fn(&str) -> Option<Value> {
+    let entries = claude_usage::entries(&config_dir.join("account-status"), STEM).ok();
+    move |key| {
+        entries
+            .as_ref()?
+            .get(&cache_key(key))
+            .filter(|v| v.is_object())
+            .cloned()
+    }
+}
+
+#[cfg(test)]
 pub(super) fn cached(config_dir: &Path, key: &str) -> Option<Value> {
-    claude_usage::entries(&config_dir.join("account-status"), STEM)
-        .ok()?
-        .remove(&cache_key(key))
-        .filter(Value::is_object)
+    cached_snapshots(config_dir)(key)
 }
 
 /// What a listing shows of a snapshot: its status, windows and times, the

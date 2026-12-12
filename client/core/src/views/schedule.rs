@@ -181,8 +181,7 @@ impl AccountsState {
         slot.pending = false;
         match reply {
             Ok(value) => {
-                // A subscription's ref has no home, and only a saved key has
-                // a ref: a removed key keeps neither its slot nor a queued read.
+                // A subscription uses its stable key ID in the home slot.
                 let listed: Vec<(String, String)> = items(&value, "profiles")
                     .iter()
                     .map(|raw| (text(raw, "id"), text(raw, "home")))
@@ -190,7 +189,8 @@ impl AccountsState {
                         items(&value, "subscriptions")
                             .iter()
                             .filter(|raw| flag(raw, "key_saved"))
-                            .map(|raw| (text(raw, "id"), String::new())),
+                            .filter_map(|raw| super::accounts::subscription_ref(host, raw))
+                            .map(|r| (r.id, r.home)),
                     )
                     .collect();
                 slot.data = Some(value);
@@ -220,10 +220,16 @@ impl AccountsState {
             return;
         }
         let slot = self.usage.entry(r.key()).or_default();
-        if slot.pending {
-            return;
-        }
         let changed = !r.auth_revision.is_empty() && r.auth_revision != slot.auth_revision;
+        if slot.pending {
+            if !(changed && r.subscription && !r.home.is_empty()) {
+                return;
+            }
+            // Replace a queued read. An older in-flight reply releases only its own
+            // concurrency slot and cannot complete this credential's new read.
+            self.queue.retain(|pending| pending.key() != r.key());
+            slot.pending = false;
+        }
         if changed && !slot.auth_revision.is_empty() {
             slot.data = None;
             slot.failed = false;
@@ -274,11 +280,21 @@ impl AccountsState {
         let Some(slot) = self.usage.get_mut(&r.key()) else {
             return;
         };
+        if r.subscription && !r.home.is_empty() && slot.auth_revision != r.auth_revision {
+            return;
+        }
         slot.pending = false;
         let matches = reply.as_ref().is_some_and(|data| {
             data.get("status").is_some()
                 && text(data, "id") == r.id
-                && (r.home.is_empty() || text(data, "home") == r.home)
+                && (r.home.is_empty()
+                    || if r.subscription {
+                        data["key_id"] == r.home
+                            && data["usage_binding"]["source"] == r.id
+                            && data["usage_binding"]["credential"] == r.auth_revision
+                    } else {
+                        text(data, "home") == r.home
+                    })
                 && (text(data, "provider").is_empty() || text(data, "provider") == r.provider)
         });
         let failed = !matches

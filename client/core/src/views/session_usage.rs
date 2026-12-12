@@ -2,7 +2,7 @@
 //! screens worker owns the clock and runs these reads through the same
 //! two-slot dispatch as profile usage; this module owns only their state.
 use super::accounts::UsageSlot;
-use super::usage::{usage, Usage};
+use super::usage::{usage, PlanKey, Usage};
 use super::{text, FleetEntry};
 use crate::ComputerId;
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,9 @@ pub struct SessionUsageRef {
     pub host: ComputerId,
     pub name: String,
     pub run_id: String,
+    /// Optional per-conversation quota display override. It never sets agent credentials.
+    #[serde(default)]
+    pub plan_key: String,
 }
 
 #[derive(Default)]
@@ -51,6 +54,24 @@ impl SessionUsageState {
                 self.queue.retain(|key| key != &old);
             }
         }
+    }
+
+    /// Discard cached OpenCode meters after a successful local key edit.
+    /// A pending read retains its concurrency slot until its reply arrives,
+    /// but no longer has a valid attempt to complete.
+    pub fn plan_keys_changed(&mut self, host: &ComputerId) {
+        let affected = |r: &SessionUsageRef| &r.host == host && r.name.starts_with("opencode/");
+        for (r, slot) in &mut self.slots {
+            if affected(r) {
+                slot.data = None;
+                slot.failed = false;
+                slot.attempted = None;
+                if self.queue.contains(r) {
+                    slot.pending = false;
+                }
+            }
+        }
+        self.queue.retain(|r| !affected(r));
     }
 
     /// Queues the current session when due. `force` is Refresh usage; a read
@@ -113,12 +134,23 @@ impl SessionUsageState {
         slots: &mut super::accounts::AccountsState,
     ) {
         slots.running = slots.running.saturating_sub(1);
+        if !self.order.contains(target) {
+            // Evicted while in flight.
+            return;
+        }
         let slot = self.slots.entry(target.clone()).or_default();
+        let invalidated = slot.pending && slot.attempted.is_none();
         slot.pending = false;
+        if invalidated {
+            return;
+        }
         let matches = reply.as_ref().is_some_and(|data| {
             data.is_object()
                 && data.get("status").is_some()
                 && (text(data, "run_id").is_empty() || text(data, "run_id") == target.run_id)
+                && (target.plan_key.is_empty()
+                    || !data["usage_binding"].is_object()
+                    || data["plan_key"] == target.plan_key)
         });
         let failed = !matches
             || reply
@@ -155,6 +187,27 @@ impl SessionUsageState {
                 status: if online { "loading" } else { "offline" }.into(),
                 ..Usage::default()
             });
+        if let Some(data) = slot
+            .and_then(|s| s.data.as_ref())
+            .filter(|data| data["provider"] == "opencode")
+        {
+            if let Some(keys) = data["plan_keys"].as_array().filter(|a| a.len() <= 16) {
+                view.plan_keys = keys
+                    .iter()
+                    .filter_map(|key| {
+                        let id = key["id"].as_str()?;
+                        let label = key["label"].as_str()?;
+                        (super::accounts::valid_key_id(id)
+                            && crate::account_actions::setup::valid_label(label))
+                        .then_some(PlanKey {
+                            id: id.into(),
+                            label: label.into(),
+                            opencode: key["opencode"].as_bool()?,
+                        })
+                    })
+                    .collect();
+            }
+        }
         view.refreshing = slot.is_some_and(|slot| slot.pending);
         view.refresh_error = slot.is_some_and(|slot| slot.failed);
         view.offline = !online;
@@ -206,7 +259,58 @@ mod tests {
             host: ComputerId::from("studio"),
             name: "claude/sample-project/review".into(),
             run_id: run.into(),
+            plan_key: String::new(),
         }
+    }
+
+    #[test]
+    fn editing_plan_keys_invalidates_queued_and_in_flight_opencode_meters() {
+        let mut state = SessionUsageState::default();
+        let mut slots = AccountsState::default();
+        let mut target = target("one");
+        target.name = "opencode/sample/review".into();
+        state.follow(Some(target.clone()));
+        state.ensure(1, true, false);
+        state.plan_keys_changed(&target.host);
+        assert!(state.dispatch(&|_| true, &mut slots).is_empty());
+        state.ensure(2, true, false);
+        assert_eq!(state.dispatch(&|_| true, &mut slots).len(), 1);
+        state.plan_keys_changed(&target.host);
+        state.finish(&target, Some(plan_reply()), &mut slots);
+        assert!(state.view(true).windows.is_empty());
+        assert_eq!(slots.running, 0);
+        state.ensure(3, true, false);
+        assert_eq!(state.dispatch(&|_| true, &mut slots).len(), 1);
+    }
+
+    #[test]
+    fn changing_the_footer_key_does_not_inherit_a_late_default_reply() {
+        let mut state = SessionUsageState::default();
+        let mut slots = super::super::accounts::AccountsState::default();
+        let default = target("one");
+        let selected = SessionUsageRef {
+            plan_key: "legacy".into(),
+            ..default.clone()
+        };
+        for r in [&default, &selected] {
+            state.follow(Some(r.clone()));
+            state.ensure(0, true, false);
+            assert_eq!(state.dispatch(&|_| true, &mut slots), vec![r.clone()]);
+        }
+        let reply = json!({"status":"ok","provider":"opencode","run_id":"one",
+            "plan_keys":[{"id":"legacy","label":"Work","opencode":false}],
+            "windows":[{"id":"five_hour","used_percent":10}],"usage_binding":zai()});
+        state.finish(&default, Some(reply.clone()), &mut slots);
+        assert!(state.view(true).windows.is_empty());
+        state.finish(&selected, Some(reply.clone()), &mut slots);
+        assert!(state.view(true).windows.is_empty());
+        let mut reply = reply;
+        reply["plan_key"] = json!("legacy");
+        state.ensure(1, true, true);
+        state.dispatch(&|_| true, &mut slots);
+        state.finish(&selected, Some(reply), &mut slots);
+        assert_eq!(state.view(true).plan_keys[0].label, "Work");
+        assert_eq!(state.view(true).windows.len(), 1);
     }
 
     #[test]
