@@ -12,7 +12,7 @@ import { TextArea } from "../lib/TextField";
 import { AGENT_LABEL, Icon } from "../lib/icons";
 import { OutgoingMessage } from "./Activity";
 import { ChipPopover } from "./ChipPopover";
-import { OutboxActions, OutboxHeader, OutboxScope } from "./OutboxMessage";
+import { DeliveryHeader, OutboxActions, OutboxScope } from "./OutboxMessage";
 import { nativePending, queuePresentation } from "./queue-message";
 import type { OutboxItem } from "./types";
 
@@ -70,7 +70,7 @@ function WaitingRow(props: { row: OutboxItem; index: number; native: boolean }) 
       action: kind === "edit" ? { kind, text: text() } : { kind } });
   };
   return <li class="queue-local" data-waiting-id={props.row.request_id}>
-    <header><span>{props.index + 1}</span><OutboxHeader item={props.row} /></header>
+    <header><span>{props.index + 1}</span><DeliveryHeader outbox={props.row} /></header>
     <Show when={props.native}><b>{tr("Queued in %1", AGENT_LABEL[selected()!.agent])}</b></Show>
     <Show when={editing()} fallback={<div class="queue-copy wrap-pre">{props.row.text ?? props.row.preview}</div>}>
       <TextArea class="queue-edit" aria-label={tr("Edit queued message")} value={text()} readOnly={stale()}

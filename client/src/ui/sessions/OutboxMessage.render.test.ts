@@ -5,7 +5,7 @@ import { render } from "solid-js/web";
 import { composer } from "../../store/composer";
 import { composerCheckDelivery } from "../../bridge";
 import type { DeliveryObservation, SkipWaiting } from "../../types";
-import { OutboxActions, OutboxHeader, OutboxScope } from "./OutboxMessage";
+import { DeliveryHeader, OutboxActions, OutboxScope } from "./OutboxMessage";
 import type { OutboxItem } from "./types";
 
 vi.mock("../../bridge", () => ({ composerCheckDelivery: vi.fn() }));
@@ -34,7 +34,7 @@ function skipFixture() {
   dispose = render(() => createComponent(OutboxScope.Provider, {
     value: { rows, done: vi.fn() },
     get children() { return [head, follower].map((item) => [
-      createComponent(OutboxHeader, { item }), createComponent(OutboxActions, { item }),
+      createComponent(DeliveryHeader, { outbox: item }), createComponent(OutboxActions, { item }),
     ]); },
   }), host);
   return { head, follower, rows, binding, host,

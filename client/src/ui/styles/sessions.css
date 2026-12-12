@@ -74,6 +74,7 @@
 
   /* Virtual rows: absolutely placed, moved with transforms only. */
   .sp-scroll.keep-scroll, .strip-scroll.keep-scroll { overflow-anchor: none; }
+  .sp-rows { overflow-y: clip; }
   .vrow { position: absolute; top: 0; left: 0; right: 0; contain: layout style; }
   .sp-exit-layer { position: absolute; inset-inline: 0; z-index: 1; overflow: clip; pointer-events: none; }
   .rowhit { position: absolute; inset: 0; cursor: default; }
@@ -171,6 +172,8 @@
   /* Status badge: 20 px, radius 5, 11 px Medium; glyph centred at x+11, caption from 23 (7 neutral). */
   .sbadge { position: relative; flex: 0 1 auto; min-width: 26px; display: inline-flex; align-items: center; height: 20px; padding: 0 8px 0 23px; border-radius: 5px; font-size: 11px; font-weight: 500; white-space: nowrap; overflow: hidden;
     background: var(--z-list-badge-neutral-bg); color: var(--z-list-badge-neutral-fg); }
+  :root:not([data-reduce-motion="1"]) .sbadge { transition: background-color var(--z-motion-fast), color var(--z-motion-fast); }
+  .sbadge { font-variant-numeric: tabular-nums; }
   .sbadge.k-neutral { padding-left: 7px; }
   .sbadge .sb-label { overflow: hidden; text-overflow: ellipsis; }
   .sbadge .sb-glyph { position: absolute; left: 5px; top: 4px; }

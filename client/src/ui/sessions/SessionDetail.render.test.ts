@@ -648,6 +648,8 @@ it.each(["en", "ru"] as const)("uses the same single Send for click and Enter in
   expect(waitingRows().map(item => item.querySelector(".act-body > p:first-child")?.textContent)).toEqual(["same", "same", "third"]);
   expect(waitingRows()[0].querySelector(".act-outbox-files")?.textContent).toContain("queue-fixture.txt");
   const firstTime = waitingRows()[0].querySelector("time")!;
+  const firstStamp = waitingRows()[0].querySelector(".act-stamp")!;
+  const queuedTime = firstTime.textContent;
   expect(firstTime.dateTime).toBe(new Date(localQueue[0].queued_at! * 1000).toISOString());
   expect(firstTime.textContent).toContain("14:08:09");
   expect(waitingRows()[1].querySelector("time")?.textContent).toContain("14:08:10");
@@ -680,6 +682,9 @@ it.each(["en", "ru"] as const)("uses the same single Send for click and Enter in
     expect(originalNode()).toBe(firstNode);
     expect(originalNode()?.closest(".act-virtual-row")).toBe(firstRow);
     expect(originalNode()?.querySelector(".att-card")).toBe(file);
+    expect(originalNode()?.querySelector("time")).toBe(firstTime);
+    expect(firstTime.textContent).toBe(queuedTime);
+    expect(originalNode()?.querySelector(".act-stamp, .act-receipt")).toBe(firstStamp);
     expect(scroller.scrollTop).toBe(180);
   };
   const firstRemoved: MutationRecord[] = [];

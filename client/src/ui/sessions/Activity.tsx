@@ -1,10 +1,12 @@
 import { createQueuedOriginalNavigation } from "./queued-original-navigation";
-import { OutboxActions, OutboxHeader, OutboxScope } from "./OutboxMessage";
+import { DeliveryHeader, OutboxActions, OutboxScope } from "./OutboxMessage";
 import { earlierInputRefusal, EARLIER_INPUT_PENDING, sendErrorText } from "./send-error";
 import { OwnMessageBody } from "./OwnMessageBody";
 import { nativeRoute } from "./native-entry";
 import { withoutHeld } from "./held-message";
 import { tr } from "../../i18n";
+import { motionReduced } from "../motion";
+import { activityMotion } from "./activity-motion";
 import { createActivityScroll } from "./activity-scroll";
 import { activityReadingRows, createActivityAnchor } from "./activity-anchor";
 import { activityAnchorSeq, activityNearestRow, activityPositionCursor, activityPositions, type ActivityPosition } from "./activity-position";
@@ -766,22 +768,10 @@ function Item(props: {
   const ownMessage = it.kind === "user";
   const messageCard = reply || ownMessage;
   const timestamp = () => <Show when={it.at}><span class="act-time">{it.at}</span></Show>;
-  const deliveryTooltip = (transport?: string) => {
-    const match = it.codexBusyMatch;
-    return match ? [transport, tr("Codex input at %1", match.at), tr("The match does not confirm delivery of the Zerus send.")]
-      .filter(Boolean).join("\n") : transport;
-  };
   const metadata = () => (
     <header class="act-message-head">
       <b>{it.label ?? (ownMessage ? tr("You") : reply ? tr("Agent") : it.sender ?? "Zerus")}</b>
-      <Show when={it.outbox} fallback={messageCard && timestamp()}>
-        {(queued) => <OutboxHeader item={queued()} deliveryHint={deliveryTooltip()} />}
-      </Show>
-      <Show when={ownMessage && it.receipt}><span class="act-receipt" title={deliveryTooltip(it.receiptHint)}><Show when={!it.receiptUnconfirmed}><Icon name="check" size={11} /></Show><span class="ell">{it.receipt}</span></span></Show>
-      <Show when={it.local}>{(local) =>
-        <span class="act-stamp ell" title={deliveryTooltip(local().stampHint ?? local().stamp)}
-          classList={{ failed: !!local().error || local().uncertain, sent: !!local().stampHint }}>{local().stamp}</span>
-      }</Show>
+      {ownMessage ? <DeliveryHeader item={it} /> : reply && timestamp()}
       <span class="grow" />
       <Show when={!it.excerpt && it.body}><button type="button" class="icon-btn small act-copy"
         aria-label={tr("Copy as Markdown")} title={tr("Copy as Markdown")}
@@ -1175,7 +1165,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
         virtualizer.resizeItem(index, height);
       });
       setMeasuring([]);
-      end.settle(); reading.changed();
+      settleLayout();
     });
     onCleanup(() => cancelAnimationFrame(frame));
   });
@@ -1212,6 +1202,12 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
     },
     scrollTop: () => scroller.scrollTop,
   }, () => !end.active() && !preview(), animationFrames, () => !motion.active() && !selectionInside());
+  const glide = activityMotion();
+  const settleLayout = () => {
+    end.settle();
+    settleReading();
+    if (animateRows()) glide.settle(scroller);
+  };
   const holdSelection = () => {
     if (selectionInside()) { setLayoutHeld(true); motion.selection(true); }
   };
@@ -1245,6 +1241,16 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
   };
   const [ownReveal, setOwnReveal] = createSignal<{ id: string; target: string | undefined; current?: () => boolean }>();
   const [ownPivot, setOwnPivot] = createSignal<string>();
+  const animateRows = createMemo(() => placed() && !layoutHeld() && !resizing() && !preview() && !restoring()
+    && !ownReveal() && !pageHidden() && !motionReduced());
+  createEffect(on([animateRows, following], ([enabled]) => {
+    if (layoutHeld() && placed() && !motionReduced()) glide.suspend();
+    else {
+      glide.reset();
+      if (enabled) glide.settle(scroller);
+    }
+  }));
+  onCleanup(glide.reset);
   const ownNavigation = createOwnMessageNavigation({
     source, items: () => view.items,
     available: () => placed() && !preview() && !restoring() && !layoutHeld(),
@@ -1296,12 +1302,16 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
   const showsReply = (key: string, reply: string) => {
     const shown = source();
     if (shown.readOnly || subagentOpen() || shown.target()?.id !== key || !scroller.isConnected) return false;
-    const rows = activityReadingRows(scroller);
     return replyVisible({
       settled: () => placed() && !preview() && !motion.deferred(),
       below: () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight,
       viewport: () => scroller.clientHeight,
-      offset: (id) => rows.offset(id),
+      // Read dwell uses the visible card, even during a live transition.
+      offset: (id) => {
+        const card = scroller.ownerDocument.getElementById(id);
+        return card && scroller.contains(card)
+          ? card.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientTop : undefined;
+      },
     }, reply, shown.events(), shown.summary());
   };
   // Enter on a session row: this view jumps, once per request, even if it mounted after it.
@@ -1325,7 +1335,12 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
     document.addEventListener("selectionchange", selectionChanged);
     // Content includes Markdown, images and tool disclosures; the viewport
     // also resizes when the composer or a question card changes height.
-    const changed = () => { end.changed(); settleReading(); };
+    const changed = () => {
+      // Preserve the asynchronous initial placement and the gesture gate.
+      // Live changes need the final scroll offset before sampling the rows.
+      if (animateRows()) settleLayout();
+      else { end.changed(); settleReading(); }
+    };
     // Resizes settle before the frame paints, so opening a session never shows
     // its content shifted by a late card, image or Markdown height for a frame.
     const column = scroller.querySelector<HTMLElement>(".act-col");
@@ -1357,7 +1372,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
         measurementWidth = width;
         if (placed()) { widths.resized(); measureWindow(); }
       }
-      end.settle(); settleReading();
+      settleLayout();
     });
     resize.observe(scroller);
     const mutations = new MutationObserver(changed);

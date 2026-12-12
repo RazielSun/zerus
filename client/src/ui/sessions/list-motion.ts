@@ -1,22 +1,19 @@
 import { motionReduced } from "../motion";
+import { hold, MORPH } from "./row-motion";
 
-const DURATION = 180;
+const DURATION = MORPH.duration;
 const rendered = (root: HTMLElement) => root.querySelectorAll<HTMLElement>(":scope > .sp-rows > .vrow[data-key]");
-type Animate = (element: Element, from: Keyframe, to: Keyframe, start: number, duration: number) => Animation;
-
 /** Only the mounted viewport participates. Catalog rows, selection and the scroll range are committed immediately. */
-export function listMotion(animate: Animate) {
-  let version = 0;
+export function listMotion() {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const animations: Animation[] = [];
   let exitLayer: HTMLElement | undefined;
-  const clear = () => {
+  const cancel = () => {
     clearTimeout(timer);
     for (const animation of animations.splice(0)) animation.cancel();
     exitLayer?.remove();
     exitLayer = undefined;
   };
-  const cancel = () => { version++; clear(); };
 
   function prepare(root: HTMLElement, previous: ReadonlyMap<string, number>, next: ReadonlyMap<string, number>) {
     if (motionReduced() || typeof root.animate !== "function" || !root.clientHeight) {
@@ -45,9 +42,8 @@ export function listMotion(animate: Animate) {
     // Sample the current glide before cancelling it. A new change continues
     // from the visible positions, including when two batches arrive close together.
     cancel();
-    const current = version;
     return () => {
-      if (current !== version || !root.isConnected || motionReduced()) return;
+      if (!root.isConnected || motionReduced()) return;
       if (focused instanceof HTMLElement && root.contains(focused) && document.activeElement === document.body) {
         focused.focus({ preventScroll: true });
       }
@@ -58,12 +54,12 @@ export function listMotion(animate: Animate) {
         if (old) {
           const dy = old.top - rect.top;
           if (old.opacity < 1) {
-            animations.push(animate(row, { translate: `0 ${dy}px`, opacity: old.opacity }, { translate: "none", opacity: 1 }, 0, DURATION));
+            animations.push(hold(row, { translate: `0 ${dy}px`, opacity: old.opacity }, { translate: "none", opacity: 1 }, 0, DURATION));
           } else if (Math.abs(dy) > .5) {
-            animations.push(animate(row, { translate: `0 ${dy}px` }, { translate: "none" }, 0, DURATION));
+            animations.push(hold(row, { translate: `0 ${dy}px` }, { translate: "none" }, 0, DURATION));
           }
         } else if (!previous.has(key) && rect.bottom > viewport.top && rect.top < viewport.bottom) {
-          animations.push(animate(row, { opacity: 0, translate: "0 -5px" }, { opacity: 1, translate: "none" }, 0, DURATION));
+          animations.push(hold(row, { opacity: 0, translate: "0 -5px" }, { opacity: 1, translate: "none" }, 0, DURATION));
         }
       }
       if (removed.length) {
@@ -79,10 +75,10 @@ export function listMotion(animate: Animate) {
             width: `${rect.width}px`, height: `${rect.height}px`, right: "auto", transform: "none",
           });
           exitLayer.append(copy);
-          animations.push(animate(copy, { opacity }, { opacity: 0, translate: "0 -5px" }, 0, DURATION));
+          animations.push(hold(copy, { opacity }, { opacity: 0, translate: "0 -5px" }, 0, DURATION));
         }
       }
-      if (animations.length) timer = setTimeout(clear, DURATION + 40);
+      if (animations.length) timer = setTimeout(cancel, DURATION + 40);
     };
   }
 
