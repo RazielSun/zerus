@@ -17,6 +17,23 @@ const density = (backend: ReturnType<typeof port>) => createRoot((dispose) => {
 afterEach(() => { for (const dispose of disposers.splice(0)) dispose(); });
 
 describe("Qt row-density migration", () => {
+  it("does not read row identities until a saved choice arrives", () => {
+    const backend = port([]);
+    let lookups = 0;
+    const seen: boolean[] = [];
+    createRoot((dispose) => {
+      disposers.push(dispose);
+      const rows = createRowDensity({ ...backend, keys: (id) => { lookups++; return backend.keys(id); } });
+      createComputed(() => { seen.push(rows.get("row")); });
+      expect(lookups).toBe(0);
+      void backend.save([exact]);
+      expect(lookups).toBe(1);
+      void backend.save([]);
+    });
+    expect(lookups).toBe(1);
+    expect(seen).toEqual([false, true, false]);
+  });
+
   it("uses exact hashes and upgrades only a matching observed fallback", async () => {
     const backend = port([fallback, unrelated]);
     const rows = density(backend);

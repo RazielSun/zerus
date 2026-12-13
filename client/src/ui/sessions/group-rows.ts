@@ -1,3 +1,4 @@
+import { unwrap } from "solid-js/store";
 import { countedHeaderAttention, isWorking, needsAttention, quietAttention, visibleUnreadReply } from "../../store/attention";
 import { countRow } from "../../store/countBlocks";
 import type { CreationCard, GroupingOut } from "../../types";
@@ -57,6 +58,8 @@ export interface Team { total: number; working: number; collapsed: boolean; aski
 export const MAX_DEPTH = 8;
 
 export interface ListInput {
+  /** Live membership has no parent links, rosters, inspected children or teams. */
+  flat?: boolean;
   /** Live headings track counters independently of structural row order. */
   forceHeader?: boolean;
   headerCounts?: (rows: readonly Session[], count: (rows: readonly Session[]) => ReturnType<typeof countHeader>) => () => ReturnType<typeof countHeader>;
@@ -244,6 +247,16 @@ export function groupRows(input: ListInput): Row[] {
   // under a parent shown in the same list. Nesting never hides a row: a loop
   // or a parent elsewhere leaves the card at top level.
   const ordinaryCards = (listed: readonly Session[], project = "", all: readonly Session[] = listed, favoritesOnly = false) => {
+    if (input.flat) {
+      for (const s of listed) {
+        if (favoritesOnly && !input.favorite?.(s)) continue;
+        // A live key is immutable for this membership. Keep the reactive
+        // session itself so mounted cards still follow every field.
+        const id = unwrap(s).key;
+        out.push({ type: "card", id, session: s, expandable: false, expanded: false, compactRow: input.compact(id) });
+      }
+      return;
+    }
     const resolved = input.containers ? withContainers(listed, all, { ...input, parentKey }) : undefined;
     const list = resolved?.ordered ?? listed;
     const containers = resolved?.containers;

@@ -106,8 +106,34 @@ export function parentIndex(rows: Iterable<Session>, machineOf: (computer: strin
     return old && (!p.session_id || !old.sessionId) ? old.key : undefined;
   };
 }
+// A plain list needs neither a parent index nor subscriptions to missing
+// links and rosters on every card. Reuse the counter subscriptions. A
+// status delta checks only its block, and leaves the structural flag stable.
+// A nonempty array's nested changes are tracked by the normal roster path.
+function relationFlags(rows: readonly Session[]) {
+  const counts = countBlocks(rows, block => {
+    let parents = 0, rosters = 0;
+    for (const row of block) {
+      const s = countRow(row);
+      if (s.parent) parents++;
+      if (s.subagents) rosters++;
+    }
+    return { parents, rosters };
+  });
+  return {
+    parents: createMemo(() => counts().parents > 0),
+    flat: createMemo(() => !counts().parents && !counts().rosters),
+  };
+}
+const relations = createMemo(() => new Map(Array.from(membersByGroup(), ([id, rows]) => [id, relationFlags(rows)])));
+export const hasParents = createMemo(() => {
+  for (const group of relations().values()) if (group.parents()) return true;
+  return false;
+});
 /** A listed row's parent key: set only when its parent row is listed too (a child session). */
-export const parentKeyOf = createMemo(() => parentIndex(orderedRows(), (computer) => machineCards[computer]?.machine_id));
+export const parentKeyOf = createMemo(() => hasParents()
+  ? parentIndex(orderedRows(), (computer) => machineCards[computer]?.machine_id)
+  : () => undefined);
 
 export const [hiddenFormerParentKey, setHiddenFormerParentKey] = createSignal<string>();
 
@@ -153,9 +179,16 @@ const sections = createMemo(() => {
   if (stateFilter() === "archived") return undefined;
   const scope = listScope(true);
   const input = { ...scope, headerCounts: countBlocks };
-  if (!scope.independent) return { scope, single: createMemo(() => groupRows(input)) };
+  const plain = !scope.selected && !scope.agentTeams.size;
+  if (!scope.independent) return { scope, single: createMemo(() => {
+    const flat = plain && Array.from(relations().values()).every(group => group.flat());
+    return groupRows({ ...input, flat });
+  }) };
   const groups = scope.grouping.headers.map(header => {
-    const rows = createMemo(() => groupRows({ ...input, grouping: { ...scope.grouping, headers: [header] }, forceHeader: true }));
+    const rows = createMemo(() => groupRows({
+      ...input, flat: plain && relations().get(header.id)?.flat(),
+      grouping: { ...scope.grouping, headers: [header] }, forceHeader: true,
+    }));
     const summary = createMemo(() => countBlocks(rows(), part => summarize(part, online)));
     return { id: header.id, rows, summary };
   });
@@ -261,10 +294,35 @@ function tabCounts(rows: readonly Session[]) {
   return { all, active, attention, working, paused };
 }
 
+function sameCounts(a: Map<string, number>, b: Map<string, number>) {
+  if (a.size !== b.size) return false;
+  for (const [key, count] of a) if (b.get(key) !== count) return false;
+  return true;
+}
+
+// Reuse the row subscriptions held by the other counts instead of
+// observing each account field of every session. Bound recomputation in
+// a single large project as well as many small ones.
+function choiceBlocks(id: string, rows: readonly Session[]) {
+  const parts = [];
+  for (let start = 0; start < rows.length; start += 64) {
+    const part = rows.slice(start, start + 64);
+    parts.push(createMemo(() => {
+      const filter = stateFilter();
+      return scopeCounts(part.map(countRow), () => id, otherScopes(), s => listedByFilter(s, filter));
+    }, undefined, {
+      // A heartbeat rarely changes a choice. Leave the other blocks and
+      // the chooser totals alone when this block still counts the same.
+      equals: (a, b) => sameCounts(a.machine, b.machine) && sameCounts(a.project, b.project) && sameCounts(a.account, b.account),
+    }));
+  }
+  return parts;
+}
+
 const perProject = createMemo(() => Array.from(membersByGroup(), ([id, rows]) => ({
   id,
   tabs: countBlocks(rows, tabCounts),
-  choices: createMemo(() => scopeCounts(rows, () => id, otherScopes(), s => listedByFilter(s, stateFilter()))),
+  choices: choiceBlocks(id, rows),
 })));
 const selectedProjects = createMemo(() => new Set(projectFilter()));
 
@@ -289,10 +347,10 @@ export const pickerCounts = createMemo(() => {
   }
   const wanted = selectedProjects();
   const machine = new Map<string, number>(), project = new Map<string, number>(), account = new Map<string, number>();
-  for (const group of perProject()) {
-    const part = group.choices();
+  for (const group of perProject()) for (const choices of group.choices) {
+    const part = choices();
     const count = part.project.get(group.id);
-    if (count) project.set(group.id, count);
+    if (count) project.set(group.id, (project.get(group.id) ?? 0) + count);
     if (wanted.size && !wanted.has(group.id)) continue;
     for (const [key, value] of part.machine) machine.set(key, (machine.get(key) ?? 0) + value);
     for (const [key, value] of part.account) account.set(key, (account.get(key) ?? 0) + value);

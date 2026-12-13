@@ -44,7 +44,9 @@ export function createRowDensity(port: DensityPort) {
   function get(row: string): boolean {
     const override = overrides[row];
     if (override !== undefined) return override;
-    if (cleared()) return false;
+    // With no persisted preferences, reading every live and archived
+    // identity pair would leave subscriptions for the whole catalog.
+    if (cleared() || !saved().size) return false;
     const keys = port.keys(row);
     if (!valid(keys)) return false;
     if (saved().has(keys[0])) return true;

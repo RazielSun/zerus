@@ -12,7 +12,7 @@ import { For, Show, Suspense, batch, createMemo, createEffect, createSignal, laz
 import { anchoredTop, listViewport } from "./list-viewport";
 import { Icon } from "../lib/icons";
 import { tr, trNoop } from "../../i18n";
-import { listRows, listedSessionIgnoringCollapse, membersByGroup, listParts, shownSummary, machineChoices, projectChoices, filterCounts as counts, pickerCounts, hiddenFormerParentKey, setHiddenFormerParentKey, type Container, type Row } from "./model";
+import { listRows, hasParents, listedSessionIgnoringCollapse, membersByGroup, listParts, shownSummary, machineChoices, projectChoices, filterCounts as counts, pickerCounts, hiddenFormerParentKey, setHiddenFormerParentKey, type Container, type Row } from "./model";
 import { parentBadgeText,
   SessionCard, ChildCard, CompactCard, ContainerCard, teamSummary, AgentBadge, AdvisorMark, StatusBadge, badgeKind, statusCaption, stripCaption,
   emphasis, childStatus, captionText, openCodeAvailabilityCaption, refusalCaption, gitTooltip, paletteIndex, folderOf, ProviderGlyph,
@@ -567,7 +567,7 @@ function slideOpenLater(el: () => HTMLElement | undefined, width: () => number) 
 }
 
 export function SessionList() {
-  compactNewChildren();
+  compactNewChildren(hasParents);
   const refreshAccounts = () => { void openFilterAccounts().catch(() => {}); };
   onCleanup(cancelFilterAccountReads);
   // Account marks need each live computer's account catalog (bindings only, no

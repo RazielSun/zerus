@@ -1,11 +1,13 @@
 import { batch } from "solid-js";
 import { expect, it, vi } from "vitest";
 import { emptyBatch, type Batch } from "../types";
-import { filterCounts, listRows, projectChoices, shownSummary } from "../ui/sessions/model";
+import { filterCounts, hasParents, listRows, pickerCounts, projectChoices, shownSummary } from "../ui/sessions/model";
 import { applyBatch, orderedRows } from "./catalog";
 import { applyGrouping } from "./organization";
 import { projectListFixture } from "./projectListFixture";
-import { counts, setProjectFilter, setSelectedKey } from "./ui";
+import { counts, setAccountFilter, setProjectFilter, setSelectedKey, setStateFilter } from "./ui";
+import { accountBinding } from "../ui/sessions/scope-filters";
+import { machineMeta } from "./testing";
 import { projectSessions } from "./taskContext";
 
 vi.hoisted(() => { vi.stubGlobal("location", new URL("http://localhost/")); });
@@ -133,4 +135,61 @@ it("keeps task targets and reactive rows through same-project selection and assi
   expect(projectSessions().length).toBe(65);
   setSelectedKey(undefined);
   expect(projectSessions()).toEqual([]);
+});
+
+it("tracks the first and last parent link and roster in a previously flat project", () => {
+  const { initial, row } = projectListFixture(130, 2);
+  const first = row(0), last = row(128);
+  const lead = { ...first, row: { ...first.row, session_id: "lead" } };
+  const parent = { machine: "box", name: lead.row.name, session_id: "lead", run_id: "run-0",
+    conversation_id: "conv-0", state: "running" };
+  apply({ ...initial, machines: [{ computer: "", machine: machineMeta("host", {}, { machine_id: "box" }) }],
+    upserts: [lead] });
+  const card = (key: string) => listRows().find(r => r.type === "card" && r.id === key);
+  expect(hasParents()).toBe(false);
+  expect(card("\nrun:128")).not.toHaveProperty("parentKey");
+  apply({ upserts: [{ ...last, row: { ...last.row, parent } }] });
+  expect(hasParents()).toBe(true);
+  expect(card("\nrun:128")).toMatchObject({ parentKey: "\nrun:0", depth: 1 });
+  apply({ upserts: [last] });
+  expect(hasParents()).toBe(false);
+  expect(card("\nrun:128")).not.toHaveProperty("parentKey");
+  const sibling = card("\nrun:1");
+  const roster = { subagents: { helper: { state: "working" } } };
+  apply({ upserts: [{ ...last, row: { ...last.row, ...roster } }] });
+  expect(card("\nrun:1")).toBe(sibling);
+  expect(listRows().some(r => r.type === "child" && r.child.id === "helper")).toBe(true);
+  apply({ upserts: [{ ...last, row: { ...last.row, subagents: { helper: { state: "input" } } } }] });
+  expect(listRows().find(r => r.type === "child")).toMatchObject({ child: { state: "attention" } });
+  apply({ upserts: [last] });
+  expect(listRows().some(r => r.type === "child")).toBe(false);
+  expect(card("\nrun:1")).toBe(sibling);
+});
+
+it("tracks account and state changes across count blocks without publishing identical totals", () => {
+  const { initial, row } = projectListFixture(260, 2);
+  apply(initial);
+  const choices = pickerCounts();
+  apply({ upserts: [row(128, true)] });
+  expect(pickerCounts()).toBe(choices);
+  expect(choices.project.get("p0")).toBe(130);
+  const bound = (i: number) => {
+    const next = row(i);
+    return { ...next, row: { ...next.row, account_id: "other", status: "paused" } };
+  };
+  apply({ upserts: [bound(0), bound(128), bound(258), bound(259)] });
+  const binding = accountBinding("", "claude", "other");
+  expect(pickerCounts().account.get(binding)).toBe(4);
+  setProjectFilter(["p0"]);
+  expect(pickerCounts().account.get(binding)).toBe(3);
+  setAccountFilter([binding]);
+  expect(shownSummary().shown).toBe(3);
+  expect([...pickerCounts().project.values()]).toEqual([3, 1]);
+  setStateFilter("paused");
+  apply({ upserts: [row(128)] });
+  expect(shownSummary().shown).toBe(2);
+  expect(pickerCounts().machine.get("")).toBe(2);
+  setStateFilter("all");
+  setAccountFilter([]);
+  setProjectFilter([]);
 });
