@@ -25,15 +25,14 @@ vi.mock("../../bridge", async (original) => ({ ...await original<object>(),
   setProjectCollapsed: vi.fn(async (id: string, collapsed: boolean) => { fixture.collapse(id, collapsed); }),
 }));
 vi.mock("./SearchResults", () => ({ SearchResults: () => null }));
-vi.mock("@tanstack/solid-virtual", async () => {
+vi.mock("./list-viewport", async (original) => {
+  const view = await original<typeof import("./list-viewport")>();
   const { createSignal } = await import("solid-js");
   const [index, setIndex] = createSignal(0); fixture.index = index; fixture.move = setIndex;
-  return { createVirtualizer: (options: { count: number; getItemKey(n: number): string }) => ({
-    measure() {}, measureElement() {}, _willUpdate() {}, getTotalSize: () => options.count * 94,
+  return { ...view, listViewport: (layout: Parameters<typeof view.listViewport>[0]) => ({
+    ...view.listViewport(layout),
     scrollToIndex: (n: number, alignment: unknown) => { fixture.scroll(n, alignment); setIndex(n); },
-    getVirtualItems: () => Array.from({ length: Math.min(6, Math.max(0, options.count - index())) }, (_, offset) => {
-      const n = index() + offset; return { key: options.getItemKey(n), start: n * 94, index: n };
-    }),
+    keys: () => Array.from({ length: Math.min(6, Math.max(0, layout().count - index())) }, (_, i) => layout().keyAt(index() + i)),
   }) };
 });
 

@@ -20,25 +20,7 @@ import { flag } from "../../store/settings";
 import { rosterFor } from "./subagents";
 import type { Session } from "./types";
 
-// Flattened list model. Heights match tray/src/SessionCardDelegate.h
-// sizeHint at the compact density, the only one in the web client: group
-// header 40, card 94, native child 40 (a compact row), collapsed row 40. Fixed heights per row
-// type let the virtualizer place rows without measuring the DOM.
-
-export const ROW_HEIGHT = { header: 40, card: 94, child: 40, collapsedRow: 40, collapsedTeam: 62 } as const;
-
-/** In the strip every row keeps its height except compact rows, which show as tiles. */
-export function rowHeight(row: Row, strip = false): number {
-  if (row.type === "header") return ROW_HEIGHT.header;
-  if (row.type === "child") return ROW_HEIGHT.child;
-  if (row.type === "creation") return ROW_HEIGHT.card;
-  // An ended parent's container is a dimmed compact row with its children's line (zerus-sa9qn.17).
-  if (row.type === "container") return row.team ? ROW_HEIGHT.collapsedTeam : ROW_HEIGHT.collapsedRow;
-  // A compact parent takes a second line with its child sessions' summary.
-  const extra = row.agentTeamSummary && !strip ? 28 : 0;
-  if (row.compactRow && !strip) return (row.team ? ROW_HEIGHT.collapsedTeam : ROW_HEIGHT.collapsedRow) + extra;
-  return ROW_HEIGHT.card + extra;
-}
+export { rowHeight, ROW_HEIGHT } from "./list-layout";
 
 export function sessionMatchesSearch(s: Session, q: string): boolean {
   if (!q) return true;
@@ -170,8 +152,22 @@ const sections = createMemo(() => {
     const summary = createMemo(() => countBlocks(rows(), part => summarize(part, online)));
     return { id: header.id, rows, summary };
   });
-  return { scope, groups };
+  // A filter switch leaves the projects intact. Reuse one complete ordering
+  // until a section changes, even if the change arrives while filtered.
+  const all = createMemo(() => combinedRows(groups.map(group => group.rows())));
+  return { scope, groups, all };
 });
+
+function combinedRows(parts: Row[][]) {
+  let joined: Row[] | undefined;
+  return { parts, rows() {
+    if (!joined) {
+      joined = [];
+      for (const part of parts) for (const row of part) joined.push(row);
+    }
+    return joined;
+  } };
+}
 
 const visibleList = createMemo(() => {
   const model = sections();
@@ -180,13 +176,20 @@ const visibleList = createMemo(() => {
   const projects = projectFilter();
   const wanted = new Set(projects);
   const groups = wanted.size ? model.groups.filter(group => wanted.has(group.id)) : model.groups;
-  const out: Row[] = [];
-  for (const group of groups) for (const row of group.rows()) out.push(row);
+  const combined = wanted.size ? combinedRows(groups.map(group => group.rows())) : model.all();
+  const out = combined.rows();
   const rows = withCreations(out, { ...model.scope, projects });
   // An adopted creation can temporarily add a card outside the filters.
-  return { rows, groups: rows === out ? groups : undefined };
+  return rows === out ? { rows, groups, parts: combined.parts } : { rows };
 });
 export const listRows = createMemo(() => visibleList().rows);
+
+/** Preserve project boundaries for layout. Archives, team placement and
+ * temporary creation rows can have their own order, so use their exact list. */
+export function listParts(rows: Row[]): Row[][] {
+  const view = visibleList();
+  return view.rows === rows && view.parts ? view.parts : [rows];
+}
 
 /**
  * The live list's rows with every project and parent team open: the logical

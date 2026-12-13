@@ -1,3 +1,4 @@
+import type { ListLayout } from "./list-layout";
 import { motionReduced } from "../motion";
 import { hold, MORPH } from "./row-motion";
 
@@ -15,7 +16,7 @@ export function listMotion() {
     exitLayer = undefined;
   };
 
-  function prepare(root: HTMLElement, previous: ReadonlyMap<string, number>, next: ReadonlyMap<string, number>) {
+  function prepare(root: HTMLElement, previous: ListLayout, next: ListLayout) {
     if (motionReduced() || typeof root.animate !== "function" || !root.clientHeight) {
       cancel();
       return;

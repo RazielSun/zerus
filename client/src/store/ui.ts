@@ -54,7 +54,7 @@ export const [projectFilter, setProjectFilter] = createSignal<string[]>([]);
 export const [accountFilter, setAccountFilter] = createSignal<string[]>([]);
 export const accountFilterSet = createMemo(() => new Set(accountFilter()));
 export const [folderFilter, setFolderFilter] = createSignal<FolderScope>();
-export const [multi, setMulti] = createStore<Record<string, boolean>>({});
+export const [multi, setMulti] = createStore<Partial<Record<string, boolean>>>({});
 export const [peek, setPeek] = createSignal(false);
 export type DetailTab = "activity" | "terminal" | "native" | "processes" | "taskview" | "team";
 export const [detailTab, setDetailTab] = createSignal<DetailTab>("activity");
