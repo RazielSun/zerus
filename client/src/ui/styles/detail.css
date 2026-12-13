@@ -418,11 +418,39 @@
   .act-queue-message + .act-queue-message { padding-top: 8px; border-top: 1px dashed var(--z-color-border); }
   .act-zerus-submission { width: min(var(--col), calc(100% - 32px)); margin: 0 auto 8px; padding: 0 12px;
     display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--z-color-muted); font-size: 12px; overflow-wrap: anywhere; }
-  .act-held-files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-  .act-held-note { margin: 8px 0 0; color: var(--z-color-muted); font-size: 12px; }
 
   /* The status row, text field and external action bar share the Activity column. */
   .cmp-col { width: min(var(--col), calc(100% - 32px)); margin: 0 auto 10px; }
+  /* The desktop service holds one original message outside the editable queue. */
+  .act-held {
+    flex: none; margin-bottom: 4px; min-width: 0; border-radius: var(--z-radius-lg);
+    border: 1px solid var(--z-color-card-border); background: var(--z-color-card);
+    font-size: calc(var(--fs-sm) * var(--content-scale, 1)); overflow-wrap: anywhere;
+  }
+  .act-held-toggle {
+    display: grid; width: 100%; grid-template-columns: auto minmax(0, 1fr) auto auto;
+    align-items: center; gap: 4px 8px; padding: 9px 12px; border-radius: inherit;
+    color: var(--z-color-accent); text-align: start;
+  }
+  .act-held-toggle:hover { background: var(--z-color-card-hover); }
+  .act-held-toggle:focus-visible, .act-held-details:focus-visible { outline-offset: -2px; }
+  .act-held-label { font-weight: 600; }
+  .act-held-count { display: inline-flex; align-items: center; gap: 4px; color: var(--z-color-muted); }
+  .act-held-chevron { grid-column: 4; color: var(--z-color-muted); }
+  .act-held-toggle[aria-expanded="true"] .act-held-chevron { transform: rotate(180deg); }
+  .act-held-preview {
+    grid-column: 2 / -1; color: var(--z-color-text); line-height: 1.4; overflow: hidden;
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+  }
+  .act-held-details {
+    max-height: min(24vh, 220px); overflow: auto; overscroll-behavior: contain;
+    margin-bottom: 10px; padding: 0 12px 0 35px; user-select: text; line-height: 1.45;
+  }
+  .act-held-files { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+  .act-held-files li { display: flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; }
+  .act-held-files svg { flex: none; }
+  .act-held-details p + .act-held-files { margin-top: 6px; }
+  .act-held-note { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--z-color-divider); color: var(--z-color-muted); }
   .composer { position: relative; }
   .session-composer { padding-top: 2px; }
   .tv-composer { border: 1px solid var(--z-color-border); border-radius: var(--z-radius-xl); background: var(--z-color-field);
@@ -512,6 +540,8 @@
   .composer.stacked .cmp-session-status { gap: 4px; }
   .composer.narrow-status .cmp-status-row { min-height: 34px; }
   .composer.narrow-status .cmp-session-status { display: grid; grid-template-columns: 14px minmax(0, 1fr); grid-template-rows: repeat(2, 16px); gap: 0 4px; }
+  .composer.narrow-status .cmp-work-indicator:has(+ .cmp-draft-status),
+  .composer.narrow-status .cmp-draft-status { grid-row: 1 / -1; }
   .composer.narrow-status .cmp-elapsed { grid-column: 2; grid-row: 2; margin-inline-start: 0; }
   .tchip { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border-radius: 12px; font-size: var(--fs-xs); color: var(--z-color-muted); background: var(--z-color-hover); transition: background var(--z-motion-fast), color var(--z-motion-fast); }
   .tchip:hover { color: var(--z-color-text); }

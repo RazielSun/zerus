@@ -65,6 +65,7 @@ const STACKED_WIDTH = 520;
 const USUAL_STOP = () => tr("Interrupt the current turn, like Escape in Terminal. The session stays open; queued messages follow the agent's native behavior.");
 const CANCEL_SEND = () => tr("Cancel the pending send and unlock the message for editing. Compaction or startup continues; use Stop to interrupt the agent.");
 const CANCEL_LOCKED = () => tr("The desktop service is finishing this send; it can't be cancelled here.");
+const STILL_SENDING = "The desktop service is still sending this message. Its result appears here when it finishes.";
 
 /**
  * The center grip shares the status row. Drag up to grow the field,
@@ -351,6 +352,14 @@ export function Composer() {
   const checking = () => !status().error && (status().text === CHECKING_SESSION || status().text === checkingCaption());
   const historyHint = () => hasDeliveryHistoryHint(v(), composer.text());
   const draftStatus = () => input() && !checking() && (status().text || (historyHint() ? tr("This text may already have been delivered") : ""));
+  // Only abbreviate the ordinary service notice under the held preview.
+  // Its popover still has the full status, including any session information.
+  const heldSend = () => !!composer.held() && !!v()?.cancel_locked && !child() && !subagentOpen();
+  const noticeLabel = (text: string) => {
+    if (!heldSend() || status().error || v()?.status !== STILL_SENDING) return text;
+    if (narrowStatus()) return tr("Waiting");
+    return compacting() ? tr("Compacting context…") : tr("Waiting to send…");
+  };
   const warning = () => !!v()?.waiting || !!v()?.ordinary_send_block || historyHint();
   const [noticeOpen, setNoticeOpen] = createSignal(false);
   const [noticeKeyboard, setNoticeKeyboard] = createSignal(false);
@@ -383,7 +392,7 @@ export function Composer() {
                   setNoticeKeyboard(event.detail === 0);
                   setNoticeOpen(!noticeOpen());
                 }}>
-                <span class="ell" role="status">{notice()}</span>
+                <span class="ell" role="status">{noticeLabel(notice())}</span>
               </button>
               <Show when={v()?.discard_binding && !child() && !subagentOpen()}>
                 <button type="button" class="cmp-open-queue" aria-haspopup="dialog"
@@ -409,7 +418,7 @@ export function Composer() {
           <Show when={!child()}>
             <RecoveryChip session={s()} compact={compact()} statusLabel={draftStatus() ? undefined : liveCaption()} />
             <UsageLimitChip session={s()} compact={compact()} />
-            <Show when={v()}><CacheChip compact={false} /></Show>
+            <Show when={v()}><CacheChip compact={heldSend() && narrowStatus()} /></Show>
           </Show>
           <SessionUsageChip />
         </div>
@@ -443,7 +452,11 @@ export function Composer() {
               onClick={(e) => { if (document.activeElement === e.currentTarget) moveFocusOff(focusTranscript, editor); jumpToLatest(); }}><Icon name="chevrons-down" size={14} /></button>
           </Show>
           <Show when={!child() && v()?.cancel_send}>
-            <button type="button" class="tchip link" disabled={v()?.cancel_locked} title={v()?.cancel_locked ? CANCEL_LOCKED() : CANCEL_SEND()} onClick={() => { void composer.cancelSend(); editor.focus(); }}>{tr("Cancel send")}</button>
+            <button type="button" class="tchip link" classList={{ icon: heldSend() }} aria-label={tr("Cancel send")}
+              disabled={v()?.cancel_locked} title={v()?.cancel_locked ? CANCEL_LOCKED() : CANCEL_SEND()}
+              onClick={() => { void composer.cancelSend(); editor.focus(); }}>
+              <Show when={heldSend()} fallback={tr("Cancel send")}><Icon name="lock" size={13} /></Show>
+            </button>
           </Show>
         </div>
         <div class="cmp-actions" hidden={!input()}>

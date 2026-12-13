@@ -319,13 +319,14 @@ pub struct AttachmentView {
     pub image_size: Option<attachments::image::Size>,
 }
 
-/// The message a "Compact and continue" holds while the desktop service
-/// compacts first (zerus-pabah): it left the composer but is not sent yet.
+/// A pending message held by the desktop service during compaction or resume.
 /// Shown as pending until it is sent; if it is not, the draft comes back.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct HeldView {
     /// The send's request: its local row, which this entry stands for.
     pub request_id: String,
+    /// The original plan determines the label even if the session has changed phase.
+    pub after_resume: bool,
     pub text: String,
     /// The names of its files.
     pub attachments: Vec<String>,
@@ -444,11 +445,11 @@ pub struct ComposerView {
     /// (`SessionsWindow.cpp:3763`).
     pub cancel_send: bool,
     /// Cancel send stays shown but locked, with its reason as the title:
-    /// the desktop service holds this "Compact and continue".
+    /// the desktop service holds this continuation.
     pub cancel_locked: bool,
     /// A compaction waits to send this draft (compact-to-send).
     pub compacting: bool,
-    /// The message the desktop service holds until its compaction ends.
+    /// The message the desktop service holds during compaction or resume.
     pub held: Option<HeldView>,
     /// Clear session and the cache popover's Clear context (`clearContext`).
     pub clear: send::ClearControl,
@@ -2254,6 +2255,7 @@ impl Composers {
                 .filter(|handed| composer.sending && handed.locked())
                 .map(|handed| HeldView {
                     request_id: handed.plan.row().to_owned(),
+                    after_resume: matches!(handed.plan, handed::HandedPlan::Resume(_)),
                     text: composer.draft.text.clone(),
                     attachments: composer
                         .draft

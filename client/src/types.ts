@@ -1003,7 +1003,7 @@ export interface QueueView { id: string; text: string; hint: string; can_send_no
 export type InboxRemoveReply = { outcome: "removed" | "changed" | "busy" } | { outcome: "failed" | "uncertain"; detail: string };
 
 /** A held message: the request of its local row, its exact text and its file names. */
-export interface HeldMessageView { request_id: string; text: string; attachments: string[] }
+export interface HeldMessageView { request_id: string; after_resume?: boolean; text: string; attachments: string[] }
 export interface WaitingMessage {
   request_id: string;
   /** Original route, retained while another run or conversation is selected. */
