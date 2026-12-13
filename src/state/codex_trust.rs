@@ -111,21 +111,37 @@ fn parse(screen: &str) -> Option<Panel> {
     if paragraphs.is_empty() || paragraphs.concat().iter().any(|r| r.contains('…')) {return None;}
     // The root has the folder's own form: a Unix path, or a Windows drive path.
     let windows=shown_path::drive(rows[1]);
-    let note=|p: &[&str]| match p {
-        [text @ .., path] if (if windows {shown_path::drive(path)} else {path.starts_with('/')}) && words(&text.join(" "))==GIT_ROOT => Some(path.to_string()),
-        _ => None,
+    let note = |p: &[&str]| {
+        let start = p.iter().position(|row| if windows { shown_path::drive(row) } else { row.starts_with('/') })?;
+        let (text, rows) = p.split_at(start);
+        if words(&text.join(" ")) != GIT_ROOT || rows.len() > FOLDER_ROWS {
+            return None;
+        }
+        let path = rows.concat();
+        // A wrapped root must be a complete path component prefix of the
+        // folder. Never turn an extra line of disclosure into a guessed path.
+        if rows.len() > 1 && !shown_path::strip_prefix(&folder, &path, windows)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(if windows { '\\' } else { '/' }))
+        {
+            return None;
+        }
+        Some((path, text.join(" ")))
     };
+    let mut disclosure = Vec::new();
     let (mut root, mut noted, mut explained, mut known)=(None, false, false, true);
     for p in &paragraphs {
         if !explained && words(&p.join(" "))==EXPLANATION {explained=true;}
-        else if let Some(path)=note(p).filter(|_| !noted) {
+        else if let Some((path, text))=note(p).filter(|_| !noted) {
             noted=true;
+            disclosure.push(format!("{text} {path}"));
             // Only Windows Codex names the folder itself (lower-cased) as root.
             if !(windows && shown_path::same(&path, &folder)) {root=Some(path);}
+            continue;
         }
         else {known=false;}
+        disclosure.push(p.join(" "));
     }
-    let disclosure=paragraphs.iter().map(|p| p.join(" ")).collect::<Vec<_>>().join("\n\n");
+    let disclosure=disclosure.join("\n\n");
     Some(Panel{folder,folder_rows:end-1,disclosure,root,known:known&&explained,selected:selected?,cancel})
 }
 
@@ -327,6 +343,18 @@ mod tests {
             "enter quit · esc back · ^c quit", "enter continue · ^c quit",
         ] {
             assert!(parse(&OVERVIEW.replace("enter continue · esc back", footer)).is_none(), "{footer}");
+        }
+    }
+    #[test]
+    fn wrapped_root_keeps_the_same_disclosure_only_for_a_complete_ancestor() {
+        let record = member("/work/repository/subdir");
+        let wrap = |end: &str| OVERVIEW_GIT.replace("/work/repository\n", &format!("/work/repo\n  {end}\n"));
+        let original = produced(&record, OVERVIEW_GIT).unwrap();
+        assert_eq!(produced(&record, &wrap("sitory")).unwrap(), original);
+        for end in ["sitor", "sitory-extra", "unknown note"] {
+            let other = produced(&record, &wrap(end)).unwrap();
+            assert_ne!(other["question_hash"], original["question_hash"]);
+            assert_eq!(other["questions"][0]["question"], "Allow Codex folder access?");
         }
     }
     #[test]
