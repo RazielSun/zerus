@@ -16,7 +16,9 @@ jobs:
   source:
     runs-on: ubuntu-24.04
     cache-mode: none
-    timeout-minutes: 75
+    # Cold source builds can take 70 minutes through the CLI tests alone.
+    # The same recipe still needs the Tauri and connector suites and packaging.
+    timeout-minutes: 105
     container:
       image: archlinux@sha256:996c3a1d6b0d87b01242f6fcd8cfa3ad3eece1a67ab5c8f108e20af1d7b97bdd
     steps:
