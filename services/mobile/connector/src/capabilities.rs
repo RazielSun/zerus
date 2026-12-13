@@ -45,6 +45,7 @@ pub const WINDOWS_OPERATIONS: &[&str] = &[
     "clear_context",
     "compact_context",
     "mark_read",
+    "session_favorite",
     "session_notifications",
     "session_question_routing",
     "terminal_snapshot",
@@ -87,6 +88,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "hooks_status",
     "inspect",
     "mark_read",
+    "session_favorite",
     "session_notifications",
     "session_question_routing",
     "session_question_route_person",
@@ -372,6 +374,7 @@ pub struct Flags {
     pub worktree: bool,
     pub directory_create: bool,
     pub read: bool,
+    pub session_favorite: bool,
     pub session_notifications: bool,
     /// The exact `session-question-routing-v1` line (zerus-sa9qn.33).
     pub question_routing: bool,
@@ -451,6 +454,9 @@ impl Flags {
             directory_create: has("dirs --create <path>"),
             read: has("read <session> --json"),
             current_read: has("inspect <session> --current-read"),
+            session_favorite: help
+                .lines()
+                .any(|line| line.trim() == crate::session_favorite::HELP_MARKER),
             session_notifications: help
                 .lines()
                 .any(|line| line.trim() == crate::session_notifications::HELP_MARKER),
@@ -575,6 +581,7 @@ impl Flags {
         remove(self.session_projects, crate::session_projects::OPERATIONS);
         remove(self.recovery, &["recovery_action"]);
         remove(self.read, &["mark_read"]);
+        remove(self.session_favorite, &["session_favorite"]);
         remove(self.session_notifications, &["session_notifications"]);
         remove(self.attachment_read, &["attachment_read"]);
         remove(self.file_read, &["file_read"]);
