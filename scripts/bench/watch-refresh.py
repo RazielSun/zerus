@@ -30,6 +30,8 @@ def initial(watch, spool, size):
         frame = watch.next(deadline)
         if not frame:
             continue
+        if frame.get("t") == "error":
+            report("baseline_error", code=frame.get("code"), message=str(frame.get("message", ""))[:240])
         # Preserve sequence numbers and every frame up to the final page.
         spool.write(json.dumps(frame, separators=(",", ":")) + "\n")
         if frame.get("topic") != "catalog" or frame["t"] != "snapshot":
