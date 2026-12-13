@@ -388,10 +388,15 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
   // rows update these in place, so the index never rebuilds across the whole
   // catalog, and `identityRev` bumps only when an indexed row actually
   // changed: an unrelated revision — a computer status, a marks or draft
-  // change — never recomputes the memo.
+  // change — leaves the cached winners intact.
   const owners = new Map<string, string>();
   const members = new Map<string, string[]>();
+  // Consumers can extend an immutable view only if they observed the
+  // immediately preceding order. A skipped generation requires a full read.
+  let orderStep = { sequence: 0, from: -1 };
+  const orderChange = () => orderStep;
   const [identityRev, setIdentityRev] = createSignal(0);
+  let snapshot: Map<string, string> | undefined;
 
   /** A row's durable identity key; undefined when it has no session ID. */
   const identityKeyOf = (row: Pick<Session, "computer" | "sessionId" | "conversationId">) =>
@@ -590,7 +595,10 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
       let indexed = false;
       for (const next of upserted) if (reindex(next.key, next)) indexed = true;
       for (const id of gone) if (unindex(id)) indexed = true;
-      if (indexed) setIdentityRev((n) => n + 1);
+      if (indexed) {
+        snapshot = undefined;
+        setIdentityRev((n) => n + 1);
+      }
       if (gone.size || fresh.length) {
         for (const id of gone) {
           updateUnread(unreadKey(unwrap(catalog.rows[id])));
@@ -604,6 +612,7 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
           // its first insertion. Deletions are deferred until this point.
           // Keep the new order signal without re-indexing every prior page.
           const order = unwrap(catalog.order);
+          orderStep = { sequence: orderStep.sequence + 1, from: gone.size ? -1 : order.length };
           if (!gone.size) s.order = order.length ? order.concat(fresh) : fresh;
           else {
             const kept = order.filter(id => !gone.has(id));
@@ -675,7 +684,7 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
    * and conversation — in arrival order: a binding's live row is found through
    * this index by its exact durable identity, never a catalog scan for it. The
    * index itself is maintained incrementally from each batch's upserted and
-   * removed rows ([`reindex`]/[`unindex`] above); this memo snapshots the
+   * removed rows ([`reindex`]/[`unindex`] above); the first reader snapshots the
    * winners only when the identity revision changes, so an unrelated revision —
    * a computer status, a marks or draft change — never rebuilds it, and an
    * earlier snapshot stays stable. The consumer reads the found row through
@@ -683,25 +692,34 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
    * ordered scan's first match did. Rows without a durable session ID are not
    * indexed: a binding resolves them by name, never by this identity.
    */
-  const sessionRowId = createMemo(() => {
+  const sessionRowId = () => {
     identityRev();
+    if (snapshot) return snapshot;
     const index = new Map<string, string>();
     for (const [key, list] of members) index.set(key, list[0]);
+    snapshot = index;
     return index;
-  });
+  };
 
-  return { catalog, sectionDensity, taskTargets, activityTarget, applyBatch, onReplaced, setDraftKeys, hasDraftKey: (key: string) => drafts.has(key), revision, plainRows, plainComputers, sessionRowId, gitInterests: git.interests };
+  return { catalog, orderChange, sectionDensity, taskTargets, activityTarget, applyBatch, onReplaced, setDraftKeys, hasDraftKey: (key: string) => drafts.has(key), revision, plainRows, plainComputers, sessionRowId, gitInterests: git.interests };
 }
 
 /** The app's catalog. Tests build their own with `createCatalog`. */
-export const { catalog, sectionDensity, taskTargets, activityTarget, revision, applyBatch, onReplaced, setDraftKeys, hasDraftKey, plainRows, plainComputers, sessionRowId, gitInterests } = createCatalog(appMarks, applyMachines);
+export const { catalog, orderChange, sectionDensity, taskTargets, activityTarget, revision, applyBatch, onReplaced, setDraftKeys, hasDraftKey, plainRows, plainComputers, sessionRowId, gitInterests } = createCatalog(appMarks, applyMachines);
 
 // Membership changes replace order. Existing rows reconcile in place, so
 // consumers still get reactive rows without a signal per array slot and id.
-export const orderedRows = createMemo(() => {
+let seenOrder = 0;
+export const orderedRows = createMemo<Session[]>((previous) => {
   const order = unwrap(catalog.order);
-  return untrack(() => order.map((id) => catalog.rows[id]).filter(Boolean));
-});
+  const { sequence, from } = orderChange();
+  const append = seenOrder + 1 === sequence && from === previous.length;
+  seenOrder = sequence;
+  return untrack(() => {
+    const rows = (append ? order.slice(from) : order).map(id => catalog.rows[id]).filter(Boolean);
+    return append ? previous.concat(rows) : rows;
+  });
+}, []);
 
 /** A computer whose stream is down shows its rows as last known. */
 export function computerOffline(computer: ComputerId): boolean {

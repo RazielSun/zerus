@@ -1,5 +1,5 @@
-import { countBlocks, countRow } from "./countBlocks";
-import { batch, createMemo, createSignal, untrack } from "solid-js";
+import { stableBlocks, countRow } from "./countBlocks";
+import { batch, mapArray, createMemo, createSignal, untrack } from "solid-js";
 import { createStore } from "solid-js/store";
 import { catalog, computerConnected, orderedRows, sectionDensity } from "./catalog";
 import { documentVisibility } from "./visibility";
@@ -225,7 +225,8 @@ export function listedByFilter(s: Session, f: StateFilter): boolean {
   return (f === "attention" || f === "active") && s.state !== "archived" && s.key === readSelectionKey() && s.key === selectedKey();
 }
 
-const countParts = createMemo(() => countBlocks(orderedRows(), (rows) => {
+const countPages = createMemo<Session[][]>(old => stableBlocks(orderedRows(), old), []);
+const countParts = createMemo(mapArray(countPages, rows => createMemo(() => {
   let all = 0, active = 0, attention = 0, working = 0, paused = 0;
   for (const row of rows) {
     const s = countRow(row);
@@ -238,8 +239,19 @@ const countParts = createMemo(() => countBlocks(orderedRows(), (rows) => {
     if (s.status === "paused") paused++;
   }
   return { all, active, attention, working, paused };
-}));
-export const counts = createMemo(() => countParts()());
+})));
+export const counts = createMemo(() => {
+  const total = { all: 0, active: 0, attention: 0, working: 0, paused: 0 };
+  for (const part of countParts()) {
+    const values = part();
+    total.all += values.all;
+    total.active += values.active;
+    total.attention += values.attention;
+    total.working += values.working;
+    total.paused += values.paused;
+  }
+  return total;
+});
 
 export const STATUS_LABEL: Record<Status, string> = {
   attention: trNoop("Needs attention"),

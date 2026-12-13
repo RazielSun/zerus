@@ -362,7 +362,7 @@ pub(crate) fn native_rows() -> Result<Vec<Value>> {
     Ok(rows)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn needs_liveness_read(row: &Value) -> bool {
     row["runtime_state"] != "stopped"
         || row["attached"].as_i64() != Some(0)
@@ -403,7 +403,9 @@ pub(crate) fn probe(rows: &[&Value]) -> Result<Probe> {
         if row["tracked"] != true || native(name) {
             continue;
         }
-        #[cfg(target_os = "linux")]
+        // The structure comparison below still catches a terminal that
+        // appeared after the listing, including a resumed saved session.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if !needs_liveness_read(row) {
             continue;
         }
@@ -509,7 +511,7 @@ mod tests {
         assert!(!settled, "the original child's actual exit still settles the observation");
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn only_live_or_working_rows_need_a_canonical_liveness_read() {
         let stopped = json!({"runtime_state":"stopped","attached":0,"process_work":{"count":0}});
