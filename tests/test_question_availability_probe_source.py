@@ -203,7 +203,7 @@ SCHEDULED_SETTINGS_FILES = ("ZerusViewModel.kt",)
 # Android workspace and synchronization changes from a436ddc69. The star path
 # never publishes verification. Keep the question and send authority pins intact.
 MOBILE_V2_UPDATES = ROOT / "tests/fixtures/question-availability-mobile-workspace-v2.patch"
-MOBILE_V2_UPDATES_SHA = "a0e342a9f94790b3ff80a1dde481c03f444547625eda9664accb2f60bd1e67d7"
+MOBILE_V2_UPDATES_SHA = "3ce2ff7237bce1b8ee747e6d09fd8576f3937b86f93a95a5fb579ac922061aca"
 WORKSPACE_BASE_SHA = {
     "ZerusViewModel.kt": "5932d92ca74ccf37da9595a580bcb1457c93c83951976606c8defa8d1ee83326",
     "MainActivity.kt": "f68902349d1e0ac939582e9e139548663f5763c430a3c566f8823d9f045645f0",

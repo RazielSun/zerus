@@ -1,5 +1,5 @@
 diff --git a/mobile/android/app/src/main/java/app/zerus/mobile/MainActivity.kt b/mobile/android/app/src/main/java/app/zerus/mobile/MainActivity.kt
-index b86a18af8196..6bccf1106fcc 100644
+index b86a18af8196..8a4096901753 100644
 --- a/mobile/android/app/src/main/java/app/zerus/mobile/MainActivity.kt
 +++ b/mobile/android/app/src/main/java/app/zerus/mobile/MainActivity.kt
 @@ -99,16 +99,17 @@ import kotlinx.coroutines.sync.withLock
@@ -393,6 +393,15 @@ index b86a18af8196..6bccf1106fcc 100644
                          if (model.connections.size > 1) Text(model.connections.find { it.id == session.target.connectionId }?.displayName.orEmpty(), color = Muted, style = MaterialTheme.typography.labelSmall)
                          SessionSubagentRows(model, session, online)
                      }
+@@ -822,7 +928,7 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
+     val target = session.target
+     val raw = model.activity
+     val archived = target.archiveId.isNotBlank()
+-    val events = if (model.demo) Demo.events else VoiceHistory.merge(target, model.conversationEvents, model.speech.outgoing)
++    val events = if (model.demo) model.conversationEvents else VoiceHistory.merge(target, model.conversationEvents, model.speech.outgoing)
+     LaunchedEffect(target, model.speech.ready) { if (!model.demo && model.speech.ready) model.speech.refreshProfiles() }
+     LaunchedEffect(target, model.conversationEvents, model.speech.ready, model.activityVerified) {
+         if (!model.demo && model.activityVerified) model.speech.observe(target, model.conversationEvents)
 @@ -1160,12 +1266,11 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
      }
      // zerus-a4mub.10: one time-bound conversation status with details on demand. Presentation
