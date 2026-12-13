@@ -1,4 +1,5 @@
 """Ordinary ls acceleration, private state and an isolated empty tmux socket."""
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -108,9 +109,10 @@ class ListingIndex(unittest.TestCase):
         status = enabled
         while time.monotonic()<deadline:
             status=self.call('listing-index','status','--json')
-            if status.returncode==0 and json.loads(status.stdout)['state']=='ready':
+            observed = json.loads(status.stdout) if status.returncode == 0 else None
+            if observed and observed['state'] == 'ready':
                 print(f'Listing index ready in {time.monotonic() - started:.3f}s', flush=True)
-                return
+                return observed['generation']
             time.sleep(.05)
 
         import sqlite3
@@ -544,6 +546,20 @@ class ListingIndex(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout), (1, ''))
         self.assertIn('Session listing is waiting for the canonical writer', result.stderr)
 
+    @contextmanager
+    def shared_reader(self):
+        # A paged request must refuse immediately when the Shared fence
+        # is busy. Keep its WAL open in tests targeting Certified instead.
+        import sqlite3
+        from contextlib import closing
+
+        path = self.state / 'listing-metadata/index.sqlite3'
+        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True,
+                                     isolation_level=None)) as db:
+            db.execute('BEGIN')
+            self.assertIsNotNone(db.execute('SELECT writes FROM meta WHERE id=1').fetchone())
+            yield
+
     def test_public_listing_waits_for_a_writer_and_rebuilds_its_cut(self):
         from contextlib import closing
         import sqlite3
@@ -557,7 +573,7 @@ class ListingIndex(unittest.TestCase):
             with self.subTest(paged=paged):
                 self.ready()
                 command = args + (['--paged', '--page-size', '2'] if paged else [])
-                with canonical_lock.open('rb') as writer, (cache / 'writer.lock').open('rb') as gate:
+                with self.shared_reader(), canonical_lock.open('rb') as writer, (cache / 'writer.lock').open('rb') as gate:
                     fcntl.flock(writer, fcntl.LOCK_EX)
                     fcntl.flock(gate, fcntl.LOCK_EX)
                     with closing(sqlite3.connect(cache / 'certified/index.sqlite3')) as db, db:
@@ -1316,7 +1332,7 @@ class ListingIndex(unittest.TestCase):
         (self.state / '.lock').touch(mode=0o600)
         for directory in ('metadata-cache', 'scan-cache', 'telemetry'):
             (self.state / directory).mkdir(mode=0o700)
-        self.ready(timeout=60)
+        certified = self.ready(timeout=60)
 
         index = self.state / 'listing-metadata/certified/index.sqlite3'
 
@@ -1333,13 +1349,21 @@ class ListingIndex(unittest.TestCase):
             changed = divmod(native.st_ctime_ns, 1_000_000_000)
             return [native.st_dev, native.st_ino, *modified, native.st_size, list(changed)]
 
-        with (self.state / 'listing-coverage-v1/launch.lock').open('rb') as launch:
+        with self.shared_reader(), (self.state / 'listing-coverage-v1/launch.lock').open('rb') as launch:
             # Only the already running worker can update the directory witness.
             fcntl.flock(launch, fcntl.LOCK_EX)
             self.assertTrue(worker_leased(self.state))
             pinned = witness()
             self.assertIsNotNone(pinned, 'worker has no complete initial generation')
-            self.assertEqual(pinned[1:3], (1, 1), 'worker has not certified the fresh fixture')
+            # begin() allocates a serial for every scan, including abandoned
+            # ones. Pin the first *certified* generation, before either page.
+            self.assertGreater(certified, 0)
+            self.assertEqual(pinned[1:3], (certified, 1), 'worker replaced the initial certified cut')
+            with closing(sqlite3.connect(f'file:{index}?mode=ro', uri=True, timeout=1)) as db:
+                complete = db.execute('SELECT generation FROM generations WHERE complete=1 LIMIT 2').fetchall()
+                self.assertEqual(complete, [(certified,)], 'multiple bootstrap publications')
+                rows = db.execute('SELECT COUNT(*) FROM snapshots WHERE generation=?', (certified,)).fetchone()
+                self.assertEqual(rows, (count,), 'incomplete bootstrap roster')
             initial_root = root_stamp()
             self.assertEqual(json.loads(pinned[-1])[0], initial_root, 'root changed after certification')
             args = ('ls', '--json', '--local', '--no-archives', '--paged', '--page-size', '2')

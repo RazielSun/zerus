@@ -91,18 +91,6 @@ fn start(fake: &Fake, org: &Organization, settings: &Settings) {
         settings.clone(),
     );
 }
-fn calls(fake: &Fake, verb: &str) -> Vec<Value> {
-    std::fs::read_to_string(fake.dir.join("log.ndjson"))
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|s| serde_json::from_str::<Value>(s).ok())
-        .filter(|v| {
-            v["argv"]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|s| s == verb))
-        })
-        .collect()
-}
 fn advance(fake: &Fake, org: &Organization, cache: &Mutex<Value>) {
     let value: Value =
         serde_json::from_slice(&std::fs::read(fake.dir.join("legacy-state.json")).unwrap())

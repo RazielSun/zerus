@@ -1889,6 +1889,9 @@ fn receipt_entries(path: &Path) -> Option<ReceiptEntries> {
             ffi::OsStrExt,
             fs::{DirEntryExt, MetadataExt},
         };
+        let budget = Duration::from_millis(20);
+        #[cfg(test)]
+        let budget = tests::SCAN_BUDGET.get().unwrap_or(budget);
         let started = Instant::now();
         let parent = path.parent()?;
         let target = path.file_name()?;
@@ -1928,7 +1931,7 @@ fn receipt_entries(path: &Path) -> Option<ReceiptEntries> {
         };
         let mut entries: Vec<[u8; 32]> = Vec::new();
         for (number, entry) in fs::read_dir(parent).ok()?.enumerate() {
-            if number >= 65_536 || started.elapsed() >= Duration::from_millis(20) {
+            if number >= 65_536 || started.elapsed() >= budget {
                 return None;
             }
             let entry = entry.ok()?;
@@ -1955,7 +1958,7 @@ fn receipt_entries(path: &Path) -> Option<ReceiptEntries> {
             hash.update(entry);
         }
         result.fingerprint = hash.finalize().into();
-        if started.elapsed() >= Duration::from_millis(20)
+        if started.elapsed() >= budget
             || !unchanged(&fs::symlink_metadata(parent).ok()?)
             || migration::stamp(parent).ok()? != result.stamp
         {
