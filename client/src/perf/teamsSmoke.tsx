@@ -4,6 +4,7 @@ import "../ui/styles/tasks.css";
 import "../ui/styles/sessions.css";
 import { For, Show, createComponent, onMount, type JSX } from "solid-js";
 import { render } from "solid-js/web";
+import { CatalogSidebar } from "../ui/components/CatalogSidebar";
 import { NewTeam } from "../ui/teams/NewTeam";
 import { NewTeamPage } from "../ui/teams/NewTeamPage";
 import { TeamUncertain, TeamWorkspace } from "../ui/teams/TeamTab";
@@ -114,10 +115,12 @@ function App() {
   if (params.get("screen") === "settings") {
     // One synthetic discovery page; no probe, follow or native invocation.
     teams.apply([{ computer: "local", key: "list", kind: "list", payload: { teams: [{ id: teamView.bar.id, project: "example-project", name: "Example team", status: "running", lead: "lead", home: "/workspace/example", revision: 1 }], truncated: false, next: null } }]);
-    return <div class="smoke-board-viewport"><div class="set-page"><div class="set-shell">
-      <nav class="set-nav" aria-label="Settings sections"><h1>Settings</h1><div class="set-nav-item on"><Icon name="users" size={15} /><span>Agent Teams</span></div></nav>
-      <div class="set-scroll"><div class="set-content"><TeamsSection /></div></div>
-    </div></div></div>;
+    return <div class="smoke-board-viewport"><div class="catalog-layout set-page">
+      <CatalogSidebar>
+        <nav class="set-nav" aria-label="Settings sections"><h1>Settings</h1><div class="set-nav-item on"><Icon name="users" size={15} /><span>Agent Teams</span></div></nav>
+      </CatalogSidebar>
+      <div class="catalog-detail set-scroll"><div class="set-content"><TeamsSection /></div></div>
+    </div></div>;
   }
   if (params.get("screen") === "confirm") return <TeamConfirmation name="teamStopConfirm" title="Stop team?" text="Stop Orbit platform / checkout? Every unfinished task is cancelled." action="Stop team" onCancel={() => { document.body.dataset.confirmResult = "cancel"; }} onConfirm={() => { document.body.dataset.confirmResult = "confirm"; }} />;
   if (["board", "fallback"].includes(params.get("screen") ?? "")) {

@@ -2,7 +2,6 @@ import { Show } from "solid-js";
 import { Icon } from "../lib/icons";
 import { TextInput } from "../lib/TextField";
 import { tr } from "../../i18n";
-import "../styles/catalog-layout.css";
 
 /** Filters the navigation pane only. Opening a result is always explicit. */
 export function CatalogSearch(props: { label: string; value: string; onChange(value: string): void; openFirst(): void }) {

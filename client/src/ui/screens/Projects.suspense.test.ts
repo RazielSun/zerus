@@ -15,7 +15,7 @@ vi.mock("../../store/projects", async () => {
 });
 vi.mock("../../store/organization", () => ({ grouping: () => ({ ready: true, headers: [] }), projectToShow: () => undefined, setProjectToShow: vi.fn(), setDefaultProject: vi.fn() }));
 vi.mock("../../store/settings", () => ({ flag: () => false, num: () => 240, setSetting: vi.fn(), settingsLoaded: () => true }));
-vi.mock("../../store/ui", () => ({ setMenu: vi.fn() }));
+vi.mock("../../store/ui", () => ({ setMenu: vi.fn(), sessionsWidth: () => 320 }));
 vi.mock("../../store/machines", () => ({ machineCards: {} }));
 vi.mock("../../store/actions", () => ({ copy: vi.fn() }));
 vi.mock("../../store/notices", () => ({ bus: { notify: vi.fn() } }));

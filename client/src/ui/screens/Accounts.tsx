@@ -1,3 +1,4 @@
+import { CatalogSidebar } from "../components/CatalogSidebar";
 import { Dropdown } from "../lib/Dropdown";
 import { TextInput } from "../lib/TextField";
 import { For, Index, Show, Switch, Match, createEffect, createMemo, createSignal, lazy, Suspense, on, onCleanup } from "solid-js";
@@ -9,7 +10,6 @@ import { Actions, Spinner, Status } from "../components/Status";
 import { AccountGlyph, AgentBadge, AgentTile, ProviderGlyph } from "../sessions/SessionCard";
 import { accountAppearance, accountMark } from "../../store/accountMarks";
 import { settings } from "../../store/settings";
-import { ResizeHandle } from "../sessions/SessionList";
 import type { Account, AccountHost, LocalUsage, ModelUsage, Spend, Subscription, SubscriptionState } from "../../types";
 import type { UsageKeyAction } from "../../bridge";
 import { agentKind, catalog } from "../../store/catalog";
@@ -17,7 +17,7 @@ import { machineCards } from "../../store/machines";
 import { accountMachine, accountsPage, activeAccounts, loadAccounts, requestedProfile, setAccountMachine, setRequestedProfile } from "../../store/accounts";
 import { connectionOf, osOf } from "../../store/overview";
 import { useNow } from "../../store/latest";
-import { sessionsWidth, setPage } from "../../store/ui";
+import { setPage } from "../../store/ui";
 import { balanceCompact, balanceKind, balanceLow, balanceTitle, clock, providerName, rateLimitNotice, stateText, windowsAt } from "../lib/usage";
 import { UsageMeters } from "../components/UsageMeter";
 import { compactCount, exactCount, localUsageGroups, localUsageNotes, spendNotes, spendRows } from "../lib/deepseek-usage";
@@ -708,8 +708,8 @@ export function AccountsScreen() {
     row.click();
   };
   return (
-    <div class="acct-page">
-      <section ref={pane} class="acct-pane" style={{ "--pane-w": `${sessionsWidth()}px` }} aria-label={tr("Agent accounts")}>
+    <div class="catalog-layout acct-page">
+      <CatalogSidebar ref={element => { pane = element; }} class="acct-pane" label={tr("Agent accounts")}>
         <div class="acct-panel">
           <div class="acct-toolbar">
             <header class="acct-head">
@@ -786,8 +786,7 @@ export function AccountsScreen() {
             </Show>
           </div>
         </div>
-        <ResizeHandle />
-      </section>
+      </CatalogSidebar>
       <main class="acct-main">
         <div class="acct-main-scroll" ref={details}>
           <Show when={!view().no_hosts} fallback={

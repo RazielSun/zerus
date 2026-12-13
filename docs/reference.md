@@ -7410,6 +7410,17 @@ PEM CA bundle. If the variable is absent or empty, curl keeps its default
 trust behavior. An invalid bundle or failed certificate verification refuses
 the request; there is no fallback to an unverified connection.
 
+**Accounts**, **Projects**, **Machines** and **Settings** share the session
+list width on this desktop. Drag the divider to resize them together. In
+narrow windows the list moves above the details. Settings centers each
+section within the space to the right of the list.
+
+To change an account circle, project or machine label color, choose one of
+24 presets, enter a six-digit hex code, or set the hue and drag in the
+color field. The horizontal axis controls saturation and the vertical axis
+controls brightness. The arrow keys adjust them in small steps. Hold Shift
+for larger steps. **Automatic** restores the default account or machine color.
+
 On **Machines**, search by name, SSH host or user. The local computer has
 no SSH form. Use **Add machine** to create a connection, then save it to
 test it, open a terminal or set up HGS. Changing machines with unsaved edits

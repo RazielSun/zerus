@@ -141,7 +141,8 @@ in session cards and the creation dialog. “Name on this phone” saves an encr
 private label for the exact workspace and machine UUID. Reset restores the latest
 reported name, including after an offline restart; it changes no hostname, SSH
 configuration, project membership, session or delivery identity.
-Machine label colors use the desktop's seven-color palette and tonal styling.
+For machine labels, choose one of the desktop's 24 presets, enter a six-digit
+hex code or adjust the hue and drag in the saturation and brightness field.
 The encrypted phone-local override is scoped to the same workspace and machine
 UUID and works offline. Automatic reset restores a UUID-derived color that stays
 stable when the label is renamed.
