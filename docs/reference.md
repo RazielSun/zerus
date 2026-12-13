@@ -6117,7 +6117,7 @@ selection may return to To do after a confirmed session end. Each task is
 checked independently. Partial pages, child sessions and uncertain outcomes
 never trigger a batch change.
 
-The person command `hgs task recover-execution REF --project P --json` takes
+`hgs task recover-execution REF --project P --json` takes
 schema 1 JSON on stdin with `history_revision`, `dispatch_id`, `stage_at`,
 `machine`, `session_id` and a `decision` of `requeue`, `done` or `cancel`.
 Only `requeue` accepts an optional `target` with `host`, `machine`, `session`,
@@ -6126,6 +6126,16 @@ It validates the original execution under the project lock and returns a
 compact task. This explicit decision sends no agent input and makes no
 claim about process exit. Conflicting or uncertain execution evidence,
 Teams and subagent assignments require their own workflows.
+
+The person can delegate Mark done for a reviewed ordinary task whose local
+executor is missing. The agent needs a current direct person request in its
+own session. Reconcile checks the exact launch or run against complete local
+bindings at admission and again under the person authority lock before saving.
+It records the acting agent and request on both the report and the stage change.
+An assigned review, a remote or still registered executor, or a revoked request
+blocks delegated completion. Requeue, reassignment and cancellation in Reconcile
+remain person actions. An ordinary report from a different agent still cannot
+finish the execution.
 
 The desktop's explicit Start for an existing executor uses two schema 1 JSON
 commands: `hgs task start-plan REF --project P --json` prepares an immutable

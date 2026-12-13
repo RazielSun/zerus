@@ -49,10 +49,46 @@ pub(super) fn read() -> Result<Recovery> {
 }
 
 impl Recovery {
-    pub(super) fn check(&self, task: &TaskDoc, actor: &Actor) -> Result<()> {
-        if actor != &Actor::Person {
-            return Err(fail("Only the person can resolve an interrupted task."));
+    pub(super) fn authorize(
+        &self,
+        actor: &Actor,
+        machines: &Machines,
+    ) -> Result<Option<crate::caller::PersonRequest>> {
+        if matches!(actor, Actor::Agent(_)) {
+            if self.decision != Decision::Done || self.target.is_some() {
+                return Err(fail(
+                    "Only the person can cancel or requeue an interrupted task.",
+                ));
+            }
+            self.check_absence(
+                &machines.here,
+                machines.bindings_complete,
+                &machines.bindings,
+            )?;
         }
+        person_request_for(
+            actor,
+            "Only the person or an agent at the person's request can mark an interrupted task done",
+        )
+    }
+
+    // A missing label, ambiguous resolution, a remote hint or partial inventory
+    // is never proof of absence. Match even an old run pinned before launch IDs.
+    fn check_absence(&self, here: &str, complete: bool, rows: &[Value]) -> Result<()> {
+        let absent = self.session_id.split_once(':').is_some_and(|(key, id)| {
+            matches!(key, "launch_id" | "run_id")
+                && !id.is_empty()
+                && !rows.iter().any(|row| row[key].as_str() == Some(id))
+        });
+        if !complete || self.machine != here || !absent {
+            return Err(fail(
+                "Delegated completion requires a missing local executor. Refresh the task and its session.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn check(&self, task: &TaskDoc) -> Result<()> {
         let v = task.view().map_err(fail)?;
         if self.schema != 1
             || self.history_revision != task.revision()
@@ -133,25 +169,19 @@ impl Recovery {
         actor: &Actor,
         machines: &Machines,
     ) -> Result<()> {
-        self.check(task, actor)?;
+        self.check(task)?;
+        if matches!(actor, Actor::Agent(_)) {
+            if self.decision != Decision::Done || task.request().is_none() {
+                return Err(fail(CHANGED));
+            }
+            // After a possible migration and while holding person authority,
+            // recheck canonical bindings, including a concurrent restore.
+            let current = crate::state::task_bindings().map_err(fail)?;
+            self.check_absence(&machines.here, current.complete, &current.rows)?;
+        }
         let at = now();
         match self.decision {
-            Decision::Done => {
-                if !task
-                    .report(
-                        "Marked complete after reviewing the interrupted execution.",
-                        ReportKind::Ready,
-                        None,
-                        actor,
-                        at,
-                    )
-                    .map_err(fail)?
-                    .moves
-                {
-                    return Err(fail(CHANGED));
-                }
-                task.set_stage(Stage::Done, actor, at).map_err(fail)
-            }
+            Decision::Done => task.complete_interrupted(actor, at).map_err(fail),
             Decision::Cancel => {
                 task.record_cancel("Cancelled during task reconciliation.", actor, at)
                     .map_err(fail)?;
@@ -173,5 +203,29 @@ impl Recovery {
                 task.set_target(&target, actor, at).map_err(fail)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_complete_local_inventory_can_show_the_original_executor_is_absent() {
+        let mut decision: Recovery = serde_json::from_value(json!({
+            "schema": 1, "history_revision": "revision", "dispatch_id": "dispatch",
+            "stage_at": 1, "machine": "here", "session_id": "run_id:old", "decision": "done"
+        }))
+        .unwrap();
+        let original = json!({"run_id":"old", "launch_id":"launch", "name":"new-name"});
+        let rows = [original.clone(), original];
+        assert!(decision.check_absence("here", true, &[]).is_ok());
+        assert!(decision.check_absence("elsewhere", true, &[]).is_err());
+        assert!(decision.check_absence("here", false, &[]).is_err());
+        assert!(decision.check_absence("here", true, &rows).is_err());
+        decision.session_id = "launch_id:launch".into();
+        assert!(decision.check_absence("here", true, &rows).is_err());
+        decision.session_id = "name:old".into();
+        assert!(decision.check_absence("here", true, &[]).is_err());
     }
 }
