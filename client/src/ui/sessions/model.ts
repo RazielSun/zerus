@@ -1,5 +1,5 @@
 import { countBlocks, countRow, stableBlocks } from "../../store/countBlocks";
-import { appendFlatCards, countHeader, projectHeader, groupRows, type Row, type ListInput } from "./group-rows";
+import { appendFlatCards, addHeader, projectHeader, groupRows, type Row, type ListInput } from "./group-rows";
 import { teams } from "../../store/teams";
 import { agentTeamIndex, agentTeamProjects } from "./agent-teams";
 export { groupRows, withContainers, endedParent, type Row, type ListInput, type Container } from "./group-rows";
@@ -99,7 +99,6 @@ export const membersByGroup = createMemo<Map<string, Session[]>>(previous => {
     return result;
   });
 }, new Map());
-
 // Key Solid's owned computations by stable project membership. mapArray
 // disposes subscriptions as soon as a project disappears or changes.
 type ProjectBlock = { id: string; rows: Session[] };
@@ -117,7 +116,7 @@ const projectRows = createMemo<Map<string, ProjectRows>>(previous => {
   }
   return next;
 }, new Map());
-const projectInputs = createMemo(() => Array.from(projectRows().values()).flatMap(project => project.blocks));
+
 
 /**
  * A live row of state tab `f` before the text search: the one rule the list and
@@ -157,39 +156,64 @@ export function parentIndex(rows: Iterable<Session>, machineOf: (computer: strin
     return old && (!p.session_id || !old.sessionId) ? old.key : undefined;
   };
 }
-// A plain list needs neither a parent index nor subscriptions to missing
-// links and rosters on every card. Reuse the counter subscriptions. A
-// status delta checks only its block, and leaves the structural flag stable.
-// A nonempty array's nested changes are tracked by the normal roster path.
-function relationFlags(rows: readonly Session[]) {
-  const counts = countBlocks(rows, block => {
-    let parents = 0, rosters = 0;
-    for (const row of block) {
-      const s = countRow(row);
-      if (s.parent) parents++;
-      if (s.subagents) rosters++;
-    }
-    return { parents, rosters };
-  });
-  return {
-    parents: createMemo(() => counts().parents > 0),
-    flat: createMemo(() => !counts().parents && !counts().rosters),
-  };
-}
-const relationEntries = mapArray(projectInputs, ({ id, rows }) => [id, relationFlags(rows)] as const);
-const relations = createMemo(() => {
-  const flags = new Map<string, ReturnType<typeof relationFlags>[]>();
-  for (const [id, block] of relationEntries()) {
-    const list = flags.get(id);
-    if (list) list.push(block);
-    else flags.set(id, [block]);
+const otherScopes = createMemo(() => ({
+  machines: machineFilter(), projects: [], accounts: accountFilter(), folder: folderFilter(),
+}));
+const matchesOtherScopes = createMemo(() => compileScopes(otherScopes()));
+
+// Header and footer include different attention signals. Tabs also have
+// their own machine/account/folder scope. Read the row once, retaining
+// the three rules and the distinction between connected and fresh.
+function measureSessions(rows: readonly Session[]) {
+  const header = { attention: 0, unread: 0, working: 0 };
+  const inScope = matchesOtherScopes();
+  let parents = 0, rosters = 0, shownAttention = 0;
+  let all = 0, active = 0, attention = 0, working = 0, paused = 0;
+  for (const row of rows) {
+    const s = countRow(row), up = online(s);
+    addHeader(header, s, up, computerConnected(s.computer));
+    if (s.parent) parents++;
+    if (s.subagents) rosters++;
+    if (countedAttention(s, up)) shownAttention++;
+    if (!inScope(s, "")) continue;
+    all++;
+    if (listedByFilter(s, "active")) active++;
+    if (listedByFilter(s, "attention")) attention++;
+    if (isWorking(s, up)) working++;
+    if (listedByFilter(s, "paused")) paused++;
   }
-  return flags;
+  return { parents, rosters, shownAttention, shown: rows.length, unread: header.unread,
+    headerAttention: header.attention, headerWorking: header.working, all, active, attention, working, paused };
+}
+
+// A growing tail belongs to its own project. Keep the project's owner
+// and completed blocks, even when every project gains a row on one tick.
+function projectView(id: string) {
+  const inputs = createMemo(() => projectRows().get(id)?.blocks ?? []);
+  const blocks = createMemo(mapArray(inputs, ({ rows }) => ({
+    totals: countBlocks(rows, measureSessions), choices: choiceBlocks(id, rows),
+  })));
+  const totals = createMemo(() => {
+    const parts = blocks();
+    if (parts.length === 1) return parts[0].totals();
+    const total = measureSessions([]);
+    const fields = Object.keys(total) as (keyof typeof total)[];
+    for (const part of parts) {
+      const values = part.totals();
+      for (const key of fields) total[key] += values[key];
+    }
+    return total;
+  });
+  const choices = createMemo(() => blocks().flatMap(block => block.choices));
+  return { id, choices, totals, parents: createMemo(() => totals().parents > 0),
+    flat: createMemo(() => !totals().parents && !totals().rosters) };
+}
+const projectIds = createMemo(() => Array.from(projectRows().keys()), undefined, {
+  equals: (a, b) => a.length === b.length && a.every((id, i) => id === b[i]),
 });
-export const hasParents = createMemo(() => {
-  for (const blocks of relations().values()) if (blocks.some(block => block.parents())) return true;
-  return false;
-});
+const perProject = createMemo(mapArray(projectIds, projectView));
+const relations = createMemo(() => new Map(perProject().map(view => [view.id, view])));
+export const hasParents = createMemo(() => perProject().some(group => group.parents()));
 /** A listed row's parent key: set only when its parent row is listed too (a child session). */
 export const parentKeyOf = createMemo(() => hasParents()
   ? parentIndex(orderedRows(), (computer) => machineCards[computer]?.machine_id)
@@ -265,30 +289,41 @@ function listSection(build: () => Row[]) {
 // normal visibility, collapse and favorite rules to each stable block.
 // Combine the per-block headers into the one project header. Even a block
 // with no visible cards still contributes to its counters.
-function flatSection(id: string, input: ListInput) {
+function flatSection(view: ReturnType<typeof projectView>, input: ListInput & ReturnType<typeof listScope>) {
+  const { id, totals } = view;
   const blocks = createMemo(() => projectRows().get(id)?.blocks ?? []);
+  const header = input.grouping.headers[0];
+  const counts = () => {
+    const c = totals();
+    return { attention: c.headerAttention, unread: c.unread, working: c.headerWorking };
+  };
+  if (input.filter === "all" && !input.query && !input.hosts.length && !input.accounts.length && !input.folder && !header.collapsed) {
+    // All members are shown. The same totals cover the footer and
+    // header. A height preference only changes this block's layout.
+    const cards = createMemo(mapArray(blocks, ({ rows }) => createMemo(() => {
+      const out: Row[] = [];
+      appendFlatCards(out, rows, { compact: compactSection() }, false);
+      return out;
+    })));
+    const heading = createMemo(() => [projectHeader(header, blocks().reduce((n, b) => n + b.rows.length, 0), counts)]);
+    const summary = createMemo(() => {
+      const c = totals();
+      return { shown: c.shown, attention: c.shownAttention, working: c.headerWorking };
+    });
+    return { parts: () => [heading(), ...cards().map(part => part())], summary: () => summary };
+  }
   const parts = createMemo(mapArray(blocks, ({ rows }) => {
     const listed = createMemo(() => rows.filter(input.visible));
     const section = listSection(() => {
       const out: Row[] = [];
-      appendFlatCards(out, listed(), input, input.grouping.headers[0].collapsed);
+      appendFlatCards(out, listed(), input, header.collapsed);
       return out;
     });
-    return { listed, section, counts: countBlocks(rows, block => countHeader(block, input)) };
+    return { listed, section };
   }));
-  const counts = createMemo(() => {
-    const total = { working: 0, unread: 0, attention: 0 };
-    for (const part of parts()) {
-      const c = part.counts();
-      total.working += c.working;
-      total.unread += c.unread;
-      total.attention += c.attention;
-    }
-    return total;
-  });
-  const header = createMemo(() => {
+  const heading = createMemo(() => {
     const total = parts().reduce((n, part) => n + part.listed().length, 0);
-    return total ? [projectHeader(input.grouping.headers[0], total, counts)] : [];
+    return total ? [projectHeader(header, total, counts)] : [];
   });
   const summary = createMemo(() => {
     const total = { shown: 0, working: 0, attention: 0 };
@@ -300,7 +335,7 @@ function flatSection(id: string, input: ListInput) {
     }
     return total;
   });
-  return { parts: () => [header(), ...parts().flatMap(part => part.section.parts())], summary: () => summary };
+  return { parts: () => [heading(), ...parts().flatMap(part => part.section.parts())], summary: () => summary };
 }
 
 // Own one computation per project so changing selection can reuse the
@@ -311,17 +346,23 @@ const sections = createMemo(() => {
   const input = { ...scope, headerCounts: countBlocks, compact: () => false };
   const plain = !scope.selected && !scope.agentTeams.size;
   if (!scope.independent) return { scope, single: listSection(() => {
-    const flat = plain && Array.from(relations().values()).every(group => group.every(block => block.flat()));
+    const flat = plain && perProject().every(group => group.flat());
     return groupRows({ ...input, flat });
   }) };
   const groups = scope.grouping.headers.map(header => {
     const members = createMemo(() => membersByGroup().get(header.id));
-    const flat = createMemo(() => plain && !!relations().get(header.id)?.every(block => block.flat()));
+    const flat = createMemo(() => {
+      const view = plain && relations().get(header.id);
+      return view && view.flat() ? view : undefined;
+    });
     const project = { ...input, grouping: { ...scope.grouping, headers: [header] }, forceHeader: true };
-    const section = createMemo(() => flat() ? flatSection(header.id, project) : listSection(() => {
-      const rows = members();
-      return rows ? groupRows({ ...project, members: new Map([[header.id, rows]]), parentKey: parentKeyOf() }) : [];
-    }));
+    const section = createMemo(() => {
+      const view = flat();
+      return view ? flatSection(view, project) : listSection(() => {
+        const rows = members();
+        return rows ? groupRows({ ...project, members: new Map([[header.id, rows]]), parentKey: parentKeyOf() }) : [];
+      });
+    });
     return { id: header.id, parts: () => section().parts(), summary: () => section().summary() };
   });
   // A filter switch leaves the projects intact. Reuse one complete ordering
@@ -394,12 +435,15 @@ export function summarize(rows: readonly Row[], up: (s: Session) => boolean) {
   return { shown, working, attention };
 }
 
+// A single status change should not revisit every project's counters.
+// The same group array can also outlive many pages of newly loaded rows.
+const summaryGroups = createMemo(() => visibleList().groups);
 const summaryParts = createMemo(() => {
-  const { rows, groups } = visibleList();
-  if (!groups) return countBlocks(rows, part => summarize(part, online));
-  return createMemo(() => {
+  const groups = summaryGroups();
+  if (!groups) return countBlocks(visibleList().rows, part => summarize(part, online));
+  return countBlocks(groups, page => {
     const total = { shown: 0, working: 0, attention: 0 };
-    for (const group of groups) {
+    for (const group of page) {
       const part = group.summary()();
       total.shown += part.shown;
       total.working += part.working;
@@ -412,25 +456,6 @@ export const shownSummary = createMemo(() => summaryParts()());
 
 // A project filter selects existing totals. Its own picker still counts every
 // project, while the two other pickers follow the project selection.
-const otherScopes = createMemo(() => ({
-  machines: machineFilter(), projects: [], accounts: accountFilter(), folder: folderFilter(),
-}));
-const matchesOtherScopes = createMemo(() => compileScopes(otherScopes()));
-function tabCounts(rows: readonly Session[]) {
-  let all = 0, active = 0, attention = 0, working = 0, paused = 0;
-  const inScope = matchesOtherScopes();
-  for (const row of rows) {
-    const s = countRow(row);
-    if (!inScope(s, "")) continue;
-    all++;
-    if (listedByFilter(s, "active")) active++;
-    if (listedByFilter(s, "attention")) attention++;
-    if (isWorking(s, online(s))) working++;
-    if (listedByFilter(s, "paused")) paused++;
-  }
-  return { all, active, attention, working, paused };
-}
-
 function sameCounts(a: Map<string, number>, b: Map<string, number>) {
   if (a.size !== b.size) return false;
   for (const [key, count] of a) if (b.get(key) !== count) return false;
@@ -456,18 +481,13 @@ function choiceBlocks(id: string, rows: readonly Session[]) {
   return parts;
 }
 
-const perProject = createMemo(mapArray(projectInputs, ({ id, rows }) => ({
-  id,
-  tabs: countBlocks(rows, tabCounts),
-  choices: choiceBlocks(id, rows),
-})));
 const selectedProjects = createMemo(() => new Set(projectFilter()));
 
-function sumTabs(wanted?: Set<string>) {
+function sumTabs(groups: readonly ReturnType<typeof projectView>[], wanted?: Set<string>) {
   const total = { all: 0, active: 0, attention: 0, working: 0, paused: 0 };
-  for (const group of perProject()) {
+  for (const group of groups) {
     if (wanted && !wanted.has(group.id)) continue;
-    const part = group.tabs();
+    const part = group.totals();
     total.all += part.all;
     total.active += part.active;
     total.attention += part.attention;
@@ -477,8 +497,8 @@ function sumTabs(wanted?: Set<string>) {
   return total;
 }
 
-const allTabs = createMemo(() => sumTabs());
-export const filterCounts = createMemo(() => selectedProjects().size ? sumTabs(selectedProjects()) : allTabs());
+const allTabs = createMemo(() => countBlocks(perProject(), sumTabs));
+export const filterCounts = createMemo(() => selectedProjects().size ? sumTabs(perProject(), selectedProjects()) : allTabs()());
 
 // Keep the all-project totals across filter toggles. Selected counts visit
 // only the requested projects' blocks, preserving first-seen machine order.
@@ -486,7 +506,7 @@ function sumChoices(wanted?: Set<string>) {
   const machine = new Map<string, number>(), project = new Map<string, number>(), account = new Map<string, number>();
   for (const group of perProject()) {
     if (wanted && !wanted.has(group.id)) continue;
-    for (const choices of group.choices) {
+    for (const choices of group.choices()) {
       const part = choices();
       const count = part.project.get(group.id);
       if (count) project.set(group.id, (project.get(group.id) ?? 0) + count);

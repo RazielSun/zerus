@@ -293,7 +293,15 @@ pub(super) fn find_for_publication(db: &Catalog, record: &Value) -> Result<Optio
 pub(super) fn find(db: &Catalog, record: &Value) -> Result<Option<String>> {
     current_proof(db)?;
     use rusqlite::OptionalExtension;
-    let id:Option<String>=sql(db.query_row("SELECT substr(id,1,65) FROM archive_identities WHERE valid=1 AND name=? AND run=? AND conversation=? ORDER BY id LIMIT 1",params![string(record,"name"),string(record,"run_id"),string(record,"conversation_id")],|r|r.get(0)).optional())?;
+    let id: Option<String> = {
+        let mut statement = sql(db.prepare_cached(
+            "SELECT substr(id,1,65) FROM archive_identities WHERE valid=1 AND name=? AND run=? AND conversation=? ORDER BY id LIMIT 1",
+        ))?;
+        sql(statement.query_row(
+            params![string(record, "name"), string(record, "run_id"), string(record, "conversation_id")],
+            |r| r.get(0),
+        ).optional())?
+    };
     if let Some(id) = id {
         // A selected positive has an exact native witness even when unrelated
         // archive metadata is unavailable. The cache alone grants nothing.

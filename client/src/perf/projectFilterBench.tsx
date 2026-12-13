@@ -51,8 +51,10 @@ async function run() {
   const paged = Number(import.meta.env.VITE_BENCH_PAGES);
   if (paged) {
     if (![2_000, 50_000, 100_000].includes(paged)) throw new Error("Unsupported catalog size");
-    const { initial, rows } = projectListFixture(paged, projects, mixed);
-    const pageSize = 1000;
+    const { initial, rows, row } = projectListFixture(paged, projects, mixed);
+    const pageSize = Number(import.meta.env.VITE_BENCH_PAGE_SIZE ?? 1000);
+    if (!Number.isInteger(pageSize) || pageSize < 10 || pageSize > paged) throw new Error("Unsupported page size");
+    const live = import.meta.env.VITE_BENCH_LIVE === "1";
     const scattered = import.meta.env.VITE_BENCH_SCATTER === "1";
     const order = rows.map((_, i) => i);
     if (!scattered) order.sort((a, b) => a % projects - b % projects);
@@ -65,10 +67,20 @@ async function run() {
         ...(!from ? { grouping: initial.grouping, computers: initial.computers, machines: initial.machines } : {}),
         upserts: ids.map(i => rows[i]), groups: ids.map(i => initial.groups[i]),
       };
+      // Include a status for the already mounted first card. Each page
+      // must reach the actual badge before the next page is admitted.
+      const working = (from / pageSize) % 2 === 1;
+      if (live && from) page.upserts.push(row(0, working));
       const start = performance.now();
       measure("append", () => apply(page));
       await frame();
       record("appendFirstFrame", start);
+      if (live && from) {
+        const card = panel.querySelector<HTMLElement>('.vrow[data-type="card"]');
+        if (card?.dataset.key !== "\nrun:0" || !card.querySelector(".sbadge")
+            || !!card.querySelector(".sbadge.k-working") !== working) throw new Error("Stale visible status");
+        record("visibleStatus", start);
+      }
       if (!from) {
         await frame();
         viewport = check(panel, pageSize);
@@ -91,7 +103,7 @@ async function run() {
     await settle();
     check(panel, paged);
     return { harness: "Mounted session list, synthetic upsert pages", platform: {}, size: paged, projects,
-      pageSize, scattered, viewport, mixed, shownMs, summary: shownSummary(), samples, starts };
+      pageSize, scattered, live, viewport, mixed, shownMs, summary: shownSummary(), samples, starts };
   }
   const { initial, row } = projectListFixture(size, projects, mixed);
   if (mixed) {

@@ -193,17 +193,21 @@ export function withContainers(listed: readonly Session[], all: readonly Session
   return { ordered, containers, ghostOf };
 }
 
-export function countHeader(rows: readonly Session[], input: ListInput) {
-  let attention = 0, unread = 0, working = 0;
+export function addHeader(total: { attention: number; unread: number; working: number }, s: Session, up: boolean, connected: boolean) {
+  if (countedHeaderAttention(s, up)) total.attention++;
+  // Offline unread replies count too (visibleUnreadReply, HgsClient.h:104-105).
+  if (!quietAttention(s) && visibleUnreadReply(s, connected)) total.unread++;
+  if (isWorking(s, up)) total.working++;
+}
+
+function countHeader(rows: readonly Session[], input: ListInput) {
+  const total = { attention: 0, unread: 0, working: 0 };
   for (const row of rows) {
     const s = countRow(row);
     const up = input.online(s);
-    if (countedHeaderAttention(s, up)) attention++;
-    // An offline computer's unread replies count too (visibleUnreadReply, HgsClient.h:104-105).
-    if (!quietAttention(s) && visibleUnreadReply(s, input.connected?.(s) ?? up)) unread++;
-    if (isWorking(s, up)) working++;
+    addHeader(total, s, up, input.connected?.(s) ?? up);
   }
-  return { attention, unread, working };
+  return total;
 }
 
 export function projectHeader(h: GroupingOut["headers"][number], total: number, values: () => ReturnType<typeof countHeader>): Row {

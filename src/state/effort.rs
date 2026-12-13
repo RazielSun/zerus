@@ -322,38 +322,18 @@ fn history(record: &Value) -> Settings {
     let Some(path) = path else {
         return Settings::default();
     };
-    let Ok(mut file) = File::open(&path) else {
-        return Settings::default();
-    };
-    let Ok(meta) = file.metadata() else {
-        return Settings::default();
-    };
-    if !meta.is_file() {
-        return Settings::default();
-    }
-    // ls/inspect may include archived bindings to the same conversation. Reuse
-    // the bounded metadata scan within this invocation; file changes invalidate it.
-    type Cached = (u64, Option<SystemTime>, Settings);
-    static CACHE: OnceLock<Mutex<BTreeMap<String, Cached>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
     let key = format!(
         "{agent}\0{}\0{}",
         string(record, "conversation_id"),
         path.display()
     );
-    let modified = meta.modified().ok();
-    if let Ok(cached) = cache.lock() {
-        if let Some((size, stamp, value)) = cached.get(&key) {
-            if *size == meta.len() && *stamp == modified {
-                return value.clone();
-            }
-        }
-    }
-    // Claude's /model receipts name a model as its picker does.
-    let models = if agent == "claude" { catalog(record) } else { Vec::new() };
     // Stopped and archived sessions keep their transcripts: reuse the scan across
     // listings instead of reading up to 8 MiB of each on every poll.
     let scanned = scan_cache::cached("effort-settings", &path, &key, || {
+        let mut file = File::open(&path).ok()?;
+        let meta = file.metadata().ok().filter(|m| m.is_file())?;
+        // Claude's /model receipts name a model as its picker does.
+        let models = if agent == "claude" { catalog(record) } else { Vec::new() };
         if agent == "codex" {
             let mut header = Vec::new();
             if BufReader::new((&mut file).take(256 * 1024))
@@ -434,18 +414,14 @@ fn history(record: &Value) -> Settings {
         };
         found.map(|value| json!({"model": value.model, "effort": value.effort, "path": value.path, "offset": value.offset}))
     });
-    let output = scanned
+    scanned
         .map(|value| Settings {
             model: string(&value, "model").into(),
             effort: string(&value, "effort").into(),
             path: string(&value, "path").into(),
             offset: value["offset"].as_u64().unwrap_or(0),
         })
-        .unwrap_or_default();
-    if let Ok(mut cached) = cache.lock() {
-        cached.insert(key, (meta.len(), modified, output.clone()));
-    }
-    output
+        .unwrap_or_default()
 }
 
 fn capture(record: &Value) -> Result<String> {
