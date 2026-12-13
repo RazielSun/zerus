@@ -211,7 +211,7 @@ async function checkAccountFilters(bidi, output) {
     states.push({name, ...state});
   };
   const search = async (value) => {
-    await bidi.json(`(() => { const input = document.querySelector('.acct-search input'); input.focus(); input.value = ${JSON.stringify(value)}; input.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    await bidi.json(`(() => { const input = document.querySelector('.acct-toolbar .catalog-search input'); input.focus(); input.value = ${JSON.stringify(value)}; input.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
     await pause(30);
   };
   const choose = async (selector, label) => {

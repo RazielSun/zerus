@@ -1,4 +1,5 @@
-import { CatalogSidebar } from "../components/CatalogSidebar";
+import { CatalogHeader, CatalogSidebar } from "../components/CatalogSidebar";
+import { CatalogSearch } from "../components/CatalogSearch";
 import { Dropdown } from "../lib/Dropdown";
 import { TextInput } from "../lib/TextField";
 import { For, Index, Show, Switch, Match, createEffect, createMemo, createSignal, lazy, Suspense, on, onCleanup } from "solid-js";
@@ -712,12 +713,12 @@ export function AccountsScreen() {
       <CatalogSidebar ref={element => { pane = element; }} class="acct-pane" label={tr("Agent accounts")}>
         <div class="acct-panel">
           <div class="acct-toolbar">
-            <header class="acct-head">
-              <h1 class="ell grow">{tr("Agent accounts")}</h1>
+            <CatalogHeader class="acct-head" title={tr("Agent accounts")}>
               <button type="button" class="icon-btn acct-refresh" aria-label={tr("Refresh accounts")} aria-busy={view().busy} disabled={view().busy || managementBusy()}
                 title={view().busy ? tr("Updating accounts… %1 remaining", view().pending) : tr("Refresh accounts")} onClick={() => void loadAccounts(true)}>
                 <Show when={!view().busy} fallback={<Spinner />}><Icon name="refresh-cw" size={16} /></Show>
               </button>
+              <span class="grow" />
               <button type="button" class="btn primary acct-header-add" aria-label={tr("Add account")} title={view().no_hosts ?? (allOffline() ? tr("All machines are offline") : tr("Add account"))}
                 disabled={controlsDisabled() || allOffline() || managementBusy()} onClick={event=>{accountManagement.close();accountUsageKeys.close();accountManagement.clearNotice();accountUsageKeys.clearNotice();void accountSetup.open("add",event.currentTarget,"","",accountMachine());}}>
                 <Icon name="add" size={16} /><span>{tr("Add account")}</span>
@@ -732,12 +733,13 @@ export function AccountsScreen() {
                   <Icon name="key-round" size={16} />
                 </button>
               }</Show>
-            </header>
-            <div class="acct-search">
-              <Icon name="search" size={16} />
-              <TextInput class="field" type="search" aria-label={tr("Search accounts")} placeholder={tr("Search accounts")} value={query()} disabled={controlsDisabled()}
-                onInput={(event) => { changed(); setQuery(event.currentTarget.value); }} />
-            </div>
+            </CatalogHeader>
+            <CatalogSearch label={tr("Search accounts")} value={query()} disabled={controlsDisabled()}
+              onChange={value => { changed(); setQuery(value); }}
+              openFirst={() => {
+                const row = list?.querySelector<HTMLButtonElement>(".acct-row");
+                if (row) { layout.cancel(); row.focus(); row.click(); }
+              }} />
             <div class="acct-filters">
               <Dropdown class="acct-filter" aria-label={tr("Machine")} value={accountMachine()} disabled={controlsDisabled()}
                 onChange={(value) => { changed(); setAccountMachine(value); }} options={machineOptions()} />

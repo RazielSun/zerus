@@ -1,12 +1,12 @@
-import { CatalogSidebar } from "../components/CatalogSidebar";
+import { CatalogHeader, CatalogSidebar } from "../components/CatalogSidebar";
 import { CatalogSearch } from "../components/CatalogSearch";
 import { TextInput } from "../lib/TextField";
-import { Index, Show, Suspense, createEffect, createMemo, createSignal, lazy, on, type JSX } from "solid-js";
+import { Index, Show, Suspense, createEffect, createMemo, createSignal, lazy, on, splitProps, type JSX } from "solid-js";
 import { Icon } from "../lib/icons";
 import { OS_NAME } from "../lib/os-icons";
 import { MachineTile, type MachineState } from "../components/MachineTile";
 import { MachineLabel } from "../components/MachineLabel";
-import { Actions, Lines, Spinner, Status } from "../components/Status";
+import { Actions, Lines, Status } from "../components/Status";
 const MachineColorDialog = lazy(() => import("./MachineColorDialog"));
 const MachineSetupDialog = lazy(() => import("./MachineSetupDialog"));
 const MachineConnectionDialog = lazy(() => import("./MachineConnectionDialog"));
@@ -31,7 +31,16 @@ import { ReconnectSchedule, ReconnectStatus } from "./MachineReconnect";
 
 const selected = editor.selected;
 const busy = () => editor.busy() || setup.busy();
+const editingLocked = () => editor.editingLocked() || setup.busy();
 const setSelected: typeof editor.choose = (...args) => { if (!setup.busy()) editor.choose(...args); };
+
+/** Keep native commands locked during a list refresh without flashing
+ * every enabled button or brightening controls that were already disabled. */
+function ConnectionButton(props: JSX.ButtonHTMLAttributes<HTMLButtonElement>) {
+  const [state, button] = splitProps(props, ["disabled"]);
+  return <button {...button} disabled={state.disabled || busy()}
+    data-refresh-lock={!state.disabled && busy() && !editingLocked() ? "" : undefined} />;
+}
 
 function MetaLine(props: { meta: MachineMeta }) {
   return (
@@ -45,7 +54,7 @@ function MetaLine(props: { meta: MachineMeta }) {
 function MachineCard(props: { selection: string; alias: string; line: string; tile: MachineState; meta: MachineMeta | undefined; showMeta: boolean; offline: boolean }) {
   const on = () => selected() === props.selection;
   return (
-    <button class="mach-card" classList={{ on: on(), offline: props.offline }} aria-current={on()} disabled={busy()} onClick={() => setSelected(props.selection)}>
+    <button class="mach-card" classList={{ on: on(), offline: props.offline }} aria-current={on()} disabled={editingLocked()} onClick={() => setSelected(props.selection)}>
       <MachineTile os={osOf(props.meta?.platform)} state={props.tile} />
       <span class="mach-col">
         <span class="row"><MachineLabel alias={props.alias} /></span>
@@ -77,6 +86,7 @@ function Editor(props: { local: LocalState; peers: { row: MachineRow; state: Pee
   const setupResult = () => setup.result()?.target === selected() ? setup.result() : undefined;
   const setupCheck = () => setupResult()?.followup ? check() : null;
   const runCheck = () => {
+    if (!testEnabled(selected(), view())) return;
     editor.clearNotice();
     setup.clearResult(selected());
     void testConnection(selected());
@@ -110,9 +120,9 @@ function Editor(props: { local: LocalState; peers: { row: MachineRow; state: Pee
               <Icon name="palette" size={14} />{tr("Label color…")}
             </button>
             <Show when={row()}>
-              <button class="btn catalog-remove" disabled={busy() || draft().dirty || !draft().revision} onClick={editor.remove}>
+              <ConnectionButton class="btn catalog-remove" disabled={draft().dirty || !draft().revision} onClick={editor.remove}>
                 <Icon name="trash" size={14} />{tr("Remove from Zerus")}
-              </button>
+              </ConnectionButton>
             </Show>
           </div>
         </Show>
@@ -128,20 +138,20 @@ function Editor(props: { local: LocalState; peers: { row: MachineRow; state: Pee
           </Show>
           <Actions>
             <Show when={!(isLocal() && props.local.console)}>
-              <button class="btn" disabled={busy()} onClick={() => { setMachineFilter([name()]); setPage("sessions"); }}>
+              <button class="btn" disabled={editingLocked()} onClick={() => { setMachineFilter([name()]); setPage("sessions"); }}>
                 <Icon name="rows-3" size={13} />{tr("View sessions")}
               </button>
-              <button class="btn" disabled={busy()} onClick={() => { setAccountMachine(isLocal() ? "" : selected()); setPage("accounts"); }}>
+              <button class="btn" disabled={editingLocked()} onClick={() => { setAccountMachine(isLocal() ? "" : selected()); setPage("accounts"); }}>
                 <Icon name="user-round-cog" size={13} />{tr("Agent accounts…")}
               </button>
             </Show>
             <Show when={isLocal() && props.local.canEnable}>
-              <button class="btn primary" disabled={busy() || !setup.canEnable()} title={tr("Run agents on this computer too. Zerus stages the HGS CLI and a session host in your user profile.")} onClick={() => setup.open("enable")}>{tr("Enable local sessions")}</button>
+              <ConnectionButton class="btn primary" disabled={!setup.canEnable()} title={tr("Run agents on this computer too. Zerus stages the HGS CLI and a session host in your user profile.")} onClick={() => setup.open("enable")}>{tr("Enable local sessions")}</ConnectionButton>
             </Show>
             <Show when={!isLocal()}>
-              <button class="btn" disabled={busy() || draft().dirty || !testEnabled(selected(), view())} onClick={runCheck}><Icon name="plug" size={13} />{tr("Test connection")}</button>
-              <button class="btn" disabled={busy() || draft().dirty || !draft().revision} onClick={() => void editor.openSsh()}><Icon name="square-terminal" size={13} />{tr("Open SSH terminal")}</button>
-              <button class="btn" disabled={busy() || draft().dirty || !draft().revision} onClick={() => setup.open("install")}><Icon name="download" size={13} />{tr("Install / update HGS…")}</button>
+              <ConnectionButton class="btn" disabled={draft().dirty || !row() || !view().loaded} onClick={runCheck}><Icon name="plug" size={13} />{tr("Test connection")}</ConnectionButton>
+              <ConnectionButton class="btn" disabled={draft().dirty || !draft().revision} onClick={() => void editor.openSsh()}><Icon name="square-terminal" size={13} />{tr("Open SSH terminal")}</ConnectionButton>
+              <ConnectionButton class="btn" disabled={draft().dirty || !draft().revision} onClick={() => setup.open("install")}><Icon name="download" size={13} />{tr("Install / update HGS…")}</ConnectionButton>
             </Show>
           </Actions>
           <Show when={!editor.notice() && setupResult()}>{(r) => <Status kind={(setupCheck()?.error ?? r().error) ? "error" : setup.busy() || setupCheck()?.pending ? "busy" : "muted"}><Lines text={setupCheck()?.text ?? r().text} /></Status>}</Show>
@@ -155,45 +165,45 @@ function Editor(props: { local: LocalState; peers: { row: MachineRow; state: Pee
           <p class="muted mach-origin">{sourceHint()}</p>
           <Show when={editor.isNew()}>
             <Field label={trNoop("Name / SSH alias")} id="mach-alias">
-              <TextInput historyKey={selected()} id="mach-alias" class="field" value={draft().alias} placeholder={tr("e.g. studio-mac")} maxLength={80} disabled={busy()} aria-invalid={!!aliasError()} aria-describedby={aliasError() ? "mach-alias-error" : undefined} onInput={(e) => editor.edit("alias", e.currentTarget.value)} />
+              <TextInput historyKey={selected()} id="mach-alias" class="field" value={draft().alias} placeholder={tr("e.g. studio-mac")} maxLength={80} disabled={editingLocked()} aria-invalid={!!aliasError()} aria-describedby={aliasError() ? "mach-alias-error" : undefined} onInput={(e) => editor.edit("alias", e.currentTarget.value)} />
               <Show when={editor.duplicate()}><span class="danger hint">{tr("This name already exists. Select the machine in the list to edit it.")}</span></Show>
               <Show when={aliasError()}>{error => <span class="danger hint" id="mach-alias-error">{error()}</span>}</Show>
             </Field>
           </Show>
           <Field label={trNoop("Hostname / IP")} id="mach-host">
-            <TextInput historyKey={selected()} id="mach-host" class="field" placeholder={hint().hostname} value={draft().hostname} disabled={busy()} onInput={(e) => editor.edit("hostname", e.currentTarget.value)} />
+            <TextInput historyKey={selected()} id="mach-host" class="field" placeholder={hint().hostname} value={draft().hostname} disabled={editingLocked()} onInput={(e) => editor.edit("hostname", e.currentTarget.value)} />
           </Field>
           <Field label={trNoop("SSH user")} id="mach-user">
-            <TextInput historyKey={selected()} id="mach-user" class="field" placeholder={hint().user} value={draft().user} disabled={busy()} onInput={(e) => editor.edit("user", e.currentTarget.value)} />
+            <TextInput historyKey={selected()} id="mach-user" class="field" placeholder={hint().user} value={draft().user} disabled={editingLocked()} onInput={(e) => editor.edit("user", e.currentTarget.value)} />
           </Field>
           <Field label={trNoop("Port")} id="mach-port">
-            <TextInput historyKey={selected()} id="mach-port" class="field tabular mach-port" placeholder={hint().port} inputmode="numeric" aria-invalid={!editor.validPort()} aria-describedby={!editor.validPort() ? "mach-port-error" : undefined} value={draft().port} disabled={busy()} onInput={(e) => editor.edit("port", e.currentTarget.value)} />
+            <TextInput historyKey={selected()} id="mach-port" class="field tabular mach-port" placeholder={hint().port} inputmode="numeric" aria-invalid={!editor.validPort()} aria-describedby={!editor.validPort() ? "mach-port-error" : undefined} value={draft().port} disabled={editingLocked()} onInput={(e) => editor.edit("port", e.currentTarget.value)} />
             <Show when={!editor.validPort()}><span class="danger hint" id="mach-port-error">{tr("Enter a port from 1 to 65535, or leave it blank for SSH defaults.")}</span></Show>
           </Field>
           <Field label={trNoop("Private key path")} id="mach-key">
             <div class="row">
-              <TextInput historyKey={selected()} id="mach-key" class="field mono grow" placeholder={hint().key} value={draft().identity_file} disabled={busy()} onInput={(e) => editor.edit("identity_file", e.currentTarget.value)} />
-              <button class="btn" disabled={busy()} title={tr("Choose SSH private key")} onClick={() => void editor.pickKey()}>{tr("Browse…")}</button>
+              <TextInput historyKey={selected()} id="mach-key" class="field mono grow" placeholder={hint().key} value={draft().identity_file} disabled={editingLocked()} onInput={(e) => editor.edit("identity_file", e.currentTarget.value)} />
+              <ConnectionButton class="btn" title={tr("Choose SSH private key")} onClick={() => void editor.pickKey()}>{tr("Browse…")}</ConnectionButton>
             </div>
           </Field>
           <div class="form-row mach-form-row">
             <span />
             <label class="check">
-              <input type="checkbox" checked={draft().enabled} disabled={busy()} onChange={(e) => editor.edit("enabled", e.currentTarget.checked)} />{tr("Show sessions and include in background polling")}
+              <input type="checkbox" checked={draft().enabled} disabled={editingLocked()} onChange={(e) => editor.edit("enabled", e.currentTarget.checked)} />{tr("Show sessions and include in background polling")}
             </label>
           </div>
           <Show when={draft().dirty && !editor.isNew()}>
             <span class="muted catalog-action-text">{tr("Save or discard changes to test this connection or open a terminal.")}</span>
           </Show>
           <Actions>
-            <button class="btn primary" disabled={busy() || !view().loaded || !draft().revision || !editor.valid() || editor.duplicate() || !(draft().dirty || editor.isNew())} onClick={() => void editor.save()}>{tr("Save connection")}</button>
+            <ConnectionButton class="btn primary" disabled={!view().loaded || !draft().revision || !editor.valid() || editor.duplicate() || !(draft().dirty || editor.isNew())} onClick={() => void editor.save()}>{tr("Save connection")}</ConnectionButton>
             <Show when={editor.isNew() || draft().dirty}>
-              <button class="btn" disabled={busy()} onClick={() => editor.isNew() ? editor.choose(LOCAL) : editor.choose(selected(), true)}>
+              <ConnectionButton class="btn" onClick={() => editor.isNew() ? editor.choose(LOCAL) : editor.choose(selected(), true)}>
                 {editor.isNew() ? tr("Discard draft") : tr("Discard changes")}
-              </button>
+              </ConnectionButton>
             </Show>
             <Show when={editor.canReset()}>
-              <button class="btn ghost" disabled={busy() || draft().dirty || !draft().revision} title={tr("Restore the SSH settings of a machine from the shared configuration.")} onClick={editor.reset}>{tr("Reset SSH overrides")}</button>
+              <ConnectionButton class="btn ghost" disabled={draft().dirty || !draft().revision} title={tr("Restore the SSH settings of a machine from the shared configuration.")} onClick={editor.reset}>{tr("Reset SSH overrides")}</ConnectionButton>
             </Show>
           </Actions>
           <Show when={effective()}>{(e) => (
@@ -237,7 +247,7 @@ export function MachinesScreen() {
   const filtered = createMemo(() => peers().filter(({ row }) => [row.alias, row.hostname, row.user].some(value => value && matches(value))));
   let list!: HTMLDivElement, detail!: HTMLElement;
   const openCard = (card?: HTMLButtonElement) => {
-    if (!card || busy()) return;
+    if (!card || editingLocked()) return;
     card.click();
     if (!editor.prompt() && !card.classList.contains("draft")) card.focus();
   };
@@ -278,19 +288,17 @@ export function MachinesScreen() {
   return (
     <div class="catalog-layout mach-page">
       <CatalogSidebar class="catalog-list-pane">
-        <header class="mach-head">
-          <h1>{tr("Machines")}</h1>
-          <button class="icon-btn" title={tr("Refresh machines")} aria-label={tr("Refresh machines")} disabled={busy()} onClick={() => editor.choose(selected(), true)}>
-            <Show when={!view().refreshing} fallback={<Spinner />}><Icon name="refresh-cw" size={15} /></Show>
+        <CatalogHeader class="mach-head" title={tr("Machines")}>
+          <button class="icon-btn" title={tr("Refresh machines")} aria-label={tr("Refresh machines")} aria-busy={view().refreshing} disabled={busy()} onClick={editor.refresh}>
+            <Icon name="refresh-cw" size={16} class={view().refreshing ? "su-spin" : undefined} />
           </button>
           <span class="grow" />
-          <button class="btn primary" disabled={busy() || editor.isNew()} onClick={() => { setQuery(""); setSelected(NEW_MACHINE); }}>
+          <button class="btn primary" disabled={editingLocked() || editor.isNew()} onClick={() => { setQuery(""); setSelected(NEW_MACHINE); }}>
             <Icon name="plus" size={14} />{tr("Add machine")}
           </button>
-        </header>
+        </CatalogHeader>
         <CatalogSearch label={tr("Search machines")} value={query()} onChange={setQuery}
           openFirst={() => openCard(list.querySelector<HTMLButtonElement>(".mach-card") ?? undefined)} />
-        <p class="muted mach-summary">{summary({ console: local().console, live: ["live", "polled"].includes(catalog.computers[""]?.status ?? "") }, peers().map((p) => p.state))}</p>
         <Show when={view().error}>{(error) => <Status kind="error"><Lines text={error()} /></Status>}</Show>
         <div class="mach-list" ref={list} onKeyDown={listKeys} role="list" aria-label={tr("Machines")}>
           <Show when={matches(local().name)}><div role="listitem"><MachineCard selection={LOCAL} alias={local().name} line={local().line} tile={connectionOf(catalog.computers[""]?.status).tile} meta={machineCards[""]} showMeta={!local().console} offline={false} /></div></Show>
@@ -310,6 +318,7 @@ export function MachinesScreen() {
         <Show when={!matches(local().name) && !filtered().length && !editor.isNew()}>
           <p class="catalog-empty" role="status">{tr("No matching machines")}</p>
         </Show>
+        <footer class="mach-summary tabular">{summary({ console: local().console, live: ["live", "polled"].includes(catalog.computers[""]?.status ?? "") }, peers().map((p) => p.state))}</footer>
       </CatalogSidebar>
       <main class="catalog-detail" ref={detail}>
         <Editor local={local()} peers={peers()} />

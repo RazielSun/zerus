@@ -219,7 +219,7 @@ describe("Subscriptions on Accounts", () => {
     expect(host.querySelector(".acct-sub-row")).toBeNull();
     expect(host.querySelector(".acct-sub-head")).toBeNull();
     accounts.setAccountMachine("*");
-    const search = host.querySelector<HTMLInputElement>(".acct-search input")!;
+    const search = host.querySelector<HTMLInputElement>(".acct-toolbar .catalog-search input")!;
     search.value = "work";
     search.dispatchEvent(new Event("input", { bubbles: true }));
     expect(host.querySelector(".acct-sub-row")).toBeNull();
@@ -569,7 +569,7 @@ describe("Subscriptions on Accounts", () => {
 
   it("a focus the person moved is kept when the view arrives late", async () => {
     const { host, publishSaved } = await applyAdd(false);
-    const search = host.querySelector<HTMLInputElement>(".acct-search input")!;
+    const search = host.querySelector<HTMLInputElement>(".acct-toolbar .catalog-search input")!;
     search.focus();
     publishSaved();
     await Promise.resolve();

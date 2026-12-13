@@ -2900,6 +2900,16 @@ submission, not native acceptance or a model read. Activity joins native
 history to the original only when it can verify the binding. An independently
 recorded prompt with the same text is not used to infer that binding.
 
+When a Codex prompt identifies the exact outgoing request before its file
+metadata arrives, Activity keeps the text you typed and reserves the image
+frames. The file receipt supplies the openable references. For a busy
+terminal send, hover over **Sent** to see the time of a matching Codex input.
+An ordinary send routed to a Codex task queue can also have an independent
+input with no request ID. If the next row is a unique, complete text match
+in the same run and conversation within ten seconds, expand **Codex input**
+to inspect it. The original keeps its own queue status. Ambiguous repeats
+remain separate.
+
 Diagnostic screen samples keep only the latest private
 `input_diagnostics/codex.json` or `claude.json` under the session state directory.
 Each sample is at most 16 KiB: cursor coordinates, bounded cursor-row text and
@@ -7435,7 +7445,10 @@ color field. The horizontal axis controls saturation and the vertical axis
 controls brightness. The arrow keys adjust them in small steps. Hold Shift
 for larger steps. **Automatic** restores the default account or machine color.
 
-On **Machines**, search by name, SSH host or user. The local computer has
+On **Machines**, search by name, SSH host or user. The footer shows how
+many computers are connected. **Refresh machines** keeps the selection
+and unsaved edits. You can continue typing while the list loads. The
+original connection revision still applies when saving. The local computer has
 no SSH form. Use **Add machine** to create a connection, then save it to
 test it, open a terminal or set up HGS. Changing machines with unsaved edits
 asks whether to discard the draft. **Reset SSH overrides** is available for
