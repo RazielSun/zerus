@@ -3446,9 +3446,11 @@ and **Open Terminal**, and Zerus never answers it.
 Before the first turn, Claude's auto-mode prompt accepts absolute workspace paths
 and native `~/…` abbreviations that match the verified launch directory, also
 after the initial conversation is bound. Under a finished or stopped reply, the
-bound conversation and that turn identify it instead. The offer must be the
-complete panel at the bottom of Terminal: panel text quoted in the conversation is
-never answered, and messages wait until the offer is answered.
+bound conversation and that turn identify it instead. A message sent from
+Activity no longer blocks the offer once Claude has accepted the message and
+the corresponding turn has finished. A newer send still blocks the old offer.
+Only the complete panel at the bottom of Terminal accepts an explicit choice.
+Zerus ignores quoted panels and holds messages until the offer is answered.
 Claude's **Resume this conversation?** chooser also appears in Activity when a
 long conversation has gone cold, including between turns in a resident session.
 The card preserves the inactivity, context size and five-hour usage warning.
