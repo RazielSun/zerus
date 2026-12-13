@@ -2880,6 +2880,15 @@ original session, queue revision, order and delivery states before saving a
 change. A delivery reservation locks the queue. An unconfirmed entry keeps
 its review actions and cannot be edited or moved.
 
+If a stopped session still has messages in its local queue, choose **Open
+Queue** beside the editor. Check Activity for a reply when delivery is
+unconfirmed. You can remove either message first, including a message whose
+terminal is gone. Confirm each removal. This removes only the local queue
+entry and preserves the conversation, editor text and draft attachments.
+Once the queue is empty, **Send** asks how to continue the session. If the
+same session has already resumed, messages bound to the previous run can
+also be removed. They never transfer to the new run.
+
 Provider controls depend on the current native snapshot. OpenCode can offer
 **Remove** for a message marked **Not delivered**. A supported terminal
 queue has its own **Send now** action for the displayed snapshot. A refused or unknown

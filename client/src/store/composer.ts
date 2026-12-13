@@ -500,7 +500,8 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
     if (!intent || h !== handle() || operationLocked()) return;
     const key = view()?.key;
     const matches = () => h === handle() && !opening() && key === view()?.key
-      && (intent.kind !== "change" || JSON.stringify(intent.binding) === JSON.stringify(view()?.queue_binding));
+      && (intent.kind !== "change" || JSON.stringify(intent.binding) === JSON.stringify(view()?.queue_binding))
+      && (intent.kind !== "discard" || JSON.stringify(intent.binding) === JSON.stringify(view()?.discard_binding));
     if (!matches()) return;
     calling.add(h);
     try {

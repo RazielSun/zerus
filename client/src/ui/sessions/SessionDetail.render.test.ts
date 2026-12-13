@@ -2630,6 +2630,70 @@ it("keeps transient catalog delays silent and reports a prolonged delay or disco
   expect(host.textContent).not.toContain("List update delayed");
 });
 
+it("opens the stopped Claude queue and removes local originals without a terminal or a send", async () => {
+  const row: ViewRow = { ...fixtureRow(), name: "claude/example/stopped", agent: "claude", state: "stopped",
+    status: "paused", caption: "Stopped", process_state: "exited", terminal_supported: false };
+  const scope = { run_id: row.run_id!, conversation_id: row.conversation_id! };
+  const draft = { ...sessionComposer(row), available: true, text: "My next draft" };
+  const blocked = "Session stopped. Remove the old messages from Queue before sending this draft.";
+  let entries: NonNullable<ComposerView["waiting_in_zerus"]> = ["Unconfirmed", "Waiting"].map((text, i) => ({
+    ...scope, text, preview: text, request_id: uuid(735 + i), state: i ? "waiting" : "unknown", queued_at: 20 + i,
+  }));
+  let revision = 1;
+  const snapshot = (): ComposerView => ({ ...draft, queue_revision: revision, waiting_in_zerus: entries,
+    status: entries.length ? blocked : "Send asks how to continue this session.",
+    unavailable_reason: entries.length ? blocked : "Send asks how to continue this session.",
+    ordinary_send_block: entries.length ? blocked : undefined, can_send: !entries.length,
+    discard_binding: entries.length ? {
+      handle: draft.handle, key: draft.key, target: { name: row.name, computer: "", ...scope },
+      selection_epoch: 2, route_revision: 3, queue_revision: revision, queue: entries.map(e => [e.request_id, e.state]),
+    } : undefined,
+  });
+  vi.mocked(bridge.composerOpen).mockResolvedValue(snapshot());
+  const removed: string[] = [];
+  transport.composer = (name, args) => {
+    if (name !== "composer_remove_waiting") return;
+    expect(args?.intent).toEqual({ kind: "discard", binding: snapshot().discard_binding });
+    const index = entries.findIndex(entry => entry.request_id === args?.request_id);
+    expect(index).toBeGreaterThanOrEqual(0);
+    removed.push(entries[index].text!);
+    entries = entries.filter((_, i) => i !== index);
+    revision++;
+    return snapshot();
+  };
+  await open(row);
+  const send = host.querySelector<HTMLButtonElement>(".cmp-send")!;
+  expect(send.disabled).toBe(true);
+  expect(host.querySelector(".cmp-draft-status")?.textContent).toContain(blocked);
+  host.querySelector<HTMLButtonElement>(".cmp-open-queue")!.click();
+  await flush();
+  const panel = host.querySelector<HTMLElement>(".queue-pop")!;
+  const trash = () => panel.querySelectorAll<HTMLButtonElement>('[aria-label="Remove from Zerus queue…"]');
+  const confirm = () => [...panel.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent === "Remove queued message")!;
+  expect(trash()).toHaveLength(2);
+  expect([...trash()].every(button => !button.disabled)).toBe(true);
+  expect(panel.textContent).toContain("Check Activity");
+  expect(panel.textContent).not.toContain("Check Terminal");
+  expect(panel.textContent).not.toContain("Skip and continue");
+  trash()[0].click();
+  const stale = confirm();
+  revision++;
+  receive({ ...emptyBatch(), composer: snapshot() });
+  stale.click();
+  expect(removed).toEqual([]);
+  for (const i of [1, 0]) {
+    trash()[i].click();
+    expect(panel.textContent).toContain("Nothing will be sent.");
+    confirm().click();
+    await flush();
+    expect(composer.text()).toBe(draft.text);
+    expect(send.disabled).toBe(i !== 0);
+  }
+  expect(removed).toEqual(["Waiting", "Unconfirmed"]);
+  expect(host.querySelector(".cmp-open-queue")).toBeNull();
+  expect(host.querySelector(".cmp-draft-status")?.textContent).toContain("Send asks how to continue");
+});
+
 it("manages the selected Activity queue without borrowing the draft or counting historical receipts", async () => {
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(480);
   const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(340);
