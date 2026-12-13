@@ -807,6 +807,8 @@ class WorkflowSecurityTests(unittest.TestCase):
                 self.assertIn("checkdepends=('xorg-server-xvfb')", text)
                 self.assertNotIn("ccache", text)
         self.assertIn("xorg-server-xvfb", job(checks, "arch-package"))
+        source_recipe = (ROOT / ".github/workflows/release-source.yml").read_text()
+        self.assertRegex(source_recipe, r"(?m)^ +pacman -Syu [^\n]*\bxorg-server-xvfb\b")
         self.assertIn("\tcheckdepends = xorg-server-xvfb\n",
                       (ROOT / "packaging/aur/zerus-git/.SRCINFO").read_text())
         # Dev explicitly builds a usable package without the regression check().
