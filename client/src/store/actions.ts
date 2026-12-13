@@ -102,7 +102,7 @@ export function createActions(
       notify("info", `${verb} cancelled: the session changed.`); return;
     }
     if (out.outcome === "failed") { notify("error", out.detail, true); return; }
-    if (out.outcome === "uncertain" && (action.kind === "archive" || action.kind === "restore" || action.kind === "stop_saved")) {
+    if (out.outcome === "uncertain" && (action.kind === "archive" || action.kind === "restore" || action.kind === "stop_saved" || action.kind === "rename")) {
       notify("warn", tr(out.detail), true);
       return;
     }
@@ -116,8 +116,8 @@ export function createActions(
     if (!cleanupHandled && out.outcome === "done" && out.cleanup && ["kept", "unconfirmed"].includes(out.cleanup.status)) {
       reportCleanup(out, row); return;
     }
-    if (action.kind === "rename") notify("info", tr("Session renamed. Refreshing…"));
-    else notify("info", tr("Session updated. Refreshing…"));
+    if (action.kind !== "rename") notify("info", tr("Session updated. Refreshing…"));
+    else if (row.archiveId) notify("info", tr("Session renamed. Refreshing…"));
     if (!cleanupHandled) reportCleanup(out, row);
   }
 

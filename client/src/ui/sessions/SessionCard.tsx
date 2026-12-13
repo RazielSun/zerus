@@ -1,3 +1,4 @@
+import { sessionTitle } from "../../store/rename";
 import { statusMotion } from "./row-motion";
 import { advisorBinding, type AdvisorBinding } from "../../bridge";
 import { TeamStrip } from "./TeamStrip";
@@ -537,7 +538,7 @@ export function SessionCard(props: {
         {/* Supervision and Mute are independent: the arrow before the name,
             the crossed bell right after it (owner, 2026-11-08). */}
         <Show when={s().parent?.state === "live" && !props.fromParent}><SupervisedMark session={s()} /></Show>
-        <span class="sc-title ell" style={titleReserve(s().title, 72)} title={s().name}>{s().title}</span>
+        <span class="sc-title ell" style={titleReserve(sessionTitle(s()), 72)} title={s().name}>{sessionTitle(s())}</span>
         <FavoriteMark session={s()} />
         <AdvisorMark session={s()} onOpen={props.onOpenAdvisor} />
         <Show when={s().muted}><Icon name="mute" size={14} class="sc-mute" /></Show>
@@ -702,7 +703,7 @@ function CompactTeam(props: { team: Team; onToggle?: () => void }) {
  * row draws as an icon only. The session's name follows a title that differs.
  */
 export function compactDescription(s: Session): string {
-  return [s.title, s.name !== s.title ? s.name : "", statusCaption(s, false), refusalCaption(s), AGENT_LABEL[s.agent]].filter(Boolean).join("\n");
+  return [sessionTitle(s), s.name !== sessionTitle(s) ? s.name : "", statusCaption(s, false), refusalCaption(s), AGENT_LABEL[s.agent]].filter(Boolean).join("\n");
 }
 
 /** The ended parent container's tooltip (zerus-sa9qn.17): what it is and what it is not. */
@@ -750,7 +751,7 @@ export function CompactCard(props: { session: Session; agentTeamRole?: string; a
       <span class="cc-tile"><AgentTile agent={s().agent} size={22} /></span>
       <Show when={sessionMark(s())}>{(m) => <span class="cc-mark" title={markTooltip(s(), m())}><AccountMarkCircle mark={m()} size={14} /></span>}</Show>
       <Show when={s().parent?.state === "live"}><SupervisedMark session={s()} /></Show>
-      <span class="sc-title ell" style={titleReserve(s().title, 60)} title={described.title()} onPointerEnter={described.enter} onPointerLeave={described.leave}>{s().title}</span>
+      <span class="sc-title ell" style={titleReserve(sessionTitle(s()), 60)} title={described.title()} onPointerEnter={described.enter} onPointerLeave={described.leave}>{sessionTitle(s())}</span>
       <FavoriteMark session={s()} />
       <AdvisorMark session={s()} onOpen={props.onOpenAdvisor} />
       <Show when={s().muted}><Icon name="mute" size={14} class="sc-mute" /></Show>

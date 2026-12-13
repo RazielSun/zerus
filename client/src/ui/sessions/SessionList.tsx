@@ -1,3 +1,4 @@
+import { sessionTitle } from "../../store/rename";
 import { TextInput } from "../lib/TextField";
 import { ListingIssues } from "./ListingIssues";
 import { steadyTitle } from "../lib/steady-title";
@@ -1010,7 +1011,7 @@ export function sessionRowName(row: Row | undefined): string | undefined {
   const state = s.providerRefusal === "current" ? statusCaption(s, false)
     : computerOffline(s.computer) ? tr("Offline") : s.status === "ready" && s.draft ? tr("Draft") : openCodeAvailabilityCaption(s) ?? captionText(s.caption);
   const refusal = refusalCaption(s);
-  return [s.title, row.agentTeamName ? tr("Team: %1", row.agentTeamName) : "", row.agentTeamRole, state, refusal === state ? "" : refusal, folderOf(s) || s.project, s.machine,
+  return [sessionTitle(s), row.agentTeamName ? tr("Team: %1", row.agentTeamName) : "", row.agentTeamRole, state, refusal === state ? "" : refusal, folderOf(s) || s.project, s.machine,
     row.team ? tr(row.team.collapsed ? "%1 child sessions, collapsed" : "%1 child sessions, expanded", row.team.total) : "",
     s.subagents?.length ? tr("Subagents: %1", s.subagents.length) : ""].filter(Boolean).join(", ");
 }
@@ -1297,7 +1298,7 @@ function StripTile(props: { row: Extract<Row, { type: "card" }>; list: RowSource
             <Show when={optionalCount()}><i class="st-question" classList={{ muted: !!s().muted }}>?</i></Show>
           </span>
         </span>
-        <span class="st-name">{s().title}</span>
+        <span class="st-name">{sessionTitle(s())}</span>
         <span class="st-state" data-tone={kind()}>{stripCaption(s())}</span>
       </span>
     </div>

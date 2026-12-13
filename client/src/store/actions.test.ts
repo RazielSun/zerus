@@ -177,7 +177,7 @@ describe("perform", () => {
       const a = setup();
       mocked.runAction.mockResolvedValue(done());
       const cases: [Action, string | undefined][] = [
-        [{ kind: "rename", new_name: "claude/sample-project/b", archive_id: null }, "Session renamed. Refreshing…"],
+        [{ kind: "rename", new_name: "claude/sample-project/b", archive_id: null }, undefined],
         [{ kind: "pause" }, "Session updated. Refreshing…"],
         [{ kind: "resume" }, "Session updated. Refreshing…"],
         [{ kind: "archive" }, "Session updated. Refreshing…"],

@@ -4752,6 +4752,33 @@ class Rename(Harness):
         path.write_text(json.dumps(transaction) + "\n")
         return path, session_id
 
+    def test_live_rename_does_not_read_unrelated_archives(self):
+        old = self.start()
+        before = self.binding(old)
+        new = "claude/p/updated"
+        folder = self.root / "state/archives"
+        folder.mkdir(exist_ok=True)
+        unrelated = folder / (str(uuid.uuid4()) + ".json")
+        unrelated.write_bytes(b'{"unrelated":')
+        self.hgs("rename", old, "--session-id", before["session_id"], new)
+        self.assertEqual(self.binding(new)["run_id"], before["run_id"])
+        self.assertEqual(unrelated.read_bytes(), b'{"unrelated":')
+
+    def test_interrupted_rename_still_reconciles_an_archive_of_the_original_run(self):
+        old = self.start()
+        new = "claude/p/updated"
+        before = self.binding(old)
+        pending, terminal = self.interrupted_transaction(old, new)
+        self.t("rename-session", "-t", terminal, new)
+        folder = self.root / "state/archives"
+        folder.mkdir(exist_ok=True)
+        archive_id = str(uuid.uuid4())
+        path = folder / (archive_id + ".json")
+        path.write_text(json.dumps(dict(before, archive_id=archive_id)))
+        self.hgs("inspect", new)
+        self.assertFalse(pending.exists())
+        self.assertEqual(json.loads(path.read_text())["name"], new)
+
     def test_interrupted_rename_before_tmux_change_keeps_original_binding(self):
         old_name = self.start()
         new_name = "claude/p/recovered"

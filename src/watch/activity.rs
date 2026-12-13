@@ -31,6 +31,8 @@ pub(super) struct Subscription {
     pub state: Option<Digest32>,
     pub events: Option<Digest32>,
     pub refreshed: Instant,
+    /// Initial cursor and resume mode while a stale label awaits a fresh catalog.
+    pub pending_start: Option<(i64, bool)>,
     /// A source changed: refresh the summary soon.
     pub dirty: bool,
     /// The last summary showed a busy agent: refresh it more often.
@@ -67,6 +69,7 @@ impl Subscription {
             state: None,
             events: None,
             refreshed: Instant::now(),
+            pending_start: None,
             dirty: false,
             busy: false,
             more: false,
