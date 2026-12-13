@@ -854,11 +854,14 @@ fn latest_reply_in(
             .map_or(json!({}), |(seq, at, scheduled)| reply(seq, at, scheduled)));
     }
     let result: Option<(i64, String)> = db
-        .query_row(
+        .prepare_cached(
             "SELECT seq, payload FROM events WHERE name = ? AND conversation = ?
          AND json_extract(payload, '$.type') = 'Stop' AND json_extract(payload, '$.agent_id') = ''
          AND COALESCE(json_extract(payload, '$.turn_origin'), '') != 'keep_warm'
          ORDER BY seq DESC LIMIT 1",
+        )
+        .map_err(|e| e.to_string())?
+        .query_row(
             params![journal_name(record), conversation],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -877,7 +880,7 @@ fn latest_reply_in(
 // mark the conversation unread every few minutes. Returns (seq, at, scheduled).
 fn kimi_reply(db: &Connection, record: &Value, skip_scheduled: bool) -> Result<Option<(i64, Value, bool)>> {
     let mut statement = db
-        .prepare(
+        .prepare_cached(
             "SELECT seq, json_extract(payload, '$.type'), json_extract(payload, '$.turn_origin'), payload FROM events
          WHERE name = ? AND conversation = ?
            AND COALESCE(json_extract(payload, '$.agent_id'), '') IN ('', 'main')

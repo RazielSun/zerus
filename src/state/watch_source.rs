@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 pub(crate) use super::provider_messages::{Tail as TranscriptTail, TailRead};
+pub(crate) use super::scan_cache::enter_listing_worker;
 
 /// Internal first-page terminal rows awaiting ownership resolution by Watch.
 pub(crate) const UNCLAIMED_TERMINAL: &str = "_watch_unclaimed_terminal";

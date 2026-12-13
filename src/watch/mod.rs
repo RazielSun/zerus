@@ -875,6 +875,7 @@ impl<'a> Watch<'a> {
         let indexed = self.indexed;
         let sender = self.git_results.clone();
         if let Err(error) = std::thread::Builder::new().name("hgs-watch-list".into()).spawn(move || {
+            crate::state::watch_source::enter_listing_worker();
             let result = std::panic::catch_unwind(|| Listing::read(&config, indexed))
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("Listing worker stopped")));
             let _ = sender.send(Input::Listed(Box::new(result)));
