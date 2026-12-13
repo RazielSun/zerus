@@ -1348,6 +1348,47 @@ fn final_reopen_preserves_the_published_catalog_on_contention_or_hard_error() {
 }
 
 #[test]
+fn legacy_watch_answers_while_discovery_is_held_and_lists_the_new_roster() {
+    let mut fixture = Fixture::new(2);
+    assert!(fixture.command("disable_index_fixture").status().unwrap().success());
+    fixture.write_gate("armed", "");
+    let mut stream = fixture.stream("legacy-scan");
+    fixture.held("legacy-scan", &mut stream);
+    stream.ping();
+    stream.quiescent_through_pong();
+    fixture.remove_first_source();
+    fixture.add(2);
+    fixture.write_gate("legacy-scan-release", "");
+    stream.snapshot(&fixture.names);
+}
+
+#[test]
+fn saved_progress_requires_the_exact_published_source_and_rejects_rewrites() {
+    let mut fixture = Fixture::new(3);
+    fixture.publish(0);
+    let applied = watch::WatchCut::observe(&fixture.state).unwrap();
+    let original = fixture.reader().active_cut().unwrap().unwrap();
+    let names = fixture.names.iter().cloned().collect::<Vec<_>>();
+    fixture.replace_prompt(&names[0], "First");
+    let first = fixture.publish_point(&original);
+    fixture.replace_prompt(&names[1], "Second");
+    let newest = fixture.publish_point(&first);
+    let batch = applied.saved_progress(&fixture.state, applied.revision()).unwrap().unwrap();
+    assert_eq!(batch.rows.len(), 2);
+    assert_eq!(batch.through, newest.high_water);
+    batch.verify(&fixture.state).unwrap();
+    assert!(applied.saved_progress(&fixture.state, batch.through).unwrap().is_none());
+    fixture.replace_prompt(&names[1], "Unpublished");
+    assert!(batch.verify(&fixture.state).is_err());
+    let valid = applied.saved_progress(&fixture.state, applied.revision()).unwrap().unwrap();
+    valid.verify(&fixture.state).unwrap();
+    assert_eq!(valid.rows.len(), 1);
+    assert_eq!(valid.rows[0].row["prompt"], "First");
+    storage::atomic(&fixture.state.join("renames/change.json"), "{}").unwrap();
+    assert!(valid.verify(&fixture.state).is_err());
+}
+
+#[test]
 fn legacy_watch_retries_a_changed_census_on_the_same_stream() {
     let mut fixture = Fixture::new(1);
     assert!(fixture.command("disable_index_fixture").status().unwrap().success());

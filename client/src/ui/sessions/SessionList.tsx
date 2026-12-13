@@ -378,25 +378,32 @@ function ScopeButton(props: { icon: string; label: ScopeLabel; selected: string[
   let ownItems: MenuEntry[] | undefined;
   let shown: ScopeChoice[] = [];
   const syncChoices = () => { shown = props.label === "accounts" ? appendAccountChoices(shown as AccountChoice[], props.choices as AccountChoice[]) as ScopeChoice[] : props.choices; };
-  const items = (): MenuEntry[] => [
-    { heading: tr(SCOPE_TEXT[props.label].choose) },
-    { label: `${tr(SCOPE_TEXT[props.label].all)} (${props.total ?? props.choices.reduce((a, c) => a + c.count, 0)})`, action: () => props.set([]) },
-    { separator: true },
-    ...shown.map((c) => {
-      const checked = c.bindings ? bindingState(c as AccountChoice, accountFilterSet()) : props.selected.includes(c.id);
-      const count = c.bindings ? c.bindings.reduce((n, b) => n + (pickerCounts().account.get(b) ?? 0), 0) : c.count;
-      return { label: `${c.label} (${count})`, agent: c.provider ? agentKind(c.provider) : undefined, checked,
-        action: () => c.bindings ? toggleFilterAccount(c as AccountChoice, checked !== true) : props.set(props.selected.includes(c.id) ? props.selected.filter((x) => x !== c.id) : [...props.selected, c.id]) };
-    }),
-  ];
+  const choice = (c: ScopeChoice): MenuEntry => {
+    const checked = c.bindings ? bindingState(c as AccountChoice, accountFilterSet()) : props.selected.includes(c.id);
+    const count = c.bindings ? c.bindings.reduce((n, b) => n + (pickerCounts().account.get(b) ?? 0), 0) : c.count;
+    return { label: `${c.label} (${count})`, agent: c.provider ? agentKind(c.provider) : undefined, checked,
+      action: () => c.bindings ? toggleFilterAccount(c as AccountChoice, checked !== true) : props.set(props.selected.includes(c.id) ? props.selected.filter((x) => x !== c.id) : [...props.selected, c.id]) };
+  };
+  const display = (x: number, y: number) => {
+    const snapshot = shown;
+    const projects = props.label === "projects" && snapshot.length > 12
+      ? { length: snapshot.length, at: (i: number): MenuEntry => snapshot[i] ? choice(snapshot[i]) : { separator: true } } : undefined;
+    ownItems = [
+      { heading: tr(SCOPE_TEXT[props.label].choose) },
+      { label: `${tr(SCOPE_TEXT[props.label].all)} (${props.total ?? snapshot.reduce((a, c) => a + c.count, 0)})`, action: () => props.set([]) },
+      { separator: true },
+      ...(projects ? [] : snapshot.map(choice)),
+    ];
+    setMenu({ x, y, items: ownItems, projects });
+  };
   // Account replies may arrive while the menu is open. on() leaves the menu snapshot untracked.
   createEffect(on(() => [props.choices, props.selected, props.total], () => {
     const m = menu();
-    if (ownItems && m?.items === ownItems) { syncChoices(); ownItems = items(); setMenu({ ...m, items: ownItems }); }
+    if (ownItems && m?.items === ownItems) { syncChoices(); display(m.x, m.y); }
   }));
   return (
     <button class="scope-btn" aria-label={tr(SCOPE_TEXT[props.label].filter)} classList={{ on: props.selected.length > 0 }} data-tip={props.selected.length ? tr(SCOPE_TEXT[props.label].selected, props.selected.length) : tr(SCOPE_TEXT[props.label].any)}
-      onClick={(e) => { props.open?.(); shown = props.choices; ownItems = items(); openMenu(e, ownItems); }}>
+      onClick={(e) => { e.preventDefault(); e.stopPropagation(); props.open?.(); shown = props.choices; display(e.clientX, e.clientY); }}>
       <Icon name={props.icon} size={14} />
       <Show when={props.selected.length}><span class="tabular">{props.selected.length}</span></Show>
     </button>

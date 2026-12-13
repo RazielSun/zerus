@@ -2,9 +2,11 @@
 """Measure saved bursts, idle latency and repeated private desktop replacements."""
 import argparse
 from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -12,6 +14,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 
@@ -103,7 +106,112 @@ def initial(watch, spool, size, forward=None):
     return keys
 
 
-def desktop_startup(hgs, watch, spool, size):
+def paced_updates(watch, forward, fixture, child, output, keys, rate):
+    """Offer 1,000 independent writes on a clock, without waiting for each delta."""
+    paths = sorted((watch.root / "state").glob("*.json"))[:1000]
+    updates = [(path, json.loads(path.read_bytes())) for path in paths]
+    expected, starts = {}, {}
+    for i, (_, row) in enumerate(updates):
+        row["updated"] += 1
+        row["prompt"] = f"Burst marker {rate}-{i}"
+        expected["run:" + row["run_id"]] = row["prompt"]
+    if len(expected) != 1000 or not expected.keys() <= keys:
+        raise RuntimeError("Missing or repeated source in the paced fixture")
+
+    def ping(label):
+        watch.process.stdin.write(json.dumps({"op": "ping", "id": label}) + "\n")
+        watch.process.stdin.flush()
+
+    def barrier(label):
+        ping(label)
+        deadline = time.monotonic() + 10
+        while True:
+            frame = watch.next(deadline)
+            if frame:
+                forward(frame)
+                if frame["t"] == "pong" and frame["id"] == label:
+                    return scale.last_counter(watch.stderr, b"ZERUS_WATCH_COUNTERS=")["counts"]
+
+    stop = threading.Event()
+    lock = threading.Lock()
+
+    def produce():
+        start = time.monotonic()
+        for i, (path, row) in enumerate(updates):
+            if stop.wait(max(0, start + i / rate - time.monotonic())):
+                return
+            with lock:
+                watch.replace(path, row)
+                starts["run:" + row["run_id"]] = watch.update_started
+            if i % max(1, rate // 5) == 0:
+                ping(str(time.monotonic_ns()))
+
+    before = barrier("paced-start")
+    deadline = time.monotonic() + len(expected) / rate + 60
+    seen, delays, receipts, pings, arrivals = set(), [], [], [], []
+    cursor, largest, deltas = -1, 0, 0
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        writer = pool.submit(produce)
+        try:
+            while len(seen) < len(expected):
+                if writer.done():
+                    writer.result()
+                frame = watch.next(deadline)
+                if not frame:
+                    continue
+                now = time.monotonic()
+                forward(frame)
+                received = time.monotonic()
+                if frame["t"] == "pong":
+                    pings.append(now - int(frame["id"]) / 1e9)
+                if frame.get("topic") != "catalog":
+                    continue
+                if frame["t"] != "delta" or frame["cursor"] < cursor:
+                    raise RuntimeError("Unexpected catalog frame or cursor regression")
+                cursor = frame["cursor"]
+                deltas += 1
+                largest = max(largest, len(frame["upsert"]))
+                for item in frame["upsert"]:
+                    key = item["key"]
+                    if key not in seen and key in expected and item["row"].get("prompt") == expected[key]:
+                        with lock:
+                            started = starts[key]
+                        arrivals.append(now)
+                        delays.append(now - started)
+                        receipts.append(received - started)
+                        seen.add(key)
+            writer.result()
+        finally:
+            stop.set()
+    counts = scale.counter_delta(before, barrier("paced-end"))
+    found, options = set(), {}
+    while True:
+        page = fixture.read(child, output, **options)
+        if not page["accepted"] or not page["complete"] or page["authority"]:
+            raise RuntimeError("Paced desktop page did not preserve display-only coverage")
+        for item in page["items"]:
+            key = item["key"]
+            if key in found or (key in expected and item["row"].get("prompt") != expected[key]):
+                raise RuntimeError("Duplicate or stale desktop item")
+            found.add(key)
+        if not page["next_cursor"]:
+            break
+        options = {"cursor": page["next_cursor"]}
+    if found != keys or watch.listing_failures:
+        raise RuntimeError("Desktop membership changed or Watch listing failed")
+
+    def stats(values):
+        ordered = sorted(value * 1000 for value in values)
+        return [round(ordered[math.ceil(q * len(ordered)) - 1], 3) for q in (.5, .95, .99, 1)]
+
+    progress = [min(starts.values()), *arrivals]
+    report("paced", rate=rate, received=len(seen), stored_rows=len(found), deltas=deltas, largest=largest,
+           longest_gap_ms=round(max(b - a for a, b in zip(progress, arrivals)) * 1000, 3),
+           write_seconds=max(starts.values()) - min(starts.values()), counts=counts, pings=len(pings),
+           percentiles=[50, 95, 99, 100], watch_ms=stats(delays), feed_ms=stats(receipts), ping_ms=stats(pings))
+
+
+def desktop_startup(hgs, watch, spool, size, rates):
     """Forward live frames, then read the first complete page through desktop IPC."""
     os.environ["HGS_TEST_BIN"] = str(hgs)
     sys.path.insert(0, str(ROOT / "tests"))
@@ -155,6 +263,8 @@ def desktop_startup(hgs, watch, spool, size):
         report("desktop_first_page", rows=len(page["items"]), seconds=elapsed, stored_rows=size)
         report("desktop_forward", packets=packets, python_encode_seconds=encode_seconds,
                write_through_receipt_seconds=receipt_seconds, longest_receipt_seconds=longest_receipt)
+        for rate in rates:
+            paced_updates(watch, forward, fixture, child, output, keys, rate)
     finally:
         tempfile.tempdir = original
         if not fixture.doCleanups():
@@ -299,9 +409,14 @@ def main():
                         help="Give each saved session a matching synthetic Codex transcript")
     parser.add_argument("--desktop-startup", action="store_true",
                         help="Measure the live passive feed through the first desktop read and exit")
+    parser.add_argument("--paced", nargs="+", type=int, default=[],
+                        help="After --desktop-startup, replace 1,000 distinct prompts at each rate (writes/s)")
     parser.add_argument("--force-rebuild", action="store_true",
                         help="Also invalidate a global input with the first single replacement")
     args = parser.parse_args()
+    if args.paced and (not args.desktop_startup or args.rows < 1000 or len(set(args.paced)) != len(args.paced)
+                       or not all(2 <= rate <= 250 for rate in args.paced)):
+        parser.error("--paced requires --desktop-startup, at least 1,000 rows and distinct rates of 2 to 250")
     if not 0 <= args.repeat <= 100:
         parser.error("--repeat must be between 0 and 100")
     if not sys.platform.startswith("linux") or not 3 <= args.rows <= 100_000:
@@ -335,7 +450,7 @@ def main():
                     if args.preview:
                         preview(hgs, env, watch)
                     if args.desktop_startup:
-                        desktop_startup(hgs, watch, spool, args.rows)
+                        desktop_startup(hgs, watch, spool, args.rows, args.paced)
                         report("startup_worker", **scale.sample(worker))
                         report("scan_cache", entries=sum(1 for _ in (root / "state/scan-cache").glob("*.json")))
                         watch.close()

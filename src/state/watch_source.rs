@@ -454,12 +454,22 @@ pub(crate) fn probe(rows: &[&Value]) -> Result<Probe> {
 /// The session a binding file holds and the journal name its Activity rows
 /// carry; None for a rename's shadow or a file that is no binding.
 pub(crate) fn binding_identity(path: &Path) -> Option<(String, String)> {
-    let value: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    let name = string(&value, "name");
-    if value["rename_shadow"] == true || name.is_empty() {
+    // The full listing reads the body separately. Skip nested tools and job
+    // histories when all we need is the mapping from journal to session.
+    #[derive(serde::Deserialize)]
+    struct Identity {
+        name: String,
+        #[serde(default)]
+        journal_name: Value,
+        #[serde(default)]
+        rename_shadow: Value,
+    }
+    let value: Identity = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    if value.rename_shadow == true || value.name.is_empty() {
         return None;
     }
-    Some((name.to_owned(), journal::journal_name(&value).to_owned()))
+    let journal = value.journal_name.as_str().filter(|s| !s.is_empty()).unwrap_or(&value.name).to_owned();
+    Some((value.name, journal))
 }
 
 #[cfg(test)]

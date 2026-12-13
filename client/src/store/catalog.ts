@@ -600,10 +600,16 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
         }
         setCatalog(produce((s) => {
           for (const id of gone) delete s.rows[id];
-          const kept = gone.size ? s.order.filter((id) => !gone.has(id)) : s.order.slice();
-          const seen = new Set(kept);
-          for (const id of fresh) if (!seen.has(id) && !gone.has(id)) { kept.push(id); seen.add(id); }
-          s.order = kept;
+          // put inserts into rows immediately and records an id only on
+          // its first insertion. Deletions are deferred until this point.
+          // Keep the new order signal without re-indexing every prior page.
+          const order = unwrap(catalog.order);
+          if (!gone.size) s.order = order.length ? order.concat(fresh) : fresh;
+          else {
+            const kept = order.filter(id => !gone.has(id));
+            for (const id of fresh) if (!gone.has(id)) kept.push(id);
+            s.order = kept;
+          }
         }));
       }
       for (const [from, to] of resumed) {

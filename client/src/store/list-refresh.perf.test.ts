@@ -309,3 +309,26 @@ it("tracks account and state changes across count blocks without publishing iden
   setAccountFilter([]);
   setProjectFilter([]);
 });
+
+it("reuses unfiltered totals and keeps membership unique as pages arrive", () => {
+  const { initial, row } = projectListFixture(6, 2);
+  apply({ ...initial, replaces: [{ computer: "", rows: initial.replaces[0].rows.slice(0, 2) }] });
+  const tabs = filterCounts(), choices = pickerCounts();
+  setProjectFilter(["p0"]);
+  expect(filterCounts().all).toBe(1);
+  expect(pickerCounts().project).toBe(choices.project);
+  setProjectFilter([]);
+  expect(filterCounts()).toBe(tabs);
+  expect(pickerCounts()).toBe(choices);
+  setProjectFilter(["p1"]);
+  apply({ upserts: [row(2), row(2), row(3)] });
+  expect(filterCounts().all).toBe(2);
+  expect(orderedRows().map(r => r.key)).toEqual([0, 1, 2, 3].map(i => "\nrun:" + i));
+  apply({ removes: [{ computer: "", key: "run:2" }, { computer: "", key: "run:3" }],
+    upserts: [row(3), row(4), row(5), row(4)], groups: initial.groups.slice(3) });
+  expect(filterCounts().all).toBe(3);
+  setProjectFilter([]);
+  expect(orderedRows().map(r => r.key)).toEqual([0, 1, 3, 4, 5].map(i => "\nrun:" + i));
+  expect(filterCounts().all).toBe(5);
+  expect(pickerCounts().machine.get("")).toBe(5);
+});
