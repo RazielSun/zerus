@@ -1055,6 +1055,7 @@ export interface ClearedWaiting {
 }
 export type QueueAction = { kind: "edit"; text: string } | { kind: "earlier" | "later" | "remove" };
 export type WaitingRemovalIntent =
+  | { kind: "discard"; binding: QueueBinding; restore?: never }
   | { kind: "change"; binding: QueueBinding; action: QueueAction; restore?: never }
   | { kind: "skip_unknown"; binding: QueueBinding; restore?: boolean }
   | { kind: "cleared"; binding: ClearedWaiting; restore: boolean };
@@ -1089,6 +1090,7 @@ export interface ComposerView {
   waiting_in_zerus?: WaitingMessage[];
   queue_revision?: number;
   queue_binding?: QueueBinding;
+  discard_binding?: QueueBinding;
   cold_queue?: { token: number; request_id: string; prompt: ColdPrompt };
   queue_compacting?: boolean;
   skip_waiting?: QueueBinding;

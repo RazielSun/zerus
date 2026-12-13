@@ -33,6 +33,12 @@ const QUEUE_UNAVAILABLE: &str = zerus_client_core::source!(
 );
 const QUEUE_TARGET_CHANGED: &str =
     zerus_client_core::source!("The original session changed. The draft is still in the editor.");
+pub(super) const STOPPED_QUEUE: &str = zerus_client_core::source!(
+    "Session stopped. Remove the old messages from Queue before sending this draft."
+);
+const PREVIOUS_QUEUE: &str = zerus_client_core::source!(
+    "Queue still has messages from an earlier run. Remove them before sending this draft."
+);
 const QUEUE_OLD_HOST: &str = zerus_client_core::source!(
     "Update hgs on this computer to queue messages. The draft stays in the editor."
 );
@@ -163,6 +169,9 @@ pub struct ClearedWaiting {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WaitingRemovalIntent {
+    Discard {
+        binding: QueueBinding,
+    },
     Change {
         binding: QueueBinding,
         action: QueueAction,
@@ -316,6 +325,9 @@ pub(super) fn view(
                 && entry.draft_key == key
                 && context.is_some_and(|ctx| {
                     ctx.online
+                        && ctx.row.state == "running"
+                        && ctx.row.process_state == "running"
+                        && ctx.details.as_deref().is_some_and(|d| d["terminal_supported"] != false)
                         && !ctx.session.archived()
                         && ctx.session.subagent.is_none()
                         && in_context(entry, ctx)
@@ -534,6 +546,12 @@ impl Composers {
         }
         if ctx.verified_fresh_send() && c.outbox.is_empty() {
             return ManualSend::Direct;
+        }
+        if !c.outbox.is_empty() && Self::can_offer_start(hub, ctx) {
+            return ManualSend::Blocked(STOPPED_QUEUE.into());
+        }
+        if self.discard_binding(hub, ctx).is_some() {
+            return ManualSend::Blocked(PREVIOUS_QUEUE.into());
         }
         // Recovery asks for consent before offering input. Retained Activity
         // from the stopped run can still describe an earlier native queue.
@@ -1474,6 +1492,7 @@ impl Composers {
         if hub.closed || !c.loaded || c.renaming || c.busy() || c.queue_writing || c.outbox_damaged
             || c.storage_error.is_some() || c.outbox.len() < 2 || head.state != State::Unknown
             || !ctx.online || ctx.awaiting_outbox_details || ctx.session.archived()
+            || ctx.row.state != "running" || ctx.row.process_state != "running"
             || ctx.session.subagent.is_some() || head.draft_key != *key
             || head.catalog_key != ctx.session.key || head.target != target(&ctx)
             || head.target.run_id.is_empty() || head.target.conversation_id.is_empty()
@@ -1486,12 +1505,56 @@ impl Composers {
         Some(QueueBinding::snapshot(hub, c, head.target.clone()))
     }
 
+    /// The local queue can outlive its terminal. Discarding one original
+    /// cannot authorize an edit, a retry, or an offer to a different run.
+    pub(super) fn discard_binding(&self, hub: &Hub, ctx: &Context) -> Option<QueueBinding> {
+        let c = hub.composers.get(&ctx.key)?;
+        let head = c.outbox.first()?;
+        let row = &ctx.row;
+        let run = row.run_id.as_deref()?;
+        let conversation = row.conversation_id.as_deref()?;
+        let stopped = matches!(row.state.as_str(), "stopped" | "paused")
+            && matches!(row.process_state.as_str(), "" | "exited");
+        let previous = run != head.target.run_id && row.state == "running";
+        if (!stopped && !previous) || hub.closed || !c.loaded || c.busy() || c.queue_writing
+            || reserved(c) || c.outbox_damaged || c.storage_error.is_some()
+            || !ctx.outbox_candidate() || !ctx.online || ctx.facts.clearing || ctx.facts.terminating
+            || ctx.facts.start_send_waiting || ctx.facts.updating || row.parent.is_some()
+            || ctx.session.name != row.name || run.is_empty() || conversation.is_empty()
+            || head.target.computer != ctx.session.computer
+            || c.outbox.iter().any(|e| e.draft_key != ctx.key || e.target != head.target)
+        {
+            return None;
+        }
+        // A name alone cannot establish continuity after resume. The
+        // selected durable session, catalog row and queue owner must agree.
+        match ctx.key.split_once("\nid:") {
+            Some((computer, id)) if computer == ctx.session.computer
+                && zerus_client_core::creation::canonical_uuid(id)
+                && ctx.session.session_id.as_deref() == Some(id)
+                && row.session_id.as_deref() == Some(id)
+                && row.name.split_once('/')?.0 == head.target.name.split_once('/')?.0 => {}
+            None if stopped && c.outbox.iter().all(|e| in_context(e, ctx)) => {}
+            _ => return None,
+        }
+        if run == head.target.run_id && conversation != head.target.conversation_id {
+            return None; // A context clear has its own restore and removal proof.
+        }
+        Some(QueueBinding::snapshot(hub, c, Target {
+            computer: ctx.session.computer.clone(),
+            name: row.name.clone(),
+            run_id: run.into(),
+            conversation_id: conversation.into(),
+        }))
+    }
+
     /// Produced and checked under the dispatch lock. The snapshot binds the
     /// whole order, including any non-waiting barrier ahead of the selection.
     pub(super) fn queue_binding(&self, hub: &Hub, ctx: &Context) -> Option<QueueBinding> {
         let c = hub.composers.get(&ctx.key)?;
         if hub.closed || !c.loaded || c.outbox.is_empty() || c.busy() || c.queue_writing
             || reserved(c) || c.outbox_damaged || c.storage_error.is_some()
+            || ctx.row.state != "running" || ctx.row.process_state != "running"
             || !ctx.outbox_candidate() || !ctx.online || ctx.awaiting_outbox_details
             || ctx.facts.inspect_error || ctx.facts.clearing || ctx.facts.terminating
             || !ctx.details.as_deref().is_some_and(|details| ctx.exact_outbox_details(details))
@@ -1513,6 +1576,14 @@ impl Composers {
         let mut clear_head = None;
         let mut change = None;
         let restore = match intent {
+            Some(WaitingRemovalIntent::Discard { binding }) => {
+                let current = self.context(&hub).and_then(|ctx| self.discard_binding(&hub, &ctx));
+                if binding.handle != handle || current.as_ref() != Some(&binding) {
+                    let _ = done.send(Err(QUEUE_CHANGED.into()));
+                    return;
+                }
+                false
+            }
             Some(WaitingRemovalIntent::Change { binding, action }) => {
                 let current = self.context(&hub).and_then(|ctx| self.queue_binding(&hub, &ctx));
                 if binding.handle != handle || current.as_ref() != Some(&binding)

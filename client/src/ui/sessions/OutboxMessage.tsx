@@ -79,7 +79,7 @@ export function DeliveryHeader(props: { item: ActivityItem } | { outbox: OutboxI
 export function OutboxActions(props: { item: OutboxItem }) {
   const scope = useContext(OutboxScope);
   const [review, setReview] = createSignal<{
-    handle: number; requestId: string; binding?: QueueBinding; skipScope?: string; skipBinding?: QueueBinding; cleared?: ClearedWaiting;
+    handle: number; requestId: string; binding?: QueueBinding; discard?: QueueBinding; skipScope?: string; skipBinding?: QueueBinding; cleared?: ClearedWaiting;
   }>();
   const [check, setCheck] = createSignal<{ scope: string; observation?: DeliveryObservation }>();
   let removeButton: HTMLButtonElement | undefined;
@@ -109,7 +109,7 @@ export function OutboxActions(props: { item: OutboxItem }) {
     if (activeCheck() === attempt) setCheck({ ...attempt, observation: observed });
   };
   const removable = () => !!current() && !composer.operationLocked() && composer.waitingMessages()[0]?.state !== "reserved"
-    && !!(cleared() || skippable() || current()?.binding);
+    && !!(cleared() || skippable() || current()?.binding || current()?.discard);
   const cleared = () => {
     const item = current();
     return item?.state === "waiting" ? composer.clearedWaitingBinding(item.handle, item.request_id) : undefined;
@@ -132,6 +132,7 @@ export function OutboxActions(props: { item: OutboxItem }) {
     const action = review(), item = current();
     return action && item?.handle === action.handle && item.request_id === action.requestId
       && JSON.stringify(item.binding) === JSON.stringify(action.binding)
+      && JSON.stringify(item.discard) === JSON.stringify(action.discard)
       && JSON.stringify(cleared()) === JSON.stringify(action.cleared)
       && (!action.skipScope || (action.skipBinding && skippable() === item && deliveryScope(item) === action.skipScope
         && JSON.stringify(composer.skipWaitingBinding(item.handle, item.request_id)) === JSON.stringify(action.skipBinding))) ? action : undefined;
@@ -147,7 +148,9 @@ export function OutboxActions(props: { item: OutboxItem }) {
       || (restore && !bound.cleared && restorable()?.request_id !== bound.requestId)) return;
     setReview(undefined);
     scope?.done();
-    if (bound.cleared) {
+    if (bound.discard) {
+      void composer.removeWaiting(bound.handle, bound.requestId, { kind: "discard", binding: bound.discard });
+    } else if (bound.cleared) {
       void composer.removeWaiting(bound.handle, bound.requestId, { kind: "cleared", binding: bound.cleared, restore });
     } else if (bound.skipScope) {
       if (!bound.skipBinding) return;
@@ -169,6 +172,9 @@ export function OutboxActions(props: { item: OutboxItem }) {
     )}</Show>
     <Show when={props.item.state === "unknown" && current()?.can_check_terminal}>
       <p class="act-error">{tr("Delivery unknown. Check Terminal before removing this message.")}</p>
+    </Show>
+    <Show when={props.item.state === "unknown" && current()?.discard}>
+      <p class="act-inbox-hint">{tr("Delivery is unconfirmed. Check Activity before removing this message.")}</p>
     </Show>
     <Show when={props.item.state === "failed"}>
       <p class="act-error">{tr("The agent did not accept this message.")}</p>
@@ -198,7 +204,7 @@ export function OutboxActions(props: { item: OutboxItem }) {
           title={removalLabel()} aria-label={removalLabel()} onClick={() => {
             const item = current();
             if (item && removable()) setReview({ handle: item.handle, requestId: item.request_id,
-              binding: item.binding, cleared: cleared(),
+              binding: item.binding, discard: item.discard, cleared: cleared(),
               skipScope: skippable() === item ? deliveryScope(item) : undefined,
               skipBinding: skippable() === item ? composer.skipWaitingBinding(item.handle, item.request_id) : undefined });
           }}><Show when={skippable() || cleared()} fallback={<Icon name="trash" size={14} />}>{removalLabel()}</Show></button>
@@ -211,7 +217,8 @@ export function OutboxActions(props: { item: OutboxItem }) {
           cancel();
         }
       }}>
-        <p>{action().cleared ? tr("Restore the original as an editable draft. Existing draft content is kept and nothing is sent automatically.")
+        <p>{action().discard ? tr("Remove this message from Queue? Your draft and conversation history will stay intact. Nothing will be sent.")
+          : action().cleared ? tr("Restore the original as an editable draft. Existing draft content is kept and nothing is sent automatically.")
           : action().skipScope
           ? tr("This original will leave the Zerus queue without being sent again. It may already have reached the agent. Later queued messages can then proceed.")
           : tr("Remove this message from the Zerus queue? This cannot undo delivery to the agent.")}</p>

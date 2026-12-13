@@ -952,6 +952,7 @@ pub(crate) fn session_view(composers: &Composers, hub: &Hub, composer: &Composer
     // A stopped main session that Send can start stays available; a child never starts its parent.
     let can_start = Composers::can_offer_start(hub, &ctx);
     let (available, unavailable_reason) = match &reason {
+        Some(_) if can_start && !composer.outbox.is_empty() => (true, super::outbox::STOPPED_QUEUE.to_owned()),
         Some(_) if can_start => (true, CONTINUE.to_owned()),
         Some(reason) => (false, reason.clone()),
         None => (true, String::new()),

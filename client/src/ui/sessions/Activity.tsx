@@ -962,22 +962,24 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
     if (!view || !row) return [];
     const queue = composer.waitingMessages();
     const head = queue[0];
-    const proof = view.queue_binding;
+    const proof = view.discard_binding ?? view.queue_binding;
     const binding = proof && proof.handle === view.handle && proof.key === view.key
       && (view.queue_revision === undefined || proof.queue_revision === view.queue_revision)
       && proof.target.computer === row.computer && proof.target.name === row.name
       && proof.target.run_id === row.runId && proof.target.conversation_id === row.conversationId
       && JSON.stringify(proof.queue) === JSON.stringify(queue.map(item => [item.request_id, item.state]))
-      && queue.every(item => !item.target_changed && item.run_id === row.runId && item.conversation_id === row.conversationId)
+      && (view.discard_binding || queue.every(item => !item.target_changed && item.run_id === row.runId && item.conversation_id === row.conversationId))
       ? proof : undefined;
     return queue.map((item, index) => ({
       ...item,
-      handle: view.handle, binding,
+      handle: view.handle,
+      binding: view.discard_binding ? undefined : binding,
+      discard: view.discard_binding ? binding : undefined,
       can_check_delivery: index === 0 && row.cmd === "claude" && !row.parent
         && item.state === "unknown" && item.can_check_delivery === true
         && !item.target_changed && !!item.run_id && !!item.conversation_id
         && item.run_id === row.runId && item.conversation_id === row.conversationId,
-      can_check_terminal: item.can_check_terminal === true && !item.target_changed && !!item.run_id && !!item.conversation_id
+      can_check_terminal: row.state === "running" && item.can_check_terminal === true && !item.target_changed && !!item.run_id && !!item.conversation_id
         && item.run_id === row.runId && item.conversation_id === row.conversationId,
       blockedBy: index > 0 && item.state === "waiting" && head?.state === "unknown"
         ? { requestId: head.request_id, preview: head.preview } : undefined,

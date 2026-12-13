@@ -2519,6 +2519,123 @@ fn change(
     rx.blocking_recv().unwrap()
 }
 
+fn discard(c: &Composers, before: &ComposerView, index: usize) -> Result<ComposerView, String> {
+    let (tx, rx) = oneshot::channel();
+    c.remove_waiting_intent(
+        before.handle,
+        &before.waiting_in_zerus[index].request_id,
+        Some(WaitingRemovalIntent::Discard {
+            binding: before.discard_binding.clone().unwrap(),
+        }),
+        tx,
+    );
+    rx.blocking_recv().unwrap()
+}
+
+#[test]
+fn stopped_claude_queue_can_be_removed_in_either_order_without_replaying_or_losing_the_draft() {
+    for first in [0, 1] {
+        let root = dir("stopped-claude-queue");
+        let store = drafts(&root);
+        let (c, fake) = send_hub_with(&store, std::sync::Arc::new(|job| job()));
+        let target = SessionRef {
+            session_id: Some("11111111-1111-4111-8111-111111111111".into()),
+            ..target_session("claude")
+        };
+        lock(&fake.row).session_id.clone_from(&target.session_id);
+        present(&c, &fake, &target, "claude");
+        let mut live = details(&target, "claude", true, Some(false));
+        live["terminal_native_accept_supported"] = json!(true);
+        c.observe(&state(live));
+        *lock(&fake.outcome) = Box::new(|_, _| Outcome::Uncertain {
+            detail: "No acknowledgement".into(),
+        });
+        let editor = c.current().unwrap();
+        c.send_message(editor.handle, editor.rev + 1, editor.text_epoch, "first".into(), 5, 5);
+        until(&c, |v| v.waiting_in_zerus.first().is_some_and(|e| e.state == State::Unknown));
+        let queued = enqueue(&c, "second");
+        c.edit(queued.handle, queued.rev + 1, queued.text_epoch, "new draft".into(), 9, 9);
+        let file = root.join("draft.txt");
+        std::fs::write(&file, b"keep this file").unwrap();
+        c.attach_paths(queued.handle, vec![file], Default::default());
+        let draft = until(&c, |v| v.attachments.len() == 1);
+        store.flush();
+        c.flush();
+        drop(c);
+
+        let (c, fake) = send_hub_with(&store, std::sync::Arc::new(|job| job()));
+        {
+            let mut row = lock(&fake.row);
+            row.session_id.clone_from(&target.session_id);
+            row.state = "stopped".into();
+            row.process_state = "exited".into();
+            row.resumable = true;
+        }
+        let mut stopped = details(&target, "claude", false, Some(false));
+        stopped["runtime_state"] = json!("stopped");
+        stopped["process_state"] = json!("exited");
+        stopped["terminal_supported"] = json!(false);
+        c.open(Some(target.clone()));
+        c.observe(&state(stopped.clone()));
+        let held = until(&c, |v| v.loaded && v.waiting_in_zerus.len() == 2);
+        assert_eq!(held.status, STOPPED_QUEUE);
+        assert_eq!(held.ordinary_send_block.as_deref(), Some(STOPPED_QUEUE));
+        assert!(!held.can_send && held.queue_binding.is_none() && held.skip_waiting.is_none());
+        assert!(held.waiting_in_zerus.iter().all(|e| !e.can_check_terminal && !e.can_check_delivery));
+        assert!(matches!(c.send_message(held.handle, held.rev + 1, held.text_epoch,
+            held.text.clone(), 9, 9), SendReply::Notice { text, .. } if text == STOPPED_QUEUE));
+        let kept = discard(&c, &held, first).unwrap();
+        assert_eq!(kept.waiting_in_zerus, [held.waiting_in_zerus[1 - first].clone()]);
+        assert_eq!(discard(&c, &held, 1 - first).unwrap_err(), QUEUE_CHANGED);
+        settle_next(&c, &fake, &store, stopped);
+        let empty = discard(&c, &kept, 0).unwrap();
+        assert!(empty.waiting_in_zerus.is_empty() && empty.discard_binding.is_none());
+        assert_eq!(empty.text, draft.text);
+        assert_eq!(empty.attachments[0].name, "draft.txt");
+        assert!(empty.can_send && empty.ordinary_send_block.is_none());
+        assert!(matches!(c.send_message(empty.handle, empty.rev + 1, empty.text_epoch,
+            empty.text, 9, 9), SendReply::Start { .. }));
+        assert!(lock(&fake.calls).is_empty());
+    }
+}
+
+#[test]
+fn local_discard_cannot_cross_a_resume_or_a_session_replacement() {
+    let root = dir("queue-discard-resume");
+    let store = drafts(&root);
+    let (c, fake) = send_hub_on(&store);
+    let target = SessionRef {
+        session_id: Some("11111111-1111-4111-8111-111111111111".into()),
+        ..target_session("claude")
+    };
+    lock(&fake.row).session_id.clone_from(&target.session_id);
+    present(&c, &fake, &target, "claude");
+    assert!(enqueue(&c, "original").discard_binding.is_none());
+    {
+        let mut row = lock(&fake.row);
+        row.state = "paused".into();
+        row.process_state = "exited".into();
+    }
+    let paused = c.current().unwrap();
+    assert!(paused.queue_binding.is_none());
+    {
+        let mut row = lock(&fake.row);
+        row.state = "running".into();
+        row.process_state = "running".into();
+        row.run_id = Some("run-2".into());
+    }
+    assert_eq!(discard(&c, &paused, 0).unwrap_err(), QUEUE_CHANGED);
+    let current = c.current().unwrap();
+    assert!(current.queue_binding.is_none());
+    assert_eq!(current.ordinary_send_block.as_deref(), Some(PREVIOUS_QUEUE));
+    lock(&fake.row).session_id = Some("22222222-2222-4222-8222-222222222222".into());
+    assert!(c.current().unwrap().discard_binding.is_none());
+    assert_eq!(discard(&c, &current, 0).unwrap_err(), QUEUE_CHANGED);
+    lock(&fake.row).session_id.clone_from(&target.session_id);
+    assert!(discard(&c, &current, 0).unwrap().waiting_in_zerus.is_empty());
+    assert!(lock(&fake.calls).is_empty());
+}
+
 #[test]
 fn waiting_changes_preserve_files_draft_and_fifo_across_restart() {
     use crate::composer::files::waiting_file;

@@ -347,6 +347,7 @@ export function Composer() {
   const [noticeOpen, setNoticeOpen] = createSignal(false);
   const [noticeKeyboard, setNoticeKeyboard] = createSignal(false);
   let noticeButton!: HTMLButtonElement;
+  let queueButton: HTMLButtonElement | undefined;
   createEffect(on([() => v()?.key, () => !!draftStatus()], () => setNoticeOpen(false)));
   return (
     <div class="composer session-composer" ref={root} data-shortcut-context="composer" classList={{ blocked: !!v()?.session_blocks_input, compact: compact(), stacked: stacked(), "narrow-status": narrowStatus() }}>
@@ -376,6 +377,10 @@ export function Composer() {
                 }}>
                 <span class="ell" role="status">{notice()}</span>
               </button>
+              <Show when={v()?.discard_binding && !child() && !subagentOpen()}>
+                <button type="button" class="cmp-open-queue" aria-haspopup="dialog"
+                  onClick={() => queueButton?.click()}>{tr("Open Queue")}</button>
+              </Show>
               <Show when={status().compactionNoticeId} keyed>{(requestId) =>
                 <button type="button" class="icon-btn small" title={tr("Dismiss compaction notice")} aria-label={tr("Dismiss compaction notice")}
                   onClick={(event) => {
@@ -414,7 +419,7 @@ export function Composer() {
             <button type="button" class="icon-btn cmp-attach cmp-reference" disabled={!v() || composer.locked()} aria-label={tr("Reference an existing file")}
               title={tr("Reference an existing file")} onClick={openReference}><Icon name="file-text" size={16} /></button>
           </span>
-          <Show when={!child() && !subagentOpen()}><QueuePanel /></Show>
+          <Show when={!child() && !subagentOpen()}><QueuePanel button={el => { queueButton = el; }} /></Show>
           <VoiceToolbar voice={voice} />
           <button type="button" class="tchip icon" classList={{ accent: activityDetails() }} aria-pressed={activityDetails()}
             aria-label={tr("Detailed output")} title={tr("Detailed output")} onClick={() => setActivityDetails(!activityDetails())}>

@@ -109,7 +109,7 @@ function WaitingRow(props: { row: OutboxItem; index: number; native: boolean }) 
 }
 
 /** A read-through index of the selected Activity, never a second delivery queue. */
-export function QueuePanel() {
+export function QueuePanel(props: { button?: (element: HTMLButtonElement) => void }) {
   const owner = useContext(OutboxScope);
   const [open, setOpen] = createSignal(false);
   const [keyboard, setKeyboard] = createSignal(false);
@@ -164,7 +164,7 @@ export function QueuePanel() {
     return keys ? `${text} (${keys})` : text;
   };
   return <>
-    <button ref={anchor} type="button" class="tchip cmp-queue" classList={{ accent: count() > 0, on: open(),
+    <button ref={el => { anchor = el; props.button?.(el); }} type="button" class="tchip cmp-queue" classList={{ accent: count() > 0, on: open(),
       warn: waiting().some(row => row.state === "unknown" || row.state === "failed") }}
       aria-label={title()} title={title()} aria-expanded={open()} aria-haspopup="dialog"
       onClick={e => { setKeyboard(e.detail === 0); setOpen(!open()); }}>
