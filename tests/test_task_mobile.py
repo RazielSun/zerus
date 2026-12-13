@@ -156,17 +156,26 @@ class Mobile(test_tasks.DeliveryFixture):
         self.assertEqual(self.received(), "")
         tasks = self.state / "replica" / hashlib.sha256(b"project-1").hexdigest() / "tasks"
         updates = tasks / (task["uuid"] + ".updates")
+        mark = updates.with_suffix(".managed")
+        prior_mark, prior_updates = mark.read_bytes(), updates.read_bytes()
         updates.chmod(0o400)
         try:
             answer = self.mobile("mobile-send", self.send_request(task), ok=False)
         finally:
             updates.chmod(0o600)
-        self.assertNotIn("uncertain", answer)
+        # fence::Admission::Uncertain covers a reservation entered without
+        # confirmed persistence, even when this fixture can observe zero input.
+        self.assertIs(answer.get("uncertain"), True, answer)
+        self.assertTrue(answer["error"].startswith("delivery uncertain:"), answer)
         self.assertIn("Permission denied", answer["error"])
+        self.assertNotEqual(mark.read_bytes(), prior_mark)
+        self.assertEqual(updates.read_bytes(), prior_updates)
         self.assertEqual(self.received(), "")
-        # The floor's write-ahead mark was written before the failed save, so
-        # this copy is now kept for review, never read as one without it.
-        self.assertIn("could not be read", self.hgs("get", task["ref"], ok=False))
+        listing = self.hgs("list", "--project", "orchard")
+        damaged = next(item for item in listing["damaged"] if item["uuid"] == task["uuid"])
+        self.assertTrue(damaged["kept"])
+        self.assertEqual(damaged["kept_reason"], "marked")
+        self.assertNotIn(task["uuid"], [item["uuid"] for item in listing["tasks"]])
 
     def test_a_phone_cancels_a_task(self):
         task = self.add("Add rate limiting")
