@@ -108,6 +108,10 @@ pairs and switches from one project back to all 20 times. The report's
 `samples` are milliseconds. `filter` and `clear` measure synchronous work.
 `filterFirstFrame` and `clearFirstFrame` include the first animation callback.
 `filterFrames` and `clearFrames` include both callbacks from the same start.
+The next 20 selections each pick a session in a different project.
+`select`, `selectFirstFrame` and `selectFrames` measure the corresponding
+intervals with the task store loaded. `taskLookup` then times resolving
+the selected executor. This excludes the detail pane and native IPC.
 The benchmark checks the two extra rows at first display and the six-row
 buffer after scrolling to the end of the list.
 Check both tails and monitor host load. The runner also checks rendered rows,

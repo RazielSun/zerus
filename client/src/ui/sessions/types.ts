@@ -8,6 +8,8 @@ export type AgentKind = "claude" | "codex" | "kimi" | "deepseek" | "opencode" | 
 /** Legacy rows without a process observation retain their existing meaning. */
 export const processMayBeLive = (state: string): boolean => state !== "exited" && state !== "unverified";
 
+export const taskSessionIdentity = (s: Session) => s.launchId ? `launch_id:${s.launchId}` : s.runId ? `run_id:${s.runId}` : "";
+
 /** Presentation status, in the existing precedence order (design/webui). */
 export type Status =
   | "attention" // Needs attention: question, approval or explicit attention

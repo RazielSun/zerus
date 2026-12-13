@@ -86,7 +86,8 @@ export function createOrganization(say: Say, unsay: (key: string) => void = () =
     }));
   }
 
-  const groupOf = (id: string) => groups[id]?.group ?? archived(id) ?? defaultProject();
+  const fallbackGroup = (id: string) => archived(id) ?? defaultProject();
+  const groupOf = (id: string) => groups[id]?.group ?? fallbackGroup(id);
   const headerOf = (project: string): HeaderOut | undefined => grouping().headers.find((h) => h.id === project);
 
   /** Why an edit cannot run now (the disabled entries' reason). */
@@ -146,7 +147,7 @@ export function createOrganization(say: Say, unsay: (key: string) => void = () =
   /** Expand or collapse: this device's layout; the next batch shows it. */
   const setProjectCollapsed = (projectId: string, collapsed: boolean) => { void bridge.setProjectCollapsed(projectId, collapsed).catch(() => {}); };
 
-  return { grouping, groups, defaultProject, applyGrouping, groupOf, headerOf, moveToProject, createProject,
+  return { grouping, groups, defaultProject, applyGrouping, groupOf, fallbackGroup, headerOf, moveToProject, createProject,
            renameProject, setProjectColor, deleteProject, moveProject, sortProject, setProjectCollapsed, setDefaultProject, changeProjectFolder };
 }
 
@@ -157,7 +158,7 @@ let archivedGroup: (key: string) => string | undefined = () => undefined;
 export function bindArchivedGroups(lookup: (key: string) => string | undefined) { archivedGroup = lookup; }
 
 const app = createOrganization(notify, clearNotice, (key) => archivedGroup(key));
-export const { grouping, groups, defaultProject, applyGrouping, groupOf, headerOf, moveToProject, createProject,
+export const { grouping, groups, defaultProject, applyGrouping, groupOf, fallbackGroup, headerOf, moveToProject, createProject,
                renameProject, setProjectColor, deleteProject, moveProject, sortProject, setProjectCollapsed, setDefaultProject, changeProjectFolder } = app;
 
 /** Project settings… asks the Projects screen to show this project. */

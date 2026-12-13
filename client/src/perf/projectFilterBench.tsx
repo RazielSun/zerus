@@ -5,7 +5,8 @@ import { render } from "solid-js/web";
 import { applyBatch } from "../store/catalog";
 import { applyGrouping } from "../store/organization";
 import { projectListFixture } from "../store/projectListFixture";
-import { setMulti, setProjectFilter, setStripMode } from "../store/ui";
+import { findTaskSession, taskProject } from "../store/taskContext";
+import { setMulti, setProjectFilter, setSelectedKey, setStripMode } from "../store/ui";
 import { emptyBatch, type Batch } from "../types";
 import { filterCounts, listRows, projectChoices, shownSummary } from "../ui/sessions/model";
 import { SessionList } from "../ui/sessions/SessionList";
@@ -81,6 +82,24 @@ async function run() {
     record("clearFrames", start);
     check(panel, size);
   }
+
+  for (let i = 0; i < 20; i++) {
+    const key = "\nrun:" + i;
+    const start = performance.now();
+    measure("select", () => setSelectedKey(key));
+    await frame();
+    record("selectFirstFrame", start);
+    await frame();
+    record("selectFrames", start);
+    if (taskProject()?.id !== "p" + i) throw new Error("Wrong task project after selection");
+    measure("taskLookup", () => {
+      const target = findTaskSession()({ host: "", id: "run_id:run-" + i, name: "", known: true });
+      if (target?.key !== key) throw new Error("Wrong executor after selection");
+    });
+    await settle();
+  }
+  setSelectedKey(undefined);
+  await settle();
 
   // Verify a distant project, scrolling back from the end, and selection
   // eligibility through scope changes. Keep this outside the timings above.
