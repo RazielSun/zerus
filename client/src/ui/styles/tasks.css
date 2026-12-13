@@ -262,12 +262,10 @@
   .tv-mode:disabled { opacity: .6; cursor: default; }
   .tv-send { width: 36px; padding: 0; }
   .tv-note-error { margin-top: 6px; color: var(--z-color-danger); font-size: var(--fs-xs); white-space: pre-line; }
-  .tv-draft-files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 
 }
 
 @layer components {
-  .tv-draft-files .att-chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: var(--z-radius-md); border: 1px solid var(--z-color-border); background: var(--z-color-surface); font-size: var(--fs-xs); }
 }
 
 @layer components { .tk-create-error { color: var(--z-color-danger); font-size: var(--fs-xs); white-space: pre-line; } }
@@ -340,14 +338,11 @@
 .tv-assign { max-width: min(100%, 360px); }
 .tk-create { display: grid; flex: 0 1 auto; gap: 8px; max-height: 65%; padding: 10px;
   overflow-y: auto; border: 1px solid var(--z-color-border); background: var(--z-color-card); border-radius: var(--z-radius-xl); }
-.tk-manual, .tk-pending-file { display: flex; align-items: center; gap: 7px; font-size: var(--fs-sm); }
+.tk-manual { display: flex; align-items: center; gap: 7px; font-size: var(--fs-sm); }
 .tk-manual input { accent-color: var(--z-color-accent); }
-.tk-pending-file img { flex: none; object-fit: cover; border-radius: var(--z-radius-md); }
-.tk-pending-file .icon-btn { margin-left: auto; }
 .tk-choices { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 6px; }
 .tk-create .tk-team { max-width: 100%; }
 @container tasks (width < 340px) {
   .tk-choices { grid-template-columns: minmax(0, 1fr); }
-  .tk-create-actions .tk-attach-label { display: none; }
   .tk-create-actions .btn.primary { margin-left: auto; }
 }
