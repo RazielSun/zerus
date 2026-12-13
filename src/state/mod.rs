@@ -627,8 +627,14 @@ pub fn merge_listing_archives(
         include_archives,
         None,
         &ListingReplies::default(),
+        CanonicalListing::Reconcile,
     )
     .map_err(|error| error.to_string())
+}
+
+pub(crate) enum CanonicalListing {
+    Display,
+    Reconcile,
 }
 
 pub(crate) fn merge_canonical_listing(
@@ -637,11 +643,12 @@ pub(crate) fn merge_canonical_listing(
     include_archives: bool,
     until: std::time::Instant,
     replies: &ListingReplies,
+    mode: CanonicalListing,
 ) -> anyhow::Result<Value> {
     let issues = if root().exists() {
         Some(listing_metadata::DisplayIssueCapture::new(&root(), until)?)
     } else { None };
-    merge_listing_archives_inner(box_value, ids, include_archives, issues, replies)
+    merge_listing_archives_inner(box_value, ids, include_archives, issues, replies, mode)
 }
 
 fn merge_listing_archives_inner(
@@ -650,6 +657,7 @@ fn merge_listing_archives_inner(
     include_archives: bool,
     mut issues: Option<listing_metadata::DisplayIssueCapture>,
     replies: &ListingReplies,
+    mode: CanonicalListing,
 ) -> anyhow::Result<Value> {
     use anyhow::Context as _;
     local_sessions().map_err(anyhow::Error::msg)?;
@@ -664,7 +672,13 @@ fn merge_listing_archives_inner(
         let _guard = lock(None).map_err(anyhow::Error::msg)?;
         let (snapshot, names) = live_sessions().map_err(anyhow::Error::msg)?;
         let saved = if let Some(issues) = issues.as_mut() {
-            archive::reconcile_active_records_locked(&snapshot, storage::records_display(issues)?)
+            let records = storage::records_display(issues)?;
+            // Ordinary display reads on a non-indexed host must leave
+            // unrelated completed sessions to the lifecycle owner.
+            match mode {
+                CanonicalListing::Display => Ok(records),
+                CanonicalListing::Reconcile => archive::reconcile_active_records_locked(&snapshot, records),
+            }
         } else {
             archive::reconcile_active_locked(&snapshot)
         }
@@ -721,7 +735,11 @@ fn merge_listing_archives_inner(
             .extend(telemetry::unavailable().as_object().unwrap().clone());
     }
     let mut archive_page = if include_archives {
-        Some(archive_catalog::preview(&marks, None, replies).map_err(anyhow::Error::msg)?)
+        // Include untracked live terminals as well as saved ID and label
+        // bindings. Preserve the existing fallback for an unreadable label.
+        let occupied: std::collections::BTreeSet<_> = bindings.iter().map(|row| string(row, "name")).collect();
+        let taken = |name: &str| snapshot.contains_key(name) || occupied.contains(name) || record_path(name).exists();
+        Some(archive_catalog::preview(&marks, Some(&taken), replies).map_err(anyhow::Error::msg)?)
     } else {
         None
     };

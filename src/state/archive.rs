@@ -219,7 +219,7 @@ fn publish(record: &Value, reserved: Option<&str>) -> Result<String> {
         }
     }
     let db = archive_catalog::writer_catalog()?;
-    let existing = verified_existing(&db, record)?;
+    let existing = archive_catalog::find_for_publication(&db, record)?;
     let id = if let Some(existing) = existing {
         existing
     } else {
