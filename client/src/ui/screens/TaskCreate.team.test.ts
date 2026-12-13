@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { chooseDropdown } from "../../perf/dropdown";
 // The New task form's team chooser: while Teams are on and the project has a
 // team, the form offers one; choosing it creates the card in the team's queue
 // (`task add --team`, no session target).
@@ -22,7 +23,7 @@ vi.mock("../../store/taskForms", () => ({
   },
 }));
 vi.mock("../../store/ui", () => ({ selected: () => undefined }));
-vi.mock("../../store/taskNavigation", () => ({ requestTaskDescription: vi.fn() }));
+vi.mock("../../store/taskNavigation", () => ({ requestTaskDescription: vi.fn(), openTask: vi.fn() }));
 vi.mock("../../store/teams", () => ({
   teams: {
     available: () => f.teams(),
@@ -106,15 +107,18 @@ it("offers the open team's roles and pipelines and sends the chosen ones", async
   f.view = { ...placement.before, bar: { ...placement.before.bar, id: TEAM, project: "example-project" } };
   const host = setup();
   chooser(host)!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
-  const role = host.querySelector<HTMLSelectElement>("[data-new-task-role]")!;
-  expect([...role.options].map((option) => option.value)).toEqual(["", "developer", "reviewer"]);
-  expect(role.options[0].textContent).toBe("Template default");
-  role.value = "developer"; role.dispatchEvent(new Event("change", { bubbles: true }));
+  const role = host.querySelector<HTMLButtonElement>("[data-new-task-role]")!;
+  expect(role.textContent).toContain("Template default");
+  role.click();
+  expect([...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(o => o.dataset.value)).toEqual(["", "developer", "reviewer"]);
+  chooseDropdown(role, "developer");
   // The store routes a person's task only by a pipeline its role implements
   // (ops validation.rs route_valid), so a chosen role takes one of its own
   // pipelines, never the template's default (review of the B4 mutants).
-  const pipeline = host.querySelector<HTMLSelectElement>("[data-new-task-pipeline]")!;
-  expect([...pipeline.options].map((option) => option.value)).toEqual(["reviewed"]);
+  const pipeline = host.querySelector<HTMLButtonElement>("[data-new-task-pipeline]")!;
+  pipeline.click();
+  expect([...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(o => o.dataset.value)).toEqual(["reviewed"]);
+  chooseDropdown(pipeline, "reviewed");
   expect(pipeline.value).toBe("reviewed");
   const input = host.querySelector("input.tk-newtitle") as HTMLInputElement;
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
@@ -137,9 +141,9 @@ it("handwritten a role whose only pipeline is not the default takes that pipelin
   f.view = { ...placement.before, bar: { ...placement.before.bar, id: TEAM, project: "example-project" } };
   const host = setup();
   chooser(host)!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
-  const role = host.querySelector<HTMLSelectElement>("[data-new-task-role]")!;
-  role.value = "reviewer"; role.dispatchEvent(new Event("change", { bubbles: true }));
-  expect(host.querySelector<HTMLSelectElement>("[data-new-task-pipeline]")!.value).toBe("analysis");
+  const role = host.querySelector<HTMLButtonElement>("[data-new-task-role]")!;
+  chooseDropdown(role, "reviewer");
+  expect(host.querySelector<HTMLButtonElement>("[data-new-task-pipeline]")!.value).toBe("analysis");
   const input = host.querySelector("input.tk-newtitle") as HTMLInputElement;
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   await vi.waitFor(() => expect(f.create).toHaveBeenCalled());
@@ -153,10 +157,9 @@ it("keeps the Teams page's chosen team and route after its native follow closes"
   f.rows = [{ id: "another-team", project, name: "Other team", status: "running" }];
   setTeamTaskCreation({ project, team: TEAM, fromPage });
   const host = setup();
-  const role = host.querySelector<HTMLSelectElement>("[data-new-task-role]")!;
-  role.value = "reviewer";
-  role.dispatchEvent(new Event("change", { bubbles: true }));
-  expect(host.querySelector<HTMLSelectElement>("[data-new-task-pipeline]")!.value).toBe("analysis");
+  const role = host.querySelector<HTMLButtonElement>("[data-new-task-role]")!;
+  chooseDropdown(role, "reviewer");
+  expect(host.querySelector<HTMLButtonElement>("[data-new-task-pipeline]")!.value).toBe("analysis");
   host.querySelector("input.tk-newtitle")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   await vi.waitFor(() => expect(f.create).toHaveBeenCalledWith(project, false, undefined, TEAM, { role: "reviewer", pipeline: "analysis" }));
 });

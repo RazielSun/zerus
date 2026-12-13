@@ -37,6 +37,7 @@ class Mobile(test_tasks.DeliveryFixture):
         return result.stderr.strip().removeprefix("hgs: ")
 
     def accept(self, task):
+        self.hgs("review-owner", task["ref"], "person", text="Review before accepting")
         sent = self.hgs("send", task["ref"])
         origin = sent["task"]["execution"]["current"]["id"]
         self.assertEqual(origin, sent["receipt"]["request_id"])

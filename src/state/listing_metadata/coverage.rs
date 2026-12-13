@@ -261,7 +261,7 @@ impl Store {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn point_fence(&self, cut: &Cut, key: &Key, stamp: &str) -> anyhow::Result<Option<CanonicalWrites>> {
+    pub fn point_fence(&self, cut: &Cut, single: Option<(&Key, &str)>) -> anyhow::Result<Option<CanonicalWrites>> {
         let Some(old) = self.witness(cut).filter(|w| w.cut == *cut).and_then(|w| w.canonical) else {
             return Ok(None);
         };
@@ -271,6 +271,8 @@ impl Store {
         if current == old && !current.pending {
             return Ok(Some(current));
         }
+        // One canonical write can only be attributed to a single key.
+        let Some((key, stamp)) = single else { return Ok(None) };
         if old.pending || current.pending || old.database != current.database
             || old.epoch != current.epoch || old.writes.checked_add(1) != Some(current.writes)
         {

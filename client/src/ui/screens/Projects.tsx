@@ -73,7 +73,19 @@ export function ProjectsScreen() {
   const chooseDefault = async (id: string) => { setDefaultBusy(true); try { await organization.setDefaultProject(id); } finally { if (!left) setDefaultBusy(false); } };
   const [sort, setSort] = createSignal<Sort>({ column: "name", ascending: true });
   const projects = createMemo(() => shownProjects(view(), allSwarm()));
-  const project = () => projects().find((p) => p.id === selectedProject()) ?? projects().find((p) => p.accessible);
+  const byId = createMemo(() => new Map(projects().map(p => [p.id, p])));
+  const project = createMemo(() => byId().get(selectedProject() ?? "") ?? projects().find((p) => p.accessible));
+  const pageSize = 200;
+  const [page, setPage] = createSignal(0);
+  const position = createMemo(() => new Map(projects().map((p, index) => [p.id, index])));
+  const lastPage = () => Math.max(0, Math.ceil(projects().length / pageSize) - 1);
+  const offset = () => Math.min(page(), lastPage()) * pageSize;
+  const pageIds = createMemo(() => projects().slice(offset(), offset() + pageSize).map(p => p.id));
+  const pageEnd = () => projects()[offset() + pageSize]?.id;
+  let projectList: HTMLUListElement | undefined;
+  const selectedPosition = createMemo(() => position().get(project()?.id ?? "") ?? 0);
+  createEffect(() => setPage(Math.floor(selectedPosition() / pageSize)));
+  createEffect(on(offset, () => { if (projectList) projectList.scrollTop = 0; }));
   const [dragSplit, setSplit] = createSignal<number>();
   const split = () => Math.max(160, Math.min(Math.max(160, window.innerHeight - 360), dragSplit() ?? num("workspace/projectFolderSplit")));
   let stopSplit: (() => void) | undefined;
@@ -93,6 +105,12 @@ export function ProjectsScreen() {
   let left = false;
   onCleanup(() => { left = true; setMenu(undefined); });
   const choose = (p: Project) => { setSelectedProject(p.id); setSelectedFolder(undefined); };
+  const turnPage = (by: -1 | 1) => {
+    const next = Math.min(lastPage(), Math.max(0, Math.floor(offset() / pageSize) + by));
+    setPage(next);
+    const first = projects().slice(offset(), offset() + pageSize).find(p => p.accessible);
+    if (first) choose(first);
+  };
   const edits = createCatalogEdits({ ...organization, projects: () => view().projects,
     select: (id) => { setSelectedProject(id); setSelectedFolder(undefined); } });
   // Moving a keyed DOM node can blur it in WebKit. Preserve the keyboard
@@ -131,7 +149,7 @@ export function ProjectsScreen() {
   const drop = (event: DragEvent, before?: string) => {
     if (!dragging()) return;
     event.preventDefault(); event.stopPropagation();
-    void edits.drop(dragging()!, before); endDrag();
+    void edits.drop(dragging()!, before ?? pageEnd()); endDrag();
   };
   /** The same reorder by a pointer drag where the webview gets no HTML5 drag events (lib/pointerDrag). */
   const pointerReorder = (e: PointerEvent, id: string) => {
@@ -142,7 +160,7 @@ export function ProjectsScreen() {
       const el = document.elementFromPoint(x, y);
       if (!el || !list.contains(el)) return;
       const before = el.closest<HTMLElement>("li[data-id]")?.dataset.id;
-      return before && edits.canEdit(before) ? { before } : {};
+      return before && edits.canEdit(before) ? { before } : { before: pageEnd() };
     };
     const stop = () => { endDrag(); document.body.classList.remove("pointer-dragging"); };
     pointerDrag(e, {
@@ -203,7 +221,7 @@ export function ProjectsScreen() {
   const listMenu = (e: MouseEvent, id?: string) => {
     e.preventDefault();
     const origin = e.currentTarget as HTMLElement;
-    const p = projects().find((x) => x.id === id);
+    const p = id === undefined ? undefined : byId().get(id);
     if (p) choose(p);
     setMenu({ x: e.clientX, y: e.clientY, items: [
       { label: tr("New project…"), icon: "plus", disabled: !edits.enabled(), hint: editHint(), action: () => edits.openNew(origin) },
@@ -223,7 +241,7 @@ export function ProjectsScreen() {
     const next = list[Math.min(list.length - 1, Math.max(0, i + (e.key === "ArrowUp" ? -1 : 1)))];
     if (!next) return;
     choose(next);
-    (e.currentTarget as HTMLElement).querySelector<HTMLElement>(`[data-id="${CSS.escape(next.id)}"]`)?.focus();
+    queueMicrotask(() => projectList?.querySelector<HTMLElement>(`button[data-id="${CSS.escape(next.id)}"]`)?.focus());
   };
 
   const header = (column: SortColumn, label: string) => (
@@ -263,13 +281,13 @@ export function ProjectsScreen() {
 
         <div class="proj-split">
           <aside class="proj-left">
-            <ul class="proj-list" role="listbox" aria-label={tr("Projects")} tabindex="-1" data-shortcut-claims="Alt+Up Alt+Down" onKeyDown={onListKey}
+            <ul ref={projectList} class="proj-list" role="listbox" aria-label={tr("Projects")} tabindex="-1" data-shortcut-claims="Alt+Up Alt+Down" onKeyDown={onListKey}
               onDragOver={(event) => { if (dragging()) { event.preventDefault(); setDropBefore(undefined); } }} onDrop={(event) => drop(event)}
               onContextMenu={(e) => { if (e.target === e.currentTarget) listMenu(e); }}>
-              <For each={projects().map((p) => p.id)}>{(id) => {
-                const p = createMemo<Project>((last) => projects().find((p) => p.id === id) ?? last, untrack(() => projects().find((p) => p.id === id)!));
+              <For each={pageIds()}>{(id) => {
+                const p = createMemo<Project>((last) => byId().get(id) ?? last, untrack(() => byId().get(id)!));
                 return (
-                <li role="option" data-id={p().id} aria-selected={p().id === project()?.id} classList={{ "drop-before": dropBefore() === p().id }}
+                <li role="option" aria-setsize={projects().length} aria-posinset={(position().get(id) ?? 0) + 1} data-id={p().id} aria-selected={p().id === project()?.id} classList={{ "drop-before": dropBefore() === p().id }}
                   onDragOver={(event) => { if (dragging() && edits.canEdit(p().id)) { event.preventDefault(); event.stopPropagation(); setDropBefore(p().id); } }} onDrop={(event) => drop(event, p().id)}>
                   <Show when={p().accessible} fallback={<div class="proj-item remote" title={p().name}><ProjectLabel project={p()} /></div>}>
                     <button class="proj-item" classList={{ on: p().id === project()?.id, dragging: dragging() === p().id }} data-id={p().id} tabindex={p().id === project()?.id ? 0 : -1}
@@ -282,6 +300,13 @@ export function ProjectsScreen() {
                 </li>
               ); }}</For>
             </ul>
+            <Show when={lastPage() > 0}>
+              <div class="row proj-pages">
+                <button class="btn small" disabled={!offset()} onClick={() => turnPage(-1)}>{tr("Previous")}</button>
+                <span class="grow muted tabular">{offset() + 1}–{offset() + pageIds().length} / {projects().length}</span>
+                <button class="btn small" disabled={!pageEnd()} onClick={() => turnPage(1)}>{tr("Next")}</button>
+              </div>
+            </Show>
             <button class="btn" disabled={!edits.enabled()} title={editHint()} aria-describedby={editDescription()} onClick={(event) => edits.openNew(event.currentTarget)}><Icon name="plus" size={14} />{tr("New project…")}</button>
           </aside>
 

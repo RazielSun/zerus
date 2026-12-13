@@ -1,3 +1,4 @@
+import { Dropdown } from "../lib/Dropdown";
 import { createSignal, Show } from "solid-js";
 import { classifyTaskReview } from "../../bridge";
 import { tr } from "../../i18n";
@@ -47,18 +48,14 @@ export function TaskReviewEditor(props: { project: string; task: Task; stale: bo
   </Show>}>{(value) =>
     <form class="tv-review-editor" onSubmit={(event) => { event.preventDefault(); void save(value()); }}>
       <label>{tr("Next reviewer")}
-        <select value={value().owner} disabled={saving()} onChange={(event) => {
-          const owner = event.currentTarget.value as Reviewer;
-          setDraft({ ...value(), owner });
-        }}>
-          <option value="unspecified">{tr("Coordinator triage")}</option>
-          <option value="person">{tr("Person review")}</option>
-          <option value="technical">{tr("Technical review")}</option>
-        </select>
+        <Dropdown aria-label={tr("Next reviewer")} value={value().owner} disabled={saving()}
+          onChange={owner => setDraft({ ...value(), owner: owner as Reviewer })}
+          options={[{ value: "unspecified", label: tr("Coordinator triage") },
+            { value: "person", label: tr("Person review") }, { value: "technical", label: tr("Technical review") }]} />
       </label>
       <Show when={value().owner !== "unspecified"}>
         <label>{tr("Acceptance criterion")}
-          <TextInput value={value().criterion} maxLength={512} disabled={saving()} required
+          <TextInput class="field" value={value().criterion} maxLength={512} disabled={saving()} required
             onInput={(event) => setDraft({ ...value(), criterion: event.currentTarget.value })} />
         </label>
       </Show>
@@ -70,4 +67,32 @@ export function TaskReviewEditor(props: { project: string; task: Task; stale: bo
       </div>
     </form>
   }</Show>;
+}
+
+/** A person may pin review until the current report arrives. The write is
+ * checked against the exact task revision, including changes while running. */
+export function TaskCompletion(props: { project: string; task: Task; stale: boolean }) {
+  const [saving, setSaving] = createSignal(false);
+  const [failed, setFailed] = createSignal(false);
+  const locked = () => props.stale || saving() || !!writingTask() || !props.task.historyRevision || !props.task.writable;
+  const toggle = async () => {
+    if (locked()) return;
+    const task = props.task;
+    const review = !task.reviewAssignment;
+    setSaving(true);
+    setFailed(false);
+    try {
+      await classifyTaskReview(props.project, task.uuid, task.historyRevision,
+        review ? "person" : "unspecified", review ? "Review the result before closing." : "");
+    } catch { setFailed(true); }
+    finally { setSaving(false); taskDetails.refresh(); }
+  };
+  return <Show when={props.task.reviewAssignment?.owner !== "technical"}>
+    <label class="tk-manual">
+      <input type="checkbox" disabled={locked()} checked={props.task.reviewAssignment?.owner === "person"}
+        onChange={e => { e.currentTarget.checked = !!props.task.reviewAssignment; void toggle(); }} />
+      {tr("Require my review before closing")}
+    </label>
+    <Show when={failed()}><p role="alert">{tr("Could not change the review setting. Refresh the task and try again.")}</p></Show>
+  </Show>;
 }

@@ -7,7 +7,7 @@
 //! qualified, bounded metadata revisions, on `std::thread` only. A changed
 //! binding or journal row derives only its
 //! session's row again; a 5 s probe watches what no file shows and the whole
-//! listing runs every 5 s. See "Event stream" in docs/reference.md.
+//! live listing runs every 5 s. See "Event stream" in docs/reference.md.
 mod activity;
 mod catalog;
 mod git;
@@ -76,6 +76,7 @@ const ERROR_REPEAT: Duration = Duration::from_secs(60);
 const PAGE_LIMIT: usize = protocol::PAGE_BYTES - 4096;
 
 enum Input {
+    Listed(Box<anyhow::Result<Listing>>),
     Line(String),
     TooLong,
     /// Control lines arrived faster than they were handled; some were dropped.
@@ -126,7 +127,15 @@ pub(crate) fn run(config: &Config, args: &[String], dry: bool) -> Result<i32> {
     let mut next_pulse = Instant::now() + PULSE;
     loop {
         let now = Instant::now();
-        let deadline = [watch.listing_due, watch.refresh_due, Some(watch.replacement_due)]
+        let catalog_due = if watch.listing_running {
+            None
+        } else if watch.snapshot_page.is_some() {
+            let delay = if watch.out.writer.backlog() > DEFER_BYTES { Duration::from_millis(5) } else { Duration::ZERO };
+            Some(now + delay)
+        } else {
+            watch.listing_due.into_iter().chain(watch.refresh_due).min()
+        };
+        let deadline = [catalog_due, Some(watch.replacement_due)]
             .into_iter()
             .flatten()
             .fold(next_pulse, Instant::min);
@@ -151,6 +160,7 @@ pub(crate) fn run(config: &Config, args: &[String], dry: bool) -> Result<i32> {
                 None,
                 None,
             ),
+            Ok(Input::Listed(result)) => watch.finish_listing(*result),
             Ok(Input::Git(done)) => watch.git_done(done),
             Ok(Input::Processes(done)) => watch.processes_done(done),
             Ok(Input::Tasks(done)) => watch.tasks_done(done),
@@ -167,10 +177,10 @@ pub(crate) fn run(config: &Config, args: &[String], dry: bool) -> Result<i32> {
             next_pulse = now + PULSE;
             watch.pulse(now);
         }
-        if watch.listing_due.is_some_and(|due| now >= due) {
+        if watch.catalog_idle() && watch.listing_due.is_some_and(|due| now >= due) {
             watch.list(now);
         }
-        if watch.refresh_due.is_some_and(|due| now >= due) {
+        if watch.catalog_idle() && watch.refresh_due.is_some_and(|due| now >= due) {
             watch.refresh_rows(now);
         }
         if now >= watch.replacement_due && watch.replaced(now) {
@@ -355,6 +365,42 @@ struct ListingCounters {
     coalesced: BTreeMap<&'static str, u64>,
 }
 
+struct Listing {
+    rows: Vec<(String, Value)>,
+    digests: Vec<Digest32>,
+    slots: BTreeMap<String, catalog::Slot>,
+    meta: Value,
+    cut: Option<crate::state::WatchCut>,
+    structure: Option<u64>,
+    live_subset: Option<Vec<usize>>,
+    by_name: BTreeMap<String, Vec<usize>>,
+    parents: bool,
+}
+
+impl Listing {
+    fn read(config: &Config, indexed: bool) -> anyhow::Result<Self> {
+        let structure = source::structure_now().ok();
+        let (listing, cut) = if indexed {
+            let (listing, cut) = crate::cli::local_indexed_listing(config)?;
+            (listing, Some(cut))
+        } else {
+            (crate::cli::local_listing(config)?, None)
+        };
+        let (mut rows, meta) = catalog::split(listing);
+        let slots = catalog::slots(&mut rows);
+        let mut by_name = BTreeMap::<String, Vec<usize>>::new();
+        for (index, (_, row)) in rows.iter().enumerate() {
+            if let Some(name) = row["name"].as_str() {
+                by_name.entry(name.to_owned()).or_default().push(index);
+            }
+        }
+        let live_subset = catalog::live_subset(&rows, &slots, &by_name);
+        let parents = rows.iter().any(|(_, row)| row["parent"].is_object());
+        let digests = rows.iter().map(|(_, row)| catalog::row_digest(row)).collect();
+        Ok(Self { rows, digests, slots, meta, cut, structure, live_subset, by_name, parents })
+    }
+}
+
 struct Watch<'a> {
     config: &'a Config,
     out: Out,
@@ -363,13 +409,14 @@ struct Watch<'a> {
     rows: Vec<(String, Value)>,
     digests: Vec<Digest32>,
     slots: BTreeMap<String, catalog::Slot>,
-    changed_slot: Option<usize>,
+    changed_slots: Option<BTreeSet<usize>>,
     meta: Value,
     listed: bool,
     pending: bool,
     sent: BTreeMap<String, Sent>,
     revision: i64,
     snapshot_sent: bool,
+    snapshot_page: Option<(usize, u32)>,
     catalog_resync: bool,
     meta_sent: Option<(Digest32, Digest32, Instant)>,
     // Listing schedule.
@@ -381,6 +428,10 @@ struct Watch<'a> {
     /// The terminal's structure when the rows were derived.
     structure: Option<u64>,
     listing_due: Option<Instant>,
+    listing_running: bool,
+    live_subset: Option<Vec<usize>>,
+    by_name: BTreeMap<String, Vec<usize>>,
+    parents: bool,
     listed_at: Option<Instant>,
     listing_cost: Duration,
     full_emit_pending: bool,
@@ -429,6 +480,7 @@ impl<'a> Watch<'a> {
         // Stamps are taken before the first listing: a change during it lists again.
         let indexed = crate::state::listing_watch_enabled(&root);
         let scan = if indexed {
+            source::prepare_listing_paths(&root);
             stamps::global(&root, &config.dir)
         } else {
             stamps::scan(&root, &config.dir)
@@ -445,13 +497,14 @@ impl<'a> Watch<'a> {
             rows: Vec::new(),
             digests: Vec::new(),
             slots: BTreeMap::new(),
-            changed_slot: None,
+            changed_slots: None,
             meta: json!({}),
             listed: false,
             pending: false,
             sent: BTreeMap::new(),
             revision: 0,
             snapshot_sent: false,
+            snapshot_page: None,
             catalog_resync: false,
             meta_sent: None,
             scan,
@@ -460,6 +513,10 @@ impl<'a> Watch<'a> {
             identities,
             structure: None,
             listing_due: None,
+            listing_running: false,
+            live_subset: None,
+            by_name: BTreeMap::new(),
+            parents: false,
             listed_at: None,
             listing_cost: Duration::ZERO,
             full_emit_pending: false,
@@ -545,6 +602,13 @@ impl<'a> Watch<'a> {
 
     // ---- Catalog -----------------------------------------------------------
 
+    // An Activity subscription can reopen the journal and schedule a new
+    // listing while the current one is still on the worker. Leave that
+    // request queued until both the worker and any snapshot have finished.
+    fn catalog_idle(&self) -> bool {
+        !self.listing_running && self.snapshot_page.is_none()
+    }
+
     fn schedule(&mut self, at: Instant, cause: &'static str) {
         self.point_clean = false;
         if let Some(counters) = &mut self.listing_counters {
@@ -562,7 +626,6 @@ impl<'a> Watch<'a> {
     }
 
     fn schedule_refresh(&mut self, at: Instant) {
-        self.point_clean = false;
         let gap = LISTING_GAP.max(self.refresh_cost * 4);
         let due = self.refreshed_at.map_or(at, |started| at.max(started + gap));
         self.refresh_due = Some(self.refresh_due.map_or(due, |current| current.min(due)));
@@ -581,18 +644,34 @@ impl<'a> Watch<'a> {
         self.stale.clear();
         self.stale_native = false;
         self.refresh_due = None;
-        // The structure is taken first: a change during the listing lists again.
-        self.structure = source::structure_now().ok();
-        let result: anyhow::Result<_> = if self.indexed {
-            crate::cli::local_indexed_listing(self.config).map(|(listing, cut)| (listing, Some(cut)))
-        } else {
-            crate::cli::local_listing(self.config).map(|listing| (listing, None))
-        };
+        self.listing_running = true;
+        let config = self.config.clone();
+        let indexed = self.indexed;
+        let sender = self.git_results.clone();
+        if let Err(error) = std::thread::Builder::new().name("hgs-watch-list".into()).spawn(move || {
+            let result = std::panic::catch_unwind(|| Listing::read(&config, indexed))
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Listing worker stopped")));
+            let _ = sender.send(Input::Listed(Box::new(result)));
+        }) {
+            self.finish_listing(Err(error.into()));
+        }
+    }
+
+    fn finish_listing(&mut self, result: anyhow::Result<Listing>) {
+        self.listing_running = false;
+        let now = self.listed_at.expect("listing start");
+        if self.indexed != crate::state::listing_watch_enabled(&self.root) {
+            self.update_mode(Instant::now());
+            return;
+        }
         match result {
-            Ok((listing, cut)) => {
-                let (mut rows, meta) = catalog::split(listing);
-                self.slots = catalog::slots(&mut rows);
-                self.digests = rows.iter().map(|(_, row)| catalog::row_digest(row)).collect();
+            Ok(Listing { rows, digests, slots, meta, cut, structure, live_subset, by_name, parents }) => {
+                self.structure = structure;
+                self.live_subset = live_subset;
+                self.by_name = by_name;
+                self.parents = parents;
+                self.slots = slots;
+                self.digests = digests;
                 self.rows = rows;
                 self.meta = meta;
                 self.listed = true;
@@ -603,7 +682,7 @@ impl<'a> Watch<'a> {
                 }
                 self.point_clean = cut.is_some();
                 self.applied_cut = cut;
-                self.changed_slot = None;
+                self.changed_slots = None;
                 self.point_pending_since = None;
             }
             Err(error) if self.indexed && (
@@ -692,7 +771,7 @@ impl<'a> Watch<'a> {
         let mut updates = Vec::with_capacity(rows.len());
         for row in rows {
             let key = catalog::key(&row);
-            let Some(index) = self.rows.iter().position(|(listed, _)| *listed == key) else { return Ok(false) };
+            let Some(index) = self.slots.get(&key).map(|slot| slot.index) else { return Ok(false) };
             if self.rows[index].1["name"] != row["name"] {
                 return Ok(false);
             }
@@ -703,10 +782,25 @@ impl<'a> Watch<'a> {
             self.rows[index].1 = row;
             updated.insert(index);
         }
-        catalog::redecorate(&mut self.rows, &mut self.digests, &updated);
         if !updated.is_empty() {
-            self.point_clean = false;
-            self.changed_slot = None;
+            if self.live_subset.as_ref().is_none_or(|live| updated.iter().any(|i| live.binary_search(i).is_err())) {
+                self.live_subset = None;
+                self.point_clean = false;
+            }
+            self.parents |= updated.iter().any(|&i| self.rows[i].1["parent"].is_object());
+            if self.parents {
+                catalog::redecorate(&mut self.rows, &mut self.digests, &updated);
+                self.changed_slots = None;
+            } else {
+                for &index in &updated {
+                    self.digests[index] = catalog::row_digest(&self.rows[index].1);
+                }
+                if !self.pending {
+                    self.changed_slots = Some(updated);
+                } else if let Some(slots) = &mut self.changed_slots {
+                    slots.extend(updated);
+                }
+            }
         }
         self.pending = true;
         Ok(true)
@@ -722,7 +816,10 @@ impl<'a> Watch<'a> {
             self.schedule(now, "catalog_unavailable");
             return;
         }
-        let rows: Vec<&Value> = self.rows.iter().map(|(_, row)| row).collect();
+        let rows: Vec<&Value> = match &self.live_subset {
+            Some(live) => live.iter().map(|&i| &self.rows[i].1).collect(),
+            None => self.rows.iter().map(|(_, row)| row).collect(),
+        };
         let probe = match source::probe(&rows) {
             Ok(probe) if Some(probe.structure) == self.structure => probe,
             // A changed terminal, or one this probe cannot read: list it whole.
@@ -731,8 +828,13 @@ impl<'a> Watch<'a> {
                 return;
             }
         };
-        let native = self.rows.iter().any(|(_, row)| row["name"].as_str().is_some_and(source::native));
-        if !probe.stale.is_empty() || native {
+        let native = self.live_subset.is_none() && rows.iter().any(|row| row["name"].as_str().is_some_and(source::native));
+        // Re-read every live terminal for chooser and status line changes
+        // even without journal activity. An uncertain derivation lists all.
+        if self.live_subset.is_some() {
+            self.stale.extend(rows.iter().filter_map(|row| row["name"].as_str().map(str::to_owned)));
+        }
+        if !self.stale.is_empty() || !probe.stale.is_empty() || native {
             self.stale.extend(probe.stale);
             self.stale_native |= native;
             self.schedule_refresh(now);
@@ -747,28 +849,35 @@ impl<'a> Watch<'a> {
                 }
             }
         }
+        if !self.pending {
+            self.changed_slots = Some(BTreeSet::new());
+        }
         self.pending = true;
     }
 
     /// Sends what changed since the client's copy, unless the client is
     /// behind: then the latest listing waits, so changes coalesce per key.
     fn emit_catalog(&mut self) {
-        if !self.listed || !(self.pending || self.catalog_resync) || self.out.writer.backlog() > DEFER_BYTES {
+        if self.listing_running || !self.listed || !(self.pending || self.catalog_resync) || self.out.writer.backlog() > DEFER_BYTES {
             return;
         }
         let mut removed = BTreeMap::new();
-        if self.catalog_resync || !self.snapshot_sent {
+        if self.snapshot_page.is_some() || self.catalog_resync || !self.snapshot_sent {
             if self.catalog_resync {
                 self.out.put(&Body::Gap(protocol::Gap { topic: topic::CATALOG.into(), key: None, reason: reason::OVERFLOW.into() }));
             }
             self.catalog_resync = false;
-            self.snapshot();
+            if !self.snapshot() {
+                return;
+            }
             self.snapshot_sent = true;
         } else {
-            let change = if let Some(index) = self.changed_slot {
+            let change = if let Some(indices) = &self.changed_slots {
                 let mut change = catalog::Change::default();
-                if self.sent.get(&self.rows[index].0).is_none_or(|old| old.digest != self.digests[index]) {
-                    change.upsert.push(index);
+                for &index in indices {
+                    if self.sent.get(&self.rows[index].0).is_none_or(|old| old.digest != self.digests[index]) {
+                        change.upsert.push(index);
+                    }
                 }
                 change
             } else {
@@ -780,7 +889,7 @@ impl<'a> Watch<'a> {
             self.send_meta(false);
         }
         self.pending = false;
-        self.changed_slot = None;
+        self.changed_slots = None;
         self.follow_catalog(&removed);
         if std::mem::take(&mut self.full_emit_pending) {
             // Frame assembly is part of the full observation. On a large
@@ -810,39 +919,49 @@ impl<'a> Watch<'a> {
         true
     }
 
-    fn snapshot(&mut self) {
+    /// One page per turn. Keep the roster frozen until the final page,
+    /// but let control traffic and independent topics run between pages.
+    fn snapshot(&mut self) -> bool {
+        let (mut index, page) = self.snapshot_page.take().unwrap_or_else(|| {
+            self.revision += 1;
+            self.sent.clear();
+            (0, 0)
+        });
         let mut items = Vec::new();
-        for index in 0..self.rows.len() {
+        let mut bytes = 0;
+        while index < self.rows.len() {
             let item = self.item(index);
             let size = item.to_string().len();
             if !self.oversized(index, size) {
-                items.push((item, size));
+                if !items.is_empty() && bytes + size + 1 > PAGE_LIMIT {
+                    break;
+                }
+                bytes += size + 1;
+                items.push(item);
             }
+            let (key, row) = &self.rows[index];
+            self.sent.insert(key.clone(), Sent::of(row, self.digests[index]));
+            index += 1;
         }
-        self.revision += 1;
-        let pages = catalog::pages(items, |(_, size)| *size, PAGE_LIMIT);
-        let count = pages.len();
-        for (page, items) in pages.into_iter().enumerate() {
-            let body = Body::Snapshot(protocol::Snapshot {
-                topic: topic::CATALOG.into(),
-                key: None,
-                items: Some(items.into_iter().map(|(item, _)| item).collect()),
-                value: None,
-                page: page as u32,
-                last: page + 1 == count,
-                cursor: self.revision,
-            });
-            if !self.out.put(&body) {
-                return;
-            }
+        let last = index == self.rows.len();
+        let body = Body::Snapshot(protocol::Snapshot {
+            topic: topic::CATALOG.into(),
+            key: None,
+            items: Some(items),
+            value: None,
+            page,
+            last,
+            cursor: self.revision,
+        });
+        if !self.out.put(&body) {
+            return false;
         }
-        self.sent = self
-            .rows
-            .iter()
-            .zip(&self.digests)
-            .map(|((key, row), digest)| (key.clone(), Sent::of(row, *digest)))
-            .collect();
+        if !last {
+            self.snapshot_page = Some((index, page + 1));
+            return false;
+        }
         self.send_meta(true);
+        true
     }
 
     /// Sends a delta; returns the removed keys with their reasons.
@@ -1002,6 +1121,7 @@ impl<'a> Watch<'a> {
             return;
         }
         self.indexed = indexed;
+        self.live_subset = None;
         self.source_revision = 0;
         self.applied_cut = None;
         self.point_clean = false;
@@ -1105,15 +1225,18 @@ impl<'a> Watch<'a> {
             WatchSavedChange::Rebuild => return Ok(Some("point_interval")),
             WatchSavedChange::Replace(replacement) => replacement,
         };
-        let key = catalog::key(&replacement.row);
-        let Some(slot) = self.slots.get(&key) else { return Ok(Some("point_slot")) };
-        let old = &self.rows[slot.index].1;
-        let stable = ["name", "state", "process_state", "session_id", "conversation_id", "launch_id", "parent"];
-        if slot.saved_source.as_deref() != Some(&replacement.source)
-            || old["cwd_source"] != "saved" || old["parent"].is_object()
-            || stable.iter().any(|field| old[*field] != replacement.row[*field])
-        {
-            return Ok(Some("point_slot"));
+        let mut indices = BTreeSet::new();
+        for change in &replacement.rows {
+            let key = catalog::key(&change.row);
+            let Some(slot) = self.slots.get(&key) else { return Ok(Some("point_slot")) };
+            let old = &self.rows[slot.index].1;
+            let stable = ["name", "state", "process_state", "session_id", "conversation_id", "launch_id", "parent"];
+            if !indices.insert(slot.index) || slot.saved_source.as_deref() != Some(&change.source)
+                || old["cwd_source"] != "saved" || old["parent"].is_object()
+                || stable.iter().any(|field| old[*field] != change.row[*field])
+            {
+                return Ok(Some("point_slot"));
+            }
         }
         #[cfg(test)]
         crate::state::pause_watch_paging("point-final", Some(replacement.cut.revision()))?;
@@ -1127,20 +1250,22 @@ impl<'a> Watch<'a> {
             return Ok(Some("point_inputs"));
         }
         replacement.verify(&self.root)?;
-        let index = slot.index;
-        self.digests[index] = catalog::row_digest(&replacement.row);
-        self.rows[index].1 = replacement.row;
+        for change in replacement.rows {
+            let index = self.slots[&catalog::key(&change.row)].index;
+            self.digests[index] = catalog::row_digest(&change.row);
+            self.rows[index].1 = change.row;
+        }
         self.source_revision = replacement.cut.revision();
         self.applied_cut = Some(replacement.cut);
-        self.changed_slot = Some(index);
-        self.pending = true;
         if let Some(counters) = &mut self.listing_counters {
-            counters.point_upserts = counters.point_upserts.saturating_add(1);
+            counters.point_upserts = counters.point_upserts.saturating_add(indices.len() as u64);
         }
+        self.changed_slots = Some(indices);
+        self.pending = true;
         Ok(None)
     }
 
-    fn pulse(&mut self, now: Instant) {
+    fn pulse_catalog(&mut self, now: Instant) {
         self.update_mode(now);
         let journal = self.poll_journal();
         let scan = if self.indexed {
@@ -1227,8 +1352,19 @@ impl<'a> Watch<'a> {
         if self.probed_at.is_none_or(|at| now >= at + PROBE) {
             self.probe(now);
         }
-        if !self.full_emit_pending && self.full_observed_at.or(self.listed_at).is_none_or(|at| now >= at + FULL) {
+        // Certified saved bindings have no live chooser or terminal. Keep
+        // probing the terminal structure every five seconds in both modes.
+        let interval = if self.live_subset.is_some() && self.indexed { Duration::from_secs(300) } else { FULL };
+        if !self.full_emit_pending && self.full_observed_at.or(self.listed_at).is_none_or(|at| now >= at + interval) {
             self.schedule(now, "safety_interval");
+        }
+    }
+
+    fn pulse(&mut self, now: Instant) {
+        // Leave the journal and directory cursors untouched while a worker
+        // is reading. The next pulse coalesces all intervening changes.
+        if self.catalog_idle() {
+            self.pulse_catalog(now);
         }
         self.activity(now);
         self.pulse_git(now);
@@ -1259,7 +1395,7 @@ impl<'a> Watch<'a> {
             // The initial cursor already includes rows committed before this
             // open. A catalog published without this reader can have missed
             // those replies, even if data_version never changes again.
-            if self.listed {
+            if self.listed || self.listing_running {
                 self.schedule(Instant::now(), "journal_reopened");
             }
             // A newly available or reopened journal may already contain a
@@ -1566,14 +1702,17 @@ impl<'a> Watch<'a> {
                 if all {
                     self.git.touch_all(now);
                 } else {
-                    for (_, row) in &self.rows {
-                        let Some(at) = row["name"].as_str().and_then(|name| names.get(name)) else { continue };
-                        let dirs: Vec<PathBuf> = ["cwd", "cwd_canonical", "git_root"]
-                            .iter()
-                            .filter_map(|field| row[*field].as_str().filter(|dir| !dir.is_empty()))
-                            .map(PathBuf::from)
-                            .collect();
-                        self.git.touch(&dirs, *at, now);
+                    for (name, at) in &names {
+                        let Some(indices) = self.by_name.get(name) else { continue };
+                        for &index in indices {
+                            let row = &self.rows[index].1;
+                            let dirs: Vec<PathBuf> = ["cwd", "cwd_canonical", "git_root"]
+                                .iter()
+                                .filter_map(|field| row[*field].as_str().filter(|dir| !dir.is_empty()))
+                                .map(PathBuf::from)
+                                .collect();
+                            self.git.touch(&dirs, *at, now);
+                        }
                     }
                 }
             }
@@ -2203,6 +2342,7 @@ mod tests {
                 Input::Tasks(done) => format!("<tasks {}>", done.key),
                 Input::Organization(_) => "<organization>".into(),
                 Input::DriveFolders(_) => "<drive_folders>".into(),
+                Input::Listed(_) => unreachable!(),
                 Input::End => "<end>".into(),
             })
             .collect()

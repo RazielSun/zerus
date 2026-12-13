@@ -8,16 +8,16 @@ import type { FormKind, FormSubmit } from "../../store/taskForms";
 import type { TaskEditorView } from "../../store/taskEditor";
 import type { TeamBar } from "../../store/teams";
 
-const f = vi.hoisted(() => ({ open: vi.fn(), edit: vi.fn(), submit: vi.fn(), notify: vi.fn(), inspector: vi.fn() }));
+const f = vi.hoisted(() => ({ open: vi.fn(), files: vi.fn(), image: vi.fn(), edit: vi.fn(), submit: vi.fn(), notify: vi.fn(), inspector: vi.fn() }));
 const TEAM = "33333333-3333-4333-8333-333333333333";
 const OTHER = "22222222-2222-4222-8222-222222222222";
 vi.mock("../../bridge", async (original) => ({
-  ...await original<typeof import("../../bridge")>(), taskFormOpen: f.open, taskFormEdit: f.edit, taskFormSubmit: f.submit,
+  ...await original<typeof import("../../bridge")>(), taskFormOpen: f.open, taskFormFiles: f.files, clipboardImage: f.image, taskFormEdit: f.edit, taskFormSubmit: f.submit,
 }));
 vi.mock("../../store/actions", () => ({ notify: f.notify }));
 vi.mock("../../store/ui", () => ({ selected: () => undefined }));
 vi.mock("../../store/organization", () => ({ groupOf: () => "example-project" }));
-vi.mock("../../store/taskNavigation", () => ({ requestTaskDescription: vi.fn() }));
+vi.mock("../../store/taskNavigation", () => ({ requestTaskDescription: vi.fn(), openTask: vi.fn() }));
 vi.mock("../../store/taskBoard", () => ({ sendToTeam: vi.fn(), writingTask: () => undefined }));
 vi.mock("./task-view-read", () => ({ readSelectedTask: vi.fn() }));
 vi.mock("../../store/inspector", () => ({ openInspector: f.inspector }));
@@ -51,7 +51,7 @@ function mount() {
 }
 beforeEach(async () => {
   newCard.follow(); await tick();
-  f.open.mockReset(); f.edit.mockReset(); f.submit.mockReset(); f.notify.mockReset(); f.inspector.mockClear(); setTeamTaskCreation(undefined);
+  f.open.mockReset(); f.files.mockReset(); f.image.mockReset(); f.edit.mockReset(); f.submit.mockReset(); f.notify.mockReset(); f.inspector.mockClear(); setTeamTaskCreation(undefined);
 });
 afterEach(async () => {
   release?.(); release = undefined; dispose?.(); dispose = undefined;
@@ -95,4 +95,63 @@ it.each([false, true])("waits for a pending-save remount before selecting the te
   expect(submitted).toMatchObject({ handle: 11, recover: reserved });
   if (reserved) expect(submitted).not.toHaveProperty("team");
   else expect(submitted).toMatchObject({ team: TEAM, target: null, catalog_key: null, session_id: null });
+});
+
+it("creates from one editor and submits the latest text, policy and attachment revision", async () => {
+  let card = view(42, { text: "" });
+  f.open.mockResolvedValueOnce(card);
+  f.edit.mockImplementation(async (_kind, input) => card = { ...card, ...input });
+  f.files.mockImplementation(async (_handle, rev) => card = { ...card, rev: rev + 1,
+    description: card.description + " [Image #1]", files: [{ name: "proof.png", mime: "image/png",
+      path: "", bytes: 42, thumbnail: false, reference: "[Image #1]" }] });
+  f.submit.mockResolvedValueOnce(view(42, { text: "", saved: true }));
+  const host = mount(); await tick();
+  host.querySelector<HTMLButtonElement>(".tk-head .add")!.click();
+  const type = (selector: string, value: string) => {
+    const field = host.querySelector<HTMLInputElement>(selector)!;
+    field.value = value;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  type(".tk-newtitle", "Inspect output");
+  type(".tk-create textarea", "See");
+  host.querySelector<HTMLInputElement>(".tk-manual input")!.click();
+  host.querySelector<HTMLButtonElement>(".tk-create-actions button")!.click();
+  await tick();
+  expect(f.edit).toHaveBeenLastCalledWith("new_card", expect.objectContaining({ text: "Inspect output", description: "See", manual: true }));
+  expect(f.files).toHaveBeenCalledWith(42, 4, { kind: "pick", start: 3, end: 3 });
+  expect(host.querySelector(".tk-pending-file")?.textContent).toContain("proof.png");
+  expect(host.querySelector<HTMLTextAreaElement>(".tk-create textarea")?.value).toBe("See [Image #1]");
+  host.querySelector<HTMLButtonElement>(".tk-create-actions .primary")!.click();
+  await tick();
+  expect(f.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ handle: 42, rev: 5, recover: false }));
+});
+
+it("pastes an image from an empty WebKitGTK event only into the original form", async () => {
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("WebKit Linux");
+  try {
+    f.open.mockResolvedValueOnce(view(50, { description: "See" }));
+    f.files.mockResolvedValueOnce(view(50, { description: "See [Image #1]", rev: 2 }));
+    const host = mount(); await tick();
+    const editor = host.querySelector<HTMLTextAreaElement>(".tk-create textarea")!;
+    editor.setSelectionRange(3, 3);
+    const paste = () => {
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", { value: { files: [], items: [], types: [] } });
+      editor.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+    };
+    const image = new File(["test"], "pasted-image.png", { type: "image/png" });
+    f.image.mockResolvedValueOnce(image);
+    paste();
+    await newCard.flushForExit();
+    expect(f.files).toHaveBeenCalledExactlyOnceWith(50, 1, {
+      kind: "paste", start: 3, end: 3, files: [{ name: "pasted-image.png", data_base64: "dGVzdA==" }],
+    });
+    let finish!: (file: File) => void;
+    f.image.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    paste(); await tick();
+    dispose?.(); dispose = undefined;
+    finish(image); await newCard.flushForExit();
+    expect(f.files).toHaveBeenCalledTimes(1);
+  } finally { agent.mockRestore(); }
 });
