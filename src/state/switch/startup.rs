@@ -315,16 +315,18 @@ fn empty_composer(record: &Value, until: Instant) -> Option<()> {
         )
         .ok()
     };
-    let before = state()?;
-    let screen = terminal
-        .capture_until(pane, backend::Capture::Styled, until, 512 * 1024)
-        .ok()?;
-    let after = state()?;
-    if (before.cursor_x, before.cursor_y) != (after.cursor_x.clone(), after.cursor_y.clone()) {
-        return None;
-    }
-    let x = after.cursor_x.parse().ok()?;
-    let y = after.cursor_y.parse().ok()?;
+    let (screen, (x, y)) = composer_frame(
+        until,
+        || {
+            let input = state()?;
+            Some((input.cursor_x.parse().ok()?, input.cursor_y.parse().ok()?))
+        },
+        || {
+            terminal
+                .capture_until(pane, backend::Capture::Styled, until, 512 * 1024)
+                .ok()
+        },
+    )?;
     let screen = std::str::from_utf8(&screen).ok()?;
     if input::composer::read(record, screen, x, y) == input::composer::Composer::Empty {
         return Some(());
@@ -339,4 +341,66 @@ fn empty_composer(record: &Value, until: Instant) -> Option<()> {
         .ok()?;
     let columns = info.fields().first()?.parse().ok()?;
     input::codex_wrapped_empty(record, screen, x, y, columns).then_some(())
+}
+
+type Cursor = (usize, usize);
+
+fn composer_frame(
+    until: Instant,
+    mut cursor: impl FnMut() -> Option<Cursor>,
+    mut capture: impl FnMut() -> Option<Vec<u8>>,
+) -> Option<(Vec<u8>, Cursor)> {
+    let before = cursor()?;
+    let screen = capture()?;
+    let after = cursor()?;
+    if before == after {
+        return Some((screen, after));
+    }
+    // Codex can move the prompt by one row as its startup footer settles.
+    // Discard the torn frame. Revalidate ownership around one fresh capture
+    // at the new position, still inside the original probe deadline.
+    if before.0 != 2
+        || after.0 != 2
+        || before.1.abs_diff(after.1) != 1
+        || Instant::now() >= until
+        || cursor()? != after
+    {
+        return None;
+    }
+    let fresh = capture()?;
+    (cursor()? == after && Instant::now() < until).then_some((fresh, after))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reflow_discards_the_old_screen_even_if_it_looked_empty() {
+        let mut positions = [(2, 21), (2, 20), (2, 20), (2, 20)].into_iter();
+        let mut frames = [b"empty".to_vec(), b"draft".to_vec()].into_iter();
+        let frame = composer_frame(
+            Instant::now() + PROBE,
+            || positions.next(),
+            || frames.next(),
+        );
+        assert_eq!(frame, Some((b"draft".to_vec(), (2, 20))));
+        assert!(positions.next().is_none());
+    }
+
+    #[test]
+    fn reflow_does_not_extend_the_probe_or_accept_a_moving_or_unowned_pane() {
+        let probe = |positions: &[Cursor], until| {
+            let mut reads = positions.iter().copied();
+            composer_frame(until, || reads.next(), || Some(Vec::new()))
+        };
+        let until = Instant::now() + PROBE;
+        assert!(probe(&[(2, 21), (2, 20)], until).is_none());
+        assert!(probe(&[(2, 21), (2, 20), (2, 20)], until).is_none());
+        assert!(probe(&[(2, 21), (2, 20), (2, 21), (2, 21)], until).is_none());
+        assert!(probe(&[(2, 21), (2, 20), (2, 20), (2, 19)], until).is_none());
+        assert!(probe(&[(2, 21), (3, 21), (3, 21), (3, 21)], until).is_none());
+        assert!(probe(&[(2, 21), (2, 19), (2, 19), (2, 19)], until).is_none());
+        assert!(probe(&[(2, 21), (2, 20), (2, 20), (2, 20)], Instant::now()).is_none());
+    }
 }
