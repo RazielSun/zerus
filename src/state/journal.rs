@@ -935,6 +935,15 @@ pub(super) fn listing_summary(
     })
 }
 
+// These projections are owned temporaries. Move their fields into the
+// listing row instead of cloning every key and nested value per session.
+fn extend_summary(output: &mut Value, fields: Value) {
+    let Value::Object(fields) = fields else {
+        unreachable!("summary projections are objects")
+    };
+    output.as_object_mut().unwrap().extend(fields);
+}
+
 fn observed_summary(
     record: &Value,
     live_pane: bool,
@@ -947,10 +956,7 @@ fn observed_summary(
     }
     let mut output = normalized_activity(record, live_pane);
     output["conversation_id"] = record["conversation_id"].clone();
-    output
-        .as_object_mut()
-        .unwrap()
-        .extend(goals::summary(record).as_object().unwrap().clone());
+    extend_summary(&mut output, goals::summary(record));
     if let Some((schedules, inventory)) =
         claude_loops::projection(record, output["process_state"] == "running", details)
     {
@@ -967,10 +973,7 @@ fn observed_summary(
         None => latest_reply(record, recurring),
     };
     if let Ok(reply) = reply {
-        output
-            .as_object_mut()
-            .unwrap()
-            .extend(reply.as_object().unwrap().clone());
+        extend_summary(&mut output, reply);
     }
     if !string(record, "launch_id").is_empty() {
         output["launch_id"] = record["launch_id"].clone();
@@ -995,36 +998,18 @@ fn observed_summary(
     let tool = last_tool.map(|tool| string(tool, "name")).unwrap_or("");
     let detail = last_tool.map(|tool| string(tool, "detail")).unwrap_or("");
     let telemetry = telemetry::summary(record, &output, tool, detail);
-    output
-        .as_object_mut()
-        .unwrap()
-        .extend(telemetry.as_object().unwrap().clone());
-    output.as_object_mut().unwrap().extend(json!({"tracked": true, "run_id":record["run_id"], "worktree_owner_id":record["worktree_owner"]["id"], "model": string(record, "model"),
+    extend_summary(&mut output, telemetry);
+    extend_summary(&mut output, json!({"tracked": true, "run_id":record["run_id"], "worktree_owner_id":record["worktree_owner"]["id"], "model": string(record, "model"),
         "cwd":record["cwd"].as_str().unwrap_or_else(||string(record,"launch_dir")), "cwd_source":if live_pane {"hook"} else {"saved"},
         "prompt": clipped(user_prompt(record), 240), "last_event_at": record.get("last_event_at").unwrap_or(&json!(0)),
         "turn_started": record.get("turn_started").unwrap_or(&json!(0)),
         "compaction_started": if record["phase"] == "compacting" { record.get("compaction_started").or_else(||record.get("last_main_progress_at")).unwrap_or(&json!(0)).clone() } else { json!(0) },
         "current_tool": last_tool.map(|tool| string(tool, "name")).unwrap_or(""),
-        "tool_detail": last_tool.map(|tool| string(tool, "detail")).unwrap_or("")}).as_object().unwrap().clone());
-    output.as_object_mut().unwrap().extend(
-        effort::summary(record, live_pane)
-            .as_object()
-            .unwrap()
-            .clone(),
-    );
-    output.as_object_mut().unwrap().extend(
-        fork::summary(record, live_pane)
-            .as_object()
-            .unwrap()
-            .clone(),
-    );
+        "tool_detail": last_tool.map(|tool| string(tool, "detail")).unwrap_or("")}));
+    extend_summary(&mut output, effort::summary(record, live_pane));
+    extend_summary(&mut output, fork::summary(record, live_pane));
     let resumed = resume_input::summary_check(record, live_pane);
-    output.as_object_mut().unwrap().extend(
-        session_action::summary(record, live_pane, &resumed, archive_name_taken)
-            .as_object()
-            .unwrap()
-            .clone(),
-    );
+    extend_summary(&mut output, session_action::summary(record, live_pane, &resumed, archive_name_taken));
     output["terminal_supported"] = json!(live_pane && string(record,"archive_id").is_empty() && process_alive(record));
     output["terminal_reason"] = json!(if output["terminal_supported"] == true { "" } else { backend::TERMINAL_NEEDS_PANE.text() });
     output["subagent_count"] = output["subagent_active_count"].clone();

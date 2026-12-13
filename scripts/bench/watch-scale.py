@@ -145,11 +145,12 @@ def disable_worker(hgs, env, root):
 
 
 @contextmanager
-def counted_worker(hgs, env, root, timeout):
+def counted_worker(hgs, env, root, timeout, *, prepared=False):
     # Start the production worker in the foreground so its counters and I/O
     # belong to one known process. Its held lease excludes detached workers.
     metadata = root / "state/listing-metadata"
-    metadata.mkdir(mode=0o700)
+    if not prepared:
+        metadata.mkdir(mode=0o700)
     marker = metadata / "enabled"
     marker.touch(mode=0o600, exist_ok=False)
     marker.write_text("1\n")
@@ -179,11 +180,11 @@ def counted_worker(hgs, env, root, timeout):
 
 
 class Watch:
-    def __init__(self, hgs, env, root, timeout, *, private_log=False):
+    def __init__(self, hgs, env, root, timeout, *, private_log=False, max_frames=0):
         self.process = None
         self.root = root
         self.timeout = timeout
-        self.frames = queue.Queue()
+        self.frames = queue.Queue(maxsize=max_frames)
         self.output_bytes = 0
         self.listing_failures = 0
         profile_log = None if private_log else os.environ.get("ZERUS_WATCH_PROFILE_LOG")

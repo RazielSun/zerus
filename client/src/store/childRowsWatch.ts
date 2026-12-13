@@ -7,12 +7,12 @@ import { CHILD_ROWS_SEEN, COMPACT_NEW_CHILDREN, newChildren, parseSeen, type See
 
 let started = false;
 /** Starts the watcher once, when the session list first mounts. */
-export function compactNewChildren() {
+export function compactNewChildren(hasParents: () => boolean) {
   if (started) return;
   started = true;
   let seen: Seen | undefined;
   createRoot(() => createEffect(() => {
-    if (!settingsLoaded()) return;
+    if (!settingsLoaded() || !hasParents()) return;
     const rows = orderedRows();
     seen ??= parseSeen(settings[CHILD_ROWS_SEEN]) ?? {};
     const result = newChildren(rows, seen);

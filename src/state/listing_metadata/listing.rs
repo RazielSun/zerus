@@ -1058,13 +1058,17 @@ pub(in crate::state) fn merge(
             }
             extend_rows(&mut rows, &mut counts, query, checked(dsh::listing_records(&deepseek, native_until))?);
             extend_rows(&mut rows, &mut counts, query, checked(opencode::listing_records(&opencode, native_until))?);
-            for row in &rows[start_count..] {
-                total_bytes += serde_json::to_vec(row)?.len();
+            // Watch returns one bounded page per call and checks the exact
+            // assembled response below. Only ordinary listings accumulate.
+            if query.watch.is_none() {
+                for row in &rows[start_count..] {
+                    total_bytes += serde_json::to_vec(row)?.len();
+                }
+                anyhow::ensure!(
+                    total_bytes <= if query.paged { query.page_bytes() } else { BODY_BYTES },
+                    "Session listing response exceeds its bound; choose a smaller --page-size"
+                );
             }
-            anyhow::ensure!(
-                total_bytes <= if query.paged { query.page_bytes() } else { BODY_BYTES },
-                "Session listing response exceeds its bound; choose a smaller --page-size"
-            );
             cursor = next;
             if query.paged || cursor.is_none() {
                 break;
@@ -1177,13 +1181,18 @@ pub(in crate::state) fn merge(
         if query.paged {
             value["listing_page"] = json!({"abi":control::MARKER,"complete":cursor.is_none(),"coverage":"ready","generation":reader.as_ref().unwrap().generation()?,"next_cursor":cursor.as_ref().map(pages::Cursor::encode).transpose()?});
         }
+        let (body_bytes, rows_bytes) = if query.watch.is_some() {
+            watch_page_bytes(&mut value)?
+        } else {
+            (serde_json::to_vec(&value)?.len(), 0)
+        };
         anyhow::ensure!(
-            serde_json::to_vec(&value)?.len() <= if query.paged { query.page_bytes() } else { BODY_BYTES },
+            body_bytes <= if query.paged { query.page_bytes() } else { BODY_BYTES },
             "Complete session listing exceeds its response bound"
         );
         observation.verify().map_err(anyhow::Error::msg)?;
         if let Some(walk) = query.watch {
-            walk.retain_witnesses(witnesses)?;
+            walk.retain_page(witnesses, rows_bytes)?;
         } else if let Some((reader, cut)) = owned_reader.as_ref().zip(cut.as_ref()) {
             #[cfg(test)]
             watch::pause("indexed-final", Some(cut.high_water))?;
@@ -1232,9 +1241,31 @@ pub(in crate::state) fn merge(
     })
 }
 
+// Charge exactly the same JSON array to both the page and the full
+// walk before packing any rows. Only the envelope needs a second encode.
+fn watch_page_bytes(value: &mut Value) -> anyhow::Result<(usize, usize)> {
+    let rows = std::mem::replace(&mut value["sessions"], Value::Array(Vec::new()));
+    let envelope = serde_json::to_vec(&value);
+    value["sessions"] = rows;
+    let bytes = serde_json::to_vec(&value["sessions"])?.len();
+    Ok((envelope?.len() - b"[]".len() + bytes, bytes))
+}
+
 #[cfg(test)]
 mod retry_tests {
     use super::*;
+
+    #[test]
+    fn watch_byte_budgets_include_escaping_separators_and_empty_arrays() {
+        for rows in [json!([]), json!([{"name":"a\\b"}, {"text":"\"\n🚀"}])] {
+            let original = json!({"sessions":rows, "listing_page":{"complete":true}, "other":[1]});
+            let mut page = original.clone();
+            let (body, array) = watch_page_bytes(&mut page).unwrap();
+            assert_eq!(page, original);
+            assert_eq!(body, original.to_string().len());
+            assert_eq!(array, rows.to_string().len());
+        }
+    }
 
     #[test]
     fn public_listings_retry_transient_cuts_with_one_deadline() {

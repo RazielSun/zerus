@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Measure saved bursts, idle latency and repeated private desktop replacements."""
 import argparse
+from contextlib import closing
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -23,6 +25,35 @@ def report(phase, **data):
     print(json.dumps(dict(phase=phase, **data)), flush=True)
 
 
+def prepare_seeds(hgs, env, root, size):
+    """Simulate previously settled writers in this private generated fixture."""
+    with scale.counted_worker(hgs, env, root, 240) as (worker, log):
+        deadline = time.monotonic() + 240
+        while not (scale.last_counter(log, scale.WORKER_ACCOUNTING) or {}).get("cut"):
+            if worker.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("Private seed census did not finish")
+            time.sleep(.05)
+    # Keep only public projections with their actual native stamps. The
+    # measured worker starts without a certified store or coverage record.
+    metadata = root / "state/listing-metadata"
+    previous = metadata.rename(root / "initial-metadata")
+    (root / "state/listing-coverage-v1").rename(root / "initial-coverage")
+    metadata.mkdir(mode=0o700)
+    prepared = metadata / "index.sqlite3"
+    prepared.touch(mode=0o600, exist_ok=False)
+    with closing(sqlite3.connect(previous / "index.sqlite3")) as shared, \
+            closing(sqlite3.connect(prepared)) as target:
+        shared.backup(target)
+        target.execute("ATTACH DATABASE ? AS census", (str(previous / "certified/index.sqlite3"),))
+        with target:
+            target.execute("INSERT OR REPLACE INTO main.sources SELECT * FROM census.sources")
+            target.execute("UPDATE main.meta SET writes=?,revision=? WHERE id=1", (size, size))
+            count, = target.execute("SELECT COUNT(*) FROM main.sources WHERE tombstone=0 AND issue IS NULL").fetchone()
+            if count != size:
+                raise RuntimeError("Incomplete fixture projections")
+    report("seeded", rows=size)
+
+
 def preview(hgs, env, watch):
     # Same debounce and deadline as the window, without IPC or rendering.
     time.sleep(max(0, watch.started + 0.250 - time.monotonic()))
@@ -36,7 +67,7 @@ def preview(hgs, env, watch):
            read_seconds=time.monotonic() - start)
 
 
-def initial(watch, spool, size):
+def initial(watch, spool, size, forward=None):
     deadline = time.monotonic() + watch.timeout
     keys, pages, cursor = set(), 0, None
     while True:
@@ -45,15 +76,18 @@ def initial(watch, spool, size):
             continue
         if frame.get("t") == "error":
             report("baseline_error", code=frame.get("code"), message=str(frame.get("message", ""))[:240])
+        arrived = time.monotonic() - watch.started
         # Preserve sequence numbers and every frame up to the final page.
         spool.write(json.dumps(frame, separators=(",", ":")) + "\n")
+        if forward:
+            forward(frame)
         if frame.get("topic") != "catalog" or frame["t"] != "snapshot":
             continue
         if frame["page"] != pages or (cursor is not None and frame["cursor"] != cursor):
             raise RuntimeError("Discontinuous baseline")
         cursor = frame["cursor"]
         if not pages:
-            report("first_page", seconds=time.monotonic() - watch.started, rows=len(frame["items"]))
+            report("first_page", seconds=arrived, rows=len(frame["items"]))
         pages += 1
         for item in frame["items"]:
             if item["key"] in keys:
@@ -66,6 +100,44 @@ def initial(watch, spool, size):
                            f"with {watch.listing_failures} listing failures")
     report("baseline", rows=size, seconds=time.monotonic() - watch.started,
            pages=pages, bytes=spool.tell(), peak_rss_bytes=scale.sample(watch.process)["peak_rss_bytes"])
+    return keys
+
+
+def desktop_startup(hgs, watch, spool, size):
+    """Forward live frames, then read the first complete page through desktop IPC."""
+    os.environ["HGS_TEST_BIN"] = str(hgs)
+    sys.path.insert(0, str(ROOT / "tests"))
+    from test_desktop_catalog_relay import CatalogRelay
+    fixture = CatalogRelay()
+    original = tempfile.tempdir
+    try:
+        tempfile.tempdir = "/tmp"
+        fixture.setUp()
+        fixture.serve()
+        process, hello, replies = fixture.feed()
+        if not hello["value"]["accepted"]:
+            raise RuntimeError("Private desktop refused the feed")
+
+        def forward(frame):
+            fixture.send(process, replies, dict(t="watch", computer="peer", generation=1, frame=frame))
+
+        keys = initial(watch, spool, size, forward)
+        child, _, output = fixture.relay()
+        page = fixture.read(child, output)
+        elapsed = time.monotonic() - watch.started
+        if not (page["accepted"] and page["complete"] and page["display_only"] and not page["authority"]
+                and page["items"] and all(item["key"] in keys for item in page["items"])):
+            raise RuntimeError("Desktop did not expose a complete display page")
+        if page["next_cursor"]:
+            fixture.read(child, output, op="catalog_close", cursor=page["next_cursor"])
+        status = fixture.cli("desktop", "status", "--json")
+        if status["catalog_projection"]["stored_rows"] != size or not status["passive_feed"]["sources"][0]["complete"]:
+            raise RuntimeError("Desktop did not publish the entire fixture")
+        report("desktop_first_page", rows=len(page["items"]), seconds=elapsed, stored_rows=size)
+    finally:
+        tempfile.tempdir = original
+        if not fixture.doCleanups():
+            raise RuntimeError("Private desktop cleanup failed")
 
 
 def replace(watch, worker, log, paths, force=False):
@@ -201,6 +273,9 @@ def main():
     parser.add_argument("--repeat", type=int, default=0,
                         help="Verify up to 100 successive independent updates to the first saved binding")
     parser.add_argument("--preview", action="store_true", help="Time the local startup labels")
+    parser.add_argument("--seeded", action="store_true", help="Prime only the shared public source projections")
+    parser.add_argument("--desktop-startup", action="store_true",
+                        help="Measure the live passive feed through the first desktop read and exit")
     parser.add_argument("--force-rebuild", action="store_true",
                         help="Also invalidate a global input with the first single replacement")
     args = parser.parse_args()
@@ -227,13 +302,21 @@ def main():
         (root / "config/projects.local").write_text("".join(
             f"project-{i:03}=/srv/example/project-{i:03}\n" for i in range(100)))
         paths = sorted((root / "state").glob("*.json"))
+        if args.seeded:
+            prepare_seeds(hgs, env, root, args.rows)
         with tempfile.TemporaryFile(mode="w+", dir=root) as spool:
-            with scale.counted_worker(hgs, env, root, 240) as (worker, log):
-                watch = scale.Watch(hgs, env, root, 240, private_log=True)
+            with scale.counted_worker(hgs, env, root, 240, prepared=args.seeded) as (worker, log):
+                watch = scale.Watch(hgs, env, root, 240, private_log=True, max_frames=8 if args.desktop_startup else 0)
                 try:
                     if args.preview:
                         preview(hgs, env, watch)
+                    if args.desktop_startup:
+                        desktop_startup(hgs, watch, spool, args.rows)
+                        report("startup_worker", **scale.sample(worker))
+                        watch.close()
+                        return
                     initial(watch, spool, args.rows)
+                    report("startup_worker", **scale.sample(worker))
                     if args.repeat:
                         sustained(watch, worker, log, paths[0], args.repeat)
                     replace(watch, worker, log, paths[:1], force=args.force_rebuild)

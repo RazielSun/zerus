@@ -17,6 +17,7 @@ pub(crate) struct WatchWalk {
     original: WatchCut,
     pub(super) reader: pages::Reader,
     witnesses: std::cell::RefCell<listing::SourceWitnesses>,
+    row_bytes: std::cell::Cell<usize>,
 }
 
 impl WatchWalk {
@@ -93,6 +94,7 @@ impl WatchWalk {
             original,
             reader: pages::Reader::open_watch(store),
             witnesses: Default::default(),
+            row_bytes: Default::default(),
         })
     }
 
@@ -104,8 +106,12 @@ impl WatchWalk {
         pages::Cursor::after_cut(&self.original.cut, source)
     }
 
-    pub(super) fn retain_witnesses(&self, witnesses: listing::SourceWitnesses) -> anyhow::Result<()> {
-        self.witnesses.borrow_mut().extend(witnesses)
+    pub(super) fn retain_page(&self, witnesses: listing::SourceWitnesses, bytes: usize) -> anyhow::Result<()> {
+        let total = self.row_bytes.get().saturating_add(bytes);
+        anyhow::ensure!(total <= 512 << 20, "Indexed watch listing exceeds its 512-MiB bound");
+        self.witnesses.borrow_mut().extend(witnesses)?;
+        self.row_bytes.set(total);
+        Ok(())
     }
 
     pub(crate) fn finish(self, root: &Path) -> anyhow::Result<WatchCut> {
