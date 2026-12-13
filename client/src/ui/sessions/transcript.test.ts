@@ -1418,6 +1418,63 @@ it("keeps a Codex attachment receipt separate when the equal native prompt lacks
   ]);
 });
 
+describe("Codex terminal attachment echoes without a request binding", () => {
+  const receipt = codexTerminalAttachment;
+  const scope = { run_id: receipt.run_id, conversation_id: receipt.conversation_id };
+  const prompt = (raw: string): ActivityEvent => ({
+    type: "UserPromptSubmit", seq: 10, at: receipt.at + 0.5, run_id: scope.run_id, codex_activity_turn: "turn",
+    detail: raw, message_text: raw, message_text_truncated: false,
+  });
+
+  it.each([1, 3])("shows one authored message for %i pasted images on delivery and reopen", count => {
+    const attachments = Array.from({ length: count }, (_, index) => ({
+      ...receipt.attachments[0], index, name: "pasted-image.png", reference: `[Image #${index + 1}]`,
+    }));
+    const detail = attachments.map(file => file.reference).join("  ") + "  Проверь окно";
+    const raw = detail.replace(/\[Image #(\d)\]/g, '$& (Inspect the attached image at "/fixture/attachments/message-A123/0$1-pasted-image.png")');
+    const page = { ...receipt, detail, submitted_text: raw, attachments };
+    const summary = { ...scope, attachment_messages: [page], codex_busy_activity_matches: [] };
+    const event = prompt(raw);
+    const entry = { ...scope, request_id: page.message_id, text: detail, preview: detail, queued_at: receipt.at, attachments };
+    const live = createTranscriptProjection();
+    live.build([], scope, [], [], [], { terminalScope: scope, terminalOnly: [entry] });
+    for (const rows of [
+      live.build([event], summary, [], [], [], { terminalScope: scope, terminalOnly: [entry] }),
+      live.build([event], summary),
+      createTranscriptProjection().build([], { ...summary, message_events: [event] }),
+      buildTranscript([event], summary),
+    ]) {
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ body: detail, receiptHint: "Submitted to terminal", attachments: attachments.map(
+        ({ request_id, index }) => ({ request_id, index, image: true })),
+        codexBusyMatch: { body: raw }, echoBody: undefined });
+    }
+    expect(event.codex_terminal_request_id).toBeUndefined();
+  });
+
+  it("keeps ambiguous, incomplete, unscoped and independently identified prompts separate", () => {
+    const event = prompt(receipt.submitted_text);
+    const build = (events: ActivityEvent[], receipts: ActivityEvent[] = [receipt]) =>
+      createTranscriptProjection().build(events, { ...scope, attachment_messages: receipts });
+    for (const change of [{ run_id: "other" }, { conversation_id: "other" }, { at: 99 }, { at: 103 },
+      { codex_activity_turn: undefined }, { message_text_truncated: true }, { codex_client_id: "native-id" },
+      { codex_terminal_request_id: "78456006-9c7c-4ee9-bab7-893489a3a29b" },
+      { message_text: receipt.submitted_text.replace("message-example", "message-other") }]) {
+      expect(build([{ ...event, ...change }])).toHaveLength(2);
+    }
+    expect(build([event, { ...event, seq: 11 }])).toHaveLength(3);
+    const bound = { ...event, ...scope, seq: 11, codex_terminal_request_id: receipt.message_id };
+    expect(build([event, bound])).toHaveLength(2);
+    const second = "78456006-9c7c-4ee9-bab7-893489a3a29b";
+    const another = { ...receipt, message_id: second, attachments: [{ ...receipt.attachments[0], request_id: second }] };
+    expect(build([event], [receipt, another])).toHaveLength(3);
+    const different = { ...another, submitted_text: receipt.submitted_text.replace("message-example", "message-other") };
+    const rows = build([event, { ...prompt(different.submitted_text), seq: 11 }], [receipt, different]);
+    expect(rows).toHaveLength(2);
+    expect(rows.map(row => (row as ActivityItem).attachments?.[0].request_id)).toEqual([receipt.message_id, second]);
+  });
+});
+
 it("groups a busy Codex match for display without changing the original's delivery or losing a native prompt", () => {
   const scope = { run_id: "run", conversation_id: "conversation" };
   const request = "78456006-9c7c-4ee9-bab7-893489a3a29a";
