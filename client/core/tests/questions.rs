@@ -1321,7 +1321,9 @@ fn every_terminal_offers_the_agents_own_choices_without_preselecting_one() {
         let view = card(&question(raw), &AnswerDraft::default(), &ctx());
         let choices = &view.forms[0].options;
         assert_eq!(choices.len(), 2);
-        assert!(choices.iter().all(|option| option.enabled && !option.checked));
+        assert!(choices
+            .iter()
+            .all(|option| option.enabled && !option.checked));
         assert_eq!(choices[0].label.english(), "Trust and continue");
         assert_eq!(choices[1].label.english(), "Exit");
         assert!(view.submit.visible);
