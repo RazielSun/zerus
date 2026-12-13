@@ -14,7 +14,7 @@ const [now, setNow] = createSignal(NOW);
 const [choice, setChoice] = createSignal("");
 const follow = vi.fn();
 vi.mock("../../store/sessionUsage", () => ({
-  sessionUsage: () => usage(), followSessionUsage: (...args: unknown[]) => follow(...args),
+  footerUsage: () => usage(), followSessionUsage: (...args: unknown[]) => follow(...args),
   startSessionUsage: vi.fn(), stopSessionUsage: vi.fn(), refreshSessionUsage: vi.fn(),
 }));
 vi.mock("../../store/settings", async original => ({
@@ -68,14 +68,14 @@ it("chooses a key with the themed menu, preserves a removed choice and can retur
   expect(menu.textContent).toBe("Study");
   expect(document.activeElement).toBe(menu);
   expect(choice()).toBe(withPlanChoice("", planScope("", "ses_fixture"), "aaaa22223333"));
-  expect(follow).toHaveBeenLastCalledWith({ host: "", name: "test", run_id: "run", plan_key: "aaaa22223333" }, "opencode");
+  expect(follow).toHaveBeenLastCalledWith({ host: "", name: "test", run_id: "run", plan_key: "aaaa22223333" }, "opencode", undefined);
   setUsage({ ...sample, plan_keys: sample.plan_keys!.slice(0, 1) });
   expect(menu.textContent).toBe("Key removed");
   menu.click();
   expect(host.querySelector('[data-value="aaaa22223333"]')?.getAttribute("aria-disabled")).toBe("true");
   chooseDropdown(menu, "");
   expect(host.querySelector(".usage-plan-key")).toBeNull();
-  expect(follow).toHaveBeenLastCalledWith({ host: "", name: "test", run_id: "run" }, "opencode");
+  expect(follow).toHaveBeenLastCalledWith({ host: "", name: "test", run_id: "run" }, "opencode", undefined);
   setUsage({ ...sample, plan_keys: [] });
   expect(host.querySelector(".usage-plan-key")).toBeNull();
 });
