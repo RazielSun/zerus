@@ -43,6 +43,7 @@
   "speech/providerOperation": "",
   "speech/video_mode": false,
   "tasks/onlySession": false,
+  "tasks/reviewBeforeClosing": false,
   "updates/automatic": true,
   "updates/channel": "stable",
   "workspace/activityDetailedOutput": false,

@@ -1085,6 +1085,20 @@ fn oversized_preferences_cannot_make_the_existing_store_unreadable() {
 }
 
 #[test]
+fn new_task_review_preference_survives_restart_until_switched_off() {
+    let scratch = Scratch::new("new-task-review");
+    let path = scratch.0.join("settings.json");
+    let key = "tasks/reviewBeforeClosing";
+    for (before, after) in [(false, true), (true, false)] {
+        let settings = Settings::open(path.clone(), None);
+        assert_eq!(settings.flag(key), before);
+        assert_eq!(settings.set(key, json!(after)).unwrap(), json!(after));
+        assert!(settings.flush_within(FLUSH));
+    }
+    assert!(!Settings::open(path, None).flag(key));
+}
+
+#[test]
 fn task_preferences_cover_existing_switches_but_never_reseed_an_old_handled_key() {
     let scratch = Scratch::new("g3-task-preferences");
     let qt = scratch.0.join("qt.conf");

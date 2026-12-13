@@ -338,8 +338,22 @@
 .tv-assign { max-width: min(100%, 360px); }
 .tk-create { display: grid; flex: 0 1 auto; gap: 8px; max-height: 65%; padding: 10px;
   overflow-y: auto; border: 1px solid var(--z-color-border); background: var(--z-color-card); border-radius: var(--z-radius-xl); }
-.tk-manual { display: flex; align-items: center; gap: 7px; font-size: var(--fs-sm); }
-.tk-manual input { accent-color: var(--z-color-accent); }
+.tk-manual, .tk-manual label { display: flex; align-items: center; gap: 4px; font-size: var(--fs-sm); }
+.tk-manual label { gap: 8px; cursor: pointer; }
+.tk-manual input { appearance: none; flex: none; display: grid; place-content: center; width: 14px; height: 14px;
+  margin: 0; border: 1px solid var(--z-color-muted); border-radius: 4px; background: var(--z-color-field); cursor: inherit; }
+.tk-manual input:checked { background: var(--z-color-accent); border-color: var(--z-color-accent); }
+.tk-manual input:checked::before { content: ""; width: 9px; height: 9px; background: var(--z-color-accent-text);
+  clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0, 43% 62%); }
+.tk-manual input:focus-visible { outline: 2px solid var(--z-color-focus); outline-offset: 2px; }
+.tk-manual input:disabled { opacity: .55; cursor: default; }
+.tk-manual .tk-review-info { width: 20px; height: 20px; padding: 0; color: var(--z-color-muted); }
+.tk-review-hint { position: fixed; z-index: 80; width: min(280px, calc(100vw - 16px)); pointer-events: none;
+  padding: 8px 10px; font-size: var(--fs-sm); line-height: 1.45; color: var(--z-color-text);
+  background: var(--z-color-raised); border: 1px solid var(--z-color-border); border-radius: var(--z-radius-md); box-shadow: var(--z-shadow-popover); }
+.tk-unassigned { display: grid; min-width: 0; }
+.tk-unassigned small { white-space: normal; color: var(--z-color-muted); font-size: var(--fs-xs); }
+.dropdown-trigger .tk-unassigned small { display: none; }
 .tk-choices { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 6px; }
 .tk-create .tk-team { max-width: 100%; }
 @container tasks (width < 340px) {

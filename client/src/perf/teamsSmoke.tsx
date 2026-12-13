@@ -174,7 +174,7 @@ function App() {
             <span class="tk-glyph st-todo" aria-hidden="true" />
             <div class="tk-card-main">
               <div class="tk-card-title">Move the release notes to Monday</div>
-              <div class="tk-meta"><span class="mono tk-id">a01</span><span class="tk-target ell">Any session</span></div>
+              <div class="tk-meta"><span class="mono tk-id">a01</span><span class="tk-target ell">Unassigned</span></div>
             </div>
             <div class="tk-card-acts"><button type="button" class="icon-btn tk-act" aria-label="Task actions" title="Task actions"><Icon name="ellipsis" size={15} /></button></div>
             <div class="menu" style={{ position: "static", "margin-top": "8px" }}>
@@ -188,7 +188,7 @@ function App() {
         <div class="tk-panel"><div class="notice danger team-notice" role="alert"><Icon name="triangle-alert" size={16} /><span>The queue is full. Task 1 waits for the lead.</span></div>
           <article class="tk-card st-backlog" data-task="fixture-refused">
             <span class="tk-glyph st-backlog" aria-hidden="true" />
-            <div class="tk-card-main"><div class="tk-card-title">Fix the flaky upload test</div><div class="tk-meta"><span class="mono tk-id">a02</span><span class="tk-target ell">Any session</span></div></div>
+            <div class="tk-card-main"><div class="tk-card-title">Fix the flaky upload test</div><div class="tk-meta"><span class="mono tk-id">a02</span><span class="tk-target ell">Unassigned</span></div></div>
           </article>
         </div>
       </Section>

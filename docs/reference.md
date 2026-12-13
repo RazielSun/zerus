@@ -6121,7 +6121,7 @@ durable drafts keyed by project and task UUID. Lifecycle controls are separate
 from message submission. The compact executor field distinguishes planned,
 current and last execution. Clicking planned assignment changes only that field.
 Its choices are the main session, a subagent, a new session, searchable existing
-sessions and Any session. Choosing
+sessions and Unassigned. Choosing
 an executor plan stores intent without starting anything. **Start task** for a
 new session opens the standard session dialog; after its explicit launch, delivery
 requires that exact new launch ID, computer, project, and unchanged parent
@@ -6182,10 +6182,17 @@ empty array to remove them. Listings contain file metadata and omit history;
 
 Choose **New task** on the desktop Tasks board. Enter a title and optional
 description, attach or paste files, choose To do or Backlog and select the
-current session or Any session. Use **Create task** or Ctrl+Enter. Enter on
+current session or **Unassigned**. An unassigned task belongs to the project.
+You can assign it later. If you press **Start task** while it is still
+unassigned, the selected session receives it. Creating a task sends nothing.
+Use **Create task** or Ctrl+Enter. Enter on
 the title also creates the card. The local draft keeps the title, description,
 review choice and attachments together. **Cancel** clears the current project's
-unsent new task draft and resets the form choices. Escape hides the form and
+unsent new task draft and resets its routing choices. **Review before closing**
+stays on or off for subsequent new tasks on this computer, including after
+Cancel or restart. Existing drafts and tasks retain their own choice. When
+enabled, a successful report moves the task to In review for your approval.
+Otherwise a successful report closes it automatically. Escape hides the form and
 keeps the draft. If creation was interrupted, **Close** keeps the original
 request available for recovery. The paperclip opens the file picker
 when empty. With files attached, it shows the count and opens previews,
@@ -6607,7 +6614,7 @@ Task Board tab beside Activity. The first filter, **Active**, lists In review be
 In progress, keeping the order within each stage in project, session and
 search results. Individual stage tiles are available for In review, In progress,
 To do, Backlog and Done. The funnel keeps
-this session's tasks and Any session tasks it can take. The gear opens
+this session's tasks and unassigned tasks it can take. The gear opens
 project settings. The stage filters keep labels and counts at narrow widths.
 Cards show a title, one status, reference, attachment count and executor.
 The full report opens in Task View. Escape closes the creation form and
