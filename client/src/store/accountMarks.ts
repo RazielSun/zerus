@@ -53,9 +53,10 @@ export function labelSlot(label: string): number {
   return Math.abs(hash) % 8;
 }
 
+const Segmenter = (Intl as unknown as { Segmenter?: new (locale?: string, options?: { granularity: string }) => { segment(text: string): Iterable<{ segment: string }> } }).Segmenter;
+const segmenter = Segmenter && new Segmenter(undefined, { granularity: "grapheme" });
 function graphemes(text: string): string[] {
-  const Segmenter = (Intl as unknown as { Segmenter?: new (locale?: string, options?: { granularity: string }) => { segment(text: string): Iterable<{ segment: string }> } }).Segmenter;
-  return Segmenter ? Array.from(new Segmenter(undefined, { granularity: "grapheme" }).segment(text), (s) => s.segment) : Array.from(text);
+  return segmenter ? Array.from(segmenter.segment(text), (s) => s.segment) : Array.from(text);
 }
 
 /** The first letter or digit of the label, uppercased; the provider's initial when there is none. */
