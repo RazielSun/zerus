@@ -10,7 +10,7 @@ import { catalog, computerConnected, computerFresh, hasDraftKey, orderedRows } f
 import { machineCards } from "../../store/machines";
 import { archiveMachineChoices, archiveProjectChoices } from "./archive-filters";
 import { defaultProject, grouping, groups } from "../../store/organization";
-import { stateFilter, listedByFilter, type StateFilter, search,machineFilter, projectFilter, accountFilter, folderFilter, expandedChildren, compactRows, selected, selectedKey, subagentOpen } from "../../store/ui";
+import { stateFilter, listedByFilter, type StateFilter, search,machineFilter, projectFilter, accountFilter, folderFilter, expandedChildren, compactRows, compactSection, selected, selectedKey, subagentOpen } from "../../store/ui";
 import { teamCollapsed, teamExpanded } from "../../store/teamCollapse";
 import { favorite } from "../../store/favorites";
 import { compileScopes, scopeCounts } from "./scope-filters";
@@ -182,11 +182,11 @@ const sections = createMemo(() => {
   const plain = !scope.selected && !scope.agentTeams.size;
   if (!scope.independent) return { scope, single: createMemo(() => {
     const flat = plain && Array.from(relations().values()).every(group => group.flat());
-    return groupRows({ ...input, flat });
+    return groupRows({ ...input, flat, compact: compactSection() });
   }) };
   const groups = scope.grouping.headers.map(header => {
     const rows = createMemo(() => groupRows({
-      ...input, flat: plain && relations().get(header.id)?.flat(),
+      ...input, compact: compactSection(), flat: plain && relations().get(header.id)?.flat(),
       grouping: { ...scope.grouping, headers: [header] }, forceHeader: true,
     }));
     const summary = createMemo(() => countBlocks(rows(), part => summarize(part, online)));

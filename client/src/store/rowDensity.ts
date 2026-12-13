@@ -1,5 +1,5 @@
-import { createMemo, createSignal } from "solid-js";
-import { createStore, produce, reconcile } from "solid-js/store";
+import { batch, createMemo, createSignal, onCleanup } from "solid-js";
+import { createStore, produce, reconcile, unwrap } from "solid-js/store";
 
 export const ROW_DENSITY_KEY = "workspace/collapsedSessionRows";
 export const MAX_COMPACT_ROWS = 50_000;
@@ -10,6 +10,10 @@ export interface DensityPort {
   ready: Promise<unknown>;
   save(keys: string[]): Promise<boolean>;
   keys(row: string): Keys | undefined;
+  sectionDensity?: {
+    keys(row: string): Keys | undefined;
+    subscribe(listener: (row: string) => void): () => void;
+  };
 }
 
 /** The existing settings writer stores only fixed-size Qt-compatible hashes.
@@ -41,31 +45,57 @@ export function createRowDensity(port: DensityPort) {
     // write must not become a retry loop driven by reactive rendering.
     }).catch(() => {});
   }
-  function get(row: string): boolean {
-    const override = overrides[row];
-    if (override !== undefined) return override;
-    // With no persisted preferences, reading every live and archived
-    // identity pair would leave subscriptions for the whole catalog.
-    if (cleared() || !saved().size) return false;
-    const keys = port.keys(row);
+  function persisted(row: string, values: Set<string> | undefined, source: Pick<DensityPort, "keys"> = port): boolean {
+    if (!values?.size) return false;
+    const keys = source.keys(row);
     if (!valid(keys)) return false;
-    if (saved().has(keys[0])) return true;
-    if (saved().has(keys[1])) { adopt(keys); return true; }
+    if (values.has(keys[0])) return true;
+    if (values.has(keys[1])) { adopt(keys); return true; }
     return false;
+  }
+  const preferences = () => cleared() ? undefined : saved();
+  const get = (row: string) => overrides[row] ?? persisted(row, preferences());
+
+  // A list section has a single owner and is rebuilt as a unit. Track
+  // its overrides together so missing keys never allocate a Solid node
+  // per session. Release all keys when the section is replaced.
+  const sections = new Set<(row?: string) => void>();
+  function section() {
+    const [track, changed] = createSignal(undefined, { equals: false });
+    const members = new Set<string>();
+    const invalidate = (row?: string) => {
+      if (row === undefined || members.has(row)) changed();
+    };
+    sections.add(invalidate);
+    onCleanup(() => sections.delete(invalidate));
+    track();
+    const values = preferences(), local = unwrap(overrides);
+    const source = values?.size ? port.sectionDensity : undefined;
+    if (source) onCleanup(source.subscribe(invalidate));
+    return (row: string) => {
+      members.add(row);
+      return local[row] ?? persisted(row, values, source);
+    };
+  }
+  function edit(row: string | undefined, write: () => void) {
+    batch(() => {
+      write();
+      for (const invalidate of sections) invalidate(row);
+    });
   }
   function set(row: string, compact: boolean) {
     if (!touched.has(row)) {
       if (touched.size >= MAX_COMPACT_ROWS) return;
       touched.add(row);
     }
-    setOverride(row, compact);
+    edit(row, () => setOverride(row, compact));
     const keys = port.keys(row);
     if (!valid(keys)) return;
     void port.ready.then(() => {
       const values = new Set(saved());
       values.delete(keys[1]);
       if (compact && !values.has(keys[0]) && values.size >= MAX_COMPACT_ROWS) {
-        setOverride(produce((o) => { delete o[row]; }));
+        edit(row, () => setOverride(produce((o) => { delete o[row]; })));
         touched.delete(row);
         return;
       }
@@ -75,11 +105,13 @@ export function createRowDensity(port: DensityPort) {
     }).catch(() => {});
   }
   function expandAll() {
-    setOverride(reconcile({}));
-    touched.clear();
-    setCleared(true);
+    edit(undefined, () => {
+      setOverride(reconcile({}));
+      touched.clear();
+      setCleared(true);
+    });
     void port.ready.then(() => { persist(new Set()); setCleared(false); }).catch(() => {});
   }
   const any = () => Object.values(overrides).some(Boolean) || (!cleared() && saved().size > 0);
-  return { get, set, expandAll, any };
+  return { get, section, set, expandAll, any };
 }

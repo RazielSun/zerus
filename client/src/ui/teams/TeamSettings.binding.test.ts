@@ -21,7 +21,7 @@ vi.mock("../../store/ui", async (original) => {
   return { ...await original<typeof import("../../store/ui")>(), selected: row, page: () => "sessions", detailTab: () => "team", setPage: vi.fn(), setMenu: vi.fn(), menu: () => undefined };
 });
 vi.mock("../../store/taskNavigation", () => ({ openTask: vi.fn() }));
-vi.mock("../../store/catalog", () => ({ agentKind: (agent: string) => agent, catalog: { rows: {}, computers: {}, order: [] }, orderedRows: () => [], computerOffline: () => false }));
+vi.mock("../../store/catalog", () => ({ sectionDensity: undefined, agentKind: (agent: string) => agent, catalog: { rows: {}, computers: {}, order: [] }, orderedRows: () => [], computerOffline: () => false }));
 vi.mock("../../store/machines", () => ({ machineCards: { workstation: { machine_id: "machine-1" } } }));
 vi.mock("../../store/teams", async () => {
   const { createSignal } = await import("solid-js");

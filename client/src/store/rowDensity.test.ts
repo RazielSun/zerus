@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { createComputed, createRoot, createSignal } from "solid-js";
+import { batch, createComputed, createRoot, createSignal } from "solid-js";
 import { createRowDensity, MAX_COMPACT_ROWS } from "./rowDensity";
 
 const exact = "a".repeat(64), fallback = "b".repeat(64), unrelated = "c".repeat(64);
@@ -17,6 +17,29 @@ const density = (backend: ReturnType<typeof port>) => createRoot((dispose) => {
 afterEach(() => { for (const dispose of disposers.splice(0)) dispose(); });
 
 describe("Qt row-density migration", () => {
+  it("tracks only the current section members across replacements and batched edits", () => {
+    const backend = port([], new Promise(() => {}));
+    const rows = density(backend);
+    const [key, setKey] = createSignal("first");
+    const seen: boolean[] = [], other: boolean[] = [];
+    createRoot(dispose => {
+      disposers.push(dispose);
+      createComputed(() => { seen.push(rows.section()(key())); });
+      createComputed(() => { other.push(rows.section()("other")); });
+    });
+    rows.set("first", true);
+    expect(other).toEqual([false]);
+    setKey("second");
+    rows.set("first", false);
+    expect(seen).toEqual([false, true, false]);
+    batch(() => { rows.set("second", true); rows.set("other", true); });
+    expect(seen).toEqual([false, true, false, true]);
+    expect(other).toEqual([false, true]);
+    rows.expandAll();
+    expect(seen.at(-1)).toBe(false);
+    expect(other.at(-1)).toBe(false);
+  });
+
   it("does not read row identities until a saved choice arrives", () => {
     const backend = port([]);
     let lookups = 0;

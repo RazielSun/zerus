@@ -817,6 +817,69 @@ fn repair_to_end(root: &Path) -> repair::Stats {
 
 #[test]
 #[cfg(unix)]
+fn cold_decoding_resumes_in_key_order_across_seed_limits_and_damaged_records() {
+    let root = fixture();
+    let mut expected = std::collections::BTreeMap::new();
+    for n in 0..15 {
+        let name = format!("codex/example/large-{n}");
+        let file = format!("{}.json", storage::label_key(&name));
+        let mut input = record();
+        input["name"] = json!(name);
+        input["recovery_user_text"] = json!("s".repeat(110_000));
+        let mut raw = input.to_string();
+        let broken = n % 7 == 1;
+        if broken {
+            raw.pop();
+        }
+        storage::atomic(&root.path().join(&file), &raw).unwrap();
+        expected.insert(file, (name, broken));
+    }
+    let mut background = None;
+    let mut committed = 0;
+    let mut complete = false;
+    for _ in 0..128 {
+        let step = background_at(root.path(), &mut background).unwrap();
+        assert!(step.bytes <= 16 << 20 && step.seed_bytes <= 512 << 10);
+        assert!(step.entries <= 256 && step.rows <= 128);
+        committed += step.rows;
+        if step.done {
+            complete = step.complete;
+            break;
+        }
+    }
+    assert!(complete);
+    assert_eq!(committed, expected.len());
+    let store = Store::open(root.path()).unwrap();
+    let mut stmt = store
+        .db
+        .prepare("SELECT source,seed FROM sources ORDER BY revision")
+        .unwrap();
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(rows.len(), expected.len());
+    for ((source, seed), (file, (name, broken))) in rows.into_iter().zip(expected) {
+        assert_eq!(source, file);
+        let value = model::display_decode(&Key(source), &seed).unwrap();
+        assert_eq!(value.get("damaged").is_some(), broken);
+        if !broken {
+            assert_eq!(value["record"]["name"], name);
+            assert_eq!(
+                value["record"]["recovery_user_text"]
+                    .as_str()
+                    .unwrap()
+                    .len(),
+                110_000
+            );
+            assert!(value["record"].get("shell_jobs").is_none());
+        }
+    }
+}
+
+#[test]
+#[cfg(unix)]
 fn background_repair_reads_legacy_sources_once_and_never_rewrites_them() {
     let root = fixture();
     let mut originals = Vec::new();

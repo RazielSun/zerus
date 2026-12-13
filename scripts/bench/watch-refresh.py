@@ -118,8 +118,27 @@ def desktop_startup(hgs, watch, spool, size):
         if not hello["value"]["accepted"]:
             raise RuntimeError("Private desktop refused the feed")
 
+        encode_seconds = 0.0
+        receipt_seconds = 0.0
+        longest_receipt = 0.0
+        packets = 0
+
         def forward(frame):
-            fixture.send(process, replies, dict(t="watch", computer="peer", generation=1, frame=frame))
+            nonlocal encode_seconds, receipt_seconds, longest_receipt, packets
+            start = time.monotonic()
+            packet = json.dumps(dict(t="watch", computer="peer", generation=1, frame=frame)) + "\n"
+            sending = time.monotonic()
+            encode_seconds += sending - start
+            process.stdin.write(packet)
+            process.stdin.flush()
+            receipt = replies.get(timeout=5)
+            elapsed = time.monotonic() - sending
+            receipt_seconds += elapsed
+            longest_receipt = max(longest_receipt, elapsed)
+            packets += 1
+            if not (receipt["t"] == "feed_receipt" and receipt["value"]["accepted"]
+                    and receipt["value"]["display_only"] and not receipt["value"]["durable"]):
+                raise RuntimeError("Unexpected desktop feed receipt")
 
         keys = initial(watch, spool, size, forward)
         child, _, output = fixture.relay()
@@ -134,6 +153,8 @@ def desktop_startup(hgs, watch, spool, size):
         if status["catalog_projection"]["stored_rows"] != size or not status["passive_feed"]["sources"][0]["complete"]:
             raise RuntimeError("Desktop did not publish the entire fixture")
         report("desktop_first_page", rows=len(page["items"]), seconds=elapsed, stored_rows=size)
+        report("desktop_forward", packets=packets, python_encode_seconds=encode_seconds,
+               write_through_receipt_seconds=receipt_seconds, longest_receipt_seconds=longest_receipt)
     finally:
         tempfile.tempdir = original
         if not fixture.doCleanups():

@@ -243,6 +243,17 @@ export function questionRoutingOf(value: unknown): { sendToParent: boolean; revi
   return { sendToParent: v.send_to_parent, revision: v.revision, personOff: v.person_off === true };
 }
 
+// Keep absent optional fields out of new store rows. Solid creates a
+// descriptor for every own key on first proxy access. Reconcile adds
+// fields to the same object and removes them again as updates arrive.
+function presentFields<T extends object>(row: T): T {
+  const result = {} as T;
+  for (const key in row) {
+    if (Object.hasOwn(row, key) && row[key] !== undefined) result[key] = row[key];
+  }
+  return result;
+}
+
 /** How long a `replaced` removal waits for the new run of the same name. */
 const REPLACED_MS = 10_000;
 
@@ -404,6 +415,16 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
     return true;
   };
 
+  // List membership already tracks arrivals and removals. For an existing
+  // card, notify its section only if the saved density identity changed.
+  const densityListeners = new Set<(id: string) => void>();
+  const sectionDensity = {
+    keys: (id: string) => unwrap(catalog).rows[id]?.compactKeys,
+    subscribe(listener: (id: string) => void) {
+      densityListeners.add(listener);
+      return () => densityListeners.delete(listener);
+    },
+  };
   const put = (id: string, next: Session, fresh: string[], delta = true) => {
     next.git = git.project(next);
     next.draft = drafted(next);
@@ -411,7 +432,14 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
       const identity = nameKey(next), previous = currentNames.get(identity);
       if (previous?.size === 1) appearedAfter.set(previous.values().next().value!, { id, name: identity });
     }
-    taskTargets.update(unwrap(catalog.rows[id]), next);
+    const previous = unwrap(catalog.rows[id]);
+    taskTargets.update(previous, next);
+    if (previous && densityListeners.size) {
+      const a = previous.compactKeys, b = next.compactKeys;
+      if (a?.length !== b?.length || a?.[0] !== b?.[0] || a?.[1] !== b?.[1]) {
+        for (const listener of densityListeners) listener(id);
+      }
+    }
     forgetCurrent(id, catalog.rows[id]);
     if (next.conversationId) {
       const group = conversations.get(next.conversationId) ?? new Set<string>();
@@ -462,7 +490,7 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
         for (const row of r.rows) {
           const id = rowId(r.computer, row.key);
           keep?.add(id);
-          const next = toSession(r.computer, row.key, row.row, marks);
+          const next = presentFields(toSession(r.computer, row.key, row.row, marks));
           put(id, next, fresh, false);
           upserted.push(next);
           if (successors && next.runId && next.conversationId && !next.archiveId && next.state !== "archived") {
@@ -498,7 +526,7 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
       }
       for (const u of b.upserts) {
         const id = rowId(u.computer, u.key);
-        const next = toSession(u.computer, u.key, u.row, marks);
+        const next = presentFields(toSession(u.computer, u.key, u.row, marks));
         gone.delete(id);
         put(id, next, fresh);
         upserted.push(next);
@@ -625,11 +653,11 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
     return index;
   });
 
-  return { catalog, taskTargets, activityTarget, applyBatch, onReplaced, setDraftKeys, hasDraftKey: (key: string) => drafts.has(key), revision, plainRows, plainComputers, sessionRowId, gitInterests: git.interests };
+  return { catalog, sectionDensity, taskTargets, activityTarget, applyBatch, onReplaced, setDraftKeys, hasDraftKey: (key: string) => drafts.has(key), revision, plainRows, plainComputers, sessionRowId, gitInterests: git.interests };
 }
 
 /** The app's catalog. Tests build their own with `createCatalog`. */
-export const { catalog, taskTargets, activityTarget, revision, applyBatch, onReplaced, setDraftKeys, hasDraftKey, plainRows, plainComputers, sessionRowId, gitInterests } = createCatalog(appMarks, applyMachines);
+export const { catalog, sectionDensity, taskTargets, activityTarget, revision, applyBatch, onReplaced, setDraftKeys, hasDraftKey, plainRows, plainComputers, sessionRowId, gitInterests } = createCatalog(appMarks, applyMachines);
 
 // Membership changes replace order. Existing rows reconcile in place, so
 // consumers still get reactive rows without a signal per array slot and id.

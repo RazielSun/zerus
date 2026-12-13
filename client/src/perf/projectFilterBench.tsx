@@ -5,6 +5,8 @@ import { render } from "solid-js/web";
 import { applyBatch } from "../store/catalog";
 import { applyGrouping } from "../store/organization";
 import { projectListFixture } from "../store/projectListFixture";
+import { ROW_DENSITY_KEY } from "../store/rowDensity";
+import { setSetting, settingsReady } from "../store/settings";
 import { findTaskSession, taskProject } from "../store/taskContext";
 import { setMulti, setProjectFilter, setSelectedKey, setStripMode } from "../store/ui";
 import { emptyBatch, type Batch } from "../types";
@@ -39,7 +41,13 @@ async function run() {
 
   render(() => <SessionList />, document.getElementById("root")!);
   await settle();
-  const { initial, row } = projectListFixture(size, projects);
+  const mixed = import.meta.env.VITE_BENCH_MIXED === "1";
+  const { initial, row } = projectListFixture(size, projects, mixed);
+  if (mixed) {
+    await settingsReady;
+    await setSetting(ROW_DENSITY_KEY, initial.replaces[0].rows.slice(15_000, 15_500)
+      .map(item => item.row.compact_keys![0]), { persist: false });
+  }
   const started = performance.now();
   measure("initial", () => apply(initial));
   await settle();
@@ -60,6 +68,10 @@ async function run() {
   const viewport = check(panel, size);
   if (viewport.mounted !== viewport.visible + 2) throw new Error("Initial viewport built extra rows");
   const before = listRows();
+  if (mixed && (before.filter(r => r.type === "card" && r.compactRow).length !== 500
+      || before.filter(r => r.type === "card" && r.parentKey).length !== 100)) {
+    throw new Error("Missing stored compact rows or resolved parent links");
+  }
   for (let i = 0; i < changes; i++) {
     measure("unchanged", () => apply({ upserts: [row(i)] }));
     measure("working", () => apply({ upserts: [row(i, true)] }));
@@ -129,7 +141,7 @@ async function run() {
   await settle();
   check(strip, size);
   return { harness: "Mounted session list, synthetic project filters", platform: {}, size, projects, changes,
-    viewport, shownMs, summary: shownSummary(), samples };
+    viewport, mixed, shownMs, summary: shownSummary(), samples };
 }
 
 Object.assign(globalThis, { zerusPerf: { run } });
