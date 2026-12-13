@@ -8,10 +8,11 @@ const fs = (await import(/* @vite-ignore */ ["node", "fs"].join(":"))) as {
 it("orders cascade layers before shared component CSS can load ahead of base.css", () => {
   // Vite can emit SessionPicker.css before the entry stylesheet. The first
   // layer declaration wins, even when later sheets declare the full order.
-  const base = fs.readFileSync(new URL("./base.css", import.meta.url), "utf8");
-  const order = (text: string) => text.match(/@layer\s+([^;{]+);/)?.[1].split(",").map(s => s.trim());
-  const beforeImports = html.split(/<link\b[^>]*\bstylesheet\b|<script\b/i, 1)[0];
-  const firstStyle = beforeImports.match(/<style>([\s\S]*?)<\/style>/)?.[1] ?? "";
-  expect(order(base)).toBeDefined();
-  expect(order(firstStyle)).toEqual(order(base));
+  const first = html.match(/<style\b|<link\b[^>]*\bstylesheet\b[^>]*>|<script\b/i);
+  expect(first?.[0]).toContain('href="/layers.css"');
+  const order = (file: string) => fs.readFileSync(new URL(file, import.meta.url), "utf8")
+    .match(/@layer\s+([^;{]+);/)?.[1].split(",").map(s => s.trim());
+  const base = order("./base.css");
+  expect(base).toBeDefined();
+  expect(order("../../../public/layers.css")).toEqual(base);
 });
