@@ -290,6 +290,11 @@ export async function setQuestionRouting(target: Target, sendToParent: boolean, 
   return actionInvoke<Record<string, unknown>>("set_question_routing", { target, sendToParent, expectedRevision });
 }
 
+export async function changeFavorite(target: Target, sessionId: string, favorite: boolean, expectedRevision: number): Promise<number> {
+  if (!inTauri()) throw new Error("Actions need the desktop app.");
+  return actionInvoke<number>("set_session_favorite", { target, sessionId, favorite, expectedRevision });
+}
+
 /** What the person chose for Keep cache warm (core `keep_warm::Choice`). */
 export type KeepWarmChoice = { kind: "off" } | { kind: "hours"; hours: number } | { kind: "always" };
 

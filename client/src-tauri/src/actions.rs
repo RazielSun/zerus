@@ -90,6 +90,7 @@ pub enum Lane {
     Read,
     /// A shared notification change: Qt tracks these apart from `m_pending`.
     Notifications,
+    Favorite,
     /// A Keep cache warm change.
     KeepWarm,
     /// A change of where a child's questions go (zerus-sa9qn.32).
@@ -2141,6 +2142,27 @@ pub async fn set_notifications(
     .await
     .map_err(|error| error.to_string())??;
     Ok(confirmed)
+}
+
+/// A star is a preference on the session host. It cannot change a read mark.
+#[tauri::command]
+pub async fn set_session_favorite(
+    state: State<'_, Actions>,
+    target: Target,
+    session_id: String,
+    favorite: bool,
+    expected_revision: i64,
+) -> Result<i64, String> {
+    if blocked() {
+        return Err(REPLAY_NEEDS_HGS.into());
+    }
+    let _claim = state.claim_lane_checked(&target.computer, &target.name, Lane::Favorite)?;
+    let hgs = default_hgs();
+    tauri::async_runtime::spawn_blocking(move || {
+        zerus_client_core::favorite::change(&hgs, &target, &session_id, favorite, expected_revision)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// Turns Keep cache warm on (1 to 7 hours or always) or off for a session and

@@ -136,6 +136,10 @@ pub struct ViewRow {
     /// session by it as well (`session_selector`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub favorite: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub favorite_revision: Option<i64>,
     /// The session that launched or adopted this one (zerus-sa9qn.2), when the
     /// listing reports a well-formed link. Presentation and attention routing
     /// only; it never authorizes an action.
@@ -1439,6 +1443,8 @@ pub fn row(value: &Value) -> ViewRow {
         conversation_id: some(session.conversation_id),
         session_id: some(text(value, "session_id"))
             .filter(|id| crate::creation::canonical_uuid(id)),
+        favorite: value.get("favorite").and_then(Value::as_bool),
+        favorite_revision: value.get("favorite_revision").and_then(Value::as_i64).filter(|n| *n >= 0),
         parent: ParentLink::from_row(value),
         // Only an explicit host classification quiets a row; an older or
         // unknown host keeps the person's attention (zerus-b5oin).

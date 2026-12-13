@@ -229,7 +229,8 @@ export function sessionMenu(s: Session, inspected?: import("../../types").Detail
     ...(archived ? [] : [{ label: wasFavorite ? tr("Remove from favorites") : tr("Add to favorites"), icon: "star", disabled: !favoriteKey,
       action: () => {
         const current = catalog.rows[s.key];
-        if (favoriteKey && favoriteIdentity(current) === favoriteKey) setFavorite(current, !wasFavorite);
+        if (favoriteKey && favoriteIdentity(current) === favoriteKey && favorite(current) === wasFavorite)
+          void setFavorite(current, !wasFavorite).catch((error) => notify("error", String(error), true));
       } }]),
     { label: compactRows[s.key] ? tr("Expand session row") : tr("Compact session row"), icon: compactRows[s.key] ? "expand-row" : "compact-row", action: () => setRowCompact(s.key, !compactRows[s.key]) },
     { separator: true },

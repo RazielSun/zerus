@@ -157,6 +157,9 @@ export function toSession(computer: ComputerId, key: string, v: ViewRow, marks: 
     runId: optional(v.run_id),
     launchId: optional(v.launch_id),
     sessionId: optional(v.session_id),
+    sharedFavorite: typeof v.favorite === "boolean" && typeof v.favorite_revision === "number"
+      && Number.isSafeInteger(v.favorite_revision) && v.favorite_revision >= 0
+      ? { on: v.favorite, revision: v.favorite_revision } : undefined,
     nativeReadiness,
     parent: v.parent ?? undefined,
     quiet: !!v.quiet,

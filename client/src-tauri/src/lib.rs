@@ -1789,6 +1789,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         action_delay::action_delay_wait,
         action_delay::action_delay_cancel,
         actions::set_notifications,
+        actions::set_session_favorite,
         actions::set_keep_warm,
         actions::set_question_routing,
         actions::set_parent,
