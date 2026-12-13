@@ -6184,7 +6184,10 @@ Choose **New task** on the desktop Tasks board. Enter a title and optional
 description, attach or paste files, choose To do or Backlog and select the
 current session or Any session. Use **Create task** or Ctrl+Enter. Enter on
 the title also creates the card. The local draft keeps the title, description,
-review choice and attachments together. The paperclip opens the file picker
+review choice and attachments together. **Cancel** clears the current project's
+unsent new task draft and resets the form choices. Escape hides the form and
+keeps the draft. If creation was interrupted, **Close** keeps the original
+request available for recovery. The paperclip opens the file picker
 when empty. With files attached, it shows the count and opens previews,
 with controls to open, add or remove files. Pasting an image in the
 description keeps the caret after its reference. Choosing a team uses its own title

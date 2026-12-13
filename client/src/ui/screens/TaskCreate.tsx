@@ -134,6 +134,17 @@ export default function TaskCreate(props: { project?: string; scope: string; bac
     description.setSelectionRange(caret, caret);
   };
   const hide = () => { setCreating(false); void newCard.flush().catch(() => {}); };
+  const closeOnly = () => !view() || view()?.blocked || view()?.read_only || view()?.recovery;
+  const cancel = async () => {
+    if (newCard.opening() || newCard.busy()) return;
+    if (closeOnly()) { hide(); return; }
+    const draft = handle();
+    setRefusal("");
+    if (!await newCard.discard() || handle() !== draft) return;
+    setCreating(false);
+    setTeam(""); setPageTeam(undefined);
+    setBacklog(props.backlog); setUnassigned(false);
+  };
   return <><div class="tk-head">
     <span class="tk-scope ell" title={props.scope}>{props.scope}</span>
     <button class="btn small primary add" aria-label={tr("New task")} title={tr("New task")} disabled={!props.project || !props.accessible} aria-expanded={creating()}
@@ -149,7 +160,7 @@ export default function TaskCreate(props: { project?: string; scope: string; bac
       onDrop={e => { if (!team() && !locked()) void newCard.attach(e); }}>
     <TextInput ref={field} class="field tk-newtitle" maxlength={512} placeholder={tr("Task title")} aria-label={tr("New task title")} data-shortcut-context="none" value={view()?.text ?? ""} disabled={!!view()?.blocked} readOnly={newCard.opening() || newCard.busy() || view()?.read_only}
       onInput={(e) => newCard.edit(e.currentTarget.value, e.currentTarget.selectionEnd ?? 0, e.currentTarget.selectionStart ?? 0)} onBlur={() => void newCard.flush().catch(() => {})}
-      onKeyDown={(e) => { if (e.isComposing) return; if (e.key === "Enter") { e.preventDefault(); void submit(); } else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setCreating(false); void newCard.flush().catch(() => {}); } }} />
+      onKeyDown={(e) => { if (e.isComposing) return; if (e.key === "Enter") { e.preventDefault(); void submit(); } }} />
     <Show when={!team() && !reserved()}>
       <TextArea ref={description} historyKey={handle()} class="field" rows={3} data-shortcut-context="none"
         aria-label={tr("Task description")} placeholder={tr("Describe the task…")} value={view()?.description ?? ""}
@@ -183,7 +194,8 @@ export default function TaskCreate(props: { project?: string; scope: string; bac
           pick={() => void newCard.pick()} remove={index => void newCard.remove(index)} />
       </Show>
       <span class="grow" />
-      <button class="btn small ghost" onClick={hide}>{tr("Cancel")}</button>
+      <button class="btn small ghost" disabled={newCard.opening() || newCard.busy()} onClick={() => void cancel()}>
+        {closeOnly() ? tr("Close") : tr("Cancel")}</button>
       <button class="btn small primary" disabled={newCard.locked() || !view()?.text.trim() && !view()?.recovery} onClick={() => void submit()}>
         {view()?.recovery ? tr("Recover task") : tr("Create task")}</button>
     </div>
