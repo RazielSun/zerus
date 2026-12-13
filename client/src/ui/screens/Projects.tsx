@@ -67,6 +67,12 @@ function ProjectName(props: { project: Project; enabled: boolean; describedBy?: 
     }} />;
 }
 
+// dialog.close() posts a native close event even on unmount. An old dialog
+// must never dismiss a newer prompt sharing the same signal.
+function closeCurrent<T>(current: () => T | undefined, target: T, close: () => void) {
+  return () => { if (current() === target) close(); };
+}
+
 interface Removal {
   project: string;
   name: string;
@@ -467,18 +473,19 @@ export function ProjectsScreen() {
       </main>
       <Show when={removal()} keyed>{target => (
         <RemoveFolderDialog target={target} enabled={folderEdits.enabled(target.project, target.folder)}
-          close={() => setRemoval(undefined)} remove={() => {
+          close={closeCurrent(removal, target, () => setRemoval(undefined))} remove={() => {
             setRemoval(undefined);
             void folderEdits.remove(target.project, target.folder);
           }} />
       )}</Show>
-      <Suspense><Show when={swarmOrigin()} keyed>{(origin) => <ProjectSwarmDialog projects={view().projects} connect={origin.connect} preferred={origin.preferred} origin={origin.element} close={() => setSwarmOrigin(undefined)} />}</Show></Suspense>
-      <Suspense><Show when={overviewOrigin()} keyed>{(origin) => <WorktreeOverviewDialog projects={view().projects} all={allSwarm()} origin={origin} close={() => setOverviewOrigin(undefined)} />}</Show></Suspense>
-      <Suspense><Show when={cloneOrigin()} keyed>{(origin) => <ProjectCloneDialog project={project()?.id ?? "ungrouped"} preferred={selected()?.machine} projects={view().projects} origin={origin} close={() => setCloneOrigin(undefined)} placed={(project, folder) => {setQuery(""); setSelectedProject(project); setSelectedFolder(folder);}} />}</Show></Suspense>
-      <Suspense><Show when={folderEdits.prompt()} keyed>{(prompt) => <ProjectFolderDialog prompt={prompt} busy={folderEdits.busy()} folders={view().projects.find((p) => p.id === prompt.project)?.folders ?? []} close={folderEdits.close} save={(place, path, name) => { void folderEdits.save(place, path, name); }} />}</Show></Suspense>
-      <Show when={colorProject()}>{(p) => <ProjectColorDialog project={p().project} origin={p().origin} close={() => setColorProject(undefined)} />}</Show>
+      <Suspense><Show when={swarmOrigin()} keyed>{(origin) => <ProjectSwarmDialog projects={view().projects} connect={origin.connect} preferred={origin.preferred} origin={origin.element} close={closeCurrent(swarmOrigin, origin, () => setSwarmOrigin(undefined))} />}</Show></Suspense>
+      <Suspense><Show when={overviewOrigin()} keyed>{(origin) => <WorktreeOverviewDialog projects={view().projects} all={allSwarm()} origin={origin} close={closeCurrent(overviewOrigin, origin, () => setOverviewOrigin(undefined))} />}</Show></Suspense>
+      <Suspense><Show when={cloneOrigin()} keyed>{(origin) => <ProjectCloneDialog project={project()?.id ?? "ungrouped"} preferred={selected()?.machine} projects={view().projects} origin={origin} close={closeCurrent(cloneOrigin, origin, () => setCloneOrigin(undefined))} placed={(project, folder) => {setQuery(""); setSelectedProject(project); setSelectedFolder(folder);}} />}</Show></Suspense>
+      <Suspense><Show when={folderEdits.prompt()} keyed>{(prompt) => <ProjectFolderDialog prompt={prompt} busy={folderEdits.busy()} folders={view().projects.find((p) => p.id === prompt.project)?.folders ?? []} close={closeCurrent(folderEdits.prompt, prompt, folderEdits.close)} save={(place, path, name) => { void folderEdits.save(place, path, name); }} />}</Show></Suspense>
+      <Show when={colorProject()} keyed>{color => <ProjectColorDialog project={color.project} origin={color.origin}
+        close={closeCurrent(colorProject, color, () => setColorProject(undefined))} />}</Show>
       <Show when={edits.prompt()} keyed>{(prompt) => <ProjectCatalogDialog prompt={prompt} enabled={edits.enabled()}
-        close={edits.close} create={(name) => { void edits.submitNew(name); }} remove={(destination) => { void edits.confirmDelete(destination); }} />}</Show>
+        close={closeCurrent(edits.prompt, prompt, edits.close)} create={(name) => { void edits.submitNew(name); }} remove={(destination) => { void edits.confirmDelete(destination); }} />}</Show>
     </div>
   );
 }

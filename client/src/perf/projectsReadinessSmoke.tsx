@@ -57,6 +57,16 @@ async function run() {
     check(!status() && document.querySelector(".proj-swarm > span")?.textContent === "2 synthetic projects", "ready status keeps the original project summary without a stale reason");
     check(targets().every((target) => !target.hasAttribute("aria-describedby")), "ready controls retain no stale readiness description");
     check(!name().readOnly && !defaultProject().disabled && !button("New project…").disabled && !button("Delete project…").disabled, "ready controls preserve their normal enablement");
+    button("New project…").click();
+    const previous = document.querySelector<HTMLDialogElement>("dialog[open]")!;
+    button("Cancel").click();
+    button("Delete project…").click();
+    // A native close event may still be queued after the old dialog unmounts.
+    previous.dispatchEvent(new Event("close"));
+    await frame();
+    check(!!document.querySelector("dialog[open] #delete-project-target") && document.activeElement?.textContent === "Cancel",
+      "a late close from New project cannot dismiss a new delete review");
+    document.querySelector<HTMLButtonElement>("dialog[open] [data-initial]")?.click();
     const filter = (value: string) => {
       const field = document.querySelector<HTMLInputElement>(".catalog-search input")!;
       field.focus(); field.value = value; field.dispatchEvent(new InputEvent("input", { bubbles: true }));
@@ -90,7 +100,7 @@ async function run() {
     // Remove every hover title so AT-SPI must use the programmatic association.
     document.querySelectorAll(".projects [title]").forEach((element) => element.removeAttribute("title"));
     check(calls.every((command) => allowed.has(command)), "status transitions submit no metadata mutation");
-    report({ failures, accessibility_descriptions: ["New project…", "Delete project…", "Default for sessions started outside Zerus"].map((name) => ({ name, description: reason })), cases: ["live readiness reason", "fallback and updated reasons", "ready clears descriptions", "unchanged guarded actions", "native descriptions without titles"] });
+    report({ failures, accessibility_descriptions: ["New project…", "Delete project…", "Default for sessions started outside Zerus"].map((name) => ({ name, description: reason })), cases: ["late close isolation", "live readiness reason", "fallback and updated reasons", "ready clears descriptions", "unchanged guarded actions", "native descriptions without titles"] });
   } catch (error) { dispose(); throw error; }
 }
 void run().catch((error) => report({ failures: [String(error)] }));
