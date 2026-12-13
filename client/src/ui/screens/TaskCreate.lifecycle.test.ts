@@ -15,7 +15,10 @@ vi.mock("../../bridge", async (original) => ({
   ...await original<typeof import("../../bridge")>(), taskFormOpen: f.open, taskFormFiles: f.files, clipboardImage: f.image, taskFormEdit: f.edit, taskFormSubmit: f.submit, taskFormCancel: f.cancel,
 }));
 vi.mock("../../store/actions", () => ({ notify: f.notify }));
-vi.mock("../../store/ui", () => ({ selected: () => undefined }));
+vi.mock("../../store/ui", () => ({ selected: () => ({
+  key: "example", name: "codex/example/current", tracked: true, state: "running",
+  computer: "local", runId: "current", catalogKey: "run:current",
+}) }));
 vi.mock("../../store/organization", () => ({ groupOf: () => "example-project" }));
 vi.mock("../../store/taskNavigation", () => ({ requestTaskDescription: vi.fn(), openTask: vi.fn() }));
 vi.mock("../../store/taskBoard", () => ({ sendToTeam: vi.fn(), writingTask: () => undefined }));
@@ -33,6 +36,7 @@ vi.mock("../../store/teams", () => ({ teams: {
 import { requestTeamTask } from "../../store/teamTaskIntake";
 import TaskCreate from "./TaskCreate";
 import { newCard } from "../../store/taskForms";
+import { flag, setSetting } from "../../store/settings";
 import { teamTaskCreation, setTeamTaskCreation } from "../../store/taskCreation";
 import { teamView } from "../teams/fixtures";
 
@@ -50,6 +54,7 @@ function mount() {
   return host;
 }
 beforeEach(async () => {
+  await setSetting("tasks/reviewBeforeClosing", false);
   newCard.follow(); await tick();
   f.cancel.mockReset();
   f.open.mockReset(); f.files.mockReset(); f.image.mockReset(); f.edit.mockReset(); f.submit.mockReset(); f.notify.mockReset(); f.inspector.mockClear(); setTeamTaskCreation(undefined);
@@ -60,6 +65,99 @@ afterEach(async () => {
 });
 const enter = (host: HTMLElement) => host.querySelector("input.tk-newtitle")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
 const cancelButton = (host: HTMLElement) => host.querySelector<HTMLButtonElement>(".tk-create-actions .ghost")!;
+
+it("offers an unassigned task alongside the current session without pinning a target", async () => {
+  f.open.mockResolvedValueOnce(view(79));
+  f.submit.mockResolvedValueOnce(view(79, { text: "", saved: true }));
+  const host = mount(); await tick();
+  const choice = host.querySelector<HTMLButtonElement>('[aria-label="Task executor"]')!;
+  expect(choice.textContent).toContain("codex/example/current");
+  choice.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  expect(choice.textContent).toContain("Unassigned");
+  enter(host); await tick();
+  expect(f.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    target: null, catalog_key: null, session_id: null, recover: false,
+  }));
+});
+
+it("remembers review after creation, Cancel and remount until explicitly switched off", async () => {
+  const empty = { text: "", description: "", manual: false };
+  let card = view(75, empty);
+  f.open.mockResolvedValueOnce(card);
+  f.edit.mockImplementation(async (_kind, input) => card = { ...card, ...input });
+  f.submit.mockImplementation(async ({ handle, rev }) => card = view(handle, { ...empty, rev: rev + 1 }));
+  f.cancel.mockImplementation(async (_kind, _handle, rev) => card = view(75, { ...empty, rev: rev + 1 }));
+  let host = mount(); await tick();
+  const open = () => host.querySelector<HTMLButtonElement>(".tk-head .add")!.click();
+  const checkbox = () => host.querySelector<HTMLInputElement>(".tk-manual input")!;
+  const type = () => {
+    const title = host.querySelector<HTMLInputElement>(".tk-newtitle")!;
+    title.value = "Test";
+    title.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  open(); await tick();
+  expect(checkbox().checked).toBe(false);
+  checkbox().click(); await tick();
+  expect(flag("tasks/reviewBeforeClosing")).toBe(true);
+  expect(f.edit).not.toHaveBeenCalled();
+  type(); enter(host); await tick();
+  expect(f.edit).toHaveBeenLastCalledWith("new_card", expect.objectContaining({ manual: true }));
+  open(); await tick();
+  expect(checkbox().checked).toBe(true);
+  type(); cancelButton(host).click(); await tick();
+  dispose!(); await tick();
+  f.open.mockResolvedValueOnce(card = view(76, empty));
+  host = mount(); await tick();
+  expect(host.querySelector(".tk-create")).toBeNull();
+  open(); await tick();
+  expect(checkbox().checked).toBe(true);
+  checkbox().click(); await tick();
+  expect(flag("tasks/reviewBeforeClosing")).toBe(false);
+  type(); enter(host); await tick();
+  expect(f.edit).toHaveBeenLastCalledWith("new_card", expect.objectContaining({ manual: false }));
+  open(); await tick();
+  expect(checkbox().checked).toBe(false);
+});
+
+it("keeps a restored draft's own choice and applies the default to a files-first draft", async () => {
+  await setSetting("tasks/reviewBeforeClosing", true);
+  f.open.mockResolvedValueOnce(view(77, { manual: false }));
+  f.cancel.mockResolvedValueOnce(view(77, { text: "", rev: 2 }));
+  const host = mount(); await tick();
+  const checkbox = () => host.querySelector<HTMLInputElement>(".tk-manual input")!;
+  expect(checkbox().checked).toBe(false);
+  expect(f.edit).not.toHaveBeenCalled();
+  cancelButton(host).click(); await tick();
+  host.querySelector<HTMLButtonElement>(".tk-head .add")!.click(); await tick();
+  expect(checkbox().checked).toBe(true);
+  const file = view(77, { text: "", rev: 3, description: "[File #1]", files: [
+    { name: "proof.txt", mime: "text/plain", path: "", bytes: 42, thumbnail: false, reference: "[File #1]" },
+  ] });
+  f.files.mockResolvedValueOnce(file);
+  f.edit.mockImplementationOnce(async (_kind, input) => ({ ...file, ...input }));
+  host.querySelector<HTMLButtonElement>(".cmp-attachments")!.click();
+  await newCard.flushForExit(); await tick();
+  expect(f.edit).toHaveBeenCalledExactlyOnceWith("new_card", expect.objectContaining({ manual: true, description: "[File #1]" }));
+  await setSetting("tasks/reviewBeforeClosing", false);
+  expect(checkbox().checked).toBe(true);
+  expect(newCard.view()?.manual).toBe(true);
+});
+
+it("explains review on hover and keyboard focus without toggling or dismissing the form", async () => {
+  f.open.mockResolvedValueOnce(view(78));
+  const host = mount(); await tick();
+  const info = host.querySelector<HTMLButtonElement>(".tk-review-info")!;
+  info.dispatchEvent(new MouseEvent("mouseenter"));
+  expect(document.querySelector('[role="tooltip"]')?.textContent).toContain("In review");
+  info.dispatchEvent(new MouseEvent("mouseleave"));
+  expect(document.querySelector('[role="tooltip"]')).toBeNull();
+  info.focus();
+  expect(document.querySelector('[role="tooltip"]')?.id).toBe(info.getAttribute("aria-describedby"));
+  info.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  expect(document.querySelector('[role="tooltip"]')).toBeNull();
+  expect(host.querySelector<HTMLInputElement>(".tk-manual input")!.checked).toBe(false);
+  expect(f.edit).not.toHaveBeenCalled();
+});
 
 it("Cancel clears a restored draft including the last edit and files before New task reopens", async () => {
   const card = view(70, { description: "See [File #1]", manual: true, files: [

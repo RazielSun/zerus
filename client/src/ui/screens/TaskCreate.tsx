@@ -1,4 +1,5 @@
 import { TaskAttachments } from "./TaskAttachments";
+import { TaskReviewChoice } from "./TaskReviewChoice";
 import { taskTeamChoices } from "../teams/task-choices";
 import { TextInput, TextArea } from "../lib/TextField";
 import { Show, createEffect, createMemo, createSignal, on, onCleanup, type JSX } from "solid-js";
@@ -11,11 +12,15 @@ import { tr } from "../../i18n";
 import { Dropdown } from "../lib/Dropdown";
 import { roleLabel, TeamChip } from "../teams/TeamChips";
 import { teams } from "../../store/teams";
+import { flag, setSetting } from "../../store/settings";
+import { notify } from "../../store/actions";
 import { teamTaskCreation, setTeamTaskCreation, type TeamTaskSource } from "../../store/taskCreation";
 
 /** New task form; Escape retains its private per-project draft. */
 export default function TaskCreate(props: { project?: string; scope: string; backlog: boolean; accessible: boolean; children: JSX.Element }) {
   const [creating, setCreating] = createSignal(false);
+  const [draftReview, setDraftReview] = createSignal<boolean>();
+  const review = () => draftReview() ?? flag("tasks/reviewBeforeClosing");
   /** The team chosen in this form, for this project only. */
   const [team, setTeam] = createSignal("");
   const [pageTeam, setPageTeam] = createSignal<TeamTaskSource>();
@@ -87,7 +92,11 @@ export default function TaskCreate(props: { project?: string; scope: string; bac
   // A new view is published on every keystroke and autosave. Only opening
   // a form or loading a different draft may move focus to its title.
   const handle = createMemo(() => view()?.handle);
-  createEffect(on(handle, () => { if (view()?.text || hasDetails() || view()?.recovery) setCreating(true); }));
+  createEffect(on(handle, () => {
+    const restored = view()?.text || hasDetails() || view()?.recovery;
+    setDraftReview(restored ? !!view()?.manual : undefined);
+    if (restored) setCreating(true);
+  }));
   createEffect(on([creating, handle], ([shown, draft]) => {
     if (shown && draft != null) queueMicrotask(() => {
       if (creating() && handle() === draft && document.activeElement !== description) field?.focus();
@@ -109,7 +118,8 @@ export default function TaskCreate(props: { project?: string; scope: string; bac
     if (await (route ? createCard(project, false, selected(), chosen, route) : createCard(project, chosen ? false : backlog(), unassigned() ? undefined : selected(), chosen || undefined))) {
       // The answer settles this submit only: its project's card, and the team
       // choice it sent, never one the person made meanwhile.
-      setCreating(false); if (team() === chosen) { setTeam(""); setPageTeam(undefined); }
+      setCreating(false); setDraftReview(undefined);
+      if (team() === chosen) { setTeam(""); setPageTeam(undefined); }
       const done = newCard.view();
       const id = done?.project === project ? done.created : undefined, refused = done?.not_queued;
       if (id && refused && refused.task === id && (!chosen || refused.team === chosen)) recovery.show({ project, task: id, team: refused.team, name: refused.team === chosen ? name : teamChoices().find((candidate) => candidate.id === refused.team)?.label ?? refused.team, reason: refused.reason, code: refused.code ?? "" });
@@ -117,10 +127,20 @@ export default function TaskCreate(props: { project?: string; scope: string; bac
     }
   };
   const locked = () => newCard.locked() || !!view()?.read_only;
-  const change = (description: string, manual: boolean) => {
+  const change = (description: string) => {
     const card = view();
-    if (card && !locked()) newCard.edit(card.text, card.position, card.anchor, { description, manual });
+    if (card && !locked()) newCard.edit(card.text, card.position, card.anchor, { description, manual: review() });
   };
+  // An attachment can be the first edit. Apply the choice once there is
+  // content, without turning a remembered preference into an empty draft.
+  createEffect(() => {
+    const card = view();
+    if (!creating() || !card || locked() || team() || card.recovery) return;
+    if (!card.text && !hasDetails()) return;
+    // A settings update from another window applies to the next task.
+    if (draftReview() === undefined) setDraftReview(review());
+    if (!!card.manual !== review()) change(card.description ?? "");
+  });
   const paste = async (e: ClipboardEvent) => {
     if (team() || locked()) return;
     const target = e.target instanceof HTMLTextAreaElement ? e.target : undefined;
@@ -142,6 +162,7 @@ export default function TaskCreate(props: { project?: string; scope: string; bac
     setRefusal("");
     if (!await newCard.discard() || handle() !== draft) return;
     setCreating(false);
+    setDraftReview(undefined);
     setTeam(""); setPageTeam(undefined);
     setBacklog(props.backlog); setUnassigned(false);
   };
@@ -159,21 +180,28 @@ export default function TaskCreate(props: { project?: string; scope: string; bac
       onDragOver={e => { if (!team() && e.dataTransfer?.types.includes("Files")) e.preventDefault(); }}
       onDrop={e => { if (!team() && !locked()) void newCard.attach(e); }}>
     <TextInput ref={field} class="field tk-newtitle" maxlength={512} placeholder={tr("Task title")} aria-label={tr("New task title")} data-shortcut-context="none" value={view()?.text ?? ""} disabled={!!view()?.blocked} readOnly={newCard.opening() || newCard.busy() || view()?.read_only}
-      onInput={(e) => newCard.edit(e.currentTarget.value, e.currentTarget.selectionEnd ?? 0, e.currentTarget.selectionStart ?? 0)} onBlur={() => void newCard.flush().catch(() => {})}
+      onInput={(e) => newCard.edit(e.currentTarget.value, e.currentTarget.selectionEnd ?? 0, e.currentTarget.selectionStart ?? 0, { manual: !team() && review() })} onBlur={() => void newCard.flush().catch(() => {})}
       onKeyDown={(e) => { if (e.isComposing) return; if (e.key === "Enter") { e.preventDefault(); void submit(); } }} />
     <Show when={!team() && !reserved()}>
       <TextArea ref={description} historyKey={handle()} class="field" rows={3} data-shortcut-context="none"
         aria-label={tr("Task description")} placeholder={tr("Describe the task…")} value={view()?.description ?? ""}
-        readOnly={locked()} onInput={e => change(e.currentTarget.value, !!view()?.manual)} />
+        readOnly={locked()} onInput={e => change(e.currentTarget.value)} />
       <div class="tk-choices">
         <Dropdown aria-label={tr("Task stage")} disabled={locked()} value={backlog() ? "backlog" : "todo"}
           options={[{ value: "todo", label: tr("To do") }, { value: "backlog", label: tr("Backlog") }]} onChange={v => setBacklog(v === "backlog")} />
         <Dropdown aria-label={tr("Task executor")} disabled={locked()} value={unassigned() || !selected() ? "any" : "current"}
-          options={[...(selected() ? [{ value: "current", label: selected()!.name }] : []), { value: "any", label: tr("Any session") }]}
+          options={[...(selected() ? [{ value: "current", label: selected()!.name }] : []), {
+            value: "any", textValue: tr("Unassigned"), label: () => <span class="tk-unassigned">{tr("Unassigned")}
+              <small>{tr("Assign later or start with the selected session.")}</small></span>,
+          }]}
           onChange={v => setUnassigned(v === "any")} />
       </div>
-      <label class="tk-manual"><input type="checkbox" checked={!!view()?.manual} disabled={locked()} onChange={e => change(view()?.description ?? "", e.currentTarget.checked)} />
-        {tr("Require my review before closing")}</label>
+      <TaskReviewChoice checked={review()} disabled={locked()} onChange={value => {
+        setDraftReview(value);
+        void setSetting("tasks/reviewBeforeClosing", value).then(saved => {
+          if (!saved) notify("error", tr("Could not save the review preference for future tasks."));
+        });
+      }} />
     </Show>
     <Show when={creating() && reserved() !== undefined && reserved()}>
       <Dropdown class="field tk-team" aria-label={tr("Team")} title={tr("The reserved card keeps its team")} disabled

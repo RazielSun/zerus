@@ -6,6 +6,7 @@ import { taskDetails } from "../../store/taskDetails";
 import { writingTask } from "../../store/taskBoard";
 import { TextInput } from "../lib/TextField";
 import type { Task } from "./tasks-ui";
+import { TaskReviewChoice } from "./TaskReviewChoice";
 
 type Reviewer = "person" | "technical" | "unspecified";
 type Draft = { revision: string; owner: Reviewer; criterion: string };
@@ -88,11 +89,8 @@ export function TaskCompletion(props: { project: string; task: Task; stale: bool
     finally { setSaving(false); taskDetails.refresh(); }
   };
   return <Show when={props.task.reviewAssignment?.owner !== "technical"}>
-    <label class="tk-manual">
-      <input type="checkbox" disabled={locked()} checked={props.task.reviewAssignment?.owner === "person"}
-        onChange={e => { e.currentTarget.checked = !!props.task.reviewAssignment; void toggle(); }} />
-      {tr("Require my review before closing")}
-    </label>
+    <TaskReviewChoice disabled={locked()} checked={props.task.reviewAssignment?.owner === "person"}
+      onChange={() => void toggle()} />
     <Show when={failed()}><p role="alert">{tr("Could not change the review setting. Refresh the task and try again.")}</p></Show>
   </Show>;
 }
