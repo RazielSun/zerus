@@ -442,6 +442,9 @@ The CI CLI jobs run one Python integration process per runner vCPU
 (4 on Ubuntu, 3 on macOS). Each can also start private terminals, CLI
 processes and background indexers. The Linux job has 105 minutes including
 native contracts. The macOS integration and release job has 75 minutes.
+Both full Arch package checks have 105 minutes. A cold [package build](https://github.com/ufna/zerus/actions/runs/49085869808/job/150991118601)
+reached the old 75-minute limit after passing the Tauri tests.
+
 The retired Qt desktop jobs and their shard/sampler tools are no longer part of
 CI. Historical Qt artifacts stay immutable; use the maintained `client-native-*`
 jobs and the platform package jobs for new desktop source qualification.
