@@ -542,6 +542,42 @@ it.each(["en", "ru"] as const)("shows complete queued text in Activity and the i
   }
 });
 
+it("offers context choices on the queued row without replacing its body or consuming the editor", async () => {
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(400);
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
+  onTestFinished(() => { height.mockRestore(); width.mockRestore(); });
+  const row = fixtureRow("Cold queue");
+  const queued = { request_id: uuid(98949), run_id: row.run_id!, conversation_id: row.conversation_id!,
+    state: "waiting" as const, queued_at: 100, text: "First queued message", preview: "First queued message", attachments: [] };
+  const initial = { ...sessionComposer(row), available: true, offers_outbox: true, text: "A new draft", waiting_in_zerus: [queued] };
+  vi.mocked(bridge.composerOpen).mockImplementation(async session => session?.name === row.name ? initial : null);
+  await open(row);
+  const body = () => host.querySelector(".act-outbox .act-body");
+  await vi.waitFor(() => expect(body()?.textContent).toContain(queued.preview));
+  const original = body();
+  const ready: ComposerView = { ...initial, cold_queue: {
+    token: 87, request_id: queued.request_id, prompt: { title: "Cold cache", text: "Choose", informative: "", choices: [
+      { action: "send", label: "Send with full context", enabled: true, tooltip: "" },
+      { action: "compact", label: "Compact and continue", enabled: true, tooltip: "" },
+      { action: "clear", label: "Clear context", enabled: true, tooltip: "" },
+    ] },
+  } };
+  receive({ ...emptyBatch(), composer: ready });
+  const dialog = () => host.querySelector("#composer-dlg-title")?.closest("dialog");
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain(queued.preview));
+  expect([...dialog()!.querySelectorAll("button")].map(b => b.textContent))
+    .toEqual(["Send with full context", "Compact and continue", "Clear context", "Cancel"]);
+  dialog()!.querySelector<HTMLButtonElement>("[data-initial]")!.click();
+  receive({ ...emptyBatch(), composer: ready });
+  expect(dialog()).toBeUndefined();
+  host.querySelector<HTMLButtonElement>(".act-outbox .act-cold-queue")!.click();
+  expect(dialog()?.textContent).toContain(queued.preview);
+  expect(body()).toBe(original);
+  expect(host.querySelector<HTMLTextAreaElement>(".cmp-editor")!.value).toBe("A new draft");
+  receive({ ...emptyBatch(), composer: initial });
+  expect(dialog()).toBeUndefined();
+});
+
 it("keeps Send steady while the earlier queued message has a delivery reservation", async () => {
   const row = fixtureRow("Queue delivery in progress");
   const queued = { request_id: uuid(98950), run_id: row.run_id!, conversation_id: row.conversation_id!,

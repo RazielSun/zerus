@@ -1026,6 +1026,55 @@ fn cold(details: &mut Value) {
 }
 
 #[test]
+fn local_claude_mode_choice_does_not_authorize_a_cold_continuation() {
+    let hash = "a".repeat(64);
+    let mut mode = ask(&format!("claude-permissions:{hash}"), false, 1.);
+    mode["question_hash"] = json!(hash);
+    mode["source"] = json!("claude_permission_mode");
+    mode["tool_call_id"] = json!("claude_permission_mode");
+    mode["answer_transport"] = json!("claude_tui");
+    mode["questions"] = json!([{"id":"permission_mode","question":"Make auto mode your default permission mode?",
+        "options":[{"id":"mode_0","label":"Yes"},{"id":"mode_1","label":"No, keep bypass permissions"}]}]);
+    let mut d = details(vec![mode.clone()]);
+    cold(&mut d);
+    let q = question(mode.clone());
+    assert!(cold_answer(&d, &q, 100.).is_none());
+    let check = Recheck {
+        pinned: &consent_identity(&mode),
+        question: &q,
+        captured: &d,
+        evidence: &d,
+        row_same: true,
+        row_identity: true,
+        facts: &facts(),
+        skipping: false,
+        consent: false,
+        submitted: false,
+        now: 100.,
+    };
+    assert!(still_answerable(&check));
+    for (field, replacement) in [
+        ("source", json!("claude_tool_approval")),
+        ("answer_transport", json!("claude_hook")),
+        ("question_hash", json!("b".repeat(64))),
+        ("tool_call_id", json!("other")),
+        ("questions", ask("other", false, 1.)["questions"].clone()),
+        ("approval", json!(true)),
+    ] {
+        let mut changed = mode.clone();
+        changed[field] = replacement;
+        assert!(
+            cold_answer(&d, &question(changed.clone()), 100.).is_some(),
+            "{field}"
+        );
+        assert!(!still_answerable(&Recheck {
+            evidence: &details(vec![changed]),
+            ..check
+        }));
+    }
+}
+
+#[test]
 fn a_cold_cache_asks_except_kimis_own_panel() {
     let mut d = details(vec![ask("a", false, 1.0)]);
     let shown = pending(&d).remove(0);

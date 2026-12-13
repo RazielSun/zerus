@@ -12,6 +12,11 @@ use zerus_client_core::drafts::outbox::{self, Entry, State};
 use zerus_client_core::send::{BlockFacts, block_reason};
 use zerus_client_core::{Action, Outcome, Target, ViewRow};
 
+mod cold;
+pub use cold::ColdQueue;
+pub(super) use cold::QueueCompact;
+use cold::Offer;
+
 const CHECK_INTERVAL: f64 = 3.0;
 const BUSY: &str = "The draft could not be queued. Its text is still in the editor.";
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -756,7 +761,7 @@ impl Composers {
                 if let Some(details) = ready.filter(|_| dispatch) {
                     let work = me.clone();
                     (me.0.deps.spawn)(Box::new(move || {
-                        work.dispatch_head(key, entry, &details, route_revision);
+                        work.dispatch_head(key, entry, &details, route_revision, Offer::Automatic);
                     }));
                 }
             }
@@ -793,7 +798,7 @@ impl Composers {
         hub.outbox_scan.is_some() || hub.outbox_rescan_at.is_some() || hub.composers.iter().any(|(key, c)| {
             c.outbox
                 .first()
-                .is_some_and(|head| can_probe(head) && &head.draft_key == key)
+                .is_some_and(|head| (can_probe(head) || c.queue_compact.is_some()) && &head.draft_key == key)
         })
     }
 
@@ -822,7 +827,7 @@ impl Composers {
                     && c.storage_error.is_none()
                     && c.outbox
                         .first()
-                        .is_some_and(|head| can_probe(head) && &head.draft_key == *key)
+                        .is_some_and(|head| (can_probe(head) || c.queue_compact.is_some()) && &head.draft_key == *key)
             })
             .min_by(|(_, a), (_, b)| a.queue_check_at.total_cmp(&b.queue_check_at))
         else {
@@ -832,6 +837,7 @@ impl Composers {
         let key = key.clone();
         let entry = c.outbox[0].clone();
         let revision = c.outbox_revision;
+        let compacting = c.queue_compact.is_some();
         hub.outbox_probe = true;
         let route_revision = hub.outbox_route_revision;
         drop(hub);
@@ -846,6 +852,10 @@ impl Composers {
             }));
             let mut hub = me.lock();
             hub.outbox_probe = false;
+            if compacting {
+                me.continue_queue_compact(hub, key, entry, result.ok().flatten());
+                return;
+            }
             if hub.outbox_route_revision != route_revision
                 || hub.composers.get(&key).is_none_or(|c| c.outbox_revision != revision)
             {
@@ -858,7 +868,12 @@ impl Composers {
                         me.settle_head_locked(&mut hub, key, entry, Some(outcome), State::Unknown);
                     }
                 } else {
-                    me.reserve_head(&mut hub, key, entry, result);
+                    if me.offer_cold_queue(&mut hub, &entry, &result) {
+                        drop(hub);
+                        me.changed();
+                    } else {
+                        me.reserve_head(&mut hub, key, entry, result, Offer::Automatic);
+                    }
                 }
             }
         }));
@@ -1013,12 +1028,12 @@ impl Composers {
                     && details["pending_questions"].as_array().is_some_and(Vec::is_empty)))
     }
 
-    fn eligible_details(&self, row: &ViewRow, target: &Target, details: &Value) -> bool {
+    fn eligible_details(&self, row: &ViewRow, target: &Target, details: &Value, consent: bool) -> bool {
         guarded_supported(&row.agent, details)
             && exact_input_details(row, (&target.run_id, &target.conversation_id), details)
             && details["pending_questions_complete"] != false
             && details["pending_questions"].as_array().is_none_or(Vec::is_empty)
-            && !zerus_client_core::cache::expired(details, self.now())
+            && (consent || !zerus_client_core::cache::expired(details, self.now()))
             && block_reason(
                 &BlockFacts {
                     online: true,
@@ -1044,10 +1059,14 @@ impl Composers {
             && matches!(details["phase"].as_str(), Some("idle" | "working" | "tool"))
             && matches!(details["activity"].as_str(), Some("idle" | "busy"))
             && details["pending_questions"].as_array().is_some_and(Vec::is_empty)
-            && self.eligible_details(row, target, details)
+            && self.eligible_details(row, target, details, false)
     }
 
     fn guarded_send_details(&self, row: &ViewRow, target: &Target, details: &Value) -> bool {
+        self.guarded_details(row, target, details, false)
+    }
+
+    fn guarded_details(&self, row: &ViewRow, target: &Target, details: &Value, consent: bool) -> bool {
         let phase = row.phase.as_deref();
         let idle = phase == Some("idle") && details["phase"] == "idle" && details["activity"] == "idle";
         let questions_clear = details["pending_questions_complete"] == true
@@ -1067,7 +1086,7 @@ impl Composers {
             && matches!(details["activity"].as_str(), Some("idle" | "busy"));
         details["codex_clear_send_pending"] != true
             && (idle || interrupted || codex_queue || working)
-            && self.eligible_details(row, target, details)
+            && self.eligible_details(row, target, details, consent)
             && (dsh_agent(&row.agent) || super::send::previous_message_pending(
                 row,
                 (&target.run_id, &target.conversation_id),
@@ -1079,11 +1098,11 @@ impl Composers {
             && (!dsh_agent(&row.agent) || details["dsh_outbox_ready"] == true)
     }
 
-    fn reserve_head(&self, hub: &mut Hub, key: String, entry: Entry, details: serde_json::Value) {
+    fn reserve_head(&self, hub: &mut Hub, key: String, entry: Entry, details: Value, offer: Offer) {
         let Some(row) = self.outbox_row(&entry) else {
             return;
         };
-        if hub.closed || !self.entry_ready(&entry, &row, &details) {
+        if hub.closed || !self.offer_ready(&entry, &row, &details, &offer) {
             return;
         }
         let Some(c) = hub.composers.get_mut(&key) else {
@@ -1132,7 +1151,7 @@ impl Composers {
                 me.outbox_changed();
                 let work = me.clone();
                 (me.0.deps.spawn)(Box::new(move || {
-                    work.dispatch_head(key, offered, &details, route_revision);
+                    work.dispatch_head(key, offered, &details, route_revision, offer);
                 }));
             }
         });
@@ -1144,6 +1163,7 @@ impl Composers {
         entry: Entry,
         details: &serde_json::Value,
         route_revision: u64,
+        offer: Offer,
     ) {
         // Once this reservation has answered, there is only one attempt.
         // With no matching receipt, the queue stops at the original message.
@@ -1152,7 +1172,8 @@ impl Composers {
             !hub.closed
                 && hub.composers.get(&key).is_some_and(|c| {
                     c.outbox.first().is_some_and(|head| {
-                        head.state == State::Reserved && head.request_id == entry.request_id
+                        head.state == State::Reserved
+                            && head.request_id == entry.request_id
                             && head.target == entry.target
                     })
                 })
@@ -1160,29 +1181,74 @@ impl Composers {
         if !ready {
             return;
         }
+        let declined = |key, entry| {
+            if matches!(offer, Offer::Compacted(_)) {
+                self.compact_failed(&mut self.lock(), key, entry);
+            } else {
+                self.settle_head(key, entry, None);
+            }
+        };
         if self.lock().outbox_route_revision != route_revision {
-            self.settle_head(key, entry, None);
+            declined(key, entry);
             return;
         }
+        // Re-read after the durable reservation. A modal may have stayed open
+        // while another input, question or session replaced the selected one.
+        let fresh;
+        let details = if matches!(offer, Offer::Full | Offer::Compact(_)) {
+            fresh = self.check_outbox(&entry);
+            let Some(details) = &fresh else {
+                declined(key, entry);
+                return;
+            };
+            details
+        } else {
+            details
+        };
         let outcome = if let Some(row) = self.outbox_row(&entry) {
-            if row.name != entry.target.name || !self.entry_ready(&entry, &row, details)
+            if row.name != entry.target.name
+                || !self.offer_ready(&entry, &row, details, &offer)
                 || self.lock().outbox_route_revision != route_revision
             {
-                self.settle_head(key, entry, None);
+                declined(key, entry);
                 return;
             }
-            let action = if entry.state == State::Reserved && row.agent == "codex"
+            let action = if let Offer::Compact(progress) = offer {
+                self.start_queue_compact(key, entry, route_revision, *progress);
+                return;
+            } else if let Offer::Compacted(id) = offer {
+                Action::Send {
+                    text: entry.text.clone(),
+                    attachments: entry.attachments.clone(),
+                    agent_id: None,
+                    expected_compaction_id: Some(id),
+                }
+            } else if entry.state == State::Reserved
+                && row.agent == "codex"
                 && (row.phase.as_deref() == Some("idle") || codex_work_phase(row.phase.as_deref()))
-                && details["codex_ordered_manual_turn_send"] == true {
-                Action::SendToOrderedCodexTurn { text: entry.text.clone(), attachments: entry.attachments.clone() }
+                && details["codex_ordered_manual_turn_send"] == true
+            {
+                Action::SendToOrderedCodexTurn {
+                    text: entry.text.clone(),
+                    attachments: entry.attachments.clone(),
+                }
             } else if (row.agent == "codex" && codex_work_phase(row.phase.as_deref()))
                 || idle_codex_queue(&entry, &row, details)
             {
-                Action::SendToCodexQueue { text: entry.text.clone(), attachments: entry.attachments.clone() }
+                Action::SendToCodexQueue {
+                    text: entry.text.clone(),
+                    attachments: entry.attachments.clone(),
+                }
             } else if self.native_queue_details(&row, &entry.target, details) {
-                Action::SendToNativeQueue { text: entry.text.clone(), attachments: entry.attachments.clone() }
+                Action::SendToNativeQueue {
+                    text: entry.text.clone(),
+                    attachments: entry.attachments.clone(),
+                }
             } else if terminal_native_route(&row.agent, details) {
-                Action::SendWhenNativeAccepts { text: entry.text.clone(), attachments: entry.attachments.clone() }
+                Action::SendWhenNativeAccepts {
+                    text: entry.text.clone(),
+                    attachments: entry.attachments.clone(),
+                }
             } else {
                 receipt_action(&entry)
             };

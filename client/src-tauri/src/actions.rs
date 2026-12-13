@@ -1491,7 +1491,12 @@ pub(crate) async fn dispatch_outbox_as(
     if blocked() {
         return Ok(Some(failed(REPLAY_NEEDS_HGS)));
     }
-    if !guarded_outbox_send(&action) {
+    // A compacted queue head uses the CLI's exact compaction guard. An
+    // ordinary unguarded send or a subagent send still cannot use this route.
+    let compacted = matches!(&action, Action::Send {
+        agent_id: None, expected_compaction_id: Some(id), ..
+    } if !id.is_empty());
+    if !guarded_outbox_send(&action) && !compacted {
         return Err("Expected a guarded Send.".into());
     }
     let probe = session_selector::probe(&target.computer);

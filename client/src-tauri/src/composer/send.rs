@@ -1591,6 +1591,9 @@ impl Composers {
     /// so an older question never resends a draft whose delivery is unknown.
     pub fn answer(&self, token: u64, answer: Answer) -> SendReply {
         let mut hub = self.lock();
+        if hub.queue_prompt.as_ref().is_some_and(|(id, _)| *id == token) {
+            return self.answer_queue(&mut hub, token, answer);
+        }
         let Some(prompt) = hub.prompts.remove(&token) else {
             return SendReply::Busy;
         };
@@ -2781,7 +2784,7 @@ impl Composers {
     }
 
     /// The catalog's view of the open session for S3.
-    fn rules_session(ctx: &Context) -> Session {
+    pub(super) fn rules_session(ctx: &Context) -> Session {
         rules_of_row(
             &ctx.key,
             &ctx.session,

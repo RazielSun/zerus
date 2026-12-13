@@ -1089,6 +1089,8 @@ export interface ComposerView {
   waiting_in_zerus?: WaitingMessage[];
   queue_revision?: number;
   queue_binding?: QueueBinding;
+  cold_queue?: { token: number; request_id: string; prompt: ColdPrompt };
+  queue_compacting?: boolean;
   skip_waiting?: QueueBinding;
   cleared_waiting?: ClearedWaiting;
   terminal_only_outbox?: TerminalOutboxReceipt[];
