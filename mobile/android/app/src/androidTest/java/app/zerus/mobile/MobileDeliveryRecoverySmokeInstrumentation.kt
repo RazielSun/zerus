@@ -302,11 +302,25 @@ class MobileDeliveryRecoverySmokeInstrumentation : Instrumentation() {
 
     private fun drafts(model: ZerusViewModel, network: Network) {
         fun show(label: String) {
-            repeat(8) {
+            repeat(12) {
                 uiAutomation.waitForIdle(120, 1500)
                 if (visible(label) != null) return
                 val scroll = find(uiAutomation.rootInActiveWindow) { it.isScrollable } ?: return@repeat
-                scroll.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                // A whole accessibility page can skip a control on a short screen.
+                val area = Rect().also { scroll.getBoundsInScreen(it) }
+                val start = SystemClock.uptimeMillis()
+                for (i in 0..10) {
+                    val action = when (i) {
+                        0 -> MotionEvent.ACTION_DOWN
+                        10 -> MotionEvent.ACTION_UP
+                        else -> MotionEvent.ACTION_MOVE
+                    }
+                    val y = area.top + area.height() * (.76f - .05f * minOf(i, 8))
+                    val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, area.exactCenterX(), y, 0)
+                    event.source = InputDevice.SOURCE_TOUCHSCREEN
+                    try { check(uiAutomation.injectInputEvent(event, true)) } finally { event.recycle() }
+                    SystemClock.sleep(24)
+                }
             }
             check(visible(label) != null) { "Missing $label" }
         }

@@ -353,11 +353,7 @@ class MainActivity : ComponentActivity() {
                 }
             }, expandedHeight = if (selected != null) sessionHeaderHeight else if (rail) 52.dp else 60.dp,
             colors = TopAppBarDefaults.topAppBarColors(containerColor = Background)) },
-        bottomBar = { if (selected == null && !rail) NavigationBar(containerColor = Surface) {
-            workspaceTabs.forEach { (id, label, icon) ->
-                NavigationBarItem(selected = tab == id, onClick = { selectTab(id) }, icon = { Icon(icon, label) }, label = { Text(label) })
-            }
-        } }) { padding ->
+        bottomBar = { if (selected == null && !rail) WorkspaceBottomBar(tab, ::selectTab) }) { padding ->
         Row(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize()) {
             if (rail && (selected == null || split)) WorkspaceRail(tab, ::selectTab)
             if (split) {
