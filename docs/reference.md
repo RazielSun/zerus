@@ -2150,6 +2150,9 @@ with an explicit notice.
 When the open session is terminated or removed, the conversation pane returns
 to **Select a session**. Polling, new sessions and filter changes keep this
 selection empty until you choose a session. Unsent drafts remain in **Saved drafts**.
+During **Stop and archive**, the list keeps a nearby session in place even
+if a child moves to a distant position when its parent is archived. At the
+bottom, the list scrolls back just enough to fill the space left by removed rows.
 
 A desktop draft belongs to its session, not to the session's name. Since
 zerus-ucck P2c, a live or saved session that lists a durable session ID keeps
