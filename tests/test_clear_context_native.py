@@ -171,7 +171,8 @@ wire_api="responses"
         metadata = json.loads(events[0])
         metadata.update(timestamp='2026-10-09T20:00:00Z')
         metadata['payload'].update(timestamp='2026-10-09T20:00:00Z', cwd=str(self.root), originator='codex_cli_rs',
-            cli_version=self.native_version, source='cli', model_provider='fixture', base_instructions={'text':'Fixture.'})
+            cli_version=self.native_version, source='cli', model_provider=getattr(self,'native_provider','fixture'),
+            base_instructions={'text':'Fixture.'})
         messages = [dict(type='response_item', timestamp='2026-10-09T20:00:01Z', payload=dict(
             type='message', role=role, content=[dict(type=kind, text=text)]))
             for role, kind, text in [('user', 'input_text', 'Previous fixture request'),

@@ -437,21 +437,31 @@ if sys.platform == 'linux':
         def test_whole_install_runs_in_one_pid_namespace(self):
             import os
             import shutil
-            if not (unshare := shutil.which('unshare')):
-                self.skipTest('unshare is unavailable')
-            isolation = [unshare, '--user', '--map-current-user', '--pid', '--fork', '--mount-proc']
-            probe = subprocess.run([*isolation, 'true'], capture_output=True, text=True, timeout=5)
-            if probe.returncode:
-                self.skipTest(f'private user/PID namespace unavailable: {probe.stderr.strip()}')
-            # Keep a shell as PID 1 with the fixture and all its processes below it.
-            command = [*isolation, '/bin/sh', '-c', '"$@"; result=$?; exit "$result"', 'fixture',
-                       sys.executable, '-m', 'unittest',
-                       'test_claude_input_native.NativeClaudeInput.test_native_identity_send_and_its_pinned_claude_hook',
-                       'test_kimi_expiry.KimiExpiry.test_namespace_send_cannot_start_pre_send_compaction']
+            cases = [
+                'test_claude_input_native.NativeClaudeInput.test_native_identity_send_and_its_pinned_claude_hook',
+                'test_kimi_expiry.KimiExpiry.test_namespace_send_cannot_start_pre_send_compaction',
+            ]
+            if os.environ.get('GITHUB_ACTIONS') == 'true':
+                # Hosted Ubuntu blocks unprivileged user mappings. The existing
+                # PID-namespace harness drops privileges before running tests and
+                # verifies that no inspection capabilities survived.
+                command = [sys.executable, str(fixtures.REPO / 'scripts/ci/worktree-tests.py'), *cases]
+            else:
+                if not (unshare := shutil.which('unshare')):
+                    self.skipTest('unshare is unavailable')
+                isolation = [unshare, '--user', '--map-current-user', '--pid', '--fork', '--mount-proc']
+                probe = subprocess.run([*isolation, 'true'], capture_output=True, text=True, timeout=5)
+                if probe.returncode:
+                    self.skipTest(f'private user/PID namespace unavailable: {probe.stderr.strip()}')
+                # Keep a shell as PID 1 with all fixture processes below it.
+                command = [*isolation, '/bin/sh', '-c', '"$@"; result=$?; exit "$result"', 'fixture',
+                           sys.executable, '-m', 'unittest', *cases]
             outcome = subprocess.run(command, cwd=Path(__file__).parent,
                                      env=dict(os.environ, HGS_TEST_WHOLE_PID_NAMESPACE='1'),
                                      capture_output=True, text=True, timeout=70)
             self.assertEqual(outcome.returncode, 0, outcome.stdout + outcome.stderr)
+            self.assertIn('Ran 2 tests', outcome.stderr)
+            self.assertNotIn('skipped=', outcome.stderr)
 
 
 # zerus-33caz: the shape of the stuck send, with synthetic identities. Three

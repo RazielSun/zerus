@@ -13,6 +13,7 @@ inferencing services are used.
 """
 import base64
 import hashlib
+import helper_custody
 import http.server
 import json
 import os
@@ -437,6 +438,7 @@ class OpenCodeNative(unittest.TestCase):
         self.model.release.clear()
         self.model.requests.clear()
         self.addCleanup(self.stop_and_check)
+        self.run_listing = helper_custody.fixture_runner(self, HGS)
         self.addCleanup(self.model.release.set)
 
     def stop_and_check(self):
@@ -446,7 +448,8 @@ class OpenCodeNative(unittest.TestCase):
         self.assertEqual(self.reap(), [], 'processes outlived this test')
 
     def hgs(self, args, payload=None, success=True):
-        run = subprocess.run([str(HGS), *args], env=self.env, cwd=self.workspace, text=True, capture_output=True,
+        invoke = self.run_listing if args[:1] == ['ls'] else subprocess.run
+        run = invoke([str(HGS), *args], env=self.env, cwd=self.workspace, text=True, capture_output=True,
                              input=None if payload is None else json.dumps(payload), timeout=60)
         if success:
             self.assertEqual(run.returncode, 0, run.stderr)
@@ -1267,6 +1270,11 @@ class OpenCodeNative(unittest.TestCase):
         self.assertEqual((rows[current['name']]['state'], rows[current['name']]['phase']), ('running', 'idle'))
         self.assertIn('rename', rows[current['name']]['allowed_actions'])
         self.assertEqual((rows[migrated['name']]['state'], rows[migrated['name']]['phase']), ('running', 'idle'))
+        # A display-only Linux listing can project a migrated row but cannot
+        # rewrite the original binding. A direct inspection owns adoption.
+        if sys.platform == 'linux':
+            self.assertNotIn('service', json.loads(self.binding_path(migrated['name']).read_text()))
+        self.assertEqual(self.hgs(['inspect', migrated['name']])['conversation_id'], migrated_id)
         adopted = json.loads(self.binding_path(migrated['name']).read_text())
         self.assertEqual(adopted['service'], 'opencode2')
         self.assertNotIn('paused', adopted)
