@@ -1,4 +1,5 @@
 import { countedHeaderAttention, isWorking, needsAttention, quietAttention, visibleUnreadReply } from "../../store/attention";
+import { countRow } from "../../store/countBlocks";
 import type { CreationCard, GroupingOut } from "../../types";
 import type { TeamSummary } from "../../store/teams";
 import type { AgentKind, Session, Subagent } from "./types";
@@ -191,7 +192,8 @@ export function withContainers(listed: readonly Session[], all: readonly Session
 
 function countHeader(rows: readonly Session[], input: ListInput) {
   let attention = 0, unread = 0, working = 0;
-  for (const s of rows) {
+  for (const row of rows) {
+    const s = countRow(row);
     const up = input.online(s);
     if (countedHeaderAttention(s, up)) attention++;
     // An offline computer's unread replies count too (visibleUnreadReply, HgsClient.h:104-105).
@@ -213,7 +215,7 @@ export function groupRows(input: ListInput): Row[] {
     return !nestedUnder || (project && parentProject && project !== parentProject)
       ? { fromParent: { name: s.parent.name, key } } : {};
   };
-  const card = (s: Session, extra: Partial<Extract<Row, { type: "card" }>> = {}, collapsed = !!input.teamCollapsed?.(s.key)) => {
+  const card = (s: Session, extra: Partial<Extract<Row, { type: "card" }>> = {}, collapsed?: boolean) => {
       const roster = input.children === false ? [] : (input.roster?.(s) ?? s.subagents ?? []);
       const current = !roster.length || currentChildren(s, input.online(s));
       const kids = roster.filter((child) =>
@@ -225,7 +227,7 @@ export function groupRows(input: ListInput): Row[] {
       // One counter and one toggle for a parent's subagents and child
       // sessions (owner, 2026-11-07, zerus-sa9qn.16): the toggle shows or
       // hides both, and is remembered across relaunches (zerus-sa9qn.15).
-      const team = withSubagents(extra.team, kids, collapsed);
+      const team = kids.length ? withSubagents(extra.team, kids, collapsed ?? !!input.teamCollapsed?.(s.key)) : extra.team;
       const expanded = kids.length > 0 && !team?.collapsed;
       const changed = kids.length !== roster.length || kids.some((child, index) => child !== roster[index]);
       const member = input.agentTeams?.get(s.key);

@@ -1,4 +1,4 @@
-import { countBlocks } from "./countBlocks";
+import { countBlocks, countRow } from "./countBlocks";
 import { batch, createMemo, createSignal, untrack } from "solid-js";
 import { createStore } from "solid-js/store";
 import { catalog, computerConnected, orderedRows } from "./catalog";
@@ -224,7 +224,8 @@ export function listedByFilter(s: Session, f: StateFilter): boolean {
 
 const countParts = createMemo(() => countBlocks(orderedRows(), (rows) => {
   let all = 0, active = 0, attention = 0, working = 0, paused = 0;
-  for (const s of rows) {
+  for (const row of rows) {
+    const s = countRow(row);
     all++;
     const connected = computerConnected(s.computer);
     const workingNow = isWorking(s, connected);

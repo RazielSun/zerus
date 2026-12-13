@@ -1,5 +1,5 @@
 import { createMemo, createSignal, untrack } from "solid-js";
-import { createStore, produce } from "solid-js/store";
+import { createStore, produce, unwrap } from "solid-js/store";
 import * as bridge from "../bridge";
 import { rowId } from "./catalog";
 import { clearNotice, notify } from "./actions";
@@ -76,7 +76,13 @@ export function createOrganization(say: Say, unsay: (key: string) => void = () =
         for (const id of Object.keys(s)) if (id.startsWith(prefix) && !kept.has(id)) delete s[id];
       }
       for (const k of b.removes) delete s[rowId(k.computer, k.key)];
-      for (const g of assigned) if (g.archive_request === undefined) s[rowId(g.computer, g.key)] = { group: g.group, rank: g.rank };
+      // Replayed assignments must not invalidate the entire list. Write
+      // whole objects when they do change, as membersByGroup tracks this map.
+      const current = unwrap(groups);
+      for (const g of assigned) if (g.archive_request === undefined) {
+        const id = rowId(g.computer, g.key), old = current[id];
+        if (old?.group !== g.group || old.rank !== g.rank) s[id] = { group: g.group, rank: g.rank };
+      }
     }));
   }
 

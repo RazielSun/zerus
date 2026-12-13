@@ -287,14 +287,46 @@ impl Directory {
         }
     }
 
+    /// Listing scans pin and recheck the same parent for every binding.
+    /// Let Linux walk the entire absolute path without following *any*
+    /// symlink in one syscall. Keep the original component walk for other
+    /// platforms, unsupported kernels and any unsuccessful fast lookup.
+    pub(in crate::state) fn open_listing(path: &Path) -> Result<Self> {
+        #[cfg(target_os = "linux")]
+        if path.is_absolute() && path.components().all(|part|
+            matches!(part, std::path::Component::RootDir | std::path::Component::Normal(_)))
+        {
+            use std::os::fd::FromRawFd;
+            let name = c_name(path.as_os_str())?;
+            // SAFETY: open_how is plain integer data, including its zero mode.
+            let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+            how.flags = (libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) as u64;
+            how.resolve = libc::RESOLVE_NO_SYMLINKS;
+            // SAFETY: the absolute name and initialized open_how outlive this
+            // call, which retains neither pointer.
+            let fd = unsafe {
+                libc::syscall(libc::SYS_openat2, libc::AT_FDCWD, name.as_ptr(),
+                    &how as *const libc::open_how, std::mem::size_of::<libc::open_how>())
+            };
+            if fd >= 0 {
+                // SAFETY: this is the sole owner of the newly opened descriptor.
+                let file = unsafe { File::from_raw_fd(fd as libc::c_int) };
+                return Ok(Self { path: path.into(), file });
+            }
+        }
+        Self::open(path)
+    }
+
+    pub(in crate::state) fn verify_listing(&self) -> Result<()> {
+        self.verify_against(Self::open_listing(&self.path)?)
+    }
+
     pub fn verify(&self) -> Result<()> {
-        let current = Self::open(&self.path)?;
-        let identity = |file: &File| {
-            crate::platform::FileIdentity::of(file)
-                .map(|id| (id.device, id.inode))
-                .map_err(|e| e.to_string())
-        };
-        if identity(&self.file)? != identity(&current.file)? {
+        self.verify_against(Self::open(&self.path)?)
+    }
+
+    fn verify_against(&self, current: Self) -> Result<()> {
+        if self.object()? != current.object()? {
             return Err("Clone directory identity changed; inspect the retained folders".into());
         }
         Ok(())
@@ -723,6 +755,26 @@ impl Directory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn listing_walk_rejects_redirects_and_replaced_parents() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = crate::platform::canonical(temp.path()).unwrap();
+        let path = root.join("original/child");
+        std::fs::create_dir_all(&path).unwrap();
+        let held = Directory::open_listing(&path).unwrap();
+        held.verify_listing().unwrap();
+        std::os::unix::fs::symlink(root.join("original"), root.join("alias")).unwrap();
+        assert!(Directory::open_listing(&root.join("alias/child")).is_err());
+        assert!(Directory::open_listing(&path.join("..")).is_err());
+        std::fs::rename(root.join("original"), root.join("old")).unwrap();
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(held.verify_listing().is_err());
+        std::fs::remove_dir_all(root.join("original")).unwrap();
+        std::os::unix::fs::symlink(root.join("old"), root.join("original")).unwrap();
+        assert!(held.verify_listing().is_err());
+    }
 
     #[cfg(unix)]
     #[test]

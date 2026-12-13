@@ -6,8 +6,19 @@ import { tasks } from "./tasks";
 import { pageHidden } from "./visibility";
 import { STAGES, projectTask, taskSessions, type Stage, type Task } from "../ui/screens/tasks-ui";
 
-export const taskProject = () => { const s = selected(); return s && s.state !== "archived" ? grouping().headers.find((p) => p.id !== INBOX && p.id === groupOf(s.key)) : undefined; };
-export const projectSessions = createMemo(() => orderedRows().filter((s) => s.state !== "archived" && groupOf(s.key) === taskProject()?.id));
+export const taskProject = () => {
+  const s = selected();
+  if (!s || s.state === "archived") return undefined;
+  const id = groupOf(s.key);
+  return grouping().headers.find((p) => p.id !== INBOX && p.id === id);
+};
+// Changing selection inside the same project keeps its task targets.
+// Resolve the selected header once, outside the catalog scan.
+const taskProjectId = createMemo(() => taskProject()?.id);
+export const projectSessions = createMemo(() => {
+  const id = taskProjectId();
+  return id === undefined ? [] : orderedRows().filter((s) => s.state !== "archived" && groupOf(s.key) === id);
+});
 export const findTaskSession = createMemo(() => taskSessions(projectSessions()));
 export const projectTasks = createMemo(() => tasks.project() === taskProject()?.id ? tasks.tasks().map((t) => projectTask(t, findTaskSession())) : []);
 /**

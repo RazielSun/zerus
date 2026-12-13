@@ -1,4 +1,14 @@
-import { createMemo, type Accessor } from "solid-js";
+import { $TRACK, createMemo, type Accessor } from "solid-js";
+import { unwrap } from "solid-js/store";
+import type { Session } from "../ui/sessions/types";
+
+// Counters read only top-level scalar fields. One subscription to a row
+// covers all of those fields. A write refreshes its bounded block, even
+// when reconcile adds or deletes a previously missing field. Presentation
+// copies and fixtures are already plain objects.
+export function countRow(row: Session): Session {
+  return Reflect.get(row, $TRACK) === row ? unwrap(row) : row;
+}
 
 // The enclosing memo owns the blocks. A membership change disposes them,
 // while a status change invalidates only the affected blocks and their sum.

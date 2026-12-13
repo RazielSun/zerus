@@ -1,9 +1,10 @@
-import { countBlocks } from "../../store/countBlocks";
+import { countBlocks, countRow } from "../../store/countBlocks";
 import { groupRows, type Row } from "./group-rows";
 import { teams } from "../../store/teams";
 import { agentTeamIndex, agentTeamProjects } from "./agent-teams";
 export { groupRows, withContainers, endedParent, type Row, type ListInput, type Container } from "./group-rows";
-import { createMemo, createSignal } from "solid-js";
+import { $TRACK, createMemo, createSignal, untrack } from "solid-js";
+import { unwrap } from "solid-js/store";
 import { archive, archiveRows, fleetComputers } from "../../store/archive";
 import { catalog, computerConnected, computerFresh, hasDraftKey, orderedRows } from "../../store/catalog";
 import { machineCards } from "../../store/machines";
@@ -59,7 +60,13 @@ const scopes = () => ({ machines: machineFilter(), projects: projectFilter(), ac
 const scoped = createMemo(() => compileScopes(scopes()));
 
 /** The list's rows by project, from the row ids and the assignments only. */
-export const membersByGroup = createMemo(() => groupMembers(catalog.order, catalog.rows, groups, defaultProject()));
+export const membersByGroup = createMemo(() => {
+  // applyGrouping replaces or deletes whole assignments. Subscribe once to
+  // those writes and once to membership, not to every rank and row key.
+  Reflect.get(groups, $TRACK);
+  const order = unwrap(catalog.order), fallback = defaultProject();
+  return untrack(() => groupMembers(order, catalog.rows, unwrap(groups), fallback));
+});
 
 /**
  * A live row of state tab `f` before the text search: the one rule the list and
@@ -125,7 +132,7 @@ function listScope(byProject = false) {
   const independent = byProject && !agentTeams.size && grouping().loaded && grouping().headers.length > 1;
   const projects = independent ? [] : projectFilter();
   const matches = compileScopes({ machines: hosts, projects, accounts: accountFilter(), folder: folderFilter() });
-  const visible = (s: Session) => listedByFilter(s, f) && matches(s, projectOf(s)) && sessionMatchesSearch(s, q);
+  const visible = (s: Session) => listedByFilter(s, f) && matches(s, projects.length ? projectOf(s) : "") && sessionMatchesSearch(s, q);
   return {
     independent, agentTeams, grouping: grouping(), members: agentTeamProjects(membersByGroup(), agentTeams, visible, projects), visible, online, projects,
     connected: (s: Session) => computerConnected(s.computer),
@@ -210,7 +217,7 @@ export function summarize(rows: readonly Row[], up: (s: Session) => boolean) {
   for (const r of rows) {
     if (r.type !== "card") continue;
     shown++;
-    const s = r.session;
+    const s = countRow(r.session);
     if (isWorking(s, up(s))) working++;
     if (countedAttention(s, up(s))) attention++;
   }
@@ -242,7 +249,8 @@ const matchesOtherScopes = createMemo(() => compileScopes(otherScopes()));
 function tabCounts(rows: readonly Session[]) {
   let all = 0, active = 0, attention = 0, working = 0, paused = 0;
   const inScope = matchesOtherScopes();
-  for (const s of rows) {
+  for (const row of rows) {
+    const s = countRow(row);
     if (!inScope(s, "")) continue;
     all++;
     if (listedByFilter(s, "active")) active++;

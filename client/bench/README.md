@@ -106,7 +106,10 @@ This fixed scenario shares its fixture with `src/store/list-refresh.perf.test.ts
 It mounts the panel, applies 500 projects, sends 100 unchanged and working
 pairs and switches from one project back to all 20 times. The report's
 `samples` are milliseconds. `filter` and `clear` measure synchronous work.
-`clearFrames` includes the same clear plus two animation frame callbacks.
+`filterFirstFrame` and `clearFirstFrame` include the first animation callback.
+`filterFrames` and `clearFrames` include both callbacks from the same start.
+The benchmark checks the two extra rows at first display and the six-row
+buffer after scrolling to the end of the list.
 Check both tails and monitor host load. The runner also checks rendered rows,
 the end of the list, a selection across projects and the collapsed strip.
 The [Linux measurements](../../docs/benchmarks/2026-12-13-refresh.md#mounted-project-switches)

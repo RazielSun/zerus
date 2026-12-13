@@ -294,8 +294,12 @@ fn codex_logs(record: &Value) -> Result<Vec<Value>> {
     } else {
         PathBuf::from(string(record, "launch_dir")).join(native_home)
     };
+    let path = native_home.join("logs_2.sqlite");
+    if matches!(path.try_exists(), Ok(false)) {
+        return Ok(vec![]);
+    }
     let db = Connection::open_with_flags(
-        native_home.join("logs_2.sqlite"),
+        path,
         OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .map_err(|e| e.to_string())?;

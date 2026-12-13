@@ -2,10 +2,11 @@ import { batch } from "solid-js";
 import { expect, it, vi } from "vitest";
 import { emptyBatch, type Batch } from "../types";
 import { filterCounts, listRows, projectChoices, shownSummary } from "../ui/sessions/model";
-import { applyBatch } from "./catalog";
+import { applyBatch, orderedRows } from "./catalog";
 import { applyGrouping } from "./organization";
 import { projectListFixture } from "./projectListFixture";
-import { setProjectFilter, setSelectedKey } from "./ui";
+import { counts, setProjectFilter, setSelectedKey } from "./ui";
+import { projectSessions } from "./taskContext";
 
 vi.hoisted(() => { vi.stubGlobal("location", new URL("http://localhost/")); });
 
@@ -101,4 +102,35 @@ it("keeps live header counts across block boundaries, project moves, disconnects
   expect(shownSummary()).toEqual({ shown: 1, attention: 0, working: 0 });
   expect(projectChoices().map(p => p.count)).toEqual([0, 1]);
   setProjectFilter([]);
+});
+
+it("keeps task targets and reactive rows through same-project selection and assignment replays", () => {
+  apply({ replaces: [{ computer: "", rows: [] }] });
+  const { initial, row } = projectListFixture(130, 2);
+  apply(initial);
+  setSelectedKey("\nrun:0");
+  const targets = projectSessions(), order = orderedRows(), list = listRows();
+  expect(targets.length).toBe(65);
+  setSelectedKey("\nrun:64");
+  apply({ groups: initial.groups, upserts: [row(64, true)] });
+  expect(projectSessions() === targets).toBe(true);
+  expect(orderedRows() === order).toBe(true);
+  expect(listRows() === list).toBe(true);
+  expect(targets[32].status).toBe("working");
+  expect(counts().working).toBe(1);
+  const next = row(64);
+  apply({ upserts: [{ ...next, row: { ...next.row, needs_attention: true, needs_action: true } }] });
+  expect(counts().working).toBe(0);
+  expect(shownSummary().attention).toBe(1);
+  apply({ upserts: [next] });
+  expect(shownSummary().attention).toBe(0);
+  setSelectedKey("\nrun:1");
+  expect(projectSessions()[0].key).toBe("\nrun:1");
+  apply({ groups: [{ ...initial.groups[64], group: "p1" }] });
+  expect(projectSessions().length).toBe(66);
+  apply({ removes: [{ computer: "", key: "run:64" }] });
+  expect(orderedRows().length).toBe(129);
+  expect(projectSessions().length).toBe(65);
+  setSelectedKey(undefined);
+  expect(projectSessions()).toEqual([]);
 });
