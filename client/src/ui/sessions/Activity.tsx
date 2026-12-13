@@ -1,3 +1,4 @@
+import { TaskSession, ActivityTaskLink, ActivityTasks } from "./ActivityTasks";
 import { MentionText, ActivityLink } from "./ActivityLink";
 import { createQueuedOriginalNavigation } from "./queued-original-navigation";
 import { DeliveryHeader, OutboxActions, OutboxScope } from "./OutboxMessage";
@@ -784,6 +785,7 @@ function Item(props: {
         <MentionText text={it.label ?? (ownMessage ? tr("You") : reply ? tr("Agent") : it.sender ?? "Zerus")}
           links={it.mentionsInHeader ? it.mentions : undefined} /></b>
       {ownMessage ? <DeliveryHeader item={it} /> : timestamp()}
+      <Show when={ownMessage && !it.inherited && !it.excerpt}><ActivityTaskLink body={it.body} /></Show>
       <span class="grow" />
       <Show when={!it.excerpt && it.body}><button type="button" class="icon-btn small act-copy"
         aria-label={tr("Copy as Markdown")} title={tr("Copy as Markdown")}
@@ -1581,6 +1583,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
       inbox: () => mainComposer() && s()?.cmd === "opencode"
         ? built().filter((item): item is ActivityItem => item.kind === "user" && !!item.inbox && !item.inherited) : [] }}>
     <ActivitySession.Provider value={fileSession}>
+    <TaskSession.Provider value={() => !props.source && !subagentOpen() && !source().readOnly && source().target()?.id === s()?.key ? s() : undefined}>
     <ActivityLayoutHeld.Provider value={layoutHeld}>
     <div class="activity" style={{ position: "relative" }}>
       <span class="sr-only" role="status">{mainComposer() && composer.queuedAnnouncement() ? tr("Queued in Zerus") : ""}</span>
@@ -1598,6 +1601,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
       <LocalDeleteDialog />
       <RemoveQueuedDialog scope={inboxScope} />
       <LazyBoundary floating><SessionFileDialog /></LazyBoundary>
+      <ActivityTasks />
       <div class="act-scroll" ref={scroller} tabindex="-1" aria-busy={!placed()} onContextMenu={activityMenu} onScroll={onScroll} style={{ "overflow-anchor": "none" }}
         onWheel={scrollIntent}
         onKeyDown={(e) => {
@@ -1731,6 +1735,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
       </div>
     </div>
     </ActivityLayoutHeld.Provider>
+    </TaskSession.Provider>
     </ActivitySession.Provider>
     {props.children}
     </OutboxScope.Provider>

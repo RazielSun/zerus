@@ -43,8 +43,11 @@ reference its ID on the Zerus task. Record execution reports in Zerus and
 engineering dependencies in the existing bead.
 
 For a direct request already being worked on, agents use `hgs task add
---start` or `hgs task start REF`; plain add queues work for later. Reports by the
-exact pinned agent move its unsent queued task to In review as well.
+--start` or `hgs task start REF`. Plain add queues work for later. A successful
+final agent report closes ordinary work unless review is required. This
+includes unsent tasks pinned to that agent. Use `--progress` while working
+and `--blocked` when unable to finish. Explicit review and team policies
+still apply.
 Use exactly one acknowledgement command supplied by the original task prompt.
 After task-control activation, pinned `begin-attempt REF --attempt UUID` replaces
 plain `start` for managed work; plain start never binds a managed native turn.

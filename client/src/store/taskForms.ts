@@ -1,5 +1,5 @@
 import { createTaskEditor } from "./taskEditor";
-import { taskFormOpen, taskFormEdit, taskFormSubmit, taskFormCancel } from "../bridge";
+import { taskFormOpen, taskFormEdit, taskFormFiles, taskFormSubmit, taskFormCancel } from "../bridge";
 import { exitFlush } from "./exitFlush";
 import { notify } from "./actions";
 import { groupOf } from "./organization";
@@ -20,6 +20,7 @@ export interface FormSubmit {
 let creation: Pick<FormSubmit, "backlog" | "target" | "catalog_key" | "session_id" | "team" | "team_role" | "team_pipeline"> | undefined;
 function makeForm(kind: FormKind) {
   const form = createTaskEditor<FormKind>({
+    files: (handle, rev, change) => taskFormFiles(handle, rev, change),
     open: taskFormOpen, edit: (input) => taskFormEdit(kind, input),
     pick: () => Promise.reject(new Error("Task titles do not have attachments.")),
     remove: () => Promise.reject(new Error("Task titles do not have attachments.")),

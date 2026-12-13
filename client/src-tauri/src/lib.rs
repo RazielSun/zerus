@@ -1855,6 +1855,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         task_editor::task_editor_release,
         task_forms::task_form_open,
         task_forms::task_form_edit,
+        task_forms::task_form_files,
         task_forms::task_form_submit,
         task_forms::task_form_cancel,
         task_details::task_attachment_open,

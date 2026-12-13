@@ -69,7 +69,12 @@
      state) shared by the transcript, queue, questions, banners and composer.
      The scroll bar stays at the pane edge; the margins scroll with the content. */
   .activity-wrap { --col: calc(900px * var(--content-scale, 1)); flex: 1; min-height: 0; display: flex; flex-direction: column; }
-  .activity { flex: 1; min-height: 0; display: flex; }
+  .activity { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .act-tasks { display: flex; align-items: center; flex: none; overflow-x: auto; gap: 7px; padding: 5px 12px;
+    color: var(--z-color-muted); font-size: var(--fs-xs); white-space: nowrap; border-bottom: 1px solid var(--z-color-divider); }
+  .act-tasks > * { flex: none; }
+  .act-tasks button { max-width: 70%; }
+  .act-tasks .mono { flex: none; }
   .act-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scroll-behavior: smooth; will-change: transform; }
   .act-scroll[aria-busy="true"] { visibility: hidden; }
   /* It takes the focus only from code (a toolbar chip that hides), as Qt's browser does; no ring. */

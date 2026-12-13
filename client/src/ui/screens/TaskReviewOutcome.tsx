@@ -84,7 +84,7 @@ export function reviewOutcome(project: string, task: Task): { label: string; act
   if (task.quickStatus === "unresolved") return { label: tr("History reconciliation") };
   const disposition = task.quickReport?.disposition;
   if (!disposition) {
-    if (task.quickReport) return { label: tr("Review needed") };
+    if (task.quickReport) return;
     const legacy = reviewNext(task);
     return legacy ? { label: legacy } : undefined;
   }
@@ -93,15 +93,6 @@ export function reviewOutcome(project: string, task: Task): { label: string; act
   if (disposition.kind === "check") actor = reviewSessionChoices().get(assigneeKey(disposition.assignee))?.label ?? task.quickReport?.assigneeLabel;
   if (disposition.kind === "rework") actor = executorLabel(task);
   return { label: outcomeLabel(disposition.kind), actor };
-}
-
-export function TaskReviewOutcome(props: { project: string; task: Task }) {
-  const outcome = () => reviewOutcome(props.project, props.task);
-  return <Show when={outcome()}>{(shown) =>
-    <p class="tk-review-owner ell" title={shown().actor ? tr("%1 — %2", shown().label, shown().actor!) : shown().label}>
-      {shown().actor ? tr("%1 — %2", shown().label, shown().actor!) : shown().label}
-    </p>
-  }</Show>;
 }
 
 export function TaskTeamReview(props: { project: string; task: Task }) {
