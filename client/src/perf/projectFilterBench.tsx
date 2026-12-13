@@ -48,6 +48,51 @@ async function run() {
   render(() => <><SessionList /><MenuLayer /></>, document.getElementById("root")!);
   await settle();
   const mixed = import.meta.env.VITE_BENCH_MIXED === "1";
+  const paged = Number(import.meta.env.VITE_BENCH_PAGES);
+  if (paged) {
+    if (![2_000, 50_000, 100_000].includes(paged)) throw new Error("Unsupported catalog size");
+    const { initial, rows } = projectListFixture(paged, projects, mixed);
+    const pageSize = 1000;
+    const scattered = import.meta.env.VITE_BENCH_SCATTER === "1";
+    const order = rows.map((_, i) => i);
+    if (!scattered) order.sort((a, b) => a % projects - b % projects);
+    const panel = document.querySelector<HTMLElement>(".sp-scroll")!;
+    let viewport;
+    const started = performance.now();
+    for (let from = 0; from < paged; from += pageSize) {
+      const ids = order.slice(from, from + pageSize);
+      const page = {
+        ...(!from ? { grouping: initial.grouping, computers: initial.computers, machines: initial.machines } : {}),
+        upserts: ids.map(i => rows[i]), groups: ids.map(i => initial.groups[i]),
+      };
+      const start = performance.now();
+      measure("append", () => apply(page));
+      await frame();
+      record("appendFirstFrame", start);
+      if (!from) {
+        await frame();
+        viewport = check(panel, pageSize);
+        record("firstPage", started);
+      }
+      if (filterCounts().all !== from + ids.length || shownSummary().shown !== from + ids.length) {
+        throw new Error("Missing rows after append");
+      }
+    }
+    await frame();
+    const shownMs = performance.now() - started;
+    check(panel, paged);
+    setSelectedKey("\nrun:0");
+    measure("move", () => apply({ groups: [{ ...initial.groups[0], group: "p499" }] }));
+    setProjectFilter(["p499"]);
+    await settle();
+    check(panel, paged / projects + 1);
+    if (taskProject()?.id !== "p499" || filterCounts().all !== paged / projects + 1) throw new Error("Lost moved session");
+    setProjectFilter([]);
+    await settle();
+    check(panel, paged);
+    return { harness: "Mounted session list, synthetic upsert pages", platform: {}, size: paged, projects,
+      pageSize, scattered, viewport, mixed, shownMs, summary: shownSummary(), samples, starts };
+  }
   const { initial, row } = projectListFixture(size, projects, mixed);
   if (mixed) {
     await settingsReady;

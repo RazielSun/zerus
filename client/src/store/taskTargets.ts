@@ -24,10 +24,10 @@ function drop(index: Index, key: string, id: string) {
 export function createTaskTargets() {
   const byId: Index = new Map(), byName: Index = new Map();
   const [revision, changed] = createSignal(undefined, { equals: false });
-  const [archiveRevision, membershipChanged] = createSignal(undefined, { equals: false });
+  const [archiveRevision, membershipChanged] = createSignal(0);
 
   function update(before: Session | undefined, after: Session | undefined) {
-    if (before && after && (before.state === "archived") !== (after.state === "archived")) membershipChanged();
+    if (before && after && (before.state === "archived") !== (after.state === "archived")) membershipChanged(n => n + 1);
     const previous = before?.state === "archived" ? undefined : before;
     const next = after?.state === "archived" ? undefined : after;
     if (previous?.name === next?.name && previous?.runId === next?.runId && previous?.launchId === next?.launchId) return;

@@ -193,7 +193,7 @@ export function withContainers(listed: readonly Session[], all: readonly Session
   return { ordered, containers, ghostOf };
 }
 
-function countHeader(rows: readonly Session[], input: ListInput) {
+export function countHeader(rows: readonly Session[], input: ListInput) {
   let attention = 0, unread = 0, working = 0;
   for (const row of rows) {
     const s = countRow(row);
@@ -204,6 +204,24 @@ function countHeader(rows: readonly Session[], input: ListInput) {
     if (isWorking(s, up)) working++;
   }
   return { attention, unread, working };
+}
+
+export function projectHeader(h: GroupingOut["headers"][number], total: number, values: () => ReturnType<typeof countHeader>): Row {
+  return { type: "header", id: `h:${h.id}`, project: h.id, name: h.name, color: h.color, palette: h.palette,
+           collapsed: h.collapsed, total,
+           get attention() { return values().attention; },
+           get unread() { return values().unread; },
+           get working() { return values().working; } };
+}
+
+export function appendFlatCards(out: Row[], listed: readonly Session[], input: Pick<ListInput, "favorite" | "compact">, favoritesOnly: boolean) {
+  for (const s of listed) {
+    if (favoritesOnly && !input.favorite?.(s)) continue;
+    // A live key is immutable for this membership. Keep the reactive
+    // session itself so mounted cards still follow every field.
+    const id = unwrap(s).key;
+    out.push({ type: "card", id, session: s, expandable: false, expanded: false, compactRow: input.compact(id) });
+  }
 }
 
 export function groupRows(input: ListInput): Row[] {
@@ -248,13 +266,7 @@ export function groupRows(input: ListInput): Row[] {
   // or a parent elsewhere leaves the card at top level.
   const ordinaryCards = (listed: readonly Session[], project = "", all: readonly Session[] = listed, favoritesOnly = false) => {
     if (input.flat) {
-      for (const s of listed) {
-        if (favoritesOnly && !input.favorite?.(s)) continue;
-        // A live key is immutable for this membership. Keep the reactive
-        // session itself so mounted cards still follow every field.
-        const id = unwrap(s).key;
-        out.push({ type: "card", id, session: s, expandable: false, expanded: false, compactRow: input.compact(id) });
-      }
+      appendFlatCards(out, listed, input, favoritesOnly);
       return;
     }
     const resolved = input.containers ? withContainers(listed, all, { ...input, parentKey }) : undefined;
@@ -400,11 +412,7 @@ export function groupRows(input: ListInput): Row[] {
     const counters = input.headerCounts?.(all, count);
     const snapshot = counters ? undefined : count(all);
     const values = () => counters ? counters() : snapshot!;
-    out.push({ type: "header", id: `h:${h.id}`, project: h.id, name: h.name, color: h.color, palette: h.palette,
-               collapsed: h.collapsed, total: list.length,
-               get attention() { return values().attention; },
-               get unread() { return values().unread; },
-               get working() { return values().working; } });
+    out.push(projectHeader(h, list.length, values));
     cards(list, h.id, all, h.collapsed);
   }
   return out;

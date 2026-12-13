@@ -118,6 +118,23 @@ intervals with the task store loaded. `taskLookup` then times resolving
 the selected executor. This excludes the detail pane and native IPC.
 The benchmark checks the two extra rows at first display and the six-row
 buffer after scrolling to the end of the list.
+
+### Session catalog pages
+
+Use the same entry point and set `VITE_BENCH_PAGES=2000`, `50000` or
+`100000` on the **build** command. This replaces the filter sequence with
+1,000-row upsert batches across 500 projects. Allow a 300-second timeout
+when testing a previous build. The default order fills one project at a
+time. Set `VITE_BENCH_SCATTER=1` to touch all projects on every page.
+
+`samples.append` times synchronous store and list work. The next callback
+is included in `appendFirstFrame`. The first page waits for a second
+callback and verifies the visible viewport. `shownMs` ends after the final
+callback, before the move check. The harness verifies counts at every
+page and checks the selected session after a move and a filter switch.
+This tests the mounted list with decoded synthetic batches. It excludes
+IPC, JSON parsing and native catalog work. Animation callbacks alone do
+not verify compositor presentation.
 Check both tails and monitor host load. The runner also checks rendered rows,
 the end of the list, a selection across projects and the collapsed strip.
 The [Linux measurements](../../docs/benchmarks/2026-12-13-refresh.md#mounted-project-switches)

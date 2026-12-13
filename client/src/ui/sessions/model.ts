@@ -1,15 +1,14 @@
-import { countBlocks, countRow } from "../../store/countBlocks";
-import { groupRows, type Row } from "./group-rows";
+import { countBlocks, countRow, stableBlocks } from "../../store/countBlocks";
+import { appendFlatCards, countHeader, projectHeader, groupRows, type Row, type ListInput } from "./group-rows";
 import { teams } from "../../store/teams";
 import { agentTeamIndex, agentTeamProjects } from "./agent-teams";
 export { groupRows, withContainers, endedParent, type Row, type ListInput, type Container } from "./group-rows";
-import { $TRACK, createMemo, createSignal, untrack } from "solid-js";
-import { unwrap } from "solid-js/store";
+import { mapArray, createMemo, createSignal, untrack } from "solid-js";
 import { archive, archiveRows, fleetComputers } from "../../store/archive";
 import { catalog, computerConnected, computerFresh, hasDraftKey, orderedRows } from "../../store/catalog";
 import { machineCards } from "../../store/machines";
 import { archiveMachineChoices, archiveProjectChoices } from "./archive-filters";
-import { defaultProject, grouping, groups } from "../../store/organization";
+import { createMembershipReader, defaultProject, grouping, groups } from "../../store/organization";
 import { stateFilter, listedByFilter, type StateFilter, search,machineFilter, projectFilter, accountFilter, folderFilter, expandedChildren, compactRows, compactSection, selected, selectedKey, subagentOpen } from "../../store/ui";
 import { teamCollapsed, teamExpanded } from "../../store/teamCollapse";
 import { favorite } from "../../store/favorites";
@@ -64,13 +63,53 @@ const scopes = () => ({ machines: machineFilter(), projects: projectFilter(), ac
 const scoped = createMemo(() => compileScopes(scopes()));
 
 /** The list's rows by project, from the row ids and the assignments only. */
-export const membersByGroup = createMemo(() => {
-  // applyGrouping replaces or deletes whole assignments. Subscribe once to
-  // those writes and once to membership, not to every rank and row key.
-  Reflect.get(groups, $TRACK);
-  const order = unwrap(catalog.order), fallback = defaultProject();
-  return untrack(() => groupMembers(order, catalog.rows, unwrap(groups), fallback));
-});
+const readMembership = createMembershipReader();
+export const membersByGroup = createMemo<Map<string, Session[]>>(previous => {
+  const { order, from, fallback, assigned } = readMembership();
+  return untrack(() => {
+    const page = groupMembers(from ? order.slice(from) : order, catalog.rows, assigned, fallback);
+    if (!from) {
+      // Moves, removals and coalesced pages still use the canonical sort.
+      // Keep computations for every project with the same ordered proxies.
+      for (const [id, rows] of page) {
+        const old = previous.get(id);
+        if (old?.length === rows.length && rows.every((row, i) => row === old[i])) page.set(id, old);
+      }
+      return page;
+    }
+    const result = new Map(previous);
+    const rank = (s: Session) => assigned[s.key]?.rank ?? Number.MAX_SAFE_INTEGER;
+    for (const [id, added] of page) {
+      const old = previous.get(id);
+      if (!old) result.set(id, added);
+      else {
+        const joined = old.concat(added);
+        if (rank(old[old.length - 1]) > rank(added[0])) joined.sort((a, b) => rank(a) - rank(b));
+        result.set(id, joined);
+      }
+    }
+    return result;
+  });
+}, new Map());
+
+// Key Solid's owned computations by stable project membership. mapArray
+// disposes subscriptions as soon as a project disappears or changes.
+type ProjectBlock = { id: string; rows: Session[] };
+type ProjectRows = { rows: Session[]; blocks: ProjectBlock[] };
+const projectRows = createMemo<Map<string, ProjectRows>>(previous => {
+  const next = new Map<string, ProjectRows>();
+  for (const [id, rows] of membersByGroup()) {
+    const old = previous.get(id);
+    if (old?.rows === rows) next.set(id, old);
+    else {
+      const slices = stableBlocks(rows, old?.blocks.map(b => b.rows) ?? [], 16);
+      const blocks = slices.map((part, i) => old?.blocks[i]?.rows === part ? old.blocks[i] : { id, rows: part });
+      next.set(id, { rows, blocks });
+    }
+  }
+  return next;
+}, new Map());
+const projectInputs = createMemo(() => Array.from(projectRows().values()).flatMap(project => project.blocks));
 
 /**
  * A live row of state tab `f` before the text search: the one rule the list and
@@ -129,9 +168,18 @@ function relationFlags(rows: readonly Session[]) {
     flat: createMemo(() => !counts().parents && !counts().rosters),
   };
 }
-const relations = createMemo(() => new Map(Array.from(membersByGroup(), ([id, rows]) => [id, relationFlags(rows)])));
+const relationEntries = mapArray(projectInputs, ({ id, rows }) => [id, relationFlags(rows)] as const);
+const relations = createMemo(() => {
+  const flags = new Map<string, ReturnType<typeof relationFlags>[]>();
+  for (const [id, block] of relationEntries()) {
+    const list = flags.get(id);
+    if (list) list.push(block);
+    else flags.set(id, [block]);
+  }
+  return flags;
+});
 export const hasParents = createMemo(() => {
-  for (const group of relations().values()) if (group.parents()) return true;
+  for (const blocks of relations().values()) if (blocks.some(block => block.parents())) return true;
   return false;
 });
 /** A listed row's parent key: set only when its parent row is listed too (a child session). */
@@ -156,7 +204,7 @@ function listScope(byProject = false) {
   const rosterKey = rosterSelection();
   const q = search().trim();
   const hosts = machineFilter();
-  const agentTeams = agentTeamIndex(teams.available(), teams.listed(), teams.team(), orderedRows(), (s) => machineCards[s.computer]?.machine_id);
+  const agentTeams = agentTeamIndex(teams.available(), teams.listed(), teams.team(), teams.available() === true && teams.listed().length ? orderedRows() : [], (s) => machineCards[s.computer]?.machine_id);
   // Team placement can depend on the project selection. Ordinary groups
   // are independent and can be filtered after their cards have been built.
   const independent = byProject && !agentTeams.size && grouping().loaded && grouping().headers.length > 1;
@@ -164,7 +212,8 @@ function listScope(byProject = false) {
   const matches = compileScopes({ machines: hosts, projects, accounts: accountFilter(), folder: folderFilter() });
   const visible = (s: Session) => listedByFilter(s, f) && matches(s, projects.length ? projectOf(s) : "") && sessionMatchesSearch(s, q);
   return {
-    independent, agentTeams, grouping: grouping(), members: agentTeamProjects(membersByGroup(), agentTeams, visible, projects), visible, online, projects,
+    independent, agentTeams, grouping: grouping(), members: independent ? new Map<string, Session[]>() : agentTeamProjects(membersByGroup(), agentTeams, visible, projects),
+    visible, online, projects,
     connected: (s: Session) => computerConnected(s.computer),
     expanded: (k: string) => !!expandedChildren[k], compact: (k: string) => !!compactRows[k], filter: f, hosts, query: q,
     accounts: accountFilter(), folder: folderFilter(),
@@ -172,7 +221,7 @@ function listScope(byProject = false) {
     selected: rosterKey ? { key: rosterKey, subagent: subagentOpen(), conversation: selected()?.conversationId } : undefined,
     roster: (s: Session) => s.key === rosterKey ? rosterFor(s, followedFor(s.key).value) : s.subagents ?? [],
     childDraft: (s: Session, child: { id: string }) => hasDraftKey(`${s.computer}\n${s.name}\n${s.conversationId ?? ""}\n${child.id}`),
-    parentKey: parentKeyOf(), projectOf: (key: string) => groups[key]?.group, teamCollapsed, teamExpanded, favorite,
+    parentKey: independent ? undefined : parentKeyOf(), projectOf: (key: string) => groups[key]?.group, teamCollapsed, teamExpanded, favorite,
     containers: true, hiddenFormerParentKey: hiddenFormerParentKey(), machineOf: (s: Session) => machineCards[s.computer]?.machine_id,
   };
 }
@@ -204,6 +253,48 @@ function listSection(build: () => Row[]) {
   return { parts: () => blocks().map(part => part()), summary };
 }
 
+// Flat projects have no cross-block parent or team placement. Apply the
+// normal visibility, collapse and favorite rules to each stable block.
+// Combine the per-block headers into the one project header. Even a block
+// with no visible cards still contributes to its counters.
+function flatSection(id: string, input: ListInput) {
+  const blocks = createMemo(() => projectRows().get(id)?.blocks ?? []);
+  const parts = createMemo(mapArray(blocks, ({ rows }) => {
+    const listed = createMemo(() => rows.filter(input.visible));
+    const cards = createMemo(() => {
+      const out: Row[] = [];
+      appendFlatCards(out, listed(), { compact: compactSection(), favorite: input.favorite }, input.grouping.headers[0].collapsed);
+      return out;
+    });
+    return { listed, cards, summary: createMemo(() => summarize(cards(), online)), counts: createMemo(() => countHeader(rows, input)) };
+  }));
+  const counts = createMemo(() => {
+    const total = { working: 0, unread: 0, attention: 0 };
+    for (const part of parts()) {
+      const c = part.counts();
+      total.working += c.working;
+      total.unread += c.unread;
+      total.attention += c.attention;
+    }
+    return total;
+  });
+  const header = createMemo(() => {
+    const total = parts().reduce((n, part) => n + part.listed().length, 0);
+    return total ? [projectHeader(input.grouping.headers[0], total, counts)] : [];
+  });
+  const summary = createMemo(() => {
+    const total = { shown: 0, working: 0, attention: 0 };
+    for (const part of parts()) {
+      const c = part.summary();
+      total.shown += c.shown;
+      total.working += c.working;
+      total.attention += c.attention;
+    }
+    return total;
+  });
+  return { parts: () => [header(), ...parts().map(part => part.cards())], summary: () => summary };
+}
+
 // Own one computation per project so changing selection can reuse the
 // ordered cards, including their parent chains and child rows.
 const sections = createMemo(() => {
@@ -212,15 +303,18 @@ const sections = createMemo(() => {
   const input = { ...scope, headerCounts: countBlocks, compact: () => false };
   const plain = !scope.selected && !scope.agentTeams.size;
   if (!scope.independent) return { scope, single: listSection(() => {
-    const flat = plain && Array.from(relations().values()).every(group => group.flat());
+    const flat = plain && Array.from(relations().values()).every(group => group.every(block => block.flat()));
     return groupRows({ ...input, flat });
   }) };
   const groups = scope.grouping.headers.map(header => {
-    const section = listSection(() => groupRows({
-      ...input, flat: plain && relations().get(header.id)?.flat(),
-      grouping: { ...scope.grouping, headers: [header] }, forceHeader: true,
+    const members = createMemo(() => membersByGroup().get(header.id));
+    const flat = createMemo(() => plain && !!relations().get(header.id)?.every(block => block.flat()));
+    const project = { ...input, grouping: { ...scope.grouping, headers: [header] }, forceHeader: true };
+    const section = createMemo(() => flat() ? flatSection(header.id, project) : listSection(() => {
+      const rows = members();
+      return rows ? groupRows({ ...project, members: new Map([[header.id, rows]]), parentKey: parentKeyOf() }) : [];
     }));
-    return { id: header.id, ...section };
+    return { id: header.id, parts: () => section().parts(), summary: () => section().summary() };
   });
   // A filter switch leaves the projects intact. Reuse one complete ordering
   // until a section changes, even if the change arrives while filtered.
@@ -354,7 +448,7 @@ function choiceBlocks(id: string, rows: readonly Session[]) {
   return parts;
 }
 
-const perProject = createMemo(() => Array.from(membersByGroup(), ([id, rows]) => ({
+const perProject = createMemo(mapArray(projectInputs, ({ id, rows }) => ({
   id,
   tabs: countBlocks(rows, tabCounts),
   choices: choiceBlocks(id, rows),

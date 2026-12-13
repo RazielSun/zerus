@@ -1,9 +1,9 @@
 import { batch, createMemo, createRoot } from "solid-js";
 import { expect, it, vi } from "vitest";
 import { emptyBatch, type Batch } from "../types";
-import { filterCounts, hasParents, listParts, listRows, pickerCounts, projectChoices, shownSummary } from "../ui/sessions/model";
-import { applyBatch, orderedRows } from "./catalog";
-import { applyGrouping } from "./organization";
+import { filterCounts, groupMembers, membersByGroup, hasParents, listParts, listRows, pickerCounts, projectChoices, shownSummary } from "../ui/sessions/model";
+import { applyBatch, catalog, orderedRows } from "./catalog";
+import { applyGrouping, defaultProject, groups } from "./organization";
 import { projectListFixture } from "./projectListFixture";
 import { counts, setAccountFilter, setCompactRows, setProjectFilter, setSelectedKey, setStateFilter } from "./ui";
 import { accountBinding } from "../ui/sessions/scope-filters";
@@ -331,4 +331,67 @@ it("reuses unfiltered totals and keeps membership unique as pages arrive", () =>
   expect(orderedRows().map(r => r.key)).toEqual([0, 1, 3, 4, 5].map(i => "\nrun:" + i));
   expect(filterCounts().all).toBe(5);
   expect(pickerCounts().machine.get("")).toBe(5);
+});
+
+it("extends only affected projects and keeps stable ranks and task order across coalesced pages", () => {
+  setProjectFilter([]);
+  setSelectedKey(undefined);
+  const { initial, row, rows } = projectListFixture(210, 3);
+  const check = () => {
+    const expected = groupMembers(catalog.order, catalog.rows, groups, defaultProject());
+    const keys = (map: Map<string, { key: string }[]>) => Array.from(map, ([id, members]) => [id, members.map(r => r.key)]);
+    expect(keys(membersByGroup())).toEqual(keys(expected));
+    expect(orderedRows().map(r => r.key)).toEqual([...catalog.order]);
+    expect(filterCounts().all).toBe(catalog.order.length);
+    expect(shownSummary().shown).toBe(catalog.order.length);
+    expect(listRows().filter(r => r.type === "card").map(r => r.id))
+      .toEqual(initial.grouping.headers.flatMap(h => expected.get(h.id)?.map(s => s.key) ?? []));
+  };
+  apply({ ...initial, replaces: [{ computer: "", rows: rows.slice(0, 192) }], groups: initial.groups.slice(0, 192) });
+  setSelectedKey("\nrun:0");
+  const original = listRows(), oldTargets = projectSessions();
+  const other = membersByGroup().get("p1");
+  const card = (i: number) => listRows().find(r => r.id === "\nrun:" + i);
+  const first = card(0), sibling = card(1);
+  apply({ upserts: [row(192)], groups: [initial.groups[192]] });
+  check();
+  expect(card(0)).toBe(first);
+  expect(card(1)).toBe(sibling);
+  expect(membersByGroup().get("p1") === other).toBe(true);
+  expect(original.length).toBe(195);
+  expect(oldTargets.length).toBe(64);
+  expect(projectSessions().length).toBe(65);
+  apply({ upserts: [row(195), row(198)], groups: [195, 198].map(i => ({ ...initial.groups[i], rank: 1024 })) });
+  check();
+  expect(membersByGroup().get("p0")!.slice(0, 3).map(s => s.key)).toEqual(["\nrun:0", "\nrun:195", "\nrun:198"]);
+  expect(projectSessions().at(-3)?.key).toBe("\nrun:192");
+  apply({ upserts: [row(201)], groups: [initial.groups[201], { ...initial.groups[3], group: "p2" }] });
+  check();
+  expect(card(1)).toBe(sibling);
+  batch(() => {
+    apply({ upserts: [row(204)], groups: [initial.groups[204]] });
+    apply({ upserts: [row(207)], groups: [initial.groups[207]] });
+  });
+  check();
+  apply({ removes: [{ computer: "", key: "run:0" }], upserts: [row(208)], groups: [initial.groups[208]] });
+  check();
+  setSelectedKey(undefined);
+});
+
+it("counts hidden blocks of a filtered project and preserves collapse on append", () => {
+  const { initial, row } = projectListFixture(130, 2);
+  apply({ ...initial, upserts: [row(0, true), row(128, true)] });
+  setStateFilter("active");
+  setProjectFilter(["p0"]);
+  expect(listRows()[0]).toMatchObject({ type: "header", total: 2, working: 2 });
+  const collapsed = { ...initial.grouping, headers: initial.grouping.headers.map(h => ({ ...h, collapsed: true })) };
+  apply({ grouping: collapsed });
+  apply({ upserts: [row(130, true)], groups: [{ computer: "", key: "run:130", group: "p0", rank: 100000 }] });
+  expect(listRows()).toHaveLength(1);
+  expect(listRows()[0]).toMatchObject({ type: "header", total: 3, working: 3, collapsed: true });
+  expect(shownSummary().shown).toBe(0);
+  setStateFilter("all");
+  setProjectFilter([]);
+  apply({ grouping: initial.grouping });
+  expect(shownSummary().shown).toBe(131);
 });

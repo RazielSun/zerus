@@ -1,11 +1,11 @@
-import { $TRACK, createEffect, createMemo, onCleanup } from "solid-js";
+import { createEffect, createMemo, onCleanup } from "solid-js";
 import { unwrap } from "solid-js/store";
 import type { Session } from "../ui/sessions/types";
 import { machineCards } from "./machines";
 import { archiveEvidence } from "./taskArchives";
 import { continuity } from "../ui/screens/task-continuity";
 import { catalog, taskTargets, orderedRows, computerFresh, computerOffline } from "./catalog";
-import { fallbackGroup, groupOf, grouping, groups, INBOX } from "./organization";
+import { createMembershipReader, fallbackGroup, groupOf, grouping, INBOX } from "./organization";
 import { selected } from "./ui";
 import { tasks } from "./tasks";
 import { pageHidden } from "./visibility";
@@ -21,20 +21,32 @@ export const taskProject = () => {
 // ranks. One membership pass covers all projects. Assignments are always
 // replaced or deleted as a whole. Preserve the archive/default fallback
 // for unassigned keys and keep the live proxies for task consumers.
-const targetsByProject = createMemo(() => {
-  taskTargets.archiveRevision();
-  Reflect.get(groups, $TRACK);
-  const assigned = unwrap(groups), targets = new Map<string, Session[]>();
-  for (const row of orderedRows()) {
+const readMembership = createMembershipReader();
+let archiveSeen = 0, usedFallback = false;
+const targetsByProject = createMemo<Map<string, Session[]>>(previous => {
+  const { assigned, from } = readMembership();
+  const archive = taskTargets.archiveRevision();
+  // An unassigned row has reactive archive placement. Re-read all such
+  // rows together to keep those dependencies when a new page arrives.
+  const append = from && !usedFallback && archive === archiveSeen;
+  archiveSeen = archive;
+  usedFallback = false;
+  const targets = append ? new Map(previous) : new Map<string, Session[]>();
+  const rows = orderedRows();
+  for (let i = append ? from : 0; i < rows.length; i++) {
+    const row = rows[i];
     const { key, state } = unwrap(row);
     if (state === "archived") continue;
-    const id = assigned[key]?.group ?? fallbackGroup(key);
+    const placement = assigned[key];
+    if (!placement) usedFallback = true;
+    const id = placement?.group ?? fallbackGroup(key);
     const list = targets.get(id);
-    if (list) list.push(row);
-    else targets.set(id, [row]);
+    if (!list) targets.set(id, [row]);
+    else if (append && list === previous.get(id)) targets.set(id, list.concat(row));
+    else list.push(row);
   }
   return targets;
-});
+}, new Map());
 
 const taskProjectId = createMemo(() => taskProject()?.id);
 export const projectSessions = createMemo(() => {
