@@ -30,7 +30,7 @@ import { teamTaskAt } from "../../store/teamTaskIntake";
 const TaskCreate = lazy(() => import("./TaskCreate"));
 const TaskCopyReview = lazy(() => import("./TaskCopyReview"));
 
-const FILTERS = ["current", "active", "review", "backlog", "todo", "done"] as const;
+const FILTERS = ["current", "review", "active", "backlog", "todo", "done"] as const;
 type Filter = typeof FILTERS[number];
 const LABEL: Record<string, string> = { current: trNoop("Active"), ...STAGE_LABEL }, ICON = { current: "activity", ...STAGE_ICON };
 const EMPTY = { current: tr("No tasks in progress or review"), review: tr("Nothing to review"), active: tr("No session is running a task"), todo: tr("No tasks in To do"), backlog: tr("Empty"), done: tr("Nothing yet") };
@@ -77,7 +77,7 @@ export function TasksPanel() {
   });
   onCleanup(() => reviewQueue.show());
   const ageNow = createMemo(() => Math.floor(now() / 60) * 60_000);
-  const stagesOf = (filter: Filter): Stage[] => filter === "current" ? ["active", "review"] : [filter];
+  const stagesOf = (filter: Filter): Stage[] => filter === "current" ? ["review", "active"] : [filter];
   // Session filtering and search use hgs's own bounded pages beyond the loaded window.
   createEffect(() => {
     const s = only(), id = s ? sessionIdentity(s) : "", search = query();
@@ -90,7 +90,7 @@ export function TasksPanel() {
   const view = tasks.session;
   const stageRows = (filter: Filter, old = false) => {
     const own = sessionTaskRows();
-    if (own) return filter === "current" ? [...own.active, ...own.review] : own[filter].filter((t) => filter !== "done" || (ageNow() - t.stageAt > RECENT_DONE) === old);
+    if (own) return filter === "current" ? stagesOf(filter).flatMap(s => own[s]) : own[filter].filter((t) => filter !== "done" || (ageNow() - t.stageAt > RECENT_DONE) === old);
     return filter === "current" ? stagesOf(filter).flatMap((s) => boardRows(rows(), s, only(), ageNow(), false)) : boardRows(rows(), filter, only(), ageNow(), old);
   };
   const visible = createMemo(() => tasks.error() || searchBlocked() ? [] : readingReview() ? reviewQueue.page()?.rows.map((t) => projectTask(t, find())) ?? [] : [...stageRows(stage()), ...(stage() === "done" && older() ? stageRows("done", true) : [])]);

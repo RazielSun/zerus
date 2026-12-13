@@ -1,7 +1,7 @@
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { TaskAttachments } from "./TaskAttachments";
 import { taskTeamChoices } from "../teams/task-choices";
 import { TextInput, TextArea } from "../lib/TextField";
-import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, type JSX } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, on, onCleanup, type JSX } from "solid-js";
 import { createCard, newCard } from "../../store/taskForms";
 import { createRecovery, queueRefused } from "./task-recovery";
 import { selected } from "../../store/ui";
@@ -32,6 +32,7 @@ export default function TaskCreate(props: { project?: string; scope: string; bac
   // notice with it.
   createEffect(on(() => props.project, () => recovery.dismiss(), { defer: true }));
   let field!: HTMLInputElement;
+  let description: HTMLTextAreaElement | undefined;
   const [unassigned, setUnassigned] = createSignal(false);
   const [backlog, setBacklog] = createSignal(props.backlog);
   createEffect(on(() => [props.project, props.backlog] as const, () => { setBacklog(props.backlog); setUnassigned(false); }));
@@ -83,8 +84,15 @@ export default function TaskCreate(props: { project?: string; scope: string; bac
   /** A reserved card keeps the destination it was reserved with. */
   const reserved = () => view()?.recovery ? view()?.team ?? "" : undefined;
   const reservedName = () => teamChoices().find((candidate) => candidate.id === reserved())?.label ?? reserved() ?? "";
-  createEffect(on(() => view()?.handle, () => { if (view()?.text || hasDetails() || view()?.recovery) setCreating(true); }));
-  createEffect(on(() => [creating(), view()?.handle] as const, () => { if (creating() && view()) queueMicrotask(() => field?.focus()); }));
+  // A new view is published on every keystroke and autosave. Only opening
+  // a form or loading a different draft may move focus to its title.
+  const handle = createMemo(() => view()?.handle);
+  createEffect(on(handle, () => { if (view()?.text || hasDetails() || view()?.recovery) setCreating(true); }));
+  createEffect(on([creating, handle], ([shown, draft]) => {
+    if (shown && draft != null) queueMicrotask(() => {
+      if (creating() && handle() === draft && document.activeElement !== description) field?.focus();
+    });
+  }));
   const submit = async () => {
     const project = props.project; if (!project || newCard.locked() || !view()?.text.trim() && !view()?.recovery) return;
     // Recovery sends the reserved card as it was reserved; a new card takes
@@ -113,25 +121,37 @@ export default function TaskCreate(props: { project?: string; scope: string; bac
     const card = view();
     if (card && !locked()) newCard.edit(card.text, card.position, card.anchor, { description, manual });
   };
+  const paste = async (e: ClipboardEvent) => {
+    if (team() || locked()) return;
+    const target = e.target instanceof HTMLTextAreaElement ? e.target : undefined;
+    const draft = handle(), tail = target ? target.value.length - target.selectionEnd : 0;
+    const attached = newCard.attach(e, target);
+    if (!attached || !await attached || !target || handle() !== draft || !description?.isConnected
+        || document.activeElement !== description) return;
+    // Insertion replaces the selected text and preserves the UTF-16 suffix.
+    // TextArea can replace its DOM node when WebKit refuses a native edit.
+    const caret = description.value.length - tail;
+    description.setSelectionRange(caret, caret);
+  };
   const hide = () => { setCreating(false); void newCard.flush().catch(() => {}); };
   return <><div class="tk-head">
     <span class="tk-scope ell" title={props.scope}>{props.scope}</span>
     <button class="btn small primary add" aria-label={tr("New task")} title={tr("New task")} disabled={!props.project || !props.accessible} aria-expanded={creating()}
-      onClick={() => { setCreating(true); queueMicrotask(() => field?.focus()); }}><Icon name="plus" size={14} />{tr("New task")}</button>{props.children}
+      onClick={() => { if (creating()) field?.focus(); else setCreating(true); }}><Icon name="plus" size={14} />{tr("New task")}</button>{props.children}
   </div>
   <Show when={creating() && props.project}>
     <div class="tk-create" role="group" aria-label={tr("New task")} onKeyDown={e => {
       if (e.isComposing || e.defaultPrevented) return;
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); hide(); }
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void submit(); }
-    }} onPaste={e => { if (!team() && !locked()) void newCard.attach(e, e.target instanceof HTMLTextAreaElement ? e.target : undefined); }}
+    }} onPaste={paste}
       onDragOver={e => { if (!team() && e.dataTransfer?.types.includes("Files")) e.preventDefault(); }}
       onDrop={e => { if (!team() && !locked()) void newCard.attach(e); }}>
     <TextInput ref={field} class="field tk-newtitle" maxlength={512} placeholder={tr("Task title")} aria-label={tr("New task title")} data-shortcut-context="none" value={view()?.text ?? ""} disabled={!!view()?.blocked} readOnly={newCard.opening() || newCard.busy() || view()?.read_only}
       onInput={(e) => newCard.edit(e.currentTarget.value, e.currentTarget.selectionEnd ?? 0, e.currentTarget.selectionStart ?? 0)} onBlur={() => void newCard.flush().catch(() => {})}
       onKeyDown={(e) => { if (e.isComposing) return; if (e.key === "Enter") { e.preventDefault(); void submit(); } else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setCreating(false); void newCard.flush().catch(() => {}); } }} />
     <Show when={!team() && !reserved()}>
-      <TextArea historyKey={view()?.handle} class="field" rows={3} data-shortcut-context="none"
+      <TextArea ref={description} historyKey={handle()} class="field" rows={3} data-shortcut-context="none"
         aria-label={tr("Task description")} placeholder={tr("Describe the task…")} value={view()?.description ?? ""}
         readOnly={locked()} onInput={e => change(e.currentTarget.value, !!view()?.manual)} />
       <div class="tk-choices">
@@ -143,14 +163,6 @@ export default function TaskCreate(props: { project?: string; scope: string; bac
       </div>
       <label class="tk-manual"><input type="checkbox" checked={!!view()?.manual} disabled={locked()} onChange={e => change(view()?.description ?? "", e.currentTarget.checked)} />
         {tr("Require my review before closing")}</label>
-      <For each={view()?.files}>{(file, index) =>
-        <div class="tk-pending-file">
-          <Show when={file.thumbnail && file.path} fallback={<Icon name={file.mime.startsWith("image/") ? "image" : "file-text"} size={14} />}>
-            <img src={convertFileSrc(file.path, "zerus-file")} alt="" width="42" height="42" />
-          </Show>
-          <span class="ell">{file.reference} {file.name}</span><button class="icon-btn" disabled={locked()} aria-label={tr("Remove %1", file.name)}
-            onClick={() => void newCard.remove(index())}><Icon name="x" size={14} /></button></div>}
-      </For>
     </Show>
     <Show when={creating() && reserved() !== undefined && reserved()}>
       <Dropdown class="field tk-team" aria-label={tr("Team")} title={tr("The reserved card keeps its team")} disabled
@@ -166,8 +178,10 @@ export default function TaskCreate(props: { project?: string; scope: string; bac
         onChange={setPipeline} options={!role() ? [{ value: "", label: tr("Template default") }] : pipelines().map(c => ({ value: c.id, label: c.name || c.id }))} />
     </Show>
     <div class="tk-create-actions">
-      <Show when={!team() && !reserved()}><button class="btn small ghost" disabled={locked()} aria-label={tr("Attach files")} title={tr("Attach files (up to 8 files, 10 MiB each, 20 MiB per task)")}
-        onClick={() => void newCard.pick()}><Icon name="paperclip" size={14} /><span class="tk-attach-label">{tr("Attach files")}</span></button></Show>
+      <Show when={!team() && !reserved()}>
+        <TaskAttachments handle={handle()} files={view()?.files ?? []} locked={locked()}
+          pick={() => void newCard.pick()} remove={index => void newCard.remove(index)} />
+      </Show>
       <span class="grow" />
       <button class="btn small ghost" onClick={hide}>{tr("Cancel")}</button>
       <button class="btn small primary" disabled={newCard.locked() || !view()?.text.trim() && !view()?.recovery} onClick={() => void submit()}>

@@ -119,7 +119,16 @@ it("creates from one editor and submits the latest text, policy and attachment r
   await tick();
   expect(f.edit).toHaveBeenLastCalledWith("new_card", expect.objectContaining({ text: "Inspect output", description: "See", manual: true }));
   expect(f.files).toHaveBeenCalledWith(42, 4, { kind: "pick", start: 3, end: 3 });
-  expect(host.querySelector(".tk-pending-file")?.textContent).toContain("proof.png");
+  const chip = host.querySelector<HTMLButtonElement>(".tk-create-actions .cmp-attachments")!;
+  expect(chip.textContent).toBe("1");
+  expect(host.textContent).not.toContain("proof.png");
+  chip.click(); await tick();
+  const panel = document.querySelector<HTMLElement>(".att-pop")!;
+  expect(panel.querySelector(".att-row")?.textContent).toContain("proof.png");
+  expect(panel.querySelector(".att-thumb")).not.toBeNull();
+  panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  expect(document.querySelector(".att-pop")).toBeNull();
+  expect(document.activeElement).toBe(chip);
   expect(host.querySelector<HTMLTextAreaElement>(".tk-create textarea")?.value).toBe("See [Image #1]");
   host.querySelector<HTMLButtonElement>(".tk-create-actions .primary")!.click();
   await tick();
@@ -154,4 +163,68 @@ it("pastes an image from an empty WebKitGTK event only into the original form", 
     finish(image); await newCard.flushForExit();
     expect(f.files).toHaveBeenCalledTimes(1);
   } finally { agent.mockRestore(); }
+});
+
+it("keeps description focus and insertion point through image paste, typing and draft saves", async () => {
+  let card = view(60, { description: "See below" });
+  f.open.mockResolvedValueOnce(card);
+  f.edit.mockImplementation(async (_kind, input) => card = { ...card, ...input });
+  f.files.mockImplementation(async (_handle, rev) => card = { ...card, rev: rev + 1,
+    description: "See [Image #1] below", files: [{ name: "shot.png", mime: "image/png",
+      path: "/fixture/shot.png", bytes: 42, thumbnail: true, reference: "[Image #1]" }] });
+  const host = mount(); await tick();
+  const title = host.querySelector<HTMLInputElement>(".tk-newtitle")!;
+  const editor = () => host.querySelector<HTMLTextAreaElement>("textarea")!;
+  expect(document.activeElement).toBe(title);
+  editor().focus();
+  editor().setSelectionRange(4, 4);
+  const event = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", { value: { files: [new File(["test"], "shot.png", { type: "image/png" })] } });
+  editor().dispatchEvent(event);
+  await newCard.flushForExit(); await tick();
+  expect(f.files).toHaveBeenCalledTimes(1);
+  expect(editor().value).toBe("See [Image #1] below");
+  expect(document.activeElement === editor()).toBe(true);
+  expect(editor().selectionStart).toBe("See [Image #1] ".length);
+  for (const letter of "тест") {
+    const at = editor().selectionStart;
+    editor().value = editor().value.slice(0, at) + letter + editor().value.slice(editor().selectionEnd);
+    editor().setSelectionRange(at + 1, at + 1);
+    editor().dispatchEvent(new Event("input", { bubbles: true }));
+    await tick();
+    expect(document.activeElement === editor()).toBe(true);
+    expect(editor().selectionStart).toBe(at + 1);
+  }
+  await newCard.flush(); await tick();
+  expect(document.activeElement === editor()).toBe(true);
+  expect(editor().value).toBe("See [Image #1] тестbelow");
+  expect(title.value).toBe("Retained draft");
+  expect(card.description).toBe(editor().value);
+});
+
+it("previews and removes files inside the paperclip without closing the task", async () => {
+  const shot = { name: "shot.png", mime: "image/png", path: "/fixture/shot.png", bytes: 42, thumbnail: true, reference: "[Image #1]" };
+  const doc = { name: "plan.txt", mime: "text/plain", path: "/fixture/plan.txt", bytes: 74, thumbnail: false, reference: "[File #2]" };
+  f.open.mockResolvedValueOnce(view(61, { files: [shot, doc] }));
+  f.files.mockResolvedValueOnce(view(61, { files: [doc], rev: 2 })).mockResolvedValueOnce(view(61, { rev: 3 }));
+  const host = mount(); await tick();
+  const chip = host.querySelector<HTMLButtonElement>(".tk-create .cmp-attachments")!;
+  expect(chip.textContent).toBe("2");
+  chip.click(); await tick();
+  const rows = () => [...document.querySelectorAll<HTMLElement>(".att-pop .att-row")];
+  expect(rows()).toHaveLength(2);
+  rows()[0].dispatchEvent(new MouseEvent("mouseenter"));
+  expect(document.querySelector(".att-preview")?.textContent).toContain(shot.name);
+  rows()[0].querySelector<HTMLButtonElement>(".att-remove")!.click(); await tick();
+  expect(f.files).toHaveBeenLastCalledWith(61, 1, { kind: "remove", index: 0 });
+  expect(chip.textContent).toBe("1");
+  expect(rows()[0].textContent).toContain(doc.name);
+  expect(document.activeElement).toBe(rows()[0]);
+  rows()[0].dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
+  await tick();
+  expect(f.files).toHaveBeenLastCalledWith(61, 2, { kind: "remove", index: 0 });
+  expect(chip.textContent).toBe("");
+  expect(document.querySelector(".att-pop")).toBeNull();
+  expect(host.querySelector(".tk-create")).not.toBeNull();
+  expect(f.submit).not.toHaveBeenCalled();
 });

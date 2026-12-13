@@ -538,6 +538,7 @@ it("keeps the card nodes across a stage change and opens a pointer menu at the e
   const cards = () => [...host.querySelectorAll<HTMLElement>(".tk-card")];
   const before = cards();
   expect(before).toHaveLength(rows.length);
+  expect(before.map(row => row.dataset.stage)).toEqual([...rows.slice(1).map(() => "review"), "active"]);
   const anchor = before[2];
   anchor.focus();
   tasks.apply([{ ...stream, payload: { ...stream.payload, digest: "after",
@@ -550,4 +551,27 @@ it("keeps the card nodes across a stage change and opens a pointer menu at the e
   anchor.dispatchEvent(new MouseEvent("contextmenu", { clientX: 147, clientY: 263, bubbles: true }));
   expect(menu()).toMatchObject({ x: 147, y: 263 });
   setMenu(undefined);
+});
+
+it("puts reviews before running work in Active for the session and search results", async () => {
+  vi.useFakeTimers();
+  const { stream } = (await import("./fixtures/task-review-projected.json")).default;
+  const [a, b, c] = stream.payload.tasks;
+  f.setSelected(toSession("", "launch:test", { name: "codex/example/test", launch_id: "test" }));
+  f.setOnly(true);
+  f.read.mockImplementation(async (_project, stage) => ({
+    tasks: stage === "review" ? [b, c] : [{ ...a, stage: "active", quick_review_status: undefined }],
+    page: { next: null }, counts: { review: 2, active: 1, todo: 0, backlog: 0, done: 0 },
+  }));
+  tasks.follow(f.project.id);
+  tasks.apply([{ ...stream, payload: { ...stream.payload, window: { window: { stages: { review: { total: 2 }, active: { total: 1 } } } } } }]);
+  const host = document.createElement("div"); document.body.append(host);
+  dispose = render(() => createComponent(TasksPanel, {}), host);
+  await tick();
+  const ids = () => [...host.querySelectorAll<HTMLElement>(".tk-card")].map(el => el.dataset.task);
+  expect(ids()).toEqual([b.uuid, c.uuid, a.uuid]);
+  const input = host.querySelector<HTMLInputElement>(".tk-search input")!;
+  input.value = "sample"; input.dispatchEvent(new Event("input", { bubbles: true }));
+  await vi.advanceTimersByTimeAsync(200); await tick();
+  expect(ids()).toEqual([b.uuid, c.uuid, a.uuid]);
 });

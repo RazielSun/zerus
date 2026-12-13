@@ -402,6 +402,12 @@
   .att-anchor { display: contents; }
   .tchip.cmp-attachments { width: 36px; justify-content: center; gap: 3px; padding: 0; }
   .att-pop { position: fixed; z-index: 60; width: 360px; padding: 8px; border-radius: 10px; border: 1px solid var(--z-color-border); background: var(--z-color-raised); box-shadow: var(--z-shadow-popover); display: flex; flex-direction: column; gap: 2px; animation: rise var(--z-motion-base) var(--ease) both; }
+  .att-pop.att-drafts { max-width: calc(100vw - 16px); }
+  .att-drafts .att-rows { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  .att-drafts .att-rows .att-row + .att-row { margin-top: 2px; }
+  .att-drafts.att-below .att-preview { top: 0; bottom: auto; }
+  .att-drafts.pv-above .att-preview { max-width: 100%; }
+  .att-drafts.pv-above.att-below .att-preview { top: calc(100% + 8px); bottom: auto; }
   .att-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 2px 6px 6px; font-size: var(--fs-xs); }
   .att-head .btn { flex: none; }
   .att-row { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 4px 4px 4px 6px; border-radius: 6px; cursor: pointer; outline: none; }
