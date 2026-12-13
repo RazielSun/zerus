@@ -148,12 +148,15 @@ class ClearContext(unittest.TestCase):
   if success:self.assertEqual(r.returncode,0,r.stderr);return json.loads(r.stdout)
   self.assertNotEqual(r.returncode,0);return r.stderr
  def inspect(self,*args):
-  result=subprocess.run([str(test_input.HGS),'inspect',self.name,*args],env=self.env,text=True,capture_output=True,timeout=12)
+  result=test_input.run_with_helpers(self,[str(test_input.HGS),'inspect',self.name,*args],env=self.env,text=True,capture_output=True,timeout=12)
   self.assertEqual(result.returncode,0,result.stderr);return json.loads(result.stdout)
  def hook(self,event,*,from_agent=False):
   env=dict(self.env,HGS_SESSION=self.name,HGS_RUN_ID=self.run_id)
   from_agent=from_agent or self.record['agent']=='claude'
-  result=hook_caller_fixtures.run(self,event,env) if from_agent else subprocess.run([str(test_input.HGS),'__state','hook'],env=env,input=json.dumps(event),text=True,capture_output=True,timeout=12)
+  if from_agent:
+   result=hook_caller_fixtures.run(self,event,env)
+  else:
+   result=test_input.run_with_helpers(self,[str(test_input.HGS),'__state','hook'],env=env,input=json.dumps(event),text=True,capture_output=True,timeout=12)
   self.assertEqual(result.returncode,0,result.stderr)
  def usage_history(self,sid,tokens,cache):
   path=self.root/('rollout-'+sid+'.jsonl')
