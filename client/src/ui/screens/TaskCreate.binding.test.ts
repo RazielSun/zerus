@@ -28,7 +28,7 @@ vi.mock("../../store/taskForms", async () => {
 vi.mock("../../store/ui", () => ({ selected: () => undefined }));
 vi.mock("../../store/taskBoard", () => ({ sendToTeam: f.send }));
 vi.mock("./task-view-read", () => ({ readSelectedTask: async (key: string) => ({ uuid: key.split("\n")[1], stage: "todo", writable: true }) }));
-vi.mock("../../store/taskNavigation", () => ({ requestTaskDescription: vi.fn() }));
+vi.mock("../../store/taskNavigation", () => ({ requestTaskDescription: vi.fn(), openTask: vi.fn() }));
 vi.mock("../../store/teams", async () => {
   const { createSignal: signal } = await import("solid-js");
   const [list, setList] = signal<unknown>();

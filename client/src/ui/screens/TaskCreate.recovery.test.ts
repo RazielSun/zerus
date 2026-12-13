@@ -31,7 +31,7 @@ vi.mock("../../store/tasks", async () => {
   f.setCached = setCached;
   return { tasks: { project: () => "example-project", find: (uuid: string) => (cached() as { uuid?: string } | undefined)?.uuid === uuid ? cached() : undefined } };
 });
-vi.mock("../../store/taskNavigation", () => ({ requestTaskDescription: vi.fn() }));
+vi.mock("../../store/taskNavigation", () => ({ requestTaskDescription: vi.fn(), openTask: vi.fn() }));
 vi.mock("../../store/teams", async () => {
   const { createSignal } = await import("solid-js");
   const [list, setList] = createSignal<unknown>();

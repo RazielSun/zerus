@@ -75,6 +75,9 @@ export function TaskInput(props: { project: string; task: Task; describing: bool
       <span class="grow" /><button class="tchip icon" title={tr("Jump to the latest discussion")} onClick={() => { const scroll = document.querySelector(".tv-scroll"); scroll?.scrollTo({ top: scroll.scrollHeight, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" }); }}><Icon name="chevrons-down" size={13} /></button>
     </div>
     <TextArea ref={editor} historyKey={view()?.handle} class="cmp-editor" aria-label={props.describing ? tr("Task description") : tr("Comment on this task")} placeholder={!props.task.writable ? tr("Update Zerus to comment on this task") : props.describing ? tr("Describe the task…") : messagePlaceholder(props.task, notes())} value={text()} readOnly={locked()} onInput={cursor}
+      onPaste={e => { if (!locked()) void taskEditor.attach(e, editor); }}
+      onDragOver={e => { if (e.dataTransfer?.types.includes("Files")) e.preventDefault(); }}
+      onDrop={e => { if (!locked()) void taskEditor.attach(e, editor); }}
       onSelect={() => { const v = view(); if (v && document.activeElement === editor && (v.position !== editor.selectionEnd || v.anchor !== editor.selectionStart)) cursor(); }} onBlur={() => void taskEditor.flush().catch(() => {})}
       onBeforeInput={continueList}
       onKeyDown={(e) => { if (!e.defaultPrevented && e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && !textComposing(editor)) { e.preventDefault(); void save(); } }} />

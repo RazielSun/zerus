@@ -5480,8 +5480,8 @@ hgs task handoff orchard/T-a1b2c3 --session codex/worker [--host ALIAS]
 hgs task start orchard/T-a1b2c3
 hgs task begin-attempt orchard/T-a1b2c3 --attempt ORIGINAL_UUID [--json]
 hgs task control plan|execute|status --json
-hgs task report orchard/T-a1b2c3 [--progress|--ready] [--considered REV] < summary.txt
-hgs task report-attempt orchard/T-a1b2c3 --attempt 00000000-0000-4000-8000-000000000001 [--progress|--ready] [--considered REV] < summary.txt
+hgs task report orchard/T-a1b2c3 [--progress|--ready|--blocked] [--considered REV] < summary.txt
+hgs task report-attempt orchard/T-a1b2c3 --attempt 00000000-0000-4000-8000-000000000001 [--progress|--ready|--blocked] [--considered REV] < summary.txt
 hgs task cancel orchard/T-a1b2c3 [--reason "Wrong approach"]
 hgs task stage orchard/T-a1b2c3 backlog|todo|done
 hgs task move orchard/T-a1b2c3 --top|--before REF|--after REF
@@ -5781,7 +5781,7 @@ Send pastes the task prompt into its session through the same input path as
 `hgs send`; the task becomes In progress, and Zerus does not
 check that the agent received it. A managed dispatch pins its exact
 `hgs task report-attempt REF --attempt UUID` command before the native request
-is hashed. Its result can move that execution to In review; an explicitly
+is hashed. The final report can close that execution. An explicitly
 legacy execution uses ordinary `hgs task report`. Cancel moves a task In
 progress to In review and pastes the cancel message without stopping the turn;
 its reason is kept as a comment and never pasted. A task this computer already
@@ -5790,6 +5790,11 @@ shows In progress is not sent again.
 At assignment, `hgs task review-owner REF person|technical` records who is
 expected to review an ordinary project task. Put a one-line acceptance criterion
 on stdin. Set it in Backlog or To do, alongside the executor assignment.
+The person may also change this before the active executor reports.
+Use `hgs task add-reviewed` with the usual ordinary creation arguments to
+require personal review from the outset. The desktop checkbox **Require my
+review before closing** uses this writer and can also change the policy on
+a queued or running task against its displayed revision.
 `person` is for a concrete decision or personal verification.
 `technical` is for the coordinator or reviewer. `review-owner REF unspecified`
 clears the assignment. The task details show the reviewer and criterion.
@@ -5810,9 +5815,8 @@ agent's session. For a named card, reuse the same optional `--request-id`
 with the same title, request and criterion to check a lost reply. This takes
 the normal technical review route after the agent's report.
 
-The shared **In review** stage still includes all reports. The desktop board
-opens **Your decision**, **Technical review** and **Coordinator triage**
-directly. Counts cover the whole selected project, or the current session and
+The shared **In review** stage contains results awaiting a decision.
+Choose **In review** on the desktop board to filter by outcome or reviewer. Counts cover the whole selected project, or the current session and
 search when those filters are on. Use **In review** for the combined queue.
 Team-routed tasks follow the team's own review policy. Older entries without
 an assignment and cancelled, conflicting or unconfirmed results remain in
@@ -5869,7 +5873,8 @@ report, stale revision, or non-ready disposition refuses. Replies echo `op`,
 
 ### Verified technical completion
 
-Automatic completion is opt-in for one project on its owning computer. An
+Automatic verification of explicitly assigned technical reviews is opt-in
+for one project on its owning computer. An
 enrolled local Codex reviewer must be independent of the exact reporter.
 A bare report, a technical review label or the ordinary Ready outcome grants
 no automatic acceptance. Person and Team reviews, historical or ambiguous
@@ -5936,15 +5941,20 @@ Both report commands add the report to history. For a managed execution an
 agent uses `hgs task report-attempt REF --attempt UUID`, with the UUID supplied
 by its original dispatch or start acknowledgement. The named immutable attempt
 must be current, its generation and verified executor must match, and the
-existing conflict, phase and unknown-delivery guards still apply. A result
-(default or `--ready`) can then move In progress to In review; `--progress`
-records progress without moving the task. The report retains its declared
+existing conflict, phase and unknown-delivery guards still apply. A successful
+agent report (default or `--ready`) closes an ordinary task in the same save
+as the report. The report stays available under Done. Required personal and
+technical reviews, an explicit `--blocked` result, and a mismatched declared
+requirement revision leave the result In review. Team tasks retain their own
+policy. Existing results are never closed by refresh or migration.
+Use `--progress` for ongoing work. The JSON fields `moved_to_done` and
+`moved_to_review` identify the final destination. The report retains its declared
 origin as optional `reported_attempt` log metadata. A stale origin records
 `stale: "other_attempt"` and creates no Ready/Progress fact for the current
 attempt. A different executor, a conflicting execution and unconfirmed delivery
 retain their existing guards. Explicit human reports retain their existing
-rules. `--considered REV` still only records the positive requirement revision;
-this change does not gate actionable-clarification acknowledgement.
+rules. `--considered REV` records the positive requirement revision and
+does not acknowledge an actionable clarification.
 
 A plain report by a managed agent has no origin proof. It succeeds as a history
 write (exit 0) with `history_saved: true`, `outcome: "not_applied"` and
@@ -6069,8 +6079,9 @@ use a uniquely retained rename alias; an unresolved identity cannot receive inpu
 An agent recording a direct request it is already doing uses `add --start`, or
 `start REF` for a queued task. This records In progress without sending the same
 instruction into its conversation again. For a dispatched active task, its exact current agent can acknowledge `start` once without a resend or a new attempt. Plain `add` remains a queue operation.
-A report by the exact pinned agent also moves its unsent queued task to In review;
-a report from another session remains a history note. `handoff` is explicit: only
+A final report by the exact pinned agent also completes its unsent ordinary
+queued task under the same review rules. A report from another session remains
+a history note. `handoff` is explicit: only
 the current agent owner (or the person) can transfer an active task, and both its
 pinned target and working session change only after confirmed native submission.
 Failed or uncertain delivery never authorizes an automatic retry.
@@ -6143,10 +6154,13 @@ on stdin. Omit `attachments` to keep description files while editing, or pass an
 empty array to remove them. Listings contain file metadata and omit history;
 `get` includes the retained bytes.
 
-The desktop right-hand Tasks board has a New task (+) button. Enter a title and
-confirm it to create a shared To do card (Backlog in that list), then fill its
-description in the central Task View. Subsequent input adds comments; Edit
-description explicitly returns the same composer to the description draft.
+Choose **New task** on the desktop Tasks board. Enter a title and optional
+description, attach or paste files, choose To do or Backlog and select the
+current session or Any session. Use **Create task** or Ctrl+Enter. Enter on
+the title also creates the card. The local draft keeps the title, description,
+review choice and attachments together. Choosing a team uses its own title
+and routing form. Edit description in Task View adds details to a queued card.
+Subsequent input adds comments.
 Rename changes only the title. Creation and discussion never start an executor.
 Task View retains separate drafts from Activity, supports description and comment
 attachments, and offers voice recording with preview and transcription into the
@@ -6560,12 +6574,11 @@ In the desktop, the right **Tasks** inspector is the project board. There is no
 Task Board tab beside Activity. The first filter, **Active**, combines In review
 and In progress without changing either workflow stage. Individual stage tiles
 (In review, In progress, To do, Backlog, Done) remain available; the funnel keeps
-this session's tasks and Any
-session tasks it can take, and the gear opens project settings. Narrow filters
-keep icons and counts; wider filters include captions. The plus replaces the
-count label with a title field in the same header: Enter creates the named card
-and opens its description for editing. Escape closes the field and keeps its
-local draft. Adding a card does not move the filters or list viewport. The chosen
+this session's tasks and Any session tasks it can take. The gear opens
+project settings. The stage filters keep labels and counts at narrow widths.
+Cards show a title, one status, reference, attachment count and executor.
+The full report opens in Task View. Escape closes the creation form and
+keeps the draft. The chosen
 side-panel width is local and survives hiding, resizing and application restart.
 Double-click its divider to reset to 400 logical pixels, subject to available
 space and the panel header minimum.
@@ -6576,8 +6589,13 @@ or choose Rename in the card menu. Enter or leaving the heading saves; Escape
 cancels. A refused rename retains the edit. Description is a document followed by
 the discussion; editing it is an explicit Save/Cancel operation available in To
 do and Backlog. The assignment control changes the executor plan separately.
-Workflow commands remain separate from unsaved description edits. Result and
-History open through the task menu. Reports are not proof of a merge or install.
+Workflow commands remain separate from unsaved description edits. Task,
+Result and History are visible tabs. Reports do not prove a merge or install.
+
+Activity shows active tasks from the project's loaded window that match
+the exact computer and executor identity. Dispatch messages also link to
+the task named in their Zerus header. Opening that link resolves the short
+reference in the current project, including outside the loaded window.
 
 The Task View uses Activity's Markdown renderer, content width and rich input,
 including attachment previews, voice drafts and per-task local recovery. The
