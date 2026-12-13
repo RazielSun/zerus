@@ -8,8 +8,8 @@ const HISTORY_ROWS: i64 = 4096;
 const HISTORY_BYTES: i64 = 16 << 20;
 #[cfg(target_os = "linux")]
 const RECLAIM_BYTES: i64 = 512 << 10;
-const PROOF_ROWS: i64 = 32;
-const PROOF_BYTES: i64 = 512 << 10;
+pub(super) const PROOF_ROWS: i64 = 32;
+pub(super) const PROOF_BYTES: i64 = 512 << 10;
 
 pub(super) fn available(store: &Store) -> anyhow::Result<bool> {
     Ok(store.index == store::Index::Certified
@@ -91,9 +91,9 @@ pub(super) fn verify_active_rows(store: &Store, cut: &Cut) -> anyhow::Result<()>
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn reserve_proof(store: &Store, cut: &Cut, bytes: i64) -> anyhow::Result<bool> {
+pub(super) fn reserve_proof(store: &Store, cut: &Cut, bytes: i64, count: i64) -> anyhow::Result<bool> {
     Ok(active_proof(store, cut)?.is_some_and(|(rows, used)| {
-        rows < PROOF_ROWS && used + bytes <= PROOF_BYTES
+        rows + count <= PROOF_ROWS && used + bytes <= PROOF_BYTES
     }))
 }
 
@@ -277,7 +277,7 @@ pub(super) fn reclaim(store: &Store) -> anyhow::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn reserve(store: &Store, bytes: i64) -> anyhow::Result<bool> {
+pub(super) fn reserve(store: &Store, bytes: i64, count: i64) -> anyhow::Result<bool> {
     let (items, charged): (i64, i64) = store.db.query_row(
         "SELECT items,bytes FROM point_history WHERE id=1",
         [],
@@ -285,7 +285,7 @@ pub(super) fn reserve(store: &Store, bytes: i64) -> anyhow::Result<bool> {
     )?;
     anyhow::ensure!((0..=HISTORY_ROWS).contains(&items) && (0..=HISTORY_BYTES).contains(&charged),
         "Invalid display history accounting");
-    Ok(items < HISTORY_ROWS && charged + bytes <= HISTORY_BYTES && store.point_wal_headroom()?)
+    Ok(items + count <= HISTORY_ROWS && charged + bytes <= HISTORY_BYTES && store.point_wal_headroom()?)
 }
 
 pub(super) struct Version {
@@ -294,11 +294,13 @@ pub(super) struct Version {
     pub stamp: String,
 }
 
-/// A same-generation predecessor has exactly one closed interval. Missing
+/// Reconstruct every closed interval of the preceding publication. Missing
 /// evidence is a hard failure, even if the damaged row is outside this page.
 pub(super) fn predecessor(
     store: &Store, epoch: &str, generation: i64, old: i64, current: i64,
-) -> anyhow::Result<Version> {
+) -> anyhow::Result<Vec<Version>> {
+    let count = current.checked_sub(old).filter(|n| (1..=PROOF_ROWS).contains(n))
+        .ok_or_else(|| anyhow::anyhow!("Display snapshot cut changed"))?;
     anyhow::ensure!(available(store)?, "Display snapshot cut changed");
     let source: String = store.db.query_row(
         "SELECT overlay FROM point_cuts WHERE position=1 AND epoch=?1 AND generation=?2 AND revision=?3",
@@ -307,12 +309,26 @@ pub(super) fn predecessor(
     ).optional()?.ok_or_else(|| anyhow::anyhow!("Display snapshot cut was retired"))?;
     let cut = Cut { epoch: epoch.to_owned(), generation, high_water: old, database: store.object()? };
     anyhow::ensure!(store.matches_certificate(&cut), "Retained display certificate is unavailable");
-    store.db.query_row(
-        "SELECT substr(v.source,1,257),CASE WHEN length(CAST(v.seed AS BLOB))<=262144 THEN v.seed END,
-          substr(v.stamp,1,1025) FROM point_versions v
+    let mut statement = store.db.prepare_cached(
+        "SELECT v.source,v.seed,v.stamp,v.until_revision FROM point_versions v
           JOIN snapshots s ON s.generation=v.generation AND s.source=v.source
-          WHERE v.until_revision=?1 AND v.generation=?2 AND v.source=?3 AND v.from_revision<=?4",
-        params![current, generation, source, old],
-        |row| Ok(Version { source: row.get(0)?, seed: row.get(1)?, stamp: row.get(2)? }),
-    ).optional()?.ok_or_else(|| anyhow::anyhow!("Retained display row is missing"))
+          JOIN source_changes c ON c.revision=v.until_revision AND c.source=v.source
+          WHERE v.until_revision>?1 AND v.until_revision<=?2 AND v.generation=?3 AND v.from_revision<=?1
+            AND length(CAST(v.source AS BLOB)) BETWEEN 1 AND 256
+            AND length(CAST(v.seed AS BLOB))<=262144 AND length(CAST(v.stamp AS BLOB))<=1024
+          ORDER BY v.until_revision LIMIT ?4")?;
+    let mut query = statement.query(params![old, current, generation, count + 1])?;
+    let mut versions = Vec::new();
+    let mut bytes = 0;
+    while let Some(row) = query.next()? {
+        let version = Version { source: row.get(0)?, seed: row.get(1)?, stamp: row.get(2)? };
+        bytes += (version.source.len() + version.seed.len() + version.stamp.len() + 64) as i64;
+        anyhow::ensure!(bytes <= PROOF_BYTES && versions.len() < count as usize
+            && row.get::<_, i64>(3)? == old + versions.len() as i64 + 1
+            && (versions.is_empty() == (source == version.source))
+            && !versions.iter().any(|v: &Version| v.source == version.source), "Invalid retained display interval");
+        versions.push(version);
+    }
+    anyhow::ensure!(versions.len() == count as usize, "Retained display row is missing");
+    Ok(versions)
 }

@@ -1809,6 +1809,11 @@ fn serve(config: &Config, location: Location, background_mode: bool) -> Result<(
                 Ok(Event::FeedData(data)) => {
                     let outcome = feed.apply(&mut store, &data.producer, &data.packet);
                     let accepted = outcome.is_ok();
+                    let code = match &outcome {
+                        Ok(_) => "observed",
+                        Err(e) if feed::capacity_error(e) => "catalog_capacity",
+                        Err(_) => "feed_item_refused",
+                    };
                     if let Ok(Some(change)) = outcome {
                         seq += 1;
                         let mut change = change;
@@ -1822,7 +1827,7 @@ fn serve(config: &Config, location: Location, background_mode: bool) -> Result<(
                         feed.failed(&data.producer);
                     }
                     let value = json!({"accepted":accepted,"durable":false,"feed_abi":feed::ABI,"display_only":true,
-                    "incarnation":data.producer.incarnation,"code":if accepted{"observed"}else{"feed_item_refused"}});
+                    "incarnation":data.producer.incarnation,"code":code});
                     let _ = data.reply.send(frame(&epoch, seq, "feed_receipt", value));
                 }
                 Ok(Event::ListenerFailed) | Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -1840,7 +1845,7 @@ fn serve(config: &Config, location: Location, background_mode: bool) -> Result<(
             }
             if Instant::now() >= collect_at {
                 let delay = if store.collect_catalog() {
-                    Duration::from_millis(250)
+                    Duration::from_millis(50)
                 } else {
                     HEARTBEAT
                 };
