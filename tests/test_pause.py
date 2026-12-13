@@ -4651,6 +4651,10 @@ while True:
         expected["processes"]["notes"] = without_history["processes"]["notes"]
         self.assertEqual(expected.pop("user_message_bodies"), [])
         self.assertNotIn("user_message_bodies", without_history)
+        window = expected.pop("provider_window")
+        self.assertTrue(window["generation"])
+        self.assertEqual(window, dict(generation=window["generation"], partial=False, pending=False, unscanned_through=None))
+        self.assertNotIn("provider_window", without_history)
         # #2162 / zerus-wyrqg: a missing saved conversation also removes the
         # Restore offer. Failed actions still leave the archive unchanged.
         self.assertIn("restore", expected["allowed_actions"])
