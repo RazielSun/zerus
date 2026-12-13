@@ -1131,20 +1131,21 @@ pub(super) fn composer_empty(agent: &str, screen: &str, cursor_x: usize, cursor_
     composer_empty_for_model(agent, screen, cursor_x, cursor_y, None)
 }
 
+fn codex_rule_width(row: &str) -> Option<usize> {
+    let cells = styled_cells(row, &mut TerminalStyle::default());
+    cells.iter().all(|(ch, cell)| *ch == '─' && !cell.background && !cell.inverse && !cell.dim)
+        .then_some(cells.len())
+}
+
 /// Codex draws a full-width rule above and below the composer when its theme
 /// does not shade the input. Adjacent, matching rules enclose only the empty
 /// placeholder, so the status area can wrap or disappear independently.
 fn codex_empty_between_rules(above: &str, prompt: &str, below: &str) -> bool {
     const PLACEHOLDER: &str = "Ask Codex to do anything";
-    let rule_width = |row| {
-        let cells = styled_cells(row, &mut TerminalStyle::default());
-        cells.iter().all(|(ch, cell)| *ch == '─' && !cell.background && !cell.inverse && !cell.dim)
-            .then_some(cells.len())
-    };
-    let Some(width) = rule_width(above) else { return false; };
+    let Some(width) = codex_rule_width(above) else { return false; };
     // Codex leaves two cells at the left of the textarea and one at the right.
     let available = width.saturating_sub(3);
-    if available < "Ask Codex".len() || rule_width(below) != Some(width) {
+    if available < "Ask Codex".len() || codex_rule_width(below) != Some(width) {
         return false;
     }
     let cells = styled_cells(prompt, &mut TerminalStyle::default());

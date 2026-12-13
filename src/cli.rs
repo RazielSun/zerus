@@ -3267,8 +3267,15 @@ fn local_json_archives_attempt(
     // A session renamed before merge_listing reads the panes keeps its ID.
     let ids = state::listed_ids(listing);
     let mut merged = match ordinary {
+        // The Mac public list has no certified index. It can still read
+        // canonical bindings without performing lifecycle reconciliation.
+        Some(query) if cfg!(target_os = "macos") && query.watch.is_none() => {
+            state::merge_canonical_listing(raw, &ids, archives, until, replies, state::CanonicalListing::Display)
+        }
         Some(query) => state::merge_ordinary_listing(raw, &ids, archives, query, until, replies),
-        None => state::merge_canonical_listing(raw, &ids, archives, until, replies),
+        None => state::merge_canonical_listing(
+            raw, &ids, archives, until, replies, state::CanonicalListing::Reconcile,
+        ),
     }?;
     merged["archive_paging"] = json!(true);
     merged["archive_revision"] = json!(state::archive_catalog::revision().map_err(|e|Error::new(1,e))?);
@@ -3419,7 +3426,7 @@ fn list(config: &Config, args: &[String], global_dry: bool) -> Result<i32> {
             watch: None,
         };
         let local = || {
-            if cfg!(target_os = "linux") {
+            if cfg!(target_os = "linux") || (cfg!(target_os = "macos") && !paged) {
                 local_json_archives_with(config, archives, Some(&query))
             } else if paged {
                 Err(Error::new(

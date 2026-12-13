@@ -105,6 +105,9 @@ class EndChildren(unittest.TestCase):
         self.assertEqual(result.returncode, 1, out)
         ended = [self.parent, self.first, self.second, self.grandchild]
         self.assertEqual(self.archived(), sorted(r['name'] for r in ended), out)
+        # A fresh batch publishes its own complete metadata. A repair
+        # launched in the middle competes with the next single-shot writer.
+        self.assertFalse((self.state / 'archive-catalog-v2/attempt.json').exists(), out)
         for record in ended:
             self.assertFalse(self.path(record).exists(), record['name'])
         self.assert_untouched(self.busy, self.forwarded, self.stranger)

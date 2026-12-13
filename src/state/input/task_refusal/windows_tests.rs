@@ -156,6 +156,22 @@ fn existing_pending_submitted_and_damaged_targets_are_never_repaired() {
     }
 }
 
+// Use only after the writer is dropped. Windows may briefly retain a
+// sharing handle on the private directory. The pinned probe must fail
+// immediately, and access errors or a persistently held root still fail.
+fn rename_released_fixture(from: &std::path::Path, to: &std::path::Path) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match fs::rename(from, to) {
+            Ok(()) => return,
+            Err(error) if error.raw_os_error() == Some(32) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(error) => panic!("released fixture rename failed: {error}"),
+        }
+    }
+}
+
 #[test]
 fn the_original_input_writer_excludes_publication_and_the_root_stays_pinned() {
     let f = Fixture::new();
@@ -164,8 +180,8 @@ fn the_original_input_writer_excludes_publication_and_the_root_stays_pinned() {
     assert!(fs::rename(&original, &moved).is_err());
     f.writer.verify().unwrap();
     drop(f.writer);
-    fs::rename(&original, &moved).unwrap();
-    fs::rename(&moved, &original).unwrap();
+    rename_released_fixture(&original, &moved);
+    rename_released_fixture(&moved, &original);
     let input = storage::lock(Some(&original.join(".lock"))).unwrap();
     let error = writer::test_open(&original, Instant::now() + Duration::from_secs(1))
         .err()
