@@ -41,7 +41,7 @@ async function run() {
     const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>(".projects button")].find((row) => row.textContent?.trim() === text)!;
     const name = () => document.querySelector<HTMLInputElement>("#proj-name")!;
     const defaultProject = () => document.querySelector<HTMLInputElement>(".proj-default input")!;
-    const targets = () => [name(), defaultProject(), ...["New project…", "Delete project…", "Worktrees…", "Clone repository…", "Add folder…", "Edit folder…", "Remove folder"].map(button)];
+    const targets = () => [name(), defaultProject(), ...["New project…", "Delete project…", "Worktrees…", "Clone repository…", "Add folder…", "Edit folder…", "Unlink folder…"].map(button)];
     const status = () => document.getElementById("project-edit-readiness");
     const blocked = (reason: string) => {
       check(status()?.textContent === reason && status()?.getAttribute("role") === "status", "readiness reason is in the live status line");
@@ -57,6 +57,34 @@ async function run() {
     check(!status() && document.querySelector(".proj-swarm > span")?.textContent === "2 synthetic projects", "ready status keeps the original project summary without a stale reason");
     check(targets().every((target) => !target.hasAttribute("aria-describedby")), "ready controls retain no stale readiness description");
     check(!name().readOnly && !defaultProject().disabled && !button("New project…").disabled && !button("Delete project…").disabled, "ready controls preserve their normal enablement");
+    const filter = (value: string) => {
+      const field = document.querySelector<HTMLInputElement>(".catalog-search input")!;
+      field.focus(); field.value = value; field.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      return field;
+    };
+    const key = (node: Element, key: string) => node.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    const search = filter("oth");
+    check(name().value === "Example" && document.querySelectorAll(".proj-item").length === 1, "search keeps selection until explicit activation");
+    key(search, "Enter"); await frame();
+    check(name().value === "Other" && document.activeElement?.classList.contains("proj-item"), "Enter opens matching project");
+    filter("");
+    document.querySelector<HTMLButtonElement>(".proj-item")!.click();
+    const folders = ["Zulu", "Alpha"].map(name => ({ name, id: name, key: name, path: "/srv/" + name, machine: "peer", computer: "peer" }));
+    setProjectsPage({ ...emptyProjects(), loaded: true, projects: [{ ...projects[0], folders }, projects[1]], status: "2 synthetic projects" });
+    await frame();
+    const rows = [...document.querySelectorAll<HTMLTableRowElement>(".proj-table tbody tr")];
+    check(rows[0]?.tabIndex === 0 && rows[0].textContent?.includes("Alpha"), "sorted first folder is selected");
+    rows[0].focus(); key(rows[0], "ArrowDown");
+    check(rows[1].getAttribute("aria-selected") === "true" && document.activeElement === rows[1], "arrow selects the focused folder");
+    button("Unlink folder…").click(); await frame();
+    const dialog = document.querySelector<HTMLDialogElement>("dialog[open]");
+    check(dialog?.textContent?.includes("/srv/Zulu") && dialog.textContent.includes("Example") && document.activeElement?.textContent === "Cancel", "removal reviews the selected folder and defaults to Cancel");
+    button("Cancel").click(); await frame();
+    check(!document.querySelector("dialog") && rows[1].isConnected, "Cancel keeps the folder");
+    key(filter("/srv/alpha"), "Enter"); await frame();
+    check(rows[0].getAttribute("aria-selected") === "true", "path search selects the matching folder");
+    filter("");
+    setProjectsPage({ ...emptyProjects(), loaded: true, projects, status: "2 synthetic projects" });
     const reason = "Synthetic project catalog is waiting for a verified source.";
     change(false, reason); await frame(); blocked(reason);
     // Remove every hover title so AT-SPI must use the programmatic association.

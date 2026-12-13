@@ -53,7 +53,7 @@ it("keeps the Projects page attached when a project appears before the first fol
   const host = document.createElement("div"); document.body.append(host);
   dispose = render(() => createComponent(Suspense, { get children() { return createComponent(ProjectsScreen, {}); } }), host);
   await flush();
-  const page = host.querySelector(".su-page.projects")!; expect(page).not.toBeNull();
+  const page = host.querySelector(".catalog-layout.projects")!; expect(page).not.toBeNull();
   // Records-based probe: a removal that is undone a microtask later still counts.
   let detached = false;
   const scan = (records: MutationRecord[]) => { for (const record of records) for (const node of record.removedNodes) if (node === page || node.contains(page)) detached = true; };
@@ -81,7 +81,7 @@ it("keeps the last folder answer while another folder is checked, without detach
   await flush();
   const launch = () => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("New session…"))!;
   expect(launch().disabled).toBe(true); // The first folder's answer: missing.
-  const page = host.querySelector(".su-page.projects")!;
+  const page = host.querySelector(".catalog-layout.projects")!;
   let detached = false;
   const scan = (records: MutationRecord[]) => { for (const record of records) for (const node of record.removedNodes) if (node === page || node.contains(page)) detached = true; };
   const observer = new MutationObserver(scan);

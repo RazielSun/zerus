@@ -71,6 +71,24 @@ describe("Machines connection editor", () => {
       expect(t.write).not.toHaveBeenCalled();
     } finally { t.dispose(); }
   });
+  it("resets only reviewed overrides with the same revision", async () => {
+    const t = setup();
+    try {
+      t.editor.choose("fixture-peer");
+      t.editor.reset();
+      expect(t.editor.prompt()?.kind).toBe("reset");
+      t.editor.cancel();
+      t.editor.reset();
+      t.setView(view("b".repeat(64)));
+      t.editor.confirm();
+      expect(t.write).not.toHaveBeenCalled();
+      t.editor.choose("fixture-peer", true);
+      t.editor.reset();
+      t.editor.confirm();
+      await tick();
+      expect(t.write).toHaveBeenCalledExactlyOnceWith({ alias: "fixture-peer", revision: "b".repeat(64), change: { kind: "reset" } });
+    } finally { t.dispose(); }
+  });
   it("binds removal to the confirmed original revision and keeps Cancel effect-free", async () => {
     const t = setup();
     try {

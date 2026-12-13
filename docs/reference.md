@@ -4057,6 +4057,13 @@ order and Android lists projects by ID. Empty-project visibility, collapse state
 session order within a project and default project are local.
 **All swarm projects** explicitly shows the full shared catalog.
 
+On **Projects**, search by project name, ID, folder, path or computer. Enter
+opens the first accessible result. A match by folder opens that folder in the
+project. Clear the search before reordering projects. Use the arrow keys to
+select folders and **More folder actions** to copy a path or move or copy an
+entry to another project. **Unlink folder** asks you to review the project,
+computer and path. It leaves the directory and its contents in place.
+
 A newly discovered session appears in the local default project until a shared
 assignment arrives. Discovery alone does not publish that fallback as a project
 assignment, so another desktop can launch the session into its chosen project
@@ -7400,6 +7407,14 @@ PEM CA bundle. If the variable is absent or empty, curl keeps its default
 trust behavior. An invalid bundle or failed certificate verification refuses
 the request; there is no fallback to an unverified connection.
 
+On **Machines**, search by name, SSH host or user. The local computer has
+no SSH form. Use **Add machine** to create a connection, then save it to
+test it, open a terminal or set up HGS. Changing machines with unsaved edits
+asks whether to discard the draft. **Reset SSH overrides** is available for
+local overrides of a shared connection and requires confirmation.
+**Label color** includes the automatic palette and the local label style.
+The reconnect schedule applies to all machines on this computer.
+
 Multiple machine filters narrow both sessions and content search. Label color,
 Bright/Soft mode and appearance previews are local. Color pickers cancel on an
 outside click or Escape; only explicit confirmation saves a color. Project
@@ -7621,9 +7636,12 @@ changes or disappears.
 **Account marks.** Desktop session cards mark the session's recorded account
 with a colored circle holding the first letter or digit of the account's label:
 on collapsed rows before the title, and on expanded cards with the label in the
-footer. **Color and mark…**, beside **Rename…** in the account's details, chooses
-a color and an optional emoji. They are kept with the account on each of its
-computers (zerus-sa9qn.6), so every desktop and phone shows the same mark:
+footer. Open **Color and mark…** beside **Rename…** in the account details.
+Choose **Colored circle** for an initial on a colored background, or **Emoji**
+for a standalone symbol. Applying a circle clears the emoji. Applying an emoji
+keeps the previous color for desktops that display initials. Accounts previews
+the selected style regardless of the session card preference. Each computer
+stores both values with the account (zerus-sa9qn.6).
 `hgs [@host] account mark ID [--color #RRGGBB|none] [--emoji EMOJI|none]
 [--if-unset] [--revision REV]` saves them in `account-marks.json` beside
 `accounts.json` (64 KiB at most, private; a change that would exceed that

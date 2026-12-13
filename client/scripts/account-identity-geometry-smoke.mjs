@@ -248,6 +248,39 @@ async function checkAccountFilters(bidi, output) {
   return { states, screenshot, screenshot_sha256: await bidi.capture(screenshot) };
 }
 
+async function checkAccountMark(bidi) {
+  // The first switch loads the local catalog. The dialog must remain in the
+  // browser's modal layer throughout, including while the import resolves.
+  await bidi.evaluate("document.querySelector('.acct-title-actions button').click()");
+  const result = await bidi.json(`(async () => {
+    const find = selector => document.querySelector(selector);
+    const wait = async selector => {
+      for (let i = 0; i < 200; i++) {
+        if (find(selector)) return find(selector);
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      throw Error("Missing " + selector);
+    };
+    const dialog = await wait(".am-dialog:modal");
+    const height = dialog.offsetHeight;
+    const initial = getComputedStyle(find(".am-preview .acct-mark")).borderRadius;
+    find(".am-modes input[value=emoji]").click();
+    const search = await wait("#am-emoji");
+    search.value = "rocket";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    (await wait(".am-option[aria-label=rocket]")).click();
+    const glyph = find(".am-preview .acct-mark.emoji");
+    const style = getComputedStyle(glyph);
+    const valid = initial === "50%" && glyph.textContent === "🚀" &&
+      style.backgroundColor === "rgba(0, 0, 0, 0)" && style.boxShadow === "none" &&
+      style.borderRadius === "0px" && style.borderTopWidth === "0px" &&
+      dialog.matches(":modal") && dialog.offsetHeight === height && !find(".am-palette");
+    find(".am-dialog .dlg-head .icon-btn").click();
+    return valid;
+  })()`);
+  if (!result) throw Error("Expected an unframed emoji and a stable modal editor");
+}
+
 const args = process.argv.slice(2);
 if (args.length !== 2 || args[0] !== "--output") throw new Error("Usage: account-identity-geometry-smoke.mjs --output NEW_DIRECTORY");
 const output = resolve(args[1]);
@@ -328,6 +361,7 @@ try {
   }
 
   const listFilters = await checkAccountFilters(bidi, output);
+  await checkAccountMark(bidi);
   await bidi.call("browsingContext.navigate", { context: bidi.context, url: `${url}?lang=ru`, wait: "complete" });
   await bidi.viewport(720);
   await waitReady(bidi);

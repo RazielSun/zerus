@@ -43,19 +43,22 @@ const groups = () => [
 
 export default function AccountEmojiPicker(props: { value: string; busy: boolean; pick(value: string): void }) {
   const [catalog] = createResource(uiLanguage, loadEntries);
+  // Reading a pending Solid resource would suspend the enclosing dialog,
+  // detach it from the top layer and lose its native modal state.
+  const entries = () => catalog.state === "ready" ? catalog() : [];
   const [query, setQuery] = createSignal("");
   const [group, setGroup] = createSignal(-1);
   const [focus, setFocus] = createSignal("");
   const initial = props.value;
   let grid!: HTMLDivElement;
   const quick = createMemo(() => {
-    const byGlyph = new Map((catalog.error ? [] : catalog() ?? []).map(item => [item.glyph, item]));
+    const byGlyph = new Map(entries().map(item => [item.glyph, item]));
     return [...new Set([initial, ...recent(), ...favorites].filter(Boolean))].map(glyph =>
       byGlyph.get(glyph) ?? { glyph, label: glyph, terms: "", group: -1 });
   });
   const results = createMemo(() => {
     const term = normalize(query());
-    const all = catalog.error ? [] : catalog() ?? [];
+    const all = entries();
     if (!term) return group() === -1 ? quick() : all.filter(item => item.group === group());
     if (validEmoji(term)) return [all.find(item => item.glyph === term) ?? { glyph: term, label: term, terms: "", group: -1 }];
     const words = term.split(/\s+/);

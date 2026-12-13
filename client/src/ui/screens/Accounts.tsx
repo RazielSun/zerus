@@ -6,7 +6,7 @@ import { Icon } from "../lib/icons";
 import { MachineTile } from "../components/MachineTile";
 import { MachineLabel } from "../components/MachineLabel";
 import { Actions, Spinner, Status } from "../components/Status";
-import { AccountMarkCircle, AgentBadge, AgentTile, ProviderGlyph } from "../sessions/SessionCard";
+import { AccountGlyph, AgentBadge, AgentTile, ProviderGlyph } from "../sessions/SessionCard";
 import { accountAppearance, accountMark } from "../../store/accountMarks";
 import { settings } from "../../store/settings";
 import { ResizeHandle } from "../sessions/SessionList";
@@ -79,7 +79,7 @@ function AccountRow(props: { a: Account; now: number; selected: boolean }) {
       {/* Keep the same large agent tile and small account mark as session cards. */}
       <span class="acct-av"><AgentTile agent={agentKind(props.a.provider)} /></span>
       <span class="acct-l1">
-        <AccountMarkCircle mark={accountBadge(props.a)} />
+        <AccountGlyph mark={accountBadge(props.a)} />
         <b class="ell grow">{props.a.label}</b>
         <AgentBadge agent={agentKind(props.a.provider)} />
       </span>
@@ -288,7 +288,7 @@ function Detail(props: { a: Account }) {
     <div class="acct-detail">
       <div class="acct-title">
         <div class="acct-title-main">
-          <AccountMarkCircle mark={accountBadge(props.a)} size={32} />
+          <AccountGlyph mark={accountBadge(props.a)} size={32} />
           <h2 class="ell" title={props.a.label} aria-label={props.a.label}>{props.a.label}</h2>
           <AgentBadge agent={agentKind(props.a.provider)} />
           <span class="dim am-hidden" classList={{ shown: accountAppearance(settings, props.a.members).hidden }} title={tr("Hidden on session cards")} aria-label={tr("Hidden on session cards")} aria-hidden={!accountAppearance(settings, props.a.members).hidden}>{tr("Hidden on session cards")}</span>

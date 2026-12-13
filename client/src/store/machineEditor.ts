@@ -9,7 +9,7 @@ import { tr } from "../i18n";
 export const NEW_MACHINE = "@new";
 export const LOCAL_MACHINE = "@local";
 export interface MachineDraft extends Omit<MachineConnection, "port"> { alias: string; port: string; revision: string; dirty: boolean }
-export type MachinePrompt = { kind: "discard"; next: string; refresh: boolean } | { kind: "remove"; alias: string; revision: string };
+export type MachinePrompt = { kind: "discard"; next: string; refresh: boolean } | { kind: "remove" | "reset"; alias: string; revision: string };
 const blank = (): MachineDraft => ({ alias: "", hostname: "", user: "", port: "", identity_file: "", enabled: true, revision: "", dirty: false });
 export interface MachineTools { pickKey: () => Promise<string | null>; ssh: (reference: MachineReference) => Promise<string | null> }
 const aliasValid = (alias: string) => /^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,79}$/.test(alias);
@@ -25,7 +25,9 @@ export function createMachineEditor(view: Accessor<MachinesView>, write: (reques
   const busy = () => writing() || !!tool() || view().busy;
   const isNew = () => selected() === NEW_MACHINE;
   const duplicate = () => isNew() && (draft().alias.trim() === view().local || view().machines.some((m) => m.alias === draft().alias.trim()));
-  const valid = () => aliasValid(draft().alias.trim()) && /^\d{0,5}$/.test(draft().port) && Number(draft().port) <= 65535;
+  const validAlias = () => aliasValid(draft().alias.trim());
+  const validPort = () => /^\d{0,5}$/.test(draft().port) && Number(draft().port) <= 65535;
+  const valid = () => validAlias() && validPort();
   const seed = (key: string) => {
     const row = view().machines.find((m) => m.alias === key);
     setDraft({ ...blank(), alias: key === NEW_MACHINE ? "" : key === LOCAL_MACHINE ? view().local : key,
@@ -51,8 +53,8 @@ export function createMachineEditor(view: Accessor<MachinesView>, write: (reques
       await reload();
       apply(request.change.kind === "remove" ? LOCAL_MACHINE : request.alias);
       setNotice({ error: false, text: request.change.kind === "remove"
-        ? `${request.alias} was removed from this Zerus. Its agents keep running and its files stay unchanged.`
-        : request.change.kind === "reset" ? `SSH overrides of ${request.alias} were reset to the shared configuration.` : tr("Connection saved for %1.", request.alias) });
+        ? tr("%1 was removed from this Zerus. Its agents keep running and its files stay unchanged.", request.alias)
+        : request.change.kind === "reset" ? tr("SSH overrides of %1 were reset to the shared configuration.", request.alias) : tr("Connection saved for %1.", request.alias) });
       // Reconnect the existing supervisor so its local peer catalog picks up
       // the saved configuration; never restart agents or create a reader.
       void changed().catch(() => {});
@@ -67,16 +69,22 @@ export function createMachineEditor(view: Accessor<MachinesView>, write: (reques
       hostname: d.hostname.trim(), user: d.user.trim(), port: Number(d.port) || null, identity_file: d.identity_file.trim(), enabled: d.enabled,
     } } });
   };
-  const reset = () => draft().dirty || isNew() ? Promise.resolve(false) : mutation({ alias: selected(), revision: draft().revision, change: { kind: "reset" } });
-  const remove = () => { if (!busy() && !isNew() && !draft().dirty && selected() !== LOCAL_MACHINE) setPrompt({ kind: "remove", alias: selected(), revision: draft().revision }); };
+  const canReset = () => view().machines.some(m => m.alias === selected() && m.inherited && m.source === "local");
+  const review = (kind: "reset" | "remove") => {
+    if (busy() || prompt() || isNew() || draft().dirty || !draft().revision || selected() === LOCAL_MACHINE) return;
+    if (kind === "reset" && !canReset()) return;
+    setPrompt({ kind, alias: selected(), revision: draft().revision });
+  };
+  const reset = () => review("reset");
+  const remove = () => review("remove");
   const confirm = () => {
     const p = prompt(); if (!p || busy()) return;
     setPrompt(undefined);
     if (p.kind === "discard") { apply(p.next); if (p.refresh) void reload(true); return; }
-    if (selected() !== p.alias || view().connection_revision !== p.revision || draft().dirty) {
-      setNotice({ text: tr("The connection changed. Review it before removing."), error: true }); return;
+    if (selected() !== p.alias || view().connection_revision !== p.revision || draft().dirty || (p.kind === "reset" && !canReset())) {
+      setNotice({ text: p.kind === "reset" ? tr("The connection changed. Review it before resetting.") : tr("The connection changed. Review it before removing."), error: true }); return;
     }
-    void mutation({ alias: p.alias, revision: p.revision, change: { kind: "remove" } });
+    void mutation({ alias: p.alias, revision: p.revision, change: { kind: p.kind } });
   };
   const pickKey = async () => {
     if (!tools || busy() || selected() === LOCAL_MACHINE) return false;
@@ -106,7 +114,7 @@ export function createMachineEditor(view: Accessor<MachinesView>, write: (reques
     if (selected() !== LOCAL_MACHINE && !isNew() && !view().machines.some((m) => m.alias === selected())) apply(LOCAL_MACHINE);
     else seed(selected());
   }));
-  return { selected, draft, notice, prompt, busy, isNew, valid, duplicate, edit, choose, save, reset, remove, confirm, cancel, pickKey, openSsh, clearNotice: () => setNotice(undefined) };
+  return { selected, draft, notice, prompt, busy, isNew, valid, validAlias, validPort, canReset, duplicate, edit, choose, save, reset, remove, confirm, cancel, pickKey, openSsh, clearNotice: () => setNotice(undefined) };
 }
 
 export const machineEditor = createRoot(() => createMachineEditor(machinesPage, machineChange, loadMachines, fleetRefresh, {

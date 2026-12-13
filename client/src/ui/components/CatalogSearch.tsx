@@ -1,0 +1,23 @@
+import { Show } from "solid-js";
+import { Icon } from "../lib/icons";
+import { TextInput } from "../lib/TextField";
+import { tr } from "../../i18n";
+import "../styles/catalog-layout.css";
+
+/** Filters the navigation pane only. Opening a result is always explicit. */
+export function CatalogSearch(props: { label: string; value: string; onChange(value: string): void; openFirst(): void }) {
+  let field!: HTMLInputElement;
+  const clear = () => { props.onChange(""); queueMicrotask(() => field.focus()); };
+  return <div class="catalog-search">
+    <Icon name="search" size={15} />
+    <TextInput class="field" ref={field} type="search" aria-label={props.label} placeholder={props.label}
+      value={props.value} onInput={e => props.onChange(e.currentTarget.value)}
+      onKeyDown={e => {
+        if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+        if (e.key === "Escape" && props.value) { e.preventDefault(); e.stopPropagation(); clear(); }
+        if (e.key === "Enter" || e.key === "ArrowDown") { e.preventDefault(); props.openFirst(); }
+      }} />
+    <Show when={props.value}><button class="icon-btn small" aria-label={tr("Clear search")}
+      title={tr("Clear search")} onClick={clear}><Icon name="x" size={14} /></button></Show>
+  </div>;
+}

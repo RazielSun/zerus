@@ -31,7 +31,7 @@ export interface AccountMark {
   letter: string;
   /** The chosen emoji, "" when none. */
   emoji: string;
-  /** What the circle shows: the emoji when the option is on and one is set. */
+  /** Either the standalone emoji or the initial displayed inside the circle. */
   glyph: string;
   isEmoji: boolean;
   /** A CSS color: the chosen hex, else the label's palette slot. */

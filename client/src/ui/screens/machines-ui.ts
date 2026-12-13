@@ -17,9 +17,9 @@ export interface PeerState { tile: MachineState; line: string; live: boolean }
 
 /** A saved peer's state line (renderRows, MachinesPage.cpp:308-311) with the stream's states of the Decisions note. */
 export function peerState(row: MachineRow, computer: ComputerState | undefined, sessions: number): PeerState {
-  if (!row.enabled) return { tile: "disabled", line: "Disabled", live: false };
+  if (!row.enabled) return { tile: "disabled", line: tr("Disabled"), live: false };
   const c = connectionOf(computer?.status);
-  if (c.fresh) return { tile: "online", line: sessions === 1 ? "Connected, 1 session" : tr("Connected, %1 sessions", sessions), live: true };
+  if (c.fresh) return { tile: "online", line: sessions === 1 ? tr("Connected, 1 session") : tr("Connected, %1 sessions", sessions), live: true };
   return { tile: c.tile, line: c.text === "Offline" ? tr("Not connected") : c.text, live: false };
 }
 
@@ -68,17 +68,17 @@ export function localState(meta: MachineMeta | undefined, listedName: string): L
 export function summary(local: { console: boolean; live: boolean }, peers: { live: boolean }[]): string {
   const online = (local.live && !local.console ? 1 : 0) + peers.filter((p) => p.live).length;
   const saved = peers.length + (local.console ? 0 : 1);
-  return saved === 1 ? `${online} connected, 1 machine` : `${online} connected, ${saved} machines`;
+  return saved === 1 ? tr("%1 connected, 1 machine", online) : tr("%1 connected, %2 machines", online, saved);
 }
 
 /** The field placeholders: inherited values once the selected peer's resolve answered (showEffectiveConnection). */
 export function placeholders(effective: Effective | null | undefined, alias: string) {
   const known = !!effective && effective.alias === alias && !effective.pending && !effective.error;
   return {
-    hostname: known ? `Inherited: ${effective!.hostname}` : tr("Address or existing SSH alias"),
-    user: known ? `Inherited: ${effective!.user}` : "Use SSH configuration",
-    port: known ? `Inherited: ${effective!.port}` : "SSH configuration (usually 22)",
-    key: known && effective!.key ? `Inherited: ${effective!.key}` : "Use SSH agent / configuration",
+    hostname: known ? tr("Inherited: %1", effective!.hostname) : tr("Address or existing SSH alias"),
+    user: known ? tr("Inherited: %1", effective!.user) : tr("Use SSH configuration"),
+    port: known ? tr("Inherited: %1", effective!.port) : tr("SSH configuration (usually 22)"),
+    key: known && effective!.key ? tr("Inherited: %1", effective!.key) : tr("Use SSH agent / configuration"),
   };
 }
 
