@@ -1085,17 +1085,22 @@ fn oversized_preferences_cannot_make_the_existing_store_unreadable() {
 }
 
 #[test]
-fn new_task_review_preference_survives_restart_until_switched_off() {
+fn new_task_preferences_survive_restart_until_switched_off() {
     let scratch = Scratch::new("new-task-review");
     let path = scratch.0.join("settings.json");
-    let key = "tasks/reviewBeforeClosing";
+    let keys = ["tasks/reviewBeforeClosing", "tasks/assignToActivity"];
     for (before, after) in [(false, true), (true, false)] {
         let settings = Settings::open(path.clone(), None);
-        assert_eq!(settings.flag(key), before);
-        assert_eq!(settings.set(key, json!(after)).unwrap(), json!(after));
+        for key in keys {
+            assert_eq!(settings.flag(key), before);
+            assert_eq!(settings.set(key, json!(after)).unwrap(), json!(after));
+        }
         assert!(settings.flush_within(FLUSH));
     }
-    assert!(!Settings::open(path, None).flag(key));
+    let reopened = Settings::open(path, None);
+    for key in keys {
+        assert!(!reopened.flag(key));
+    }
 }
 
 #[test]

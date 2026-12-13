@@ -61,7 +61,6 @@ vi.mock("../teams/team-navigation", () => ({ openTeamPage: vi.fn() }));
 vi.mock("./TaskWorkflow", () => ({ TaskWorkflow: () => null }));
 vi.mock("./TaskTitle", () => ({ TaskTitle: () => null }));
 vi.mock("./TaskInput", () => ({ TaskInput: () => null }));
-vi.mock("../lib/icons", () => ({ Icon: () => null }));
 vi.mock("../sessions/Activity", () => ({ Body: () => null }));
 import { TaskInspector } from "./TaskInspector";
 import { taskItem } from "./tasks-ui";
@@ -203,7 +202,7 @@ it.each([
   await tick();
   expect(state.classify).toHaveBeenCalledExactlyOnceWith(before.project, before.uuid, before.history_revision, "person", "Read the release output");
   expect(host.querySelector(".tv-review-editor")).toBeNull();
-  expect(host.querySelector(".tv-stage")?.classList.contains("st-review")).toBe(true);
+  expect(host.querySelector(".tv-stage.st-review svg circle")).not.toBeNull();
   expect(host.textContent).toContain("Read the release output");
 });
 

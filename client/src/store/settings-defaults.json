@@ -42,6 +42,7 @@
   "speech/profile_revision": 0,
   "speech/providerOperation": "",
   "speech/video_mode": false,
+  "tasks/assignToActivity": false,
   "tasks/onlySession": false,
   "tasks/reviewBeforeClosing": false,
   "updates/automatic": true,

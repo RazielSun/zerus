@@ -163,6 +163,7 @@ it.each([
   expect(host.querySelector('[data-filter="review"]')?.textContent).toContain(stageLabel);
   const cards = [...host.querySelectorAll(".tk-card")];
   expect(cards).toHaveLength(4);
+  expect(cards.every(card => card.querySelector(".tk-glyph.st-review svg circle"))).toBe(true);
   expect(cards.map((card) => card.querySelector(".tk-review-owner")?.textContent)).toEqual(owners);
   expect(cards.every((card) => !!card.querySelector(`button[aria-label="${acceptLabel}"]`))).toBe(true);
   expect(f.write).not.toHaveBeenCalled();

@@ -35,6 +35,10 @@ export async function createCard(project: string, backlog: boolean, session?: Se
   if (newCard.locked() || newCard.view()?.project !== project) return false;
   if (session && groupOf(session.key) !== project) { notify("error", tr("The selected project changed. The new task draft was kept.")); return false; }
   const id = session && session.tracked && session.state !== "archived" ? sessionIdentity(session) : "";
+  if (!team && !newCard.view()?.recovery && session && (!id || !session.catalogKey)) {
+    notify("error", tr("The selected session changed. Choose a session again or leave the task unassigned."));
+    return false;
+  }
   creation = { backlog, target: team ? null : id && session ? { computer: session.computer, name: session.name, run_id: session.runId ?? "", conversation_id: session.conversationId ?? "" } : null,
     catalog_key: team ? null : id ? session!.catalogKey : null, session_id: team ? null : id || null, ...(team ? { team } : {}),
     ...(team && route?.role ? { team_role: route.role } : {}), ...(team && route?.pipeline ? { team_pipeline: route.pipeline } : {}) };

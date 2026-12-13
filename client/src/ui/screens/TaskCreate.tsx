@@ -1,3 +1,5 @@
+import { TaskSessionSelect, taskCandidate, taskSessionKey } from "./TaskSessionSelect";
+import type { Session } from "../sessions/types";
 import { TaskAttachments } from "./TaskAttachments";
 import { TaskReviewChoice } from "./TaskReviewChoice";
 import { taskTeamChoices } from "../teams/task-choices";
@@ -17,7 +19,7 @@ import { notify } from "../../store/actions";
 import { teamTaskCreation, setTeamTaskCreation, type TeamTaskSource } from "../../store/taskCreation";
 
 /** New task form; Escape retains its private per-project draft. */
-export default function TaskCreate(props: { project?: string; scope: string; backlog: boolean; accessible: boolean; children: JSX.Element }) {
+export default function TaskCreate(props: { project?: string; sessions?: readonly Session[]; scope: string; backlog: boolean; accessible: boolean; children: JSX.Element }) {
   const [creating, setCreating] = createSignal(false);
   const [draftReview, setDraftReview] = createSignal<boolean>();
   const review = () => draftReview() ?? flag("tasks/reviewBeforeClosing");
@@ -38,9 +40,22 @@ export default function TaskCreate(props: { project?: string; scope: string; bac
   createEffect(on(() => props.project, () => recovery.dismiss(), { defer: true }));
   let field!: HTMLInputElement;
   let description: HTMLTextAreaElement | undefined;
-  const [unassigned, setUnassigned] = createSignal(false);
+  // Only the assignment mode is a preference. A concrete session snapshot
+  // belongs to this draft and is rechecked before it can become a target.
+  const [picked, setPicked] = createSignal<Session | null>();
+  const current = () => { const s = selected(); return taskCandidate(s) ? s : undefined; };
+  const executor = () => picked() === undefined
+    ? flag("tasks/assignToActivity") ? current() : undefined
+    : picked() ?? undefined;
+  const chooseExecutor = (session?: Session) => {
+    setPicked(session ? { ...session } : null);
+    setRefusal("");
+    void setSetting("tasks/assignToActivity", !!session).then(saved => {
+      if (!saved) notify("error", tr("Could not save the assignment preference for future tasks."));
+    });
+  };
   const [backlog, setBacklog] = createSignal(props.backlog);
-  createEffect(on(() => [props.project, props.backlog] as const, () => { setBacklog(props.backlog); setUnassigned(false); }));
+  createEffect(on(() => [props.project, props.backlog] as const, () => setBacklog(props.backlog)));
   /** The project's teams on the list's first page, while the preview is on: the card can join one's queue. */
   const teamChoices = createMemo(() => {
     const rows = teams.list()?.teams ?? [], current = pageTeam()?.bar ?? teams.team?.()?.bar;
@@ -93,6 +108,7 @@ export default function TaskCreate(props: { project?: string; scope: string; bac
   // a form or loading a different draft may move focus to its title.
   const handle = createMemo(() => view()?.handle);
   createEffect(on(handle, () => {
+    setPicked(undefined);
     const restored = view()?.text || hasDetails() || view()?.recovery;
     setDraftReview(restored ? !!view()?.manual : undefined);
     if (restored) setCreating(true);
@@ -115,10 +131,18 @@ export default function TaskCreate(props: { project?: string; scope: string; bac
     const name = teamChoices().find((candidate) => candidate.id === chosen)?.label ?? chosen;
     const route = chosen && routing() && role() && pipeline() ? { role: role(), pipeline: pipeline() } : undefined;
     const teamCard = !!chosen || !!reserved();
-    if (await (route ? createCard(project, false, selected(), chosen, route) : createCard(project, chosen ? false : backlog(), unassigned() ? undefined : selected(), chosen || undefined))) {
+    const target = chosen ? selected() : view()?.recovery ? undefined : executor();
+    if (!chosen && target && picked()) {
+      const row = current()?.key === target.key ? current() : props.sessions?.find(s => s.key === target.key);
+      if (!taskCandidate(row) || taskSessionKey(row) !== taskSessionKey(target)) {
+        setRefusal(tr("The selected session changed. Choose a session again or leave the task unassigned."));
+        return;
+      }
+    }
+    if (await (route ? createCard(project, false, target, chosen, route) : createCard(project, chosen ? false : backlog(), target, chosen || undefined))) {
       // The answer settles this submit only: its project's card, and the team
       // choice it sent, never one the person made meanwhile.
-      setCreating(false); setDraftReview(undefined);
+      setCreating(false); setDraftReview(undefined); setPicked(undefined);
       if (team() === chosen) { setTeam(""); setPageTeam(undefined); }
       const done = newCard.view();
       const id = done?.project === project ? done.created : undefined, refused = done?.not_queued;
@@ -164,7 +188,7 @@ export default function TaskCreate(props: { project?: string; scope: string; bac
     setCreating(false);
     setDraftReview(undefined);
     setTeam(""); setPageTeam(undefined);
-    setBacklog(props.backlog); setUnassigned(false);
+    setBacklog(props.backlog); setPicked(undefined);
   };
   return <><div class="tk-head">
     <span class="tk-scope ell" title={props.scope}>{props.scope}</span>
@@ -186,16 +210,12 @@ export default function TaskCreate(props: { project?: string; scope: string; bac
       <TextArea ref={description} historyKey={handle()} class="field" rows={3} data-shortcut-context="none"
         aria-label={tr("Task description")} placeholder={tr("Describe the task…")} value={view()?.description ?? ""}
         readOnly={locked()} onInput={e => change(e.currentTarget.value)} />
-      <div class="tk-choices">
+      <Show when={!view()?.recovery}><div class="tk-choices">
         <Dropdown aria-label={tr("Task stage")} disabled={locked()} value={backlog() ? "backlog" : "todo"}
           options={[{ value: "todo", label: tr("To do") }, { value: "backlog", label: tr("Backlog") }]} onChange={v => setBacklog(v === "backlog")} />
-        <Dropdown aria-label={tr("Task executor")} disabled={locked()} value={unassigned() || !selected() ? "any" : "current"}
-          options={[...(selected() ? [{ value: "current", label: selected()!.name }] : []), {
-            value: "any", textValue: tr("Unassigned"), label: () => <span class="tk-unassigned">{tr("Unassigned")}
-              <small>{tr("Assign later or start with the selected session.")}</small></span>,
-          }]}
-          onChange={v => setUnassigned(v === "any")} />
-      </div>
+        <TaskSessionSelect sessions={props.sessions ?? []} current={current()} value={executor()}
+          disabled={locked()} onChange={chooseExecutor} />
+      </div></Show>
       <TaskReviewChoice checked={review()} disabled={locked()} onChange={value => {
         setDraftReview(value);
         void setSetting("tasks/reviewBeforeClosing", value).then(saved => {
