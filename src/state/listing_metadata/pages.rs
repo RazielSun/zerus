@@ -47,6 +47,9 @@ pub(crate) struct RevisionPage {
     pub through: i64,
     pub bytes: usize,
     pub fresh: bool,
+    /// Only for collecting names to re-read from canonical bindings.
+    /// Historical payloads can be stale even when this flag is true.
+    pub invalidations_fresh: bool,
 }
 
 #[derive(Debug)]
@@ -474,6 +477,7 @@ impl Reader {
             ROWS + 1
         ])?;
         let (mut items, mut bytes, mut more, mut fresh) = (Vec::new(), 0usize, false, true);
+        let mut unmatched = std::collections::BTreeSet::new();
         while let Some(row) = query.next()? {
             let charge: i64 = row.get(5)?;
             anyhow::ensure!(charge > 0 && charge as usize <= BYTES, "Invalid display revision size");
@@ -498,7 +502,16 @@ impl Reader {
             );
             let expected = source.len() + seed.as_ref().map_or(0, String::len) + stamp.as_ref().map_or(0, String::len) + 64;
             anyhow::ensure!(charge == expected as i64, "Display revision size mismatch");
-            fresh &= self.0.source_stamp(&key)?.as_deref() == stamp.as_deref();
+            // The complete history retains its strict stamp check. Watch
+            // also needs to know whether a later update in this bounded
+            // page supersedes each mismatch. It never uses the payload
+            // itself as a replacement row.
+            if self.0.source_stamp(&key)?.as_deref() == stamp.as_deref() {
+                unmatched.remove(&source);
+            } else {
+                fresh = false;
+                unmatched.insert(source.clone());
+            }
             let value = seed
                 .as_deref()
                 .map(|seed| {
@@ -564,6 +577,7 @@ impl Reader {
             through,
             bytes,
             fresh: fresh && current,
+            invalidations_fresh: unmatched.is_empty() && current,
         })
     }
 }

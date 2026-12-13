@@ -21,6 +21,8 @@ pub(in crate::state) struct Background {
     deferred_rename: Option<PendingRename>,
     #[cfg(all(test, target_os = "linux"))]
     pub(super) before_point_commit: Option<PointCommitHook>,
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) after_idle_drain: Option<PointCommitHook>,
 }
 #[derive(Default, Debug)]
 pub(in crate::state) struct Stats {
@@ -918,8 +920,30 @@ impl Background {
             let changes = self.changes.as_mut().unwrap();
             #[allow(unused_mut)]
             let mut batch = changes.drain(STEP_ENTRIES)?;
+            #[cfg(all(test, target_os = "linux"))]
+            if let Some(hook) = self.after_idle_drain.take() {
+                hook()?;
+            }
+            // An atomic replacement can land after an empty drain, before
+            // the directory observation. Check for its queued event before
+            // paying for a census or cloning the entire generation. Reuse
+            // this observation below so there is no second such window.
+            let current: Option<(bool, String, String)> = if batch.caught_up && batch.keys.is_empty() && !batch.restart {
+                store.db.query_row(
+                    "SELECT m.ready,g.dirs,g.gap FROM meta m JOIN generations g
+                     ON g.generation=m.generation AND g.complete=1 WHERE m.id=1",
+                    [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                ).optional()?
+            } else {
+                None
+            };
+            let observed = current.as_ref().and_then(|_| directories(&store).ok());
             #[cfg(target_os = "linux")]
-            if !batch.restart && batch.caught_up && batch.entries > 0 && batch.entries < STEP_ENTRIES
+            let raced = current.as_ref().is_some_and(|(ready, dirs, _)| {
+                *ready && observed.as_ref().is_some_and(|now| now != dirs)
+            });
+            #[cfg(target_os = "linux")]
+            if !batch.restart && batch.caught_up && (batch.entries > 0 || raced) && batch.entries < STEP_ENTRIES
                 && batch.keys.len() <= point::PROOF_ROWS as usize && store.index == store::Index::Certified
             {
                 // Inotify can wake mid-rename or mid-burst. One short drain
@@ -966,14 +990,12 @@ impl Background {
                     ..Stats::default()
                 });
             }
-            // `complete` is our generation column, never a label manifest.
-            let current:Option<(bool,String,String)>=store.db.query_row("SELECT m.ready,g.dirs,g.gap FROM meta m JOIN generations g ON g.generation=m.generation AND complete=1 WHERE m.id=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
             let idle_cut = batch.caught_up
                 && batch.keys.is_empty()
                 && (self.storage == store::Index::Shared
                     || store.active_cut()?.is_some_and(|cut| store.covers(&cut)));
             if let (true, Some((true, dirs, gap))) = (idle_cut, current.as_ref()) {
-                if let Some(observed) = directories(&store).ok().filter(|observed| {
+                if let Some(observed) = observed.filter(|observed| {
                     // The resident publisher can finish a bounded large roster
                     // while foreground readers retain their shorter deadline.
                     recorded_membership_matches(
@@ -1352,6 +1374,8 @@ pub(super) fn background_for(
             deferred_rename: None,
             #[cfg(all(test, target_os = "linux"))]
             before_point_commit: None,
+            #[cfg(all(test, target_os = "linux"))]
+            after_idle_drain: None,
         });
     }
     let mut result = state.as_mut().unwrap().step();

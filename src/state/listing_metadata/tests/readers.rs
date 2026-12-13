@@ -1551,11 +1551,21 @@ fn a_revision_page_rechecks_each_canonical_source_stamp() {
         storage::atomic_observed(&selected, &value.to_string(), publication)
     })
     .unwrap();
+    value["prompt"] = json!("Another write within the same pulse");
+    write_at(root.path(), &selected, &value, |publication| {
+        storage::atomic_observed(&selected, &value.to_string(), publication)
+    })
+    .unwrap();
     assert!(repair_to_end(root.path()).complete);
+    let page = pages::Reader::open(root.path()).unwrap().revisions(0, None).unwrap();
+    assert!(page.items.len() >= 2);
+    assert!(!page.fresh);
+    assert!(page.invalidations_fresh);
     value["prompt"] = json!("Changed without advisory publication");
     fs::write(&selected, value.to_string()).unwrap();
     let page = pages::Reader::open(root.path()).unwrap().revisions(0, None).unwrap();
     assert!(!page.items.is_empty());
+    assert!(!page.invalidations_fresh);
     assert!(!page.fresh);
 }
 

@@ -45,7 +45,8 @@ def initial(watch, spool, size):
         if frame["last"]:
             break
     if len(keys) != size or watch.listing_failures:
-        raise RuntimeError("Incomplete or failed starting catalog")
+        raise RuntimeError(f"Expected {size} rows, received {len(keys)} unique keys "
+                           f"with {watch.listing_failures} listing failures")
     report("baseline", rows=size, seconds=time.monotonic() - watch.started,
            pages=pages, bytes=spool.tell(), peak_rss_bytes=scale.sample(watch.process)["peak_rss_bytes"])
 
@@ -82,6 +83,27 @@ def replace(watch, worker, log, paths):
            counts=scale.counter_delta(before["counts"], after["counts"]),
            clones=new["cloned_rows"] - old["cloned_rows"],
            watch_io=io[0], worker_io=io[1])
+
+
+def sustained(watch, worker, log, path, count):
+    before = watch.listing_counters("start-repeated")
+    old = scale.worker_accounting(worker, log, before["cut"], watch.timeout)
+    record = json.loads(path.read_text())
+    delays = []
+    for i in range(count):
+        record["updated"] += 1
+        record["prompt"] = f"Repeated replacement {i}"
+        watch.replace(path, record)
+        change = watch.updated("run:" + record["run_id"], record["prompt"], single_row=True)
+        delays.append(change["seconds"])
+    after = watch.listing_counters("end-repeated")
+    new = scale.worker_accounting(worker, log, after["cut"], watch.timeout)
+    counts = scale.counter_delta(before["counts"], after["counts"])
+    clones = new["cloned_rows"] - old["cloned_rows"]
+    report("repeated", updates=count, seconds=sum(delays), max_seconds=max(delays),
+           p95_seconds=sorted(delays)[(95 * count - 1) // 100], counts=counts, clones=clones)
+    if clones or counts["full_walks"] or counts["point_upserts"] != count or watch.listing_failures:
+        raise RuntimeError("Repeated saved updates required reconciliation")
 
 
 def idle(watch):
@@ -154,7 +176,11 @@ def main():
     parser.add_argument("--scratch-parent", type=Path, required=True)
     parser.add_argument("--rows", type=int, required=True)
     parser.add_argument("--generations", type=int, choices=range(1, 5), default=3)
+    parser.add_argument("--repeat", type=int, default=0,
+                        help="Verify up to 100 successive independent updates to the first saved binding")
     args = parser.parse_args()
+    if not 0 <= args.repeat <= 100:
+        parser.error("--repeat must be between 0 and 100")
     if not sys.platform.startswith("linux") or not 3 <= args.rows <= 100_000:
         parser.error("Linux and 3 to 100,000 rows required")
     hgs = args.hgs.resolve(strict=True)
@@ -177,6 +203,8 @@ def main():
                 watch = scale.Watch(hgs, env, root, 240, private_log=True)
                 try:
                     initial(watch, spool, args.rows)
+                    if args.repeat:
+                        sustained(watch, worker, log, paths[0], args.repeat)
                     replace(watch, worker, log, paths[:1])
                     replace(watch, worker, log, paths[1:3])
                     if len(paths) >= 23:

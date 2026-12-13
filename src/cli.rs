@@ -3038,7 +3038,10 @@ pub(crate) fn local_status_counts(_config: &Config) -> Result<Value> {
 // This rank rides only the internal page rows. The complete catalog strips it.
 const WATCH_TERMINAL_RANK: &str = "_watch_terminal_rank";
 
-pub(crate) fn local_indexed_listing(config: &Config) -> anyhow::Result<(Value, state::WatchCut)> {
+pub(crate) fn local_indexed_listing(
+    config: &Config,
+    mut save: impl FnMut(&mut Value) -> anyhow::Result<()>,
+) -> anyhow::Result<(Value, state::WatchCut)> {
     const MAX_PAGES: usize = 4096;
     const MAX_BYTES: usize = 512 << 20;
     let root = state::watch_source::state_root();
@@ -3072,7 +3075,7 @@ pub(crate) fn local_indexed_listing(config: &Config) -> anyhow::Result<(Value, s
         {
             anyhow::bail!("Session listing returned an incomplete replacement");
         }
-        let rows = page["sessions"]
+        let mut rows = page["sessions"]
             .as_array_mut()
             .map(std::mem::take)
             .ok_or_else(|| anyhow::anyhow!("Invalid indexed session listing"))?;
@@ -3087,6 +3090,16 @@ pub(crate) fn local_indexed_listing(config: &Config) -> anyhow::Result<(Value, s
             let remaining = state::DISPLAY_ISSUE_LIMIT - issues.len();
             issues_truncated |= page_issues.len() > remaining;
             issues.extend(page_issues.into_iter().take(remaining));
+        }
+        // Charge the complete public row first. Keep only the fields needed
+        // for catalog assembly in memory while fetching subsequent pages.
+        for row in &mut rows {
+            if row.get(state::WATCH_SAVED_SOURCE).is_some()
+                && row.get(WATCH_TERMINAL_RANK).is_none()
+                && row.get(state::watch_source::UNCLAIMED_TERMINAL).is_none()
+            {
+                save(row)?;
+            }
         }
         sessions.extend(rows);
         if result.is_none() {
