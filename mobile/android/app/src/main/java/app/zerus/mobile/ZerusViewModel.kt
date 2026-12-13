@@ -3831,7 +3831,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun performCheck(message: OutgoingMessage, automatic: Boolean) {
         val connection = connections.find { it.id == message.target.connectionId } ?: return
         val flight = "outgoing:${message.requestId}"
-        if (flight in receiptFlights || message.status == "sending") return
+        if (flight in receiptFlights || "dismiss:${message.requestId}" in receiptFlights || message.status == "sending") return
         receiptFlights += flight
         try {
             val supported=SendReceiptRecovery.supported(relayOperations[message.target.connectionId],machineOperations[MachineKey(message.target.connectionId,message.target.computerId)])
@@ -3862,6 +3862,30 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         catch (_: Exception) { error = "Could not save the dismissal. Your message and current composition are preserved." }
         finally { receiptFlights -= flight; retainOutbox() }
     }
+    fun canRemoveOutgoing(message: OutgoingMessage): Boolean = storageReady && message.inDrafts &&
+        message.status != "sending" && message.requestId.isNotBlank() && message.requestId !in deliveryFlights &&
+        "outgoing:${message.requestId}" !in receiptFlights && "dismiss:${message.requestId}" !in receiptFlights
+
+    fun removeOutgoing(message: OutgoingMessage) = viewModelScope.launch {
+        if (!canRemoveOutgoing(message) || outgoing.singleOrNull { it.requestId == message.requestId } != message) {
+            error = "Delivery changed. Check the message again."
+            return@launch
+        }
+        val flight = "dismiss:${message.requestId}"
+        receiptFlights += flight
+        try {
+            val written = durable({ state -> MessageChanges.removeOutgoing(state, message, recoverInterruptedSending = true) })
+            if (written.outgoing.any { it.requestId == message.requestId && it.inDrafts }) {
+                error = "Delivery changed. Check the message again."
+            } else if (message.status == "failed" && written.outgoing.none { it.requestId == message.requestId }) {
+                val protected = protectedAttachmentIds()
+                message.attachments.forEach { attachmentStore.remove(it.id, protected) }
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { error = "Could not finish removing the local message. Check Drafts again." }
+        finally { receiptFlights -= flight; retainOutbox() }
+    }
+
     fun prepareOutgoing(message: OutgoingMessage) {
         if (message.status != "failed" || "outgoing:${message.requestId}" in receiptFlights) return
         val restored = Draft(message.target, message.text, attachments = message.attachments)

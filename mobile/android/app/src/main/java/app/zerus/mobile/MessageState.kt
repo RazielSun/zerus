@@ -9,7 +9,9 @@ data class OutgoingMessage(val requestId: String, val target: Target, val text: 
     val attachments: List<Attachment>, val createdAt: Double, val status: String = "sending",
     val submittedAt: Double = 0.0, val submittedText: String = "", val error: String = "",
     val deliveryDismissed: Boolean = false, val sendIntent: SendIntent? = null, val sendReceiptProof: SendReceiptProof? = null, val sendCorrelation: SendCorrelation? = null, val coverage: OutgoingCoverage? = null,
-    val nativeSendIntent: NativeSendIntent? = null, val nativeSendProof: NativeSendProof? = null) {
+    val nativeSendIntent: NativeSendIntent? = null, val nativeSendProof: NativeSendProof? = null,
+    val removedFromDrafts: Boolean = false) {
+    val inDrafts get() = !removedFromDrafts && status in setOf("sending", "uncertain", "failed")
     fun recover() = if (status == "sending" || nativeSendIntent!=null && status in setOf("submitted","recorded") && !NativeSendOutcome.confirmed(this)) copy(status = "uncertain", error = "Delivery was interrupted. Check its receipt before sending again.", deliveryDismissed = false) else this
     fun belongsTo(current: Target): Boolean {
         val needsProof = target.sessionId.isBlank() && current.sessionId.isNotBlank()
@@ -120,11 +122,13 @@ object MessageCodec {
         if(value.has("send_correlation")) SendCorrelation(value.getJSONObject("send_correlation").toString()) else null,
         if(value.has("coverage")) OutgoingCoverage.decode(value.getJSONObject("coverage")) else null,
         if(value.has("native_send_intent")) NativeSendIntent.decode(value.getJSONObject("native_send_intent")) else null,
-        if(value.has("native_send_proof")) NativeSendProof(value.getString("native_send_proof")) else null).recover()
+        if(value.has("native_send_proof")) NativeSendProof(value.getString("native_send_proof")) else null,
+        value.opt("removed_from_drafts") == true && value.opt("delivery_dismissed") == true && value.string("status") != "sending").recover()
     fun outgoingJson(message: OutgoingMessage) = targetJson(message.target).put("request", message.requestId).put("text", message.text)
         .put("attachments", JSONArray(message.attachments.map(Attachment::toJson))).put("created", message.createdAt).put("status", message.status)
         .put("submitted", message.submittedAt).put("submitted_text", message.submittedText).put("error", message.error)
         .put("delivery_dismissed", message.deliveryDismissed).also { value ->
+            if (message.removedFromDrafts) value.put("removed_from_drafts", true)
             message.sendIntent?.let { value.put("send_intent",it.json()) }
             message.sendReceiptProof?.let { value.put("send_receipt_proof",it.json()) }
             message.sendCorrelation?.let { value.put("send_correlation",it.json()) }

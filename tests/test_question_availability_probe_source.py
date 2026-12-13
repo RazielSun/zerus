@@ -204,6 +204,10 @@ SCHEDULED_SETTINGS_FILES = ("ZerusViewModel.kt",)
 # never publishes verification. Keep the question and send authority pins intact.
 MOBILE_V2_UPDATES = ROOT / "tests/fixtures/question-availability-mobile-workspace-v2.patch"
 MOBILE_V2_UPDATES_SHA = "3ce2ff7237bce1b8ee747e6d09fd8576f3937b86f93a95a5fb579ac922061aca"
+# Compact Drafts and explicit local removal from 1c9512181. Removal
+# never publishes verification. Keep the question and send authority pins intact.
+DRAFT_CONTROLS_UPDATES = ROOT / "tests/fixtures/question-availability-draft-controls.patch"
+DRAFT_CONTROLS_UPDATES_SHA = "d7af58f65b754b3d42f447aa672e90cdbc6f50b3a0e9605deaa8007d8a39e4dc"
 WORKSPACE_BASE_SHA = {
     "ZerusViewModel.kt": "5932d92ca74ccf37da9595a580bcb1457c93c83951976606c8defa8d1ee83326",
     "MainActivity.kt": "f68902349d1e0ac939582e9e139548663f5763c430a3c566f8823d9f045645f0",
@@ -212,6 +216,7 @@ BOTH_FILES = ("ZerusViewModel.kt", "MainActivity.kt")
 # Every reviewed update, newest first: reverse_reviewed_updates reverses them in
 # this order, and each fixture's duplicated-hunk check reverses the newer ones.
 REVIEWED_CHAIN = (
+    (DRAFT_CONTROLS_UPDATES, DRAFT_CONTROLS_UPDATES_SHA, BOTH_FILES),
     (MOBILE_V2_UPDATES, MOBILE_V2_UPDATES_SHA, BOTH_FILES),
     (SCHEDULED_SETTINGS_UPDATES, SCHEDULED_SETTINGS_UPDATES_SHA, SCHEDULED_SETTINGS_FILES),
     (REVIEWED_MAIN_UPDATES, REVIEWED_MAIN_UPDATES_SHA, BOTH_FILES),
