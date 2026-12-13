@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -44,6 +45,34 @@ internal class ReadingPositions : LinkedHashMap<String, ConversationAnchor>(64, 
 internal val workspaceTabs = listOf(Triple(0, "Sessions", DesktopIcons.Sessions), Triple(1, "Projects", DesktopIcons.Projects),
     Triple(2, "Drafts", Icons.Default.EditNote), Triple(4, "Accounts", Icons.Default.AccountCircle),
     Triple(3, "Machines", DesktopIcons.Machines))
+
+@Composable internal fun WorkspaceBottomBar(tab: Int, select: (Int) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val measurer = rememberTextMeasurer()
+        val style = MaterialTheme.typography.labelMedium
+        // Every tab shares one policy so a long name cannot shift an icon.
+        val cell = (maxWidth - 16.dp) / workspaceTabs.size
+        val available = with(androidx.compose.ui.platform.LocalDensity.current) { (cell - 4.dp).roundToPx() }
+        val showLabels = workspaceTabs.all { (_, label, _) ->
+            measurer.measure(label, style, maxLines = 1).size.width <= available
+        }
+        val barHeight = with(androidx.compose.ui.platform.LocalDensity.current) {
+            if (showLabels) maxOf(68.dp, 50.dp + style.lineHeight.toDp()) else 56.dp
+        }
+        val background = MaterialTheme.colorScheme.surface
+        NavigationBar(Modifier.background(background).windowInsetsPadding(NavigationBarDefaults.windowInsets)
+            .height(barHeight),
+            containerColor = background, windowInsets = WindowInsets(0)) {
+            workspaceTabs.forEach { (id, label, icon) ->
+                NavigationBarItem(selected = tab == id, onClick = { select(id) },
+                    icon = { Icon(icon, if (showLabels) null else label) },
+                    label = if (showLabels) {
+                        { Text(label, style = style, maxLines = 1, softWrap = false) }
+                    } else null)
+            }
+        }
+    }
+}
 
 @Composable internal fun WorkspaceRail(tab: Int, select: (Int) -> Unit) {
     Column(Modifier.width(64.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
