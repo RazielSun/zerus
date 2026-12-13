@@ -896,6 +896,9 @@ class StartupFixture(test_pause.Harness):
         super().setUp()
         (self.bin / 'codex').unlink()
         (self.bin / 'codex').symlink_to(Path(os.environ['HGS_CODEX_TEST_BIN']).resolve())
+        # Account discovery during Switch can otherwise run an unrelated
+        # system OpenCode and leave its Bun cache in the Codex worker.
+        self.script('opencode', '#!/bin/sh\nexit 127\n')
         for key in list(self.env):
             if key.startswith(('OPENAI_', 'CODEX_', 'ANTHROPIC_', 'CLAUDE_')):
                 self.env.pop(key, None)
