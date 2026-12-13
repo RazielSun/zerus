@@ -701,7 +701,7 @@ fn try_point(
         retained_charge += charge;
         replacement_charge += (key.0.len() + seed.len() + stamp.len() + 64) as i64;
         seed_bytes += seed.len() + old_seed.len();
-        if retained_charge > point::PROOF_BYTES || replacement_charge > point::PROOF_BYTES {
+        if seed_bytes > 512 << 10 || retained_charge > point::PROOF_BYTES || replacement_charge > point::PROOF_BYTES {
             return Ok(false);
         }
         replacements.push((key.clone(), old_seed, old_stamp, from_revision, seed, stamp, charge));

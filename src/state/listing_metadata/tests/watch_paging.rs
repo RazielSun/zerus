@@ -52,6 +52,7 @@ impl Fixture {
         }
         fs::create_dir(state.join("telemetry")).unwrap();
         storage::atomic(&state.join(".lock"), "").unwrap();
+        crate::state::watch_source::prepare_listing_paths(&state);
         enable(&state);
         let mut fixture = Self {
             root,
@@ -690,6 +691,21 @@ fn supersession_waits_for_coverage_of_the_intact_new_generation() {
     stream.quiescent_through_pong();
     storage::atomic(&certificate, &certified).unwrap();
     stream.snapshot(&fixture.names);
+}
+
+#[test]
+fn cold_watch_paths_do_not_invalidate_the_first_published_roster() {
+    let mut fixture = Fixture::new(1);
+    for name in [".lock", "metadata-cache", "scan-cache", "telemetry"] {
+        assert!(fixture.state.join(name).exists(), "{name}");
+    }
+    fixture.publish(0);
+    let before = repair::directories_at(&Directory::open(&fixture.state).unwrap()).unwrap();
+    crate::state::watch_source::prepare_listing_paths(&fixture.state);
+    let step = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
+    assert!(step.complete && step.published_cut.is_none());
+    assert_eq!(step.cloned_rows, 0);
+    assert_eq!(repair::directories_at(&Directory::open(&fixture.state).unwrap()).unwrap(), before);
 }
 
 #[test]

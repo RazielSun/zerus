@@ -127,7 +127,9 @@ pub(crate) fn run(config: &Config, args: &[String], dry: bool) -> Result<i32> {
     let mut next_pulse = Instant::now() + PULSE;
     loop {
         let now = Instant::now();
-        let catalog_due = if watch.snapshot_page.is_some() {
+        let catalog_due = if watch.listing_running {
+            None
+        } else if watch.snapshot_page.is_some() {
             let delay = if watch.out.writer.backlog() > DEFER_BYTES { Duration::from_millis(5) } else { Duration::ZERO };
             Some(now + delay)
         } else {
@@ -175,10 +177,10 @@ pub(crate) fn run(config: &Config, args: &[String], dry: bool) -> Result<i32> {
             next_pulse = now + PULSE;
             watch.pulse(now);
         }
-        if watch.snapshot_page.is_none() && watch.listing_due.is_some_and(|due| now >= due) {
+        if watch.catalog_idle() && watch.listing_due.is_some_and(|due| now >= due) {
             watch.list(now);
         }
-        if watch.snapshot_page.is_none() && watch.refresh_due.is_some_and(|due| now >= due) {
+        if watch.catalog_idle() && watch.refresh_due.is_some_and(|due| now >= due) {
             watch.refresh_rows(now);
         }
         if now >= watch.replacement_due && watch.replaced(now) {
@@ -478,6 +480,7 @@ impl<'a> Watch<'a> {
         // Stamps are taken before the first listing: a change during it lists again.
         let indexed = crate::state::listing_watch_enabled(&root);
         let scan = if indexed {
+            source::prepare_listing_paths(&root);
             stamps::global(&root, &config.dir)
         } else {
             stamps::scan(&root, &config.dir)
@@ -598,6 +601,13 @@ impl<'a> Watch<'a> {
     }
 
     // ---- Catalog -----------------------------------------------------------
+
+    // An Activity subscription can reopen the journal and schedule a new
+    // listing while the current one is still on the worker. Leave that
+    // request queued until both the worker and any snapshot have finished.
+    fn catalog_idle(&self) -> bool {
+        !self.listing_running && self.snapshot_page.is_none()
+    }
 
     fn schedule(&mut self, at: Instant, cause: &'static str) {
         self.point_clean = false;
@@ -848,7 +858,7 @@ impl<'a> Watch<'a> {
     /// Sends what changed since the client's copy, unless the client is
     /// behind: then the latest listing waits, so changes coalesce per key.
     fn emit_catalog(&mut self) {
-        if !self.listed || !(self.pending || self.catalog_resync) || self.out.writer.backlog() > DEFER_BYTES {
+        if self.listing_running || !self.listed || !(self.pending || self.catalog_resync) || self.out.writer.backlog() > DEFER_BYTES {
             return;
         }
         let mut removed = BTreeMap::new();
@@ -1353,7 +1363,7 @@ impl<'a> Watch<'a> {
     fn pulse(&mut self, now: Instant) {
         // Leave the journal and directory cursors untouched while a worker
         // is reading. The next pulse coalesces all intervening changes.
-        if !self.listing_running && self.snapshot_page.is_none() {
+        if self.catalog_idle() {
             self.pulse_catalog(now);
         }
         self.activity(now);
@@ -1385,7 +1395,7 @@ impl<'a> Watch<'a> {
             // The initial cursor already includes rows committed before this
             // open. A catalog published without this reader can have missed
             // those replies, even if data_version never changes again.
-            if self.listed {
+            if self.listed || self.listing_running {
                 self.schedule(Instant::now(), "journal_reopened");
             }
             // A newly available or reopened journal may already contain a
