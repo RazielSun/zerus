@@ -28,13 +28,14 @@ import "../ui/styles/detail.css";
 import "../ui/styles/client.css";
 import "../ui/styles/motion.css";
 
-const native = window as unknown as { __TAURI_INTERNALS__?: { invoke: (command: string) => Promise<unknown> } };
+const native = window as unknown as { __TAURI_INTERNALS__?: { transformCallback: () => number; invoke: (command: string) => Promise<unknown> } };
 let showCreations!: (cards: CreationCard[]) => void;
 const creationsReply = new Promise<CreationCard[]>((resolve) => { showCreations = resolve; });
 let replyAdvisor: ((value: AdvisorSettings) => void) | undefined;
 let replacements = 0;
 let replyWaits: (() => void) | undefined;
-native.__TAURI_INTERNALS__ = { invoke: (command) => {
+native.__TAURI_INTERNALS__ = { transformCallback: () => 1, invoke: (command) => {
+  if (command.startsWith("plugin:event|")) return Promise.resolve(1);
   if (command === "creations_view") return creationsReply;
   if (command === "advisor_binding") {
     return new Promise<AdvisorSettings>((resolve) => { replyAdvisor = resolve; });
