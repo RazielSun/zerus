@@ -49,7 +49,7 @@ it.each([false, true])("ordinary folder has no cleanup check, warning or review 
   const row = mount(false, confirmed); await flush();
   expect(calls.offer).not.toHaveBeenCalled();
   expect(document.querySelector('input[type="checkbox"]')).toBeNull();
-  expect(document.querySelector(".cleanup-offer-notice")).toBeNull();
+  expect(document.querySelector(".terminate-folder")).toBeNull();
   expect(document.body.textContent).not.toContain("Review working folder");
   const stop = [...document.querySelectorAll("button")].find((button) => button.textContent === "Stop and archive")!;
   expect(stop).toBeDefined(); stop.click(); await flush();
@@ -60,6 +60,8 @@ it.each([false, true])("ordinary folder has no cleanup check, warning or review 
 it.each([undefined, true])("unreported/linked metadata still checks the original offer (%s)", async (worktree) => {
   calls.offer.mockResolvedValue(null);
   mount(worktree, true); await flush();
+  expect(document.querySelector(".terminate-pending")).toBeNull();
+  expect(document.querySelector(".terminate-folder")?.textContent).toContain("Folder removal is unavailable");
   expect(calls.offer).toHaveBeenCalledExactlyOnceWith({ computer: "", name: "codex/example/fresh", run_id: "original-run", conversation_id: "conversation" });
   expect(calls.end).not.toHaveBeenCalled();
 });
@@ -67,8 +69,29 @@ it.each([undefined, true])("unreported/linked metadata still checks the original
 it.each([undefined, true])("no cleanup request before its required native conversation exists (%s)", async (worktree) => {
   mount(worktree, false); await flush();
   expect(calls.offer).not.toHaveBeenCalled();
-  expect(document.querySelector(".cleanup-offer-notice")).toBeNull();
+  expect(document.querySelector(".terminate-folder")).toBeNull();
   expect(document.querySelector('input[type="checkbox"]')).toBeNull();
+});
+
+it("keeps the target visible while checking and requires a fresh click on the removal action", async () => {
+  let answer!: (result: { id: string; checked: boolean }) => void;
+  calls.offer.mockReturnValue(new Promise(resolve => { answer = resolve; }));
+  const row = mount(true, true);
+  const target = document.querySelector(".terminate-name");
+  const stop = () => document.querySelector<HTMLButtonElement>(".solid-danger")!;
+  const archive = stop();
+  expect(target?.textContent).toBe(row.name);
+  expect(document.querySelector(".terminate-pending")?.textContent).toBe("Checking working folder…");
+  expect(archive.textContent).toBe("Stop and archive");
+  answer({ id: "original-review", checked: true });
+  await flush();
+  expect(document.querySelector(".terminate-name")).toBe(target);
+  expect(archive.isConnected).toBe(false);
+  expect(stop().textContent).toBe("Stop and remove folder");
+  expect(calls.end).not.toHaveBeenCalled();
+  stop().click(); await flush();
+  expect(calls.end).toHaveBeenCalledExactlyOnceWith(row, "terminate", "original-review");
+  expect(calls.cancel).not.toHaveBeenCalled();
 });
 
 it("first Stop waits for a pending cleanup offer and its cancellation before claiming End", async () => {

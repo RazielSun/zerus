@@ -854,7 +854,8 @@ export function buildTranscript(given: readonly ActivityEvent[], summary?: Recor
   const files = mergeDirectClaudeAttachments(mergeAttachmentMessages(withLocal, summary), directClaude, summary);
   const events = mergeRoutes(files, routes);
   const verified = mergeCodexQueueReceipts(events, summary, local, receiptFiles);
-  return hideProvenClaudeCopies(transcriptItems(verified, summary, !provider.length), verified, summary, local);
+  const items = groupCodexActivity(transcriptItems(verified, summary, !provider.length), verified, summary);
+  return hideProvenClaudeCopies(items, verified, summary, local);
 }
 
 /** The index of the Stop that ends the keep-warm ping at `from`, or -1 while it runs or a person's prompt comes first. */
@@ -1162,43 +1163,76 @@ const outgoing = (item: TranscriptItem): item is ActivityItem =>
 const TERMINAL_RECEIPT = Symbol("transport-only Activity receipt");
 type TerminalReceiptItem = ActivityItem & { [TERMINAL_RECEIPT]?: true };
 
+const TERMINAL_ECHO_SECONDS = 2;
+
 /** Group presentation only. Every selected native prompt still has one row,
  * and the original's delivery label and actions come from its own record. */
-function groupCodexBusyActivity(items: TranscriptItem[], events: readonly ActivityEvent[],
-  summary: Record<string, unknown> | undefined, scope: OutboxIdentity | undefined,
-  discarded: ReadonlySet<string>): TranscriptItem[] {
-  const matches = summary?.codex_busy_activity_matches;
+function groupCodexActivity(items: TranscriptItem[], events: readonly ActivityEvent[],
+  summary?: Record<string, unknown>, scope?: OutboxIdentity, discarded?: ReadonlySet<string>): TranscriptItem[] {
+  const matches = Array.isArray(summary?.codex_busy_activity_matches) ? summary.codex_busy_activity_matches.slice(0, 64) : [];
   const run = summary?.run_id, conversation = summary?.conversation_id;
-  if (!Array.isArray(matches) || !run || !conversation
+  const hasFiles = Array.isArray(summary?.attachment_messages) && summary.attachment_messages.some(row => row?.codex_terminal === true);
+  if (!run || !conversation || (!matches.length && !hasFiles)
     || (scope && (scope.run_id !== run || scope.conversation_id !== conversation))) return items;
-  const prompts = new Set(events.flatMap(event => event.type === "UserPromptSubmit"
+  const prompts = events.filter(event => event.type === "UserPromptSubmit"
     && (!event.source || event.source === "journal") && event.run_id === run
     && (!event.conversation_id || event.conversation_id === conversation)
     && !event.inherited_from && !childEvent(event) && ordinaryTurn(event)
-    && !codexTerminalReceiptId(event) && !event.activity_display_key ? [eventKey(event)] : []));
+    && !codexTerminalReceiptId(event) && !event.activity_display_key);
+  const promptIds = new Set(prompts.map(eventKey));
   const byId = new Map(items.map(item => [item.id, item]));
   const groups = new Map<string, TranscriptItem>(), consumed = new Set<string>(), requests = new Set<string>();
-  for (const match of matches.slice(0, 64)) {
-    const request = match?.request_id;
-    const submittedAt = match?.submitted_at;
-    if (typeof request !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(request)
-      || discarded.has(request) || requests.has(request)
-      || !Number.isSafeInteger(match.native_seq) || match.native_seq <= 0
-      || typeof submittedAt !== "number" || !Number.isFinite(submittedAt) || submittedAt <= 0
-      || typeof match.has_files !== "boolean") continue;
-    const nativeId = `s${match.native_seq}`;
+  const group = (request: string, nativeId: string, files: boolean, receipt?: ActivityEvent) => {
     const native = byId.get(nativeId);
-    if (!prompts.has(nativeId) || native?.kind !== "user" || consumed.has(nativeId)) continue;
-    const localId = `local-${request}`;
-    const original = byId.get(localId) ?? byId.get(`r${request}`);
-    // A display match cannot stand in for a missing original. Leave the
-    // native prompt's own row and status intact when it is all we have.
-    if (original?.kind !== "user" || (match.has_files && !original.attachments?.length)) continue;
+    if (!promptIds.has(nativeId) || native?.kind !== "user" || consumed.has(nativeId)) return;
+    const original = byId.get(`local-${request}`) ?? byId.get(`r${request}`);
+    // Never use the echo as an original or as authority to read a file.
+    if (original?.kind !== "user" || (files && !original.attachments?.length)) return;
+    if (receipt && (original.body !== receipt.detail || original.outbox || original.local?.uncertain
+      || original.local?.error || original.receiptUnconfirmed || original.attachments?.length !== receipt.attachments?.length
+      || original.attachments?.some((file, i) => file.request_id !== request || file.index !== i))) return;
     groups.set(original.id, { ...original,
       codexBusyMatch: { body: native.body, bodyTruncated: native.bodyTruncated, at: native.at },
     });
     consumed.add(nativeId);
     requests.add(request);
+  };
+  for (const match of matches) {
+    const request = match?.request_id;
+    const submittedAt = match?.submitted_at;
+    if (typeof request !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(request)
+      || discarded?.has(request) || requests.has(request)
+      || !Number.isSafeInteger(match.native_seq) || match.native_seq <= 0
+      || typeof submittedAt !== "number" || !Number.isFinite(submittedAt) || submittedAt <= 0
+      || typeof match.has_files !== "boolean") continue;
+    group(request, `s${match.native_seq}`, match.has_files);
+  }
+
+  // Only a separate, validated receipt can group an unbound echo. A
+  // receipt already joined to an exact hook must leave other inputs alone.
+  const copies = new Map<string, ActivityEvent | undefined>();
+  for (const receipt of hasFiles ? events : []) {
+    const raw = receipt.submitted_text, request = receipt.message_id;
+    if (receipt.source !== "hgs_delivery" || receipt.codex_terminal !== true || receipt.codex_outbox
+      || !request || receipt.attachment_request_id !== request || !ordinaryTurn(receipt) || childEvent(receipt)
+      || receipt.run_id !== run || receipt.conversation_id !== conversation || eventAt(receipt) <= 0
+      || typeof raw !== "string" || !raw || !receiptFiles(request, receipt.attachments)) continue;
+    copies.set(raw, copies.has(raw) ? undefined : receipt);
+  }
+  if (copies.size) {
+    const unique = new Map<ActivityEvent, string | undefined>();
+    for (const event of prompts) {
+      if (!event.codex_activity_turn || !Number.isSafeInteger(event.seq) || event.seq! <= 0 || event.message_text_truncated !== false
+        || event.codex_client_id || event.codex_terminal_request_id || event.attachment_request_id || event.attachments?.length) continue;
+      const receipt = copies.get(ownMessageText(event));
+      if (!receipt || eventAt(event) < eventAt(receipt) || eventAt(event) - eventAt(receipt) > TERMINAL_ECHO_SECONDS) continue;
+      unique.set(receipt, unique.has(receipt) ? undefined : eventKey(event));
+    }
+    for (const [receipt, nativeId] of unique) {
+      const request = receipt.message_id!;
+      if (nativeId && !requests.has(request) && !discarded?.has(request)
+        && echoMatchesFiles(String(receipt.submitted_text), receipt.attachments)) group(request, nativeId, true, receipt);
+    }
   }
   return groups.size ? items.flatMap(item => groups.get(item.id) ?? (consumed.has(item.id) ? [] : [item])) : items;
 }
@@ -1241,7 +1275,7 @@ function compactCodexTransportCopies(items: TranscriptItem[], events: readonly A
       || childEvent(event) || !ordinaryTurn(event) || event.inherited_from || event.activity_display_key || outboxReceiptId(event)
       || event.codex_client_id || event.message_text_truncated !== false || event.attachments?.length || !shown.has(eventKey(event))) continue;
     const at = eventAt(event);
-    const matches = originals.get(ownMessageText(event))?.filter(row => at >= row.at && at - row.at <= (row.queued ? NEAREST : 2)) ?? [];
+    const matches = originals.get(ownMessageText(event))?.filter(row => at >= row.at && at - row.at <= (row.queued ? NEAREST : TERMINAL_ECHO_SECONDS)) ?? [];
     for (const row of matches) unique.set(row, matches.length === 1 && !unique.has(row) ? eventKey(event) : null);
   }
   const compact = new Map<string, "queue" | "terminal">();
@@ -1739,7 +1773,7 @@ export function createTranscriptProjection() {
       ]);
       if (!active.size && !positions.size) {
         trimBindings();
-        return groupCodexBusyActivity(items, verified, summary, scope, discarded);
+        return groupCodexActivity(items, verified, summary, scope, discarded);
       }
       // Native transcript rows have occurrence times even without journal
       // sequence numbers. They also anchor outgoing rows inserted around them.
@@ -1771,7 +1805,7 @@ export function createTranscriptProjection() {
         if (at !== undefined) displayTimes.set(display, at);
       }
       const placed = placeOriginals(positions, items, active, discarded, conflicts, displayTimes, separateReceipts);
-      const grouped = groupCodexBusyActivity(placed, verified, summary, scope, discarded);
+      const grouped = groupCodexActivity(placed, verified, summary, scope, discarded);
       const projected = hideProvenClaudeCopies(grouped, verified, summary, originals, scope, remember);
       trimBindings();
       return compactCodexTransportCopies(projected, verified, terminalOnly, originals, summary, scope);

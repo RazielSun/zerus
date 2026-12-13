@@ -240,13 +240,13 @@ export function menuState(s: ActionRow, online: boolean, updating: boolean, deta
  * or Kimi session stops into Archive (`terminate --expected-run-id`), any
  * other live session is killed (`kill`).
  */
-export function terminateCopy(s: Pick<ActionRow, "tracked" | "cmd" | "name" | "machine">): { title: string; text: string; detail: string; confirm: string; action: "terminate" | "kill" } {
+export function terminateCopy(s: Pick<ActionRow, "tracked" | "cmd" | "machine">): { title: string; text: string; detail: string; confirm: string; action: "terminate" | "kill" } {
   const archives = archivesOnTerminate(s);
   return {
     title: tr("Terminate session?"),
     text: archives
-      ? tr("Stop %1 and move its recorded conversation to Archive? Running processes will stop; the conversation history is kept.", s.name)
-      : tr("Terminate %1? Its running processes will stop. No HGS archive is available for this session; any native conversation history is kept.", s.name),
+      ? tr("Running processes will stop. You can find the conversation in Archive.")
+      : tr("Running processes will stop. Zerus cannot archive this session. The agent keeps its own conversation history."),
     detail: tr("Computer: %1", s.machine),
     confirm: archives ? tr("Stop and archive") : tr("Terminate session"),
     action: archives ? "terminate" : "kill",

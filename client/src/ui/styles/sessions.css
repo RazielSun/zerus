@@ -491,3 +491,54 @@
 
 .scard.compact.agent-team-lead { padding-bottom: 28px; }
 .scard.compact.agent-team-lead .sc-team-strip { top: auto; bottom: 2px; }
+
+@layer components {
+  /* Size the confirmation from the opening snapshot. Only the body scrolls
+     when folder checks, task results or expanded lists need more space. */
+  dialog.dlg.terminate-dialog[open] {
+    width: 526px; height: 16em; max-width: calc(100vw - 24px); max-height: calc(100dvh - 32px);
+    margin: auto; font-size: var(--fs-base); overflow-wrap: anywhere; animation: none;
+  }
+  dialog.terminate-dialog:has(.terminate-folder)[open] { height: 26em; }
+  dialog.terminate-dialog:has(.dlg-child-sessions)[open] { height: 38em; }
+  .terminate-dialog .dlg-head { flex: none; padding: 18px 20px 14px; }
+  .terminate-dialog .dlg-head h2 { font-size: var(--fs-xl); }
+  .terminate-icon { display: grid; place-items: center; flex: none; width: 32px; height: 32px;
+    color: var(--z-color-danger); border-radius: 50%; background: var(--z-color-danger-bg); }
+  .terminate-machine, .terminate-path, .terminate-pending { display: flex; align-items: center; gap: 7px; }
+  .terminate-machine { min-width: 0; max-width: 44%; margin-inline-start: auto; font-size: var(--fs-sm); color: var(--z-color-muted); }
+  .terminate-dialog :is(svg, input[type="checkbox"]) { flex: none; }
+  .terminate-dialog .dlg-body { flex: 1; padding: 0 20px 14px; line-height: 1.45; color: var(--z-color-text-2); }
+  .terminate-name { margin-bottom: 5px; font-size: var(--fs-lg); font-weight: 600; color: var(--z-color-text); }
+  .terminate-folder { min-height: 10.25em; margin-top: 15px; padding: 12px 14px; border-radius: var(--z-radius-lg);
+    background: var(--z-color-pane); border: 1px solid var(--z-color-divider); }
+  .terminate-path { margin-bottom: 10px; font-size: var(--fs-sm); color: var(--z-color-muted); }
+  .terminate-path bdi { user-select: text; }
+  .terminate-dialog .check { display: flex; color: var(--z-color-text); font-size: var(--fs-base); font-weight: 500; }
+  .terminate-dialog .check input { width: 16px; height: 16px; }
+  .terminate-hint { padding-inline-start: 24px; margin-top: 4px; color: var(--z-color-muted); font-size: var(--fs-sm); }
+  .terminate-dialog summary { cursor: pointer; }
+  .terminate-dialog .termination-programs { margin-top: 8px; font-size: var(--fs-sm); }
+  .terminate-dialog .termination-programs summary { color: var(--z-color-warn); }
+  .terminate-shell { margin-top: 10px; }
+  .cleanup-offer-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+  .cleanup-offer-notice > p { flex-basis: 100%; }
+  .cleanup-offer-notice .btn { max-width: 100%; height: auto; min-height: var(--control-h); white-space: normal; }
+  .cleanup-offer-notice summary { color: var(--z-color-muted); font-size: var(--fs-sm); }
+  .cleanup-offer-notice details[open] { flex-basis: 100%; user-select: text; }
+  .terminate-dialog .dlg-foot { flex: none; padding: 14px 20px; }
+  .terminate-dialog .dlg-foot .btn { min-height: 32px; font-size: var(--fs-base); }
+  /* Reserve the larger translated action even on narrow, wrapping buttons. */
+  .terminate-dialog .btn[data-alternate] { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .terminate-dialog .btn[data-alternate]::before { content: attr(data-alternate); visibility: hidden; }
+  .terminate-dialog .btn[data-alternate]::before, .terminate-dialog .btn[data-alternate] span { grid-area: 1 / 1; }
+  @media (max-width: 500px), (max-height: 400px) {
+    .terminate-dialog .dlg-head, .terminate-dialog .dlg-foot { padding: 10px 12px; }
+    .terminate-dialog .dlg-body { padding-inline: 12px; }
+    .terminate-dialog .dlg-head h2 { font-size: var(--fs-lg); }
+    .terminate-dialog .dlg-foot { flex-wrap: nowrap; }
+    .terminate-dialog .dlg-foot .btn { min-width: 0; font-size: var(--fs-sm); padding-inline: 8px; }
+    .terminate-dialog .dlg-foot .primary { flex-shrink: 0; }
+    .terminate-folder { padding: 10px; }
+  }
+}
