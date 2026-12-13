@@ -509,12 +509,15 @@ class NativeHarness(unittest.TestCase):
         def listed():
             rows = json.loads(subprocess.check_output([str(HGS),'ls','--local','--json'],env=self.env,text=True))['sessions']
             return next(r for r in rows if r['name']==b['name'])
-        self.assertEqual(listed()['attention_id'], failure['attention_id'])
+        # The compact listing reads a background projection. Check its first
+        # published attention and a second independent read for stable identity.
+        attention = self.wait(lambda: listed().get('attention_id'))
+        self.assertEqual(attention, failure['attention_id'])
         self.assertEqual(listed()['attention_id'], failure['attention_id'])
         self.cli('send', b, self.payload(b, text='Recover with a successful reply', attachments=[]))
         self.wait(lambda: any(e['type']=='AgentMessage' and 'successful reply' in e['detail'] for e in self.cli('inspect',b)['events']))
-        self.assertNotEqual(listed()['phase'], 'error')
-        self.assertNotIn('provider_error', listed())
+        recovered = self.wait(lambda: row if (row := listed())['phase'] != 'error' else None)
+        self.assertNotIn('provider_error', recovered)
 
     def test_automatic_recovery_retries_native_step_without_another_user_message(self):
         directory = self.state / 'recovery'; directory.mkdir(exist_ok=True)
