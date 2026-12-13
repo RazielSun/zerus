@@ -125,7 +125,14 @@ Use the same entry point and set `VITE_BENCH_PAGES=2000`, `50000` or
 `100000` on the **build** command. This replaces the filter sequence with
 1,000-row upsert batches across 500 projects. Allow a 300-second timeout
 when testing a previous build. The default order fills one project at a
-time. Set `VITE_BENCH_SCATTER=1` to touch all projects on every page.
+time. Set `VITE_BENCH_SCATTER=1` to cycle through the projects in
+round-robin order. `VITE_BENCH_PAGE_SIZE` selects the number of new
+sessions per page (default 1,000). `VITE_BENCH_LIVE=1` also alternates
+the first mounted card between working and idle on each subsequent page.
+The benchmark verifies its key and badge at the first animation callback.
+`samples.visibleStatus` measures from applying that page through the DOM
+check. The next batch is only issued after this check. Compare total
+loading time as well as the latency distribution when changing page size.
 
 `samples.append` times synchronous store and list work. The next callback
 is included in `appendFirstFrame`. The first page waits for a second
@@ -133,7 +140,7 @@ callback and verifies the visible viewport. `shownMs` ends after the final
 callback, before the move check. The harness verifies counts at every
 page and checks the selected session after a move and a filter switch.
 This tests the mounted list with decoded synthetic batches. It excludes
-IPC, JSON parsing and native catalog work. Animation callbacks alone do
+IPC, JSON parsing, time waiting for delivery and native catalog work. Animation callbacks alone do
 not verify compositor presentation.
 Check both tails and monitor host load. The runner also checks rendered rows,
 the end of the list, a selection across projects and the collapsed strip.

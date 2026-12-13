@@ -1,11 +1,11 @@
 import { batch, createMemo, createRoot } from "solid-js";
 import { expect, it, vi } from "vitest";
 import { emptyBatch, type Batch } from "../types";
-import { filterCounts, groupMembers, membersByGroup, hasParents, listParts, listRows, pickerCounts, projectChoices, shownSummary } from "../ui/sessions/model";
-import { applyBatch, catalog, orderedRows } from "./catalog";
+import { filterCounts, groupMembers, membersByGroup, hasParents, listParts, listRows, pickerCounts, projectChoices, shownSummary, summarize } from "../ui/sessions/model";
+import { applyBatch, catalog, computerFresh, orderedRows } from "./catalog";
 import { applyGrouping, defaultProject, groups } from "./organization";
 import { projectListFixture } from "./projectListFixture";
-import { counts, setAccountFilter, setCompactRows, setProjectFilter, setSelectedKey, setStateFilter } from "./ui";
+import { counts, setAccountFilter, setCompactRows, setMachineFilter, setProjectFilter, setSelectedKey, setStateFilter } from "./ui";
 import { accountBinding } from "../ui/sessions/scope-filters";
 import { machineMeta } from "./testing";
 import { findTaskSession, projectSessions } from "./taskContext";
@@ -433,4 +433,61 @@ it("uses the previously observed default for an unassigned row moved in a batch"
   expect(membersByGroup().get("p0")).toHaveLength(1);
   expect(membersByGroup().get("p1")).toHaveLength(3);
   expect(shownSummary().shown).toBe(6);
+});
+
+it("matches a full card summary across pages, scope changes and project removal", () => {
+  const { initial, row, rows } = projectListFixture(540, 2);
+  apply({ replaces: [{ computer: "", rows: [] }] });
+  const check = () => expect(shownSummary()).toEqual(summarize(listRows(), s => computerFresh(s.computer)));
+  apply({ ...initial, replaces: [{ computer: "", rows: rows.slice(0, 512) }] });
+  apply({ upserts: rows.slice(512), groups: initial.groups.slice(512) });
+  const before = listRows(), asking = row(518);
+  apply({ upserts: [row(0, true), row(536, true), row(537, true),
+    { ...asking, row: { ...asking.row, needs_attention: true, needs_action: true } }] });
+  expect(listRows()).toBe(before);
+  expect(shownSummary()).toEqual({ shown: 540, working: 3, attention: 1 });
+  expect(listRows()[0]).toMatchObject({ type: "header", total: 270, working: 2 });
+  setProjectFilter(["p0"]);
+  expect(filterCounts().working).toBe(2);
+  for (const filter of ["active", "attention", "all"] as const) {
+    setStateFilter(filter);
+    check();
+  }
+  setMachineFilter(["other"]);
+  expect(filterCounts().all).toBe(0);
+  check();
+  setMachineFilter([]);
+  apply({ computers: [{ computer: "", status: "reconnecting", attempt: 1 }] });
+  check();
+  apply({ computers: initial.computers });
+  check();
+  setProjectFilter([]);
+  apply({ removes: rows.filter((_, i) => i % 2 === 0).map(({ computer, key }) => ({ computer, key })) });
+  expect(shownSummary().shown).toBe(270);
+  check();
+  apply({ upserts: [row(0, true)], groups: [initial.groups[0]] });
+  expect(shownSummary()).toEqual({ shown: 271, working: 2, attention: 0 });
+  check();
+});
+
+it("recounts the last project across removal and reinsertion beyond a full group block", () => {
+  const { initial, row } = projectListFixture(130, 130);
+  apply({ replaces: [{ computer: "", rows: [] }] });
+  apply(initial);
+  const check = (shown: number, working: number) => {
+    expect(shownSummary()).toEqual({ shown, working, attention: 0 });
+    expect(filterCounts()).toMatchObject({ all: shown, working });
+  };
+  apply({ upserts: [row(0, true), row(64, true), row(129, true)] });
+  check(130, 3);
+  setProjectFilter(["p129"]);
+  check(1, 1);
+  apply({ removes: [{ computer: "", key: "run:64" }] });
+  check(1, 1);
+  setProjectFilter([]);
+  check(129, 2);
+  apply({ upserts: [row(64, true), row(129)], groups: [initial.groups[64]] });
+  check(130, 2);
+  apply({ upserts: [row(64)] });
+  check(130, 1);
 });
