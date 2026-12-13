@@ -4,7 +4,7 @@ import { emptyBatch, type Batch } from "../types";
 import { filterCounts, listRows, projectChoices, shownSummary } from "../ui/sessions/model";
 import { applyBatch } from "./catalog";
 import { applyGrouping } from "./organization";
-import { rowOut } from "./testing";
+import { projectListFixture } from "./projectListFixture";
 import { setProjectFilter, setSelectedKey } from "./ui";
 
 vi.hoisted(() => { vi.stubGlobal("location", new URL("http://localhost/")); });
@@ -19,10 +19,6 @@ const projects = Number(node.process.env.ZERUS_LIST_PROJECTS ?? 100);
 const updates = Number(node.process.env.ZERUS_LIST_UPDATES ?? 10);
 const header = (id: string) => ({
   id, name: id, color: null, accessible: true, collapsed: false, is_default: id === "ungrouped", palette: 0,
-});
-const row = (i: number, working = false) => rowOut("", i, {
-  state: "running", project: `p${i % projects}`, run_id: `run-${i}`, conversation_id: `conv-${i}`,
-  status: working ? "working" : "ready", phase: working ? "tool" : "idle", activity: working ? "busy" : "idle",
 });
 function apply(part: Partial<Batch>) {
   const update = { ...emptyBatch(), ...part };
@@ -41,18 +37,8 @@ it.skipIf(!size)("measures one status change and one project filter in the sessi
     shownSummary();
     (samples[label] ??= []).push(performance.now() - start);
   }
-  const rows = Array.from({ length: size }, (_, i) => row(i));
-  const groups = rows.map(({ computer, key }, i) => ({
-    computer, key, group: `p${i % projects}`, rank: (Math.floor(i / projects) + 1) * 1024,
-  }));
-  measure("initial", () => apply({
-    replaces: [{ computer: "", rows }], computers: [{ computer: "", status: "live", attempt: 0 }], groups,
-    grouping: {
-      loaded: true, default_project: "ungrouped", ready: true, reason: null, busy: false,
-      status: "", status_error: false, conflicts: 0,
-      headers: [...Array.from({ length: projects }, (_, p) => header(`p${p}`)), header("ungrouped")],
-    },
-  }));
+  const { row, rows, initial: snapshot } = projectListFixture(size, projects);
+  measure("initial", () => apply(snapshot));
   expect(shownSummary().shown).toBe(size);
   const initial = listRows();
   expect(updates).toBeLessThanOrEqual(size);
@@ -78,7 +64,7 @@ it.skipIf(!size)("measures one status change and one project filter in the sessi
 it("keeps live header counts across block boundaries, project moves, disconnects and replacements", () => {
   setProjectFilter([]);
   setSelectedKey(undefined);
-  const rows = Array.from({ length: 130 }, (_, i) => row(i));
+  const { row, rows } = projectListFixture(130, 2);
   const groups = rows.map(({ computer, key }, i) => ({
     computer, key, group: i < 129 ? "first" : "second", rank: (i + 1) * 1024,
   }));
@@ -98,10 +84,17 @@ it("keeps live header counts across block boundaries, project moves, disconnects
   expect(shownSummary()).toEqual({ shown: 130, attention: 0, working: 3 });
   setProjectFilter(["second"]);
   expect(filterCounts().working).toBe(0);
+  setProjectFilter([]);
+  expect(listRows() === original).toBe(true);
+  setProjectFilter(["second"]);
   apply({ groups: [{ ...groups[64], group: "second" }] });
   expect(filterCounts().working).toBe(1);
   expect(shownSummary().shown).toBe(2);
   expect(projectChoices().map(p => p.count)).toEqual([128, 2]);
+  setProjectFilter([]);
+  expect(listRows() === original).toBe(false);
+  expect(listRows().slice(-2).map(row => row.id)).toEqual(["\nrun:64", "\nrun:129"]);
+  setProjectFilter(["second"]);
   apply({ computers: [{ computer: "", status: "reconnecting", attempt: 1 }] });
   expect(shownSummary().working).toBe(0);
   apply({ computers: [{ computer: "", status: "live", attempt: 0 }], replaces: [{ computer: "", rows: [row(129)] }] });

@@ -20,12 +20,8 @@ vi.mock("../lib/pointerDrag", async (original) => ({
   get POINTER_DRAG() { return fixture.pointerDrag; },
 }));
 vi.mock("./model", async (original) => ({ ...await original<object>(), listRows: () => fixture.rows() }));
-vi.mock("@tanstack/solid-virtual", () => ({
-  createVirtualizer: (options: { count: number; getItemKey(n: number): string }) => ({
-    measure() {}, _willUpdate() {}, scrollToIndex() {}, getTotalSize: () => options.count * 94,
-    getVirtualItems: () => Array.from({ length: options.count }, (_, index) => ({ key: options.getItemKey(index), start: index * 94, index })),
-  }),
-}));
+import { useSessionViewport } from "./list-viewport.testing";
+useSessionViewport();
 import { SessionList } from "./SessionList";
 import { applyBatch, catalog } from "../../store/catalog";
 import { emptyBatch } from "../../types";

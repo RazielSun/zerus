@@ -9,10 +9,10 @@ import { sessionTerminalEntry } from "../../store/sessionTerminal";
 import { groupOf } from "../../store/organization";
 import { taskDragOver, taskDrop } from "../../store/taskAssignment";
 import { For, Show, Suspense, batch, createMemo, createEffect, createSignal, lazy, on, onCleanup } from "solid-js";
-import { createVirtualizer } from "@tanstack/solid-virtual";
+import { anchoredTop, listViewport } from "./list-viewport";
 import { Icon } from "../lib/icons";
 import { tr, trNoop } from "../../i18n";
-import { listRows, listedSessionIgnoringCollapse, membersByGroup, rowHeight, shownSummary, machineChoices, projectChoices, filterCounts as counts, pickerCounts, hiddenFormerParentKey, setHiddenFormerParentKey, type Container, type Row } from "./model";
+import { listRows, listedSessionIgnoringCollapse, membersByGroup, listParts, shownSummary, machineChoices, projectChoices, filterCounts as counts, pickerCounts, hiddenFormerParentKey, setHiddenFormerParentKey, type Container, type Row } from "./model";
 import { parentBadgeText,
   SessionCard, ChildCard, CompactCard, ContainerCard, teamSummary, AgentBadge, AdvisorMark, StatusBadge, badgeKind, statusCaption, stripCaption,
   emphasis, childStatus, captionText, openCodeAvailabilityCaption, refusalCaption, gitTooltip, paletteIndex, folderOf, ProviderGlyph,
@@ -31,6 +31,7 @@ import { STATE_CHANGED } from "./actions-ui";
 import { running } from "../../store/batch";
 import { grouping, headerOf, moveProject, setProjectCollapsed, setProjectToShow, sortProject } from "../../store/organization";
 import { TOOL_WIDTH, clearArchiveMenuEntry, machineMenu, moveRefusal, runSelection, selectedRows, selectionContextMenu, selectionCount } from "./selection-live";
+import { visibleSelected } from "./selection-ui";
 import { anyUnmuted, barTools, splitTools, toolEntry } from "./selection-ui";
 import { actionEntries, copyEntries, freshActionEntry, muteEntry, switchEntry } from "./ActionDialogs";
 import { markAllEntry, markAllTip, markEntry, markProjectEntry, runMarkAll } from "./mark-entries";
@@ -62,6 +63,7 @@ import { appendAccountChoices, bindingState, type AccountChoice } from "./scope-
 import type { ClearControl, SessionRef } from "../../types";
 import { motionReduced } from "../motion";
 import { hold, MORPH } from "./row-motion";
+import { listLayout, sameLayout } from "./list-layout";
 import { listMotion } from "./list-motion";
 import { showInSessionList } from "./ShowInList";
 import { composer } from "../../store/composer";
@@ -424,14 +426,14 @@ function FilterChips() {
   );
 }
 
-function SelectionBar() {
+function SelectionBar(props: { list: RowSource }) {
   const [width, setWidth] = createSignal(0);
   const observe = (el: HTMLElement) => {
     const ro = new ResizeObserver(() => setWidth(el.clientWidth));
     ro.observe(el);
     onCleanup(() => ro.disconnect());
   };
-  const rows = createMemo(() => selectedRows(listRows()));
+  const rows = createMemo(() => visibleSelected(props.list.rows(), multi, props.list.indexOf));
   const tools = createMemo(() => barTools(selectionCount(rows()), rows().length, running(), anyUnmuted(rows()), moveRefusal()));
   const split = createMemo(() => splitTools(tools(), Math.max(1, Math.floor(width() / TOOL_WIDTH))));
   // Each tool keeps its button while the catalog refreshes (zerus-92hkz): the
@@ -464,42 +466,19 @@ function SelectionBar() {
 const OPEN_MS = 220; // SessionPanelDock: 220 ms, OutCubic
 const OUT_CUBIC = "cubic-bezier(.33, 1, .68, 1)";
 
-/**
- * Keeps one DOM node per row id. The virtualizer's items are new objects on
- * every measure, so the list iterates stable string keys instead: a catalog
- * delta updates bound text in place and never rebuilds a row (no flicker, no
- * restarted animations, hover kept).
- */
+/** Stable row keys keep a hovered card mounted through catalog deltas. */
 function useRows(strip: boolean) {
-  // A plain element, not a signal: a reactive getter makes the virtualizer
-  // observe the box during render, before it is attached and sized.
-  let scrollEl: HTMLElement | undefined;
   const motion = listMotion();
   let play: (() => void) | undefined;
   onCleanup(motion.cancel);
   createEffect(() => { if (motionReduced()) motion.cancel(); });
   const rows = listRows;
-  // A former parent may have one container in each project. Its logical
-  // team key stays shared for collapse; each rendered row's id is already
-  // project-scoped by group-rows (no second JSON.stringify here).
-  const shape = createMemo(() => rows().map((r) => ({ id: r.id, height: rowHeight(r, strip) })), [], {
-    equals: (a, b) => a.length === b.length && a.every((r, i) => r.id === b[i].id && r.height === b[i].height),
-  });
-  const dimensions = createMemo(() => {
-    const entries = shape();
-    const indexOf = new Map<string, number>();
-    let offset = 0;
-    const offsets = entries.map(({ id, height }, index) => {
-      indexOf.set(id, index);
-      const start = offset;
-      offset += height;
-      return start;
-    });
-    return { entries, indexOf, offsets, total: offset, keyAt: (i: number) => entries[i]?.id ?? i };
-  });
+  const measure = listLayout(strip);
+  const dimensions = createMemo(() => measure(listParts(rows())), undefined, { equals: sameLayout });
   const scope = createMemo(() => JSON.stringify([stateFilter(), machineFilter(), projectFilter(), [...accountFilterSet()], folderFilter(), search().trim()]));
+  const viewport = listViewport(dimensions);
   let restoreOffset: number | undefined;
-  // Capture from the old layout before the virtualizer updates the spacer.
+  // Capture from the old layout before changing the spacer.
   // WebKit can otherwise drop its anchor when an insert and removal share a batch.
   const layout = createMemo(on([dimensions, scope], ([next, scope], previous): ReturnType<typeof dimensions> => {
     restoreOffset = undefined;
@@ -508,63 +487,39 @@ function useRows(strip: boolean) {
     const old = previous[0];
     // One owner for row translations, including height-only changes (team
     // summaries, compact rows). A second change can interrupt either kind.
-    if (scrollEl) play = motion.prepare(scrollEl, old.indexOf, next.indexOf);
-    const top = scrollEl?.scrollTop ?? 0;
-    if (!top || !scrollEl || stateFilter() === "archived") return next;
-    let first = 0;
-    let end = old.entries.length;
-    while (first < end) {
-      const middle = Math.floor((first + end) / 2);
-      if (old.offsets[middle] + old.entries[middle].height <= top) first = middle + 1;
-      else end = middle;
-    }
-    const bottom = top + scrollEl.clientHeight;
-    for (let i = first; i < old.entries.length && old.offsets[i] < bottom; i++) {
-      const index = next.indexOf.get(old.entries[i].id);
-      if (index === undefined) continue;
-      restoreOffset = Math.max(0, Math.min(next.total - scrollEl.clientHeight, top + next.offsets[index] - old.offsets[i]));
-      // Render the anchored range in this commit. Waiting for the scroll
-      // event can unmount the entire viewport on inserts larger than overscan.
-      virtualizer.scrollOffset = restoreOffset;
-      break;
+    const el = viewport.element();
+    if (!el) return next;
+    play = motion.prepare(el, old, next);
+    if (el.scrollTop > 0 && stateFilter() !== "archived") {
+      restoreOffset = anchoredTop(old, next, el.scrollTop, el.clientHeight);
+      // Render the target range in this commit. Waiting for the scroll
+      // event can unmount all surviving nodes on a large prepend or trim.
+      if (restoreOffset !== undefined) viewport.predict(restoreOffset);
     }
     return next;
   }));
-  const virtualizer = createVirtualizer({
-    get count() { return layout().entries.length; },
-    // A box observed before it is attached reports no size.
-    getScrollElement: () => (scrollEl?.isConnected ? scrollEl : null),
-    estimateSize: (i) => layout().entries[i]?.height ?? 94,
-    // The function's identity invalidates cached measurements when a key or
-    // height changes at the same row count.
-    get getItemKey() { return layout().keyAt; },
-    overscan: 6,
-  });
   createEffect(on(layout, () => {
-    if (restoreOffset !== undefined && restoreOffset !== scrollEl?.scrollTop) {
-      virtualizer.scrollToOffset(restoreOffset, { behavior: "instant" });
-    }
+    if (restoreOffset !== undefined) viewport.scrollToOffset(restoreOffset);
     play?.();
     play = undefined;
   }));
-  const byId = createMemo(() => new Map(rows().map((r) => [r.id, r])));
+  const indexOf = (id: string) => layout().get(id);
+  const byId = (id: string) => rows()[indexOf(id) ?? -1];
   // Read keys and range together. Applying the previous indexes to a new
   // layout briefly drops surviving DOM nodes after a large prepend or trim.
-  const keys = createMemo<string[]>(() => virtualizer.getVirtualItems().map(item => String(item.key)),
+  const keys = createMemo<string[]>(() => viewport.keys(layout()),
     [], { equals: (a, b) => a.length === b.length && a.every((k, i) => k === b[i]) });
   const gitKeys = createMemo(() => keys().flatMap((id) => {
-    const row = byId().get(id);
+    const row = byId(id);
     return row?.type === "card" ? [row.session.key] : row?.type === "child" ? [row.parent.key] : [];
   }), [], { equals: (a, b) => a.length === b.length && a.every((key, i) => key === b[i]) });
-  // Observe the box once it is attached, including when the window opens in search.
-  const ref = (el: HTMLElement) => { scrollEl = el; requestAnimationFrame(() => virtualizer._willUpdate()); };
-  const heights = createMemo(() => shape().map((r) => r.height));
-  const offsets = () => layout().offsets;
-  const indexOf = (id: string) => layout().indexOf.get(id);
-  const heightOf = (id: string) => layout().entries[indexOf(id) ?? -1]?.height ?? 94;
-  const startOf = (id: string) => layout().offsets[indexOf(id) ?? -1] ?? 0;
+  const heightOf = (id: string) => {
+    const index = indexOf(id);
+    return index === undefined ? 94 : layout().height(index);
+  };
+  const startOf = (id: string) => layout().start(indexOf(id) ?? 0);
   const totalSize = () => layout().total;
-  return { ref, rows, virtualizer, byId, keys, gitKeys, startOf, offsets, heights, heightOf, indexOf, totalSize };
+  return { ref: viewport.ref, rows, scrollToIndex: viewport.scrollToIndex, byId, keys, gitKeys, startOf, layout, heightOf, indexOf, totalSize };
 }
 
 /** The panel slide in flight, and the timer that ends it. */
@@ -638,14 +593,14 @@ export function SessionList() {
   onCleanup(() => followGitRows([]));
   // Reveal the selected row once it exists. A creation card can be replaced
   // by its live session before the frame, invalidating the earlier scroll.
-  createEffect(on([revealing, selectedKey, () => list.indexOf(revealing() ?? "")], ([id, selected, index]) => {
+  createEffect(on([revealing, selectedKey, () => revealing() ? list.indexOf(revealing()!) : undefined], ([id, selected, index]) => {
     if (!id) return;
     if (selected !== id) { setRevealing(undefined); return; }
     if (index === undefined) return;
     const frame = requestAnimationFrame(() => {
       if (revealing() !== id || selectedKey() !== id) return;
       setRevealing(undefined);
-      list.virtualizer.scrollToIndex(index, { align: "auto" });
+      list.scrollToIndex(index, { align: "auto" });
     });
     onCleanup(() => cancelAnimationFrame(frame));
   }));
@@ -655,20 +610,19 @@ export function SessionList() {
   let locateFrame: number | undefined;
   let pulseTimer: ReturnType<typeof setTimeout> | undefined;
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
-  createEffect(on([listReveal, list.rows, selectedKey, subagentOpen], ([request, rows, key, child]) => {
+  createEffect(on([listReveal, list.rows, selectedKey, subagentOpen], ([request, , key, child]) => {
     if (locateFrame !== undefined) cancelAnimationFrame(locateFrame);
     locateFrame = undefined;
     if (!request) return;
     if (request.key !== key || request.child !== child) { setListReveal(undefined); return; }
     setPeek(false); setStripMode(false); setPanelVisible(true);
-    if (!rows.some((row) => row.id === request.row)) return;
+    if (list.indexOf(request.row) === undefined) return;
     locateFrame = requestAnimationFrame(() => {
       locateFrame = undefined;
       if (listReveal()?.serial !== request.serial || selectedKey() !== request.key || subagentOpen() !== request.child) return;
-      const index = list.rows().findIndex((row) => row.id === request.row);
-      if (index < 0) return;
-      list.virtualizer._willUpdate();
-      list.virtualizer.scrollToIndex(index, { align: "center" });
+      const index = list.indexOf(request.row);
+      if (index === undefined) return;
+      list.scrollToIndex(index, { align: "center" });
       setListRevealPulse({ row: request.row, serial: request.serial });
       setListReveal(undefined);
       clearTimeout(pulseTimer);
@@ -746,15 +700,22 @@ export function SessionList() {
   const onKey = (e: KeyboardEvent) => {
     if ((e.target as Element).closest?.("input,textarea,[contenteditable]")) return;
     const rows = list.rows();
-    // An ended parent's container (zerus-sa9qn.17) is not a session: never a keyboard target.
-    const nav = rows.filter((r) => r.type !== "header" && r.type !== "container");
-    const i = nav.findIndex((r) => r.id === selectedKey());
-    const scrollTo = (row: Row) => list.virtualizer.scrollToIndex(rows.indexOf(row), { align: "auto" });
-    // The project header of a session whose collapsed project hides its row.
-    const hiddenBy = (key: string | undefined) => {
-      if (!key) return undefined;
-      const project = groupOf(key);
-      return rows.find((r): r is Extract<Row, { type: "header" }> => r.type === "header" && r.project === project && r.collapsed);
+    const key = selectedKey();
+    const current = key ? list.indexOf(key) : undefined;
+    const projectHeader = (key: string) => {
+      const row = list.byId("h:" + groupOf(key));
+      return row?.type === "header" ? row : undefined;
+    };
+    // Step locally. Headers and ended-parent containers cannot take selection.
+    const seek = (start: number, step: number) => {
+      for (let i = start; i >= 0 && i < rows.length; i += step) {
+        const row = rows[i];
+        if (row.type !== "header" && row.type !== "container") return row;
+      }
+    };
+    const scrollTo = (id: string) => {
+      const index = list.indexOf(id);
+      if (index !== undefined) list.scrollToIndex(index, { align: "auto" });
     };
     const move = (next: Row | undefined) => {
       if (!next) return;
@@ -762,40 +723,36 @@ export function SessionList() {
       setSelectedKey(key);
       // A plain move on a card starts the next Shift range there (SessionList.cpp:629-631).
       if (next.type === "card") setAnchor(key);
-      scrollTo(next);
+      scrollTo(next.id);
     };
     const vertical = e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End";
     if (vertical && e.shiftKey) {
       e.preventDefault();
       const reached = rangeStep(e.key as RangeKey, e.ctrlKey || e.metaKey);
-      const row = reached === undefined ? undefined : rows.find((r) => r.id === reached);
-      if (row) scrollTo(row);
+      if (reached !== undefined) scrollTo(reached);
     } else if (e.key === "Home" || e.key === "End") {
       e.preventDefault();
-      move(e.key === "Home" ? nav[0] : nav[nav.length - 1]);
+      move(e.key === "Home" ? seek(0, 1) : seek(rows.length - 1, -1));
     } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
-      const down = e.key === "ArrowDown";
-      const header = i < 0 ? hiddenBy(selectedKey()) : undefined;
-      if (header) {
-        // From a row its collapsed project hides: the next row past the project, as Qt's hidden current item.
-        const at = rows.indexOf(header);
-        move(down ? rows.slice(at + 1).find((r) => r.type !== "header" && r.type !== "container") : rows.slice(0, at).reverse().find((r) => r.type !== "header" && r.type !== "container"));
-      } else move(nav[Math.max(0, Math.min(nav.length - 1, i + (down ? 1 : -1)))]);
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      const header = current === undefined && key ? projectHeader(key) : undefined;
+      // A hidden current row starts at its collapsed project heading.
+      const from = header?.collapsed ? list.indexOf(header.id) : current;
+      if (from === undefined) move(seek(0, 1));
+      else move(seek(from + step, step) ?? (current === undefined ? undefined : rows[current]));
     } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
       const right = e.key === "ArrowRight";
-      // A plain row's project (SessionList.cpp:623-627): Left collapses it, Right expands it.
       const project = (key: string) => {
-        const header = rows.find((r): r is Extract<Row, { type: "header" }> => r.type === "header" && r.project === groupOf(key));
+        const header = projectHeader(key);
         if (header && header.collapsed === right) setProjectCollapsed(header.project, !right);
       };
-      if (i < 0) {
-        // Right reopens the project that hides the open conversation's row.
-        const header = right ? hiddenBy(selectedKey()) : undefined;
-        if (header) { e.preventDefault(); setProjectCollapsed(header.project, false); }
+      if (current === undefined) {
+        const header = right && key ? projectHeader(key) : undefined;
+        if (header?.collapsed) { e.preventDefault(); setProjectCollapsed(header.project, false); }
         return;
       }
-      const r = nav[i];
+      const r = rows[current];
       if (r.type === "child") { if (!right) setSelectedKey(r.parent.key); }
       else if (r.type === "card") {
         if (r.compactRow && right) setRowCompact(r.session.key, false);
@@ -805,7 +762,7 @@ export function SessionList() {
         else if (!right && r.parentKey && catalog.rows[r.parentKey]) setSelectedKey(r.parentKey);
         else if (!r.expandable && !r.team) project(r.session.key);
       }
-    } else if (e.key === "Enter" && e.target === e.currentTarget && i >= 0 && nav[i].type !== "creation" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    } else if (e.key === "Enter" && e.target === e.currentTarget && current !== undefined && rows[current].type !== "creation" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
       // Qt's itemActivated: the Activity tab at its latest message. A focused
       // button in the list (a project header) keeps its own Enter.
       e.preventDefault();
@@ -883,7 +840,7 @@ export function SessionList() {
         }>
           <LazyBoundary loading={<div class="lazy-waiting">{tr("Loading…")}</div>}><SearchResults /></LazyBoundary>
         </Show>
-        <Show when={!search().trim()}><SelectionBar /></Show>
+        <Show when={!search().trim()}><SelectionBar list={list} /></Show>
         <footer class="sp-foot">
           {/* The filters above already say what is listed (owner, 2026-11-07): only creations or no matches. */}
           <span class="tabular ell">{search().trim() ? "" : creationFooter(false) || (catalog.order.length && !shownSummary().shown ? tr("No matching sessions") : "")}</span>
@@ -914,7 +871,7 @@ function startDrag(e: DragEvent, item: DragItem) {
   addEventListener("dragend", endDrag, { once: true });
 }
 
-function organizeOver(e: DragEvent, list: { rows: () => Row[]; offsets: () => number[]; heights: () => number[] }) {
+function organizeOver(e: DragEvent, list: RowSource) {
   const item = dragItem();
   if (!item) return;
   e.preventDefault();
@@ -922,7 +879,7 @@ function organizeOver(e: DragEvent, list: { rows: () => Row[]; offsets: () => nu
   const scroller = e.currentTarget as HTMLElement;
   const y = e.clientY - scroller.getBoundingClientRect().top + scroller.scrollTop;
   const over = (e.target as Element).closest<HTMLElement>(".vrow")?.dataset.key;
-  setDrop(placement(list.rows(), list.offsets(), list.heights(), over, y, item));
+  setDrop(placement(list.rows(), list.layout(), over, y, item));
 }
 
 function organizeDrop(e: DragEvent) {
@@ -938,7 +895,7 @@ function placementAt(list: RowSource, scroller: HTMLElement, x: number, y: numbe
   const box = scroller.getBoundingClientRect();
   if (x < box.left || x > box.right || y < box.top || y > box.bottom) return undefined;
   const over = document.elementFromPoint(x, y)?.closest<HTMLElement>(".vrow")?.dataset.key;
-  return placement(list.rows(), list.offsets(), list.heights(), over, y - box.top + scroller.scrollTop, item);
+  return placement(list.rows(), list.layout(), over, y - box.top + scroller.scrollTop, item);
 }
 
 /** The same organisation by a pointer drag where the webview gets no HTML5 drag events (lib/pointerDrag). */
@@ -1037,7 +994,7 @@ async function openAdvisorSession(session: Session): Promise<void> {
 
 /** One virtual row, bound to its id: content updates in place while the row exists. */
 function ListRow(props: { id: string; list: RowSource }) {
-  const row = () => props.list.byId().get(props.id);
+  const row = () => props.list.byId(props.id);
   const top = () => props.list.startOf(props.id);
   const expandedParentDepth = () => {
     const parent = row();
@@ -1235,7 +1192,7 @@ export const stripChildStatus = (row: Extract<Row, { type: "child" }>) =>
   childStatus(row.child, currentChildren(row.parent, !computerOffline(row.parent.computer)));
 
 function StripRow(props: { id: string; list: RowSource }) {
-  const row = () => props.list.byId().get(props.id);
+  const row = () => props.list.byId(props.id);
   const top = () => props.list.startOf(props.id);
   return (
     <div class="vrow" data-key={props.id} style={{ transform: `translateY(${top()}px)`, height: `${props.list.heightOf(props.id)}px` }}>

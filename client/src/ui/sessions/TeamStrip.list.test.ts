@@ -8,12 +8,8 @@ import type { TeamList, TeamView } from "../../store/teams";
 import type { ViewRow } from "../../types";
 vi.hoisted(() => vi.stubGlobal("location", new URL("http://localhost/")));
 vi.mock("../../bridge", async (original) => ({ ...await original<object>(), gitRows: vi.fn().mockResolvedValue(undefined) }));
-vi.mock("@tanstack/solid-virtual", () => ({
-  createVirtualizer: (options: { count: number; getItemKey(n: number): string }) => ({
-    measure() {}, _willUpdate() {}, scrollToIndex() {}, getTotalSize: () => options.count * 122,
-    getVirtualItems: () => Array.from({ length: options.count }, (_, index) => ({ key: options.getItemKey(index), start: index * 122, index })),
-  }),
-}));
+import { useSessionViewport } from "./list-viewport.testing";
+useSessionViewport();
 import { SessionList } from "./SessionList";
 import { applyBatch } from "../../store/catalog";
 import { applyMachines } from "../../store/machines";
