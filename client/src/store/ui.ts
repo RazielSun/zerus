@@ -217,7 +217,7 @@ export const [readSelectionKey, setReadSelectionKey] = createSignal<string | und
 /** The state filter with the open row kept after its read (SessionsWindowRows.cpp:272-275). */
 export function listedByFilter(s: Session, f: StateFilter): boolean {
   if (matchesFilter(s, f)) return true;
-  return (f === "attention" || f === "active") && s.state !== "archived" && s.key === selectedKey() && s.key === readSelectionKey();
+  return (f === "attention" || f === "active") && s.state !== "archived" && s.key === readSelectionKey() && s.key === selectedKey();
 }
 
 const countParts = createMemo(() => countBlocks(orderedRows(), (rows) => {

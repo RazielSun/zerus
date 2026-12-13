@@ -122,9 +122,19 @@ export const parentKeyOf = createMemo(() => parentIndex(orderedRows(), (computer
 
 export const [hiddenFormerParentKey, setHiddenFormerParentKey] = createSignal<string>();
 
+// Selecting an ordinary card changes focus only. The structural list
+// needs the selection when it can reveal a child or replace its roster.
+const rosterSelection = createMemo(() => {
+  const key = selectedKey();
+  if (!key || !catalog.rows[key]) return undefined;
+  return subagentOpen() || catalog.rows[key].subagents?.length || followedFor(key).value?.subagents
+    ? key : undefined;
+});
+
 /** The live list's inputs: the filters, grouping and row state the list reads. */
 function listScope(byProject = false) {
   const f = stateFilter();
+  const rosterKey = rosterSelection();
   const q = search().trim();
   const hosts = machineFilter();
   const agentTeams = agentTeamIndex(teams.available(), teams.listed(), teams.team(), orderedRows(), (s) => machineCards[s.computer]?.machine_id);
@@ -140,8 +150,8 @@ function listScope(byProject = false) {
     expanded: (k: string) => !!expandedChildren[k], compact: (k: string) => !!compactRows[k], filter: f, hosts, query: q,
     accounts: accountFilter(), folder: folderFilter(),
     includeCompleted: flag("workspace/showCompletedSubagents"),
-    selected: { key: selectedKey(), subagent: subagentOpen(), conversation: selected()?.conversationId },
-    roster: (s: Session) => s.key === selectedKey() ? rosterFor(s, followedFor(s.key).value) : s.subagents ?? [],
+    selected: rosterKey ? { key: rosterKey, subagent: subagentOpen(), conversation: selected()?.conversationId } : undefined,
+    roster: (s: Session) => s.key === rosterKey ? rosterFor(s, followedFor(s.key).value) : s.subagents ?? [],
     childDraft: (s: Session, child: { id: string }) => hasDraftKey(`${s.computer}\n${s.name}\n${s.conversationId ?? ""}\n${child.id}`),
     parentKey: parentKeyOf(), projectOf: (key: string) => groups[key]?.group, teamCollapsed, teamExpanded, favorite,
     containers: true, hiddenFormerParentKey: hiddenFormerParentKey(), machineOf: (s: Session) => machineCards[s.computer]?.machine_id,
