@@ -408,9 +408,63 @@ fn committed_registration_never_rewrites_originals_and_refreshes_file_stamps() {
     }
 }
 
+// These tests require both snapshots to exercise the exact-delta path. A
+// preempted CI thread can spend the entire production scan budget off CPU.
+#[cfg(unix)]
+thread_local! {
+    pub(super) static SCAN_BUDGET: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(unix)]
+struct ScanBudget(Option<Duration>);
+
+#[cfg(unix)]
+impl ScanBudget {
+    fn set(limit: Duration) -> Self {
+        Self(SCAN_BUDGET.replace(Some(limit)))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ScanBudget {
+    fn drop(&mut self) {
+        SCAN_BUDGET.set(self.0);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn exhausted_directory_scan_skips_the_optimization_and_preserves_delivery() {
+    let temp = tempfile::tempdir().unwrap();
+    let catalog = Catalog::open(temp.path(), true).unwrap();
+    let receipt = value(1, "wanted", "run", "", 1.0);
+    let directory = temp.path().join("input_receipts");
+    fs::create_dir_all(&directory).unwrap();
+    let mut migration = migration::Migration::new(temp.path()).unwrap();
+    while !migration.step().unwrap() {}
+    let snapshot = || {
+        catalog
+            .page(&scope("wanted", "run", ""), "", 100, true)
+            .unwrap()
+    };
+    assert_eq!(snapshot().metadata["catalog_complete_at_snapshot"], true);
+    let path = directory.join(format!("{}.json", string(&receipt, "request_id")));
+    let original = receipt.to_string();
+    let _budget = ScanBudget::set(Duration::ZERO);
+    let before = before_commit(&path);
+    assert!(before.is_none());
+    atomic(&path, &original).unwrap();
+    assert!(remember_committed(&path, &receipt, before.as_ref()));
+    assert_eq!(fs::read_to_string(path).unwrap(), original);
+    let page = snapshot();
+    assert_eq!(page.locators.len(), 1);
+    assert_eq!(page.metadata["catalog_complete_at_snapshot"], false);
+}
+
 #[cfg(unix)]
 #[test]
 fn committed_registration_advances_only_its_exact_directory_delta() {
+    let _budget = ScanBudget::set(Duration::from_secs(2));
     for existing in [false, true] {
         let temp = tempfile::tempdir().unwrap();
         let catalog = Catalog::open(temp.path(), true).unwrap();
@@ -481,6 +535,7 @@ fn committed_registration_advances_only_its_exact_directory_delta() {
 #[cfg(unix)]
 #[test]
 fn concurrent_unregistered_original_prevents_complete_stamp_advance() {
+    let _budget = ScanBudget::set(Duration::from_secs(2));
     for existing in [false, true] {
         let temp = tempfile::tempdir().unwrap();
         let catalog = Catalog::open(temp.path(), true).unwrap();
@@ -525,6 +580,7 @@ fn concurrent_unregistered_original_prevents_complete_stamp_advance() {
 #[cfg(unix)]
 #[test]
 fn stale_complete_ledger_missing_a_prior_original_cannot_be_restamped() {
+    let _budget = ScanBudget::set(Duration::from_secs(2));
     for existing in [false, true] {
         let temp = tempfile::tempdir().unwrap();
         let catalog = Catalog::open(temp.path(), true).unwrap();
@@ -569,6 +625,7 @@ fn stale_complete_ledger_missing_a_prior_original_cannot_be_restamped() {
 #[cfg(unix)]
 #[test]
 fn replacing_a_foreign_filename_cannot_inherit_complete_coverage() {
+    let _budget = ScanBudget::set(Duration::from_secs(2));
     let temp = tempfile::tempdir().unwrap();
     let catalog = Catalog::open(temp.path(), true).unwrap();
     let receipt = value(1, "wanted", "run", "", 1.0);

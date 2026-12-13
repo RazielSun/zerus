@@ -132,19 +132,6 @@ fn preview(org: &Organization, id: &str) {
     });
 }
 
-fn calls(fake: &Fake, verb: &str) -> Vec<Value> {
-    std::fs::read_to_string(fake.dir.join("log.ndjson"))
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|value| {
-            value["argv"]
-                .as_array()
-                .is_some_and(|args| args.iter().any(|arg| arg == verb))
-        })
-        .collect()
-}
-
 #[test]
 fn eligible_action_settles_with_original_identity_and_no_reverse_peer() {
     let (fake, org, _) = fixture(config(), true);
