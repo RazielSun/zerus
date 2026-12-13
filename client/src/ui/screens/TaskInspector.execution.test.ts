@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 import { chooseDropdown } from "../../perf/dropdown";
-import { createComponent } from "solid-js";
+import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { taskDetails, type TaskDetail } from "../../store/taskDetails";
 import reviewRows from "./fixtures/task-review-assignment.json";
@@ -13,7 +13,7 @@ vi.mock("../../i18n", async (original) => {
     module.translateWithCatalog(catalog, state.locale, source, ...args) };
 });
 vi.mock("../../bridge", async (original) => ({ ...await original<typeof import("../../bridge")>(), onTaskExecutors: async () => () => {}, attachmentPin: vi.fn(), attachmentUnpin: vi.fn(), inTauri: () => false, openTaskAttachment: vi.fn(), readTaskDetails: vi.fn(), classifyTaskReview: state.classify, changeTaskQuickReview: state.quickReview }));
-vi.mock("../../store/ui", () => ({ selected: () => undefined, setMenu: vi.fn() }));
+vi.mock("../../store/ui", () => ({ selected: () => undefined, setMenu: vi.fn(), setDetailTab: vi.fn(), setSelectedKey: vi.fn() }));
 vi.mock("../../store/taskBoard", () => ({ writingTask: () => undefined, setWritingTask: vi.fn() }));
 vi.mock("../../store/taskAssignment", () => ({ openTaskAssignment: vi.fn() }));
 vi.mock("../../store/taskExecutors", () => ({ pendingExecutor: () => undefined, taskExecutors: { follow: vi.fn(), refresh: vi.fn() }, setTaskExecutorReview: vi.fn() }));
@@ -63,6 +63,7 @@ vi.mock("./TaskTitle", () => ({ TaskTitle: () => null }));
 vi.mock("./TaskInput", () => ({ TaskInput: () => null }));
 vi.mock("../sessions/Activity", () => ({ Body: () => null }));
 import { TaskInspector } from "./TaskInspector";
+import { TaskId } from "./TaskShortcuts";
 import { taskItem } from "./tasks-ui";
 import { reviewOutcome } from "./TaskReviewOutcome";
 
@@ -80,6 +81,50 @@ function mount(reviewRow?: unknown, projected = false) {
   dispose = render(() => createComponent(TaskInspector, { project, task, executorAvailable: false, openExecutor: vi.fn() }), host);
   return host;
 }
+it("copies the visible ID and returns to the current Activity even with an unavailable executor", async () => {
+  const ui = await import("../../store/ui");
+  const bridge = await import("../../bridge");
+  const copy = vi.spyOn(bridge, "copyText").mockResolvedValue();
+  try {
+    state.locale = "ru";
+    const host = mount();
+    const id = host.querySelector<HTMLButtonElement>(".tv-id")!;
+    expect(id.title).toBe("Скопировать ID задачи T-234567");
+    id.click(); await tick();
+    expect(copy).toHaveBeenCalledExactlyOnceWith("T-234567");
+    expect(id.title).toBe("Скопировано");
+    expect(host.querySelector<HTMLButtonElement>(".tv-assign")!.disabled).toBe(true);
+    const back = host.querySelector<HTMLButtonElement>(".tv-activity")!;
+    expect(back.textContent).toBe("Активность");
+    back.click();
+    expect(ui.setDetailTab).toHaveBeenCalledExactlyOnceWith("activity");
+    expect(ui.setSelectedKey).not.toHaveBeenCalled();
+  } finally { copy.mockRestore(); }
+});
+
+it("keeps delayed copy feedback on its own ID and reports clipboard failures", async () => {
+  const [id, setId] = createSignal("T-000001");
+  let resolve!: () => void;
+  const pending = new Promise<void>(done => { resolve = done; });
+  const bridge = await import("../../bridge");
+  const actions = await import("../../store/actions");
+  const copy = vi.spyOn(bridge, "copyText").mockReturnValueOnce(pending).mockRejectedValueOnce(new Error());
+  const notify = vi.spyOn(actions, "notify").mockReturnValue(0);
+  try {
+    const host = document.createElement("div"); document.body.append(host);
+    dispose = render(() => createComponent(TaskId, { get id() { return id(); } }), host);
+    const button = () => host.querySelector("button")!;
+    button().click(); button().click();
+    expect(copy).toHaveBeenCalledExactlyOnceWith("T-000001");
+    setId("T-000002"); resolve(); await tick();
+    expect(button().title).toBe("Copy task ID T-000002");
+    button().click(); await tick();
+    expect(copy).toHaveBeenLastCalledWith("T-000002");
+    expect(notify).toHaveBeenCalledWith("error", "The clipboard is unavailable");
+    expect(button().classList.contains("copied")).toBe(false);
+  } finally { copy.mockRestore(); notify.mockRestore(); }
+});
+
 it("the actual inspector renders the selected detail's execution even when the board row has none", () => {
   const host = mount(), view = host.querySelector('[aria-label="Saved execution"]');
   expect(view).not.toBeNull();expect(view?.textContent).toContain("No current attempt recorded.");
