@@ -218,6 +218,71 @@ fn record() -> Value {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn certified_census_borrows_only_settled_current_writer_seeds() {
+    for case in ["current", "replaced", "checksum", "old", "damaged", "pending", "issue", "tombstone"] {
+        let root = fixture();
+        let source = path(root.path());
+        let mut value = record();
+        write_at(root.path(), &source, &value, |publication| {
+            storage::atomic_observed(&source, &value.to_string(), publication)
+        })
+        .unwrap();
+        await_writer_release(root.path());
+        {
+            let mut store = Store::open(root.path()).unwrap();
+            match case {
+                "current" => {}
+                "replaced" => {
+                    value["phase"] = json!("working");
+                    storage::atomic(&source, &value.to_string()).unwrap();
+                }
+                "checksum" => {
+                    store.db.execute("UPDATE sources SET seed=replace(seed,'interrupted','working')", []).unwrap();
+                }
+                "old" => {
+                    store.db.execute("UPDATE sources SET seed=json_set(seed,'$.version',1)", []).unwrap();
+                }
+                "damaged" => {
+                    let key = Key::at(root.path(), &source).unwrap();
+                    store.db.execute("UPDATE sources SET seed=?1", [damage::encode(&key).unwrap()]).unwrap();
+                }
+                "pending" => {
+                    let key = Key::at(root.path(), &source).unwrap();
+                    store.reserve(&key, None).unwrap();
+                }
+                "issue" => {
+                    store.db.execute("UPDATE sources SET issue='unknown'", []).unwrap();
+                }
+                "tombstone" => {
+                    store.db.execute("UPDATE sources SET tombstone=1", []).unwrap();
+                }
+                _ => unreachable!(),
+            }
+        }
+        let mut work = None;
+        let mut bytes = 0;
+        for _ in 0..64 {
+            let step = repair::background_for(root.path(), store::Index::Certified, &mut work).unwrap();
+            bytes += step.bytes;
+            if step.done {
+                assert_eq!(step.complete, case != "pending", "{case}");
+                break;
+            }
+        }
+        assert_eq!(bytes == 0, case == "current", "{case}");
+        let reader = Store::read_index(root.path(), store::Index::Certified).unwrap();
+        if case == "pending" {
+            assert!(reader.active_cut().unwrap().is_none());
+            continue;
+        }
+        let page = reader.page(None).unwrap();
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.rows[0].1["record"]["phase"], value["phase"], "{case}");
+    }
+}
+
+#[test]
 #[cfg(unix)]
 fn overlapping_writes_never_pair_an_old_seed_with_a_later_file_stamp() {
     for writer in ["instrumented", "legacy-atomic", "legacy-in-place"] {

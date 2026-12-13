@@ -406,7 +406,44 @@ fn current_route(
     );
     anyhow::bail!("Legacy alias requires canonical reconciliation before display");
 }
-fn observe(store: &Store, key: &Key, stats: &mut Stats) -> anyhow::Result<Observation> {
+fn cached_source(store: &Store, key: &Key, stamp: &str) -> anyhow::Result<Option<(String, Value)>> {
+    let cached: Option<String> = store.db.prepare_cached(
+        "SELECT CASE WHEN length(CAST(seed AS BLOB))<=262144 THEN seed ELSE NULL END
+         FROM sources WHERE source=?1 AND stamp=?2 AND tombstone=0 AND issue IS NULL",
+    )?.query_row(params![key.0, stamp], |r| r.get(0)).optional()?.flatten();
+    Ok(cached.and_then(|seed| {
+        model::display_decode(key, &seed).ok().map(|value| (seed, value))
+    }))
+}
+
+// A canonical writer settles its own observed file stamp and projection in
+// the shared database. Borrow only a validated current seed, never its
+// membership, tombstones, intents or certificate. Pin at most one read
+// transaction per repair slice. A busy or old cache costs a raw read.
+#[derive(Default)]
+struct WriterSeeds(std::cell::OnceCell<Option<Store>>);
+impl WriterSeeds {
+    fn get(&self, store: &Store, key: &Key, stamp: &str) -> Option<(String, Value)> {
+        if store.index != store::Index::Certified {
+            return None;
+        }
+        let reader = self.0.get_or_init(|| {
+            let shared = Store::read(&store.root.path).ok()?;
+            if shared.root.object().ok()? != store.root.object().ok()? {
+                return None;
+            }
+            let usable: bool = shared.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sources) AND NOT EXISTS(SELECT 1 FROM intents)",
+                [], |row| row.get(0),
+            ).ok()?;
+            usable.then_some(shared)
+        }).as_ref()?;
+        let (seed, value) = cached_source(reader, key, stamp).ok()??;
+        value.get("damaged").is_none().then_some((seed, value))
+    }
+}
+
+fn observe(store: &Store, key: &Key, stats: &mut Stats, writers: Option<&WriterSeeds>) -> anyhow::Result<Observation> {
     key.validate()?;
     let mut parent = checked(Directory::open_listing(&store.root.path))?;
     let relative = Path::new(&key.0);
@@ -442,14 +479,14 @@ fn observe(store: &Store, key: &Key, stats: &mut Stats) -> anyhow::Result<Observ
         }
         Err(e) => return Err(e.into()),
     };
-    let stamp = store::version(&file)?;
-    let cached: Option<String> = store.db.prepare_cached(
-        "SELECT CASE WHEN length(CAST(seed AS BLOB))<=262144 THEN seed ELSE NULL END
-         FROM sources WHERE source=?1 AND stamp=?2 AND tombstone=0 AND issue IS NULL",
-    )?.query_row(params![key.0, stamp], |r| r.get(0)).optional()?.flatten();
-    if let Some((seed, projected)) = cached.and_then(|seed| {
-        model::display_decode(key, &seed).ok().map(|value| (seed, value))
-    }) {
+    let (stamp, length) = store::version_and_length(&file)?;
+    anyhow::ensure!(
+        length <= storage::ID_RECORD_BYTES,
+        "Display source exceeds the saved-record bound"
+    );
+    if let Some((seed, projected)) = cached_source(store, key, &stamp)?
+        .or_else(|| writers?.get(store, key, &stamp))
+    {
         if projected.get("damaged").is_some() {
             damage::legacy_route_absent(&store.root, key)?;
         } else if !current_route(store, key, &projected["record"], stats)? {
@@ -467,11 +504,6 @@ fn observe(store: &Store, key: &Key, stats: &mut Stats) -> anyhow::Result<Observ
             shadow: projected["record"]["rename_shadow"] == true,
         });
     }
-    let length = file.metadata()?.len();
-    anyhow::ensure!(
-        length <= storage::ID_RECORD_BYTES,
-        "Display source exceeds the saved-record bound"
-    );
     if length as usize > STEP_BYTES - stats.bytes {
         return Ok(Observation::Later);
     }
@@ -507,8 +539,8 @@ fn observe(store: &Store, key: &Key, stats: &mut Stats) -> anyhow::Result<Observ
         shadow: value["rename_shadow"] == true,
     })
 }
-fn project(store: &Store, s: &mut Scan, key: &Key, stats: &mut Stats) -> anyhow::Result<bool> {
-    match observe(store, key, stats) {
+fn project(store: &Store, s: &mut Scan, key: &Key, stats: &mut Stats, writers: Option<&WriterSeeds>) -> anyhow::Result<bool> {
+    match observe(store, key, stats, writers) {
         Ok(Observation::Later) => return Ok(false),
         Ok(Observation::Known { seed, stamp, shadow }) => {
             let size = seed.as_ref().map_or(0, String::len);
@@ -747,7 +779,7 @@ fn try_point(
             params![cut.generation, key.0, revision],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).optional()? else { return Ok(false) };
-        let Ok(Observation::Known { seed: Some(seed), stamp: Some(stamp), .. }) = observe(store, key, stats) else {
+        let Ok(Observation::Known { seed: Some(seed), stamp: Some(stamp), .. }) = observe(store, key, stats, None) else {
             return Ok(false);
         };
         if stamp == old_stamp || !saved_prompt_change(key, &old_seed, &seed).unwrap_or(false) {
@@ -1105,6 +1137,7 @@ impl Background {
             if restart {
                 return Ok(stats);
             }
+            let writers = WriterSeeds::default();
             while stats.entries < STEP_ENTRIES && stats.rows < STEP_ROWS && Instant::now() < until {
                 match s.phase {
                     0 => {
@@ -1207,7 +1240,8 @@ impl Background {
                                 }
                             }
                             let key = Key(name.clone());
-                            if !project(&store, &mut s, &key, &mut stats)? {
+                            let cache = (s.phase == 2).then_some(&writers);
+                            if !project(&store, &mut s, &key, &mut stats, cache)? {
                                 save(&store, &s)?;
                                 return Ok(stats);
                             }
@@ -1234,7 +1268,7 @@ impl Background {
                                 break;
                             }
                             let key = Key(name.clone());
-                            if !project(&store, &mut s, &key, &mut stats)? {
+                            if !project(&store, &mut s, &key, &mut stats, None)? {
                                 save(&store, &s)?;
                                 return Ok(stats);
                             }

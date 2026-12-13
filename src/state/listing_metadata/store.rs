@@ -539,8 +539,12 @@ impl Store {
     }
 }
 pub(super) fn version(file: &File) -> anyhow::Result<String> {
+    Ok(version_and_length(file)?.0)
+}
+
+pub(super) fn version_and_length(file: &File) -> anyhow::Result<(String, u64)> {
     let (id, m) = crate::platform::FileIdentity::with_metadata(file)?;
-    stamp(&id, &m)
+    Ok((stamp(&id, &m)?, m.len()))
 }
 
 type NativeStamp = (u64, u64, i64, i64, u64, (i64, i64));

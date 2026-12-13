@@ -3043,7 +3043,6 @@ pub(crate) fn local_indexed_listing(
     mut save: impl FnMut(&mut Value) -> anyhow::Result<()>,
 ) -> anyhow::Result<(Value, state::WatchCut)> {
     const MAX_PAGES: usize = 4096;
-    const MAX_BYTES: usize = 512 << 20;
     let root = state::watch_source::state_root();
     let walk = state::WatchWalk::start(&root)?;
     let launches = state::launches::Evidence::read();
@@ -3053,7 +3052,6 @@ pub(crate) fn local_indexed_listing(
     let mut sessions = Vec::new();
     let mut issues = Vec::new();
     let mut issues_truncated = false;
-    let mut bytes = 0usize;
     let profile = std::env::var_os("ZERUS_WATCH_PROFILE").is_some();
     let profile_started = Instant::now();
     for _ in 0..MAX_PAGES {
@@ -3080,10 +3078,6 @@ pub(crate) fn local_indexed_listing(
             .map(std::mem::take)
             .ok_or_else(|| anyhow::anyhow!("Invalid indexed session listing"))?;
         let page_rows = rows.len();
-        bytes = bytes.saturating_add(serde_json::to_vec(&rows)?.len());
-        if bytes > MAX_BYTES {
-            anyhow::bail!("Indexed watch listing exceeds its 512-MiB bound");
-        }
         let page_meta = page.as_object_mut().unwrap();
         issues_truncated |= page_meta.remove("session_issues_truncated") == Some(Value::Bool(true));
         if let Some(Value::Array(page_issues)) = page_meta.remove("session_issues") {
@@ -3091,7 +3085,7 @@ pub(crate) fn local_indexed_listing(
             issues_truncated |= page_issues.len() > remaining;
             issues.extend(page_issues.into_iter().take(remaining));
         }
-        // Charge the complete public row first. Keep only the fields needed
+        // The walk already charged the full rows. Keep only the fields needed
         // for catalog assembly in memory while fetching subsequent pages.
         for row in &mut rows {
             if row.get(state::WATCH_SAVED_SOURCE).is_some()

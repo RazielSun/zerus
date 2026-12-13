@@ -143,6 +143,22 @@ pub(super) struct Packed {
     pub digest: Digest32,
 }
 
+// A Value contains valid UTF-8 and finite numbers, and serde_json builds
+// here with float_roundtrip. Only deep nesting and serde_json's reserved
+// object keys need the more expensive decode-and-compare check.
+fn simple_json(value: &Value, depth: usize) -> bool {
+    if depth >= 64 {
+        return false;
+    }
+    match value {
+        Value::Array(values) => values.iter().all(|v| simple_json(v, depth + 1)),
+        Value::Object(fields) => fields.iter().all(|(key, v)| {
+            !key.starts_with("$serde_json::") && simple_json(v, depth + 1)
+        }),
+        _ => true,
+    }
+}
+
 impl Packed {
     pub fn new(row: &mut Value) -> Option<Self> {
         if row["parent"].is_object() || row["cwd_source"] != "saved"
@@ -152,8 +168,7 @@ impl Packed {
             return None;
         }
         let wire = serde_json::to_string(row).ok()?.into_boxed_str();
-        // A projected row can be nested more deeply than its input.
-        if serde_json::from_str::<Value>(&wire).ok().as_ref() != Some(row) {
+        if !simple_json(row, 0) && serde_json::from_str::<Value>(&wire).ok().as_ref() != Some(row) {
             return None;
         }
         // Most stopped rows have no observation clocks. Their exact wire
@@ -407,6 +422,22 @@ mod tests {
             let expected = row_digest(&row);
             assert_eq!(Packed::new(&mut row).unwrap().digest, expected);
         }
+    }
+
+    #[test]
+    fn packing_preserves_numeric_edges_and_rejects_non_round_trippable_rows() {
+        let mut row = json!({"state":"paused", "cwd_source":"saved",
+            "numbers":[u64::MAX, i64::MIN, -0.0, f64::MAX, f64::from_bits(1)]});
+        let original = row.clone();
+        assert!(simple_json(&row, 0));
+        assert_eq!(Packed::new(&mut row).unwrap().expand().to_string(), original.to_string());
+        let mut reserved = original.clone();
+        reserved["extra"] = json!({"$serde_json::private::RawValue":"null"});
+        assert!(!simple_json(&reserved, 0));
+        assert!(Packed::new(&mut reserved).is_none());
+        let mut deep = original;
+        deep["extra"] = (0..130).fold(Value::Null, |v, _| Value::Array(vec![v]));
+        assert!(Packed::new(&mut deep).is_none());
     }
 
     #[test]
