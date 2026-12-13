@@ -224,6 +224,46 @@ class WatchStream(unittest.TestCase):
         stream.quiet(lambda f: f['t'] == 'delta', 6)
         self.assertEqual(stream.close(), 0)
 
+    def test_slow_rename_keeps_the_activity_cursor(self):
+        self.check_slow_rename(False)
+
+    def test_resubscribe_during_slow_rename_waits_for_the_pinned_run(self):
+        self.check_slow_rename(True)
+
+    def check_slow_rename(self, resubscribe):
+        self.record.update(phase='working', activity='busy', last_event_at=time.time())
+        self.write_record()
+        first = self.journal('UserPromptSubmit', detail='before rename')
+        stream, *_ = self.start()
+        stream.send(op='subscribe', topic='activity', session=self.session())
+        stream.next(lambda f: f['t'] == 'state')
+        # Hold the catalog worker past the busy Activity refresh. The old
+        # label is now gone but the client still knows only that label.
+        script = (self.bin / 'tmux').read_text()
+        marker = self.root / 'delayed'
+        self.script('tmux', script.replace('exec ', (
+            f'if test "$1" = list-sessions && [ ! -e "{marker}" ]; then '
+            f'touch "{marker}"; sleep 3; fi\nexec ')))
+        renamed = 'codex/input-test/renamed'
+        result = subprocess.run([str(HGS), 'rename', self.name, renamed], env=self.env,
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        last = self.journal('Stop', detail='during rename')
+        if resubscribe:
+            stream.send(op='subscribe', topic='activity', session=self.session(), after=first)
+        state = stream.next(lambda f: f['t'] == 'state' and f['value'].get('name') == renamed)
+        self.assertTrue(marker.exists())
+        if not any(f['t'] == 'events' and f.get('cursor') == last for f in stream.seen):
+            stream.next(lambda f: f['t'] == 'events' and f['cursor'] == last)
+        self.assertEqual(state['value']['run_id'], self.run_id)
+        self.assertTrue(any(f['t'] == 'delta' and not f['remove'] and any(
+            x['key'] == self.key() and x['row']['name'] == renamed for x in f['upsert']) for f in stream.seen))
+        self.assertFalse(any(f['t'] in ('error', 'gap', 'replace') or
+                             f['t'] == 'state' and not f['value'].get('tracked') for f in stream.seen))
+        self.assertEqual([e['seq'] for f in stream.seen if f['t'] == 'events'
+                          for e in f['events']], [first, last])
+        self.assertEqual(stream.close(), 0)
+
     def test_internal_recovery_fields_stay_selected_only_across_catalog_updates(self):
         keys = ('recovery_user_text', 'recovery_user_at', 'recovery_success_at',
                 'recovery_cancel_at', 'keep_warm_prompt_at')

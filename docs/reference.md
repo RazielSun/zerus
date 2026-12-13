@@ -1479,7 +1479,12 @@ else the label's default palette color. See
 
 **Rename…** changes the label after the project name without replacing the process
 or working folder. Tracking and journal history follow the new name; attached
-terminals receive updated titles. Archive renaming targets only the selected ID.
+terminals receive updated titles. For a tracked session the desktop shows the
+edited title immediately and keeps the row in its project and position. Commands
+continue to use the verified binding. If the change fails or is unconfirmed,
+the list shows the catalog title again. Activity follows the run through the
+rename and catches up from its last cursor when the new label arrives. Archive
+renaming targets only the selected ID.
 
 ```sh
 hgs rename codex/project-docs/review codex/project-docs/database-review

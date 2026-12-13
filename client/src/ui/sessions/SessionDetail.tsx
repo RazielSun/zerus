@@ -1,3 +1,4 @@
+import { sessionTitle } from "../../store/rename";
 import { For, Match, Show, Suspense, Switch, createEffect, createMemo, createRoot, createResource, createSignal, lazy, on, onCleanup, untrack } from "solid-js";
 import { tr } from "../../i18n";
 import * as bridge from "../../bridge";
@@ -137,7 +138,7 @@ function Header() {
   return (
     <header class="detail-head">
       <div class="dh-row1">
-        <h1 class="ell" title={s().name}>{s().project} / {s().title}<Show when={subagentOpen()}> / {s().subagents?.find((k) => k.id === subagentOpen())?.name}</Show></h1>
+        <h1 class="ell" title={s().name}>{s().project} / {sessionTitle(s())}<Show when={subagentOpen()}> / {s().subagents?.find((k) => k.id === subagentOpen())?.name}</Show></h1>
         <ShowInListButton />
         <Show when={s().computer !== "" && statusOf(s()) === "working" && !activity.loaded()}><span class="busy-arc" title={tr("Waiting for the remote read")} /></Show>
         <span class="grow" />

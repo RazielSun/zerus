@@ -1082,6 +1082,9 @@ impl<'a> Watch<'a> {
                     if let Some(name) = row["name"].as_str().filter(|name| *name != sub.name) {
                         sub.name = name.to_owned();
                         sub.dirty = true;
+                        // A journal notification may have been consumed while
+                        // the old label no longer resolved. Keep the cursor.
+                        sub.more = !sub.native;
                     }
                     if sub.row != Some(self.digests[index]) {
                         sub.row = Some(self.digests[index]);
@@ -1101,6 +1104,21 @@ impl<'a> Watch<'a> {
                 Some(topic::ACTIVITY),
                 Some(&sub.key),
             );
+        }
+        // A subscription opened mid-rename has no initial window yet. Only
+        // retry after a listing that could have observed the move.
+        if self.full_emit_pending {
+            for index in (0..self.subs.len()).rev() {
+                let sub = &self.subs[index];
+                let Some((after, resumed)) = sub.pending_start else { continue };
+                if self.listed_at.is_some_and(|at| at < sub.refreshed) && !sub.dirty {
+                    self.schedule(Instant::now(), "activity_binding");
+                    continue;
+                }
+                if !self.start(index, after, resumed) {
+                    self.subs.remove(index);
+                }
+            }
         }
         // Processes subscriptions follow their rows the same way; a changed
         // row reads the session again.
@@ -1468,6 +1486,9 @@ impl<'a> Watch<'a> {
     fn activity(&mut self, now: Instant) {
         let mut available = !self.subs.iter().any(|s| s.backfill.as_ref().is_some_and(activity::Backfill::running));
         for index in 0..self.subs.len() {
+            if self.subs[index].pending_start.is_some() {
+                continue;
+            }
             activity::Backfill::poll(&mut self.subs[index], &mut available);
             if self.subs[index].resync.is_some() {
                 continue;
@@ -1593,7 +1614,9 @@ impl<'a> Watch<'a> {
                 return;
             }
         };
-        if inspection["run_id"].as_str().zip(sub.run_id.as_deref()).is_some_and(|(seen, wanted)| seen != wanted) {
+        // The binding moves before the catalog worker finishes. An untracked
+        // result for the old label is never a state of the pinned run.
+        if sub.run_id.as_deref().is_some_and(|wanted| inspection["run_id"].as_str() != Some(wanted)) {
             return;
         }
         if !sub.native {
@@ -1778,7 +1801,7 @@ impl<'a> Watch<'a> {
             return;
         }
         // A renamed session keeps its run key; follow its current name.
-        let row = self.rows.iter().position(|(row_key, _)| *row_key == key);
+        let row = self.slots.get(&key).map(|slot| slot.index);
         let name = row.and_then(|index| self.rows[index].1["name"].as_str()).unwrap_or(&session.name).to_owned();
         let digest = row.map(|index| self.digests[index]);
         let job = initial_process_subscription(&mut self.processes, &key, &name,
@@ -2149,7 +2172,7 @@ impl<'a> Watch<'a> {
             return;
         }
         // A renamed session keeps its run key; follow its current name.
-        let row = self.rows.iter().position(|(row_key, _)| *row_key == key);
+        let row = self.slots.get(&key).map(|slot| slot.index);
         let name = row
             .and_then(|index| self.rows[index].1["name"].as_str())
             .unwrap_or(&session.name)
@@ -2200,17 +2223,28 @@ impl<'a> Watch<'a> {
                 return false;
             }
         };
-        if let (Some(seen), Some(wanted)) = (inspection["run_id"].as_str(), sub.run_id.as_deref()) {
-            if seen != wanted {
+        if let Some(wanted) = sub.run_id.as_deref() {
+            if inspection["run_id"].as_str() != Some(wanted) {
+                if sub.listed && sub.pending_start.is_none() {
+                    // Do not publish an empty window or follow a reuser of the
+                    // old name. Recheck once against the same catalog key.
+                    sub.pending_start = Some((after, resumed));
+                    sub.refreshed = Instant::now();
+                    if !self.listing_running {
+                        self.schedule(Instant::now(), "activity_binding");
+                    }
+                    return true;
+                }
                 self.out.error(
                     "session_changed",
-                    &format!("{} now runs {seen}, not {wanted}", sub.name),
+                    &format!("{} no longer runs {wanted}", sub.name),
                     Some(topic::ACTIVITY),
                     Some(&sub.key),
                 );
                 return false;
             }
         }
+        sub.pending_start = None;
         sub.refreshed = Instant::now();
         let mut events = inspection["events"].as_array().cloned().unwrap_or_default();
         if !sub.native {
