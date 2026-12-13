@@ -1648,7 +1648,7 @@ fn field<'a>(value: &'a Value, key: &str) -> &'a str {
 
 /// A native startup request that may come before a conversation exists:
 /// folder trust, Claude's permission mode, Codex's hooks review, update and sandbox setup,
-/// and the universal card of a prompt Claude prints before its first conversation.
+/// and a universal card printed before the first conversation.
 fn startup_request(question: &Value) -> bool {
     let (source, transport, id, hash) = (
         field(question, "source"),
@@ -1678,7 +1678,7 @@ fn startup_request(question: &Value) -> bool {
             && transport == "codex_tui"
             && id == format!("codex-update:{hash}"))
         || (source == "native_prompt"
-            && transport == "claude_tui"
+            && matches!(transport, "claude_tui" | "codex_tui" | "kimi_tui")
             && id == format!("native-prompt:{hash}"))
 }
 
@@ -5484,18 +5484,18 @@ mod tests {
                 text: String::new(),
             }]
         };
-        let action = Action::Answer {
-            question: universal.clone(),
-            answers: notice(),
-        };
-        assert!(invocation(&t, &action, REQUEST).is_ok());
-        let mut parked = universal;
-        parked["answer_transport"] = json!("");
-        let action = Action::Answer {
-            question: parked,
-            answers: notice(),
-        };
-        assert!(invocation(&t, &action, REQUEST).is_err());
+        for transport in ["claude_tui", "codex_tui", "kimi_tui", "kimi_wire", ""] {
+            let mut question = universal.clone();
+            question["answer_transport"] = json!(transport);
+            let action = Action::Answer {
+                question,
+                answers: notice(),
+            };
+            assert_eq!(
+                invocation(&t, &action, REQUEST).is_ok(),
+                transport.ends_with("_tui")
+            );
+        }
         // A Skip of a Codex optional question that allows it.
         let skip = json!({"question_id": "cx", "question_hash": "h", "run_id": "run-1",
             "conversation_id": "conv-1", "source": "codex_async", "optional": true,

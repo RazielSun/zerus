@@ -3276,7 +3276,9 @@ everywhere. Kimi question dialogs and Kimi 2.1's startup folder trust prompt
 can lose their title the same way when their disclosure is long. Kimi 2.2
 pages its trust disclosure, or asks for a larger terminal, when its pane is
 short; Zerus offers the trust choice only once the whole disclosure shows on
-one page, and never chooses for you. A session no client views keeps tmux's
+one page. Kimi 2.10 calls this **Trust this project?**. Activity shows the
+project path, disclosure and both choices. A change to the project or the
+disclosure requires a fresh decision. A session no client views keeps tmux's
 default 80x24 size, and so does a pane of the Windows session host. While a
 recorded question or permission request waits and such a pane shows a clipped
 panel, Zerus makes that pane taller, doubling its height up to 192 rows without
@@ -3461,9 +3463,10 @@ Claude's workspace-trust panel is recognized with or without its blank rows.
 The workspace-trust, usage-limit and resume panels read their key hint in any
 letter case; Claude Code 2.1.341 prints it lowercase. The same trust text shown
 in a roomy and in a compact terminal is one request.
-Before the first conversation, a prompt Claude Code prints at the bottom of
-Terminal that no reviewed parser reads is one universal card (source
-`native_prompt`) with the agent's own title, text and options, read by layout.
+Before the first conversation, Activity reads startup choices from Claude
+Code, Codex and Kimi by layout when no dedicated parser recognizes them.
+The universal card (source `native_prompt`) carries the agent's own title,
+text and options. OpenCode and DeepSeek use their native question APIs.
 A reworded or re-wrapped prompt is still recognized, and so is one that begins
 with a rule, such as the workspace-trust panel, with artwork or unrelated output
 above it. One that begins with its own header at the top of the screen, such as
@@ -3473,7 +3476,7 @@ notice. The card is answerable when the panel is complete, the session waits for
 its first message, the agent owns its Terminal and one Enter confirms the
 choice: a `Press Enter to continue` notice, or a list that is not divided by a
 rule, not a multi-select and not offered with an edit key, with a key hint or
-without. Answering sends only the arrows that move Claude's own highlight and
+without. Answering sends only the arrows that move the agent's highlight and
 one Enter, after the pane is read again and shows the same words. A divided
 list, the `/model` picker and a panel of a session that is not waiting for its
 first message appear read-only with **Open Terminal**; messages wait until they
@@ -3482,10 +3485,14 @@ prompt yield no card. Claude Code 2.1.346 shows the theme chooser first. Without
 an API key it then offers the login chooser; with an API key the profile has not
 approved it asks about that key first; then come the security notice and last
 the workspace-trust panel, which keeps its reviewed card. The custom-key prompt,
-the security notice and the login chooser are universal cards. Codex and Kimi
-keep the read-only fallback for a chooser no reviewed parser reads, such as a
-renamed option or an unreviewed update command: it appears with its visible text
-and **Open Terminal**, and Zerus never answers it.
+the security notice and the login chooser are universal cards.
+
+Codex shows numbered options. Kimi encloses a choice between two rules and
+can put descriptions below each option. When a label changes, a complete
+single-choice panel can still be answered manually in Activity. The previous
+card cannot submit a choice for the changed panel. Ambiguous or clipped
+panels may show only **Open Terminal**. Codex sandbox setup keeps its
+dedicated person-only checks. Universal choices have no automatic answer.
 
 Before the first turn, Claude's auto-mode prompt accepts absolute workspace paths
 and native `~/…` abbreviations that match the verified launch directory, also

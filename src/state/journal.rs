@@ -1031,7 +1031,7 @@ fn observed_summary(
     provider_errors::enrich(record, &mut output, live_pane);
     if live_pane {
         // Native startup choosers have no hook. A later recognized panel wins;
-        // an unrecognized chooser before a conversation stays visible read-only.
+        // startup choices without a reviewed card use the shared layout reader.
         let recognized = terminal_chooser(record);
         if let Some((question, phase, detail)) = &recognized {
             output["activity"] = json!("busy");
