@@ -438,8 +438,10 @@ The fixture is not a package-script sandbox. A new release can expose an adapter
 incompatibility and fail CI; selecting it does not itself change product support.
 Native agent CLIs are not included in the product package.
 
-The CI CLI jobs set `ZERUS_PYTHON_JOBS` to twice the runner vCPUs (8 on Ubuntu,
-6 on macOS): the Python test classes mostly wait on terminals and subprocesses.
+The CI CLI jobs run one Python integration process per runner vCPU
+(4 on Ubuntu, 3 on macOS). Each can also start private terminals, CLI
+processes and background indexers. The Linux job has 105 minutes including
+native contracts. The macOS integration and release job has 75 minutes.
 The retired Qt desktop jobs and their shard/sampler tools are no longer part of
 CI. Historical Qt artifacts stay immutable; use the maintained `client-native-*`
 jobs and the platform package jobs for new desktop source qualification.
