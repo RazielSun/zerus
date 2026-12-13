@@ -5405,8 +5405,13 @@ recreate an automatically removed checkout on explicit **Restore**; a changed
 branch or occupied destination is refused. Browsing and dry runs never recreate
 a folder. Plain Pause never cleans up.
 
-Desktop **Terminate** separately offers **Stop programs using the folder and remove it** when other programs are present,
-including for a selection of sessions. The choice is remembered on this desktop.
+Desktop **Terminate** shows **Remove the working folder after stopping** as
+soon as the dialog opens for a potential worktree. The initial choice comes
+from this desktop's saved preference. You can change it while Zerus checks the
+folder. The check never selects removal. **Stop and remove folder** stays
+disabled until verification succeeds. Expand the program count to see what
+else will be asked to stop. Clear the checkbox to stop and archive without
+requesting removal, even during the check.
 The choice is bound to the checkout ownership recorded at that session's launch.
 A replacement checkout at the same path or branch is kept for manual review;
 older sessions without a launch ownership record also require review.

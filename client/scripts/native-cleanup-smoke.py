@@ -42,10 +42,9 @@ if sys.flags.optimize:
 # (zerus-2ldeb.3), so a product change fails there instead of silently
 # breaking this manual walk.
 # The fixture has a tracked conversation and another program using its folder.
-# Both menu and checkbox have distinct labels for the other cases.
 TERMINATE = 'Stop and archive'
-# OCR sometimes lowercases the initial S next to the checked box.
-REMOVE_FOLDER = 'programs using the folder'
+# OCR sometimes lowercases the initial R next to the checked box.
+REMOVE_FOLDER = 'working folder after stopping'
 ONE_PROGRAM = '1 other program'
 PROGRAM_PID = 'PID '
 STOP_AND_REMOVE = 'Stop and remove folder'
@@ -53,9 +52,9 @@ REVIEW_TITLE = 'Remove working folders'
 ANCHORS = (
     # (what the walk relies on, repository file, literal text that must appear there)
     ('menu Terminate', 'client/src/ui/sessions/actions-ui.ts', 'label: archives ? trNoop("Stop and archive…")'),
-    ('Remove working folder choice', 'client/src/ui/sessions/ActionDialogs.tsx', 'programs().length ? tr("Stop programs using the folder and remove it")'),
+    ('Remove working folder choice', 'client/src/ui/sessions/ActionDialogs.tsx', 'tr("Remove the working folder after stopping")'),
     ('Stop and remove folder button', 'client/src/ui/sessions/ActionDialogs.tsx', 'tr("Stop and remove folder")'),
-    ('one other program summary', 'client/src/ui/sessions/TerminationPrograms.tsx', 'tr("1 other program will be asked to stop. Save its work before continuing.")'),
+    ('one other program summary', 'client/src/ui/sessions/TerminationPrograms.tsx', 'tr("1 other program will be asked to stop if you remove this folder. Save its work first.")'),
     ('program PID line', 'client/src/ui/sessions/TerminationPrograms.tsx', 'tr("%1 (PID %2)"'),
     ('cleanup review title', 'client/src/ui/screens/WorktreeCleanup.tsx', 'tr("Remove working folders")'),
     ('GUI --sessions', 'client/src-tauri/src/cli.rs', '"--sessions" =>'),
@@ -620,11 +619,12 @@ time.sleep(400)
             # Let native discovery finish before starting short-lived OCR
             # children, which deliberately add process-census churn.
             time.sleep(3)
-            screen.wait(tag+'-offer',lambda lines:any(REMOVE_FOLDER in line['text'] for line in lines))
+            # The choice is already visible while discovery is pending.
+            screen.wait(tag+'-offer',lambda lines:any(ONE_PROGRAM in line['text'] for line in lines))
             # The preference is initially false; later confirmations remember it.
-            if not any(ONE_PROGRAM in line['text'] for line in screen.lines):
+            if not any(STOP_AND_REMOVE in line['text'] for line in screen.lines):
                 screen.click(REMOVE_FOLDER)
-                screen.wait(tag+'-checked',lambda lines:any(ONE_PROGRAM in line['text'] for line in lines))
+                screen.wait(tag+'-checked',lambda lines:any(STOP_AND_REMOVE in line['text'] for line in lines))
             occupant=next(value['identity'] for value in occupants if value['tag']==tag)
             screen.click(ONE_PROGRAM)
             screen.wait(tag+'-expanded',lambda lines:any(PROGRAM_PID+str(occupant['pid']) in line['text'] for line in lines))
