@@ -219,6 +219,9 @@ class NativeClaudeTheme(Base):
         configuration=Path(self.env['CLAUDE_CONFIG_DIR'])
         configuration.mkdir(parents=True,exist_ok=True)
         (configuration/'.claude.json').write_text(json.dumps(profile)+'\n')
+        # 2.1.346 drops the legacy dark default while migrating to Auto.
+        # Set the same explicit preference in the current settings too.
+        (configuration/'settings.json').write_text(json.dumps({'theme':theme})+'\n')
         if hold:(self.root/'hold-first-theme').touch()
         # Start a private empty server with its genuine default-size setting.
         # The product still creates and launches the actual agent session.
