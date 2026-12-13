@@ -1311,6 +1311,24 @@ fn a_universal_card_is_answerable_and_translates_continue() {
     assert!(view.submit.visible);
 }
 #[test]
+fn every_terminal_offers_the_agents_own_choices_without_preselecting_one() {
+    for transport in ["kimi_tui", "codex_tui", "claude_tui"] {
+        let mut raw = universal(true);
+        raw["answer_transport"] = json!(transport);
+        raw["questions"][0] = json!({"id":"prompt","header":"Terminal","question":"Trust this project?",
+            "body":"/work/example","multi_select":false,"allow_other":false,
+            "options":[{"id":"1","label":"Trust and continue"},{"id":"2","label":"Exit"}]});
+        let view = card(&question(raw), &AnswerDraft::default(), &ctx());
+        let choices = &view.forms[0].options;
+        assert_eq!(choices.len(), 2);
+        assert!(choices.iter().all(|option| option.enabled && !option.checked));
+        assert_eq!(choices[0].label.english(), "Trust and continue");
+        assert_eq!(choices[1].label.english(), "Exit");
+        assert!(view.submit.visible);
+    }
+}
+
+#[test]
 fn a_read_only_universal_card_lists_its_options() {
     let mut raw = universal(false);
     raw["questions"][0]["options"] =

@@ -46,7 +46,8 @@ export function DeliveryHeader(props: { item: ActivityItem } | { outbox: OutboxI
     if (compacting()) return tr("Waiting for compaction before sending this message.");
     const match = it.codexBusyMatch;
     const transport = it.local ? it.local.stampHint ?? it.local.stamp : it.receiptHint;
-    if (match) return [transport, tr("Codex input at %1", match.at), tr("The match does not confirm delivery of the Zerus send.")]
+    const input = match ? tr("Codex input at %1", match.at) : it.kimiInputAt ? tr("Kimi input at %1", it.kimiInputAt) : undefined;
+    if (input) return [transport, input, tr("The match does not confirm delivery of the Zerus send.")]
       .filter(Boolean).join("\n");
     return it.outbox?.state === "waiting" && !it.outbox.target_changed && !it.outbox.blockedBy
       ? tr("Waiting for the agent to become ready") : transport;

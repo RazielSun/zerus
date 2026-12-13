@@ -161,19 +161,17 @@ finally: termios.tcsetattr(fd,termios.TCSANOW,original)
 '''
 
 
-def terminal_only(test, title):
-    """An unrecognized startup chooser stays visible and read-only."""
-    state=test.inspect()
-    test.assertEqual(len(state['pending_questions']),1,state['pending_questions'])
-    card=state['pending_questions'][0]
-    test.assertEqual((card['source'],card['can_answer'],card['questions'][0]['question']),
-                     ('startup_terminal_choice',False,title))
-    test.assertEqual((state['attention_id'],state['phase']),(card['question_id'],'input'))
-    test.assertIn('waiting for a choice in Terminal',state['status_detail'])
-    payload=test.payload(question_id=card['question_id'],expected_question_hash=card['question_hash'])
-    before=test.received()
-    test.assertIn('refresh before answering',test.answer(payload,success=False))
-    test.assertEqual(test.received(),before)
+def native_choice(test, title):
+    """A complete startup chooser uses the current agent's manual transport."""
+    state = test.inspect()
+    test.assertEqual(len(state['pending_questions']), 1, state['pending_questions'])
+    card = state['pending_questions'][0]
+    test.assertEqual((card['source'], card['can_answer'], card['questions'][0]['question']),
+                     ('native_prompt', True, title))
+    test.assertEqual(card['answer_transport'], test.record['agent'] + '_tui')
+    test.assertEqual((state['attention_id'], state['phase']), (card['question_id'], 'input'))
+    test.assertIn('waiting for your choice', state['status_detail'])
+    test.assertNotEqual(card['question_hash'], test.card['question_hash'])
     return card
 
 

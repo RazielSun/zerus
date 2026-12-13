@@ -2443,6 +2443,39 @@ it.each(["Resume", "Switch"])("keeps a proven Claude send reconciled across %s",
   expect(matchingRows()).toEqual([`item-local-${id}`]);
 });
 
+it("renders one Kimi message through an empty prompt hook, native turn and failure", async () => {
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600);
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
+  onTestFinished(() => { height.mockRestore(); width.mockRestore(); });
+  await setSetting("workspace/activityDetailedOutput", false, { persist: false });
+  const row: ViewRow = { ...fixtureRow(), name: "kimi/example/session", agent: "kimi" };
+  const scope = { run_id: row.run_id!, conversation_id: row.conversation_id! };
+  const id = uuid(99200), text = "Check again";
+  const sent: LocalMessage = { ...scope, id, text, status: "sent", attachments: [], submitted_at: 100,
+    error: "", uncertain: false, message_id: id, submitted_text: text, source: null, voice: null };
+  vi.mocked(bridge.composerOpen).mockResolvedValue({ ...sessionComposer(row), local: [sent] });
+  const key = (await open(row)).slice(1);
+  const article = () => host.querySelector(`#item-local-${id}`);
+  await vi.waitFor(() => expect(article()?.textContent).toContain(text));
+  const original = article();
+  const hook = { run_id: row.run_id, type: "UserPromptSubmit", seq: 10, at: 100.3, detail: "" };
+  const turn = { run_id: row.run_id, type: "TurnStarted", turn_origin: "user", seq: 11, at: 100.63, detail: text,
+    message_text: text, message_text_truncated: false, kimi_turn_id: 58, kimi_conversation_id: row.conversation_id };
+  const failure = { run_id: row.run_id, type: "StopFailure", seq: 12, at: 103, detail: "Example failure" };
+  activity.applyActivity([{ computer: "", key, kind: "replace", payload: { events: [hook, turn, failure], cursor: 12 } }]);
+  await vi.waitFor(() => expect(article()?.querySelector(".act-stamp")?.getAttribute("title")).toContain("Kimi input at"));
+  expect(article()).toBe(original);
+  expect(host.querySelectorAll(".act-msg.k-user")).toHaveLength(1);
+  expect(host.querySelector(".act-scroll")?.textContent).not.toContain("UserPromptSubmit");
+  expect(host.querySelector(".act-scroll")?.textContent).toContain("Example failure");
+  await setSetting("workspace/activityDetailedOutput", true, { persist: false });
+  const toggle = () => host.querySelector<HTMLButtonElement>("#item-s11 button");
+  await vi.waitFor(() => expect(toggle()?.textContent).toContain("Kimi input at"));
+  expect(host.querySelector("#item-s11")?.textContent).not.toContain(text);
+  toggle()!.click();
+  expect(host.querySelector("#item-s11")?.textContent).toContain(text);
+});
+
 it("keeps busy Codex matching evidence in the outgoing status tooltip", async () => {
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
     return this.matches(".act-scroll") ? 24_000 : 400;

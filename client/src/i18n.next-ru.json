@@ -1195,6 +1195,7 @@
   "Key removed": "Ключ удалён",
   "Key source": "Источник ключа",
   "Keychain locked": "Связка ключей заблокирована",
+  "Kimi input at %1": "Ввод в Kimi в %1",
   "Kimi is waiting for folder trust approval. Choose an option in Activity or Terminal before sending a message.": "Kimi ожидает подтверждения доверия к папке. Перед отправкой сообщения выберите вариант в «Активности» или терминале.",
   "Kimi reports no cache lifetime of at least 15 minutes for this model.": "Kimi не сообщает для этой модели время жизни кэша от 15 минут.",
   "Kind": "Вид",

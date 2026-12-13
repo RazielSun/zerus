@@ -2184,6 +2184,7 @@
   "Keychain locked": "Связка ключей заблокирована",
   "Keys without Ctrl or Alt are used for typing and navigation.": "Клавиши без Ctrl или Alt используются для ввода и навигации.",
   "Keys without ⌘, ⌃ or ⌥ are used for typing and navigation.": "Клавиши без ⌘, ⌃ или ⌥ используются для ввода и навигации.",
+  "Kimi input at %1": "Ввод в Kimi в %1",
   "Kimi is waiting for folder trust approval. Choose an option in Activity or Terminal before sending a message.": "Kimi ожидает подтверждения доверия к папке. Перед отправкой сообщения выберите вариант в «Активности» или терминале.",
   "Kimi manages effort in its native settings. This choice sets the model for new conversations.": "Kimi управляет глубиной рассуждений в собственных настройках. Этот выбор задаёт модель для новых разговоров.",
   "Kimi reports no cache lifetime of at least 15 minutes for this model.": "Kimi не сообщает для этой модели время жизни кэша от 15 минут.",
