@@ -1,4 +1,4 @@
-import { CatalogSidebar } from "../components/CatalogSidebar";
+import { CatalogHeader, CatalogSidebar } from "../components/CatalogSidebar";
 import { CatalogSearch } from "../components/CatalogSearch";
 import { TextInput } from "../lib/TextField";
 import { ProjectLabel } from "../components/ProjectLabel";
@@ -344,11 +344,10 @@ export function ProjectsScreen() {
   return (
     <div class="catalog-layout projects">
       <CatalogSidebar class="catalog-list-pane">
-        <header>
-          <h1>{tr("Projects")}</h1>
+        <CatalogHeader title={tr("Projects")}>
           <span class="grow" />
           <button class="btn primary" disabled={!edits.enabled()} title={editHint()} aria-describedby={editDescription()} onClick={(event) => edits.openNew(event.currentTarget)}><Icon name="plus" size={14} />{tr("New project…")}</button>
-        </header>
+        </CatalogHeader>
         <CatalogSearch label={tr("Search projects and folders")} value={query()} onChange={value => { setQuery(value); setPage(0); }}
           openFirst={() => openProject(listed().find(p => p.accessible))} />
         <ul ref={projectList} class="proj-list" role="listbox" aria-label={tr("Projects")} tabindex="-1" data-shortcut-claims="Alt+Up Alt+Down" onKeyDown={onListKey}

@@ -428,6 +428,7 @@ export interface ActivityEvent {
   codex_terminal?: boolean;
   codex_terminal_request_id?: string;
   codex_activity_turn?: string;
+  codex_client_id?: string;
   dsh_outbox?: boolean;
   dsh_request_id?: string;
   dsh_message_id?: string;
@@ -992,6 +993,7 @@ export interface ClearControl {
 /** One local message row (core `local_messages::LocalMessage`). */
 export interface LocalMessage {
   claude_native_input?: ClaudeNativeInput;
+  codex_task_queue_id?: string;
   id: string; text: string; status: "sending" | "sent" | "error"; attachments: Record<string, unknown>[]; run_id: string; conversation_id: string;
   submitted_at: number; error: string; uncertain: boolean; message_id: string | null; submitted_text: string | null; source: string | null; voice: Record<string, unknown> | null;
 }

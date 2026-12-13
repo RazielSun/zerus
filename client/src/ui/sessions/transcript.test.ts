@@ -1319,6 +1319,31 @@ it("preserves an original with transport-only acknowledgement and leaves unrelat
   ]);
 });
 
+it("keeps the authored attachment text while the exact Codex prompt and file page race", () => {
+  const copy = codexTerminalAttachment;
+  const scope = { run_id: copy.run_id, conversation_id: copy.conversation_id };
+  const entry = { ...scope, request_id: copy.message_id, text: copy.detail, preview: copy.detail,
+    queued_at: 99, attachments: copy.attachments.map(({ request_id, index, ...file }) => file) };
+  const native: ActivityEvent = { ...scope, seq: 5, at: 101, type: "UserPromptSubmit", codex_terminal_request_id: copy.message_id,
+    detail: copy.submitted_text, message_text: copy.submitted_text, message_text_truncated: false };
+  for (const filesFirst of [true, false]) {
+    const projection = createTranscriptProjection();
+    const frame = (events: ActivityEvent[], files: boolean, original: boolean) => projection.build(events,
+      files ? { ...scope, attachment_messages: [copy] } : scope, [], [], [],
+      { terminalOnly: original ? [entry] : [], terminalScope: scope });
+    const check = (rows: ReturnType<typeof frame>) => expect(rows).toMatchObject([
+      { id: "local-" + copy.message_id, body: copy.detail, attachments: [{ name: "report.png" }] },
+    ]);
+    check(frame([], false, true));
+    if (filesFirst) check(frame([], true, true));
+    else check(frame([native], false, false));
+    const attached = frame([native], true, true);
+    check(attached);
+    expect(attached[0]).toMatchObject({ attachments: [{ request_id: copy.message_id, index: 0 }] });
+    check(frame([native], false, false));
+  }
+});
+
 it("joins each confirmed Codex terminal original to its own prompt across Activity refresh", () => {
   const copy = codexTerminalAttachment;
   const scope = { run_id: copy.run_id, conversation_id: copy.conversation_id };
@@ -1475,6 +1500,33 @@ it("keeps one visible copy beside an unbound Codex terminal receipt without clai
   expect(original(build([native], [{ ...receipt, text: undefined }]))).not.toHaveProperty("compactTerminalReceipt");
   expect(original(build([native, { ...native, seq: 11, at: 100.82 }]))).not.toHaveProperty("compactTerminalReceipt");
   expect(original(build([native], [receipt, { ...receipt, request_id: "another-request" }]))).not.toHaveProperty("compactTerminalReceipt");
+});
+
+it("folds only an adjacent, unique, complete Codex input after an acknowledged task queue send", () => {
+  const scope = { run_id: "run", conversation_id: "conversation" };
+  const request = "78456006-9c7c-4ee9-bab7-893489a3a29b";
+  const send = local("sent", false, { ...scope, id: request, source: "zerus_outbox", text: "Check the build",
+    submitted_at: 100, message_id: request, codex_task_queue_id: "78456006-9c7c-4ee9-bab7-893489a3a29c" });
+  const native: ActivityEvent = { run_id: scope.run_id, type: "UserPromptSubmit", seq: 10, at: 103.07,
+    codex_activity_turn: "native-turn", detail: send.text, message_text: send.text, message_text_truncated: false };
+  const build = (events: ActivityEvent[], local = [send]) =>
+    createTranscriptProjection().build(events, scope, local, [], [], { terminalScope: scope });
+  expect(build([native])).toMatchObject([
+    { id: "local-" + request, body: send.text, local: { stamp: "Sent", stampHint: "Accepted into the Codex queue" } },
+    { id: "s10", body: send.text, compactCodexInput: true },
+  ]);
+  const expectSeparate = (rows: ReturnType<typeof build>) => expect(rows.some(item => "compactCodexInput" in item)).toBe(false);
+  for (const change of [{ run_id: "other" }, { conversation_id: "other" }, { at: 99 }, { at: 114 },
+    { message_text: "Different" }, { message_text_truncated: true }, { codex_client_id: "independent" }]) {
+    expectSeparate(build([{ ...native, ...change }]));
+  }
+  for (const change of [{ codex_task_queue_id: undefined }, { uncertain: true }, { message_id: "different" },
+    { conversation_id: "other" }, { run_id: "other" }]) expectSeparate(build([native], [{ ...send, ...change }]));
+  expectSeparate(build([native, { ...native, seq: 11, at: 104 }]));
+  expectSeparate(build([{ type: "UserPromptSubmit", seq: 9, at: 101, detail: "Another message" }, native]));
+  const repeat = build([native], [send, { ...send, id: "another", message_id: "another", submitted_at: 101 }]);
+  expectSeparate(repeat);
+  expect(repeat).toHaveLength(3);
 });
 
 it("keeps the full bounded page of hydrated transport acknowledgements eligible for exact binding", () => {

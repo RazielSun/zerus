@@ -37,6 +37,29 @@ describe("Machines connection editor", () => {
       });
     } finally { t.dispose(); }
   });
+  it("refreshes in place, allowing continued editing but no writes against a pending revision", async () => {
+    const t = setup();
+    try {
+      t.editor.choose("fixture-peer");
+      t.editor.edit("hostname", "edited.invalid");
+      t.editor.refresh();
+      expect(t.reload).toHaveBeenCalledWith(true);
+      expect(t.editor.prompt()).toBeUndefined();
+      t.setView({ ...t.current(), busy: true, refreshing: true });
+      expect(t.editor.editingLocked()).toBe(false);
+      t.editor.edit("user", "new-user");
+      await t.editor.save();
+      t.editor.refresh();
+      expect(t.write).not.toHaveBeenCalled();
+      expect(t.reload).toHaveBeenCalledTimes(1);
+      t.setView(view("b".repeat(64)));
+      expect(t.editor.selected()).toBe("fixture-peer");
+      expect(t.editor.draft()).toMatchObject({
+        hostname: "edited.invalid", user: "new-user", dirty: true, revision: "a".repeat(64),
+      });
+    } finally { t.dispose(); }
+  });
+
   it("Cancel preserves a draft and Discard applies the originally requested selection or refresh", () => {
     const t = setup();
     try {

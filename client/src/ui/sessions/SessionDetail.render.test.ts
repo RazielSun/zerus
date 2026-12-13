@@ -2331,7 +2331,8 @@ it("keeps busy Codex matching evidence in the outgoing status tooltip", async ()
     await vi.waitFor(() => {
       expect(Number(!!nativeRow()) + Number(hasMatch()), label).toBe(Number(hasNative));
       expect(hasMatch(), label).toBe(grouped);
-      expect(originalRow()?.textContent ?? "", label).not.toContain("Matched by text in the same Codex turn");
+      expect(originalRow()?.textContent ?? "", label).not.toContain("The match does not confirm delivery");
+      expect(originalRow()?.querySelector(".act-inbox-hint"), label).toBeFalsy();
     });
     if (hasNative && !grouped) expect(nativeRow()?.querySelector(".act-receipt")?.textContent, label).toBe("Sent");
   };

@@ -14,7 +14,9 @@
   .set-status-text { min-width: 0; white-space: pre-line; }
   .set-spinner { display: inline-block; width: 14px; height: 14px; flex: none; border-radius: 50%; border: 2px solid var(--z-color-border); border-top-color: var(--z-color-accent); animation: spin .8s linear infinite; }
   /* ---------------------------------------------------------------- Machines and Accounts */
-  .mach-summary { font-size: var(--fs-sm); }
+  .mach-summary { display: flex; align-items: center; flex: none; min-height: 30px; margin: auto -4px -6px; padding: 0 6px 0 12px;
+    border-top: 1px solid var(--z-color-divider); font-size: var(--fs-xs); color: var(--z-color-muted); }
+  .mach-editor .btn[data-refresh-lock]:disabled { opacity: 1; cursor: progress; }
   .mach-list { display: flex; flex-direction: column; min-height: 0; gap: 4px; overflow-y: auto; }
   .mach-list > [role="listitem"] { flex: none; }
   .mach-list .mach-card:focus-visible { outline-offset: -2px; }
@@ -52,7 +54,7 @@
     .mach-editor .mach-form-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
     .mach-form-row > span:empty { display: none; }
   }
-  @container management (width < 590px) { .mach-summary { display: none; } }
+  @container management (width < 590px) { .mach-summary { min-height: 22px; } }
   .mach-retry { display: flex; flex-direction: column; gap: 6px; }
   .mach-retry-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: var(--fs-sm); min-height: 28px; }
   .mach-retry-state { color: var(--z-color-text); font-weight: 500; }
@@ -68,16 +70,10 @@
   /* Accounts (owner request): the Sessions list's pane on the left, whose header,
      filter and count stay put while only the cards scroll; the detail is its own
      scrolling pane, styled like Activity's. */
-  .acct-pane { container-name: accounts-pane; }
-  .acct-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 12px 12px 0; }
+  .acct-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: var(--list-padding) 12px 0; }
   .acct-toolbar { --acct-control-size: calc(28px * var(--z-density-scale, 1)); flex: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; position: relative; z-index: 1; border-bottom: 1px solid var(--z-color-divider); }
-  .acct-head { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
-  .acct-head h1 { margin: 0; font-size: var(--fs-xl); font-weight: 650; letter-spacing: -.015em; }
-  .acct-head button { flex: none; }
+  .acct-toolbar > .catalog-header { margin-bottom: calc(var(--header-gap) - 8px); }
   .acct-header-add-key.btn { width: var(--acct-control-size); padding: 0; }
-  .acct-search { position: relative; }
-  .acct-search > svg { position: absolute; inset-inline-start: 10px; top: 50%; translate: 0 -50%; color: var(--z-color-muted); pointer-events: none; }
-  .acct-search > input { width: 100%; padding-inline-start: 34px; }
   .acct-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) var(--acct-control-size); gap: 6px; }
   .acct-filters > .field { width: 100%; min-width: 0; padding-inline: 8px; gap: 6px; }
   .acct-filter-icon { flex: none; display: inline-flex; align-items: center; color: var(--z-color-muted); }
@@ -96,8 +92,7 @@
   .acct-connection-body ul { display: grid; gap: 8px; width: 100%; margin: 0; padding: 0; list-style: none; }
   .acct-connection-body li { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; color: var(--z-color-text-2); overflow-wrap: anywhere; }
   .acct-connection-body li > span { color: var(--z-color-muted); }
-  @container accounts-pane (max-width: 355px) {
-    .acct-panel { padding-inline: 8px; }
+  @container list-pane (max-width: 355px) {
     .acct-header-add.btn { width: var(--acct-control-size); padding: 0; }
     .acct-header-add > span { display: none; }
   }

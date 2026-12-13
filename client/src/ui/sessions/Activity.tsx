@@ -655,9 +655,6 @@ function ItemBody(props: { item: ActivityItem; scope?: AttachmentScope }) {
           </Show>
         </Show>
       </Show>
-      <Show when={it().codexBusyMatch}>{(match) => <p class="act-inbox-hint">
-        {tr("Codex input at %1", match().at)}. {tr("The match does not confirm delivery of the Zerus send.")}
-      </p>}</Show>
       <Show when={it().local?.error}><p class="act-error" data-uncertain={it().local?.uncertain || undefined}>{
         !it().local!.uncertain && earlierInputRefusal(it().local!.error)
           ? composer.view()?.previous_message_pending === true ? tr(EARLIER_INPUT_PENDING)
@@ -797,7 +794,7 @@ function Item(props: {
       <ToolRow item={it} open={open()} onToggle={toggleOpen} shown={(index) => props.shown?.(index)}
         onMore={(index) => props.onMore?.(index)} process={props.process} />
     }>
-      <Show when={ownMessage && it.compactTerminalReceipt} fallback={
+      <Show when={ownMessage && (it.compactTerminalReceipt || it.compactCodexInput)} fallback={
         <article data-tone={it.tone} class={`act-msg k-${it.kind}`} id={`item-${it.id}`} data-blocked-by-request={it.outbox?.blockedBy?.requestId}
           aria-label={reply ? it.label ?? tr("Agent") : undefined}
           classList={{ inherited: !!it.inherited, "act-outbox": !!it.outbox }}>
@@ -810,7 +807,9 @@ function Item(props: {
           <button type="button" class="act-tools-head" aria-expanded={open()} onClick={toggleOpen}>
             <Icon name="chevron-right" size={12} class="chev" />
             <Icon name="terminal" size={13} />
-            <span title={it.receiptHint}>{it.receipt}</span><span class="act-time">{it.at}</span>
+            <Show when={it.compactCodexInput} fallback={<><span title={it.receiptHint}>{it.receipt}</span><span class="act-time">{it.at}</span></>}>
+              <span title={tr("The match does not confirm delivery of the Zerus send.")}>{tr("Codex input at %1", it.at)}</span>
+            </Show>
           </button>
           <Show when={open()}><EchoBody item={it} scope={rowScope(it, props.scope)} /></Show>
         </article>

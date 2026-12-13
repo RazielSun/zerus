@@ -23,6 +23,10 @@ export function createMachineEditor(view: Accessor<MachinesView>, write: (reques
   const [notice, setNotice] = createSignal<{ text: string; error: boolean }>();
   const [prompt, setPrompt] = createSignal<MachinePrompt>();
   const busy = () => writing() || !!tool() || view().busy;
+  // Reading another snapshot never owns the current form. Native actions
+  // still use busy() and the revision on which the form was based.
+  const editingLocked = () => writing() || !!tool() || (view().busy && !(view().loaded && view().refreshing));
+  const refresh = () => { if (!busy() && !prompt()) void reload(true); };
   const isNew = () => selected() === NEW_MACHINE;
   const duplicate = () => isNew() && (draft().alias.trim() === view().local || view().machines.some((m) => m.alias === draft().alias.trim()));
   const validAlias = () => aliasValid(draft().alias.trim());
@@ -35,11 +39,11 @@ export function createMachineEditor(view: Accessor<MachinesView>, write: (reques
   };
   const apply = (next: string) => { setSelected(next); seed(next); setNotice(undefined); };
   const edit = <K extends keyof MachineDraft>(key: K, value: MachineDraft[K]) => {
-    if (busy() || selected() === LOCAL_MACHINE) return;
+    if (editingLocked() || selected() === LOCAL_MACHINE) return;
     setDraft((old) => ({ ...old, [key]: value, dirty: true }));
   };
   const choose = (next: string, refresh = false) => {
-    if (busy() || prompt() || (next === selected() && !refresh)) return;
+    if ((refresh ? busy() : editingLocked()) || prompt() || (next === selected() && !refresh)) return;
     if (draft().dirty) { setPrompt({ kind: "discard", next, refresh }); return; }
     apply(next);
     if (refresh) void reload(true);
@@ -114,7 +118,7 @@ export function createMachineEditor(view: Accessor<MachinesView>, write: (reques
     if (selected() !== LOCAL_MACHINE && !isNew() && !view().machines.some((m) => m.alias === selected())) apply(LOCAL_MACHINE);
     else seed(selected());
   }));
-  return { selected, draft, notice, prompt, busy, isNew, valid, validAlias, validPort, canReset, duplicate, edit, choose, save, reset, remove, confirm, cancel, pickKey, openSsh, clearNotice: () => setNotice(undefined) };
+  return { selected, draft, notice, prompt, busy, editingLocked, refresh, isNew, valid, validAlias, validPort, canReset, duplicate, edit, choose, save, reset, remove, confirm, cancel, pickKey, openSsh, clearNotice: () => setNotice(undefined) };
 }
 
 export const machineEditor = createRoot(() => createMachineEditor(machinesPage, machineChange, loadMachines, fleetRefresh, {

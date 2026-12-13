@@ -315,6 +315,8 @@ export interface ActivityItem {
   receiptHint?: string;
   /** A transport-only receipt with text also present in nearby native history. */
   compactTerminalReceipt?: boolean;
+  /** Independent native input beside a matching task queue admission. */
+  compactCodexInput?: boolean;
   receiptUnconfirmed?: boolean;
   /** Operational group that contains an attention event (approval, failure). */
   warn?: boolean;

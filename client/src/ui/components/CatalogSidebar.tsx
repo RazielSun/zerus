@@ -10,3 +10,10 @@ export function CatalogSidebar(props: { children: JSX.Element; class?: string; l
     <ResizeHandle catalog />
   </section>;
 }
+
+export function CatalogHeader(props: { title: string; class?: string; children: JSX.Element }) {
+  return <header class={"catalog-header " + (props.class ?? "")}>
+    <h1 class="ell">{props.title}</h1>
+    {props.children}
+  </header>;
+}
