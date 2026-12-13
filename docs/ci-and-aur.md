@@ -99,6 +99,10 @@ plugins only turn that file into resources; tests and lint never contact
 Firebase, and the mapping upload follows R8, which these tasks do not run.
 
 The macOS CLI unit/debug job finishes before two independent consumers start.
+Its 90-minute budget includes the same-source native Effort test image. In
+[run 49082203978](https://github.com/ufna/zerus/actions/runs/49082203978/job/150981009158),
+unit tests and debug builds consumed 52 minutes and the one-hour timeout
+interrupted the image build before the debug handoff.
 One continues the original smoke, Python integration and release build; the other
 runs the unchanged latest-agent contracts from that exact debug CLI. A three-file
 handoff contains only `hgs`, `fake_agent` and a manifest bound to the selected
