@@ -44,7 +44,8 @@ if sys.flags.optimize:
 # The fixture has a tracked conversation and another program using its folder.
 # Both menu and checkbox have distinct labels for the other cases.
 TERMINATE = 'Stop and archive'
-REMOVE_FOLDER = 'Stop programs using the folder'
+# OCR sometimes lowercases the initial S next to the checked box.
+REMOVE_FOLDER = 'programs using the folder'
 ONE_PROGRAM = '1 other program'
 PROGRAM_PID = 'PID '
 STOP_AND_REMOVE = 'Stop and remove folder'
