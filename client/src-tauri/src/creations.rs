@@ -2620,6 +2620,8 @@ mod tests {
         );
         let unrelated = admitted(&host, plan());
         state(&host, &unrelated, "confirming");
+        // Finish the unrelated admission before failing the recovery write.
+        assert!(host.flush_journal_for_test());
         fake.probe.fail_writes.store(1, Ordering::SeqCst);
         host.recover(id.clone()).unwrap();
         state(&host, &id, "storage_error");

@@ -42,7 +42,7 @@ import { accessibleText as creationText } from "./creations-ui";
 import { creationCount, creationFooter, creationStatusMenu } from "../../store/creations";
 import {
   now, selectedKey, setSelectedKey, setExpandedChildren, expandedChildren,
-  setCompactRows, compactRows, expandCompactRows, stateFilter, setStateFilter, search, setSearch, stripMode, setStripMode,
+  setCompactRows, compactRows, expandCompactRows, stateFilter, setStateFilter, search, setSearch, stripMode, setStripMode, STRIP_WIDTH,
   setMenu, visibleMenu, machineFilter, setMachineFilter, projectFilter, setProjectFilter, accountFilterSet, setAccountFilter, folderFilter, setFolderFilter, setPage,
   multi, peek, setPeek, setSubagentOpen, sessionsWidth, menu, subagentOpen,
   revealing, setRevealing, setDetailTab, showLatestActivity,
@@ -460,8 +460,6 @@ function SelectionBar() {
   );
 }
 
-// Strip geometry (SessionCardDelegate.h SessionStrip): tile side 84, strip 98.
-const STRIP_WIDTH = 98;
 const OPEN_MS = 220; // SessionPanelDock: 220 ms, OutCubic
 const OUT_CUBIC = "cubic-bezier(.33, 1, .68, 1)";
 
