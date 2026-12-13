@@ -282,6 +282,11 @@ def reaper(root, mode):
     raise SystemExit(result)
 
 
+def line_text(words):
+    # Tesseract can retain a leading space on the Ready badge's TSV word.
+    return ' '.join(word['text'].strip() for word in words)
+
+
 class Screen:
     def __init__(self, root):
         self.root = root
@@ -332,7 +337,7 @@ class Screen:
             bottom = max(int(w['top']) + int(w['height']) for w in words)
             if any(abs(line['left']-left)<8 and abs(line['top']-top)<8 for line in self.lines):
                 continue
-            self.lines.append(dict(text=' '.join(w['text'] for w in words), x=(left + right)//2,
+            self.lines.append(dict(text=line_text(words), x=(left + right)//2,
                                   y=(top + bottom)//2, left=left, top=top, right=right, bottom=bottom))
         dump(path.with_suffix('.json'), self.lines)
         return self.lines
