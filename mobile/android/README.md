@@ -32,6 +32,8 @@ to check the selection and editor. The demo has no network writes.
 Run the Android instrumentation runners on fresh isolated emulator app data.
 `MobileActivityLatencySmokeInstrumentation` exercises cold, warm and delayed
 reads. `SessionRefreshSmokeInstrumentation` covers the 5,000-row list.
+`MobileWorkspaceSmokeInstrumentation` holds stale reports through a star
+change and rotation, then applies a newer removal from the computer.
 `ConversationNavigationSmokeInstrumentation` holds a fresh inspection while
 checking the pending Latest button and draft. These use synthetic data.
 

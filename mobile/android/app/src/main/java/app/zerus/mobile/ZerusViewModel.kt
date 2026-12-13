@@ -3370,7 +3370,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             // A normal opening uses the bounded inspection tail immediately.
             restoreHistory(session.target)
         }
-        if (demo) { conversationEvents = Demo.events; conversationQuestions = emptyList() }
+        if (demo) { conversationEvents = Demo.activity(session); conversationQuestions = emptyList() }
         else refreshActivity(explicit = false, freshInspection = false, opening = true)
     }
     fun childSendReason(target:Target):String {

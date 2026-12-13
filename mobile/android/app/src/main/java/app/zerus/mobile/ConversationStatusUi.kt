@@ -72,14 +72,14 @@ internal fun ConversationSyncStatus.Tone.color() = when (this) {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun ConversationStatusStrip(facts: ConversationSyncStatus.Facts, refreshing: Boolean, sync: ConversationSyncState = ConversationSyncState(),
-    onRefresh: () -> Unit, trailing: @Composable RowScope.() -> Unit) {
+    navigation: Boolean = false, onRefresh: () -> Unit, trailing: @Composable RowScope.() -> Unit) {
     // Only this row recomposes as the age ticks; [facts].now is replaced by the shown clock.
     val now = rememberStatusNow()
     val status = remember(facts, now) { ConversationSyncStatus.present(facts.copy(now = now)) }
     var details by remember { mutableStateOf(false) }
     val primary = status.primary
     val color = primary.tone.color()
-    Row(Modifier.fillMaxWidth().height(36.dp).padding(start = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically,
+    Row(Modifier.fillMaxWidth().height(if (navigation) 48.dp else 36.dp).padding(start = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         // The status takes the room the compact trailing items leave.
         Row(Modifier.weight(1f).heightIn(min = 32.dp).clickable(role = Role.Button, onClickLabel = "Conversation status details") { details = true }

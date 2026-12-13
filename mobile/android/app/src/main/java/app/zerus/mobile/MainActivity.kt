@@ -799,6 +799,7 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
                             ProviderBadge(session.agent, Modifier.size(20.dp))
                             SupervisedMark(session)
                             Text(SessionFilters.label(session), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if(session.raw.optBoolean("review_later") || session.raw.optBoolean("mobile_review_later")) Icon(Icons.Default.Schedule, "Review later", tint = Amber, modifier = Modifier.size(16.dp))
                             if(SessionNotificationPreferences.muted(session) || session.raw.optBoolean("last_known") && session.raw.optBoolean("saved_mute_badge")) Icon(Icons.Default.NotificationsOff,"Notifications muted on all devices",tint=Muted,modifier=Modifier.size(18.dp))
                             // A reply read on another device needs no badge here.
                             (if (!SharedReadPolicies.canShowReplyBadge(session) || SessionFilters.replyInProgress(session, online)) null else UnreadPresentation.badge(model.unreadCount(session.target), model.loadedUnreadCount(session.target),
@@ -1289,7 +1290,7 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
                 val label = stringResource(if (previous) R.string.activity_previous_own else R.string.activity_next_own)
                 val loading = stringResource(if (previous) R.string.activity_reading_previous_own else R.string.activity_reading_next_own)
                 FilledTonalIconButton(onClick = { requestOwn(direction) },enabled = if (previous) directions.previous else directions.next,
-                    modifier = Modifier.size(if (short) 34.dp else 48.dp).semantics {
+                    modifier = Modifier.size(48.dp).semantics {
                         contentDescription = label
                         if (ownDirection == direction) { stateDescription = loading; liveRegion = LiveRegionMode.Polite }
                     },shape = RoundedCornerShape(16.dp),colors = IconButtonDefaults.filledTonalIconButtonColors(
@@ -1301,7 +1302,7 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
             if (!follow.following || model.hasNewer || latestPending)
             FilledTonalButton(onClick = ::requestLatest,enabled = !latestPending,
                 contentPadding = PaddingValues(horizontal = if(short) 8.dp else 14.dp),
-                modifier = Modifier.heightIn(min = if(short) 34.dp else 48.dp).semantics {
+                modifier = Modifier.heightIn(min = 48.dp).semantics {
                     contentDescription = "Jump to latest messages"
                     stateDescription = UnreadPresentation.latest(latestPending).description
                 }, shape = RoundedCornerShape(16.dp),
@@ -1316,7 +1317,7 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
     }
     Column(Modifier.fillMaxSize().imePadding()) {
         ConversationStatusStrip(syncFacts, refreshing = sync.refreshVisible, sync = sync,
-            onRefresh = { model.refreshActivity(explicit = true) }) {
+            navigation = short && !imeVisible, onRefresh = { model.refreshActivity(explicit = true) }) {
             // Compact here ("17 unread", "17+ unread"); the full wording is its description and the Position detail.
             if (unread != null) Text("${unread.text} unread", Modifier.semantics { contentDescription = unread.description },
                 color = if (SessionNotificationPreferences.parse(raw ?: session.raw,target)?.muted != true) Mint else Muted,

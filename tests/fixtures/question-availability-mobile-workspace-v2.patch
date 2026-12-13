@@ -1,5 +1,5 @@
 diff --git a/mobile/android/app/src/main/java/app/zerus/mobile/MainActivity.kt b/mobile/android/app/src/main/java/app/zerus/mobile/MainActivity.kt
-index b86a18af8196..bdbccacbe131 100644
+index b86a18af8196..9f7335bd68c5 100644
 --- a/mobile/android/app/src/main/java/app/zerus/mobile/MainActivity.kt
 +++ b/mobile/android/app/src/main/java/app/zerus/mobile/MainActivity.kt
 @@ -99,16 +99,17 @@ import kotlinx.coroutines.sync.withLock
@@ -299,7 +299,7 @@ index b86a18af8196..bdbccacbe131 100644
                      Text(group.sessions.size.toString(), color = Muted, style = MaterialTheme.typography.labelMedium)
                      Icon(if (collapsed) Icons.Default.ExpandMore else Icons.Default.ExpandLess, if (collapsed) "Expand project" else "Collapse project", tint = Muted)
                  }
-@@ -712,14 +787,19 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
+@@ -712,14 +787,20 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
                      "session:${session.target.key}" in gitViewport)
                  // A child session sits under its parent, indented with a tree connector (spec 3.3).
                  Box(Modifier.fillMaxWidth().childTree(entry, MaterialTheme.colorScheme.outline).padding(start = childIndent(entry.depth))) {
@@ -321,11 +321,12 @@ index b86a18af8196..bdbccacbe131 100644
 -                            Text(SessionFilters.label(session), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
 -                            if(SessionNotificationPreferences.muted(session)) Icon(Icons.Default.NotificationsOff,"Notifications muted on all devices",tint=Muted,modifier=Modifier.size(18.dp))
 +                            Text(SessionFilters.label(session), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
++                            if(session.raw.optBoolean("review_later") || session.raw.optBoolean("mobile_review_later")) Icon(Icons.Default.Schedule, "Review later", tint = Amber, modifier = Modifier.size(16.dp))
 +                            if(SessionNotificationPreferences.muted(session) || session.raw.optBoolean("last_known") && session.raw.optBoolean("saved_mute_badge")) Icon(Icons.Default.NotificationsOff,"Notifications muted on all devices",tint=Muted,modifier=Modifier.size(18.dp))
                              // A reply read on another device needs no badge here.
                              (if (!SharedReadPolicies.canShowReplyBadge(session) || SessionFilters.replyInProgress(session, online)) null else UnreadPresentation.badge(model.unreadCount(session.target), model.loadedUnreadCount(session.target),
                                  SessionFilters.visibleUnreadReply(session, online)))?.let { unread ->
-@@ -729,7 +809,23 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
+@@ -729,7 +810,23 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
                                          style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                                  }
                              }
@@ -350,7 +351,7 @@ index b86a18af8196..bdbccacbe131 100644
                          }
                          Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                              SessionBadge(session, online, if(online && SessionFilters.waitingIdle(session)) Modifier.weight(1.5f,fill=false) else Modifier)
-@@ -741,11 +837,11 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
+@@ -741,11 +838,11 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
                          }
                          entry.fromParent?.let { parent -> FromParentLine(parent, entry.fromParentKey?.let { key ->
                              model.sessions.find { it.target.key == key }?.let { listed -> { model.open(listed, preserveProject = true) } } }) }
@@ -364,7 +365,7 @@ index b86a18af8196..bdbccacbe131 100644
                          if (model.connections.size > 1) Text(model.connections.find { it.id == session.target.connectionId }?.displayName.orEmpty(), color = Muted, style = MaterialTheme.typography.labelSmall)
                          SessionSubagentRows(model, session, online)
                      }
-@@ -1160,12 +1256,11 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
+@@ -1160,12 +1257,11 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
      }
      // zerus-a4mub.10: one time-bound conversation status with details on demand. Presentation
      // only: nothing below takes question, send or read authority from it.
@@ -381,7 +382,7 @@ index b86a18af8196..bdbccacbe131 100644
          // Newer messages outside the loaded window; older ones are history, below.
          tailPartial = model.hasNewer,
          history = when {
-@@ -1179,8 +1274,48 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
+@@ -1179,9 +1275,49 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
          }, historyMessage = model.olderError,
          atLatest = follow.following && !model.hasNewer, unreadLabel = unread?.label.orEmpty(),
          read = model.sharedReadStatus(target))
@@ -400,7 +401,7 @@ index b86a18af8196..bdbccacbe131 100644
 +                val label = stringResource(if (previous) R.string.activity_previous_own else R.string.activity_next_own)
 +                val loading = stringResource(if (previous) R.string.activity_reading_previous_own else R.string.activity_reading_next_own)
 +                FilledTonalIconButton(onClick = { requestOwn(direction) },enabled = if (previous) directions.previous else directions.next,
-+                    modifier = Modifier.size(if (short) 34.dp else 48.dp).semantics {
++                    modifier = Modifier.size(48.dp).semantics {
 +                        contentDescription = label
 +                        if (ownDirection == direction) { stateDescription = loading; liveRegion = LiveRegionMode.Polite }
 +                    },shape = RoundedCornerShape(16.dp),colors = IconButtonDefaults.filledTonalIconButtonColors(
@@ -412,7 +413,7 @@ index b86a18af8196..bdbccacbe131 100644
 +            if (!follow.following || model.hasNewer || latestPending)
 +            FilledTonalButton(onClick = ::requestLatest,enabled = !latestPending,
 +                contentPadding = PaddingValues(horizontal = if(short) 8.dp else 14.dp),
-+                modifier = Modifier.heightIn(min = if(short) 34.dp else 48.dp).semantics {
++                modifier = Modifier.heightIn(min = 48.dp).semantics {
 +                    contentDescription = "Jump to latest messages"
 +                    stateDescription = UnreadPresentation.latest(latestPending).description
 +                }, shape = RoundedCornerShape(16.dp),
@@ -427,11 +428,13 @@ index b86a18af8196..bdbccacbe131 100644
 +    }
      Column(Modifier.fillMaxSize().imePadding()) {
 -        ConversationStatusStrip(syncFacts, refreshing = model.detailBusy && model.detailProgress,
+-            onRefresh = { model.refreshActivity(explicit = true) }) {
 +        ConversationStatusStrip(syncFacts, refreshing = sync.refreshVisible, sync = sync,
-             onRefresh = { model.refreshActivity(explicit = true) }) {
++            navigation = short && !imeVisible, onRefresh = { model.refreshActivity(explicit = true) }) {
              // Compact here ("17 unread", "17+ unread"); the full wording is its description and the Position detail.
              if (unread != null) Text("${unread.text} unread", Modifier.semantics { contentDescription = unread.description },
-@@ -1189,6 +1324,7 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
+                 color = if (SessionNotificationPreferences.parse(raw ?: session.raw,target)?.muted != true) Mint else Muted,
+@@ -1189,6 +1325,7 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
              if (offeredQuestionCount > 0) TextButton(onClick = {
                  if (!questionDisplay.expanded) questionQueue.selected?.let { question -> updateQuestionDisplay { it.open(question) } }
              }) { Text("Questions ($offeredQuestionCount)") }
@@ -439,7 +442,7 @@ index b86a18af8196..bdbccacbe131 100644
          }
          if(searchNotice.isNotBlank()) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),verticalAlignment = Alignment.CenterVertically) {
              Text(searchNotice,Modifier.weight(1f),color = Amber,style = MaterialTheme.typography.bodySmall)
-@@ -1199,7 +1335,7 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
+@@ -1199,7 +1336,7 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
              Box(Modifier.fillMaxSize().semantics { if (videoCapture || videoOverlayVisible) hideFromAccessibility() }) {
              ConversationTailRefresh(model, target.key, Modifier.fillMaxSize()) {
              // Keep the newest bubble above the floating navigation controls.
@@ -448,7 +451,7 @@ index b86a18af8196..bdbccacbe131 100644
                  verticalArrangement = Arrangement.spacedBy(12.dp)) {
                  item(key = "history:earlier") { if (loadStatus?.initial != true) Column(Modifier.fillMaxWidth(),horizontalAlignment = Alignment.CenterHorizontally) {
                      if(model.olderError.isNotBlank()) {
-@@ -1269,42 +1405,7 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
+@@ -1269,42 +1406,7 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
                  horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                  Text(loadStatus.text, Modifier.semantics { if (!obscured) liveRegion = LiveRegionMode.Polite }, color = Muted, style = MaterialTheme.typography.bodyMedium)
              }
@@ -492,7 +495,7 @@ index b86a18af8196..bdbccacbe131 100644
              }
              RoundVideoRecordingOverlay(model.speech, Modifier.matchParentSize()) { videoOverlayVisible = it }
          }
-@@ -1337,19 +1438,19 @@ private data class ReadViewport(val ids:Set<String>,val first:Pair<String,Int>?,
+@@ -1337,19 +1439,19 @@ private data class ReadViewport(val ids:Set<String>,val first:Pair<String,Int>?,
      val replies = parsedReply.takeIf { it.first == event.text }?.second
      val roundVideo = event.voice?.video != null
      val messageColor = if (roundVideo && own) MaterialTheme.colorScheme.primary.copy(alpha = .14f)
@@ -515,7 +518,7 @@ index b86a18af8196..bdbccacbe131 100644
                  if (replies == null && event.role == "You (answer)") Text("You (answer)", color = Muted, style = MaterialTheme.typography.labelMedium)
                  if (event.voice != null) {
                      ProvideTextStyle(conversationTextStyle()) { VoiceMessageContent(model, target, event.voice,
-@@ -1509,7 +1610,7 @@ private data class ReadViewport(val ids:Set<String>,val first:Pair<String,Int>?,
+@@ -1509,7 +1611,7 @@ private data class ReadViewport(val ids:Set<String>,val first:Pair<String,Int>?,
              Box(Modifier.weight(1f, fill = false).fillMaxWidth().heightIn(max = 280.dp)
                  .verticalScroll(rememberScrollState())) { SpeechComposerStatus(model) }
          }
@@ -525,7 +528,7 @@ index b86a18af8196..bdbccacbe131 100644
              model.draft(target)
          }
 diff --git a/mobile/android/app/src/main/java/app/zerus/mobile/ZerusViewModel.kt b/mobile/android/app/src/main/java/app/zerus/mobile/ZerusViewModel.kt
-index 98f42110b610..6b7e40bbfc81 100644
+index 98f42110b610..f2a7524578cb 100644
 --- a/mobile/android/app/src/main/java/app/zerus/mobile/ZerusViewModel.kt
 +++ b/mobile/android/app/src/main/java/app/zerus/mobile/ZerusViewModel.kt
 @@ -209,7 +209,13 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
@@ -1056,11 +1059,13 @@ index 98f42110b610..6b7e40bbfc81 100644
              }
          }
          if(!demo && readTrackingReady) {
-@@ -3181,7 +3371,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
+@@ -3180,8 +3370,8 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
+             // A normal opening uses the bounded inspection tail immediately.
              restoreHistory(session.target)
          }
-         if (demo) { conversationEvents = Demo.events; conversationQuestions = emptyList() }
+-        if (demo) { conversationEvents = Demo.events; conversationQuestions = emptyList() }
 -        else refreshActivity()
++        if (demo) { conversationEvents = Demo.activity(session); conversationQuestions = emptyList() }
 +        else refreshActivity(explicit = false, freshInspection = false, opening = true)
      }
      fun childSendReason(target:Target):String {
