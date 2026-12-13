@@ -717,6 +717,8 @@ fn saved_burst_keeps_a_complete_predecessor_and_checks_the_entire_interval() {
     for name in &fixture.names {
         fixture.replace_prompt(name, "A single burst");
     }
+    // Exercise the complete interval even when the debug runner is preempted.
+    fixture.work.as_mut().unwrap().next_point_budget = Some(Duration::from_secs(2));
     let step = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
     assert_eq!(step.cloned_rows, 0);
     let cut = step.published_cut.unwrap();
@@ -738,6 +740,21 @@ fn saved_burst_keeps_a_complete_predecessor_and_checks_the_entire_interval() {
     writer.db.execute("DELETE FROM point_versions WHERE until_revision=?1", [cut.high_water - 1]).unwrap();
     assert!(fixture.reader().page_limit(Some(&cursor), 1).is_err());
     assert!(applied.saved_change(&fixture.state).is_err());
+}
+
+#[test]
+fn expired_point_budget_rebuilds_the_burst_in_a_new_generation() {
+    let mut fixture = Fixture::new(20);
+    let (generation, revision) = fixture.publish(0);
+    for name in &fixture.names {
+        fixture.replace_prompt(name, "Rebuild this burst");
+    }
+    fixture.work.as_mut().unwrap().next_point_budget = Some(Duration::ZERO);
+    let (_, rebuilt) = fixture.publish(generation);
+    assert_eq!(rebuilt, revision + 20);
+    let current = fixture.reader().page_limit(None, 128).unwrap();
+    assert_eq!(current.rows.len(), 20);
+    assert!(current.rows.iter().all(|(_, v)| v["record"]["prompt"] == "Rebuild this burst"));
 }
 
 #[test]
@@ -1018,9 +1035,10 @@ fn staged_point_rollback_preserves_cuts_and_reclamation_recovers_capacity() {
     tx.commit().unwrap();
     assert!(!point::reserve(&writer, 1024, 1).unwrap());
     drop(writer);
+    await_writer_release(&fixture.state);
 
     let idle = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
-    assert!(idle.complete && idle.published_cut.is_none());
+    assert!(idle.complete && idle.published_cut.is_none(), "{idle:?}");
     let reader = fixture.reader();
     let remaining: i64 = reader.db.query_row("SELECT items FROM point_history", [], |row| row.get(0)).unwrap();
     assert!((1..=128).contains(&(4096 - remaining)));
@@ -1077,6 +1095,7 @@ fn idle_reclamation_obeys_the_history_byte_reservation() {
     tx.commit().unwrap();
     assert!(!point::reserve(&writer, 1024, 1).unwrap());
     drop(writer);
+    await_writer_release(&fixture.state);
     let step = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
     assert!(step.complete && step.published_cut.is_none());
     let reader = fixture.reader();

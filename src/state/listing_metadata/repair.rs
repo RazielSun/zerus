@@ -22,6 +22,8 @@ pub(in crate::state) struct Background {
     #[cfg(all(test, target_os = "linux"))]
     pub(super) before_point_commit: Option<PointCommitHook>,
     #[cfg(all(test, target_os = "linux"))]
+    pub(super) next_point_budget: Option<Duration>,
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) after_idle_drain: Option<PointCommitHook>,
 }
 #[derive(Default, Debug)]
@@ -705,6 +707,7 @@ fn try_point(
     batch: &mut changes::Batch,
     stats: &mut Stats,
     #[cfg(test)] before_commit: &mut Option<PointCommitHook>,
+    #[cfg(test)] point_budget: Option<Duration>,
 ) -> anyhow::Result<bool> {
     if store.index != store::Index::Certified || !batch.caught_up || batch.restart || batch.keys.is_empty()
         || batch.keys.len() > point::PROOF_ROWS as usize {
@@ -721,7 +724,10 @@ fn try_point(
     }
     let dirs = directories(store)?;
     let gap = gap_stamp(store)?;
-    let until = Instant::now() + Duration::from_millis(50);
+    let budget = Duration::from_millis(50);
+    #[cfg(test)]
+    let budget = point_budget.unwrap_or(budget);
+    let until = Instant::now() + budget;
     let mut replacements = Vec::new();
     let mut replacement_charge = 0;
     let mut retained_charge = 0;
@@ -999,6 +1005,8 @@ impl Background {
                 &store, &coverage, changes, &mut batch, &mut point_stats,
                 #[cfg(test)]
                 &mut self.before_point_commit,
+                #[cfg(test)]
+                self.next_point_budget.take(),
             )? {
                 self.covered_cut = point_stats.published_cut.clone();
                 return Ok(point_stats);
@@ -1412,6 +1420,8 @@ pub(super) fn background_for(
             deferred_rename: None,
             #[cfg(all(test, target_os = "linux"))]
             before_point_commit: None,
+            #[cfg(all(test, target_os = "linux"))]
+            next_point_budget: None,
             #[cfg(all(test, target_os = "linux"))]
             after_idle_drain: None,
         });
