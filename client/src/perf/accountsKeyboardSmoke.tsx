@@ -120,7 +120,7 @@ async function checkLoadingScroll() {
   }));
   const initial = { ...emptyAccounts(), accounts, snapshot: true, busy: true, pending: 5, subscriptions: [{
     key: "plan", label: "Plan", name: "Plan", host: "remote", machine: "Remote", online: true,
-    id: "plan", state: "no-key" as const, key_saved: false, detail: null, usage: emptyUsage("zai"),
+    id: "plan", state: "ready" as const, key_saved: true, detail: null, usage: emptyUsage("zai"),
   }] };
   const metered = { ...accounts[0], usage: { ...accounts[0].usage, windows: [
     { id: "five-hour", label: "5h", used: 20, minutes: 300, resets_at: null },

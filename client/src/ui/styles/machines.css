@@ -1,4 +1,5 @@
 /* Machines, Accounts and their status rows, copied from design/webui/src/styles/settings.css (the approved mockup): lines 3-5, 57, 60-61, 76-82, 223-297 and 344-374. Skin tokens only. */
+@import "./account-editor.css";
 @layer components {
   .selectable { user-select: text; }
   .nowrap { white-space: nowrap; }
@@ -130,7 +131,7 @@
   .acct-perm { flex: none; display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: var(--z-radius-sm); background: var(--z-color-hover); color: var(--z-color-text-3); font-size: var(--fs-xs); }
   .acct-perm.bypass { background: var(--z-color-danger-bg); color: var(--z-color-danger); }
   .acct-none { padding: 12px; font-size: var(--fs-sm); }
-  .acct-detail { display: flex; flex-direction: column; gap: 14px; max-width: 720px; min-width: 0; container-type: inline-size; }
+  .acct-detail { display: flex; flex-direction: column; gap: 14px; max-width: 960px; margin-inline: auto; min-width: 0; container-type: inline-size; }
   .acct-title { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: var(--control-h); }
   .acct-title-main { display: flex; flex-wrap: nowrap; align-items: center; gap: 10px; min-width: 0; }
   .acct-title-main > .acct-mark { margin-right: 0; }
@@ -139,24 +140,29 @@
   .acct-title .am-hidden { display: none; flex: 0 1 auto; min-width: 0; max-width: 140px; margin-left: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; visibility: hidden; }
   .acct-title .am-hidden.shown { display: block; visibility: visible; }
   .acct-title-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
-  .acct-identity { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 20px; align-content: start; min-height: 72px; gap: 6px 16px; font-size: var(--fs-sm); line-height: 20px; }
-  .acct-meta-field { display: grid; grid-template-columns: 80px minmax(0, 1fr); column-gap: 12px; min-width: 0; }
+  .acct-identity { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 20px; align-content: center; min-height: 66px; margin-top: -6px; gap: 3px 16px; font-size: var(--fs-sm); line-height: 20px; }
+  .acct-meta-field { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); column-gap: 8px; min-width: 0; }
   .acct-meta-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--z-color-dim); }
   .acct-meta-value { display: block; min-width: 0; height: 20px; }
   .acct-meta-note { grid-column: 1 / -1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  @container (max-width: 640px) {
+  @container (min-width: 740px) {
+    .acct-identity { grid-template-columns: repeat(3, minmax(0, 1fr)); min-height: 43px; }
+  }
+  @container (max-width: 540px) {
     .acct-title-main { grid-column: 1 / -1; }
     .acct-title-actions { grid-column: 1 / -1; }
-    .acct-identity { grid-template-columns: minmax(0, 1fr); min-height: 124px; }
+    .acct-title-actions { justify-content: flex-start; }
+  }
+  @container (max-width: 390px) {
+    .acct-identity { grid-template-columns: minmax(0, 1fr); min-height: 112px; }
   }
   .acct-card { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
   .acct-card h3, .acct-usage h3 { font-size: var(--fs-md); font-weight: 600; }
   /* Machines of an account: one row per profile (the .acct-more-row pattern), "+N more" with a searchable list, one Add button. */
   .acct-mrows { display: flex; flex-direction: column; gap: 2px; }
   /* A narrow detail wraps the default action under its row; the machine name keeps its width. */
-  .acct-mrow { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; min-height: 36px; padding-right: 6px; border-radius: 6px; }
+  .acct-mrow { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; min-height: 42px; padding-inline: 5px 6px; border-radius: 6px; }
   .acct-mrow:hover { background: var(--z-color-hover); }
-  .acct-mrow.on { background: var(--z-color-segment-on); }
   .acct-mrow-pick { flex: 1 1 auto; min-width: 0; min-height: 36px; align-self: stretch; display: flex; align-items: center; gap: 8px; padding: 0 6px; border-radius: 6px; text-align: left; font-size: var(--fs-sm); }
   .acct-mrow .mtile { --mt-ring: var(--z-color-card); }
   .acct-mstate { flex: none; font-size: var(--fs-xs); color: var(--z-color-muted); }
@@ -164,7 +170,25 @@
   .acct-mrow-default { flex: none; display: flex; justify-content: flex-end; margin-left: auto; padding: 4px 0; }
   /* Rows keep one column for Default or Make default, so the states line up. */
   .acct-mrows.defaults .acct-mrow-default { min-width: 92px; }
-  .acct-mfoot { gap: 6px; }
+  .acct-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .acct-section-head .muted { font-size: var(--fs-xs); }
+  .acct-remove { flex: none; color: var(--z-color-muted); }
+  .acct-remove:hover:not(:disabled), .acct-remove:focus-visible { color: var(--z-color-danger); background: var(--z-color-danger-bg); }
+  .acct-mrow .acct-remove { width: 28px; height: 28px; }
+  .acct-mrow-pick .mach-label { min-width: 0; max-width: 45%; }
+  .acct-mrow-pick .mtile { flex: none; }
+  .acct-mrow-pick .acct-mstate { margin-left: auto; }
+  .acct-mrow .acct-mrow-default:empty { display: none; }
+  .acct-mrow.on { background: var(--z-color-segment-on); box-shadow: inset 3px 0 var(--z-color-accent); }
+  .acct-settings .acct-setting > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+  .acct-settings .acct-src { display: block; margin: 3px 0 0; }
+  @container (max-width: 480px) {
+    .acct-mrow .acct-mrow-pick { flex-basis: calc(100% - 38px); }
+    .acct-mrow .acct-mrow-default { order: 2; justify-content: flex-start; flex-basis: 100%; padding: 0 6px 6px 36px; }
+    .acct-settings .acct-setting { flex-wrap: wrap; gap: 6px; }
+    .acct-settings .acct-actions { justify-content: flex-start; }
+    .acct-oc .acct-oc-row { grid-template-columns: minmax(0, 1fr) auto; gap: 4px; overflow-wrap: anywhere; }
+  }
   /* Tells apart two profiles of one account on the same machine. */
   .acct-pid { flex: none; display: inline-flex; align-items: center; height: 18px; padding: 0 5px; border-radius: var(--z-radius-sm); background: var(--z-color-hover); color: var(--z-color-text-3); font-family: var(--z-font-mono); font-size: var(--fs-2xs); }
   .acct-mchip { flex: none; display: inline-flex; align-items: center; gap: 3px; }
@@ -182,8 +206,8 @@
   .acct-sub-tier { font-size: var(--fs-xs); color: var(--z-color-text-2); }
   /* The key actions are the shared actions row, kept to the right also when there is no status line. */
   .acct-sub-actions { margin-left: auto; }
-  .acct-more-anchor { position: relative; display: inline-flex; }
-  .acct-more { position: absolute; z-index: 40; top: calc(100% + 6px); left: 0; width: 300px; padding: 8px; border-radius: 10px; border: 1px solid var(--z-color-border); background: var(--z-color-raised); box-shadow: var(--z-shadow-popover); display: flex; flex-direction: column; gap: 6px; animation: rise var(--z-motion-base) var(--ease) both; }
+  .acct-more-anchor { position: relative; display: inline-flex; align-self: flex-start; max-width: 100%; }
+  .acct-more { position: absolute; z-index: 40; top: calc(100% + 6px); left: 0; width: min(300px, calc(100cqw - 34px)); padding: 8px; border-radius: 10px; border: 1px solid var(--z-color-border); background: var(--z-color-raised); box-shadow: var(--z-shadow-popover); display: flex; flex-direction: column; gap: 6px; animation: rise var(--z-motion-base) var(--ease) both; }
   .acct-more .field { height: 30px; }
   .acct-more-list { max-height: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; }
   .acct-more-row { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 6px; border-radius: 6px; text-align: left; font-size: var(--fs-xs); }
