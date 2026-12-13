@@ -1,6 +1,7 @@
 import { checkArchive } from "../../store/taskArchives";
 import { Show, createEffect, createResource, on } from "solid-js";
 import { TaskInspector } from "./TaskInspector";
+import { BackToActivity } from "./TaskShortcuts";
 import { withExecutor, taskProject as project, projectTasks as rows, findTaskSession as find } from "../../store/taskContext";
 import { tasks } from "../../store/tasks";
 import { selectedTask } from "../../store/taskNavigation";
@@ -25,5 +26,5 @@ export default function TaskView() {
   const empty = () => !wanted()
     ? <>{tr("Select a task in the Tasks panel to see its details.")}<br />{tr("Open the side panel's Tasks tab and click a card.")}</>
     : read.error ? tr("This task could not be read.") : tr("Loading task…");
-  return <div class="tv"><Show when={chosen()} fallback={<p class="tasks-empty" role="status">{empty()}</p>}>{(task) => <TaskInspector project={project()!.id} task={raw() ?? task()} presentation={task()} executorAvailable={!!find()(executorRef(task()))} openExecutor={() => { const s = find()(executorRef(task())); if (s) { setSelectedKey(s.key); setDetailTab("activity"); } }} />}</Show></div>;
+  return <div class="tv"><Show when={chosen()} fallback={<p class="tasks-empty"><span role="status">{empty()}</span><br /><BackToActivity /></p>}>{(task) => <TaskInspector project={project()!.id} task={raw() ?? task()} presentation={task()} executorAvailable={!!find()(executorRef(task()))} openExecutor={() => { const s = find()(executorRef(task())); if (s) { setSelectedKey(s.key); setDetailTab("activity"); } }} />}</Show></div>;
 }

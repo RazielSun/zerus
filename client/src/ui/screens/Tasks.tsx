@@ -8,6 +8,7 @@ import { taskTeamChoices } from "../teams/task-choices";
 import { supportsTaskStart, taskStartBlocker, startTask } from "../../store/taskStart";
 import { taskSettings } from "../../store/taskSettings";
 import { TaskStartButton } from "./TaskStartButton";
+import { TaskId } from "./TaskShortcuts";
 import { createTaskReason } from "./TaskReason";
 import { canCancel, requestTaskCancellation } from "../../store/taskCancel";
 import { For, Show, Suspense, createEffect, createMemo, createSignal, lazy, on, onCleanup, untrack } from "solid-js";
@@ -333,7 +334,7 @@ export function TasksPanel() {
           <div class="tk-meta">
             <Show when={status()}>{(label) => <span class="tk-meta-stage ell" classList={{ "tk-review-owner": t().stage === "review" && currentReview(t()) }} title={label()}>{label()}</span>}</Show>
             <Show when={t().attachments}><span class="tk-files"><Icon name="paperclip" size={11} />{t().attachments}</span></Show>
-            <span class="mono tk-id">{t().id}</span>
+            <TaskId card id={t().id} />
             <span class="tk-target ell" title={assignmentLabel(t())}>{t().worker ? `Subagent: ${t().worker}` : assignmentLabel(t())}</span>
             <Show when={t().stage === "active" && !continuityLabel(t().continuity) && find()(executorRef(t()))}>{(s) => <span class={`hbadge t-${statusOf(s())}`}>{s().caption}</span>}</Show>
           </div>
