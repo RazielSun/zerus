@@ -327,6 +327,14 @@ transport or file cleanup, even if the screen is disposed; failed outgoing persi
 nothing. Successful outgoing records remain durable but are omitted from Saved
 drafts.
 
+Drafts shows a two-line preview. Tap it to read the full text or inspect files.
+The open icon goes to the available conversation. The trash icon asks before
+discarding a draft or deleting a rejected outgoing message and its unshared
+local files. For an unknown delivery, **Remove from Drafts** hides the row and
+dismisses its warning. The original message, files and request ID remain
+available for a late receipt in Activity. Removal never cancels or repeats a
+send. A live send cannot be removed. Dismissing a warning alone keeps the row.
+
 Tap an attachment in a conversation, draft or outgoing message to open it.
 Files still held in this phone's encrypted store open without network access;
 others are read from the owning computer with `attachment_read` in 512 KiB
@@ -890,6 +898,10 @@ request. The Other field's keyboard action follows the same steps. Earlier
 selections and custom text remain editable while navigating; an incomplete earlier
 answer is offered for review before submission. Existing exact-request, approval
 and cold-context consent checks still apply to the final send.
+
+Run the delivery smoke test with `-e scenario drafts` on fresh isolated app
+data to check cancellation, removal, a late receipt and the Machines delivery
+menu in either orientation.
 
 `MobileDeliveryRecoverySmokeInstrumentation` checks an unconfirmed outgoing message
 without reposting it. Build with
