@@ -1557,33 +1557,52 @@ class ListingIndex(unittest.TestCase):
         def replace_prompt(entry, prompt):
             record, path = entry
             record['prompt'] = prompt
-            temporary = path.parent / '.fixture-replacement'
+            # Stage outside the watched state root so only the atomic
+            # replacement itself changes the directory under test.
+            temporary = self.root / '.fixture-replacement'
             temporary.write_text(json.dumps(record))
             temporary.replace(path)
 
-        self.ready()
-        page = self.complete(*paged)['listing_page']
-        original = active()
-        self.assertEqual(page['generation'], original[1])
-        cursor = page['next_cursor']
-        self.assertIsNotNone(cursor)
-        replace_prompt(records[0], 'First saved replacement')
-        first = published_after(original)
-        self.assertEqual(first, (*original[:2], original[2] + 1))
-        with closing(sqlite3.connect(index)) as database:
-            self.assertEqual(database.execute(
-                'SELECT epoch,generation,revision FROM point_cuts WHERE position=1'
-            ).fetchone(), original)
-        stale = self.call(*ls, *paged, '--cursor', cursor)
-        self.assertNotEqual(stale.returncode, 0)
-        self.assertEqual(stale.stdout, '')
-        self.assertIn('building, stale or unavailable', stale.stderr)
+        def prepare_points(suffix):
+            page = self.complete(*paged)['listing_page']
+            original = active()
+            self.assertEqual(page['generation'], original[1])
+            cursor = page['next_cursor']
+            self.assertIsNotNone(cursor)
+            previous = original
+            for number in range(replacements):
+                prompt = ('First saved replacement', 'Independent saved replacement')[number]
+                replace_prompt(records[number], prompt + suffix)
+                current = published_after(previous)
+                if number == 0:
+                    stale = self.call(*ls, *paged, '--cursor', cursor)
+                    self.assertNotEqual(stale.returncode, 0)
+                    self.assertEqual(stale.stdout, '')
+                    self.assertIn('building, stale or unavailable', stale.stderr)
+                if current[1] != previous[1] and not suffix:
+                    # A lost feed requires a full census. Accept only the
+                    # exact successor with every row re-observed, once during
+                    # setup. Still require the entire point chain before damage.
+                    self.assertEqual(current, (previous[0], previous[1] + 1, previous[2] + len(records)))
+                    self.assertEqual(
+                        {row['name']: row['prompt'] for row in self.complete()['sessions']},
+                        {record['name']: record['prompt'] for record, _ in records},
+                    )
+                    self.assertEqual(active(), current)
+                    return None
+                self.assertEqual(current, (*previous[:2], previous[2] + 1))
+                with closing(sqlite3.connect(index)) as database:
+                    self.assertEqual(database.execute(
+                        'SELECT epoch,generation,revision FROM point_cuts WHERE position=1'
+                    ).fetchone(), previous)
+                previous = current
+            return previous
 
-        latest = first
-        if replacements == 2:
-            replace_prompt(records[1], 'Independent saved replacement')
-            latest = published_after(first)
-            self.assertEqual(latest, (*first[:2], first[2] + 1))
+        self.ready()
+        with self.shared_reader():
+            latest = prepare_points('')
+            if latest is None:
+                latest = prepare_points(' after full publication')
 
         # Hold the worker out of the precisely damaged cut until public ls
         # has read it. Its resident feed still observes the next replace.

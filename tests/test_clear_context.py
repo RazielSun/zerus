@@ -2,6 +2,7 @@
 import json, shlex, subprocess, tempfile, time, unittest, uuid
 from pathlib import Path
 from unittest import mock
+import helper_custody
 import test_input
 
 AGENT = test_input.SIGNAL_SAFE_READ + r'''
@@ -153,7 +154,17 @@ class ClearContext(unittest.TestCase):
  def hook(self,event,*,from_agent=False):
   env=dict(self.env,HGS_SESSION=self.name,HGS_RUN_ID=self.run_id)
   from_agent=from_agent or self.record['agent']=='claude'
-  result=hook_caller_fixtures.run(self,event,env) if from_agent else subprocess.run([str(test_input.HGS),'__state','hook'],env=env,input=json.dumps(event),text=True,capture_output=True,timeout=12)
+  if from_agent:
+   result=hook_caller_fixtures.run(self,event,env)
+  else:
+   # Settling a restored conversation can start an archive catalog
+   # refresh. Include children that have not yet acquired worker.lock.
+   helpers=helper_custody.HelperCustody()
+   try:
+    result=helpers.run([str(test_input.HGS),'__state','hook'],env=env,input=json.dumps(event),text=True,capture_output=True,timeout=12)
+    helpers.wait_until(time.monotonic()+30)
+   finally:
+    helpers.close()
   self.assertEqual(result.returncode,0,result.stderr)
  def usage_history(self,sid,tokens,cache):
   path=self.root/('rollout-'+sid+'.jsonl')
