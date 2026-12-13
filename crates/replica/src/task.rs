@@ -1812,7 +1812,10 @@ impl TaskDoc {
     /// Keep the real actor on both entries without granting that actor the
     /// executor's normal report privileges.
     pub fn complete_interrupted(&mut self, actor: &Actor, now: i64) -> Result<()> {
-        self.require(&[Stage::Active], "only a task In progress can be reconciled")?;
+        self.require(
+            &[Stage::Active],
+            "only a task In progress can be reconciled",
+        )?;
         self.not_held()?;
         let view = self.view()?;
         if let Actor::Agent(own) = actor {
@@ -3783,9 +3786,14 @@ mod tests {
             task.at_request(Some(request.clone()));
             let mut reviewed = TaskDoc::from_bytes(&task.snapshot().unwrap()).unwrap();
             reviewed.at_request(Some(request.clone()));
-            reviewed.fields().insert(QUEUED_REVIEW, "unreadable").unwrap();
+            reviewed
+                .fields()
+                .insert(QUEUED_REVIEW, "unreadable")
+                .unwrap();
             assert!(reviewed.complete_interrupted(&reviewer, 63).is_err());
-            assert!(!task.record_report("Different agent", &reviewer, 63).unwrap());
+            assert!(!task
+                .record_report("Different agent", &reviewer, 63)
+                .unwrap());
             task.complete_interrupted(&reviewer, 64).unwrap();
             assert!(task.complete_interrupted(&reviewer, 65).is_err());
             let restored = TaskDoc::from_bytes(&task.snapshot().unwrap()).unwrap();
