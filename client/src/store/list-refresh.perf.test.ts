@@ -395,3 +395,42 @@ it("counts hidden blocks of a filtered project and preserves collapse on append"
   apply({ grouping: initial.grouping });
   expect(shownSummary().shown).toBe(131);
 });
+
+it("retains unrelated task and card lists when moving a project's first arrival", () => {
+  apply({ replaces: [{ computer: "", rows: [] }] });
+  const { initial } = projectListFixture(12, 3);
+  apply(initial);
+  setSelectedKey("\nrun:2");
+  const targets = projectSessions(), members = membersByGroup().get("p2");
+  apply({ groups: [{ ...initial.groups[0], group: "p1" }] });
+  expect([...membersByGroup().keys()]).toEqual(["p1", "p2", "p0"]);
+  expect(membersByGroup().get("p2") === members).toBe(true);
+  expect(projectSessions() === targets).toBe(true);
+  setSelectedKey("\nrun:0");
+  expect(projectSessions().map(row => row.key)).toEqual([0, 1, 4, 7, 10].map(i => "\nrun:" + i));
+  apply({ groups: [{ ...initial.groups[1], rank: 0 }] });
+  expect(membersByGroup().get("p1")?.[0].key).toBe("\nrun:1");
+  expect(projectSessions()[0].key).toBe("\nrun:0");
+  batch(() => {
+    apply({ groups: [{ ...initial.groups[0], group: "p2" }] });
+    apply({ groups: [initial.groups[1]] });
+  });
+  expect([...membersByGroup().keys()]).toEqual(["p2", "p1", "p0"]);
+  expect(projectSessions().map(row => row.key)).toEqual([0, 2, 5, 8, 11].map(i => "\nrun:" + i));
+  setSelectedKey(undefined);
+});
+
+it("uses the previously observed default for an unassigned row moved in a batch", () => {
+  const { initial } = projectListFixture(6, 3);
+  apply({ replaces: [{ computer: "", rows: [] }] });
+  const grouping = { ...initial.grouping, default_project: "p0" };
+  apply({ ...initial, grouping, groups: initial.groups.slice(1) });
+  expect(membersByGroup().get("p0")).toHaveLength(2);
+  batch(() => {
+    apply({ grouping: { ...grouping, default_project: "p2" }, groups: [{ ...initial.groups[0], group: "p1" }] });
+    apply({ grouping });
+  });
+  expect(membersByGroup().get("p0")).toHaveLength(1);
+  expect(membersByGroup().get("p1")).toHaveLength(3);
+  expect(shownSummary().shown).toBe(6);
+});

@@ -35,16 +35,23 @@ export function sessionMatchesSearch(s: Session, q: string): boolean {
  * only row ids and assignments, so a status upsert does not run it again.
  */
 export function groupMembers(order: readonly string[], rows: Record<string, Session>,
-                             assigned: Record<string, { group: string; rank: number } | undefined>, fallback: string): Map<string, Session[]> {
+                             assigned: Record<string, { group: string; rank: number } | undefined>, fallback: string,
+                             reuse?: { previous: Map<string, Session[]>; affected: Set<string> }): Map<string, Session[]> {
   const map = new Map<string, Session[]>();
   const lastRank = new Map<string, number>();
   const unsorted = new Set<string>();
   const rank = (key: string) => assigned[key]?.rank ?? Number.MAX_SAFE_INTEGER;
   for (const id of order) {
-    const s = rows[id];
-    if (!s) continue;
     const a = assigned[id];
     const group = a?.group ?? fallback;
+    // Preserve first-seen project order, including a move of the first
+    // arrival. Unaffected groups need no proxy lookups or rank comparisons.
+    if (reuse && !reuse.affected.has(group)) {
+      if (!map.has(group)) map.set(group, reuse.previous.get(group)!);
+      continue;
+    }
+    const s = rows[id];
+    if (!s) continue;
     const value = a?.rank ?? Number.MAX_SAFE_INTEGER;
     if (value < (lastRank.get(group) ?? -Infinity)) unsorted.add(group);
     lastRank.set(group, value);
@@ -65,15 +72,16 @@ const scoped = createMemo(() => compileScopes(scopes()));
 /** The list's rows by project, from the row ids and the assignments only. */
 const readMembership = createMembershipReader();
 export const membersByGroup = createMemo<Map<string, Session[]>>(previous => {
-  const { order, from, fallback, assigned } = readMembership();
+  const { order, from, affected, fallback, assigned } = readMembership();
   return untrack(() => {
-    const page = groupMembers(from ? order.slice(from) : order, catalog.rows, assigned, fallback);
+    const page = groupMembers(from ? order.slice(from) : order, catalog.rows, assigned, fallback,
+      affected ? { previous, affected } : undefined);
     if (!from) {
       // Moves, removals and coalesced pages still use the canonical sort.
       // Keep computations for every project with the same ordered proxies.
       for (const [id, rows] of page) {
         const old = previous.get(id);
-        if (old?.length === rows.length && rows.every((row, i) => row === old[i])) page.set(id, old);
+        if (old !== rows && old?.length === rows.length && rows.every((row, i) => row === old[i])) page.set(id, old);
       }
       return page;
     }
@@ -102,7 +110,7 @@ const projectRows = createMemo<Map<string, ProjectRows>>(previous => {
     const old = previous.get(id);
     if (old?.rows === rows) next.set(id, old);
     else {
-      const slices = stableBlocks(rows, old?.blocks.map(b => b.rows) ?? [], 16);
+      const slices = stableBlocks(rows, old?.blocks.map(b => b.rows) ?? [], 16, 256);
       const blocks = slices.map((part, i) => old?.blocks[i]?.rows === part ? old.blocks[i] : { id, rows: part });
       next.set(id, { rows, blocks });
     }
@@ -261,12 +269,12 @@ function flatSection(id: string, input: ListInput) {
   const blocks = createMemo(() => projectRows().get(id)?.blocks ?? []);
   const parts = createMemo(mapArray(blocks, ({ rows }) => {
     const listed = createMemo(() => rows.filter(input.visible));
-    const cards = createMemo(() => {
+    const section = listSection(() => {
       const out: Row[] = [];
-      appendFlatCards(out, listed(), { compact: compactSection(), favorite: input.favorite }, input.grouping.headers[0].collapsed);
+      appendFlatCards(out, listed(), input, input.grouping.headers[0].collapsed);
       return out;
     });
-    return { listed, cards, summary: createMemo(() => summarize(cards(), online)), counts: createMemo(() => countHeader(rows, input)) };
+    return { listed, section, counts: countBlocks(rows, block => countHeader(block, input)) };
   }));
   const counts = createMemo(() => {
     const total = { working: 0, unread: 0, attention: 0 };
@@ -285,14 +293,14 @@ function flatSection(id: string, input: ListInput) {
   const summary = createMemo(() => {
     const total = { shown: 0, working: 0, attention: 0 };
     for (const part of parts()) {
-      const c = part.summary();
+      const c = part.section.summary()();
       total.shown += c.shown;
       total.working += c.working;
       total.attention += c.attention;
     }
     return total;
   });
-  return { parts: () => [header(), ...parts().map(part => part.cards())], summary: () => summary };
+  return { parts: () => [header(), ...parts().flatMap(part => part.section.parts())], summary: () => summary };
 }
 
 // Own one computation per project so changing selection can reuse the

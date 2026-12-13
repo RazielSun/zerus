@@ -41,7 +41,7 @@ export type Assignment = { group: string; rank: number };
 export function createOrganization(say: Say, unsay: (key: string) => void = () => {}, archived: (key: string) => string | undefined = () => undefined) {
   const [grouping, setGrouping] = createSignal<GroupingOut>(emptyGrouping());
   const [groups, setGroups] = createStore<Record<string, Assignment | undefined>>({});
-  let assignments: { sequence: number; ids?: string[] } = { sequence: 0 };
+  let assignments: { sequence: number; ids?: string[]; projects?: Set<string>; unassigned?: boolean } = { sequence: 0 };
   const assignmentChange = () => assignments;
   const defaultProject = createMemo(() => grouping().default_project);
   /** The hub's notice last shown; a view without one clears it. */
@@ -75,6 +75,8 @@ export function createOrganization(say: Say, unsay: (key: string) => void = () =
       // Keep at most one bounded assignment delta. Deletions and large
       // snapshots use the complete grouping rules.
       const ids: string[] = [];
+      const projects = new Set<string>();
+      let unassigned = false;
       let reset = !!(b.removes.length || b.replaces.length);
       for (const r of b.replaces) {
         const prefix = rowId(r.computer, "");
@@ -90,9 +92,14 @@ export function createOrganization(say: Say, unsay: (key: string) => void = () =
         if (old?.group === g.group && old.rank === g.rank) continue;
         s[id] = { group: g.group, rank: g.rank };
         if (ids.length >= 4096) reset = true;
-        if (!reset) ids.push(id);
+        if (!reset) {
+          ids.push(id);
+          if (old) projects.add(old.group);
+          else unassigned = true;
+          projects.add(g.group);
+        }
       }
-      if (reset || ids.length) assignments = { sequence: assignments.sequence + 1, ids: reset ? undefined : ids };
+      if (reset || ids.length) assignments = { sequence: assignments.sequence + 1, ...(!reset && { ids, projects, unassigned }) };
     }));
   }
 
@@ -188,9 +195,15 @@ export function createMembershipReader() {
       const fresh = new Set(order.slice(step.from));
       append = changes.sequence === groupsSeen + 1 && !!changes.ids?.every(id => fresh.has(id));
     }
+    // With identical membership and fallback, a rank or project edit
+    // invalidates only the source and destination projects.
+    let affected = step.sequence === orderSeen && changes.sequence === groupsSeen + 1
+      && previousDefault === fallback ? changes.projects : undefined;
+    // A transient default in a larger batch may differ from both ends.
+    if (affected && changes.unassigned) affected = new Set(affected).add(fallback);
     orderSeen = step.sequence;
     groupsSeen = changes.sequence;
     previousDefault = fallback;
-    return { order, from: append ? step.from : 0, fallback, assigned: unwrap(groups) };
+    return { order, from: append ? step.from : 0, affected, fallback, assigned: unwrap(groups) };
   };
 }

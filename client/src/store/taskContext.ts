@@ -24,16 +24,20 @@ export const taskProject = () => {
 const readMembership = createMembershipReader();
 let archiveSeen = 0, usedFallback = false;
 const targetsByProject = createMemo<Map<string, Session[]>>(previous => {
-  const { assigned, from } = readMembership();
+  const { order, assigned, from, affected, fallback } = readMembership();
   const archive = taskTargets.archiveRevision();
   // An unassigned row has reactive archive placement. Re-read all such
   // rows together to keep those dependencies when a new page arrives.
-  const append = from && !usedFallback && archive === archiveSeen;
+  const stable = !usedFallback && archive === archiveSeen;
+  const append = from && stable;
+  const changed = stable ? affected : undefined;
   archiveSeen = archive;
   usedFallback = false;
-  const targets = append ? new Map(previous) : new Map<string, Session[]>();
+  const targets = append || changed ? new Map(previous) : new Map<string, Session[]>();
+  if (changed) for (const id of changed) targets.delete(id);
   const rows = orderedRows();
   for (let i = append ? from : 0; i < rows.length; i++) {
+    if (changed && !changed.has(assigned[order[i]]?.group ?? fallback)) continue;
     const row = rows[i];
     const { key, state } = unwrap(row);
     if (state === "archived") continue;
