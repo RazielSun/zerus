@@ -277,13 +277,13 @@ describe("terminateCopy", () => {
   it("stops a tracked claude into Archive", () => {
     expect(terminateCopy(row({ tracked: true }))).toEqual({
       title: "Terminate session?",
-      text: "Stop claude/proj/a and move its recorded conversation to Archive? Running processes will stop; the conversation history is kept.",
+      text: "Running processes will stop. You can find the conversation in Archive.",
       detail: "Computer: box", confirm: "Stop and archive", action: "terminate",
     });
   });
   it("kills any other live session", () => {
     const c = terminateCopy(row({ tracked: false }));
-    expect(c.text).toBe("Terminate claude/proj/a? Its running processes will stop. No HGS archive is available for this session; any native conversation history is kept.");
+    expect(c.text).toBe("Running processes will stop. Zerus cannot archive this session. The agent keeps its own conversation history.");
     expect(c.confirm).toBe("Terminate session");
     expect(c.action).toBe("kill");
     expect(terminateCopy(row({ tracked: true, agent: "opencode" })).action).toBe("kill");
