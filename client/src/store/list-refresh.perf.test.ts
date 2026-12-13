@@ -1,4 +1,4 @@
-import { batch } from "solid-js";
+import { batch, createMemo, createRoot } from "solid-js";
 import { expect, it, vi } from "vitest";
 import { emptyBatch, type Batch } from "../types";
 import { filterCounts, hasParents, listRows, pickerCounts, projectChoices, shownSummary } from "../ui/sessions/model";
@@ -8,7 +8,7 @@ import { projectListFixture } from "./projectListFixture";
 import { counts, setAccountFilter, setProjectFilter, setSelectedKey, setStateFilter } from "./ui";
 import { accountBinding } from "../ui/sessions/scope-filters";
 import { machineMeta } from "./testing";
-import { projectSessions } from "./taskContext";
+import { findTaskSession, projectSessions } from "./taskContext";
 
 vi.hoisted(() => { vi.stubGlobal("location", new URL("http://localhost/")); });
 
@@ -54,8 +54,12 @@ it.skipIf(!size)("measures one status change and one project filter in the sessi
     const first = listRows()[0];
     expect(first.type === "header" && first.working).toBe(Math.floor(i / projects) + 1);
   }
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < Math.min(5, projects); i++) {
     measure("select", () => setSelectedKey(rows[i].computer + "\n" + rows[i].key));
+    measure("taskLookup", () => {
+      const target = findTaskSession()({ host: "", id: "run_id:run-" + i, name: "", known: true });
+      expect(target?.key).toBe("\nrun:" + i);
+    });
     measure("filter", () => setProjectFilter([`p${i}`]));
     expect(shownSummary().shown).toBe(Math.ceil((size - i) / projects));
     measure("clear", () => setProjectFilter([]));
@@ -135,6 +139,93 @@ it("keeps task targets and reactive rows through same-project selection and assi
   expect(projectSessions().length).toBe(65);
   setSelectedKey(undefined);
   expect(projectSessions()).toEqual([]);
+});
+
+it("keeps indexed task targets current through identity changes, archives and project switches", () => {
+  apply({ replaces: [{ computer: "", rows: [] }] });
+  const { initial, row } = projectListFixture(6, 2);
+  apply(initial);
+  setSelectedKey("\nrun:0");
+  const target = { host: "", name: "", known: true, id: "run_id:run-2" };
+  createRoot(dispose => {
+    const lookup = vi.fn(() => findTaskSession()(target));
+    const first = createMemo(lookup);
+    expect(first()?.key).toBe("\nrun:2");
+    apply({ upserts: [row(2, true)] });
+    expect(first()?.status).toBe("working");
+    expect(lookup).toHaveBeenCalledTimes(1);
+    const renamed = row(2);
+    renamed.row = { ...renamed.row, name: "claude/sample-project/new", launch_id: "new" };
+    const byName = { ...target, name: renamed.row.name, id: "" };
+    const byLaunch = { ...target, id: "launch_id:new" };
+    const byId = createMemo(() => findTaskSession()(byLaunch));
+    const named = createMemo(() => findTaskSession()(byName));
+    apply({ upserts: [renamed] });
+    expect(first()).toBeUndefined();
+    expect(named()?.key).toBe("\nrun:2");
+    expect(byId()?.key).toBe("\nrun:2");
+    apply({ groups: [{ ...initial.groups[2], rank: 1 }] });
+    expect(projectSessions().map(s => s.key)).toEqual(["\nrun:0", "\nrun:2", "\nrun:4"]);
+    const duplicate = row(4);
+    apply({ upserts: [{ ...duplicate, row: { ...duplicate.row, name: byName.name } }] });
+    expect(named()).toBeUndefined();
+    expect(byId()?.key).toBe("\nrun:2");
+    apply({ upserts: [{ ...renamed, row: { ...renamed.row, state: "archived" } }] });
+    expect(named()?.key).toBe("\nrun:4");
+    expect(byId()).toBeUndefined();
+    expect(projectSessions()).toHaveLength(2);
+    apply({ upserts: [renamed] });
+    expect(byId()?.key).toBe("\nrun:2");
+    expect(projectSessions()).toHaveLength(3);
+    setSelectedKey("\nrun:1");
+    expect(byId()).toBeUndefined();
+    apply({ groups: [{ ...initial.groups[2], group: "p1" }] });
+    expect(byId()?.key).toBe("\nrun:2");
+    apply({ removes: [{ computer: "", key: "run:2" }] });
+    expect(byId()).toBeUndefined();
+    setSelectedKey(undefined);
+    dispose();
+  });
+});
+
+it("resolves duplicates only within a computer and project and drops old replacement keys", () => {
+  const { initial, row } = projectListFixture(4, 2);
+  const local = row(0), remote = { ...local, computer: "peer" };
+  const duplicate = { ...local, key: "run:1" };
+  apply({ ...initial, upserts: [duplicate, remote],
+    groups: [...initial.groups, { ...initial.groups[0], computer: "peer" }] });
+  setSelectedKey("\nrun:0");
+  const target = { host: "", id: "run_id:run-0", name: local.row.name, known: true };
+  const find = () => findTaskSession()(target);
+  expect(find()?.key).toBe("\nrun:0");
+  expect(findTaskSession()({ ...target, host: "peer" })?.key).toBe("peer\nrun:0");
+  expect(findTaskSession()({ ...target, host: null })).toBeUndefined();
+  expect(findTaskSession()({ ...target, id: "", known: false })).toBeUndefined();
+  expect(findTaskSession()({ ...target, id: "run_id:missing" })).toBeUndefined();
+  apply({ groups: [{ ...initial.groups[1], group: "p0" }] });
+  expect(find()).toBeUndefined();
+  apply({ replaces: [{ computer: "", rows: [local] }, { computer: "peer", rows: [] }] });
+  expect(find()?.key).toBe("\nrun:0");
+  expect(findTaskSession()({ ...target, host: "peer" })).toBeUndefined();
+  setSelectedKey(undefined);
+  expect(find()).toBeUndefined();
+});
+
+it("follows default changes for unassigned targets without moving explicitly assigned rows", () => {
+  apply({ replaces: [{ computer: "", rows: [] }] });
+  const { initial } = projectListFixture(4, 2);
+  apply({ ...initial, groups: initial.groups.slice(0, 2), grouping: { ...initial.grouping, default_project: "p0" } });
+  setSelectedKey("\nrun:0");
+  const ref = { host: "", id: "run_id:run-2", name: "", known: true };
+  expect(findTaskSession()(ref)?.key).toBe("\nrun:2");
+  expect(projectSessions()).toHaveLength(3);
+  apply({ grouping: { ...initial.grouping, default_project: "p1" } });
+  expect(projectSessions()).toHaveLength(1);
+  expect(findTaskSession()(ref)).toBeUndefined();
+  setSelectedKey("\nrun:1");
+  expect(projectSessions()).toHaveLength(3);
+  expect(findTaskSession()(ref)?.key).toBe("\nrun:2");
+  setSelectedKey(undefined);
 });
 
 it("tracks the first and last parent link and roster in a previously flat project", () => {

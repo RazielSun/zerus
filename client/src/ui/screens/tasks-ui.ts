@@ -1,4 +1,4 @@
-import type { Session } from "../sessions/types";
+import { taskSessionIdentity as sessionIdentity, type Session } from "../sessions/types";
 import { tr, trNoop } from "../../i18n";
 import { savedExecution, type SavedExecution } from "./task-execution";
 import { canonicalReviewUuid, quickStatus, readQuickReport, type QuickReport, type QuickStatus } from "./quick-review";
@@ -96,7 +96,7 @@ export function reviewNext(task: Task): string | undefined {
     default: return tr("Coordinator to triage");
   }
 }
-export const sessionIdentity = (s: Session) => s.launchId ? `launch_id:${s.launchId}` : s.runId ? `run_id:${s.runId}` : "";
+export { sessionIdentity };
 export const sessionLabel = (r: TaskRef) => {
   const label = r.name.split("/").slice(2).join("/") || r.name.split("/")[1] || r.name;
   return label ? label + (r.host ? ` @${r.host}` : "") : tr("Unassigned");
