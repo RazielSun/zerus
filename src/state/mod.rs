@@ -798,12 +798,10 @@ fn merge_listing_archives_inner(
             "project": parts.get(1), "tag": parts.get(2), "attached": 0, "clients": [],
             "created": record["created"], "state": if record["paused"].as_bool().unwrap_or(false) {"paused"} else {"stopped"},
             "resumable": true});
-        session.as_object_mut().unwrap().extend(
-            journal::listing_summary(&record, false, None, replies)
-                .as_object()
-                .unwrap()
-                .clone(),
-        );
+        let Value::Object(summary) = journal::listing_summary(&record, false, None, replies) else {
+            unreachable!("listing summaries are objects")
+        };
+        session.as_object_mut().unwrap().extend(summary);
         read_marks::enrich_listing(&mut session, &marks, journal::journal_name(&record), Ok(Some(Vec::new())));
         notifications::enrich(&mut session, notification_preferences.as_ref(), journal::journal_name(&record));
         keep_warm::enrich(&mut session, keep_warm_settings.as_ref(), &record);
