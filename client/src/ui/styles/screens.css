@@ -106,7 +106,7 @@
   .proj-guide { align-items: center; margin: 12px; flex-wrap: wrap; }
   .proj-swarm { display: grid; gap: 8px; padding: 10px 0 2px; border-top: 1px solid var(--z-color-divider); font-size: var(--fs-sm); overflow-wrap: anywhere; }
   .proj-swarm .catalog-actions > button { flex: 1; padding-inline: 5px; }
-  .proj-list { flex: 1; min-height: 0; overflow: auto; padding: 2px; }
+  .proj-list { flex: 1; min-height: 0; overflow: auto; padding-block: 2px; }
   .proj-list:empty { display: none; }
   .projects .catalog-sidebar > .catalog-empty { flex: 1; }
   .proj-pages { justify-content: space-between; font-size: var(--fs-xs); flex-wrap: wrap; }
@@ -139,7 +139,8 @@
     .proj-folders .proj-table th:nth-child(2) { width: 32%; }
   }
   @container management (width < 590px) {
-    .projects .catalog-sidebar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr) auto; }
+    .projects .catalog-sidebar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr) auto;
+      column-gap: calc(var(--list-scroll-space) + var(--header-gap)); }
     .projects .catalog-sidebar > :is(header, .catalog-search, .proj-list, .catalog-empty, .proj-pages) { grid-column: 1; }
     .proj-swarm { grid-column: 2; grid-row: 1 / -1; align-content: start; border: 0; padding: 0; }
   }
