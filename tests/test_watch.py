@@ -29,7 +29,11 @@ def steady(row):
 
 
 def spawn_watch(test, *args, executable=HGS, text=False):
+    # A Watch can start the certified listing worker just like an ordinary
+    # list. Let fixtures with lifetime custody wait for those helpers too.
+    custody = getattr(test, 'custody', None)
     child = subprocess.Popen([str(executable), *args, 'watch', '--json'], env=test.env,
+                             pass_fds=(custody.writer,) if custody is not None else (),
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=text)
     if worker := getattr(test, '_listing_worker', None):

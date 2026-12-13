@@ -91,7 +91,7 @@ class BusyProvider(responses.Provider):
             # actual file marker proves this native tool ran, not a simulated
             # Working screen or a fabricated hook.
             assert 'exec_command' in tools or 'exec' in tools, tools
-            item = dict(type='function_call', id='fc_busy', call_id='call_busy', name='exec_command',
+            item = dict(type='function_call', id='fc_busy', call_id='call_busy', namespace='functions', name='exec_command',
                         arguments=json.dumps(args), status='completed')
         else:
             item = dict(type='message', id='msg_busy', role='assistant', status='completed',
@@ -119,6 +119,11 @@ class NativeBusyCodex(codex.NativeCodexInput):
     test_literal_at_mentions_reach_the_model_once_without_file_completion = None
 
     def setUp(self):
+        # Inherited ordinary cases install per-test handlers, keep raw
+        # requests and coordinate their own server.release. Never replace
+        # methods on the shared BusyProvider class for those cases.
+        if getattr(codex.NativeCodexInput, self._testMethodName, None) is not None:
+            return super().setUp()
         self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), BusyProvider)
         self.server.raw_requests = []
         self.server.requests, self.server.called = [], False

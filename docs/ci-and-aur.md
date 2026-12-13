@@ -1034,16 +1034,17 @@ explicit Start OpenCode action with its allowlisted catalog. Each test stops its
 private service with `opencode service stop`; the suite then fails if any process
 carrying its private root outlived it.
 
-The macOS Claude matrix schedules its unchanged named unittest suites across two
-private Python workers under the same original 900-second wall end, including
-discovery, both starts, collection and a ten-second cleanup reserve. Each worker
+The macOS Claude matrix runs across two private Python workers with a shared
+1,200-second deadline. Linux Codex uses three workers with a shared 420-second
+deadline per terminal size and animation mode. Each deadline includes discovery,
+worker startup, collection and a ten-second cleanup reserve. Each worker
 gets short private HOME/XDG/TMP/state/config paths before importing fixtures and
 cannot write shared source bytecode. The workers read same-byte, mode-0500 copies
 of the already reviewed CLI and Claude image; neither caller binary is chmodded.
-Both workers must discover the same full ordered suite inventory before either
+All workers must discover the same full ordered suite inventory before any
 runs. Whole original suite subtrees keep every occurrence, including imported
 duplicate Clear coverage. Qualification requires the exact assigned START/END
-orders, zero failures/errors/skips, agreeing result artifacts, and both direct
+orders, zero failures/errors/skips, agreeing result artifacts, and all direct
 worker exits. Per-worker raw logs and `default.workers.json` retain this proof;
 only the validated aggregate uses `ZERUS_NATIVE_RESULT`.
 
