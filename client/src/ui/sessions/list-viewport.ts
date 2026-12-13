@@ -15,12 +15,31 @@ function firstVisible(layout: ListLayout, top: number) {
   return first;
 }
 
-/** Find the first surviving visible row and keep its location in the viewport. */
+/** Keep a visible neighbour in place. The first survivor may itself have
+ * moved to a distant rank, e.g. a child after its parent is archived. */
 export function anchoredTop(old: ListLayout, next: ListLayout, top: number, height: number) {
+  const change = next.total - old.total;
+  const low = Math.min(0, change), high = Math.max(0, change);
+  let nearest: number | undefined, fallback: number | undefined;
   for (let i = firstVisible(old, top); i < old.count && old.start(i) < top + height; i++) {
     const index = next.get(old.keyAt(i));
-    if (index !== undefined) return clamp(next, top + next.start(index) - old.start(i), height);
+    if (index === undefined) continue;
+    const shift = next.start(index) - old.start(i);
+    // For a pure insert or trim, the change above any row is between zero
+    // and the total size change. Allow one row for a simultaneous local edit.
+    const extra = Math.max(low - shift, shift - high, 0);
+    if (Math.abs(shift) < height) {
+      if (extra <= old.height(i)) return clamp(next, top + shift, height);
+      if (nearest === undefined || Math.abs(shift) < Math.abs(nearest)) nearest = shift;
+    } else {
+      // A bulk prepend or trim can move every neighbour by several screens.
+      // Only follow it if no local anchor survives. A distant reorder alone
+      // (e.g. the entire visible subtree moves away) keeps the old offset.
+      fallback ??= extra < height ? shift : 0;
+    }
   }
+  const shift = nearest ?? fallback;
+  if (shift !== undefined) return clamp(next, top + shift, height);
 }
 
 /** Fixed row heights already include summaries and children. Only walk the
