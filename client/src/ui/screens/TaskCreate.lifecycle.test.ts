@@ -8,11 +8,11 @@ import type { FormKind, FormSubmit } from "../../store/taskForms";
 import type { TaskEditorView } from "../../store/taskEditor";
 import type { TeamBar } from "../../store/teams";
 
-const f = vi.hoisted(() => ({ open: vi.fn(), files: vi.fn(), image: vi.fn(), edit: vi.fn(), submit: vi.fn(), notify: vi.fn(), inspector: vi.fn() }));
+const f = vi.hoisted(() => ({ open: vi.fn(), files: vi.fn(), image: vi.fn(), edit: vi.fn(), submit: vi.fn(), cancel: vi.fn(), notify: vi.fn(), inspector: vi.fn() }));
 const TEAM = "33333333-3333-4333-8333-333333333333";
 const OTHER = "22222222-2222-4222-8222-222222222222";
 vi.mock("../../bridge", async (original) => ({
-  ...await original<typeof import("../../bridge")>(), taskFormOpen: f.open, taskFormFiles: f.files, clipboardImage: f.image, taskFormEdit: f.edit, taskFormSubmit: f.submit,
+  ...await original<typeof import("../../bridge")>(), taskFormOpen: f.open, taskFormFiles: f.files, clipboardImage: f.image, taskFormEdit: f.edit, taskFormSubmit: f.submit, taskFormCancel: f.cancel,
 }));
 vi.mock("../../store/actions", () => ({ notify: f.notify }));
 vi.mock("../../store/ui", () => ({ selected: () => undefined }));
@@ -51,6 +51,7 @@ function mount() {
 }
 beforeEach(async () => {
   newCard.follow(); await tick();
+  f.cancel.mockReset();
   f.open.mockReset(); f.files.mockReset(); f.image.mockReset(); f.edit.mockReset(); f.submit.mockReset(); f.notify.mockReset(); f.inspector.mockClear(); setTeamTaskCreation(undefined);
 });
 afterEach(async () => {
@@ -58,6 +59,83 @@ afterEach(async () => {
   newCard.follow(); await tick(); setTeamTaskCreation(undefined); document.body.replaceChildren();
 });
 const enter = (host: HTMLElement) => host.querySelector("input.tk-newtitle")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+const cancelButton = (host: HTMLElement) => host.querySelector<HTMLButtonElement>(".tk-create-actions .ghost")!;
+
+it("Cancel clears a restored draft including the last edit and files before New task reopens", async () => {
+  const card = view(70, { description: "See [File #1]", manual: true, files: [
+    { name: "proof.txt", mime: "text/plain", path: "", bytes: 42, thumbnail: false, reference: "[File #1]" },
+  ] });
+  f.open.mockResolvedValueOnce(card);
+  f.edit.mockImplementationOnce((_kind, input) => new Promise(resolve => {
+    release = () => resolve({ ...card, ...input });
+  }));
+  f.cancel.mockResolvedValueOnce(view(70, { text: "", description: "", manual: false, rev: 3 }));
+  const host = mount(); await tick();
+  const title = host.querySelector<HTMLInputElement>(".tk-newtitle")!;
+  title.value = "Last change";
+  title.dispatchEvent(new Event("input", { bubbles: true }));
+  title.blur();
+  cancelButton(host).click(); await tick();
+  expect(f.cancel).not.toHaveBeenCalled();
+  expect(cancelButton(host).disabled).toBe(true);
+  release!(); release = undefined; await tick();
+  expect(f.cancel).toHaveBeenCalledExactlyOnceWith("new_card", 70, 2);
+  expect(host.querySelector(".tk-create")).toBeNull();
+  host.querySelector<HTMLButtonElement>(".tk-head .add")!.click(); await tick();
+  expect(host.querySelector<HTMLInputElement>(".tk-newtitle")!.value).toBe("");
+  expect(host.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("");
+  expect(host.querySelector<HTMLInputElement>(".tk-manual input")!.checked).toBe(false);
+  expect(host.querySelector(".cmp-attachments")!.textContent).toBe("");
+  expect(f.submit).not.toHaveBeenCalled();
+});
+
+it("Escape keeps the draft, a rejected Cancel stays visible, and retry resets the team", async () => {
+  f.open.mockResolvedValueOnce(view(71));
+  requestTeamTask(requestedTeam);
+  const host = mount(); await tick();
+  host.querySelector(".tk-newtitle")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  expect(host.querySelector(".tk-create")).toBeNull();
+  host.querySelector<HTMLButtonElement>(".tk-head .add")!.click(); await tick();
+  expect(host.querySelector("button.tk-team")?.textContent).toContain("Fixes");
+  expect(f.cancel).not.toHaveBeenCalled();
+  f.cancel.mockRejectedValueOnce("Draft changed");
+  cancelButton(host).click(); await tick();
+  expect(host.querySelector(".tk-create-error")?.textContent).toContain("Draft changed");
+  expect(host.querySelector<HTMLInputElement>(".tk-newtitle")!.value).toBe("Retained draft");
+  f.cancel.mockResolvedValueOnce(view(71, { text: "", rev: 2 }));
+  cancelButton(host).click(); await tick();
+  host.querySelector<HTMLButtonElement>(".tk-head .add")!.click(); await tick();
+  expect(host.querySelector("button.tk-team")?.textContent).toContain("No team");
+  expect(host.querySelector(".tk-create-error")).toBeNull();
+});
+
+it("finishes an explicit Cancel on the original card even if the pane closes during autosave", async () => {
+  f.open.mockResolvedValueOnce(view(73)).mockResolvedValueOnce(view(74, { text: "Other draft" }));
+  f.edit.mockImplementationOnce((_kind, input) => new Promise(resolve => {
+    release = () => resolve(view(73, input));
+  }));
+  f.cancel.mockResolvedValueOnce(view(73, { text: "", rev: 3 }));
+  const host = mount(); await tick();
+  newCard.edit("Changed", 7, 7);
+  cancelButton(host).click();
+  dispose!(); dispose = undefined;
+  const next = mount(); await tick();
+  release!(); release = undefined; await tick();
+  expect(f.cancel).toHaveBeenCalledExactlyOnceWith("new_card", 73, 2);
+  expect(next.querySelector<HTMLInputElement>(".tk-newtitle")!.value).toBe("Other draft");
+});
+
+it("only closes a reserved card and keeps its recovery action", async () => {
+  f.open.mockResolvedValueOnce(view(72, { recovery: true, read_only: true }));
+  const host = mount(); await tick();
+  expect(cancelButton(host).textContent).toBe("Close");
+  cancelButton(host).click(); await tick();
+  expect(host.querySelector(".tk-create")).toBeNull();
+  host.querySelector<HTMLButtonElement>(".tk-head .add")!.click(); await tick();
+  expect(host.querySelector(".tk-create-actions .primary")?.textContent).toBe("Recover task");
+  expect(f.cancel).not.toHaveBeenCalled();
+  expect(f.submit).not.toHaveBeenCalled();
+});
 
 it("selects the requested team through the production editor on a cold open", async () => {
   f.open.mockResolvedValueOnce(view(1)); f.submit.mockResolvedValueOnce(view(1, { text: "", created: "44444444-4444-4444-8444-444444444444" }));

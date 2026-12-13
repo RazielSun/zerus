@@ -414,14 +414,19 @@ pub enum FormFiles {
     },
 }
 
+fn reserved_card(draft: &StoredDraft) -> bool {
+    draft.sending
+        || draft.uncertain
+        || draft.form_state.contains_key("request")
+        || draft.form_state.contains_key("team_native_original")
+}
+
 fn editable_card(slot: &Slot, handle: u64, rev: u64) -> bool {
     slot.kind == Kind::NewCard
         && slot.handle == handle
         && slot.rev == rev
         && !slot.blocked
-        && !slot.stored.form_state.contains_key("request")
-        && !slot.stored.sending
-        && !slot.stored.uncertain
+        && !reserved_card(&slot.stored)
 }
 
 fn card_files(slot: &mut Slot, change: crate::task_editor::FileChange) -> Result<(), String> {
@@ -1088,6 +1093,48 @@ pub async fn task_form_submit(
     .await
     .map_err(|e| e.to_string())?
 }
+fn cancel_form(
+    slot: &mut Slot,
+    store: &DraftStore,
+    handle: u64,
+    rev: u64,
+) -> Result<Value, String> {
+    if slot.handle != handle || slot.rev != rev || slot.blocked {
+        return Err(CHANGED.into());
+    }
+    // A failed checkpoint can leave the durable request ahead of the view.
+    // Only an unsubmitted new card is disposable, never its recovery evidence.
+    if slot.kind == Kind::NewCard && (reserved_card(&slot.stored) || reserved_card(&slot.durable)) {
+        return Err("The reserved card was kept.".into());
+    }
+    let previous = slot.stored.clone();
+    let unsaved = slot.unsaved;
+    slot.stored.draft = Default::default();
+    slot.stored.sending = false;
+    slot.stored.uncertain = false;
+    slot.stored.position = 0;
+    slot.stored.anchor = 0;
+    if slot.kind == Kind::NewCard {
+        for key in ["schema", "description", "manual"] {
+            slot.stored.form_state.remove(key);
+        }
+    } else {
+        slot.stored.form_state.remove("initialized");
+    }
+    if let Err(error) = checkpoint(slot, store) {
+        // A later open must not retry a discard that the user saw fail.
+        slot.stored = previous;
+        slot.unsaved = unsaved;
+        return Err(error);
+    }
+    slot.preview = None;
+    slot.team = None;
+    slot.route = Route::default();
+    slot.rev += 1;
+    slot.error.clear();
+    Ok(view(slot, true))
+}
+
 #[tauri::command]
 pub async fn task_form_cancel(
     state: State<'_, TaskForms>,
@@ -1099,30 +1146,18 @@ pub async fn task_form_cancel(
     if crate::actions::blocked() {
         return Err(crate::screens::REPLAY_NEEDS_HGS.into());
     }
-    if kind != Kind::Title {
-        return Err("The reserved card was kept.".into());
-    }
     let editor = state.0.editors[kind.index()].clone();
     let permit = editor.lane.begin()?;
     let composers = composers.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _permit = permit;
         let mut guard = crate::composer::lock(&editor.slot);
-        let slot = guard
-            .as_mut()
-            .filter(|s| s.handle == handle && s.rev == rev && !s.blocked)
-            .ok_or(CHANGED)?;
-        slot.preview = None;
-        slot.stored.draft = Default::default();
-        slot.stored.sending = false;
-        slot.stored.uncertain = false;
-        slot.stored.position = 0;
-        slot.stored.anchor = 0;
-        slot.stored.form_state.remove("initialized");
-        checkpoint(slot, &composers.0.store)?;
-        slot.rev += 1;
-        slot.error.clear();
-        Ok(view(slot, true))
+        cancel_form(
+            guard.as_mut().ok_or(CHANGED)?,
+            &composers.0.store,
+            handle,
+            rev,
+        )
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1302,6 +1337,100 @@ mod tests {
         drop(store);
         drop(root);
     }
+    #[test]
+    fn cancel_new_card_clears_the_current_draft_across_reopen() {
+        let root = crate::composer::tests::dir("task-form-discard");
+        let store = crate::composer::tests::drafts(&root);
+        let forms = TaskForms::default();
+        let open = |project: &str| {
+            opened(
+                &forms,
+                &store,
+                Kind::NewCard,
+                project.into(),
+                String::new(),
+                |_, _| panic!(),
+            )
+            .unwrap()
+        };
+        let mut other = open("other");
+        edit(&mut other, "Keep this");
+        checkpoint(&mut other, &store).unwrap();
+        let mut card = open("example");
+        edit(&mut card, "Cancel this");
+        save_details(&mut card, "Proof".to_owned(), true);
+        card_files(
+            &mut card,
+            crate::task_editor::FileChange::Paste {
+                files: json!([{"name":"proof.txt","data_base64":"dGVzdA=="}]),
+                start: 5,
+                end: 5,
+            },
+        )
+        .unwrap();
+        checkpoint(&mut card, &store).unwrap();
+        let (handle, rev) = (card.handle, card.rev);
+        assert!(cancel_form(&mut card, &store, handle + 1, rev).is_err());
+        assert!(cancel_form(&mut card, &store, handle, rev - 1).is_err());
+        assert_eq!(open("example").stored, card.stored);
+        let answer = cancel_form(&mut card, &store, handle, rev).unwrap();
+        assert_eq!(answer["saved"], true);
+        assert_eq!(answer["rev"], rev + 1);
+        assert_eq!(answer["files"], json!([]));
+        assert_eq!(card.stored, StoredDraft::default());
+        assert_eq!(open("example").stored, StoredDraft::default());
+        assert_eq!(open("other").stored, other.stored);
+    }
+
+    #[test]
+    fn cancel_new_card_preserves_delivery_evidence_and_concurrent_edits() {
+        let root = crate::composer::tests::dir("task-form-discard-guards");
+        let store = crate::composer::tests::drafts(&root);
+        let forms = TaskForms::default();
+        let open = || {
+            opened(
+                &forms,
+                &store,
+                Kind::NewCard,
+                "example".into(),
+                String::new(),
+                |_, _| panic!(),
+            )
+            .unwrap()
+        };
+        let mut card = open();
+        edit(&mut card, "My draft");
+        checkpoint(&mut card, &store).unwrap();
+        let (handle, rev) = (card.handle, card.rev);
+        let original = card.stored.clone();
+        for flag in ["sending", "uncertain", "request", "team_native_original"] {
+            let mut held = original.clone();
+            match flag {
+                "sending" => held.sending = true,
+                "uncertain" => held.uncertain = true,
+                _ => {
+                    held.form_state
+                        .insert(flag.into(), json!({"request_id": ID}));
+                }
+            }
+            card.stored = held.clone();
+            assert!(cancel_form(&mut card, &store, handle, rev).is_err());
+            assert_eq!(card.stored, held);
+            card.stored = original.clone();
+            card.durable = held;
+            assert!(cancel_form(&mut card, &store, handle, rev).is_err());
+            card.durable = original.clone();
+        }
+        let mut newer = open();
+        edit(&mut newer, "Updated elsewhere");
+        checkpoint(&mut newer, &store).unwrap();
+        assert!(cancel_form(&mut card, &store, handle, rev).is_err());
+        assert!(card.blocked);
+        assert!(!card.unsaved);
+        assert_eq!(card.stored, original);
+        assert_eq!(open().stored, newer.stored);
+    }
+
     #[test]
     fn new_card_keeps_description_review_and_files_through_recovery() {
         let root = crate::composer::tests::dir("task-form-rich");

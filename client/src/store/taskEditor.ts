@@ -87,12 +87,18 @@ export function createTaskEditor<M extends string = TaskEditorMode>(port: TaskEd
     setView((v) => v ? { ...v, ...details, text, position, anchor, rev: v.rev + 1, saved: false } : v); dirty = true;
     clearTimeout(timer); timer = setTimeout(() => { void flush().catch(() => {}); }, 250);
   };
-  const run = (call: (v: TaskEditorView<M>) => Promise<TaskEditorView<M>>): Promise<boolean> => {
+  const run = (call: (v: TaskEditorView<M>) => Promise<TaskEditorView<M>>, discard?: TaskEditorView<M>): Promise<boolean> => {
     if (locked()) return Promise.resolve(false);
     const mine = generation; setBusy(true);
     operation = (async () => {
       try {
-        await flush(); const current = view(); if (!current || mine !== generation) return false;
+        await flush();
+        const current = view();
+        // follow() waits for this operation. Finish an explicit discard of
+        // the exact draft even when the form unmounts during its final save.
+        if (!current || (discard
+          ? current.handle !== discard.handle || current.rev !== discard.rev
+          : mine !== generation)) return false;
         const answer = await call(current);
         if (mine !== generation) { if (answer.error) report(answer.error); return false; }
         accept(answer); dirty = !!answer.unsaved; return answer.saved;
@@ -139,7 +145,8 @@ export function createTaskEditor<M extends string = TaskEditorMode>(port: TaskEd
         return port.files!(v.handle, v.rev, { kind: "paste", files: payload, start: start ?? at, end: end ?? at });
       });
     },
-    discard: () => run((v) => port.discard ? port.discard(v.handle, v.rev) : Promise.reject(new Error("This draft cannot be discarded here."))),
+    discard: () => run((v) => port.discard ? port.discard(v.handle, v.rev) : Promise.reject(new Error("This draft cannot be discarded here.")),
+      view()?.mode === "new_card" ? view() : undefined),
     release: (handle: number, record: TaskRecoveryRecord) => run((v) => v.handle === handle && port.release ? port.release(v.handle, v.rev, record) : Promise.reject(new Error("The pending message changed; refresh this task."))),
     submit: (recover = false, delivery?: TaskMessageDelivery) => run((v) => delivery && !recover ? port.submit(v.handle, v.rev, false, delivery) : port.submit(v.handle, v.rev, recover)),
   };
