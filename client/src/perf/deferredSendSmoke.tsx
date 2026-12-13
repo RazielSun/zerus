@@ -11,7 +11,7 @@ import { render } from "solid-js/web";
 import { applyBatch, toSession } from "../store/catalog";
 import { setSelectedKey } from "../store/ui";
 import type { VoiceShown } from "../store/voice";
-import { emptyBatch, type ComposerView } from "../types";
+import { emptyBatch, emptyUsage, type ComposerView } from "../types";
 import { applySkin, skin } from "../skin/runtime";
 import "../ui/styles/base.css";
 import "../ui/styles/app.css";
@@ -52,6 +52,10 @@ Object.assign(window, { __TAURI_INTERNALS__: {
   transformCallback: () => 1,
   invoke: async (command: string, args: { events?: typeof voiceEvents; input?: { kind: string } }) => {
     if (command === "composer_open") return view;
+    if (command === "session_usage") return {
+      ...emptyUsage(row.agent), status: "ok", checked_at: Date.now() / 1000,
+      windows: [{ id: "session", label: "Session", used: 100, minutes: 300, resets_at: Date.now() / 1000 + 300 }],
+    };
     if (command === "voice_support" || command === "voice_video") return { available: true };
     if (command === "voice_open") { voiceEvents = args.events; voiceEvents?.onmessage({ kind: "shown", shown: idleVoice }); }
     if (command === "voice_input" && args.input?.kind === "press") voiceEvents?.onmessage({ kind: "shown",
@@ -64,6 +68,8 @@ const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => req
 
 async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void): Promise<string[]> {
   const failures: string[] = [];
+  // Give the upward-opening popovers the space normally occupied by Activity.
+  root.style.paddingTop = "300px";
   const draft: ComposerView = {
     ...view, rev: 2, uncertain: false, delivery_pending: false, status: "", status_error: false, can_send: true,
     cache: { visible: true, tone: "success", label: "Cache ~46m", short_label: "~46m" },
@@ -209,6 +215,44 @@ async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void)
     const after = record.getBoundingClientRect();
     check(record === q(".rec-slot.warn") && record.textContent === "Voice notice"
       && before.x === after.x && before.y === after.y && before.width === after.width, "recording notice replaces the record button in place");
+  }
+  if (!captureNotice) {
+    // A provider error used to be cut off after Mark as read in the scrolling tools.
+    const { activity } = await import("../store/session");
+    const { refreshSessionUsage } = await import("../store/sessionUsage");
+    const id = toSession("", key, row).key;
+    activity.follow({ id, computer: "", key, name: row.name, runId: row.run_id, conversationId: row.conversation_id });
+    applyBatch({ ...emptyBatch(), upserts: [{ computer: "", key, row: {
+      ...row, status: "error", caption: "Provider error", unread: true,
+    } }] });
+    activity.applyActivity([{ computer: "", key, kind: "state", payload: { rev: 1, value: {
+      run_id: row.run_id, conversation_id: row.conversation_id, phase: "error",
+      provider_error: { error_kind: "quota", detail: "Example quota exceeded" },
+    } } }]);
+    await refreshSessionUsage();
+    apply({ ...draft, rev: 32 });
+    for (const width of [799, 552, 452, 360]) {
+      root.style.width = `${width}px`;
+      await frame();
+      const bounds = q(".cmp-status-row").getBoundingClientRect();
+      const grip = q(".cmp-resize").getBoundingClientRect();
+      const buttons = [...root.querySelectorAll<HTMLButtonElement>(".cmp-metrics button.tchip")];
+      check(buttons.length === 4 && !q('.composer [aria-label="Mark as read"]')
+        && buttons[0].textContent === "Details" && buttons[1].getAttribute("aria-label") === "Usage 100%", `provider error and quota beside cache at ${width}`);
+      for (const button of buttons) {
+        const rect = button.getBoundingClientRect();
+        check(rect.left >= bounds.left && rect.right <= bounds.right && rect.top >= bounds.top && rect.bottom <= bounds.bottom
+          && (rect.left >= grip.right || rect.top >= grip.bottom) && button.scrollWidth <= button.clientWidth,
+          `${button.textContent} fits clear of the grip at ${width}`);
+      }
+      const recovery = q<HTMLButtonElement>('.cmp-metrics button[aria-label^="Provider error"]');
+      recovery?.click();
+      await frame();
+      const pop = q(".recovery-pop");
+      check(pop?.textContent?.includes("Example quota exceeded") === true && pop.getBoundingClientRect().top >= 0
+        && pop.getBoundingClientRect().bottom < recovery.getBoundingClientRect().top, `provider details at ${width}`);
+      pop?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    }
   }
   return failures;
 }

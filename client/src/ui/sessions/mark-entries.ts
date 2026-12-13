@@ -4,7 +4,7 @@ import { markAllRead, markNeedsAttention, markRead, markReadUnavailable, unreadR
 import { catalog, computerConnected, computerFresh } from "../../store/catalog";
 import { groupOf } from "../../store/organization";
 import { needsAttention, selected, selectedKey, setReadSelectionKey, type MenuEntry } from "../../store/ui";
-import { visibleUnreadReply, type AttentionFacts } from "../../store/attention";
+import { visibleUnreadReply } from "../../store/attention";
 import { snapshotOf, type ActionRow } from "./actions-ui";
 import type { Session } from "./types";
 import { trNoop, tr } from "../../i18n";
@@ -15,14 +15,8 @@ import { trNoop, tr } from "../../i18n";
 export const NEW_REPLY = "A new reply or question arrived. Open the menu again to mark it as read.";
 export const REVIEW_HINT = trNoop("Keep a reminder to review this session later");
 export const MARK_ALL_HINT = trNoop("Mark current replies across all machines as read, including hidden sessions. Pending approvals, questions and errors stay highlighted. Sessions you marked as needing attention keep their reply unread.");
-const CHIP_REVIEW = trNoop("Marked for later. Mark as read to clear this reminder.");
-const CHIP_READ = trNoop("Mark this session's current notification as read. This does not answer a pending question.");
-
-/** The Mark read chip of the composer toolbar (phase 4 places it): active for a live row that needs attention. */
-export function markReadChip(s: AttentionFacts, online: boolean): { active: boolean; detail: string } {
-  const active = s.state !== "archived" && needsAttention(s, online);
-  return { active, detail: tr(s.reviewLater ? CHIP_REVIEW : CHIP_READ) };
-}
+const CLEAR_REVIEW_HINT = trNoop("Marked for later. Mark as read to clear this reminder.");
+const READ_HINT = trNoop("Mark this session's current notification as read. This does not answer a pending question.");
 
 /** Mark as read, with Qt's refusal notice. The open row stays listed until another selection (SessionsWindow.cpp:5432). */
 export function runMarkRead(row: ActionRow): boolean {
@@ -47,8 +41,8 @@ export function runMarkNeedsAttention(row: ActionRow): boolean {
 export function markEntry(s: Session): Extract<MenuEntry, { label: string }> | undefined {
   if (s.state === "archived") return undefined;
   const row = snapshotOf(s);
-  return markReadChip(s, computerFresh(s.computer)).active
-    ? { label: tr("Mark as read"), icon: "check-check", action: () => { runMarkRead(row); } }
+  return needsAttention(s, computerFresh(s.computer))
+    ? { label: tr("Mark as read"), icon: "check-check", hint: tr(s.reviewLater ? CLEAR_REVIEW_HINT : READ_HINT), action: () => { runMarkRead(row); } }
     : { label: tr("Mark needs attention"), icon: "bell", hint: tr(REVIEW_HINT), action: () => { runMarkNeedsAttention(row); } };
 }
 

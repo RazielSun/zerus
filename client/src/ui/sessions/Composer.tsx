@@ -12,14 +12,12 @@ import { CHECKING_SESSION, composer } from "../../store/composer";
 import { activity } from "../../store/session";
 import { suggestions, suggestedInput } from "../../store/suggestions";
 import { contentScale, selected } from "../../store/ui";
-import { computerFresh, computerOffline } from "../../store/catalog";
+import { computerOffline } from "../../store/catalog";
 import { detailsFor, followedFor } from "../../store/actions";
 import { onCommand, platform } from "../../store/shortcuts";
 import { clipboardFiles, clipboardImage } from "../../bridge";
 import { pasteClipboardImage, pasteNative, pasteRoute, samePaste, type PasteBinding } from "./paste-files";
 import { actionEntries } from "./ActionDialogs";
-import { snapshotOf } from "./actions-ui";
-import { markReadChip, runMarkRead } from "./mark-entries";
 import { ModelSettingsButton } from "./ModelSettings";
 import { DeliveryHistoryHint, hasDeliveryHistoryHint } from "./DeliveryHistoryHint";
 import { QueuePanel } from "./QueuePanel";
@@ -156,7 +154,6 @@ export function Composer() {
         flag("speech/video_mode"), flag("speech/preview_before_send")]) } : undefined);
   });
   const act = createMemo(() => actionEntries(s(), details()));
-  const mark = createMemo(() => markReadChip(s(), computerFresh(s().computer)));
   const liveState = createMemo(() => {
     const row = s(), state = activity.currentSummary();
     return activity.target()?.id === row.key && row.runId && row.conversationId
@@ -310,9 +307,20 @@ export function Composer() {
     // Composer chords go through the window router (store/shortcuts.ts) while the focus is in the field.
     const stops = [onCommand("message.send", () => { void composer.send(); }, () => editor)];
     if (root.clientWidth) setWidth(root.clientWidth);
-    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => setWidth(root.clientWidth));
+    // Crossing a breakpoint can also change the composer's height. Apply it
+    // outside the observer's delivery cycle and coalesce drag updates.
+    let resizeFrame: number | undefined;
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
+      if (resizeFrame !== undefined || root.clientWidth === width()) return;
+      resizeFrame = requestAnimationFrame(() => { resizeFrame = undefined; setWidth(root.clientWidth); });
+    });
     observer?.observe(root);
-    onCleanup(() => { for (const stop of stops) stop(); observer?.disconnect(); void composer.flush(); });
+    onCleanup(() => {
+      for (const stop of stops) stop();
+      observer?.disconnect();
+      if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame);
+      void composer.flush();
+    });
   });
   createEffect(() => {
     if (!composer.pushEnabled()) return;
@@ -398,7 +406,11 @@ export function Composer() {
         </div>
         <ResizeHandle hidden={!input()} />
         <div class="cmp-metrics">
-          <Show when={!child() && v()}><CacheChip compact={false} /></Show>
+          <Show when={!child()}>
+            <RecoveryChip session={s()} compact={compact()} statusLabel={draftStatus() ? undefined : liveCaption()} />
+            <UsageLimitChip session={s()} compact={compact()} />
+            <Show when={v()}><CacheChip compact={false} /></Show>
+          </Show>
           <SessionUsageChip />
         </div>
       </div>
@@ -430,21 +442,8 @@ export function Composer() {
             <button type="button" class="tchip icon" title={jumpCaption()} aria-label={jumpCaption()}
               onClick={(e) => { if (document.activeElement === e.currentTarget) moveFocusOff(focusTranscript, editor); jumpToLatest(); }}><Icon name="chevrons-down" size={14} /></button>
           </Show>
-          <Show when={!child() && mark().active}>
-            <button type="button" class="tchip accent" classList={{ icon: compact() }} title={mark().detail} aria-label={tr("Mark as read")}
-              onClick={(e) => {
-                if (document.activeElement === e.currentTarget) moveFocusOff(focusTranscript, editor);
-                runMarkRead(snapshotOf(s()));
-              }}>
-              <Icon name="check-check" size={13} /><Show when={!compact()}>{tr("Mark as read")}</Show>
-            </button>
-          </Show>
           <Show when={!child() && v()?.cancel_send}>
             <button type="button" class="tchip link" disabled={v()?.cancel_locked} title={v()?.cancel_locked ? CANCEL_LOCKED() : CANCEL_SEND()} onClick={() => { void composer.cancelSend(); editor.focus(); }}>{tr("Cancel send")}</button>
-          </Show>
-          <Show when={!child()}>
-            <RecoveryChip session={s()} compact={compact()} />
-            <UsageLimitChip session={s()} compact={compact()} />
           </Show>
         </div>
         <div class="cmp-actions" hidden={!input()}>
