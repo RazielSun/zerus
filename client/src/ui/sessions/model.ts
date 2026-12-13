@@ -358,9 +358,22 @@ const sections = createMemo(() => {
     const project = { ...input, grouping: { ...scope.grouping, headers: [header] }, forceHeader: true };
     const section = createMemo(() => {
       const view = flat();
-      return view ? flatSection(view, project) : listSection(() => {
+      if (view) return flatSection(view, project);
+      // A new catalog page can change parent resolution in any project.
+      // Recheck the links, preserving the tree when their targets agree.
+      const linked = createMemo(() => members()?.filter(row => !!row.parent) ?? []);
+      const targets = createMemo(() => {
+        const keys = new Map<string, string>();
+        for (const row of linked()) {
+          const key = parentKeyOf()(row);
+          if (key) keys.set(row.key, key);
+        }
+        return keys;
+      }, undefined, { equals: sameEntries });
+      return listSection(() => {
         const rows = members();
-        return rows ? groupRows({ ...project, members: new Map([[header.id, rows]]), parentKey: parentKeyOf() }) : [];
+        return rows ? groupRows({ ...project, members: new Map([[header.id, rows]]),
+          parentKey: row => targets().get(row.key) }) : [];
       });
     });
     return { id: header.id, parts: () => section().parts(), summary: () => section().summary() };
@@ -456,7 +469,7 @@ export const shownSummary = createMemo(() => summaryParts()());
 
 // A project filter selects existing totals. Its own picker still counts every
 // project, while the two other pickers follow the project selection.
-function sameCounts(a: Map<string, number>, b: Map<string, number>) {
+function sameEntries<T>(a: Map<string, T>, b: Map<string, T>) {
   if (a.size !== b.size) return false;
   for (const [key, count] of a) if (b.get(key) !== count) return false;
   return true;
@@ -475,7 +488,7 @@ function choiceBlocks(id: string, rows: readonly Session[]) {
     }, undefined, {
       // A heartbeat rarely changes a choice. Leave the other blocks and
       // the chooser totals alone when this block still counts the same.
-      equals: (a, b) => sameCounts(a.machine, b.machine) && sameCounts(a.project, b.project) && sameCounts(a.account, b.account),
+      equals: (a, b) => sameEntries(a.machine, b.machine) && sameEntries(a.project, b.project) && sameEntries(a.account, b.account),
     }));
   }
   return parts;

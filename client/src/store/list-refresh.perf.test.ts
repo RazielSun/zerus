@@ -491,3 +491,35 @@ it("recounts the last project across removal and reinsertion beyond a full group
   apply({ upserts: [row(64)] });
   check(130, 1);
 });
+
+it("retains a linked project across other pages but rechecks late and replaced parents", () => {
+  const { initial, row } = projectListFixture(6, 2);
+  const lead = row(0), last = row(4);
+  const parent = { machine: "box", name: lead.row.name, session_id: "lead", run_id: "run-0",
+    conversation_id: "conv-0", state: "running" };
+  const child = { ...last, row: { ...last.row, parent } };
+  const identified = { ...lead, row: { ...lead.row, session_id: "lead" } };
+  const machine = (id: string) => [{ computer: "", machine: machineMeta("host", {}, { machine_id: id }) }];
+  const card = () => listRows().find(r => r.type === "card" && r.id === "\nrun:4");
+  apply({ replaces: [{ computer: "", rows: [] }] });
+  apply({ ...initial, machines: machine("box"), upserts: [child, identified] });
+  const first = card();
+  expect(first).toMatchObject({ parentKey: "\nrun:0", depth: 1 });
+  apply({ upserts: [row(7)], groups: [{ computer: "", key: "run:7", group: "p1", rank: 4096 }] });
+  expect(card()).toBe(first);
+  // A later matching identity on the same machine wins even in another project.
+  const other = row(9);
+  apply({ upserts: [{ ...other, row: { ...other.row, session_id: "lead" } }],
+    groups: [{ computer: "", key: "run:9", group: "p1", rank: 5120 }] });
+  expect(card()).toMatchObject({ fromParent: { key: "\nrun:9" } });
+  apply({ removes: [{ computer: "", key: "run:9" }] });
+  expect(card()).toMatchObject({ parentKey: "\nrun:0", depth: 1 });
+  apply({ machines: machine("another") });
+  expect(card()).toMatchObject({ fromParent: { key: undefined } });
+  apply({ machines: machine("box") });
+  expect(card()).toMatchObject({ parentKey: "\nrun:0" });
+  apply({ upserts: [{ ...child, row: { ...child.row, parent: { ...parent, session_id: "future" } } }] });
+  expect(card()).toMatchObject({ fromParent: { key: undefined } });
+  apply({ upserts: [{ ...identified, row: { ...identified.row, session_id: "future" } }] });
+  expect(card()).toMatchObject({ parentKey: "\nrun:0" });
+});
