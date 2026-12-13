@@ -51,8 +51,3 @@ export function MachinesStatus(props: { mode: () => BridgeMode | "starting" }) {
     </Show>
   </Show>;
 }
-
-/** Configuration is captured by the service process; this notice has no effect action. */
-export function PeerConfigurationNotice() {
-  return <Show when={desktopService.enabled()}><p class="muted">{tr("Restart the background service after changing HGS_PEERS. Existing sessions keep running.")}</p></Show>;
-}

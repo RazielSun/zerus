@@ -1,3 +1,4 @@
+import { ResizeHandle } from "../components/ResizeHandle";
 import { sessionTitle } from "../../store/rename";
 import { TextInput } from "../lib/TextField";
 import { ListingIssues } from "./ListingIssues";
@@ -43,7 +44,7 @@ import {
   now, selectedKey, setSelectedKey, setExpandedChildren, expandedChildren,
   setCompactRows, compactRows, expandCompactRows, stateFilter, setStateFilter, search, setSearch, stripMode, setStripMode,
   setMenu, visibleMenu, machineFilter, setMachineFilter, projectFilter, setProjectFilter, accountFilterSet, setAccountFilter, folderFilter, setFolderFilter, setPage,
-  multi, peek, setPeek, setSubagentOpen, sessionsWidth, setSessionsWidth, commitSessionsWidth, menu, subagentOpen,
+  multi, peek, setPeek, setSubagentOpen, sessionsWidth, menu, subagentOpen,
   revealing, setRevealing, setDetailTab, showLatestActivity,
   type StateFilter, type MenuEntry,
 } from "../../store/ui";
@@ -901,28 +902,6 @@ export function SessionList() {
     </section>
   );
 }
-
-/** QSplitter handle: 8 px, transparent; drag sets the docked width (min 270). Accounts shares it, so both lists keep one width. */
-export function ResizeHandle() {
-  const [dragging, setDragging] = createSignal(false);
-  const down = (e: PointerEvent) => {
-    const el = e.currentTarget as HTMLElement;
-    el.setPointerCapture(e.pointerId);
-    const startX = e.clientX, startW = sessionsWidth();
-    const right = !!el.closest(".layout-right");
-    setDragging(true);
-    const move = (m: PointerEvent) => {
-      const dx = (m.clientX - startX) * (right ? -1 : 1);
-      setSessionsWidth(Math.round(Math.max(270, Math.min(innerWidth - 56 - 520, startW + dx))));
-    };
-    const up = () => { commitSessionsWidth(); setDragging(false); el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up); el.removeEventListener("pointercancel", up); };
-    el.addEventListener("pointermove", move);
-    el.addEventListener("pointerup", up);
-    el.addEventListener("pointercancel", up);
-  };
-  return <div class="sp-resize" classList={{ dragging: dragging() }} tabindex="-1" role="separator" aria-orientation="vertical" aria-label={tr("Session list width")} onPointerDown={down}><i /></div>;
-}
-
 
 // --- Organising by drag (SessionList.cpp placement/dropEvent) ---------------
 

@@ -52,7 +52,7 @@
     .mach-editor .mach-form-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
     .mach-form-row > span:empty { display: none; }
   }
-  @media (max-width: 570px) { .mach-summary { display: none; } }
+  @container management (width < 590px) { .mach-summary { display: none; } }
   .mach-retry { display: flex; flex-direction: column; gap: 6px; }
   .mach-retry-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: var(--fs-sm); min-height: 28px; }
   .mach-retry-state { color: var(--z-color-text); font-weight: 500; }
@@ -64,20 +64,11 @@
   .mach-effective { padding: 8px 10px; border-radius: var(--z-radius-md); background: var(--z-color-tile); border: 1px solid var(--z-color-card-border); font-size: var(--fs-sm); line-height: 1.5; color: var(--z-color-text-2); }
   .mach-log { margin: 0; padding: 10px 12px; max-height: 200px; overflow: auto; border-radius: var(--z-radius-md); background: var(--z-color-terminal-bg); color: var(--z-color-terminal-fg); font-family: var(--z-font-mono); font-size: var(--fs-xs); white-space: pre-wrap; }
   .mach-phones { margin-top: 14px; padding-top: 6px; border-top: 1px solid var(--z-color-divider); }
-  .catalog-actions .btn[aria-pressed=true] { border-color: var(--z-color-accent); color: var(--z-color-accent); }
-  .cd-preview { padding: 6px 0 12px; }
-  .cd-swatches { display: grid; grid-template-columns: repeat(6, 34px); gap: 8px; margin-bottom: 10px; }
-  .cd-swatch { aspect-ratio: 1; border-radius: var(--z-radius-md); background: var(--sw); border: 2px solid transparent; transition: scale var(--z-motion-fast) var(--ease); }
-  .cd-swatch:hover { scale: 1.06; }
-  .cd-swatch.on { border-color: var(--z-color-text); }
-  .cd-more { position: relative; overflow: hidden; align-self: flex-start; }
-  .cd-more input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 
   /* Accounts (owner request): the Sessions list's pane on the left, whose header,
      filter and count stay put while only the cards scroll; the detail is its own
      scrolling pane, styled like Activity's. */
-  .acct-page { flex: 1; min-width: 0; min-height: 0; display: flex; }
-  .acct-pane { width: var(--pane-w); max-width: 100%; flex: none; position: relative; display: flex; flex-direction: column; min-height: 0; background: var(--z-color-pane); border-right: 1px solid var(--z-color-divider); container: accounts-pane / inline-size; }
+  .acct-pane { container-name: accounts-pane; }
   .acct-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 12px 12px 0; }
   .acct-toolbar { --acct-control-size: calc(28px * var(--z-density-scale, 1)); flex: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; position: relative; z-index: 1; border-bottom: 1px solid var(--z-color-divider); }
   .acct-head { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }

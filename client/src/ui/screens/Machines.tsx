@@ -1,3 +1,4 @@
+import { CatalogSidebar } from "../components/CatalogSidebar";
 import { CatalogSearch } from "../components/CatalogSearch";
 import { TextInput } from "../lib/TextField";
 import { Index, Show, Suspense, createEffect, createMemo, createSignal, lazy, on, type JSX } from "solid-js";
@@ -13,7 +14,6 @@ import { machineEditor as editor, NEW_MACHINE } from "../../store/machineEditor"
 import { tr, trNoop } from "../../i18n";
 import type { MachineMeta, MachineRow } from "../../types";
 import { catalog } from "../../store/catalog";
-import { PeerConfigurationNotice } from "../components/MachinesStatus";
 import { machineCards, machinesPage, requestedMachine, resolveMachine, setRequestedMachine, testConnection } from "../../store/machines";
 import { setAccountMachine } from "../../store/accounts";
 import { connectionOf, osOf } from "../../store/overview";
@@ -277,7 +277,7 @@ export function MachinesScreen() {
   }));
   return (
     <div class="catalog-layout mach-page">
-      <aside class="catalog-sidebar">
+      <CatalogSidebar class="catalog-list-pane">
         <header class="mach-head">
           <h1>{tr("Machines")}</h1>
           <button class="icon-btn" title={tr("Refresh machines")} aria-label={tr("Refresh machines")} disabled={busy()} onClick={() => editor.choose(selected(), true)}>
@@ -291,7 +291,6 @@ export function MachinesScreen() {
         <CatalogSearch label={tr("Search machines")} value={query()} onChange={setQuery}
           openFirst={() => openCard(list.querySelector<HTMLButtonElement>(".mach-card") ?? undefined)} />
         <p class="muted mach-summary">{summary({ console: local().console, live: ["live", "polled"].includes(catalog.computers[""]?.status ?? "") }, peers().map((p) => p.state))}</p>
-        <PeerConfigurationNotice />
         <Show when={view().error}>{(error) => <Status kind="error"><Lines text={error()} /></Status>}</Show>
         <div class="mach-list" ref={list} onKeyDown={listKeys} role="list" aria-label={tr("Machines")}>
           <Show when={matches(local().name)}><div role="listitem"><MachineCard selection={LOCAL} alias={local().name} line={local().line} tile={connectionOf(catalog.computers[""]?.status).tile} meta={machineCards[""]} showMeta={!local().console} offline={false} /></div></Show>
@@ -311,7 +310,7 @@ export function MachinesScreen() {
         <Show when={!matches(local().name) && !filtered().length && !editor.isNew()}>
           <p class="catalog-empty" role="status">{tr("No matching machines")}</p>
         </Show>
-      </aside>
+      </CatalogSidebar>
       <main class="catalog-detail" ref={detail}>
         <Editor local={local()} peers={peers()} />
       </main>

@@ -1,3 +1,4 @@
+import { CatalogSidebar } from "../components/CatalogSidebar";
 import { CatalogSearch } from "../components/CatalogSearch";
 import { TextInput } from "../lib/TextField";
 import { ProjectLabel } from "../components/ProjectLabel";
@@ -342,7 +343,7 @@ export function ProjectsScreen() {
 
   return (
     <div class="catalog-layout projects">
-      <aside class="catalog-sidebar">
+      <CatalogSidebar class="catalog-list-pane">
         <header>
           <h1>{tr("Projects")}</h1>
           <span class="grow" />
@@ -390,7 +391,7 @@ export function ProjectsScreen() {
           <span class="muted" classList={{ danger: view().status_error }}>{legacyProjectStatus(view().status)}</span>
           <Show when={editHint()}>{(reason) => <span id="project-edit-readiness" class="muted" role="status" title={reason()}>{reason()}</span>}</Show>
         </div>
-      </aside>
+      </CatalogSidebar>
 
       <main class="catalog-detail" ref={detail}>
         <Show when={view().notice}>{(notice) => (

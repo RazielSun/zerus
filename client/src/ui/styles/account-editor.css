@@ -13,15 +13,6 @@
   .am-modes input:focus-visible + span { outline: 2px solid var(--z-color-accent); }
   .am-palette, .am-picker { display: flex; flex-direction: column; height: clamp(238px, 39vh, 286px); }
   .am-style.am-inactive { visibility: hidden; }
-  .am-color { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
-  .am-color b { font-size: var(--fs-sm); }
-  .am-color .btn[aria-pressed=true] { color: var(--z-color-accent); background: var(--z-color-accent-bg); }
-  .am-color .cd-more { align-self: center; }
-  .am-color .cd-more:focus-within { outline: 2px solid var(--z-color-accent); }
-  .am-color .field { width: 94px; height: 28px; }
-  .am-dialog .cd-swatches { grid-template-columns: repeat(6, minmax(0, 1fr)); flex: 1; align-content: space-evenly; gap: 6px; margin: 0; justify-items: center; }
-  .am-dialog .cd-swatch { width: min(100%, clamp(36px, 5.5vh, 44px)); display: grid; place-items: center; border-radius: 50%; min-width: 0; }
-  .am-dialog .cd-swatch[aria-checked=true] { outline: 1px solid var(--sw); outline-offset: 2px; }
   .am-picker { border: 1px solid var(--z-color-border); background: var(--z-color-field); border-radius: var(--z-radius-lg); overflow: hidden; }
   .am-search { display: flex; position: relative; align-items: center; }
   .am-search > svg { position: absolute; left: 12px; color: var(--z-color-muted); pointer-events: none; }
