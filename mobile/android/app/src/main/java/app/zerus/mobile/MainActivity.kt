@@ -928,7 +928,7 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
     val target = session.target
     val raw = model.activity
     val archived = target.archiveId.isNotBlank()
-    val events = if (model.demo) Demo.events else VoiceHistory.merge(target, model.conversationEvents, model.speech.outgoing)
+    val events = if (model.demo) model.conversationEvents else VoiceHistory.merge(target, model.conversationEvents, model.speech.outgoing)
     LaunchedEffect(target, model.speech.ready) { if (!model.demo && model.speech.ready) model.speech.refreshProfiles() }
     LaunchedEffect(target, model.conversationEvents, model.speech.ready, model.activityVerified) {
         if (!model.demo && model.activityVerified) model.speech.observe(target, model.conversationEvents)

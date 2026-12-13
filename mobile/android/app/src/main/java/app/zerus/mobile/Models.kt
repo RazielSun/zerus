@@ -120,9 +120,9 @@ object Demo {
         "example-2" -> listOf(
             Event("release-1", "You", "Prepare release notes for the mobile update.", "09:10"),
             Event("release-2", session.agent, session.preview, "09:12"))
-        else -> events
+        else -> migrationEvents
     }
-    val events = listOf(Event("1", "You", "Review the API migration and call out any compatibility risks.", "10:42"),
+    private val migrationEvents = listOf(Event("1", "You", "Review the API migration and call out any compatibility risks.", "10:42"),
         Event("2", "Codex", "I found two clients using the previous endpoint. I can keep a compatibility route while the new API rolls out.", "10:43"),
         Event("3", "Codex", "Should I keep the previous endpoint available during migration?", "10:44"))
 }
