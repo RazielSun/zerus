@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyUsage, type SessionUsageRef, type Usage } from "../types";
 const bridge = vi.hoisted(() => ({ sessionUsage: vi.fn(), onSessionUsage: vi.fn() }));
 vi.mock("../bridge", () => bridge);
-import { followSessionUsage, refreshSessionUsage, sessionUsage, startSessionUsage, stopSessionUsage } from "./sessionUsage";
+import { followSessionUsage, footerUsage, refreshSessionUsage, sessionUsage, startSessionUsage, stopSessionUsage } from "./sessionUsage";
 
 const target = (): SessionUsageRef => ({ host: "mac", name: "codex/sample-project/a", run_id: "r1" });
 const usage = (): Usage => ({ ...emptyUsage("codex"), id: "bound-account", status: "ok", windows: [{ id: "5h", label: "", minutes: 300, used: 100, resets_at: 5000 }] });
@@ -19,6 +19,47 @@ describe("shared session usage in the footer", () => {
     expect(bridge.sessionUsage).toHaveBeenCalledExactlyOnceWith(target(), false);
     expect(sessionUsage()).toBe(shown); expect(sessionUsage().windows).toHaveLength(1);
   });
+  it("scopes the short-lived meter to its host, provider, profile and home", async () => {
+    const profile = { id: "bound-account", home: "/profiles/work" };
+    bridge.sessionUsage.mockResolvedValueOnce({ ...usage(), checked_at: 1000 }).mockResolvedValue(emptyUsage());
+    followSessionUsage(target(), "codex", profile);
+    await tick();
+    const other = { ...target(), run_id: "r2" };
+    followSessionUsage(other, "codex", profile);
+    await tick();
+    expect(footerUsage(1299).windows).toHaveLength(1);
+    expect(footerUsage(1300).windows).toHaveLength(0);
+    expect(sessionUsage().windows).toHaveLength(0);
+    for (const [next, provider, binding] of [
+      [{ ...other, host: "another" }, "codex", profile],
+      [other, "kimi", profile],
+      [other, "codex", { ...profile, home: "/other/home" }],
+      [other, "codex", { ...profile, id: "another" }],
+      [other, "codex", undefined],
+      [{ ...other, plan_key: "alternate" }, "codex", profile],
+    ] as const) {
+      followSessionUsage(next, provider, binding);
+      expect(footerUsage(1001).windows).toEqual([]);
+      await tick();
+      expect(footerUsage(1001).windows).toEqual([]);
+    }
+  });
+
+  it("does not reuse unconfirmed or plan-dependent windows", async () => {
+    const profile = { id: "bound-account", home: "/profiles/work" };
+    for (const sample of [
+      { ...usage(), id: "different" }, { ...usage(), status: "unavailable" },
+      { ...usage(), provider: "opencode" }, { ...usage(), provider: "claude" },
+    ]) {
+      bridge.sessionUsage.mockResolvedValueOnce({ ...sample, checked_at: 1000 }).mockResolvedValue(emptyUsage());
+      followSessionUsage(target(), sample.provider, profile);
+      await tick();
+      followSessionUsage({ ...target(), run_id: "r2" }, sample.provider, profile);
+      expect(footerUsage(1001).windows).toEqual([]);
+      await tick();
+    }
+  });
+
   it("explicit refresh retains the warning values while its reply is pending", async () => {
     bridge.sessionUsage.mockResolvedValueOnce(usage()); followSessionUsage(target(), "codex"); await tick();
     let resolve!: (value: Usage) => void;

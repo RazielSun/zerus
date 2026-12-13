@@ -2075,6 +2075,13 @@ run out in the second half of the remaining time or 90% is used, and red when it
 would run out sooner or is exhausted. The first 8% of a window, and windows
 without a reported length or reset time, keep the fixed 70%/90% thresholds. The
 tooltip adds the time until reset and the pace forecast.
+
+When switching between Codex or Kimi sessions on the same computer, the status
+bar can keep showing the profile's latest meter for up to five minutes from
+the reading. This requires the same provider, recorded profile ID and profile
+home. The new session still gets its own usage check. Recovery and limit
+warnings use only that session's result.
+
 **Settings → Appearance → Keep Zerus above other windows** keeps the Zerus window
 over other applications on X11, macOS and KDE Plasma 6 on Wayland. On KDE Wayland,
 Zerus uses temporary KWin scripts scoped to its own window and confirms the

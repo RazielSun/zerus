@@ -6,7 +6,7 @@ import { Icon } from "../lib/icons";
 import { ChipPopover } from "./ChipPopover";
 import { UsageMeters, type UsageIndicator } from "../components/UsageMeter";
 import { useNow } from "../../store/latest";
-import { followSessionUsage, refreshSessionUsage, sessionUsage, startSessionUsage, stopSessionUsage } from "../../store/sessionUsage";
+import { followSessionUsage, footerUsage, refreshSessionUsage, sessionUsage, startSessionUsage, stopSessionUsage } from "../../store/sessionUsage";
 import { setAccountMachine, setRequestedProfile, loadAccounts } from "../../store/accounts";
 import { setPage } from "../../store/ui";
 import { openInspector } from "../../store/inspector";
@@ -36,12 +36,15 @@ export function AccountUsageChip(props: { session: Session }) {
   createEffect(() => {
     const s = props.session;
     const plan = override();
-    followSessionUsage(s.tracked && !s.archiveId ? {
+    const target = s.tracked && !s.archiveId ? {
       host: s.computer, name: s.name, run_id: s.runId ?? "", ...(plan ? { plan_key: plan } : {}),
-    } : null, s.cmd);
+    } : null;
+    const profile = s.accountReported && s.accountProvider === s.cmd && s.accountId && s.accountHome
+      ? { id: s.accountId, home: s.accountHome } : undefined;
+    followSessionUsage(target, s.cmd, profile);
   });
   onCleanup(() => { followSessionUsage(null); stopSessionUsage(); });
-  const u = sessionUsage;
+  const u = createMemo(() => footerUsage(now()));
   const online = () => !computerOffline(props.session.computer);
   const keys = () => u().plan_keys ?? [];
   const defaultLabel = () => {
@@ -63,7 +66,7 @@ export function AccountUsageChip(props: { session: Session }) {
     <Show when={props.session.tracked && !props.session.archiveId}>
       <span class="session-usage-strip">
         <button type="button" class="sb-usage account-usage" title={accountTip.title()} onPointerEnter={accountTip.enter} onPointerLeave={accountTip.leave} aria-label={`${tr("Account usage")}\n${exhausted(u(), now())}\n${accountTooltip(u(), now())}`} onClick={openAccount}>
-          <Show when={u().provider}><AgentBadge agent={props.session.agent} /></Show>
+          <AgentBadge agent={props.session.agent} />
           <UsageMeters windows={windowsAt(u().windows, now())} loading={usageLoading(u())} summary={footerUsageSummary(u())} summaryTitle={footerUsageTitle(u())} indicator={text("workspace/usageIndicator") as UsageIndicator} />
           <Show when={rateLimitNotice(u(), now())}><span class="dim">{rateLimitNotice(u(), now())}</span></Show>
         </button>
@@ -83,7 +86,7 @@ export function AccountUsageChip(props: { session: Session }) {
         </Show>
         <button type="button" class="icon-btn small usage-refresh" disabled={!online() || u().refreshing || usageRetryWaiting(u(), now())} aria-label={tr("Refresh usage")}
           title={refreshTip.title()} onPointerEnter={refreshTip.enter} onPointerLeave={refreshTip.leave} onClick={() => void refreshSessionUsage(true)}>
-          <Show when={!u().refreshing} fallback={<span class="su-spin"><Icon name="refresh-cw" size={12} /></span>}><Icon name="refresh-cw" size={12} /></Show>
+          <span class="usage-refresh-icon" classList={{ "su-spin": u().refreshing }}><Icon name="refresh-cw" size={12} /></span>
         </button>
       </span>
     </Show>
