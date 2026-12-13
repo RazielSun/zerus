@@ -295,6 +295,8 @@ def main():
                         help="Verify up to 100 successive independent updates to the first saved binding")
     parser.add_argument("--preview", action="store_true", help="Time the local startup labels")
     parser.add_argument("--seeded", action="store_true", help="Prime only the shared public source projections")
+    parser.add_argument("--distinct-transcripts", action="store_true",
+                        help="Give each saved session a matching synthetic Codex transcript")
     parser.add_argument("--desktop-startup", action="store_true",
                         help="Measure the live passive feed through the first desktop read and exit")
     parser.add_argument("--force-rebuild", action="store_true",
@@ -306,7 +308,8 @@ def main():
         parser.error("Linux and 3 to 100,000 rows required")
     hgs = args.hgs.resolve(strict=True)
     with hgs.open("rb") as binary:
-        report("input", rows=args.rows, hgs_sha256=hashlib.file_digest(binary, "sha256").hexdigest())
+        report("input", rows=args.rows, distinct_transcripts=args.distinct_transcripts,
+               hgs_sha256=hashlib.file_digest(binary, "sha256").hexdigest())
     if shutil.disk_usage(args.scratch_parent).free < args.rows * 350_000 + (256 << 20):
         parser.error("Insufficient scratch space")
     generator = scale.generator(ROOT)
@@ -314,7 +317,7 @@ def main():
         root = Path(tmp).resolve()
         previous = os.umask(0o077)
         try:
-            generator.generate(root, args.rows, 0)
+            generator.generate(root, args.rows, 0, distinct_transcripts=args.distinct_transcripts)
         finally:
             os.umask(previous)
         env = dict(generator.environment(root), ZERUS_WATCH_PROFILE="1")
@@ -334,6 +337,7 @@ def main():
                     if args.desktop_startup:
                         desktop_startup(hgs, watch, spool, args.rows)
                         report("startup_worker", **scale.sample(worker))
+                        report("scan_cache", entries=sum(1 for _ in (root / "state/scan-cache").glob("*.json")))
                         watch.close()
                         return
                     initial(watch, spool, args.rows)

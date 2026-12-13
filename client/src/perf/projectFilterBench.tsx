@@ -3,12 +3,13 @@
 import { batch } from "solid-js";
 import { render } from "solid-js/web";
 import { applyBatch } from "../store/catalog";
+import { observeMarks } from "../store/marks";
 import { applyGrouping } from "../store/organization";
 import { projectListFixture } from "../store/projectListFixture";
 import { ROW_DENSITY_KEY } from "../store/rowDensity";
 import { setSetting, settingsReady } from "../store/settings";
 import { findTaskSession, taskProject } from "../store/taskContext";
-import { setMulti, setProjectFilter, setSelectedKey, setStripMode } from "../store/ui";
+import { setCompactRows, setMulti, setProjectFilter, setSelectedKey, setStripMode } from "../store/ui";
 import { emptyBatch, type Batch } from "../types";
 import { filterCounts, listRows, projectChoices, shownSummary } from "../ui/sessions/model";
 import { SessionList } from "../ui/sessions/SessionList";
@@ -24,10 +25,13 @@ const settle = async () => { await frame(); await frame(); };
 function apply(part: Partial<Batch>) {
   const update = { ...emptyBatch(), ...part };
   batch(() => { applyBatch(update); applyGrouping(update); });
+  observeMarks(update);
 }
 
 async function run() {
   const samples: Record<string, number[]> = {};
+  // Match browser intervals to independent compositor traces on the same host.
+  const starts: Record<string, number[]> = {};
   const record = (key: string, start: number) => (samples[key] ??= []).push(performance.now() - start);
   function measure(label: string, change: () => void) {
     const start = performance.now();
@@ -37,6 +41,7 @@ async function run() {
     projectChoices();
     shownSummary();
     record(label, start);
+    (starts[label] ??= []).push(performance.timeOrigin + start);
   }
 
   render(() => <SessionList />, document.getElementById("root")!);
@@ -113,6 +118,22 @@ async function run() {
   setSelectedKey(undefined);
   await settle();
 
+  if (mixed) {
+    // Include the asynchronous settings echo before the first callback.
+    for (let i = 0; i < 6; i++) {
+      const start = performance.now();
+      const compact = !(i % 2);
+      measure("compact", () => setCompactRows("\nrun:0", compact));
+      await frame();
+      record("compactFirstFrame", start);
+      await frame();
+      record("compactFrames", start);
+      const first = listRows().find(r => r.id === "\nrun:0");
+      if (first?.type !== "card" || first.compactRow !== compact) throw new Error("Wrong compact state");
+      check(panel, size);
+    }
+  }
+
   // Verify a distant project, scrolling back from the end, and selection
   // eligibility through scope changes. Keep this outside the timings above.
   panel.scrollTop = panel.scrollHeight;
@@ -141,7 +162,7 @@ async function run() {
   await settle();
   check(strip, size);
   return { harness: "Mounted session list, synthetic project filters", platform: {}, size, projects, changes,
-    viewport, mixed, shownMs, summary: shownSummary(), samples };
+    viewport, mixed, shownMs, summary: shownSummary(), samples, starts };
 }
 
 Object.assign(globalThis, { zerusPerf: { run } });

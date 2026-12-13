@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { batch, createComputed, createRoot, createSignal } from "solid-js";
-import { createRowDensity, MAX_COMPACT_ROWS } from "./rowDensity";
+import { createRowDensity, MAX_COMPACT_ROWS, type DensityPort } from "./rowDensity";
 
 const exact = "a".repeat(64), fallback = "b".repeat(64), unrelated = "c".repeat(64);
 const settle = async () => { await Promise.resolve(); await Promise.resolve(); };
@@ -11,12 +11,43 @@ function port(initial: string[], ready = Promise.resolve()) {
     save: async (keys: string[]) => { setSaved(keys); writes.push(keys); return true; }, writes };
 }
 const disposers: (() => void)[] = [];
-const density = (backend: ReturnType<typeof port>) => createRoot((dispose) => {
+const density = (backend: DensityPort) => createRoot((dispose) => {
   disposers.push(dispose); return createRowDensity(backend);
 });
 afterEach(() => { for (const dispose of disposers.splice(0)) dispose(); });
 
 describe("Qt row-density migration", () => {
+  it("does not rebuild sections on a settings echo and routes external changes to matching hashes", async () => {
+    const backend = port([]);
+    const keys = (row: string) => row === "first" ? [exact, fallback] as const : [unrelated, unrelated] as const;
+    const listeners = new Set<(row: string) => void>();
+    const rows = density({ ...backend, keys, sectionDensity: {
+      keys, subscribe(listener: (row: string) => void) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    } });
+    const first: boolean[] = [], other: boolean[] = [];
+    const dispose = createRoot(stop => {
+      createComputed(() => { first.push(rows.section()("first")); });
+      createComputed(() => { other.push(rows.section()("other")); });
+      return stop;
+    });
+    rows.set("first", true);
+    await settle();
+    expect(backend.writes).toEqual([[exact]]);
+    expect(first).toEqual([false, true]);
+    expect(other).toEqual([false]);
+    await backend.save([unrelated, exact]);
+    await backend.save([exact, unrelated]);
+    await backend.save([]);
+    expect(first).toEqual([false, true]);
+    expect(other).toEqual([false, true, false]);
+    expect(listeners.size).toBe(2);
+    dispose();
+    expect(listeners.size).toBe(0);
+  });
+
   it("tracks only the current section members across replacements and batched edits", () => {
     const backend = port([], new Promise(() => {}));
     const rows = density(backend);

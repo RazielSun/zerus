@@ -417,6 +417,37 @@ pub const ENVELOPE_BYTES: usize = 40;
 /// A body as JSON without `v` and `seq`, for a writer that numbers frames
 /// only when it writes them. [`envelope`] completes it.
 pub fn encode_body(body: &Body) -> Result<String, FrameError> {
+    checked_body(body)
+}
+
+/// A catalog page whose items have already been serialized for byte
+/// accounting. Keep the same envelope budget as the regular body encoder.
+pub fn encode_catalog_snapshot<T: Serialize>(
+    items: &[T],
+    page: u32,
+    last: bool,
+    cursor: i64,
+) -> Result<String, FrameError> {
+    #[derive(Serialize)]
+    struct Page<'a, T> {
+        t: &'static str,
+        topic: &'static str,
+        items: &'a [T],
+        page: u32,
+        last: bool,
+        cursor: i64,
+    }
+    checked_body(&Page {
+        t: "snapshot",
+        topic: topic::CATALOG,
+        items,
+        page,
+        last,
+        cursor,
+    })
+}
+
+fn checked_body(body: &impl Serialize) -> Result<String, FrameError> {
     let text = serde_json::to_string(body)?;
     if !fits(text.len() + ENVELOPE_BYTES) {
         return Err(FrameError::TooLarge(text.len() + ENVELOPE_BYTES + 1));

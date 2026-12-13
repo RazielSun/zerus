@@ -1,6 +1,6 @@
 import { batch } from "solid-js";
 import { GONE, notify, stillListed } from "../../store/actions";
-import { markAllRead, markNeedsAttention, markRead, markReadUnavailable, unreadReplies } from "../../store/marks";
+import { markAllRead, markNeedsAttention, markRead, markReadUnavailable, unreadReplyCount } from "../../store/marks";
 import { catalog, computerConnected, computerFresh } from "../../store/catalog";
 import { groupOf } from "../../store/organization";
 import { needsAttention, selected, selectedKey, setReadSelectionKey, type MenuEntry } from "../../store/ui";
@@ -88,6 +88,6 @@ export function runMarkAll(): number {
 }
 
 export function markAllEntry(): Extract<MenuEntry, { label: string }> {
-  const n = unreadReplies().size; // tracked: the marks store's version
+  const n = unreadReplyCount();
   return { label: markAllLabel(n), icon: "read-all", disabled: n === 0, hint: tr(MARK_ALL_HINT), action: () => { runMarkAll(); } };
 }
