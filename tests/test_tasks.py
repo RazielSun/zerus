@@ -157,7 +157,53 @@ class Fixture(unittest.TestCase):
         return [task["id"] for task in listing["tasks"]]
 
 
+def recovery_request(task, decision):
+    return dict(schema=1, dispatch_id=task["dispatch_id"], stage_at=task["stage_at"],
+                history_revision=task["history_revision"], machine=task["session"]["machine"],
+                session_id=task["session"]["session_id"], decision=decision)
+
+
 class TaskCommands(Fixture):
+    def test_recover_execution_requires_a_current_person_decision(self):
+        for decision in ("requeue", "done", "cancel"):
+            image = dict(name="screen.png", mime="image/png", reference="[Image #1]",
+                         data_base64=base64.b64encode(b"preserved").decode())
+            task = self.add(json.dumps(dict(text="Check [Image #1]", attachments=[image])),
+                            "--content-json", "--start", session="codex/worker")
+            ref = task["ref"]
+            command = ("recover-execution", ref, "--json")
+            data = recovery_request(task, decision)
+            self.hgs(*command, text=json.dumps(data), session="codex/worker", ok=False)
+            self.hgs("comment", ref, text="Evidence added after the dialog opened")
+            self.hgs(*command, text=json.dumps(data), ok=False)
+            fresh = self.hgs("get", ref)["task"]
+            self.assertEqual(fresh["stage"], "active")
+            data = recovery_request(fresh, decision)
+            for key, value in (("stage_at", 1), ("dispatch_id", "other"), ("machine", "peer"),
+                               ("session_id", "run_id:other"), ("history_revision", "old"), ("schema", 2)):
+                self.hgs(*command, text=json.dumps(dict(data, **{key: value})), ok=False)
+            if decision == "requeue":
+                self.agent("codex/new")
+                data["target"] = dict(machine=data["machine"], host="", session="codex/new", mode="",
+                                      session_id="run_id:stale")
+                self.hgs(*command, text=json.dumps(data), ok=False)
+                data["target"]["session_id"] = "run_id:" + self.runs["codex/new"]
+            row = self.hgs(*command, text=json.dumps(data))["task"]
+            self.assertNotIn("log", row)
+            self.assertNotIn("data_base64", row["attachments"][0])
+            self.assertEqual(self.hgs("get", ref)["task"]["attachments"], [image])
+            self.assertEqual(row["stage"], "todo" if decision == "requeue" else "done")
+            self.assertEqual(bool(row["cancelled_at"]), decision == "cancel")
+            if decision == "requeue":
+                self.assertEqual(row["target"]["session_id"], data["target"]["session_id"])
+            self.hgs(*command, text=json.dumps(data), ok=False)
+            if decision == "requeue":
+                self.hgs("report", ref, "--json", text="Late original report", session="codex/worker")
+                self.assertEqual(self.hgs("get", ref)["task"]["stage"], "todo")
+            self.assertIn("Evidence added after the dialog opened",
+                          [e.get("text") for e in self.hgs("get", ref)["task"]["log"]])
+
+
     def test_task_identity_survives_rename_and_name_reuse(self):
         launch = str(uuid.uuid4())
         old = agent_record(self.state, self.env, "codex/api", "run-1", launch_id=launch)
@@ -2368,6 +2414,19 @@ class TaskDelivery(DeliveryFixture):
         sent = self.hgs("start-deliver", task["ref"], text=json.dumps(self.start_plan(task)))
         self.assertEqual(sent["state"], "submitted")
         self.wait_received("Floored, then held again")
+
+    def test_requeue_managed_execution_never_sends_or_replays(self):
+        task = self.add("Check the schema", "--target", self.name)
+        ref = task["ref"]
+        self.hgs("send", ref)
+        self.confirm()
+        sent = self.hgs("get", ref)["task"]
+        request = json.dumps(recovery_request(sent, "requeue"))
+        before = self.received()
+        row = self.hgs("recover-execution", ref, "--json", text=request)["task"]
+        self.assertEqual((row["stage"], row["target"]["kind"]), ("todo", "any"))
+        self.hgs("recover-execution", ref, "--json", text=request, ok=False)
+        self.assertEqual(self.received(), before)
 
     def test_cancel_execution_pins_dispatch_and_executor_and_keeps_reason_literal(self):
         task = self.add("Refactor the parser", "--target", self.name)

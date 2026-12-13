@@ -7,7 +7,7 @@ import { createComponent, createRenderEffect, Suspense } from "solid-js";
 import { render } from "solid-js/web";
 
 const state = vi.hoisted(() => ({ read: vi.fn(), adopt: vi.fn(), rows: [] as { uuid: string }[] }));
-vi.mock("../../store/taskContext", () => ({ taskProject: () => ({ id: "p1" }), projectTasks: () => state.rows, findTaskSession: () => () => undefined }));
+vi.mock("../../store/taskContext", () => ({ withExecutor: (task: unknown) => task, taskProject: () => ({ id: "p1" }), projectTasks: () => state.rows, findTaskSession: () => () => undefined }));
 vi.mock("../../store/tasks", () => ({ tasks: { loaded: () => true, tasks: () => [], adopt: state.adopt } }));
 vi.mock("../../store/taskNavigation", async () => {
   const { createSignal } = await import("solid-js");

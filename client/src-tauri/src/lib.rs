@@ -122,6 +122,8 @@ mod task_copy_review;
 #[cfg(feature = "live")]
 mod task_details;
 #[cfg(feature = "live")]
+mod task_recovery;
+#[cfg(feature = "live")]
 mod task_editor;
 #[cfg(feature = "live")]
 mod task_executor;
@@ -819,6 +821,7 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
                 app.manage(content_search::Searches::default());
                 app.manage(native_ui::runtime::NativeUi::default());
                 app.manage(task_details::TaskReads::default());
+                app.manage(task_recovery::ArchiveProbe::default());
                 app.manage(task_details::TaskWrites::default());
                 app.manage(task_editor::TaskEditor::default());
                 app.manage(task_forms::TaskForms::default());
@@ -1837,6 +1840,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
             task_details::task_quick_review,
         task_details::task_attachment_read,
         task_details::task_assign,
+        task_recovery::task_executor_archive,
         task_details::task_board_action,
         task_details::task_cancel_execution,
         task_details::task_cancel_attempt,

@@ -1,3 +1,4 @@
+import { createTaskImpact, impactProject } from "./SessionTaskImpact";
 import { previewRename } from "../../store/rename";
 import { TextInput } from "../lib/TextField";
 import { For, Show, createEffect, createMemo, createSignal, lazy, onCleanup, onMount, untrack } from "solid-js";
@@ -35,7 +36,7 @@ const SwitchDialog = lazy(() => import("./SwitchDialog"));
 // Their notices go to the window's notice bus (store/notices.ts). The
 // Terminate and Move to archive confirmations of a parent with live child
 // sessions also offer to end those, off by default (zerus-sa9qn.17); Move to
-// archive asks only then. An archived row's change entry is
+// archive also confirms the disposition of project tasks. An archived row's change entry is
 // Restore session (store/restores.ts). While a selection batch runs
 // (store/batch.ts, Qt's m_pending) every write entry here is off. A
 // successful Rename or Move to archive reloads the archive pages (Qt's
@@ -103,7 +104,7 @@ export function actionEntries(s: Session, details?: Details, options: { context?
       ? { label: trc("session action", "Archive"), icon: "archive", disabled: !m.archive.enabled, hint: hint(m.archive.enabled, m.archive.reason), action: () => {
         // A parent with live child sessions confirms first and may end them too.
         const children = childOfferFor(row, "archive");
-        if (children.ending.length || children.staying.length) { send({ type: "open", kind: "archive", row }); return; }
+        if (children.ending.length || children.staying.length || impactProject(row)) { send({ type: "open", kind: "archive", row }); return; }
         void perform(row, { kind: "archive" }).then(refreshArchiveWhenDone);
       } }
       : undefined,
@@ -248,9 +249,12 @@ function RenameDialog(props: { row: ActionRow; close: () => void }) {
 }
 
 export function StopSavedDialog(props: { row: ActionRow; close: () => void }) {
+  const impact = createTaskImpact(props.row);
   const submit = () => {
+    if (impact.blocked()) return;
+    const settle = impact.capture();
     props.close();
-    void perform(props.row, { kind: "stop_saved" });
+    void perform(props.row, { kind: "stop_saved" }).then(settle);
   };
   return (
     <>
@@ -258,10 +262,11 @@ export function StopSavedDialog(props: { row: ActionRow; close: () => void }) {
       <div class="dlg-body">
         <div class="confirm-body" id="action-dlg-body">{tr("Stop %1? Any running turn ends. You can resume the conversation from Saved.", props.row.name)}</div>
         <div class="dlg-detail">{tr("Computer: %1", props.row.machine)}</div>
+        <impact.Panel />
       </div>
       <div class="dlg-foot">
         <span class="spacer" />
-        <button type="button" class="btn solid-danger" onClick={submit}>{tr("Stop session")}</button>
+        <button type="button" class="btn solid-danger" onClick={submit} disabled={impact.blocked()}>{tr("Stop session")}</button>
         <button type="button" class="btn primary" data-initial autofocus onClick={props.close}>{tr("Cancel")}</button>
       </div>
     </>
@@ -269,6 +274,7 @@ export function StopSavedDialog(props: { row: ActionRow; close: () => void }) {
 }
 
 export function TerminateDialog(props: { row: ActionRow; close: () => void }) {
+  const impact = createTaskImpact(props.row);
   const copy = terminateCopy(props.row);
   const shell = untrackedShell(props.row);
   const [terminal, setTerminal] = createSignal<Extract<Action, { kind: "terminate_shell" }>>();
@@ -298,13 +304,14 @@ export function TerminateDialog(props: { row: ActionRow; close: () => void }) {
   onCleanup(() => { closed = true; const id = offer(); if (id && !consumed) void terminationCleanupCancel(id); });
   const submit = async () => {
     if (shell && !terminal()) return;
-    if (submitting) return;
+    if (submitting || impact.blocked()) return;
     submitting = true;
     const chosen = alsoChildren() ? children.ending : [];
     const id = remove() ? offer() : undefined;
     const released = !id ? offer() : undefined;
     consumed = !!id || !!released;
     if (offer() && !remove()) void setSetting("workspace/removeWorktreeAfterTermination", false);
+    const settle = impact.capture();
     props.close();
     // An unpublished review already owns the native write lane. Its late
     // offer must finish cancellation before the ordinary End can reserve it.
@@ -317,7 +324,7 @@ export function TerminateDialog(props: { row: ActionRow; close: () => void }) {
       catch (error) { notify("error", String(error), true); void endAfter("terminate", props.row, undefined, chosen); return; }
     }
     // The children only after this session's own outcome, never with its folder choice.
-    void end(props.row, terminal() ?? copy.action, id).then((out) => endAfter("terminate", props.row, out, chosen));
+    void end(props.row, terminal() ?? copy.action, id).then((out) => { void settle(out); return endAfter("terminate", props.row, out, chosen); });
   };
   return (
     <>
@@ -342,10 +349,11 @@ export function TerminateDialog(props: { row: ActionRow; close: () => void }) {
           <p class="hint" style={{ "margin-top": "6px" }}>{programs().length ? tr("Archive cleanup keeps your branch and checks for local changes. This option also stops the listed programs on %1.", props.row.machine) : tr("Archive cleanup keeps your branch and checks for local changes on %1.", props.row.machine)}</p>
         </Show>
         <ChildSessions action="terminate" offer={children} checked={alsoChildren()} onChange={setAlsoChildren} />
+        <impact.Panel />
       </div>
       <div class="dlg-foot">
         <span class="spacer" />
-        <button type="button" class="btn solid-danger" onClick={submit} disabled={shell && !terminal()}>{offer() ? remove() ? tr("Stop and remove folder") : tr("Stop and archive") : copy.confirm}</button>
+        <button type="button" class="btn solid-danger" onClick={submit} disabled={impact.blocked() || shell && !terminal()}>{offer() ? remove() ? tr("Stop and remove folder") : tr("Stop and archive") : copy.confirm}</button>
         <button type="button" class="btn primary" data-initial autofocus onClick={props.close}>{tr("Cancel")}</button>
       </div>
     </>
@@ -397,24 +405,28 @@ function ChildSessions(props: { action: ChildAction; offer: ChildOffer; checked:
  * through its own Move to archive.
  */
 export function ArchiveDialog(props: { row: ActionRow; close: () => void }) {
+  const impact = createTaskImpact(props.row);
   const children = untrack(() => childOfferFor(props.row, "archive"));
   const [alsoChildren, setAlsoChildren] = createSignal(false);
   const submit = () => {
     const chosen = alsoChildren() ? children.ending : [];
+    if (impact.blocked()) return;
+    const settle = impact.capture();
     props.close();
-    void perform(props.row, { kind: "archive" }).then(refreshArchiveWhenDone).then((out) => endAfter("archive", props.row, out, chosen));
+    void perform(props.row, { kind: "archive" }).then(refreshArchiveWhenDone).then((out) => { void settle(out); return endAfter("archive", props.row, out, chosen); });
   };
   return (
     <>
       <div class="dlg-head"><Icon name="archive" size={18} class="accent" /><h2 id="action-dlg-title">{tr("Move to archive?")}</h2></div>
       <div class="dlg-body">
-        <div class="confirm-body" id="action-dlg-body">{tr("Move %1 to Archive? Its live child sessions stay listed under it until they end too.", props.row.name)}</div>
+        <div class="confirm-body" id="action-dlg-body">{children.ending.length || children.staying.length ? tr("Move %1 to Archive? Its live child sessions stay listed under it until they end too.", props.row.name) : tr("Move %1 to Archive?", props.row.name)}</div>
         <div class="dlg-detail">{tr("Computer: %1", props.row.machine)}</div>
         <ChildSessions action="archive" offer={children} checked={alsoChildren()} onChange={setAlsoChildren} />
+        <impact.Panel />
       </div>
       <div class="dlg-foot">
         <span class="spacer" />
-        <button type="button" class="btn" onClick={submit}>{tr("Move to archive")}</button>
+        <button type="button" class="btn" onClick={submit} disabled={impact.blocked()}>{tr("Move to archive")}</button>
         <button type="button" class="btn primary" data-initial autofocus onClick={props.close}>{tr("Cancel")}</button>
       </div>
     </>

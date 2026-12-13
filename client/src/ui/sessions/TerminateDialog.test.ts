@@ -7,6 +7,7 @@ import type { ActionRow } from "./actions-ui";
 const calls = vi.hoisted(() => ({ offer: vi.fn(), cancel: vi.fn(), end: vi.fn(), notify: vi.fn() }));
 vi.mock("../../bridge", () => ({ terminationCleanupOffer: calls.offer, terminationCleanupCancel: calls.cancel }));
 vi.mock("../../store/actions", () => ({
+  clearNotice: vi.fn(),
   GONE: "gone", change: vi.fn(), copyCommand: vi.fn(), copyFolder: vi.fn(), copyName: vi.fn(), copyReference: vi.fn(),
   end: calls.end, forget: vi.fn(), interrupting: () => false, notify: calls.notify, perform: vi.fn(), stillListed: () => true,
   pendingNotifications: () => ({ total: 0, conversation: false }), toggleMute: vi.fn(), updating: () => false,

@@ -31,7 +31,7 @@ function initialPage(sessions: readonly Session[], current?: Session, value?: Se
 
 /** The same project projection as the board, paged only while the menu is open. */
 export function TaskSessionSelect(props: {
-  sessions: readonly Session[]; current?: Session; value?: Session; disabled: boolean;
+  sessions: readonly Session[]; current?: Session; value?: Session; disabled: boolean; required?: boolean;
   onChange: (session?: Session) => void;
 }) {
   const id = createUniqueId();
@@ -65,7 +65,7 @@ export function TaskSessionSelect(props: {
       const more = rows.length > PAGE;
       if (more) rows.pop();
       if (current && matches(current)) rows.unshift(current);
-      if (!needle) rows.unshift(undefined);
+      if (!needle && !props.required) rows.unshift(undefined);
       return { options: rows, more };
     });
     const checked = () => keyOf(props.value);
@@ -163,13 +163,13 @@ export function TaskSessionSelect(props: {
   return <>
     <button ref={trigger} class="field dropdown-trigger" type="button" role="combobox" aria-label={tr("Task executor")}
       aria-haspopup="listbox" aria-expanded={open()} aria-controls={id} disabled={props.disabled}
-      title={props.value?.name ?? tr("Assign later or start with the selected session.")}
+      title={props.value?.name ?? (props.required ? tr("Choose an executor.") : tr("Assign later or start with the selected session."))}
       onClick={() => open() ? close() : setOpen(true)} onKeyDown={e => {
         if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); setOpen(true); }
       }}>
-      <span class="dropdown-label"><span class="ell">{props.value ? caption(props.value) : tr("Unassigned")}</span></span>
+      <span class="dropdown-label"><span class="ell">{props.value ? caption(props.value) : props.required ? tr("Choose an executor.") : tr("Unassigned")}</span></span>
       <Icon name="chevron-down" size={14} class="dropdown-chevron" />
     </button>
-    <Show when={open()}><Portal><Menu /></Portal></Show>
+    <Show when={open()}><Portal mount={trigger.closest("dialog") ?? document.body}><Menu /></Portal></Show>
   </>;
 }

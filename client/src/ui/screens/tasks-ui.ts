@@ -15,12 +15,13 @@ export const TASK_LIMIT = 10_000, TASK_PAGE = 50;
 export const object = (v: unknown): Record<string, unknown> => v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
 export const text = (v: unknown) => typeof v === "string" ? v : "";
 const number = (v: unknown) => typeof v === "number" && Number.isFinite(v) ? v : 0;
-export interface TaskRef { host: string | null; name: string; id: string; known: boolean; machine?: string }
+export interface TaskRef { unresolved?: true; host: string | null; name: string; id: string; known: boolean; machine?: string }
 interface ReviewAssignment { owner: "person" | "technical"; criterion: string }
 export interface Task {
   uuid: string; id: string; ref: string; title: string; text: string; stage: string; summary: string; cancelReason: string; historyRevision: string; dispatchId: string;
   createdAt: number; stageAt: number; cancelledAt: number; queue: number; writable: boolean;
   target: TaskRef; executor: TaskRef; author: TaskRef; targetKind: string; worker: string; attachments: number;
+  continuity?: import("./task-continuity").Continuity;
   execution?: SavedExecution;
   executionUnavailable?: true;
   reviewAssignment?: ReviewAssignment;
@@ -33,7 +34,7 @@ export interface Task {
 }
 const reference = (v: unknown): TaskRef => {
   const o = object(v);
-  return { host: o.host === null ? null : text(o.host), name: text(o.session), id: text(o.session_id), machine: text(o.machine), known: o.host !== null && o.resolved !== false };
+  return { ...(o.resolved === false ? { unresolved: true as const } : {}), host: o.host === null ? null : text(o.host), name: text(o.session), id: text(o.session_id), machine: text(o.machine), known: o.host !== null && o.resolved !== false };
 };
 export function taskItem(value: unknown, queue = 0): Task {
   const t = object(value), target = object(t.target), author = object(t.author);
@@ -108,7 +109,7 @@ export const assignmentLabel = (t: Task) => queued(t)
     : t.target.name ? sessionLabel(t.target) : tr("Unassigned")
   : t.executor.name ? sessionLabel(t.executor) : "Unconfirmed";
 export function assignmentText(t: Task, main?: Session): string {
-  if (!queued(t)) return `${t.stage === "active" ? "Executor" : tr("Last executor")}: ${t.executor.name ? sessionLabel(t.executor) : "Unconfirmed"}`;
+  if (!queued(t)) return `${t.stage === "active" ? tr("Executor") : tr("Last executor")}: ${t.executor.name ? sessionLabel(t.executor) : "Unconfirmed"}`;
   const assigned = !t.target.name ? tr("Unassigned") : sessionLabel(t.target);
   const label = t.targetKind === "new_session" ? tr("New session, created when started") : t.targetKind === "subagent" ? tr("Subagent coordinated through %1", assigned) : main && t.target.id === sessionIdentity(main) && t.target.host === main.computer ? tr("Main session: %1", assigned) : assigned;
   return `Planned: ${label}`;

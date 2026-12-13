@@ -13,6 +13,7 @@ const calls = vi.hoisted(() => ({
 }));
 vi.mock("../../bridge", () => ({ terminationCleanupOffer: calls.offer, terminationCleanupCancel: calls.cancel }));
 vi.mock("../../store/actions", () => ({
+  clearNotice: vi.fn(),
   GONE: "gone", change: vi.fn(), copyCommand: vi.fn(), copyFolder: vi.fn(), copyName: vi.fn(), copyReference: vi.fn(),
   end: calls.end, forget: vi.fn(), interrupting: () => false, notify: calls.notify, perform: calls.perform, stillListed: () => true,
   pendingNotifications: () => ({ total: 0, conversation: false }), toggleMute: vi.fn(), updating: () => false,

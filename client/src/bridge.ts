@@ -89,7 +89,9 @@ export const taskEditorFiles = (handle: number, rev: number, change: import("./s
   desktop<import("./store/taskEditor").TaskEditorView>("task_editor_files", { handle, rev, change });
 export const taskFormSubmit = (input: import("./store/taskForms").FormSubmit) => desktop<import("./store/taskEditor").TaskEditorView<import("./store/taskForms").FormKind>>("task_form_submit", { input });
 export const taskFormCancel = (kind: import("./store/taskForms").FormKind, handle: number, rev: number) => desktop<import("./store/taskEditor").TaskEditorView<import("./store/taskForms").FormKind>>("task_form_cancel", { kind, handle, rev });
-export const assignTask = (project: string, task: string, target: { computer: string; name: string; run_id: string; conversation_id: string } | null, catalogKey: string | null, sessionId: string | null, mode?: "session" | "subagent" | "new_session") => desktop<void>("task_assign", { input: { project, task, target, catalog_key: catalogKey, session_id: sessionId, mode: mode ?? null } });
+export const readTaskExecutorArchive = (computer: string, machine: string, name: string, identity: string) =>
+  desktop<import("./types").ViewRow | null>("task_executor_archive", { computer, machine, name, identity });
+export const assignTask = (project: string, task: string, target: { computer: string; name: string; run_id: string; conversation_id: string } | null, catalogKey: string | null, sessionId: string | null, mode?: "session" | "subagent" | "new_session", recovery?: import("./store/taskRecovery").RecoveryDecision) => desktop<void>("task_assign", { input: { project, task, target, catalog_key: catalogKey, session_id: sessionId, mode: mode ?? null, ...(recovery && { recovery }) } });
 export const readTaskDetails = (project: string, task: string, before: string | null) => desktop<unknown>("task_details", { project, task, before });
 /** The UUID of the task a deep link's short reference names, after one bounded read that checks it. */
 export const resolveTaskReference = (project: string, reference: string) => desktop<string>("task_reference", { project, reference });
