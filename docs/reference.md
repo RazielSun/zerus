@@ -10834,7 +10834,11 @@ stamp, a retention gap, a tombstone or an unknown journal range requires
 a full listing.
 
 An eligible Linux saved-binding update to only `prompt` and `updated` can
-publish several rows in one index transaction. The proof covers the latest
+publish several rows in one index transaction. When the directory changes
+just after a quiet event check, the publisher checks the queue again. It
+collects a burst until the first quiet sample, with at most eight samples,
+60 ms of requested delay and 256 total events. It still checks for changes
+after staging the replacement. The proof covers the latest
 committed version of every source changed since the last full publication
 in a contiguous interval of at most 32 revisions and 512 KiB. When full,
 it can discard a prefix only if every source in that prefix has a later

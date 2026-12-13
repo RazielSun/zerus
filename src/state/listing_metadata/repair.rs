@@ -652,6 +652,62 @@ pub(super) fn saved_prompt_change(key: &Key, old: &str, new: &str) -> anyhow::Re
     Ok(before == after)
 }
 
+/// A short drain can itself observe the middle of a burst. Continue
+/// until quiet, within the original event budget and at most eight
+/// samples. The post-staging drain remains mandatory even after silence.
+#[cfg(target_os = "linux")]
+fn settle_batch(
+    batch: &mut changes::Batch,
+    mut sample: impl FnMut(usize, Duration) -> anyhow::Result<changes::Batch>,
+) -> anyhow::Result<()> {
+    for round in 0..8 {
+        if batch.restart || !batch.caught_up || batch.entries >= STEP_ENTRIES
+            || batch.keys.len() > point::PROOF_ROWS as usize
+        {
+            break;
+        }
+        let delay = Duration::from_millis(if round == 0 { 4 } else { 8 });
+        let extra = sample(STEP_ENTRIES - batch.entries, delay)?;
+        batch.entries += extra.entries;
+        batch.caught_up = extra.caught_up;
+        batch.restart |= extra.restart;
+        batch.rename |= extra.rename;
+        batch.keys.extend(extra.keys);
+        batch.keys.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        batch.keys.dedup_by(|a, b| a.0 == b.0);
+        if extra.entries == 0 {
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn burst_drains_stop_on_quiet_loss_or_budget_and_deduplicate_across_samples() {
+    let events = |entries, key: &str| changes::Batch {
+        entries, keys: vec![Key(key.into())], restart: false, rename: false, caught_up: true,
+    };
+    let mut batch = events(1, "first");
+    let mut samples = [events(2, "second"), events(1, "first"), events(3, "third"),
+        changes::Batch { entries: 0, keys: Vec::new(), restart: false, rename: false, caught_up: true }].into_iter();
+    settle_batch(&mut batch, |_, _| Ok(samples.next().unwrap())).unwrap();
+    assert_eq!((batch.entries, batch.keys.len()), (7, 3));
+    let mut batch = events(1, "first");
+    settle_batch(&mut batch, |_, _| Ok(events(1, "first"))).unwrap();
+    assert_eq!((batch.entries, batch.keys.len()), (9, 1));
+    let mut batch = events(STEP_ENTRIES - 2, "first");
+    settle_batch(&mut batch, |left, _| {
+        assert_eq!(left, 2);
+        Ok(events(left, "second"))
+    }).unwrap();
+    assert_eq!(batch.entries, STEP_ENTRIES);
+    let mut batch = events(1, "first");
+    settle_batch(&mut batch, |_, _| Ok(changes::Batch { restart: true, ..events(1, "lost") })).unwrap();
+    assert!(batch.restart);
+    assert_eq!(batch.entries, 2);
+}
+
 #[cfg(target_os = "linux")]
 fn try_point(
     store: &Store,
@@ -943,21 +999,11 @@ impl Background {
                 *ready && observed.as_ref().is_some_and(|now| now != dirs)
             });
             #[cfg(target_os = "linux")]
-            if !batch.restart && batch.caught_up && (batch.entries > 0 || raced) && batch.entries < STEP_ENTRIES
-                && batch.keys.len() <= point::PROOF_ROWS as usize && store.index == store::Index::Certified
-            {
-                // Inotify can wake mid-rename or mid-burst. One short drain
-                // on the publisher keeps the same event budget and avoids
-                // falling back to cloning a generation for the second half.
-                std::thread::sleep(Duration::from_millis(4));
-                let extra = changes.drain(STEP_ENTRIES - batch.entries)?;
-                batch.entries += extra.entries;
-                batch.caught_up = extra.caught_up;
-                batch.restart |= extra.restart;
-                batch.rename |= extra.rename;
-                batch.keys.extend(extra.keys);
-                batch.keys.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-                batch.keys.dedup_by(|a, b| a.0 == b.0);
+            if (batch.entries > 0 || raced) && store.index == store::Index::Certified {
+                settle_batch(&mut batch, |limit, delay| {
+                    std::thread::sleep(delay);
+                    changes.drain(limit)
+                })?;
             }
             #[cfg(target_os = "linux")]
             if try_point(
