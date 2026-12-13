@@ -2896,9 +2896,11 @@ its review actions and cannot be edited or moved.
 
 If a stopped session still has messages in its local queue, choose **Open
 Queue** beside the editor. Check Activity for a reply when delivery is
-unconfirmed. You can remove either message first, including a message whose
-terminal is gone. Confirm each removal. This removes only the local queue
-entry and preserves the conversation, editor text and draft attachments.
+unconfirmed. **Copy text** keeps a message on the clipboard without changing
+your draft. You can remove messages in any order, even after the terminal
+has closed. Review the selected text and filenames before confirming each
+removal. Escape returns to the same message. Confirming removes only the local
+queue entry and preserves the conversation, editor text and draft attachments.
 Once the queue is empty, **Send** asks how to continue the session. If the
 same session has already resumed, messages bound to the previous run can
 also be removed. They never transfer to the new run.

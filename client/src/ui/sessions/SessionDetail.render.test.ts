@@ -2666,6 +2666,8 @@ it("keeps transient catalog delays silent and reports a prolonged delay or disco
 });
 
 it("opens the stopped Claude queue and removes local originals without a terminal or a send", async () => {
+  const copy = vi.spyOn(bridge, "copyVerbatim").mockResolvedValue(undefined);
+  onTestFinished(() => copy.mockRestore());
   const row: ViewRow = { ...fixtureRow(), name: "claude/example/stopped", agent: "claude", state: "stopped",
     status: "paused", caption: "Stopped", process_state: "exited", terminal_supported: false };
   const scope = { run_id: row.run_id!, conversation_id: row.conversation_id! };
@@ -2703,13 +2705,30 @@ it("opens the stopped Claude queue and removes local originals without a termina
   host.querySelector<HTMLButtonElement>(".cmp-open-queue")!.click();
   await flush();
   const panel = host.querySelector<HTMLElement>(".queue-pop")!;
+  expect(panel.matches("dialog[open]")).toBe(true);
   const trash = () => panel.querySelectorAll<HTMLButtonElement>('[aria-label="Remove from Zerus queue…"]');
-  const confirm = () => [...panel.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent === "Remove queued message")!;
+  const confirm = () => [...panel.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent === "Remove")!;
   expect(trash()).toHaveLength(2);
   expect([...trash()].every(button => !button.disabled)).toBe(true);
   expect(panel.textContent).toContain("Check Activity");
   expect(panel.textContent).not.toContain("Check Terminal");
   expect(panel.textContent).not.toContain("Skip and continue");
+  expect(panel.querySelectorAll(".queue-notice")).toHaveLength(1);
+  expect(panel.querySelectorAll(".act-inbox-hint")).toHaveLength(0);
+  panel.querySelectorAll<HTMLButtonElement>('[aria-label="Copy text"]')[1].click();
+  await flush();
+  expect(copy).toHaveBeenCalledExactlyOnceWith("Waiting");
+  expect(composer.text()).toBe(draft.text);
+  trash()[1].click();
+  await flush();
+  const dialog = panel.querySelector<HTMLDialogElement>('dialog[role="alertdialog"][open]')!;
+  expect(dialog.querySelector(".queue-review-message .wrap-pre")?.textContent).toBe("Waiting");
+  expect(document.activeElement).toBe(dialog.querySelector("[data-initial]"));
+  dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  expect(dialog.isConnected).toBe(false);
+  expect(document.activeElement).toBe(trash()[1]);
+  expect(panel.isConnected).toBe(true);
+  expect(removed).toEqual([]);
   trash()[0].click();
   const stale = confirm();
   revision++;
@@ -2725,6 +2744,7 @@ it("opens the stopped Claude queue and removes local originals without a termina
     expect(send.disabled).toBe(i !== 0);
   }
   expect(removed).toEqual(["Waiting", "Unconfirmed"]);
+  expect(panel.isConnected).toBe(false);
   expect(host.querySelector(".cmp-open-queue")).toBeNull();
   expect(host.querySelector(".cmp-draft-status")?.textContent).toContain("Send asks how to continue");
 });
@@ -2815,13 +2835,14 @@ it("manages the selected Activity queue without borrowing the draft or counting 
   await flush();
   expect(order()).toEqual(["Edited", "Second", "Third"]);
   button("Remove from Zerus queue…").click();
-  const stale = button("Remove queued message");
+  const stale = button("Remove");
+  expect(pop().querySelector(".queue-review-file")?.textContent).toContain("queue.txt");
   revision++;
   receive({ ...emptyBatch(), composer: snapshot() });
   stale.click();
   expect(changes).toEqual(["edit", "later", "earlier"]);
   button("Remove from Zerus queue…").click();
-  button("Remove queued message").click();
+  button("Remove").click();
   await flush();
   expect(order()).toEqual(["Second", "Third"]);
   expect(changes).toEqual(["edit", "later", "earlier", "remove"]);
