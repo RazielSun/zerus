@@ -278,6 +278,8 @@ class MainActivity : ComponentActivity() {
     val pane = catalogPaneWidth(width, density.fontScale)
     val rail = pane > 0 || with(density) { size.height.toDp() < 480.dp } && width > 520
     val split = pane > 0 && tab == 0 && (model.demo || model.connections.isNotEmpty())
+    val shortCatalog = !split && rail && tab == 0 && selected == null && (model.demo || model.connections.isNotEmpty())
+    val inlineTools = split || rail && shortWindow()
     val shortEditor = shortWindow() && selected != null && WindowInsets.ime.getBottom(LocalDensity.current) > 0
     fun selectTab(id: Int) {
         if (selected != null) {
@@ -321,8 +323,10 @@ class MainActivity : ComponentActivity() {
         }, navigationIcon = { if (selected != null || project != null) IconButton(onClick = { back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
             actions = {
                 if (selected == null) NewSessionButton(model)
-                if (split && selected != null && WindowInsets.ime.getBottom(LocalDensity.current) == 0) {
-                    Box(Modifier.width((width - pane - 230).coerceIn(252, 440).dp)) {
+                if (shortCatalog) SyncButton(model)
+                if (inlineTools && selected != null && WindowInsets.ime.getBottom(LocalDensity.current) == 0) {
+                    val toolsWidth = if (split) width - pane - 230 else width - 318
+                    Box(Modifier.width(toolsWidth.coerceIn(252, 440).dp)) {
                         SessionHeaderTools(model,selected,onDetails = { sessionDetails = true }) { messageJump = it }
                     }
                 }
@@ -372,7 +376,7 @@ class MainActivity : ComponentActivity() {
             if (selected == null) CatalogRefreshStatus(model)
             // Give the request disclosure room above the IME. The title still opens details;
             // the secondary tools return when editing ends, while refresh stays visible.
-            if (!split && selected != null && WindowInsets.ime.getBottom(LocalDensity.current) == 0)
+            if (!inlineTools && selected != null && WindowInsets.ime.getBottom(LocalDensity.current) == 0)
                 SessionHeaderTools(model,selected,onDetails = { sessionDetails = true }) { messageJump = it }
             if (selected != null) ConversationReadTiming(model, conversationLoad)
             // The open conversation's own read failure is shown, with its details, by its status strip.
@@ -386,7 +390,7 @@ class MainActivity : ComponentActivity() {
             if (selected != null) Conversation(model, selected, conversationLoad, onReview = { review = it }, onReviewOutgoing = { reviewOutgoing = it }, onAttach = onAttach, positions = readingPositions,jumpRequest = messageJump,onJumpConsumed = { messageJump = null })
             else if (split) WorkspaceOverview(model)
             else MainListsRefresh(model,tab to project?.key?.key) { when (tab) {
-                0 -> SessionsScreen(model, onPair = { tab = 3 })
+                0 -> SessionsScreen(model, onPair = { tab = 3 }, singleRow = shortCatalog)
                 1 -> if (project != null) ProjectDetails(model, project, onViewSessions = { model.viewProjectSessions(project); tab = 0 })
                     else ProjectsScreen(model, onPair = { tab = 3 })
                 2 -> DraftsScreen(model, onReview = { review = it }, onReviewOutgoing = { reviewOutgoing = it }, onDiscard = { discard = it })
@@ -634,7 +638,7 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
     }
 }
 
-@Composable internal fun SessionsScreen(model: ZerusViewModel, onPair: () -> Unit, compact: Boolean = false) {
+@Composable internal fun SessionsScreen(model: ZerusViewModel, onPair: () -> Unit, compact: Boolean = false, singleRow: Boolean = false) {
     val project = model.sessionProjectScope
     if (model.connections.isEmpty() && !model.demo) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -695,37 +699,8 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
         if (appliedReset != scrollReset) { appliedReset = scrollReset; listState.scrollToItem(model.sessionListIndex, model.sessionListOffset) }
     }
     DisposableEffect(listState, scrollScope, scrollReset) { onDispose { model.saveSessionScroll(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, scrollScope, scrollReset) } }
-    LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(horizontal = if(compact) 8.dp else 12.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        item { Column {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { projectDialog = true }, modifier = Modifier.weight(1f).semantics { contentDescription = "Filter projects" },
-                    contentPadding = PaddingValues(horizontal = 4.dp)) {
-                    Text(project?.name ?: "All projects", Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurface)
-                    Icon(Icons.Default.ExpandMore, null, Modifier.size(18.dp))
-                }
-                if(compact) IconButton(onClick = { searching = !searching }) {
-                    Icon(Icons.Default.Search, "Search sessions", Modifier.size(20.dp), tint = if(searching || query.isNotBlank()) Mint else Muted)
-                }
-                if (!compact || model.selected != null && !model.demo) SyncButton(model)
-                if(model.sessionFilter!=SessionFilter.Archive) TextButton(onClick = {
-                    val capturedTargets = readAllTargets.toList()
-                    val result = model.markAllRead(capturedTargets,visibleRepliesOnly = true)
-                    Toast.makeText(context, ConversationLoadPresentation.readAllOutcome(result.marked, result.skipped, result.partial), Toast.LENGTH_LONG).show()
-                }, enabled = canReadAll, modifier = Modifier.semantics {
-                    contentDescription = if (canReadAll) "Read all conversations in the current project, machine and search scope on this phone"
-                        else if (model.demo) "Read all unavailable in preview"
-                        else if (generation !== projectionGeneration) "Read all unavailable while the session scope is updating"
-                        else if (readAllTargets.none(model::readAllPending)) "Read all unavailable. No unread replies or review reminders are shown in the current scope"
-                        else "Read all unavailable. The current scope needs verified history or loaded replies on this phone"
-                }) { Icon(Icons.Default.DoneAll, "Read all", Modifier.size(20.dp)) }
-            }
-        } }
-        if(!compact || searching || query.isNotEmpty()) item { OutlinedTextField(model.sessionQuery, { model.changeSessionQuery(it) }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text(if(model.sessionFilter==SessionFilter.Archive) "Search archive names and IDs" else "Search sessions and IDs") },
-            leadingIcon = { Icon(Icons.Default.Search, "Search sessions") },
-            trailingIcon = { if (model.sessionQuery.isNotEmpty()) IconButton(onClick = { model.changeSessionQuery("") }) { Icon(Icons.Default.Close, "Clear search") } },
-            shape = RoundedCornerShape(14.dp)) }
-        item { Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    val filters: @Composable () -> Unit = {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (filter != SessionFilter.Archive) OutlinedButton(onClick = model::toggleFavorites,
                 modifier = Modifier.height(48.dp).widthIn(min = 48.dp).semantics {
                     contentDescription = "Favorites, ${projection.favoriteCount} sessions"
@@ -764,7 +739,41 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
                 Icon(DesktopIcons.Machines, null, Modifier.size(20.dp)); Spacer(Modifier.width(5.dp))
                 Text(if (model.selectedMachines.isEmpty()) model.machines.size.toString() else model.selectedMachines.size.toString(), style = MaterialTheme.typography.labelMedium)
             }
+        }
+    }
+    LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(horizontal = if(compact) 8.dp else 12.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        item { Column {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                val projectWidth = if (singleRow) Modifier.widthIn(max = 124.dp) else Modifier.weight(1f)
+                TextButton(onClick = { projectDialog = true }, modifier = projectWidth.semantics { contentDescription = "Filter projects" },
+                    contentPadding = PaddingValues(horizontal = 4.dp)) {
+                    Text(project?.name ?: "All projects", Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurface)
+                    Icon(Icons.Default.ExpandMore, null, Modifier.size(18.dp))
+                }
+                if(singleRow) Box(Modifier.weight(1f).padding(horizontal = 4.dp)) { filters() }
+                if(compact || singleRow) IconButton(onClick = { searching = !searching }) {
+                    Icon(Icons.Default.Search, "Search sessions", Modifier.size(20.dp), tint = if(searching || query.isNotBlank()) Mint else Muted)
+                }
+                if (!singleRow && (!compact || model.selected != null && !model.demo)) SyncButton(model)
+                if(model.sessionFilter!=SessionFilter.Archive) TextButton(onClick = {
+                    val capturedTargets = readAllTargets.toList()
+                    val result = model.markAllRead(capturedTargets,visibleRepliesOnly = true)
+                    Toast.makeText(context, ConversationLoadPresentation.readAllOutcome(result.marked, result.skipped, result.partial), Toast.LENGTH_LONG).show()
+                }, enabled = canReadAll, modifier = Modifier.semantics {
+                    contentDescription = if (canReadAll) "Read all conversations in the current project, machine and search scope on this phone"
+                        else if (model.demo) "Read all unavailable in preview"
+                        else if (generation !== projectionGeneration) "Read all unavailable while the session scope is updating"
+                        else if (readAllTargets.none(model::readAllPending)) "Read all unavailable. No unread replies or review reminders are shown in the current scope"
+                        else "Read all unavailable. The current scope needs verified history or loaded replies on this phone"
+                }) { Icon(Icons.Default.DoneAll, "Read all", Modifier.size(20.dp)) }
+            }
         } }
+        if(!(compact || singleRow) || searching || query.isNotEmpty()) item { OutlinedTextField(model.sessionQuery, { model.changeSessionQuery(it) }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text(if(model.sessionFilter==SessionFilter.Archive) "Search archive names and IDs" else "Search sessions and IDs") },
+            leadingIcon = { Icon(Icons.Default.Search, "Search sessions") },
+            trailingIcon = { if (model.sessionQuery.isNotEmpty()) IconButton(onClick = { model.changeSessionQuery("") }) { Icon(Icons.Default.Close, "Clear search") } },
+            shape = RoundedCornerShape(14.dp)) }
+        if (!singleRow) item { filters() }
         if(model.sessionFilter==SessionFilter.Archive) item { ArchiveFiltersUi(model.archive,model.archiveMachines.associate { MachineKey(it.connectionId,it.id) to it.name },model.archiveMachines.filter { it !in model.archiveSupportedMachines }.map { it.name },projection.visibleCount) }
         groups.forEach { group ->
             val accent = runCatching { Color(android.graphics.Color.parseColor(group.color)) }.getOrDefault(Mint)
@@ -838,11 +847,11 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
                         }
                         entry.fromParent?.let { parent -> FromParentLine(parent, entry.fromParentKey?.let { key ->
                             model.sessions.find { it.target.key == key }?.let { listed -> { model.open(listed, preserveProject = true) } } }) }
-                        if (!compact) SessionCheckoutLine(session, gitBadge)
+                        if (!compact && !singleRow) SessionCheckoutLine(session, gitBadge)
                         SessionFilters.archiveDate(session).takeIf { it.isNotBlank() }?.let { archivedDate ->
                             Text("Archived $archivedDate", color = Muted, style = MaterialTheme.typography.labelSmall)
                         }
-                        Text(if(online && SessionFilters.waitingIdle(session)) SessionFilters.waitingLabel(session) else session.preview.ifBlank { "Open to view activity" }, maxLines = if(compact) 1 else 2, overflow = TextOverflow.Ellipsis, color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
+                        Text(if(online && SessionFilters.waitingIdle(session)) SessionFilters.waitingLabel(session) else session.preview.ifBlank { "Open to view activity" }, maxLines = if(compact || singleRow) 1 else 2, overflow = TextOverflow.Ellipsis, color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
                         if (model.connections.size > 1) Text(model.connections.find { it.id == session.target.connectionId }?.displayName.orEmpty(), color = Muted, style = MaterialTheme.typography.labelSmall)
                         SessionSubagentRows(model, session, online)
                     }

@@ -132,15 +132,32 @@ class MobileWorkspaceSmokeInstrumentation : Instrumentation() {
             tap("Fixture star")
             await("inspected conversation") { main { model.activityVerified } && find("Activity after rotation") != null }
             main { activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
-            await("landscape list and activity") {
+            await("landscape activity") {
                 targetContext.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE &&
-                    find("Remove from favorites") != null && find("Activity after rotation") != null
+                    find("Activity after rotation") != null
+            }
+            val configuration = targetContext.resources.configuration
+            val split = catalogPaneWidth(configuration.screenWidthDp, configuration.fontScale) > 0
+            if (split) {
+                await("landscape list beside the conversation") { find("Remove from favorites") != null }
+            } else {
+                // In a 640 by 360 dp window the first row and filters must both be
+                // reachable before any scrolling. Search opens on demand.
+                tap("Back")
+                await("first landscape card") { find("Remove from favorites") != null && find("Filter projects") != null }
+                check(find("Search sessions and IDs") == null)
+                tap("Search sessions")
+                await("expanded search") { find("Search sessions and IDs") != null }
+                tap("Search sessions")
+                await("collapsed search") { find("Search sessions and IDs") == null }
+                tap("Fixture star")
+                await("reopened landscape activity") { main { model.activityVerified } && find("Activity after rotation") != null }
             }
             revision.set(2)
             main { model.refresh(explicit = true) }
             await("desktop removal") { main {
                 !model.catalogBusy && !model.sessions.single().raw.optBoolean("favorite") && model.selected?.target?.sessionId == id
-            } && find("Favorites, 0 sessions") != null }
+            } && (!split || find("Favorites, 0 sessions") != null) }
             main { (monitor.lastActivity ?: activity).requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
             await("portrait activity") {
                 targetContext.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT &&
