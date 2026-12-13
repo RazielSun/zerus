@@ -1165,12 +1165,19 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
         // empty-state pose (new artwork; 0.172.0 still draws the earlier pose)
         // over its rule-closed composer, and the same surface without the logo
         // in reduced motion.
-        let cwd = "/fixture/hgs-input-synthetic";
-        let animated = include_str!("../../tests/fixtures/codex-clear-surface-0174.txt");
-        let reduced = include_str!("../../tests/fixtures/codex-clear-surface-reduced-0174.txt");
+        // A rooted path without a drive is not absolute on Windows. Replay
+        // both forms on Unix and always exercise a mismatched absolute path.
+        #[cfg(unix)]
+        check_settled_logo("/fixture/hgs-input-synthetic", "/fixture/another");
+        check_settled_logo(r"C:\fixture\hgs-input-synthetic", r"C:\fixture\another");
+    }
+    fn check_settled_logo(cwd: &str, other: &str) {
+        let captured = "/fixture/hgs-input-synthetic";
+        let animated = include_str!("../../tests/fixtures/codex-clear-surface-0174.txt").replace(captured, cwd);
+        let reduced = include_str!("../../tests/fixtures/codex-clear-surface-reduced-0174.txt").replace(captured, cwd);
         assert_eq!(animated.lines().count(), 35);
-        assert!(codex_reset_panel(animated, cwd), "the settled 0.174.0 logo confirms the reset");
-        assert!(codex_reset_panel(reduced, cwd));
+        assert!(codex_reset_panel(&animated, cwd), "the settled 0.174.0 logo confirms the reset");
+        assert!(codex_reset_panel(&reduced, cwd));
         let logo: Vec<&str> = include_str!("data/codex-empty-state-settled-0174.txt").lines()
             .filter(|line| !line.starts_with('#')).collect();
         assert_eq!(logo.len(), 17);
@@ -1184,7 +1191,7 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
         ] {
             assert!(!codex_reset_panel(&changed, cwd), "{changed}");
         }
-        assert!(!codex_reset_panel(animated, "/fixture/another"));
+        assert!(!codex_reset_panel(&animated, other));
     }
     #[test] fn fresh_starts_continue_the_activity_timeline_like_a_clear() {
         let previous=json!({"run_id":"old-run","conversation_id":"second","cleared_conversations":["first"],"journal_name":"anchor",

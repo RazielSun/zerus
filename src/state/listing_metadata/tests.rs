@@ -35,6 +35,18 @@ pub(super) fn publisher_backoff(backoff: Duration) -> Duration {
     Duration::ZERO
 }
 
+// A concurrent subprocess can retain the dropped writer's file description
+// until exec. Establish the fixture's idle precondition before counting steps.
+#[cfg(target_os = "linux")]
+fn await_writer_release(root: &Path) {
+    let path = root.join("listing-metadata/writer.lock");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let guard = storage::existing_lock_until(&path, deadline)
+        .unwrap()
+        .expect("fixture publisher still held after the writer closed");
+    drop(guard);
+}
+
 fn enable(root: &Path) {
     let root = checked(Directory::open(&crate::platform::canonical(root).unwrap())).unwrap();
     checked(root.ensure_child("listing-metadata"))

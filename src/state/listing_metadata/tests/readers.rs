@@ -941,7 +941,9 @@ fn an_early_advisory_writer_collision_retains_the_census_and_native_feed() {
         "pre-admission contention changed census position"
     );
     drop(store);
-    for _ in 0..256 {
+    await_writer_release(root.path());
+    // Each time-limited repair step may yield before filling its row quota.
+    for _ in 0..2048 {
         if background_at(root.path(), &mut work).unwrap().complete {
             return;
         }

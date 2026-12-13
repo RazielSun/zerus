@@ -99,6 +99,10 @@ plugins only turn that file into resources; tests and lint never contact
 Firebase, and the mapping upload follows R8, which these tasks do not run.
 
 The macOS CLI unit/debug job finishes before two independent consumers start.
+Its 90-minute budget includes the same-source native Effort test image. In
+[run 49082203978](https://github.com/ufna/zerus/actions/runs/49082203978/job/150981009158),
+unit tests and debug builds consumed 52 minutes and the one-hour timeout
+interrupted the image build before the debug handoff.
 One continues the original smoke, Python integration and release build; the other
 runs the unchanged latest-agent contracts from that exact debug CLI. A three-file
 handoff contains only `hgs`, `fake_agent` and a manifest bound to the selected
@@ -434,8 +438,13 @@ The fixture is not a package-script sandbox. A new release can expose an adapter
 incompatibility and fail CI; selecting it does not itself change product support.
 Native agent CLIs are not included in the product package.
 
-The CI CLI jobs set `ZERUS_PYTHON_JOBS` to twice the runner vCPUs (8 on Ubuntu,
-6 on macOS): the Python test classes mostly wait on terminals and subprocesses.
+The CI CLI jobs run one Python integration process per runner vCPU
+(4 on Ubuntu, 3 on macOS). Each can also start private terminals, CLI
+processes and background indexers. The Linux job has 105 minutes including
+native contracts. The macOS integration and release job has 75 minutes.
+Both full Arch package checks have 105 minutes. A cold [package build](https://github.com/ufna/zerus/actions/runs/49085869808/job/150991118601)
+reached the old 75-minute limit after passing the Tauri tests.
+
 The retired Qt desktop jobs and their shard/sampler tools are no longer part of
 CI. Historical Qt artifacts stay immutable; use the maintained `client-native-*`
 jobs and the platform package jobs for new desktop source qualification.
