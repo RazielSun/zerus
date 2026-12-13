@@ -35,8 +35,8 @@ pub(super) fn retired_through(store: &Store) -> anyhow::Result<i64> {
     Ok(store.db.query_row("SELECT retired_through FROM point_history WHERE id=1", [], |row| row.get(0))?)
 }
 
-/// The last full publication anchors a bounded interval of point revisions.
-/// The revision log keeps its proof even when predecessor versions are retired.
+/// A contiguous interval covers the latest change to every source since
+/// the last full publication, independently of predecessor retention.
 fn active_proof(store: &Store, cut: &Cut) -> anyhow::Result<Option<(i64, i64)>> {
     if !published(store, cut)? {
         return Ok(None);
@@ -92,9 +92,39 @@ pub(super) fn verify_active_rows(store: &Store, cut: &Cut) -> anyhow::Result<()>
 
 #[cfg(target_os = "linux")]
 pub(super) fn reserve_proof(store: &Store, cut: &Cut, bytes: i64, count: i64) -> anyhow::Result<bool> {
-    Ok(active_proof(store, cut)?.is_some_and(|(rows, used)| {
-        rows + count <= PROOF_ROWS && used + bytes <= PROOF_BYTES
-    }))
+    let Some((rows, used)) = active_proof(store, cut)? else { return Ok(false) };
+    let fits = |rows, used| rows + count <= PROOF_ROWS && used + bytes <= PROOF_BYTES;
+    if fits(rows, used) {
+        return Ok(true);
+    }
+
+    // The verified interval contains at most 32 entries. Drop only its
+    // superseded prefix, keeping the latest *already committed* revision
+    // of every source. Never depend on an incoming row to cover a gap.
+    // The frontier moves in the same transaction as the replacement.
+    anyhow::ensure!(!store.db.is_autocommit(), "Display proof requires a transaction");
+    let base = cut.high_water - rows;
+    let (first, retained_bytes): (Option<i64>, i64) = store.db.query_row(
+        "WITH changes AS MATERIALIZED (
+             SELECT revision,source,bytes FROM source_changes WHERE revision>?1 AND revision<=?2
+         ), keep AS (SELECT min(latest) AS first FROM (
+             SELECT max(revision) AS latest FROM changes GROUP BY source
+         ))
+         SELECT first,coalesce((SELECT sum(bytes) FROM changes WHERE revision>=first),0) FROM keep",
+        params![base, cut.high_water],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let Some(first) = first else { return Ok(false) };
+    let next = first - 1;
+    if next <= base || !fits(cut.high_water - next, retained_bytes) {
+        return Ok(false);
+    }
+    let moved = store.db.execute(
+        "UPDATE point_frontier SET base_revision=?1 WHERE id=1 AND epoch=?2 AND generation=?3 AND base_revision=?4",
+        params![next, cut.epoch, cut.generation, base],
+    )?;
+    anyhow::ensure!(moved == 1, "Display proof changed during replacement");
+    Ok(true)
 }
 
 #[cfg(target_os = "linux")]

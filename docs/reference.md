@@ -10818,12 +10818,35 @@ identifies saved rows and all remaining terminals are uniquely tracked (up to
 ambiguous identity or an incomplete derivation requires a full listing. The
 periodic full check for such indexed catalogs runs every five minutes.
 
-Watch builds one listing at a time on a worker and handles controls between
-snapshot pages. An eligible Linux saved-binding update to only `prompt` and
-`updated` can publish several rows in one index transaction. The total proof
-since the last full publication stays bounded to 32 revisions and 512 KiB.
-A reader on the retained preceding snapshot must be able to recover the
-entire range. Gaps, other changes or a full proof require reconciliation.
+Watch runs one catalog job at a time. Full listings, terminal probes and
+live row reads run on a worker while the stream handles controls and other
+topics. Snapshot pages use one frozen catalog. For eligible saved rows the
+worker keeps a small set of fields for lookups and a lossless serialized
+copy for publication. The 512 MiB input budget charges the original rows.
+Rows with parent links stay expanded so their parent state can change.
+
+While an indexed publication settles, Watch can retry the same revision
+interval for up to 750 ms, retaining at most 128 journal names of at most
+512 bytes each. A newer matching stamp in the same revision page can
+supersede an earlier mismatch for the purpose of collecting names to
+re-read. Watch reads those rows again from their bindings. An unresolved
+stamp, a retention gap, a tombstone or an unknown journal range requires
+a full listing.
+
+An eligible Linux saved-binding update to only `prompt` and `updated` can
+publish several rows in one index transaction. When the directory changes
+just after a quiet event check, the publisher checks the queue again. It
+collects a burst until the first quiet sample, with at most eight samples,
+60 ms of requested delay and 256 total events. It still checks for changes
+after staging the replacement. The proof covers the latest
+committed version of every source changed since the last full publication
+in a contiguous interval of at most 32 revisions and 512 KiB. When full,
+it can discard a prefix only if every source in that prefix has a later
+committed revision in the retained interval. The incoming batch cannot
+justify dropping any evidence. The frontier advances in the same transaction
+as the replacement. A reader on the retained preceding snapshot must be
+able to recover the entire batch. Gaps, other changes or a proof that still
+cannot fit require reconciliation.
 
 The desktop stores up to one million raw rows and 1 GiB of charged catalog
 data across sources, including staging and obsolete generations. SQLite has

@@ -155,7 +155,7 @@ impl Store {
         let witnessed: Witness = serde_json::from_slice(&bytes)?;
         checked(directory.verify())?;
         // Repair uses this same witness before reusing the active cut.
-        // Every replacement since the full publication must still exist.
+        // Every source changed since the full publication must still be covered.
         point::verify_active_rows(self, cut)?;
         if let Some(profile) = profile.filter(|_| witnessed.cut == *cut) {
             profile.generation = Some(cut.generation);
