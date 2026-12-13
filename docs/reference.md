@@ -10744,16 +10744,38 @@ notification preferences, waits, launches, renames, name routes, the archive
 folder and the DeepSeek and OpenCode bindings, and holds a read-only connection
 to the Activity journal. A changed binding, or new journal rows of its session,
 derives only that session's row again, through the steps and under the lock of
-the listing; every row's parent state is then read again from all listed rows,
-so a derived child never reads its listed parent as missing and a parent's
+the listing. Where parent links exist, their states are checked against the
+whole roster so a derived child never reads its listed parent as missing and a parent's
 change reaches its children at once (zerus-sa9qn.16). Any other change lists
 all rows again. Both wait 150 ms after a
 change and start at most every 500 ms and at most once per four durations of
 the previous one. Every 5 s the stream probes what no file shows: tmux sessions
 that start, end, are renamed, attached or detached, exited agent processes,
 ended background work, sessions that have not reported a hook event yet and the
-DeepSeek and OpenCode hosts. All rows are listed again every 5 s, for terminal
-choosers and status lines of sessions that already reported hooks. Followed
+DeepSeek and OpenCode hosts. The five-second check includes terminal choosers
+and the status lines of sessions that already reported hooks. When the index
+identifies saved rows and all remaining terminals are uniquely tracked (up to
+128), only those terminals need this refresh. A change in terminal structure,
+ambiguous identity or an incomplete derivation requires a full listing. The
+periodic full check for such indexed catalogs runs every five minutes.
+
+Watch builds one listing at a time on a worker and handles controls between
+snapshot pages. An eligible Linux saved-binding update to only `prompt` and
+`updated` can publish several rows in one index transaction. The total proof
+since the last full publication stays bounded to 32 revisions and 512 KiB.
+A reader on the retained preceding snapshot must be able to recover the
+entire range. Gaps, other changes or a full proof require reconciliation.
+
+The desktop stores up to one million raw rows and 1 GiB of charged catalog
+data across sources, including staging and obsolete generations. SQLite has
+a separate 2 GiB physical page budget shared with service metadata and the
+ledger. Neither budget preallocates space. A `catalog_capacity` failure keeps
+the previous visible data stale. Free space or reduce the catalog before
+using Reconnect. A new source can also start a fresh snapshot. The desktop
+can read two computers concurrently with one cursor owner per computer.
+The Projects screen shows up to 5,000 projects in pages of 200.
+
+Followed
 summaries are re-read when their journal rows or catalog row change, at most
 every 500 ms, and otherwise every 2 s while the agent is busy and every 15 s
 while it is idle; DeepSeek and OpenCode every 2 s.
