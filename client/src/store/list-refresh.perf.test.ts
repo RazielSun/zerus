@@ -1,11 +1,11 @@
 import { batch, createMemo, createRoot } from "solid-js";
 import { expect, it, vi } from "vitest";
 import { emptyBatch, type Batch } from "../types";
-import { filterCounts, hasParents, listRows, pickerCounts, projectChoices, shownSummary } from "../ui/sessions/model";
+import { filterCounts, hasParents, listParts, listRows, pickerCounts, projectChoices, shownSummary } from "../ui/sessions/model";
 import { applyBatch, orderedRows } from "./catalog";
 import { applyGrouping } from "./organization";
 import { projectListFixture } from "./projectListFixture";
-import { counts, setAccountFilter, setProjectFilter, setSelectedKey, setStateFilter } from "./ui";
+import { counts, setAccountFilter, setCompactRows, setProjectFilter, setSelectedKey, setStateFilter } from "./ui";
 import { accountBinding } from "../ui/sessions/scope-filters";
 import { machineMeta } from "./testing";
 import { findTaskSession, projectSessions } from "./taskContext";
@@ -65,8 +65,33 @@ it.skipIf(!size)("measures one status change and one project filter in the sessi
     measure("clear", () => setProjectFilter([]));
     expect(shownSummary().shown).toBe(size);
   }
+  for (let i = 0; i < 6; i++) {
+    measure("compact", () => setCompactRows("\nrun:0", i % 2 === 0));
+    const first = listRows().find(r => r.id === "\nrun:0");
+    expect(first?.type === "card" && first.compactRow).toBe(i % 2 === 0);
+    expect(shownSummary().shown).toBe(size);
+  }
   node.process.stdout.write(JSON.stringify({ size, projects, updates, milliseconds: samples }) + "\n");
 }, 180_000);
+
+it("keeps other layout blocks when one card changes height in a large project", () => {
+  setProjectFilter([]);
+  setSelectedKey(undefined);
+  apply(projectListFixture(640, 1).initial);
+  const before = listParts(listRows());
+  expect(before.length).toBeGreaterThan(2);
+  const target = "\nrun:350";
+  setCompactRows(target, true);
+  const after = listParts(listRows());
+  const changed = after.filter((part, i) => part !== before[i]);
+  expect(changed).toHaveLength(1);
+  const card = changed[0].find(r => r.id === target);
+  expect(card?.type === "card" && card.compactRow).toBe(true);
+  expect(shownSummary().shown).toBe(640);
+  setCompactRows(target, false);
+  const expanded = listRows().find(r => r.id === target);
+  expect(expanded?.type === "card" && expanded.compactRow).toBe(false);
+});
 
 it("keeps live header counts across block boundaries, project moves, disconnects and replacements", () => {
   setProjectFilter([]);

@@ -173,28 +173,54 @@ function listScope(byProject = false) {
   };
 }
 
+// Compact height is independent of membership, tree order and counters.
+// Keep its measured blocks small even for a single very large project.
+function listSection(build: () => Row[]) {
+  const rows = createMemo(build);
+  const blocks = createMemo(() => {
+    const all = rows(), parts = [];
+    for (let start = 0; start < all.length; start += 256) {
+      const part = all.length <= 256 ? all : all.slice(start, start + 256);
+      parts.push(createMemo(() => {
+        const compact = compactSection();
+        let changed: Row[] | undefined;
+        for (let i = 0; i < part.length; i++) {
+          const row = part[i];
+          if (row.type === "card" && compact(row.id)) {
+            changed ??= part.slice();
+            changed[i] = { ...row, compactRow: true };
+          }
+        }
+        return changed ?? part;
+      }));
+    }
+    return parts;
+  });
+  const summary = createMemo(() => countBlocks(rows(), part => summarize(part, online)));
+  return { parts: () => blocks().map(part => part()), summary };
+}
+
 // Own one computation per project so changing selection can reuse the
 // ordered cards, including their parent chains and child rows.
 const sections = createMemo(() => {
   if (stateFilter() === "archived") return undefined;
   const scope = listScope(true);
-  const input = { ...scope, headerCounts: countBlocks };
+  const input = { ...scope, headerCounts: countBlocks, compact: () => false };
   const plain = !scope.selected && !scope.agentTeams.size;
-  if (!scope.independent) return { scope, single: createMemo(() => {
+  if (!scope.independent) return { scope, single: listSection(() => {
     const flat = plain && Array.from(relations().values()).every(group => group.flat());
-    return groupRows({ ...input, flat, compact: compactSection() });
+    return groupRows({ ...input, flat });
   }) };
   const groups = scope.grouping.headers.map(header => {
-    const rows = createMemo(() => groupRows({
-      ...input, compact: compactSection(), flat: plain && relations().get(header.id)?.flat(),
+    const section = listSection(() => groupRows({
+      ...input, flat: plain && relations().get(header.id)?.flat(),
       grouping: { ...scope.grouping, headers: [header] }, forceHeader: true,
     }));
-    const summary = createMemo(() => countBlocks(rows(), part => summarize(part, online)));
-    return { id: header.id, rows, summary };
+    return { id: header.id, ...section };
   });
   // A filter switch leaves the projects intact. Reuse one complete ordering
   // until a section changes, even if the change arrives while filtered.
-  const all = createMemo(() => combinedRows(groups.map(group => group.rows())));
+  const all = createMemo(() => combinedRows(groups.flatMap(group => group.parts())));
   return { scope, groups, all };
 });
 
@@ -212,11 +238,16 @@ function combinedRows(parts: Row[][]) {
 const visibleList = createMemo(() => {
   const model = sections();
   if (!model) return { rows: archiveRows() };
-  if (model.single) return { rows: withCreations(model.single(), model.scope) };
+  if (model.single) {
+    const combined = combinedRows(model.single.parts());
+    const out = combined.rows();
+    const rows = withCreations(out, model.scope);
+    return rows === out ? { rows, groups: [model.single], parts: combined.parts } : { rows };
+  }
   const projects = projectFilter();
   const wanted = new Set(projects);
   const groups = wanted.size ? model.groups.filter(group => wanted.has(group.id)) : model.groups;
-  const combined = wanted.size ? combinedRows(groups.map(group => group.rows())) : model.all();
+  const combined = wanted.size ? combinedRows(groups.flatMap(group => group.parts())) : model.all();
   const out = combined.rows();
   const rows = withCreations(out, { ...model.scope, projects });
   // An adopted creation can temporarily add a card outside the filters.

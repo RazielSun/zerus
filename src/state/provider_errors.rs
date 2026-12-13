@@ -343,19 +343,9 @@ fn codex_logs(record: &Value) -> Result<Vec<Value>> {
     Ok(errors)
 }
 
-fn codex_transcript(record: &Value) -> Result<(Vec<Value>, f64)> {
+fn codex_transcript(path: &std::path::Path, id: &str) -> Result<(Vec<Value>, f64)> {
     #[cfg(test)]
     TRANSCRIPT_SCANS.with(|count| count.set(count.get() + 1));
-    let id = string(record, "conversation_id");
-    let path = PathBuf::from(string(record, "transcript"));
-    if uuid::Uuid::parse_str(id).is_err()
-        || !path.is_absolute()
-        || !path
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().contains(id))
-    {
-        return Ok((vec![], 0.0));
-    }
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     codex_transcript_file(file, id, false)
 }
@@ -529,10 +519,19 @@ thread_local! { static TRANSCRIPT_SCANS: std::cell::Cell<usize> = const { std::c
 /// codex_transcript() reads up to 8 MiB of each transcript; stopped and
 /// archived sessions reuse their last scan (one host re-read 129 MB per listing).
 fn codex_transcript_cached(record: &Value) -> Result<(Vec<Value>, f64)> {
-    let path = PathBuf::from(string(record, "transcript"));
+    // A nonmatching path cannot supply this conversation's errors. Reject
+    // it before probing the filesystem or caching an empty result per ID.
+    let id = string(record, "conversation_id");
+    let path = std::path::Path::new(string(record, "transcript"));
+    if uuid::Uuid::parse_str(id).is_err()
+        || !path.is_absolute()
+        || !path.file_name().is_some_and(|name| name.to_string_lossy().contains(id))
+    {
+        return Ok((vec![], 0.0));
+    }
     let mut failure = None;
-    let value = scan_cache::cached("codex-provider-errors-v4", &path, string(record, "conversation_id"), || {
-        codex_transcript(record)
+    let value = scan_cache::cached("codex-provider-errors-v4", path, id, || {
+        codex_transcript(path, id)
             .map(|(errors, progress)| json!({"errors": errors, "progress": progress}))
             .map_err(|error| failure = Some(error))
             .ok()
@@ -1048,7 +1047,7 @@ mod tests {
         let unrelated = complete("2026-10-09T08:00:08Z", "old-turn");
         let next_result = complete("2026-10-09T08:00:06Z", "next-turn");
         std::fs::write(&path, format!("{before}{next}\n{unrelated}\n{next_result}\n")).unwrap();
-        assert_eq!(codex_transcript(&record).unwrap().1, at + 3.0);
+        assert_eq!(codex_transcript_cached(&record).unwrap().1, at + 3.0);
         let (ready, _) = observe(&record, "idle", "idle");
         assert_eq!(ready.status, "ready");
         assert!(!ready.needs_action);
@@ -1115,7 +1114,20 @@ mod tests {
                 + "\n",
         )
         .unwrap();
-        assert!(codex_transcript(&record).is_err());
+        assert!(codex_transcript_cached(&record).is_err());
+    }
+    #[test]
+    fn unrelated_transcript_names_do_not_populate_the_scan_cache() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = temp.path().join("cache");
+        let path = temp.path().join("unrelated.jsonl");
+        std::fs::write(&path, "{}\n").unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        scan_cache::DIR.with(|dir| *dir.borrow_mut() = Some(cache.clone()));
+        let result = codex_transcript_cached(&json!({"transcript":path,"conversation_id":id}));
+        scan_cache::DIR.with(|dir| *dir.borrow_mut() = None);
+        assert_eq!(result.unwrap(), (Vec::new(), 0.0));
+        assert!(!cache.exists());
     }
     #[test]
     fn unchanged_transcripts_reuse_their_cached_scan() {

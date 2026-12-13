@@ -1092,8 +1092,11 @@ impl<'a> Watch<'a> {
         let mut items = Vec::new();
         let mut bytes = 0;
         while index < self.rows.len() {
-            let item = self.item(index);
-            let size = item.to_string().len();
+            let (key, row) = &self.rows[index];
+            let Ok(item) = catalog::snapshot_item(key, row, self.packed[index].as_ref()) else {
+                return false;
+            };
+            let size = item.get().len();
             if !self.oversized(index, size) {
                 if !items.is_empty() && bytes + size + 1 > PAGE_LIMIT {
                     break;
@@ -1106,16 +1109,10 @@ impl<'a> Watch<'a> {
             index += 1;
         }
         let last = index == self.rows.len();
-        let body = Body::Snapshot(protocol::Snapshot {
-            topic: topic::CATALOG.into(),
-            key: None,
-            items: Some(items),
-            value: None,
-            page,
-            last,
-            cursor: self.revision,
-        });
-        if !self.out.put(&body) {
+        let Ok(body) = protocol::encode_catalog_snapshot(&items, page, last, self.revision) else {
+            return false;
+        };
+        if !self.out.writer.put(Item { coalesce: None, body }) {
             return false;
         }
         if !last {

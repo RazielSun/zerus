@@ -6,11 +6,11 @@ const m = vi.hoisted(() => {
   vi.stubGlobal("location", { search: "", hash: "", href: "http://localhost/" });
   vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); }, removeItem: (k: string) => { store.delete(k); } });
   return {
-  markRead: vi.fn(() => true), markReadUnavailable: vi.fn<() => string | undefined>(() => undefined), markNeedsAttention: vi.fn(() => true), markAllRead: vi.fn(() => 0), unreadReplies: vi.fn(() => new Map<string, string>()),
+  markRead: vi.fn(() => true), markReadUnavailable: vi.fn<() => string | undefined>(() => undefined), markNeedsAttention: vi.fn(() => true), markAllRead: vi.fn(() => 0), unreadReplyCount: vi.fn(() => 0),
   notify: vi.fn(), stillListed: vi.fn((row: unknown) => row),
   };
 });
-vi.mock("../../store/marks", async (orig) => ({ ...(await orig<object>()), markRead: m.markRead, markReadUnavailable: m.markReadUnavailable, markNeedsAttention: m.markNeedsAttention, markAllRead: m.markAllRead, unreadReplies: m.unreadReplies }));
+vi.mock("../../store/marks", async (orig) => ({ ...(await orig<object>()), markRead: m.markRead, markReadUnavailable: m.markReadUnavailable, markNeedsAttention: m.markNeedsAttention, markAllRead: m.markAllRead, unreadReplyCount: m.unreadReplyCount }));
 vi.mock("../../store/actions", async (orig) => ({ ...(await orig<object>()), notify: m.notify, stillListed: m.stillListed }));
 
 import { markAllEntry, markAllLabel, markAllTip, markEntry, markReadChip } from "./mark-entries";
@@ -85,14 +85,14 @@ describe("markAllEntry", () => {
   it("counts the unread replies and is off at zero", () => {
     expect(markAllLabel(0)).toBe("Mark all as read");
     expect(markAllEntry()).toMatchObject({ label: "Mark all as read", disabled: true });
-    m.unreadReplies.mockReturnValue(new Map([["a", "1"], ["b", "2"]]));
+    m.unreadReplyCount.mockReturnValue(2);
     const e = markAllEntry();
     expect(e).toMatchObject({ label: "Mark all as read (2)", disabled: false });
     expect(markAllTip(e)).toBe(`Mark all as read (2)\n${e.hint}`);
     expect(e.hint).toMatch(/^Mark current replies across all machines as read, including hidden sessions\./);
   });
   it("marks them and counts them in a notice", () => {
-    m.unreadReplies.mockReturnValue(new Map([["a", "1"]]));
+    m.unreadReplyCount.mockReturnValue(1);
     m.markAllRead.mockReturnValue(1);
     markAllEntry().action!();
     expect(m.notify).toHaveBeenLastCalledWith("info", "1 reply marked as read.");
@@ -124,7 +124,7 @@ describe("the open row after a read (Qt's m_readSelectionKey)", () => {
   it("keeps the selected row with an unread reply after Mark all as read", () => {
     const rows: Record<string, Session> = { "run:u": session({ key: "run:u", unreadReply: true }), "run:r": session({ key: "run:r", unreadReply: false }) };
     bindSearchRow((key) => rows[key]);
-    m.unreadReplies.mockReturnValue(new Map([["a", "1"]]));
+    m.unreadReplyCount.mockReturnValue(1);
     setSelectedKey("run:r");
     markAllEntry().action!();
     expect(readSelectionKey()).toBeUndefined();

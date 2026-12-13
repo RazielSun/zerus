@@ -4,7 +4,7 @@ import { applyMachines } from "./machines";
 import { createStore, produce, reconcile, unwrap } from "solid-js/store";
 import type { Batch, ComputerId, RowOut, ViewRow } from "../types";
 import type { AgentKind, Session, Status } from "../ui/sessions/types";
-import { marks as appMarks, type RowMarks } from "./marks";
+import { marks as appMarks, replyKey, type RowMarks } from "./marks";
 import { connectionOf } from "./overview";
 import { childRows } from "../ui/sessions/subagents";
 import { keepWarmOf } from "../ui/sessions/keep-warm";
@@ -271,9 +271,6 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
     patch: (id, value) => { if (catalog.rows[id]) setCatalog("rows", id, "git", value); },
   });
   const changed = () => setRevision((n) => n + 1);
-  // A marks change applies the overlay again to the rows it touched, in place.
-  // The marks only read the rows, so they scan the plain objects (no proxy reads).
-  given?.attach({ rows: () => unwrap(catalog.rows), patch: (id, fields) => { setCatalog("rows", id, fields); changed(); } });
   // `replaced` removals by computer + name, so the next run of that name can
   // inherit selection and drafts (the remove and its upsert may land in
   // different batches).
@@ -282,9 +279,43 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
   const taskTargets = createTaskTargets();
   // Current named rows, for an upsert/removal split in either arrival order.
   const currentNames = new Map<string, Set<string>>();
+  // Marks also cover archived rows. Keep them out of successor matching.
+  const archivedNames = new Map<string, Set<string>>();
+  const namesOf = (s: Session) => s.archiveId || s.state === "archived" ? archivedNames : currentNames;
   // Session references survive renames. Update the index with the catalog,
   // never by walking the session list for a rendered event or a link click.
   const conversations = new Map<string, Set<string>>();
+  // The footer counts distinct reply keys, including hidden rows. A second
+  // run of a conversation can arrive before the first one disappears.
+  const unread = new Map<string, number>();
+  const [unreadReplyCount, setUnreadReplyCount] = createSignal(0);
+  const unreadKey = (s?: Session, state: Pick<Session, "unreadReply" | "reviewLater"> | undefined = s) =>
+    s && state?.unreadReply && !state.reviewLater ? replyKey(s.computer, s.cmd, s.conversationId ?? "") : undefined;
+  const updateUnread = (before?: string, after?: string) => {
+    if (before === after) return;
+    if (before) {
+      const count = unread.get(before);
+      if (count && count > 1) unread.set(before, count - 1);
+      else unread.delete(before);
+    }
+    if (after) unread.set(after, (unread.get(after) ?? 0) + 1);
+    setUnreadReplyCount(unread.size);
+  };
+  given?.attach({
+    rows: () => unwrap(catalog.rows),
+    unreadReplyCount,
+    named: (computer, name) => {
+      const key = JSON.stringify([computer, name]);
+      return [...(currentNames.get(key) ?? []), ...(archivedNames.get(key) ?? [])];
+    },
+    conversation: id => conversations.get(id) ?? [],
+    patch: (id, fields) => {
+      const row = unwrap(catalog).rows[id];
+      updateUnread(unreadKey(row), unreadKey(row, fields));
+      setCatalog("rows", id, fields);
+      changed();
+    },
+  });
   const activityTarget = (computer: string, name: string, conversation?: string, archive?: string, machineBound = false) => {
     const ids = conversation ? conversations.get(conversation) : currentNames.get(JSON.stringify([computer, name]));
     if (!ids || ids.size > 16) return;
@@ -301,9 +332,9 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
   const nameKey = (row: Session) => JSON.stringify([row.computer, row.name]);
   const forgetCurrent = (id: string, row: Session | undefined) => {
     if (!row) return;
-    const identity = nameKey(row), entries = currentNames.get(identity);
+    const names = namesOf(row), identity = nameKey(row), entries = names.get(identity);
     entries?.delete(id);
-    if (entries?.size === 0) currentNames.delete(identity);
+    if (entries?.size === 0) names.delete(identity);
     if (row.conversationId) {
       const group = conversations.get(row.conversationId);
       group?.delete(id);
@@ -433,6 +464,7 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
       if (previous?.size === 1) appearedAfter.set(previous.values().next().value!, { id, name: identity });
     }
     const previous = unwrap(catalog.rows[id]);
+    updateUnread(unreadKey(previous), unreadKey(next));
     taskTargets.update(previous, next);
     if (previous && densityListeners.size) {
       const a = previous.compactKeys, b = next.compactKeys;
@@ -440,7 +472,7 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
         for (const listener of densityListeners) listener(id);
       }
     }
-    forgetCurrent(id, catalog.rows[id]);
+    forgetCurrent(id, previous);
     if (next.conversationId) {
       const group = conversations.get(next.conversationId) ?? new Set<string>();
       group.add(id);
@@ -451,11 +483,9 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
       setCatalog("rows", id, next);
       fresh.push(id);
     }
-    if (!next.archiveId && next.state !== "archived") {
-      const identity = nameKey(next), entries = currentNames.get(identity) ?? new Set<string>();
-      entries.add(id);
-      currentNames.set(identity, entries);
-    }
+    const names = namesOf(next), identity = nameKey(next), entries = names.get(identity) ?? new Set<string>();
+    entries.add(id);
+    names.set(identity, entries);
   };
 
   const inheritReplaced = (next: Session) => {
@@ -563,6 +593,7 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
       if (indexed) setIdentityRev((n) => n + 1);
       if (gone.size || fresh.length) {
         for (const id of gone) {
+          updateUnread(unreadKey(unwrap(catalog.rows[id])));
           taskTargets.update(unwrap(catalog.rows[id]), undefined);
           forgetCurrent(id, catalog.rows[id]);
           appearedAfter.delete(id);

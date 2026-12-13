@@ -47,6 +47,9 @@ export interface MigratedStorage { load(): string[]; save(computers: string[]): 
 /** The catalog rows the overlay is applied to. */
 export interface RowsPort {
   rows(): Record<string, Session>;
+  unreadReplyCount(): number;
+  named(computer: string, name: string): string[];
+  conversation(id: string): Iterable<string>;
   patch(id: string, fields: Overlay): void;
 }
 
@@ -150,7 +153,7 @@ function newestInKeyOrder<V>(map: Map<string, V>, keys: string[]) {
     map.set(key, value);
   }
 }
-const pair = (computer: string, value: string) => `${computer}\n${value}`;
+const pair = (computer: string, value: string) => JSON.stringify([computer, value]);
 
 /** The rows a key belongs to: a pending key names the session, a reply key its conversation, a fallback key its name. */
 function touch(c: Change, key: string) {
@@ -324,23 +327,36 @@ export function createMarks(port: MarksPort = bridgePort, storage: MigratedStora
   }
 
   /** Applies the overlay again to the rows that match (after a confirmed notification override). */
-  function reapply(match: (s: Session) => boolean) {
+  function reapply(conversation: string, match: (s: Session) => boolean) {
     bump();
-    if (!target) return;
-    const rows = target.rows();
-    batch(() => { for (const id in rows) if (match(rows[id])) target!.patch(id, overlay(rows[id])); });
+    const index = target;
+    if (!index) return;
+    const rows = index.rows();
+    batch(() => {
+      for (const id of index.conversation(conversation)) if (match(rows[id])) index.patch(id, overlay(rows[id]));
+    });
   }
 
   /** Applies the overlay again to the rows a change touched (every row after a load or a cap). */
   function refresh(c: Change) {
-    if (!target || (!c.all && !c.names.size && !c.conversations.size)) return;
-    const rows = target.rows();
+    const index = target;
+    if (!index || (!c.all && !c.names.size && !c.conversations.size)) return;
+    const rows = index.rows();
     batch(() => {
-      for (const id in rows) {
-        const s = rows[id];
-        if (!c.all && !c.names.has(pair(s.computer, s.name)) && !(s.conversationId && c.conversations.has(pair(s.computer, s.conversationId)))) continue;
-        target!.patch(id, overlay(s));
+      if (c.all) {
+        for (const id in rows) index.patch(id, overlay(rows[id]));
+        return;
       }
+      const touched = new Set<string>();
+      for (const key of c.names) {
+        const [computer, name] = JSON.parse(key);
+        for (const id of index.named(computer, name)) touched.add(id);
+      }
+      for (const key of c.conversations) {
+        const [computer, conversation] = JSON.parse(key);
+        for (const id of index.conversation(conversation)) if (rows[id].computer === computer) touched.add(id);
+      }
+      for (const id of touched) index.patch(id, overlay(rows[id]));
     });
   }
 
@@ -705,9 +721,20 @@ export function createMarks(port: MarksPort = bridgePort, storage: MigratedStora
     commit(c, fresh);
   }
 
+  // Index order can change on an upsert. Preserve the old catalog order
+  // when multiple rows match all of the selection criteria.
+  function findNamed(computer: string, name: string, matches: (s: Session) => boolean): Session | undefined {
+    if (!target) return;
+    const rows = target.rows();
+    const ids = target.named(computer, name).filter(id => matches(rows[id]));
+    if (ids.length <= 1) return ids.length ? rows[ids[0]] : undefined;
+    const wanted = new Set(ids);
+    for (const id in rows) if (wanted.has(id)) return rows[id];
+  }
+
   /** FleetState::matchingSession: the listed row of that name, archive, conversation and `created`, not archived. */
   function matching(row: ActionRow): Session | undefined {
-    return listed(new Set([row.computer])).find((s) => s.name === row.name && (s.archiveId ?? "") === (row.archiveId ?? "")
+    return findNamed(row.computer, row.name, (s) => (s.archiveId ?? "") === (row.archiveId ?? "")
       && (s.conversationId ?? "") === (row.conversationId ?? "") && s.created === row.created && s.state !== "archived");
   }
 
@@ -810,7 +837,7 @@ export function createMarks(port: MarksPort = bridgePort, storage: MigratedStora
    */
   function markReplyRead(computer: string, name: string, conversation: string, reply: string): boolean {
     if (!reply || !conversation) return false;
-    const s = listed(new Set([computer])).find((s) => s.state !== "archived" && s.name === name
+    const s = findNamed(computer, name, (s) => s.state !== "archived"
       && (s.conversationId ?? "") === conversation && (s.replyId ?? "") === reply && readState(s).unreadReply);
     if (!s) return false;
     if (service.enabled() && s.sharedRead) return serviceRead(s, false);
@@ -876,7 +903,7 @@ export function createMarks(port: MarksPort = bridgePort, storage: MigratedStora
     overrides.delete(key);
     overrides.set(key, { revision: p.revision, muted: p.muted });
     while (overrides.size > OVERRIDE_CAP) overrides.delete(overrides.keys().next().value!);
-    reapply((r) => r.computer === s.computer && r.cmd === s.cmd && r.conversationId === s.conversationId);
+    reapply(s.conversationId, (r) => r.computer === s.computer && r.cmd === s.cmd && r.conversationId === s.conversationId);
     return true;
   }
 
@@ -926,6 +953,7 @@ export function createMarks(port: MarksPort = bridgePort, storage: MigratedStora
     markReadUnavailable,
     markReplyRead,
     markNeedsAttention,
+    unreadReplyCount: () => target?.unreadReplyCount() ?? 0,
     unreadReplies,
     markAllRead,
     currentNotificationRow,
@@ -947,7 +975,7 @@ export type Marks = ReturnType<typeof createMarks>;
 
 /** The app's marks; the app catalog applies them. Tests build their own with `createMarks`. */
 export const marks = createMarks();
-export const { overlay, markReadUnavailable, markRead, markReplyRead, markNeedsAttention, unreadReplies, markAllRead, loadPending } = marks;
+export const { overlay, markReadUnavailable, markRead, markReplyRead, markNeedsAttention, unreadReplyCount, unreadReplies, markAllRead, loadPending } = marks;
 /** Hands a batch the catalog just applied to the marks (session.ts). */
 export const observeMarks = marks.observe;
 void marks.load();

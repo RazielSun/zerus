@@ -1,6 +1,7 @@
 //! Catalog rows: keys, change detection with volatile observation fields
 //! masked, removal reasons and paging.
 use serde_json::{json, Value};
+use serde_json::value::{RawValue, to_raw_value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use zerus_watch_protocol::{self as protocol, reason};
@@ -139,7 +140,7 @@ pub(super) fn slots(rows: &mut [(String, Value)]) -> BTreeMap<String, Slot> {
 /// and parent resolution. Children stay expanded because decoration can
 /// mutate them. Only locally encoded, round-trippable values enter this cache.
 pub(super) struct Packed {
-    wire: Box<str>,
+    wire: Box<RawValue>,
     pub digest: Digest32,
 }
 
@@ -167,8 +168,8 @@ impl Packed {
         {
             return None;
         }
-        let wire = serde_json::to_string(row).ok()?.into_boxed_str();
-        if !simple_json(row, 0) && serde_json::from_str::<Value>(&wire).ok().as_ref() != Some(row) {
+        let wire = to_raw_value(row).ok()?;
+        if !simple_json(row, 0) && serde_json::from_str::<Value>(wire.get()).ok().as_ref() != Some(row) {
             return None;
         }
         // Most stopped rows have no observation clocks. Their exact wire
@@ -178,7 +179,7 @@ impl Packed {
         }) {
             row_digest(row)
         } else {
-            Sha256::digest(wire.as_bytes()).into()
+            Sha256::digest(wire.get().as_bytes()).into()
         };
         row.as_object_mut()?.retain(|field, _| matches!(field.as_str(),
             "name" | "run_id" | "session_id" | "conversation_id" | "launch_id" |
@@ -191,7 +192,25 @@ impl Packed {
     }
 
     pub fn expand(&self) -> Value {
-        serde_json::from_str(&self.wire).expect("immutable verified catalog JSON")
+        serde_json::from_str(self.wire.get()).expect("immutable verified catalog JSON")
+    }
+}
+
+/// Use the same exact bytes for page sizing and transmission. The only
+/// pre-encoded rows are the immutable ones verified in Packed::new.
+pub(super) fn snapshot_item(
+    key: &str,
+    row: &Value,
+    packed: Option<&Packed>,
+) -> serde_json::Result<Box<RawValue>> {
+    #[derive(serde::Serialize)]
+    struct Entry<'a, T: ?Sized> {
+        key: &'a str,
+        row: &'a T,
+    }
+    match packed {
+        Some(body) => to_raw_value(&Entry { key, row: body.wire.as_ref() }),
+        None => to_raw_value(&Entry { key, row }),
     }
 }
 
@@ -411,6 +430,34 @@ mod tests {
         names.get_mut("codex/p/live").unwrap().pop();
         rows[0].1["tracked"] = false.into();
         assert!(live_subset(&rows, &slots, &names).is_none());
+    }
+
+    #[test]
+    fn snapshot_items_match_regular_frames_for_packed_and_live_rows() {
+        let key = "run:a\n\"\\";
+        let mut saved = json!({"name":"codex/p/a","state":"paused","cwd_source":"saved",
+            "unknown":{"items":["🚀",null,-0.0,1.23456789012345]}});
+        let live = json!({"name":"codex/p/b","state":"running","clock":u64::MAX});
+        let normal = protocol::Body::Snapshot(protocol::Snapshot {
+            topic: protocol::topic::CATALOG.into(),
+            key: None,
+            items: Some(vec![json!({"key": key, "row": saved}), json!({"key":"run:b","row":live})]),
+            value: None,
+            page: 5,
+            last: true,
+            cursor: i64::MAX,
+        });
+        let packed = Packed::new(&mut saved).unwrap();
+        let items = [
+            snapshot_item(key, &saved, Some(&packed)).unwrap(),
+            snapshot_item("run:b", &live, None).unwrap(),
+        ];
+        let wire = protocol::encode_catalog_snapshot(&items, 5, true, i64::MAX).unwrap();
+        assert_eq!(wire, protocol::encode_body(&normal).unwrap());
+        let line = protocol::envelope(9, &wire).unwrap();
+        assert_eq!(protocol::decode(&line).unwrap().body, normal);
+        let oversized = vec!["x".repeat(protocol::MAX_FRAME_BYTES)];
+        assert!(protocol::encode_catalog_snapshot(&oversized, 0, true, 1).is_err());
     }
 
     #[test]
