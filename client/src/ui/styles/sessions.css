@@ -508,7 +508,7 @@
   .terminate-machine, .terminate-path, .terminate-pending { display: flex; align-items: center; gap: 7px; }
   .terminate-machine { min-width: 0; max-width: 44%; margin-inline-start: auto; font-size: var(--fs-sm); color: var(--z-color-muted); }
   .terminate-dialog :is(svg, input[type="checkbox"]) { flex: none; }
-  .terminate-dialog .dlg-body { flex: 1; padding: 0 20px 14px; line-height: 1.45; color: var(--z-color-text-2); }
+  .terminate-dialog .dlg-body { flex: 1; padding: 0 20px 14px; line-height: 1.45; color: var(--z-color-text-2); scrollbar-gutter: stable; }
   .terminate-name { margin-bottom: 5px; font-size: var(--fs-lg); font-weight: 600; color: var(--z-color-text); }
   .terminate-folder { min-height: 10.25em; margin-top: 15px; padding: 12px 14px; border-radius: var(--z-radius-lg);
     background: var(--z-color-pane); border: 1px solid var(--z-color-divider); }
@@ -516,9 +516,10 @@
   .terminate-path bdi { user-select: text; }
   .terminate-dialog .check { display: flex; color: var(--z-color-text); font-size: var(--fs-base); font-weight: 500; }
   .terminate-dialog .check input { width: 16px; height: 16px; }
-  .terminate-hint { padding-inline-start: 24px; margin-top: 4px; color: var(--z-color-muted); font-size: var(--fs-sm); }
+  .terminate-folder .check:has(:disabled) { color: var(--z-color-muted); cursor: default; }
+  #terminate-folder-status { padding-inline-start: 24px; margin-top: 5px; color: var(--z-color-muted); font-size: var(--fs-sm); }
   .terminate-dialog summary { cursor: pointer; }
-  .terminate-dialog .termination-programs { margin-top: 8px; font-size: var(--fs-sm); }
+  .terminate-dialog .termination-programs { margin-bottom: 6px; }
   .terminate-dialog .termination-programs summary { color: var(--z-color-warn); }
   .terminate-shell { margin-top: 10px; }
   .cleanup-offer-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }

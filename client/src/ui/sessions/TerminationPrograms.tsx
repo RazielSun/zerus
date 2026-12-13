@@ -11,8 +11,8 @@ export function TerminationPrograms(props: { programs: readonly CleanupProgram[]
     <section aria-label={tr("Programs using this folder")} class="termination-programs">
       <Show when={props.force} fallback={<details>
         <summary>{props.programs.length === 1
-          ? tr("1 other program will be asked to stop. Save its work before continuing.")
-          : tr("%1 other programs will be asked to stop. Save their work before continuing.", String(props.programs.length))}</summary>
+          ? tr("1 other program will be asked to stop if you remove this folder. Save its work first.")
+          : tr("%1 other programs will be asked to stop if you remove this folder. Save their work first.", String(props.programs.length))}</summary>
         {list()}
       </details>}>
         <p class="hint">{tr("Force stop may discard unsaved work in these programs.")}</p>

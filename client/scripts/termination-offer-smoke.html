@@ -35,7 +35,7 @@ try {
   const host = document.querySelector("#host");
   render(() => createComponent(ActionDialogs, {}), host);
   const dialog = host.querySelector("dialog");
-  const rects = () => JSON.stringify([dialog, ...dialog.querySelectorAll(".dlg-head, .dlg-foot button")].map(el => el.getBoundingClientRect()));
+  const rects = () => JSON.stringify([dialog, ...dialog.querySelectorAll(".dlg-head, .terminate-folder label, .terminate-folder input, .dlg-foot button")].map(el => el.getBoundingClientRect()));
   const open = async (result) => {
     calls.length = 0;
     answer = undefined;
@@ -44,9 +44,18 @@ try {
     const geometry = rects();
     const cancel = dialog.querySelector("[data-initial]");
     require(dialog.open && document.activeElement === cancel, "Cancel is not focused");
+    const box = dialog.querySelector(".terminate-folder input");
+    require(box && !box.checked && !box.disabled, "Missing initial choice");
+    box.click();
+    const waiting = dialog.querySelector(".solid-danger");
+    require(waiting.disabled && waiting.textContent === "Stop and remove folder", "Removal available before verification");
+    await new Promise(resolve => setTimeout(resolve, 200));
+    require(rects() === geometry && box.checked && waiting.disabled, "Choice changed during discovery");
     answer(result);
     await until(() => !dialog.querySelector(".terminate-pending"), "Folder check did not settle");
     require(document.activeElement === cancel, "Folder check stole focus");
+    require(dialog.querySelector(".terminate-folder input") === box, "Folder check replaced the control");
+    require(!waiting.isConnected, "A pending press could survive verification");
     const stable = () => require(rects() === geometry, "Dialog or buttons moved: " + geometry + " -> " + rects());
     stable();
     return stable;
@@ -55,7 +64,7 @@ try {
     button.click();
     require(!dialog.open, "Confirmation still open");
   };
-  for (const result of [null, {id:"checked", checked:true, programs:[{pid:42, label:"Editor"}]}]) {
+  for (const result of [null, {id:"checked", checked:false, programs:[{pid:42, label:"Editor"}]}]) {
     const stable = await open(result);
     const box = dialog.querySelector("input");
     if (result) {
@@ -65,7 +74,7 @@ try {
       box.click();
       require(dialog.querySelector(".solid-danger").textContent === "Stop and archive", "Wrong unchecked action");
       stable();
-    } else require(!box && !dialog.querySelector(".cleanup-offer-notice"), "Unexpected offer or warning");
+    } else require(box.disabled && !box.checked && !dialog.querySelector(".cleanup-offer-notice"), "Unexpected offer or warning");
     close(dialog.querySelector("[data-initial]"));
     require(calls.length === (result ? 2 : 1) && (!result || calls[1].command === "termination_cleanup_cancel"), "Wrong cancellation");
   }
@@ -80,7 +89,8 @@ try {
       require(notice.querySelector(".dlg-error").textContent === code, "Missing verification detail");
       stable();
     }
-    require(!host.querySelector('input[type="checkbox"]'),platform+" offered removal without a permit");
+    const box = dialog.querySelector(".terminate-folder input");
+    require(box.disabled && !box.checked,platform+" offered removal without a permit");
     require([...host.querySelectorAll("button")].some(b=>b.textContent===terminateCopy(row).confirm && !b.disabled),platform+" ordinary Terminate unavailable");
     require(calls.length===1 && calls[0].command==="termination_cleanup_offer",platform+" automatic fallback dispatch: "+JSON.stringify(calls));
     const review=[...host.querySelectorAll("button")].find(b=>b.textContent==="Review working folder…");

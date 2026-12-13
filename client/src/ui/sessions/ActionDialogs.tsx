@@ -17,7 +17,7 @@ import type { BatchConfirmation, SelectionRow } from "./selection";
 import { childChoiceText, childHintText, childKillText, childLineText, childStayText, childStoppedText, killedByTerminate, stoppedChild, type ChildAction, type ChildOffer } from "./end-children";
 import { terminationCleanupOffer, terminationCleanupCancel } from "../../bridge";
 import { targetOf } from "../../store/actions";
-import { setSetting } from "../../store/settings";
+import { flag, setSetting } from "../../store/settings";
 import { sessionForks } from "../../store/sessionForks";
 import { FORK_CHECKING, FORK_HINT } from "./fork-ui";
 import { switchAvailable } from "./switch-ui";
@@ -273,6 +273,8 @@ export function StopSavedDialog(props: { row: ActionRow; close: () => void }) {
   );
 }
 
+const REMOVE_AFTER_STOP = "workspace/removeWorktreeAfterTermination";
+
 export function TerminateDialog(props: { row: ActionRow; close: () => void }) {
   const impact = createTaskImpact(props.row);
   const copy = terminateCopy(props.row);
@@ -284,7 +286,13 @@ export function TerminateDialog(props: { row: ActionRow; close: () => void }) {
   const [review, setReview] = createSignal<CleanupOfferState>();
   const offer = () => review()?.offer?.id;
   const programs = () => review()?.offer?.programs ?? [];
-  const [remove, setRemove] = createSignal(false);
+  // Snapshot the desktop preference once. A slow offer supplies permission
+  // and a program list, never a new choice on the user's behalf.
+  const preferred = !!target && untrack(() => flag(REMOVE_AFTER_STOP));
+  const [selected, setSelected] = createSignal(preferred);
+  const unavailable = () => !!review() && !offer();
+  const remove = () => selected() && !unavailable();
+  const waiting = () => remove() && !offer();
   // The live child sessions as the dialog opened; a verified shell has none.
   const children = shell ? { ending: [], staying: [] } : untrack(() => childOfferFor(props.row, "terminate"));
   const [alsoChildren, setAlsoChildren] = createSignal(false);
@@ -297,21 +305,18 @@ export function TerminateDialog(props: { row: ActionRow; close: () => void }) {
       return;
     }
     if (!target?.conversation_id) return;
-    cleanupRead = readCleanupOffer(target, { offer: terminationCleanupOffer, cancel: terminationCleanupCancel }, () => !closed, (state) => {
-      setRemove(state.offer?.checked ?? false);
-      setReview(state);
-    });
+    cleanupRead = readCleanupOffer(target, { offer: terminationCleanupOffer, cancel: terminationCleanupCancel }, () => !closed, setReview);
   });
   onCleanup(() => { closed = true; const id = offer(); if (id && !consumed) void terminationCleanupCancel(id); });
   const submit = async () => {
     if (shell && !terminal()) return;
-    if (submitting || impact.blocked()) return;
+    if (submitting || impact.blocked() || waiting()) return;
     submitting = true;
     const chosen = alsoChildren() ? children.ending : [];
     const id = remove() ? offer() : undefined;
     const released = !id ? offer() : undefined;
     consumed = !!id || !!released;
-    if (offer() && !remove()) void setSetting("workspace/removeWorktreeAfterTermination", false);
+    if (!selected() && (offer() || preferred && !review())) void setSetting(REMOVE_AFTER_STOP, false);
     const settle = impact.capture();
     props.close();
     // An unpublished review already owns the native write lane. Its late
@@ -361,7 +366,12 @@ export function TerminateDialog(props: { row: ActionRow; close: () => void }) {
         <Show when={target}>
           <section class="terminate-folder" aria-label={tr("Working folder")}>
             <div class="terminate-path"><Icon name="folder" size={15} /><bdi>{props.row.cwdPath || tr("Working folder")}</bdi></div>
-            <div aria-live="polite">
+            <label class="check">
+              <input type="checkbox" checked={remove()} disabled={unavailable()} aria-describedby="terminate-folder-status"
+                onChange={(e) => setSelected(e.currentTarget.checked)} />
+              {tr("Remove the working folder after stopping")}
+            </label>
+            <div id="terminate-folder-status" aria-live="polite">
               <Switch fallback={<p>{tr("Folder removal is unavailable for this session.")}</p>}>
                 <Match when={!review()}>
                   <p class="terminate-pending" role="status"><Icon name="loader-circle" class="su-spin" size={15} />{tr("Checking working folder…")}</p>
@@ -370,12 +380,8 @@ export function TerminateDialog(props: { row: ActionRow; close: () => void }) {
                   {error => <CleanupOfferNotice error={error()} review={props.row.cwdPath ? reviewFolder : undefined} />}
                 </Match>
                 <Match when={offer()}>
-                  <label class="check">
-                    <input type="checkbox" checked={remove()} onChange={(e) => setRemove(e.currentTarget.checked)} />
-                    {programs().length ? tr("Stop programs using the folder and remove it") : tr("Remove the working folder after stopping")}
-                  </label>
-                  <p class="terminate-hint">{tr("Zerus checks for local changes and keeps your branch.")}</p>
-                  <Show when={remove()}><TerminationPrograms programs={programs()} /></Show>
+                  <TerminationPrograms programs={programs()} />
+                  <p>{tr("Zerus checks for local changes and keeps your branch.")}</p>
                 </Match>
               </Switch>
             </div>
@@ -386,10 +392,10 @@ export function TerminateDialog(props: { row: ActionRow; close: () => void }) {
       </div>
       <div class="dlg-foot">
         <span class="spacer" />
-        {/* A press begun on Archive cannot finish on a newly offered Remove. */}
-        <Show keyed when={offer() && remove() ? removeLabel : copy.confirm}>{label =>
-          <button type="button" class="btn solid-danger" onClick={submit} disabled={impact.blocked() || shell && !terminal()}
-            data-alternate={target ? (label === removeLabel ? copy.confirm : removeLabel) : undefined}><span>{label}</span></button>
+        {/* Enabling removal after discovery requires a fresh press. */}
+        <Show keyed when={waiting() ? "waiting" : remove() ? "remove" : "archive"}>{mode =>
+          <button type="button" class="btn solid-danger" onClick={submit} disabled={mode === "waiting" || impact.blocked() || shell && !terminal()}
+            data-alternate={target ? (mode === "archive" ? removeLabel : copy.confirm) : undefined}><span>{mode === "archive" ? copy.confirm : removeLabel}</span></button>
         }</Show>
         <button type="button" class="btn primary" data-initial autofocus onClick={props.close}>{tr("Cancel")}</button>
       </div>

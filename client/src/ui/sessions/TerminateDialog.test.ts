@@ -4,7 +4,7 @@ import { createComponent, createSignal, Show } from "solid-js";
 import { render } from "solid-js/web";
 import type { ActionRow } from "./actions-ui";
 
-const calls = vi.hoisted(() => ({ offer: vi.fn(), cancel: vi.fn(), end: vi.fn(), notify: vi.fn() }));
+const calls = vi.hoisted(() => ({ offer: vi.fn(), cancel: vi.fn(), end: vi.fn(), notify: vi.fn(), flag: vi.fn(), save: vi.fn() }));
 vi.mock("./SessionPicker", () => ({ SessionPicker: () => null }));
 vi.mock("../../bridge", () => ({ terminationCleanupOffer: calls.offer, terminationCleanupCancel: calls.cancel }));
 vi.mock("../../store/actions", () => ({
@@ -16,7 +16,7 @@ vi.mock("../../store/actions", () => ({
 }));
 vi.mock("../../store/batch", () => ({ bindBatchConfirm: vi.fn(), endAfter: vi.fn(), running: () => false }));
 vi.mock("../../store/endChildren", () => ({ childOfferFor: () => ({ ending: [], staying: [] }) }));
-vi.mock("../../store/settings", () => ({ setSetting: vi.fn() }));
+vi.mock("../../store/settings", () => ({ flag: calls.flag, setSetting: calls.save }));
 vi.mock("../../store/sessionForks", () => ({ sessionForks: {} }));
 vi.mock("../../store/restores", () => ({ cancelRestoreFollow: vi.fn(), forgetArchived: vi.fn(), refreshArchiveWhenDone: vi.fn(), restoreSession: vi.fn() }));
 vi.mock("../../i18n", () => ({ trNoop: (s: string) => s, tr: (s: string, ...args: unknown[]) => s.replace(/%(\d+)/g, (_, n) => String(args[Number(n) - 1])) }));
@@ -28,7 +28,7 @@ import { snapshotOf } from "./actions-ui";
 
 let dispose: (() => void) | undefined;
 const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
-beforeEach(() => { vi.clearAllMocks(); calls.offer.mockRejectedValue("Unexpected worktree check"); calls.end.mockResolvedValue({ outcome: "done" }); });
+beforeEach(() => { vi.clearAllMocks(); calls.flag.mockReturnValue(false); calls.offer.mockRejectedValue("Unexpected worktree check"); calls.end.mockResolvedValue({ outcome: "done" }); });
 afterEach(() => { dispose?.(); dispose = undefined; document.body.replaceChildren(); vi.useRealTimers(); });
 
 function mount(gitWorktree: boolean | undefined, confirmed: boolean) {
@@ -73,37 +73,87 @@ it.each([undefined, true])("no cleanup request before its required native conver
   expect(document.querySelector('input[type="checkbox"]')).toBeNull();
 });
 
-it("keeps the target visible while checking and requires a fresh click on the removal action", async () => {
+const folderBox = () => document.querySelector<HTMLInputElement>(".terminate-folder input")!;
+const stopButton = () => document.querySelector<HTMLButtonElement>(".solid-danger")!;
+
+it.each([true, false])("shows the choice immediately and requires a fresh click after checking (saved removal %s)", async (saved) => {
   let answer!: (result: { id: string; checked: boolean }) => void;
+  calls.flag.mockReturnValue(saved);
   calls.offer.mockReturnValue(new Promise(resolve => { answer = resolve; }));
   const row = mount(true, true);
   const target = document.querySelector(".terminate-name");
-  const stop = () => document.querySelector<HTMLButtonElement>(".solid-danger")!;
-  const archive = stop();
+  const box = folderBox();
+  expect(box.checked).toBe(saved);
+  if (!saved) box.click();
+  const waiting = stopButton();
   expect(target?.textContent).toBe(row.name);
   expect(document.querySelector(".terminate-pending")?.textContent).toBe("Checking working folder…");
-  expect(archive.textContent).toBe("Stop and archive");
-  answer({ id: "original-review", checked: true });
+  expect(waiting.disabled).toBe(true);
+  expect(waiting.textContent).toBe("Stop and remove folder");
+  waiting.click();
+  expect(calls.end).not.toHaveBeenCalled();
+  answer({ id: "original-review", checked: saved });
   await flush();
   expect(document.querySelector(".terminate-name")).toBe(target);
-  expect(archive.isConnected).toBe(false);
-  expect(stop().textContent).toBe("Stop and remove folder");
+  expect(folderBox()).toBe(box);
+  expect(box.checked).toBe(true);
+  expect(waiting.isConnected).toBe(false);
+  expect(stopButton().textContent).toBe("Stop and remove folder");
   expect(calls.end).not.toHaveBeenCalled();
-  stop().click(); await flush();
+  stopButton().click(); await flush();
   expect(calls.end).toHaveBeenCalledExactlyOnceWith(row, "terminate", "original-review");
   expect(calls.cancel).not.toHaveBeenCalled();
 });
 
-it("first Stop waits for a pending cleanup offer and its cancellation before claiming End", async () => {
+it.each([false, true])("never selects removal on a late checked response (saved removal %s)", async (saved) => {
+  calls.flag.mockReturnValue(saved);
+  calls.offer.mockResolvedValue({ id: "late", checked: true, programs: [{ pid: 22, label: "Editor" }] });
+  calls.cancel.mockResolvedValue(undefined);
+  const row = mount(true, true);
+  const box = folderBox();
+  if (saved) box.click();
+  const archive = stopButton();
+  await flush();
+  expect(folderBox()).toBe(box);
+  expect(box.checked).toBe(false);
+  expect(stopButton()).toBe(archive);
+  expect(archive.textContent).toBe("Stop and archive");
+  expect(document.querySelector(".termination-programs summary")?.textContent).toContain("1 other program");
+  archive.click(); await flush();
+  expect(calls.cancel).toHaveBeenCalledExactlyOnceWith("late");
+  expect(calls.end).toHaveBeenCalledExactlyOnceWith(row, "terminate", undefined);
+});
+
+it("clears and disables an unavailable choice without changing the saved preference", async () => {
+  calls.flag.mockReturnValue(true);
+  calls.offer.mockRejectedValue("unavailable");
+  const row = mount(true, true);
+  const box = folderBox();
+  expect(box.checked).toBe(true);
+  await flush();
+  expect(folderBox()).toBe(box);
+  expect(box.disabled).toBe(true);
+  expect(box.checked).toBe(false);
+  expect(stopButton().textContent).toBe("Stop and archive");
+  stopButton().click(); await flush();
+  expect(calls.save).not.toHaveBeenCalled();
+  expect(calls.end).toHaveBeenCalledExactlyOnceWith(row, "terminate", undefined);
+});
+
+it.each([false, true])("archive waits for pending cleanup cancellation before claiming End (saved removal %s)", async (saved) => {
+  calls.flag.mockReturnValue(saved);
   let offer!: (value: { id: string; checked: boolean; programs: [] }) => void;
   let released!: () => void;
   calls.offer.mockReturnValue(new Promise((resolve) => { offer = resolve; }));
   calls.cancel.mockReturnValue(new Promise<void>((resolve) => { released = resolve; }));
   const row = mount(true, true); await flush();
+  if (saved) folderBox().click();
   const stop = [...document.querySelectorAll("button")].find((button) => button.classList.contains("solid-danger"))!;
+  expect(stop.textContent).toBe("Stop and archive");
   stop.click(); await flush();
+  if (saved) expect(calls.save).toHaveBeenCalledExactlyOnceWith("workspace/removeWorktreeAfterTermination", false);
   expect(calls.end).not.toHaveBeenCalled();
-  offer({ id: "pending-original-review", checked: false, programs: [] }); await flush();
+  offer({ id: "pending-original-review", checked: saved, programs: [] }); await flush();
   expect(calls.cancel).toHaveBeenCalledExactlyOnceWith("pending-original-review");
   expect(calls.end).not.toHaveBeenCalled();
   released(); await flush();
