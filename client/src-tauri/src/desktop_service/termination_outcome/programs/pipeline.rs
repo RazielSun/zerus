@@ -289,6 +289,11 @@ impl Continuation {
             }
         }
     }
+    pub(crate) fn abandon_after_join(&self) {
+        if self.original_call_joined() {
+            self.source.abandon();
+        }
+    }
     pub(crate) fn close(&self) -> Result<(), String> {
         self.source.close()
     }
@@ -357,6 +362,32 @@ pub(crate) struct Stopped {
     attempt: StopAttempt,
 }
 impl Stopped {
+    /// Called once by the original publisher, before any removal is attempted.
+    /// Neither a retained row nor a later Check again can reach this path.
+    pub(crate) fn reconcile(&mut self) {
+        if self.report().is_ok_and(|report| {
+            matches!(
+                report.state,
+                State::Complete | State::Incomplete | State::Refused
+            )
+        }) {
+            return;
+        }
+        if self.continuation.original_call_joined() {
+            self.attempt.reconcile(&self.continuation.source);
+        }
+        if !self
+            .report()
+            .is_ok_and(|report| report.state == State::Complete)
+        {
+            self.abandon_after_drain();
+        }
+    }
+    pub(crate) fn abandon_after_drain(&self) {
+        if self.attempt.mutation.drained() == run::Retirement::Retired {
+            self.continuation.abandon_after_join();
+        }
+    }
     /// Presentation DATA only. Publication still waits for physical retirement.
     pub(crate) fn normal_refusal(&self) -> bool {
         matches!(self.attempt.input.stop, Kind::Normal)
@@ -667,6 +698,37 @@ fn fixture_original(
     }
 }
 
+#[cfg(test)]
+pub(super) fn fixture_stopped(
+    source: Arc<Source>,
+    input: Input,
+    completion: Arc<run::Completion>,
+    mutation: super::source::Mutation,
+    result: Result<Report, String>,
+) -> Stopped {
+    Stopped {
+        continuation: Continuation {
+            source,
+            capture: input.manifest.capture.clone(),
+            done: Done::Native(NativeDone {
+                original: String::new(),
+                archive: String::new(),
+                confirmation: String::new(),
+                call: Weak::new(),
+                completion,
+            }),
+            outcome: Outcome::Failed {
+                detail: "inert display fixture".into(),
+            },
+        },
+        attempt: StopAttempt {
+            input,
+            result,
+            mutation,
+        },
+    }
+}
+
 /// Fixture-only (zerus-1y897.6): a known normal refusal on a source whose
 /// holder close is delayed. With `expired`, its source deadline first passes;
 /// nothing reads its currentness yet, so its owner is not cancelled.
@@ -685,27 +747,7 @@ pub(super) fn assert_delayed_close(
         state: State::Refused,
         members: Vec::new(),
     };
-    let stopped = Stopped {
-        continuation: Continuation {
-            source,
-            capture: input.manifest.capture.clone(),
-            done: Done::Native(NativeDone {
-                original: String::new(),
-                archive: String::new(),
-                confirmation: String::new(),
-                call: Weak::new(),
-                completion,
-            }),
-            outcome: Outcome::Failed {
-                detail: "inert display fixture".into(),
-            },
-        },
-        attempt: StopAttempt {
-            input,
-            result: Ok(report),
-            mutation,
-        },
-    };
+    let stopped = fixture_stopped(source, input, completion, mutation, Ok(report));
     if !expired {
         crate::termination_cleanup::assert_real_delayed_close_check(stopped, release);
         return;

@@ -188,10 +188,6 @@
   .ip-files td { height: 30px; }
   .ip-files th:nth-child(2) { width: 80px; }
   .ip-diff { margin: 0; flex: 1; min-height: 100px; padding: 8px 10px; border-radius: var(--z-radius-md); border: 1px solid var(--z-color-divider); background: var(--z-color-code-bg); font-size: var(--fs-xs); line-height: 1.45; overflow: auto; white-space: pre; }
-  .ip-sessions { display: flex; flex-direction: column; gap: 2px; }
-  .ip-sessions li { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: var(--z-radius-sm); font-size: var(--fs-sm); cursor: default; }
-  .ip-sessions li:hover { background: var(--z-color-hover); }
-  .ip-sessions li.on { background: var(--z-color-row-selected); }
   .ip-status { padding-top: 2px; }
 
   /* Batch and repository cleanup */
