@@ -129,8 +129,9 @@ class Fixture(unittest.TestCase):
         if session:
             # An agent: its session and its run, which this test process owns.
             env.update(HGS_SESSION=session, HGS_RUN_ID=self.agent(session))
-        result = subprocess.run([str(HGS), "task", *args], input=text, env=env, text=True,
-                                capture_output=True, timeout=30)
+        run = getattr(self, "run_fixture", subprocess.run)
+        result = run([str(HGS), "task", *args], input=text, env=env, text=True,
+                     capture_output=True, timeout=30)
         if ok:
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
