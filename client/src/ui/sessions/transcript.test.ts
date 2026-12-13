@@ -1537,6 +1537,43 @@ it("keeps distinct equal busy sends as distinct Activity rows in one native turn
   expect(uncertain).not.toHaveProperty("codexBusyMatch");
 });
 
+it("groups only a unique, complete Kimi input with a successful terminal submission, without binding it", () => {
+  const scope = { run_id: "run", conversation_id: "conversation" };
+  const id = "request", text = "Check again";
+  const send = local("sent", false, { ...scope, id, message_id: id, text, submitted_text: text, submitted_at: 100 });
+  const hook = { run_id: scope.run_id, type: "UserPromptSubmit", detail: "", seq: 10, at: 100.3 };
+  const turn = { run_id: scope.run_id, type: "TurnStarted", seq: 11, at: 100.63, turn_origin: "user", kimi_turn_id: 58,
+    kimi_conversation_id: scope.conversation_id, detail: text, message_text: text, message_text_truncated: false };
+  const again = { ...send, id: "another", message_id: "another", submitted_at: 100.22 };
+  const twice = { ...turn, seq: 12, at: 100.95, kimi_turn_id: 59 };
+  const project = (events: ActivityEvent[], rows = [send], detailed = false) => createTranscriptProjection().build(events,
+    scope, rows, [], [], { terminalScope: scope, detailed });
+  expect(project([hook, turn])).toMatchObject([{ id: "local-request", body: text, kimiInputAt: timeText(turn.at),
+    local: { stamp: "Sent", stampHint: "Submitted to terminal" } }]);
+  expect(project([hook, turn], [send], true)).toMatchObject([
+    { id: "local-request" }, { kind: "tool" }, { id: "s11", compactNativeInput: "kimi", body: text },
+  ]);
+  expect(project([hook, turn], [])).toMatchObject([{ id: "s11", body: text }]);
+  expect(project([turn, twice])).toHaveLength(3);
+  expect(project([turn], [send, again])).toHaveLength(3);
+  expect(project([turn, twice], [send, again])).toHaveLength(4);
+  for (const change of [{ run_id: "other" }, { kimi_conversation_id: "other" }, { kimi_turn_id: -1 }, { at: 99 },
+    { at: 103 }, { turn_origin: "cron_job" }, { message_text_truncated: true }, { kimi_request_id: "foreign" },
+    { message_text: "Check again!" }, { message_text: undefined }, { source: "kimi_wire" }]) {
+    expect(project([{ ...turn, ...change }]), JSON.stringify(change)).toHaveLength(2);
+  }
+  for (const change of [{ uncertain: true }, { status: "sending" as const }, { status: "error" as const },
+    { submitted_text: "different" }, { message_id: null }, { attachments: [{ name: "test.txt" }] }]) {
+    expect(project([turn], [{ ...send, ...change }]), JSON.stringify(change)).toHaveLength(2);
+  }
+  const projection = createTranscriptProjection();
+  const build = (events: ActivityEvent[]) => projection.build(events, scope, [send], [], [], { terminalScope: scope, detailed: false });
+  expect(build([turn])).toHaveLength(1);
+  expect(build([turn, twice])).toHaveLength(3);
+  expect(build([])[0]).not.toHaveProperty("kimiInputAt");
+  expect(build([{ ...turn, ...scope, kimi_request_id: id }])).toMatchObject([{ id: "local-request", receipt: "Sent" }]);
+});
+
 it("keeps one visible copy beside an unbound Codex terminal receipt without claiming delivery", () => {
   const scope = { run_id: "run", conversation_id: "conversation" };
   const request = "78456006-9c7c-4ee9-bab7-893489a3a29b";
@@ -1570,9 +1607,9 @@ it("folds only an adjacent, unique, complete Codex input after an acknowledged t
     createTranscriptProjection().build(events, scope, local, [], [], { terminalScope: scope });
   expect(build([native])).toMatchObject([
     { id: "local-" + request, body: send.text, local: { stamp: "Sent", stampHint: "Accepted into the Codex queue" } },
-    { id: "s10", body: send.text, compactCodexInput: true },
+    { id: "s10", body: send.text, compactNativeInput: "codex" },
   ]);
-  const expectSeparate = (rows: ReturnType<typeof build>) => expect(rows.some(item => "compactCodexInput" in item)).toBe(false);
+  const expectSeparate = (rows: ReturnType<typeof build>) => expect(rows.some(item => "compactNativeInput" in item)).toBe(false);
   for (const change of [{ run_id: "other" }, { conversation_id: "other" }, { at: 99 }, { at: 114 },
     { message_text: "Different" }, { message_text_truncated: true }, { codex_client_id: "independent" }]) {
     expectSeparate(build([{ ...native, ...change }]));

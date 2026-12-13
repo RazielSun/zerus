@@ -794,7 +794,7 @@ function Item(props: {
       <ToolRow item={it} open={open()} onToggle={toggleOpen} shown={(index) => props.shown?.(index)}
         onMore={(index) => props.onMore?.(index)} process={props.process} />
     }>
-      <Show when={ownMessage && (it.compactTerminalReceipt || it.compactCodexInput)} fallback={
+      <Show when={ownMessage && (it.compactTerminalReceipt || it.compactNativeInput)} fallback={
         <article data-tone={it.tone} class={`act-msg k-${it.kind}`} id={`item-${it.id}`} data-blocked-by-request={it.outbox?.blockedBy?.requestId}
           aria-label={reply ? it.label ?? tr("Agent") : undefined}
           classList={{ inherited: !!it.inherited, "act-outbox": !!it.outbox }}>
@@ -807,8 +807,8 @@ function Item(props: {
           <button type="button" class="act-tools-head" aria-expanded={open()} onClick={toggleOpen}>
             <Icon name="chevron-right" size={12} class="chev" />
             <Icon name="terminal" size={13} />
-            <Show when={it.compactCodexInput} fallback={<><span title={it.receiptHint}>{it.receipt}</span><span class="act-time">{it.at}</span></>}>
-              <span title={tr("The match does not confirm delivery of the Zerus send.")}>{tr("Codex input at %1", it.at)}</span>
+            <Show when={it.compactNativeInput} fallback={<><span title={it.receiptHint}>{it.receipt}</span><span class="act-time">{it.at}</span></>}>
+              <span title={tr("The match does not confirm delivery of the Zerus send.")}>{it.compactNativeInput === "kimi" ? tr("Kimi input at %1", it.at) : tr("Codex input at %1", it.at)}</span>
             </Show>
           </button>
           <Show when={open()}><EchoBody item={it} scope={rowScope(it, props.scope)} /></Show>

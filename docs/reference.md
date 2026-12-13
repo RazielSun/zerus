@@ -2922,7 +2922,11 @@ row and its files. A native queue hook can reuse the active prompt ID, so it
 keeps its own Activity row.
 For Kimi, the original terminal receipt proves delivery to its terminal. The
 next offer still waits for Kimi's native input acknowledgement, and Activity
-uses native history to identify the turn.
+uses native history to identify the turn. When a single complete Kimi user
+input matches a single text-only submission in the same run and conversation
+within two seconds, Activity shows the text once. Hover over **Sent** for the
+input time or expand the Kimi input in **Detailed output**. This display
+match never changes delivery status. Ambiguous repeats stay separate.
 For DeepSeek, the original request and native message ID bind the Activity row
 and files. Desktop can recover a lost acknowledgement after the same native
 host reconnects when its durable log proves the original queued or delivered
