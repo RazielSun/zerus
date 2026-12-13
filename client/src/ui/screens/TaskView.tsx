@@ -1,11 +1,12 @@
-import { Show, createResource } from "solid-js";
+import { checkArchive } from "../../store/taskArchives";
+import { Show, createEffect, createResource, on } from "solid-js";
 import { TaskInspector } from "./TaskInspector";
-import { taskProject as project, projectTasks as rows, findTaskSession as find } from "../../store/taskContext";
+import { withExecutor, taskProject as project, projectTasks as rows, findTaskSession as find } from "../../store/taskContext";
 import { tasks } from "../../store/tasks";
 import { selectedTask } from "../../store/taskNavigation";
 import { setSelectedKey, setDetailTab } from "../../store/ui";
 import { readSelectedTask } from "./task-view-read";
-import { executorRef, projectTask } from "./tasks-ui";
+import { executorRef } from "./tasks-ui";
 import "../styles/tasks.css";
 import { tr } from "../../i18n";
 
@@ -18,7 +19,8 @@ export default function TaskView() {
   // Loading first: a pending read() would suspend this view's boundary and hide
   // the Loading task… status below until the task arrives.
   const fetched = () => missing() && !read.loading && !read.error ? read() : undefined;
-  const chosen = () => listed() ?? (fetched() ? projectTask(fetched()!, find()) : undefined);
+  const chosen = () => listed() ?? (fetched() ? withExecutor(fetched()!, find()) : undefined);
+  createEffect(on(chosen, t => { if (t?.continuity === "archive-check") void checkArchive(t); }));
   const raw = () => tasks.tasks().find((t) => t.uuid === wanted()?.uuid) ?? fetched();
   const empty = () => !wanted()
     ? <>{tr("Select a task in the Tasks panel to see its details.")}<br />{tr("Open the side panel's Tasks tab and click a card.")}</>

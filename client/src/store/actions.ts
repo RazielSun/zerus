@@ -516,7 +516,14 @@ export function bindSearchActionRow(lookup: (key: string) => Session | undefined
 /** Hands the store the loaded archived rows (store/archive.ts), which this module cannot import: archive.ts reads ui.ts. */
 export function bindArchivedRows(lookup: (key: string) => Session | undefined) { archivedRow = lookup; }
 
-const app = createActions(withArchived(appCatalog, (key) => archivedRow(key) ?? searchRow(key)), (computer) => !computerOffline(computer), () => selection(), appMarks, appBus,
+let recoveryArchive: Session | undefined;
+/** Hold one exact checked row only for the existing Restore preflight. */
+export async function withRecoveryArchive(row: Session, restore: (row: Session) => Promise<void>) {
+  if (recoveryArchive) throw Error(tr("Another task change is being written. Nothing was sent."));
+  recoveryArchive = row;
+  try { await restore(row); } finally { recoveryArchive = undefined; }
+}
+const app = createActions(withArchived(appCatalog, (key) => archivedRow(key) ?? searchRow(key) ?? (recoveryArchive?.key === key ? recoveryArchive : undefined)), (computer) => !computerOffline(computer), () => selection(), appMarks, appBus,
   (out, row, prompt) => { void import("./cleanupNotices").then((m) => m.reportCleanup(out, row, prompt)).catch(() => {
     appBus.notify("warn", tr("Working folder kept for review."), false, sessionNoticeKey(row.computer, row.name), tr("Session archived"));
   }); }, async (row, action, execute, current, remove, cleanupId) => {

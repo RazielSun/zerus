@@ -1,5 +1,8 @@
 import { createEffect, createMemo, onCleanup } from "solid-js";
-import { orderedRows } from "./catalog";
+import { machineCards } from "./machines";
+import { archiveEvidence } from "./taskArchives";
+import { continuity } from "../ui/screens/task-continuity";
+import { orderedRows, computerFresh, computerOffline } from "./catalog";
 import { groupOf, grouping, INBOX } from "./organization";
 import { selected } from "./ui";
 import { tasks } from "./tasks";
@@ -20,7 +23,16 @@ export const projectSessions = createMemo(() => {
   return id === undefined ? [] : orderedRows().filter((s) => s.state !== "archived" && groupOf(s.key) === id);
 });
 export const findTaskSession = createMemo(() => taskSessions(projectSessions()));
-export const projectTasks = createMemo(() => tasks.project() === taskProject()?.id ? tasks.tasks().map((t) => projectTask(t, findTaskSession())) : []);
+export function withExecutor(task: Task, find = findTaskSession()) {
+  const t = projectTask(task, find);
+  if (t.stage !== "active") return t;
+  const host = t.executor.host;
+  const verified = host !== null && computerFresh(host) && machineCards[host]?.machine_id === t.executor.machine;
+  const state = continuity(t, find(t.executor), verified, host !== null && computerOffline(host));
+  const archive = state === "archive-check" ? archiveEvidence(t) : undefined;
+  return { ...t, continuity: archive && archive !== "unknown" ? "archived" as const : state };
+}
+export const projectTasks = createMemo(() => tasks.project() === taskProject()?.id ? tasks.tasks().map((t) => withExecutor(t)) : []);
 /**
  * The session filter or search, as hgs pages it: each stage's rows,
  * projected; undefined when the board filters its loaded rows instead. A To
@@ -31,7 +43,7 @@ export const sessionTaskRows = createMemo(() => {
   const view = tasks.session, find = findTaskSession();
   if (!view.active() || tasks.project() !== taskProject()?.id) return undefined;
   const queue = new Map(tasks.tasks().filter((t) => t.stage === "todo").map((t) => [t.uuid, t.queue]));
-  return Object.fromEntries(STAGES.map((s) => [s, view.rows(s).map((t) => projectTask({ ...t, queue: queue.get(t.uuid) ?? 0 }, find))])) as Record<Stage, Task[]>;
+  return Object.fromEntries(STAGES.map((s) => [s, view.rows(s).map((t) => withExecutor({ ...t, queue: queue.get(t.uuid) ?? 0 }, find))])) as Record<Stage, Task[]>;
 });
 export function followProjectTasks() {
   createEffect(() => tasks.follow(!pageHidden() && taskProject()?.accessible ? taskProject()!.id : undefined));

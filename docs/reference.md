@@ -6093,6 +6093,37 @@ including after forwarding or offline fallback, and returns a compact task plus
 `cancel_message`. Peers without this command refuse it; no legacy cancellation
 fallback is attempted. `hgs task cancel` retains its existing full response.
 
+Desktop **Active** orders In review, Interrupted, then the remaining In progress
+tasks. Interrupted is a live presentation of an unfinished assignment. It never
+changes replicated task state by itself. A paused or stopped executor, an exact
+archive match or an unresolved local launch can explain the interruption. An
+idle agent, a disconnected computer and uncertain delivery remain distinct.
+Only observed work shows a spinner. **Reconcile tasks** filters the loaded
+window and keeps paging available. Archive lookup checks a bounded page by
+name and requires a unique match on the original computer and typed launch
+or run ID before offering Restore.
+
+Review the task history and latest report before choosing a disposition.
+Resume or Restore uses the existing session action without resending the task.
+Reassign and Back to To do preserve files and history and require a separate
+Start. Mark done records a person decision. Cancel closes with a cancellation
+record. An interrupted task accepts notes without delivery. Single-session
+Stop session, Archive and Terminate confirmations check up to ten project
+tasks for that executor. They keep assignments by default. A complete eligible
+selection may return to To do after a confirmed session end. Each task is
+checked independently. Partial pages, child sessions and uncertain outcomes
+never trigger a batch change.
+
+The person command `hgs task recover-execution REF --project P --json` takes
+schema 1 JSON on stdin with `history_revision`, `dispatch_id`, `stage_at`,
+`machine`, `session_id` and a `decision` of `requeue`, `done` or `cancel`.
+Only `requeue` accepts an optional `target` with `host`, `machine`, `session`,
+`session_id` and `mode` (empty for an existing session, or `new_session`).
+It validates the original execution under the project lock and returns a
+compact task. This explicit decision sends no agent input and makes no
+claim about process exit. Conflicting or uncertain execution evidence,
+Teams and subagent assignments require their own workflows.
+
 The desktop's explicit Start for an existing executor uses two schema 1 JSON
 commands: `hgs task start-plan REF --project P --json` prepares an immutable
 native request without sending it, and `hgs task start-deliver REF --project P
