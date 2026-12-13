@@ -272,11 +272,13 @@ class MainActivity : ComponentActivity() {
     }
     BackHandler(model.selected != null || tab == 1 && model.selectedProject != null || tab == 0 && model.sessionProjectScope != null) { back() }
     val selected = model.selected
-    val window = androidx.compose.ui.platform.LocalConfiguration.current
-    val pane = catalogPaneWidth(window.screenWidthDp, window.fontScale)
-    val rail = pane > 0 || window.screenHeightDp < 480 && window.screenWidthDp > 520
+    val size = LocalWindowInfo.current.containerSize
+    val density = LocalDensity.current
+    val width = with(density) { size.width.toDp().value.toInt() }
+    val pane = catalogPaneWidth(width, density.fontScale)
+    val rail = pane > 0 || with(density) { size.height.toDp() < 480.dp } && width > 520
     val split = pane > 0 && tab == 0 && (model.demo || model.connections.isNotEmpty())
-    val shortEditor = window.screenHeightDp < 500 && selected != null && WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val shortEditor = shortWindow() && selected != null && WindowInsets.ime.getBottom(LocalDensity.current) > 0
     fun selectTab(id: Int) {
         if (selected != null) {
             keyboard?.hide()
@@ -320,7 +322,7 @@ class MainActivity : ComponentActivity() {
             actions = {
                 if (selected == null) NewSessionButton(model)
                 if (split && selected != null && WindowInsets.ime.getBottom(LocalDensity.current) == 0) {
-                    Box(Modifier.width((window.screenWidthDp - pane - 230).coerceIn(252, 440).dp)) {
+                    Box(Modifier.width((width - pane - 230).coerceIn(252, 440).dp)) {
                         SessionHeaderTools(model,selected,onDetails = { sessionDetails = true }) { messageJump = it }
                     }
                 }
@@ -582,6 +584,12 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
 @Composable private fun ProjectsScreen(model: ZerusViewModel, onPair: () -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     if (model.connections.isEmpty() && !model.demo) { SessionsScreen(model, onPair); return }
+    val sessions = model.sessions
+    val counts by produceState<Map<ProjectKey?, Int>>(emptyMap(), sessions) {
+        value = withContext(Dispatchers.Default) {
+            sessions.asSequence().filterNot(SessionFilters::archived).groupingBy { it.projectKey }.eachCount()
+        }
+    }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Text("Projects", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold) }
         item { Text("Your work across connected machines", color = Muted) }
@@ -591,7 +599,7 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
         if (model.projectWarnings.isNotEmpty()) item { Text("Project catalog unavailable on ${model.projectWarnings.joinToString(", ")}. Sessions and ordinary folders remain available.", color = Amber, style = MaterialTheme.typography.bodySmall) }
         val visible = model.projects.filter { it.catalogued }.filter { query.isBlank() || it.name.contains(query, true) || it.folders.any { folder -> (folder.path + model.machineName(it.key.connectionId,folder.computerId,folder.computerName)).contains(query, true) } }
         items(visible, key = { it.key.key }) { project ->
-            val count = model.sessions.count { it.projectKey == project.key && !SessionFilters.archived(it) }
+            val count = counts[project.key] ?: 0
             val accent = runCatching { Color(android.graphics.Color.parseColor(project.color)) }.getOrDefault(Mint)
             Card(onClick = { model.openProject(project) }, colors = CardDefaults.cardColors(containerColor = Surface), shape = RoundedCornerShape(18.dp)) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -791,7 +799,7 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
                             ProviderBadge(session.agent, Modifier.size(20.dp))
                             SupervisedMark(session)
                             Text(SessionFilters.label(session), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if(SessionNotificationPreferences.muted(session)) Icon(Icons.Default.NotificationsOff,"Notifications muted on all devices",tint=Muted,modifier=Modifier.size(18.dp))
+                            if(SessionNotificationPreferences.muted(session) || session.raw.optBoolean("last_known") && session.raw.optBoolean("saved_mute_badge")) Icon(Icons.Default.NotificationsOff,"Notifications muted on all devices",tint=Muted,modifier=Modifier.size(18.dp))
                             // A reply read on another device needs no badge here.
                             (if (!SharedReadPolicies.canShowReplyBadge(session) || SessionFilters.replyInProgress(session, online)) null else UnreadPresentation.badge(model.unreadCount(session.target), model.loadedUnreadCount(session.target),
                                 SessionFilters.visibleUnreadReply(session, online)))?.let { unread ->
@@ -1266,7 +1274,7 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
         }, historyMessage = model.olderError,
         atLatest = follow.following && !model.hasNewer, unreadLabel = unread?.label.orEmpty(),
         read = model.sharedReadStatus(target))
-    val short = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 500
+    val short = shortWindow()
     val navigationButtons: @Composable (Modifier) -> Unit = { modifier ->
         if ((events.isNotEmpty() || questions.isNotEmpty()) && !(questions.isNotEmpty() && cardVisible))
             Row(modifier,horizontalArrangement = Arrangement.spacedBy(if (short) 2.dp else 8.dp),verticalAlignment = Alignment.CenterVertically) {
@@ -1602,7 +1610,7 @@ private data class ReadViewport(val ids:Set<String>,val first:Pair<String,Int>?,
             Box(Modifier.weight(1f, fill = false).fillMaxWidth().heightIn(max = 280.dp)
                 .verticalScroll(rememberScrollState())) { SpeechComposerStatus(model) }
         }
-        if (WindowInsets.ime.getBottom(LocalDensity.current) == 0 || androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp >= 500) ContextFooter(model, session) {
+        if (WindowInsets.ime.getBottom(LocalDensity.current) == 0 || !shortWindow()) ContextFooter(model, session) {
             model.edit(target, editor.text.toString())
             model.draft(target)
         }

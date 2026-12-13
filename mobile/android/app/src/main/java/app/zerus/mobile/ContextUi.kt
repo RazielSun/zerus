@@ -40,7 +40,7 @@ import kotlinx.coroutines.delay
     val muted = Color(ContextPresentation.color(ContextTone.Muted, dark))
     val operation = model.contextOperation(target)
     val status = operation?.let { contextOperationLabel(it.operation, it.status) }.orEmpty()
-    val compact = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 500 &&
+    val compact = shortWindow() &&
         status.isBlank() && view.compactionSummary.isBlank()
     Surface(onClick = { details = true }, color = MaterialTheme.colorScheme.background,
         modifier = Modifier.fillMaxWidth().height(if(compact) 28.dp else 48.dp)) {

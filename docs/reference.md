@@ -1085,11 +1085,22 @@ also keep the necessary ancestor rows visible. These context rows start collapse
 but their own toggle can explicitly open their branch without opening the higher
 ancestor or its other branches. Favorites
 never override state, search, machine, project, account or folder filters or
-change status and filter counts. The local `sessions/favorites` preference uses
-canonical machine UUID plus durable session ID, surviving rename and restart
-without transferring to a reused name or row key. It keeps at most 2048 identities,
-oldest first; a row without those IDs cannot be favorited. Native internal
-subagents have no independent favorite preference in this version.
+change status and filter counts.
+
+A star follows the canonical machine UUID and durable session ID through a rename
+or restart. Reusing the name or row key cannot transfer it. Computers advertising
+`session-favorite-v1` include `favorite` and `favorite_revision` in session reports.
+The host command `hgs [@host] favorite <session> --session-id ID --json` takes
+`session_id`, `run_id`, `conversation_id`, boolean `favorite` and integer
+`expected_revision` on standard input. It checks the binding under lock and
+compares revisions before saving. A no-op keeps its revision. An explicit removal
+retains its new revision. The host stores up to 65,536 changed identities and
+refuses new entries at capacity. Stars are independent of read and mute settings.
+
+The desktop keeps the bounded 2,048-entry `sessions/favorites` preference for
+older computers. On an upgraded computer, the desktop can import a local star
+only at revision zero. A later shared value wins. Independent stars require
+durable identity, so internal provider subagents have no star control.
 
 The desktop session list nests a child under its parent when both are shown in
 the same project group, 26 px per level up to three levels, with a connector

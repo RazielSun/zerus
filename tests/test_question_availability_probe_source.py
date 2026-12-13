@@ -200,6 +200,10 @@ REVIEWED_MAIN_UPDATES_SHA = "242feb2496cac8afcf5d593b482cd03412b6506848408b712f1
 SCHEDULED_SETTINGS_UPDATES = ROOT / "tests/fixtures/question-availability-scheduled-settings-main.patch"
 SCHEDULED_SETTINGS_UPDATES_SHA = "80a5edf3b5e5521358137e5c9d5c7d2fc170b31f671105008354050f0d9fc3a4"
 SCHEDULED_SETTINGS_FILES = ("ZerusViewModel.kt",)
+# Android workspace and synchronization changes from a436ddc69. The star path
+# never publishes verification. Keep the question and send authority pins intact.
+MOBILE_V2_UPDATES = ROOT / "tests/fixtures/question-availability-mobile-workspace-v2.patch"
+MOBILE_V2_UPDATES_SHA = "7bf4b2f8a5aa62532db97d64aabdaebcd881afb690cc4f6d8280fe45c4ec5ec6"
 WORKSPACE_BASE_SHA = {
     "ZerusViewModel.kt": "5932d92ca74ccf37da9595a580bcb1457c93c83951976606c8defa8d1ee83326",
     "MainActivity.kt": "f68902349d1e0ac939582e9e139548663f5763c430a3c566f8823d9f045645f0",
@@ -208,6 +212,7 @@ BOTH_FILES = ("ZerusViewModel.kt", "MainActivity.kt")
 # Every reviewed update, newest first: reverse_reviewed_updates reverses them in
 # this order, and each fixture's duplicated-hunk check reverses the newer ones.
 REVIEWED_CHAIN = (
+    (MOBILE_V2_UPDATES, MOBILE_V2_UPDATES_SHA, BOTH_FILES),
     (SCHEDULED_SETTINGS_UPDATES, SCHEDULED_SETTINGS_UPDATES_SHA, SCHEDULED_SETTINGS_FILES),
     (REVIEWED_MAIN_UPDATES, REVIEWED_MAIN_UPDATES_SHA, BOTH_FILES),
     (NATIVE_SEND_OUTCOME_UPDATES, NATIVE_SEND_OUTCOME_UPDATES_SHA, NATIVE_SEND_OUTCOME_FILES),
@@ -671,12 +676,26 @@ class QuestionAvailabilityProbeSourceTests(unittest.TestCase):
         for name, addition in (
                 ("ZerusViewModel.kt", "    var conversationObservedAt by mutableStateOf<Long?>(null); private set\n"),
                 ("MainActivity.kt", "    Column(Modifier.fillMaxSize().imePadding()) {\n        ConversationStatusStrip(syncFacts, refreshing = model.detailBusy && model.detailProgress,\n")):
-            source = (MAIN / name).read_text()
+            source = source_before_reviewed(name, SYNC_STATUS_UPDATES)
+            at = [entry[0] for entry in REVIEWED_CHAIN].index(SYNC_STATUS_UPDATES)
+            self.assertTrue(original_source(name, source, REVIEWED_CHAIN[at:]))
             self.assertEqual(source.count(addition), 1)
             for replacement in (addition.replace("\n", " // changed reviewed addition\n", 1), "", addition + addition):
                 with self.subTest(source=name, replacement=replacement[:40]):
-                    self.assertFalse(original_source(name, source.replace(addition, replacement, 1)))
+                    self.assertFalse(original_source(name, source.replace(addition, replacement, 1), REVIEWED_CHAIN[at:]))
             self.assert_refuses_duplicated_hunk(name, SYNC_STATUS_UPDATES, addition.splitlines(keepends=True)[-1])
+
+    def test_mobile_sync_review_rejects_edits_and_duplicate_hunks(self):
+        for name, line in (
+            ("MainActivity.kt", "        ConversationStatusStrip(syncFacts, refreshing = sync.refreshVisible, sync = sync,\n"),
+            ("ZerusViewModel.kt", "    val conversationSync by derivedStateOf {\n"),
+        ):
+            source = (MAIN / name).read_text()
+            self.assertTrue(original_source(name, source))
+            self.assertEqual(source.count(line), 1)
+            for replacement in ("", line + line, line.rstrip() + " // changed\n"):
+                self.assertFalse(original_source(name, source.replace(line, replacement, 1)))
+            self.assert_refuses_duplicated_hunk(name, MOBILE_V2_UPDATES, line)
 
     def test_question_presence_projection_refuses_changed_missing_or_duplicate_reviewed_hunk(self):
         # The check-age projection stays one exact reviewed hunk: changing,

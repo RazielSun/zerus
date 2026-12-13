@@ -32,6 +32,11 @@ internal fun catalogPaneWidth(width: Int, fontScale: Float): Int {
     return (available * .38f).toInt().coerceIn(minimum, minOf(maximum, (384 * scale).toInt()))
 }
 
+@Composable internal fun shortWindow(): Boolean {
+    val size = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
+    return with(androidx.compose.ui.platform.LocalDensity.current) { size.height.toDp() < 500.dp }
+}
+
 internal class ReadingPositions : LinkedHashMap<String, ConversationAnchor>(64, .75f, true) {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ConversationAnchor>?) = size > 64
 }

@@ -1236,10 +1236,23 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
                 activeFrame?.takeIf { selected?.target == it.target }?.presentation?.let { captureUnreadBoundary(selected!!.target,it.events) }
                 updateMessageState(persistence!!.state.value)
                 syncOutgoing()
-                val indexed=messageState.conversationIndex.filter { row -> connections.any { it.id == row.target.connectionId } }
-                catalogSessions=indexed.map(IndexedConversation::session)
-                refreshReadAttention()
-                machines=indexed.distinctBy { MachineKey(it.target.connectionId,it.target.computerId) }.map { MachineNames.apply(Machine(it.target.connectionId,it.target.computerId,it.computerName,false,lastKnown=true),messageState.machineAliases) }
+                val connected = connections.mapTo(hashSetOf()) { it.id }
+                val saved = messageState
+                val initial = withContext(Dispatchers.Default) {
+                    val indexed = saved.conversationIndex.filter { it.target.connectionId in connected }
+                    val stars = SessionFavorites.merge(indexed.map(IndexedConversation::session), emptyList(), saved.sessionActions)
+                    val folders = IndexedProject.restore(saved.projectIndex.filter { it.key.connectionId in connected }, indexed)
+                    val hosts = indexed.distinctBy { MachineKey(it.target.connectionId,it.target.computerId) }.map {
+                        MachineNames.apply(Machine(it.target.connectionId,it.target.computerId,it.computerName,false,lastKnown=true),saved.machineAliases)
+                    }
+                    Triple(stars, folders, hosts)
+                }
+                if (!demo && connected == connections.mapTo(hashSetOf()) { it.id } && catalogSessions.isEmpty()) {
+                    catalogSessions = initial.first
+                    projects = initial.second
+                    machines = initial.third
+                    refreshReadAttention()
+                }
                 storageReady = true
                 if (connections.isNotEmpty()) refresh()
                 launch { while(true) { delay(10_000);runCatching { watchScheduledSettings() } } }
@@ -2780,7 +2793,8 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             inspections.values.filter { it.first.connectionId == connection.id }.forEach { it.second.cancel() }
             inspections.entries.removeAll { it.value.first.connectionId == connection.id }
             frames.entries.removeAll { it.value.target.connectionId == connection.id }
-            editState { state -> state.copy(conversationIndex=state.conversationIndex.filterNot { it.target.connectionId == connection.id }) }
+            editState { state -> state.copy(conversationIndex=state.conversationIndex.filterNot { it.target.connectionId == connection.id },
+                projectIndex=state.projectIndex.filterNot { it.key.connectionId == connection.id }) }
             val removedReadKeys=readState.records.filter { it.target.connectionId==connection.id }.map { ConversationReadPolicies.key(it.target) }.toSet()
             readWriter?.let { readState=it.edit { state -> state.copy(records=state.records.filterNot { it.target.connectionId == connection.id }) } };flushDrafts()
             projectionJobs.values.filter { it.first.connectionId==connection.id }.forEach { it.second.cancel() }
@@ -2889,7 +2903,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
                 if (!catalogGate.owns(operation.id) || connections != originalConnections) return@launch
             }
             newMachines += machines.filter { it.connectionId in unavailable }.map { it.copy(online=false,lastKnown=true) }
-            newProjects += projects.filter { it.key.connectionId in unavailable }
+            newProjects += projects.filter { it.key.connectionId in unavailable }.map { it.copy(stale = true) }
             // A receipt or newer catalog may arrive while background parsing is suspended.
             var preparedSessions:List<Session>
             while(true) {
@@ -2908,8 +2922,10 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
                 projects = newProjects; projectWarnings = warnings
             }
             refreshReadAttention();adoptSharedReads()
-            val index=withContext(Dispatchers.Default) { ConversationIndex.capture(preparedSessions,newMachines) }
-            if(connections == originalConnections) editState { state -> SessionIdentityRebind.state(state.copy(conversationIndex=index), preparedSessions) }
+            val (index, folders) = withContext(Dispatchers.Default) {
+                ConversationIndex.capture(preparedSessions,newMachines) to IndexedProject.capture(newProjects)
+            }
+            if(connections == originalConnections) editState { state -> SessionIdentityRebind.state(state.copy(conversationIndex=index, projectIndex=folders), preparedSessions) }
             if(connections == originalConnections && readTrackingReady) readWriter?.edit { state -> SessionIdentityRebind.readState(state, preparedSessions) }
             if(connections == originalConnections) historyCache.migrate(preparedSessions)
             watchHistoryHeads()
