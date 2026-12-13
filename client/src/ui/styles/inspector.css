@@ -58,8 +58,6 @@
   :root:not([data-reduce-motion="1"]) .advisor-meta {
     transition: grid-template-rows var(--z-motion-base) var(--ease), opacity var(--z-motion-fast);
   }
-  dialog.dlg.advisor-picker { width: 540px; height: min(510px, calc(100vh - 64px)); overflow: hidden; }
-  .advisor-picker > form { display: flex; flex-direction: column; flex: 1; min-height: 0; }
   .advisor-picker-body { display: flex; flex: 1; flex-direction: column; min-height: 0; gap: 10px; margin: 4px 16px 10px; overflow: auto; }
   .advisor-picker-summary, .advisor-picker-review { display: grid; gap: 5px; overflow-wrap: anywhere; }
   dialog.dlg.advisor-picker:has(.advisor-picker-review) { height: fit-content; }

@@ -4,7 +4,7 @@ import { ProviderGlyph } from "../sessions/SessionCard";
 import { agentKind } from "../../store/catalog";
 import { menuItemActivates } from "../sessions/actions-ui";
 import { menu, visibleMenu, setMenu, type MenuEntry } from "../../store/ui";
-import { bus, dismissNotice, notices } from "../../store/notices";
+import { bus, dismissNotice, noticeDuration, notices } from "../../store/notices";
 import { tr } from "../../i18n";
 
 /** Context and dropdown menus share one positioned popover. */
@@ -92,9 +92,8 @@ function MenuItem(props: { item: () => MenuEntry }) {
 
 /**
  * The window's one notice bus, in the design's bottom-right corner: copies,
- * action results, updates and refusals. Every toast dismisses itself (errors
- * after 10 s); hovering or focusing one holds its timer, and the close button
- * and action buttons stay reachable while it is held.
+ * action results, updates and refusals. Hover and keyboard focus pause
+ * the countdown together with the dismissal timer.
  */
 export function Toasts() {
   return (
@@ -103,12 +102,15 @@ export function Toasts() {
         {(n) => {
           const [hovered, setHovered] = createSignal(false);
           const [focused, setFocused] = createSignal(false);
-          createEffect(() => bus.hold(n.id, hovered() || focused()));
+          const held = () => hovered() || focused();
+          createEffect(() => bus.hold(n.id, held()));
           return (
             <div class={`toast ${n.tone}`} data-notice-id={n.id} classList={{ sticky: n.sticky }} data-busy={n.busy || undefined} role={n.busy ? "status" : undefined}
               onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}
               onFocusIn={() => setFocused(true)}
               onFocusOut={(event) => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setFocused(false); }}>
+              <span class="toast-countdown" aria-hidden="true"
+                style={{ "animation-duration": noticeDuration(n) + "ms", "animation-play-state": held() ? "paused" : "running" }} />
               <Show when={(n.sticky || n.tone === "error") && n.dismissible !== false}><button class="icon-btn dismiss" aria-label={tr("Dismiss")} onClick={() => dismissNotice(n.id)}><Icon name="x" size={14} /></button></Show>
               <Show when={n.title}><b><Show when={n.busy}><span class="busy-arc" aria-hidden="true" /></Show>{n.title}</b></Show>
               <span class="note" classList={{ muted: !!n.title }}>{n.text}</span>

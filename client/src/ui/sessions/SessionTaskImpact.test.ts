@@ -7,6 +7,7 @@ import type { ActionRow } from "./actions-ui";
 import { createTaskImpact } from "./SessionTaskImpact";
 
 const api = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn(), notify: vi.fn() }));
+vi.mock("./SessionPicker", () => ({ SessionPicker: () => null }));
 vi.mock("../../bridge", () => ({ readTaskPage: api.read }));
 vi.mock("../../store/actions", () => ({ notify: api.notify }));
 vi.mock("../../store/organization", () => ({ groupOf: () => "project", INBOX: "ungrouped" }));

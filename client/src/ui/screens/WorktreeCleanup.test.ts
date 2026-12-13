@@ -20,12 +20,13 @@ vi.mock("../../i18n", async (actual) => {
 });
 // An empty marker naming the icon: no text, so the copy assertions are unchanged.
 vi.mock("../lib/icons", () => ({ Icon: (props: { name: string }) => { const marker = document.createElement("i"); marker.dataset.icon = props.name; return marker; } }));
+vi.mock("../sessions/SessionCard", () => ({ AgentTile: () => null, StatusBadge: () => null, badgeKind: () => "neutral", statusCaption: () => "Ready" }));
 vi.mock("../components/MachineLabel", () => ({ MachineLabel: () => null }));
 const archiveCalls = vi.hoisted(() => ({ calls: [] as string[], disabled: new Set<string>(), fail: false }));
 vi.mock("../sessions/ActionDialogs", () => ({ actionEntries: (row: { name: string }) => { if (archiveCalls.fail) throw new Error("Session actions are unavailable."); return { archive: { label: "Move to archive", disabled: archiveCalls.disabled.has(row.name), hint: "Busy", action: () => { archiveCalls.calls.push(row.name); } } }; } }));
 import WorktreeCleanup, { CleanupInspection } from "./WorktreeCleanup";
 import { CleanupChip, CleanupReviewButton } from "./CleanupChip";
-import { applyCleanup, cleanup, cleanupDialog, closeCleanup, emptyCleanup, openCleanup, type CleanupRow, groupCleanupRows } from "../../store/terminationCleanup";
+import { applyCleanup, cleanup, cleanupDialog, closeCleanup, emptyCleanup, openCleanup, openFolderRemoval, type CleanupRow, groupCleanupRows } from "../../store/terminationCleanup";
 const row = (over: Partial<CleanupRow> = {}): CleanupRow => ({ id: "original", label: "worktree-fixture", path: "/srv/example/work", machine: "this computer", computer: "", branch: "kept-branch", size: "Not measured", status: "kept", reason: "Some programs are still running.", details: "", can_check: false, can_force: true, ready: false, ...over });
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 let revision = 0, dispose: (() => void) | undefined;
@@ -300,13 +301,41 @@ it.each([
   expect(host.textContent).toContain(copy.helper);
   expect(button(host, copy.check).disabled).toBe(false);
   button(host, copy.check).click(); await flush();
-  expect(native.inspect.mock.calls).toEqual([["original", "", 0, false], ["original", "", 0, true]]);
+  expect(native.inspect.mock.calls).toEqual([["original", "", 0, true], ["original", "", 0, true]]);
   expect(host.textContent).toContain(copy.noRequest);
   expect(host.querySelector(".bc-consent input")).toBeNull();
   expect(cleanup().rows[0]).toBe(original);
   for (const action of [native.check, native.remove, native.offer, native.confirm, native.manual, native.restore]) {
     expect(action).not.toHaveBeenCalled();
   }
+});
+
+it("waits for physical release before checking the folder and keeps the separate removal available", async () => {
+  const held = row({ can_force: false, program_stop_check: { can_check: false, has_request: true, releasing: true } });
+  applyCleanup({ ...emptyCleanup(), revision: ++revision, rows: [held] });
+  const host = mount(); review(host).click(); await flush();
+  expect(host.textContent).toContain("Waiting for Zerus to release");
+  expect(native.inspect).not.toHaveBeenCalled();
+  expect(button(host, "Remove folder…")).toBeUndefined();
+  native.inspect.mockResolvedValue({ path: held.path, program_stop_result: "receipt_missing", review: { processes: [{ pid: 121, command: "real-program" }] } });
+  const released = { ...held, program_stop_check: { can_check: true, has_request: true, can_review: true } };
+  applyCleanup({ ...emptyCleanup(), revision: ++revision, rows: [released] }); await flush();
+  expect(native.inspect).toHaveBeenCalledExactlyOnceWith(held.id, "", 0, true);
+  expect(host.textContent).toContain("real-program");
+  expect(button(host, "Remove folder…").disabled).toBe(false);
+  closeCleanup();
+  native.manual.mockResolvedValue({ confirmation: "fresh", launch_owned: true, path: held.path, branch: held.branch,
+    ready: true, required: emptyCleanup().required, sessions: [], processes: [] });
+  openFolderRemoval(held.id); await flush();
+  expect(native.manual).toHaveBeenCalledExactlyOnceWith(held.id);
+  expect(host.querySelectorAll("dialog[open]")).toHaveLength(1);
+  expect(host.textContent).toContain("Remove this working folder?");
+  expect(host.textContent).not.toContain("Zerus did not create");
+  expect(host.textContent).toContain(held.path);
+  expect(button(host, "Remove working folder").disabled).toBe(false);
+  expect(native.remove).not.toHaveBeenCalled();
+  button(host, "Cancel").click(); await flush();
+  expect(native.manualCancel).toHaveBeenCalledExactlyOnceWith("fresh");
 });
 
 it.each([false, true])("uses the selected exact stop in a grouped folder (reversed %s)", async (reverse) => {
@@ -325,14 +354,13 @@ it.each([false, true])("uses the selected exact stop in a grouped folder (revers
     : Promise.resolve({path: first.path, review: {}, program_stop_result: "complete"}));
   applyCleanup({ ...emptyCleanup(), revision: ++revision, rows, kept: 1 });
   const host = mount();
-  openCleanup(first.id); await flush(); button(host, "Check again").click();
+  openCleanup(first.id); await flush();
   expect(button(host, "Check again").disabled).toBe(true);
   expect(button(host, "Remove anyway…")).toBeUndefined();
   button(host, second.source!.name).click(); await flush();
   delayed.resolve({path: first.path, review: {}, program_stop_result: "refused"});
   await flush();
   expect(host.textContent).not.toContain("The original program stop was refused.");
-  button(host, "Check again").click(); await flush();
   expect(native.inspect.mock.calls.filter((call) => call[3] === true).map((call) => call[0])).toEqual([first.id, second.id]);
   expect(host.querySelector(".wtc-reason")?.textContent).toContain("The original program stop completed.");
   expect(host.textContent).not.toContain("five minutes");
@@ -494,6 +522,25 @@ it("ignores a reply that arrives after the review closed (zerus-nq26a)", async (
   expect(native.inspect).toHaveBeenCalledTimes(2); expect(native.inspect).toHaveBeenLastCalledWith("a");
   expect(host.querySelector(".bc-blockers")!.textContent).toContain("codex/reopened");
   expect(host.querySelector(".bc-blockers")!.textContent).not.toContain("codex/after-close");
+});
+
+it("picks only matching sessions on the inspected computer and keeps missing names visible", async () => {
+  const related = { computer: "", key: "local", name: "codex/example/work", title: "work", agent: "codex", status: "ready", caption: "Ready" };
+  catalogState.rows = { local: related, peer: { ...related, computer: "peer", key: "remote" } };
+  const host = document.createElement("div"); document.body.append(host);
+  const read = async () => ({ review: { sessions: [related.name, "codex/example/missing"] } });
+  dispose = render(() => createComponent(Suspense, { get children() { return createComponent(CleanupInspection, {
+    row: row(), close: () => {}, read: read as never,
+  }); } }), host);
+  await flush();
+  button(host, "Sessions").click(); await flush();
+  expect(host.textContent).toContain("codex/example/missing");
+  const results = host.querySelectorAll<HTMLButtonElement>(".session-picker-row");
+  expect(results).toHaveLength(1);
+  expect(button(host, "Open session").disabled).toBe(true);
+  results[0].click();
+  button(host, "Open session").click();
+  expect(navigation.select).toHaveBeenCalledExactlyOnceWith("local");
 });
 
 it("keeps the inspection visible while its local file page loads (zerus-nq26a)", async () => {

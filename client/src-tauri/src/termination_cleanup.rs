@@ -26,7 +26,7 @@ use crate::desktop_service::termination_outcome::programs::pipeline as programs;
 
 pub mod manual;
 mod presentation;
-mod stop_check;
+pub(crate) mod stop_check;
 
 const LIMIT: usize = review::CLEANUP_TARGETS;
 const PREF: &str = "workspace/removeWorktreeAfterTermination";
@@ -639,7 +639,8 @@ impl Model {
                     id: job.id.clone(),
                     folder_key: presentation::folder_key(entry),
                     can_dismiss: self.can_dismiss(job),
-                    can_remove_anyway: self.manual_entry(&job.id).is_ok(),
+                    can_remove_anyway: entry.expected_owner_id.is_empty()
+                        && self.manual_entry(&job.id).is_ok(),
                     local_files: local_files(entry),
                     sessions: entry.row["sessions"]
                         .as_array()
@@ -722,6 +723,11 @@ impl Model {
                         stop_check::Availability {
                             can_check: stop_check::check_entry(self, job).is_ok(),
                             has_request: stop.original.is_some(),
+                            releasing: job.has_programs()
+                                && job.program_retirement
+                                    != Some(ProgramRetirement::HolderUnavailable),
+                            can_review: job.released_lookup_only()
+                                && self.manual_entry(&job.id).is_ok(),
                         }
                     }),
                     can_check: self.can_dismiss(job)

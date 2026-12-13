@@ -36,6 +36,9 @@ smoke = load()
 
 
 class Anchors(unittest.TestCase):
+    def test_badge_spacing_preserves_the_exact_session_title(self):
+        self.assertEqual(smoke.line_text([{"text": "kept"}, {"text": " Ready"}]), "kept Ready")
+
     def test_every_anchor_is_in_its_product_source(self):
         for what, path, text in smoke.ANCHORS:
             with self.subTest(what=what):

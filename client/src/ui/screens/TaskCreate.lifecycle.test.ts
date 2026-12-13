@@ -38,6 +38,7 @@ vi.mock("../../store/teams", () => ({ teams: {
 } }));
 import { requestTeamTask } from "../../store/teamTaskIntake";
 import TaskCreate from "./TaskCreate";
+import { TaskSessionSelect } from "./TaskSessionSelect";
 import { newCard } from "../../store/taskForms";
 import { flag, setSetting } from "../../store/settings";
 import { teamTaskCreation, setTeamTaskCreation } from "../../store/taskCreation";
@@ -52,7 +53,7 @@ const tick = async () => { for (let n = 0; n < 60; n++) await Promise.resolve();
 let dispose: (() => void) | undefined;
 let release: (() => void) | undefined;
 const row = (id: string, over: Partial<Session> = {}) => ({
-  key: id, name: "codex/example/" + id, title: id, tracked: true, state: "running",
+  key: id, name: "codex/example/" + id, title: id, agent: "codex", status: "ready", caption: "Ready", tracked: true, state: "running",
   computer: "local", runId: id, conversationId: "conversation-" + id, catalogKey: "run:" + id, ...over,
 } as Session);
 function mount(sessions: readonly Session[] = []) {
@@ -91,6 +92,19 @@ const picker = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('[ar
 const choices = () => [...document.querySelectorAll<HTMLButtonElement>('.tk-session-menu [role="option"]')];
 const press = (key: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
 
+it("keeps required recovery choices inside the modal without an Unassigned option", async () => {
+  const dialog = document.createElement("dialog");
+  document.body.append(dialog);
+  const worker = row("worker"), onChange = vi.fn();
+  dispose = render(() => createComponent(TaskSessionSelect, { sessions: [worker], required: true, disabled: false, onChange }), dialog);
+  expect(picker(dialog).textContent).toContain("Choose an executor.");
+  picker(dialog).click(); await tick();
+  expect(choices().map(o => o.title)).toEqual([worker.name]);
+  expect(dialog.contains(choices()[0])).toBe(true);
+  choices()[0].click();
+  expect(onChange).toHaveBeenCalledExactlyOnceWith(worker);
+});
+
 it("pins the chosen project session for this card, then follows Activity until Unassigned is chosen", async () => {
   f.open.mockResolvedValueOnce(view(81));
   f.submit.mockResolvedValueOnce(view(81, { text: "", saved: true }));
@@ -99,6 +113,8 @@ it("pins the chosen project session for this card, then follows Activity until U
   picker(host).click(); await tick();
   expect(choices().map(o => o.title)).toEqual(["", "codex/example/current", "codex/example/worker", "codex/example/next"]);
   expect(choices()[1].textContent).toContain("Activity");
+  expect(choices()[2].querySelector(".agent-tile")).toBeTruthy();
+  expect(choices()[2].querySelector(".session-picker-host")?.textContent).toBe("@remote");
   choices()[2].click(); await tick();
   f.setSelected(row("next"));
   expect(picker(host).title).toBe("codex/example/worker");
@@ -131,7 +147,7 @@ it("pages and searches eligible project sessions and rejects a replaced target w
   picker(host).click(); await tick();
   expect(choices()).toHaveLength(34);
   expect(choices()[2].title).toBe("codex/example/worker-0");
-  document.querySelector<HTMLButtonElement>(".tk-session-menu .tk-assign-nav button:last-child")!.click();
+  document.querySelector<HTMLButtonElement>(".tk-session-menu .session-picker-paging button:last-child")!.click();
   expect(choices()).toHaveLength(10);
   expect(choices()[2].title).toBe("codex/example/worker-32");
   press("Escape"); await tick();
@@ -152,6 +168,24 @@ it("pages and searches eligible project sessions and rejects a replaced target w
   expect(f.submit).not.toHaveBeenCalled();
   expect(host.querySelector(".tk-create-error")?.textContent).toContain("session changed");
   expect(host.querySelector<HTMLInputElement>(".tk-newtitle")!.value).toBe("Retained draft");
+});
+
+it("finds a task executor after the first scan, without committing an intermediate search", async () => {
+  f.open.mockResolvedValueOnce(view(87));
+  const host = mount(Array.from({ length: 318 }, (_, i) => row("worker-" + i)));
+  await tick();
+  picker(host).click(); await tick();
+  const search = document.querySelector<HTMLInputElement>(".tk-session-menu input")!;
+  for (const needle of ["worker-1", "worker-317"]) {
+    search.value = needle;
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  press("Enter");
+  expect(picker(host).textContent).toContain("Unassigned");
+  await vi.waitFor(() => expect(choices().map(o => o.title)).toEqual(["codex/example/worker-317"]));
+  press("Enter"); await tick();
+  expect(picker(host).title).toBe("codex/example/worker-317");
+  expect(f.submit).not.toHaveBeenCalled();
 });
 
 it("remembers review after creation, Cancel and remount until explicitly switched off", async () => {

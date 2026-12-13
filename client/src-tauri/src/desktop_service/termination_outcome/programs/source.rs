@@ -297,13 +297,18 @@ impl Source {
             && Instant::now() < self.not_after
             && self.context.current();
         if !current {
-            self.closed.store(true, Ordering::Release);
-            self.owner
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .cancel();
+            self.abandon();
         }
         current
+    }
+    /// End admission without waiting for the five-minute deadline. Only the
+    /// watcher's physical join releases the claim and checkout custody.
+    pub(super) fn abandon(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.owner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .cancel();
     }
     pub(super) fn service_selected(&self) -> Option<Selected> {
         match self.context.as_ref() {
@@ -326,10 +331,9 @@ impl Source {
         }
         match self.context.as_ref() {
             Origin::Service(c) => c.read(invocation),
-            Origin::Native(c) => match c.read(
-                invocation.args.clone(),
-                zerus_client_core::worktree_review::REVIEW_LIMIT,
-            ) {
+            Origin::Native(c) => match c
+                .read_invocation(invocation, zerus_client_core::worktree_review::REVIEW_LIMIT)
+            {
                 Ok(stdout) => Exit::Code {
                     code: 0,
                     stdout,
@@ -613,6 +617,39 @@ pub(super) struct StopAttempt {
     pub(super) input: zerus_client_core::worktree_programs::stop::Input,
     pub(super) result: Result<zerus_client_core::worktree_programs::stop::Report, String>,
     pub(super) mutation: Mutation,
+}
+
+impl StopAttempt {
+    /// Recover a lost stdout reply while the original worker still owns the
+    /// settled stop. Never promote a status lookup into Force eligibility.
+    pub(super) fn reconcile(&mut self, source: &Arc<Source>) {
+        use zerus_client_core::worktree_programs::stop::State;
+        if !self.mutation.settled()
+            || !self.mutation.armed.load(Ordering::Acquire)
+            || !Arc::ptr_eq(&self.mutation.source, source)
+            || self.mutation.binding != custody::Binding::for_input(&source.pipeline, &self.input)
+            || !source.current()
+            || source.holder_unavailable()
+        {
+            return;
+        }
+        let timeout = source
+            .not_after
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_secs(3));
+        if timeout.is_zero() {
+            return;
+        }
+        let result =
+            crate::termination_cleanup::stop_check::lookup(&self.input, timeout, |invocation| {
+                source.read(invocation)
+            });
+        if let Ok(Some(report)) = result {
+            if report.state == State::Complete && source.current() && !source.holder_unavailable() {
+                self.result = Ok(report);
+            }
+        }
+    }
 }
 
 pub(super) struct CleanupAttempt {

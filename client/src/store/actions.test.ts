@@ -309,8 +309,10 @@ describe("perform", () => {
         { tone: "info", text: "1 reply marked as read.", sticky: false },
         { tone: "error", text: "This session is no longer available. Open its actions again.", sticky: true },
       ]);
-      vi.advanceTimersByTime(6000);
+      vi.advanceTimersByTime(ERROR_NOTICE_MS - 1);
       expect(a.notices().map((n) => n.tone)).toEqual(["error"]);
+      vi.advanceTimersByTime(1);
+      expect(a.notices()).toEqual([]);
       dispose();
     });
   });

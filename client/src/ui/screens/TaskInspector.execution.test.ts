@@ -46,7 +46,7 @@ vi.mock("../../store/machines", async (original) => ({ ...await original<typeof 
   peer: { machine_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" },
 } }));
 vi.mock("../../store/taskContext", () => ({ projectSessions: () => [
-  { computer: "", name: "codex/local-checker", runId: "local-run" },
+  { key: "local", computer: "", agent: "codex", name: "codex/local-checker", title: "local-checker", runId: "local-run", status: "ready", caption: "Ready" },
   { computer: "peer", name: "codex/peer-checker", runId: "peer-run" },
 ] }));
 vi.mock("../../store/teams", async () => {
@@ -309,11 +309,11 @@ it.each([
   button(locale === "en" ? "Assign check" : "Назначить проверку").click();
   const assignee = host.querySelector<HTMLButtonElement>(".tv-review-editor [role=combobox]")!;
   assignee.click();
-  const id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\nrun_id:local-run";
-  expect([...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(v => v.dataset.value)).toEqual(["", id]);
+  const choices = [...document.querySelectorAll<HTMLButtonElement>(".tk-session-menu .session-picker-row")];
+  expect(choices.map(v => v.title)).toEqual(["codex/local-checker"]);
   enter("Check the published result.");
   expect(button(save).disabled).toBe(true);
-  chooseDropdown(assignee, id);
+  choices[0].click();
   expect(button(save).disabled).toBe(false);
   state.quickReview.mockRejectedValueOnce("hgs: The selected review assignee is unavailable.");
   submit(); await tick();
@@ -321,6 +321,10 @@ it.each([
     ? "The selected session could not be verified."
     : "Не удалось подтвердить выбранную сессию.");
   expect(host.querySelector<HTMLTextAreaElement>(".tv-review-editor textarea")?.value).toBe("Check the published result.");
+  expect(state.quickReview).toHaveBeenCalledWith(original.project, original.uuid, expect.objectContaining({
+    disposition: { kind: "check", criterion: "Check the published result.",
+      assignee: { machine: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", session_id: "run_id:local-run" } },
+  }));
   state.quickReview.mockClear();
   state.read.mockResolvedValue(newer);
   taskDetails.refresh(); await tick();

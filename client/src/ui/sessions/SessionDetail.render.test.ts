@@ -1274,8 +1274,10 @@ it("keeps the moved row actions in the real session header menu", async () => {
 describe("Set parent across projects", () => {
   const computer = "00000000-0000-4000-8000-000000000099";
 
-  async function openChoices() {
+  async function openChoices(linked = false) {
     const child = fixtureRow("Child"), parent = fixtureRow("Actual supervisor");
+    if (linked) child.parent = { machine: computer, name: parent.name, session_id: parent.session_id!,
+      run_id: parent.run_id!, conversation_id: parent.conversation_id!, state: "live" };
     const childKey = await open(child), parentKey = put(parent);
     const header = (id: string, name: string) => ({ id, name, color: null, accessible: true, collapsed: false, is_default: id === "alpha", palette: 0 });
     receive({ ...emptyBatch(), machines: [{ computer: "", machine: { machine_id: computer } as never }],
@@ -1297,6 +1299,39 @@ describe("Set parent across projects", () => {
     transport.parent.mockImplementation(async (...args) => ({
       project_status: (args[1] as { project?: { choice?: string } }).project?.choice === "move" ? "moved" : "kept",
     }));
+  });
+
+  it("uses the Advisor picker and clears project consent when searching for another parent", async () => {
+    const { dialog, parent } = await openChoices();
+    const rows = dialog.querySelectorAll<HTMLButtonElement>(".session-picker-row");
+    expect([...rows].map(row => row.title)).toEqual([parent.name]);
+    expect(rows[0].querySelector(".agent-tile")).toBeTruthy();
+    expect(rows[0].querySelector(".sbadge")).toBeTruthy();
+    projectOption(dialog, "Move to parent’s project")!.click();
+    const search = dialog.querySelector<HTMLInputElement>('.session-picker [role="combobox"]')!;
+    search.value = "not-a-session";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(dialog.querySelector('[type="submit"]:disabled')).toBeTruthy();
+    expect(dialog.querySelector(".parent-project-choices")).toBeNull();
+    search.value = parent.conversation_id!;
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(projectOption(dialog, "Move to parent’s project")!.checked).toBe(false);
+    expect(dialog.querySelector('[type="submit"]:disabled')).toBeTruthy();
+    expect(transport.parent).not.toHaveBeenCalled();
+    dialog.querySelector<HTMLButtonElement>(".dlg-foot button")!.click();
+  });
+
+  it("marks the current parent and asks for confirmation before detaching in the picker", async () => {
+    const { dialog } = await openChoices(true);
+    expect(dialog.querySelector(".session-picker-row")?.textContent).toContain("Current");
+    const detach = () => [...dialog.querySelectorAll("button")].find(button => button.textContent === "Detach")!;
+    detach().click(); await flush();
+    expect(dialog.querySelector(".session-picker")).toBeNull();
+    expect(dialog.open).toBe(true);
+    expect(transport.parent).not.toHaveBeenCalled();
+    detach().click(); await flush();
+    expect(transport.parent).toHaveBeenCalledExactlyOnceWith(expect.anything(), { kind: "clear" });
+    expect(dialog.open).toBe(false);
   });
 
   it.each(["Keep current project", "Move to parent’s project"])("writes the explicit %s choice once", async (choice) => {

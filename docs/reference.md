@@ -216,6 +216,13 @@ DeepSeek's Native UI remains in Session actions. Copy session ID copies the
 native conversation ID shown as Session ID in the header and Details, rather
 than its name or run ID. Rows without this identity show a disabled reason.
 
+Desktop pop-up notices close automatically after 3 seconds for information
+and success, 5 seconds for warnings and 6 seconds for errors. Notices with
+actions get 8 seconds regardless of severity. A thin bar shows time remaining.
+The timer and bar start when the notice appears and pause on hover or keyboard
+focus. Expiry only hides the notice. It never confirms an action, changes
+the Undo deadline or retries an operation.
+
 The session window's top-right Session actions menu retains Expand all collapsed,
 Open folder, Open shell in session folder, Pause, Fork, Set parent (and Detach),
 Copy session name, Copy session reference and Copy folder path. Show running
@@ -1006,9 +1013,16 @@ are presentation and attention routing only: they never authorize a send,
 answer, approval, stop or removal, and never change project membership.
 `hgs wait` dependencies, native subagents, names and folders never create one.
 
-On the desktop the session menu offers **Set parent…** (a searchable list of
-the computer's other Claude, Codex, Kimi, DeepSeek and OpenCode sessions, never
-the session's own descendants) and, for a child, **Detach from PARENT…**. Dragging a session card
+On the desktop, select the child and open **Session actions** in the top
+right. **Set parent…** uses the same session picker as Advisor. It shows the
+current parent and offers the computer's other Claude, Codex, Kimi, DeepSeek
+and OpenCode sessions, excluding the child's own descendants. Search by
+title, full name or ID, or page through the results. For a child, **Detach**
+in the picker and **Detach from PARENT…** in Session actions both open the
+same confirmation. Detaching returns the session to the top level of its
+project.
+
+Dragging a session card
 onto the middle of another card on the same computer frames it and asks to
 make the dragged session its child; the upper and lower parts of a card still
 reorder. Every change is confirmed in a dialog, which names a parent it
@@ -5088,13 +5102,25 @@ proof, never renderer, manual or background requests. If the selected route
 cannot support this pipeline, removal remains available through the existing
 separately guarded folder review rather than an alternate CLI selection.
 
-When the program stop is unconfirmed, **Check again** in **Remove working
-folders** reads the recorded stop result if its exact request is still
-available. It also checks which programs and sessions currently use the
-recorded checkout on its original computer. This inspection leaves the
-folder and its cleanup records in place. A recovered stop result remains
-informational. No stop, Force, removal, Restore or consent follows from
-this check.
+If the stop reply is lost, the original worker checks the exact stop journal
+once through its retained CLI after the original call and armed stop have
+physically settled. Only a matching Complete result with the original
+confirmation still live can continue to the first cleanup attempt. This
+check never repeats a stop, enables Force or retries a removal.
+
+If the stop remains unconfirmed, Zerus retires its own folder holder as soon
+as the workers drain. It waits for the holder to exit before inspecting the
+folder, so the holder's open descriptor does not appear as a running program.
+Zerus checks the recorded outcome and current occupants automatically.
+**Check again** in **Remove working folders** refreshes this information.
+Neither inspection can resume the original operation.
+
+For a retained launch-owned checkout, **Remove folder…** in the notification
+or the folder review opens a new, single-folder confirmation. Zerus checks
+the original computer, folder ownership, archive restore support, sessions,
+programs and files again. The branch and conversation stay. Even a clean
+folder requires this new confirmation once the original one has lapsed.
+An unknown removal never offers this action.
 
 A checkout with uncommitted or untracked files can also have such access
 denials. Its review then offers both consents (`discardable_with_process_consent`
@@ -5429,9 +5455,9 @@ an unknown result. **Check again**, **View files**, **Details** and **Keep** pro
 explicit next actions. Review opens only when requested and does not block the
 rest of Zerus. Pending work and retained results are bounded to 64 folders, and
 background batches run sequentially. Closing the review does not cancel an
-accepted removal. The notice remains visible through the confirmed action and
-the actual folder-checking/removal phases. Result notices use the normal notice
-timeout; dismissing one does not discard the retained result. The status bar's
+accepted removal. Each checking or removal phase shows a timed progress
+notice. Closing a notice or letting it expire leaves the operation and its
+retained result intact. The status bar's
 working-folder entry still opens its review. While a folder is being checked,
 removed or restored, the status bar also shows **Background tasks** with a count.
 Its list names each folder and its current state, and offers the same review.
@@ -6266,9 +6292,11 @@ empty array to remove them. Listings contain file metadata and omit history;
 Choose **New task** on the desktop Tasks board. Enter a title and optional
 description, attach or paste files and choose To do or Backlog. New tasks
 default to **Unassigned**. Choose the session marked **Activity** or another
-tracked, non-archived project session with a verified identity. Longer lists
-support search by title, session name or computer and show 32 sessions per
-page in addition to the current session.
+tracked, non-archived project session with a verified identity. The session picker
+supports search by title, session name, ID or computer and shows 32 sessions
+per page in addition to the current session. **Specific session** when
+reassigning a task uses the same picker. **Assign check** limits the picker
+to uniquely identified project sessions on this computer.
 
 Choosing a session sets the executor for this task. Subsequent new tasks
 suggest the session open in Activity. Choose **Unassigned** to keep new tasks

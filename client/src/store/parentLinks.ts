@@ -1,6 +1,6 @@
 import { createSignal } from "solid-js";
 import { setParent, type ParentChange, type ParentProjectConsent } from "../bridge";
-import { catalog, computerFresh, orderedRows } from "./catalog";
+import { catalog, computerFresh } from "./catalog";
 import { machineCards } from "./machines";
 import { grouping, groups, headerOf } from "./organization";
 import { toast } from "./notices";
@@ -48,7 +48,7 @@ export function candidatesAmong(child: Session, rows: readonly Session[], machin
   return rows.filter((s) => nestable(child, s) && !below(s));
 }
 
-export const parentCandidates = (child: Session) => candidatesAmong(child, orderedRows(), (computer) => machineCards[computer]?.machine_id);
+export const parentCandidates = (child: Session, rows: readonly Session[]) => candidatesAmong(child, rows, (computer) => machineCards[computer]?.machine_id);
 
 const target = (s: Session) => ({ computer: s.computer, name: s.name, run_id: s.runId ?? "", conversation_id: s.conversationId ?? "" });
 const short = (name: string) => name.split("/").pop() || name;

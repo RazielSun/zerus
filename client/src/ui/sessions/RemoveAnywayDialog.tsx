@@ -35,11 +35,13 @@ export function RemoveAnywayDialog(props: { id: string; close: () => void }) {
     if (!consumed) void pending.then((v) => v && terminationCleanupManualCancel(v.confirmation)).catch(() => {});
   });
   return <dialog ref={dialog} class="dlg su-dlg" style={{width: "680px"}} aria-labelledby="manual-remove-title" onCancel={(event) => { event.preventDefault(); cancel(); }}>
-    <div class="dlg-head"><h2 id="manual-remove-title">{tr("Remove this working folder anyway?")}</h2></div>
+    <div class="dlg-head"><h2 id="manual-remove-title">{!offer.loading && !offer.error && offer()?.launch_owned === false ? tr("Remove this working folder anyway?") : tr("Remove this working folder?")}</h2></div>
     <div class="dlg-body">
-      <p class="warn">{tr("Zerus did not create this folder. Removing it permanently deletes its local files. The branch and conversation are kept.")}</p>
       <Show when={!offer.loading} fallback={<p role="status">{tr("Checking the folder…")}</p>}>
         <Show when={!offer.error} fallback={<p role="alert">{String(offer.error)}</p>}>
+          <p class="warn">{offer()?.launch_owned
+            ? tr("Removing this folder permanently deletes its local files. The branch and conversation are kept.")
+            : tr("Zerus did not create this folder. Removing it permanently deletes its local files. The branch and conversation are kept.")}</p>
           <p class="mono cleanup-source">{offer()?.path}</p>
           <p>{tr("Computer: %1", offer()?.computer ?? "")}<br />{tr("Branch kept: %1", offer()?.branch ?? "")}<br />{tr("Size: %1", offer()?.size ?? "")}<br />{tr("Changed files: %1; untracked files: %2", offer()?.changes ?? 0, offer()?.untracked ?? 0)}</p>
           <p style={{"white-space": "pre-wrap", "overflow-wrap": "anywhere"}}>{offer()?.reason}</p>

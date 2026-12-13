@@ -5,6 +5,7 @@ import { render } from "solid-js/web";
 import type { ActionRow } from "./actions-ui";
 
 const calls = vi.hoisted(() => ({ offer: vi.fn(), cancel: vi.fn(), end: vi.fn(), notify: vi.fn() }));
+vi.mock("./SessionPicker", () => ({ SessionPicker: () => null }));
 vi.mock("../../bridge", () => ({ terminationCleanupOffer: calls.offer, terminationCleanupCancel: calls.cancel }));
 vi.mock("../../store/actions", () => ({
   clearNotice: vi.fn(),
