@@ -62,6 +62,14 @@ pub(super) fn parse(text: &str) -> Option<Hint> {
 }
 
 impl Hint {
+    /// Every expected key has exactly one action, with no extra or grouped
+    /// keys. The order and spelling of the native shortcuts may change.
+    pub fn matches_exactly(&self, expected: &[(&str, &str)]) -> bool {
+        self.bindings.len() == expected.len()
+            && self.bindings.iter().all(|binding| binding.keys.len() == 1)
+            && expected.iter().all(|&(key, action)| self.binds(key, action))
+    }
+
     /// The action of the first binding that names this canonical key.
     pub fn action(&self, key: &str) -> Option<&str> {
         self.named(key).map(|binding| binding.action.as_str())

@@ -912,7 +912,8 @@ export function paneStates(source: ActivitySource, s: Session | undefined) {
     /** "This conversation is archived." in place of the transcript. */
     archived: live === "ended",
     working: live === "working",
-    attention: live === "attention",
+    // The question card already offers the available actions, including Terminal when needed.
+    attention: live === "attention" && !composer.view()?.question,
     error: live === "error",
     offline: live === "offline",
     listDelayed: s?.computer === "" && !!live && live !== "ended" && live !== "offline" && desktopService.localCatalogStale(),
@@ -1712,7 +1713,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
               </Show>
             </Show>
             <Show when={states().attention}>
-              <div class="notice warn"><Icon name="circle-alert" size={14} /><div><b>{captionText(s()?.caption ?? "")}.</b> {tr("Answer it in the agent's terminal or in the Zerus app; answering here arrives with the session actions.")}</div></div>
+              <div class="notice warn"><Icon name="circle-alert" size={14} /><div><b>{captionText(s()?.caption ?? "")}.</b> {tr("Check Terminal for details.")}</div></div>
             </Show>
             <Show when={states().error}>
               <div class="notice danger"><Icon name="circle-alert" size={14} /><div><b>{captionText(s()?.caption ?? "")}.</b> {s()?.summary}</div></div>

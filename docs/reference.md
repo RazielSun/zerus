@@ -3360,6 +3360,9 @@ folder exactly.
 Codex 0.167 can offer **Back to Agent Command Center** instead of **Quit**.
 Back cancels opening the folder without saving trust and keeps Codex running;
 Quit exits the original Codex process. Both require an explicit user choice.
+Activity recognizes the Back choice even when Codex also lists **Ctrl+C** as
+a separate quit shortcut. Zerus never sends that shortcut to answer this card.
+When a question card is visible, the card itself shows how to respond.
 Trust persistence belongs to the native agent.
 For a new Claude run on Linux or macOS, the original `hgs` supervisor confirms
 the complete first-run text-style panel automatically when both the native focus

@@ -17,6 +17,7 @@ use super::*;
 use sha2::{Digest, Sha256};
 
 const TITLE: &str = "Folder access";
+#[cfg(test)]
 const HINT: &str = "enter continue · esc quit";
 const EXPLANATION: &str = "Trust this folder? Codex can read, edit, and run files here, subject to your permission settings. Folder settings can run code automatically, even without a model request. Continue only if you trust these files. Your trust decision will be saved.";
 const GIT_ROOT: &str = "Note: You’re in a subdirectory of a Git project. Trusting will apply to the repository root:";
@@ -31,10 +32,23 @@ enum Cancel {
     Overview,
 }
 impl Cancel {
-    fn hint(self) -> &'static str {
-        match self {
-            Self::Quit => HINT,
-            Self::Overview => "enter continue · esc back",
+    // Ctrl+C is a separate shortcut in newer Codex releases. It neither
+    // changes the Back option into Quit nor authorizes sending Ctrl+C.
+    fn from_hint(row: &str) -> Option<Self> {
+        if row.contains('…') || row.split('·').any(|part| part.trim().is_empty()) {
+            return None;
+        }
+        let hint = key_hint::parse(row)?;
+        let enter = ("enter", "continue");
+        let back = ("esc", "back");
+        if hint.matches_exactly(&[enter, ("esc", "quit")]) {
+            Some(Self::Quit)
+        } else if hint.matches_exactly(&[enter, back])
+            || hint.matches_exactly(&[enter, back, ("ctrl+c", "quit")])
+        {
+            Some(Self::Overview)
+        } else {
+            None
         }
     }
     fn labels(self) -> [&'static str; 2] {
@@ -77,8 +91,7 @@ fn parse(screen: &str) -> Option<Panel> {
     }
     // Each reviewed cancel action has its own exact label/footer pair. In
     // 0.167 Back leaves the process running; it is not the older Quit action.
-    let hint = *rows.last()?;
-    let cancel = [Cancel::Quit, Cancel::Overview].into_iter().find(|cancel| hint == cancel.hint())?;
+    let cancel = Cancel::from_hint(rows.last()?)?;
     let options=filled.len()-3;
     // The folder ends at its first blank row, before any choice.
     let end=1+rows[1..].iter().position(|row| row.is_empty())?;
@@ -216,6 +229,17 @@ pub(super) fn available(record: &Value, question: &Value) -> Result<()> {
     Ok(())
 }
 
+// A redraw can leave just the shortcut row on screen. Check the same
+// bindings here even when the remaining footer is no longer complete.
+fn settled(screen: &str) -> bool {
+    !screen.trim().is_empty() && !screen.contains(TITLE)
+        && !key_hint::shows(screen, "enter continue · esc back")
+        && !key_hint::shows(screen, "enter continue · esc quit")
+        && !screen.lines().any(|row| key_hint::parse(row).is_some_and(|hint| {
+            hint.binds("enter", "continue") && (hint.binds("esc", "back") || hint.binds("esc", "quit"))
+        }))
+}
+
 pub(super) fn answer(record: &Value, question: &Value, answers: &Value) -> Result<()> {
     let chosen = match answers[0]["selected_option_ids"][0].as_str() {
         Some("trust_0") => 0,
@@ -228,8 +252,7 @@ pub(super) fn answer(record: &Value, question: &Value, answers: &Value) -> Resul
         chosen,
         LABELS.len(),
         snapshot,
-        |screen| !screen.trim().is_empty() && !screen.contains(TITLE)
-            && ![Cancel::Quit, Cancel::Overview].iter().any(|cancel| screen.contains(cancel.hint())),
+        settled,
         // The navigator rechecks the hash, including these exact labels,
         // before every key. Back must observe the SAME live process afterward.
         chosen == 1 && question["questions"][0]["options"][1]["label"] == "Quit",
@@ -280,6 +303,30 @@ mod tests {
             format!("Quoted dialog:\n{OVERVIEW}"), format!("{OVERVIEW}\n› composer"),
             OVERVIEW.replace("  enter continue", "  3. Trust parent\n  enter continue")] {
             assert!(parse(&bad).is_none(), "{bad}");
+        }
+    }
+    #[test]
+    fn folder_access_reads_shortcuts_without_changing_the_back_choice() {
+        for (screen, launch) in [(OVERVIEW, "/work/example"), (OVERVIEW_GIT, "/work/repository/subdir")] {
+            let mut record = record();
+            record["launch_dir"] = json!(launch);
+            let original = produced(&record, screen).unwrap();
+            for footer in ["enter continue · esc back · ^c quit", "Ctrl+C to quit · Escape to back · Return to continue"] {
+                let updated = screen.replace("enter continue · esc back", footer);
+                assert_eq!(produced(&record, &updated).unwrap(), original);
+                assert!(!settled(footer));
+                assert!(!settled(&updated));
+            }
+        }
+        assert!(settled("Agent command center"));
+        for footer in [
+            "enter continue · esc quit · ^c quit", "enter continue · esc back · ^d quit",
+            "enter continue · esc back · enter quit", "enter continue · esc back · esc back",
+            "enter continue · esc back · ^c", "enter continue · esc back ·",
+            "enter continue · esc back · ^c quit…", "enter/space continue · esc back",
+            "enter quit · esc back · ^c quit", "enter continue · ^c quit",
+        ] {
+            assert!(parse(&OVERVIEW.replace("enter continue · esc back", footer)).is_none(), "{footer}");
         }
     }
     #[test]
