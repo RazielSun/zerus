@@ -335,8 +335,8 @@ export function MachineBadge(props: { alias: string; computer: string; vivid?: b
   );
 }
 
-/** The account's colored circle: its letter, or its emoji with emoji account marks (spec 3.2). */
-export function AccountMarkCircle(props: { mark: AccountMark; size?: number }) {
+/** A standalone emoji or an initial in a colored circle, in the same fixed-size slot. */
+export function AccountGlyph(props: { mark: AccountMark; size?: number }) {
   return (
     <span class="acct-mark" classList={{ emoji: props.mark.isEmoji }} role="img" aria-label={tr("Account: %1", props.mark.label)}
       style={{ "--mark": props.mark.color, "--mark-ink": props.mark.ink, "--mark-size": `${props.size ?? 16}px` }}>
@@ -348,13 +348,13 @@ export function AccountMarkCircle(props: { mark: AccountMark; size?: number }) {
 const markTooltip = (s: Session, mark: AccountMark) =>
   [tr("Account: %1", mark.label), mark.machine ? tr("%1 on %2", AGENT_LABEL[s.agent], mark.machine) : AGENT_LABEL[s.agent]].join("\n");
 
-/** The expanded card's account: the circle and the label. */
+/** The expanded card's account mark and label. */
 export function AccountChip(props: { session: Session }) {
   const mark = () => sessionMark(props.session);
   return (
     <Show when={mark()}>{(m) => (
       <span class="acct-chip" title={markTooltip(props.session, m())}>
-        <AccountMarkCircle mark={m()} />
+        <AccountGlyph mark={m()} />
         <span class="acct-chip-label ell" aria-hidden="true">{m().label}</span>
       </span>
     )}</Show>
@@ -607,7 +607,7 @@ export function ChildCard(props: { parent: Session; child: Subagent; last: boole
       <div class="scard compact child" classList={{ selected: props.selected }} title={props.child.summary || undefined}>
         <span class="cc-tile"><AgentTile agent={props.parent.agent} size={22} /></span>
         {/* A subagent runs on its parent's account (owner, 2026-11-08). */}
-        <Show when={sessionMark(props.parent)}>{(m) => <span class="cc-mark" title={markTooltip(props.parent, m())}><AccountMarkCircle mark={m()} size={14} /></span>}</Show>
+        <Show when={sessionMark(props.parent)}>{(m) => <span class="cc-mark" title={markTooltip(props.parent, m())}><AccountGlyph mark={m()} size={14} /></span>}</Show>
         <span class="sc-title ell" style={titleReserve(props.child.name, 60)}>{props.child.name}</span>
         <StatusBadge kind={status().kind} caption={status().caption} />
         {/* The expand button's slot, empty, so the status lines up with other rows. */}
@@ -749,7 +749,7 @@ export function CompactCard(props: { session: Session; agentTeamRole?: string; a
       aria-description={tr("Collapsed session row. Press Right to expand.")}>
       <div class="cc-line">
       <span class="cc-tile"><AgentTile agent={s().agent} size={22} /></span>
-      <Show when={sessionMark(s())}>{(m) => <span class="cc-mark" title={markTooltip(s(), m())}><AccountMarkCircle mark={m()} size={14} /></span>}</Show>
+      <Show when={sessionMark(s())}>{(m) => <span class="cc-mark" title={markTooltip(s(), m())}><AccountGlyph mark={m()} size={14} /></span>}</Show>
       <Show when={s().parent?.state === "live"}><SupervisedMark session={s()} /></Show>
       <span class="sc-title ell" style={titleReserve(sessionTitle(s()), 60)} title={described.title()} onPointerEnter={described.enter} onPointerLeave={described.leave}>{sessionTitle(s())}</span>
       <FavoriteMark session={s()} />

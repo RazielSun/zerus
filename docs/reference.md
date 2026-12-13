@@ -7621,9 +7621,12 @@ changes or disappears.
 **Account marks.** Desktop session cards mark the session's recorded account
 with a colored circle holding the first letter or digit of the account's label:
 on collapsed rows before the title, and on expanded cards with the label in the
-footer. **Color and mark…**, beside **Rename…** in the account's details, chooses
-a color and an optional emoji. They are kept with the account on each of its
-computers (zerus-sa9qn.6), so every desktop and phone shows the same mark:
+footer. Open **Color and mark…** beside **Rename…** in the account details.
+Choose **Colored circle** for an initial on a colored background, or **Emoji**
+for a standalone symbol. Applying a circle clears the emoji. Applying an emoji
+keeps the previous color for desktops that display initials. Accounts previews
+the selected style regardless of the session card preference. Each computer
+stores both values with the account (zerus-sa9qn.6).
 `hgs [@host] account mark ID [--color #RRGGBB|none] [--emoji EMOJI|none]
 [--if-unset] [--revision REV]` saves them in `account-marks.json` beside
 `accounts.json` (64 KiB at most, private; a change that would exceed that
