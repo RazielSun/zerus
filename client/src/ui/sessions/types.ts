@@ -107,6 +107,7 @@ export interface Session {
   launchId?: string;
   /** The listing's durable session ID, when canonical: it keys the drafts. */
   sessionId?: string;
+  sharedFavorite?: { on: boolean; revision: number };
   nativeReadiness?: NativeReadiness;
   /** The session that launched or adopted this one; display and attention routing only. */
   parent?: ParentLinkOut;

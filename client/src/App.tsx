@@ -1,3 +1,4 @@
+import { importLocalFavorites } from "./store/importLocalFavorites";
 import { showQtUpgradeNotice } from "./store/qtUpgrade";
 import { DesktopServiceStatus } from "./ui/components/DesktopServiceStatus";
 import { MachinesStatus } from "./ui/components/MachinesStatus";
@@ -114,6 +115,7 @@ function zoom(scale: number) {
 
 export function App(props: { mode: () => BridgeMode | "starting" }) {
   watchTeamNavigation();
+  importLocalFavorites(() => props.mode() === "tauri");
   createEffect(() => { if (props.mode() === "tauri") void showQtUpgradeNotice(); });
   installUiLanguage();
   createEffect(() => { document.documentElement.lang = uiLanguage(); });

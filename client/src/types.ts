@@ -61,6 +61,8 @@ export interface ViewRow {
    * where it keys the drafts.
    */
   session_id?: string;
+  favorite?: boolean;
+  favorite_revision?: number;
   native_readiness?: NativeReadiness;
   title?: string;
   agent?: string;

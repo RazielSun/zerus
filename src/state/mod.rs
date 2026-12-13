@@ -217,6 +217,7 @@ mod codex_update;
 mod codex_goal_resume;
 mod codex_rate_limit;
 mod read_marks;
+mod favorites;
 mod notifications;
 /// The per-child switch of the owner-approved question route (zerus-sa9qn.32).
 pub(crate) mod question_routing;
@@ -2278,6 +2279,9 @@ pub(crate) fn dispatch_scoped(args: &[String], allow_local_namespace: bool) -> R
     }
     if command == "read" {
         return read_marks::dispatch(args);
+    }
+    if command == "favorite" {
+        return favorites::dispatch(args);
     }
     if command == "notifications" {
         return notifications::dispatch(args);
