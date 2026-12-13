@@ -56,7 +56,7 @@ class NativeCodexInput(unittest.TestCase):
             'test_terminal_activity_binds_each_receipt_to_its_own_native_prompt',
             'test_terminal_activity_does_not_bind_manual_prompt_after_missed_hook',
         ):
-            self.native_features = 'mentions_v2=false\nhooks=true\n'
+            self.native_features += 'hooks=true\n'
         native.NativeCodexClear.setUp(self)
         (self.root / 'literalreviewer.log').write_text('Synthetic file-completion target.\n')
 
@@ -769,8 +769,6 @@ class NativeCodexInput(unittest.TestCase):
 
 
     def test_terminal_activity_binds_each_receipt_to_its_own_native_prompt(self):
-        if type(self) is not NativeCodexInput:
-            self.skipTest('the hook receipt is independent of the composer variant')
         phrase = 'A distinct native turn with repeated text.'
 
         def native_inputs():
@@ -826,8 +824,6 @@ class NativeCodexInput(unittest.TestCase):
                          *[receipt['submitted_text'] for receipt in receipts], phrase])
 
     def test_terminal_activity_does_not_bind_manual_prompt_after_missed_hook(self):
-        if type(self) is not NativeCodexInput:
-            self.skipTest('the hook receipt is independent of the composer variant')
         text = 'Manual input repeats an earlier original.'
         gate = self.root / 'drop-prompt-hook'
         gate.touch()
@@ -866,8 +862,6 @@ class NativeCodexInput(unittest.TestCase):
         # UserPromptSubmit names the rollout turn around the exact input. Its
         # sender records no such identity, so a Codex send grants no person
         # authority; this pins the identity a future witness would join.
-        if type(self) is not NativeCodexInput:
-            self.skipTest('the identity does not depend on the composer variant')
         import test_claude_input_native as claude
         text = 'Review fixture: check a normal Codex input identity.'
         receipt = self.send(self.payload(text=text))
