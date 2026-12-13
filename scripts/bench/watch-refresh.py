@@ -23,6 +23,19 @@ def report(phase, **data):
     print(json.dumps(dict(phase=phase, **data)), flush=True)
 
 
+def preview(hgs, env, watch):
+    # Same debounce and deadline as the window, without IPC or rendering.
+    time.sleep(max(0, watch.started + 0.250 - time.monotonic()))
+    start = time.monotonic()
+    call = subprocess.run([hgs, "__state", "session-list-preview"], env=env,
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=1, check=True)
+    names = json.loads(call.stdout)["preview"]
+    if not 0 < len(names) <= 8 or not all(name.startswith("codex/project-") for name in names):
+        raise RuntimeError("Unexpected local loading labels")
+    report("preview", names=len(names), seconds=time.monotonic() - watch.started,
+           read_seconds=time.monotonic() - start)
+
+
 def initial(watch, spool, size):
     deadline = time.monotonic() + watch.timeout
     keys, pages, cursor = set(), 0, None
@@ -39,6 +52,8 @@ def initial(watch, spool, size):
         if frame["page"] != pages or (cursor is not None and frame["cursor"] != cursor):
             raise RuntimeError("Discontinuous baseline")
         cursor = frame["cursor"]
+        if not pages:
+            report("first_page", seconds=time.monotonic() - watch.started, rows=len(frame["items"]))
         pages += 1
         for item in frame["items"]:
             if item["key"] in keys:
@@ -53,12 +68,15 @@ def initial(watch, spool, size):
            pages=pages, bytes=spool.tell(), peak_rss_bytes=scale.sample(watch.process)["peak_rss_bytes"])
 
 
-def replace(watch, worker, log, paths):
+def replace(watch, worker, log, paths, force=False):
     deadline = time.monotonic() + watch.timeout
     before = watch.listing_counters("before")
     old = scale.worker_accounting(worker, log, before["cut"], watch.timeout)
     samples = [scale.sample(p) for p in (watch.process, worker)]
     pending = {}
+    if force:
+        # A global input requires a full walk even for one changed binding.
+        (watch.root / "state/favorites.json").write_text("{}")
     for i, path in enumerate(paths):
         record = json.loads(path.read_text())
         record["updated"] += 1
@@ -81,8 +99,10 @@ def replace(watch, worker, log, paths):
     io = [scale.difference(a, scale.sample(p)) for a, p in zip(samples, (watch.process, worker))]
     after = watch.listing_counters("after")
     new = scale.worker_accounting(worker, log, after["cut"], watch.timeout)
-    report("replace", rows=len(paths), seconds=elapsed,
-           counts=scale.counter_delta(before["counts"], after["counts"]),
+    counts = scale.counter_delta(before["counts"], after["counts"])
+    if force and not counts["full_walks"]:
+        raise RuntimeError("Expected the global change to force a walk")
+    report("rebuild" if force else "replace", rows=len(paths), seconds=elapsed, counts=counts,
            clones=new["cloned_rows"] - old["cloned_rows"],
            watch_io=io[0], worker_io=io[1])
 
@@ -180,6 +200,9 @@ def main():
     parser.add_argument("--generations", type=int, choices=range(1, 5), default=3)
     parser.add_argument("--repeat", type=int, default=0,
                         help="Verify up to 100 successive independent updates to the first saved binding")
+    parser.add_argument("--preview", action="store_true", help="Time the local startup labels")
+    parser.add_argument("--force-rebuild", action="store_true",
+                        help="Also invalidate a global input with the first single replacement")
     args = parser.parse_args()
     if not 0 <= args.repeat <= 100:
         parser.error("--repeat must be between 0 and 100")
@@ -193,7 +216,11 @@ def main():
     generator = scale.generator(ROOT)
     with tempfile.TemporaryDirectory(dir=args.scratch_parent) as tmp:
         root = Path(tmp).resolve()
-        generator.generate(root, args.rows, 0)
+        previous = os.umask(0o077)
+        try:
+            generator.generate(root, args.rows, 0)
+        finally:
+            os.umask(previous)
         env = dict(generator.environment(root), ZERUS_WATCH_PROFILE="1")
         for name in ("CONFIG", "STATE", "CACHE", "DATA"):
             env[f"XDG_{name}_HOME"] = str(root / name.lower())
@@ -204,10 +231,12 @@ def main():
             with scale.counted_worker(hgs, env, root, 240) as (worker, log):
                 watch = scale.Watch(hgs, env, root, 240, private_log=True)
                 try:
+                    if args.preview:
+                        preview(hgs, env, watch)
                     initial(watch, spool, args.rows)
                     if args.repeat:
                         sustained(watch, worker, log, paths[0], args.repeat)
-                    replace(watch, worker, log, paths[:1])
+                    replace(watch, worker, log, paths[:1], force=args.force_rebuild)
                     replace(watch, worker, log, paths[1:3])
                     if len(paths) >= 23:
                         replace(watch, worker, log, paths[3:23])

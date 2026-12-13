@@ -31,6 +31,11 @@ let source: Source | undefined;
 
 export const inTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+/** Local loading labels only. Never published to the catalog or a selection. */
+export const sessionListPreview = () => inTauri()
+  ? invoke<string[]>("session_list_preview").catch(() => [])
+  : Promise.resolve<string[]>([]);
+
 function actionInvoke<T>(command: string, args: Record<string, unknown>): Promise<T> {
   return invoke<T>(command, args).catch((error: unknown) => { throw formatActionBusy(error, tr) ?? error; });
 }

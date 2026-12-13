@@ -7,6 +7,7 @@ import type { ArchivePage, DesktopService, GroupingOut, ViewRow } from "../../ty
 import teamFixture from "./fixtures/agent-team-views.json";
 
 const fixture = vi.hoisted(() => ({
+  preview: vi.fn(async () => ["codex/example/local"]),
   scroll: vi.fn(), index: (): number => 0, move: (_n: number) => {}, saved: undefined as Session | undefined,
   media: undefined as ((event: { matches: boolean }) => void) | undefined,
   inspect: vi.fn(async () => null), archive: vi.fn(async (): Promise<ArchivePage> => ({ rows: [], next_cursor: "", previous_cursor: null, total: 0, position: 0 })),
@@ -19,7 +20,7 @@ vi.hoisted(() => {
   }));
 });
 vi.mock("../../bridge", async (original) => ({ ...await original<object>(),
-  inspectSession: fixture.inspect, archivePage: fixture.archive, gitRows: vi.fn(async () => undefined),
+  sessionListPreview: fixture.preview, inspectSession: fixture.inspect, archivePage: fixture.archive, gitRows: vi.fn(async () => undefined),
   windowVisibility: { hidden: () => false, onChange: () => () => {} },
   setProjectCollapsed: vi.fn(async (id: string, collapsed: boolean) => { fixture.collapse(id, collapsed); }),
 }));
@@ -101,6 +102,60 @@ afterEach(() => {
   dispose?.(); dispose = undefined; forgetListReveal(); setSelectedKey(undefined); fixture.saved = undefined;
   setMenu(undefined); setHiddenFormerParentKey(undefined);
   document.body.replaceChildren(); vi.useRealTimers(); vi.unstubAllGlobals();
+});
+
+describe("cold local list", () => {
+  const local = (status: string) => applyBatch({ ...emptyBatch(), computers: [{ computer: "", status, attempt: 0 }] });
+  it("shows loading labels outside the catalog and removes them on a filtered or complete view", async () => {
+    local("probing");
+    mount();
+    await vi.advanceTimersByTimeAsync(249);
+    expect(fixture.preview).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(host.querySelector(".sp-preview-name")?.textContent).toBe("codex/example/local");
+    expect(host.querySelector(".rowhit")).toBeNull();
+    expect(catalog.order).toHaveLength(0);
+    expect(selectedKey()).toBeUndefined();
+    setProjectFilter(["alpha"]);
+    expect(host.querySelector(".sp-preview-name")).toBeNull();
+    setProjectFilter([]);
+    expect(host.querySelector(".sp-preview-name")).toBeTruthy();
+    local("live");
+    expect(host.querySelector(".sp-preview-name")).toBeNull();
+    expect(host.textContent).toContain("No sessions yet");
+  });
+  it("skips a warm start and discards late results after a real row", async () => {
+    local("probing");
+    mount();
+    local("live");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(fixture.preview).not.toHaveBeenCalled();
+    let finish!: (names: string[]) => void;
+    fixture.preview.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    local("probing");
+    await vi.advanceTimersByTimeAsync(250);
+    put([row(29)]);
+    finish(["codex/example/late"]);
+    await flush();
+    expect(host.textContent).not.toContain("codex/example/late");
+    expect(catalog.order).toHaveLength(1);
+  });
+  it("uses the service catalog delay independently of its live transport and skips passive sources", async () => {
+    const service = (delayed: boolean, ready: boolean) => desktopService.apply({
+      connected: true, epoch: "fixture", generation: 1, background: { fleet: { ready, code: ready ? "" : "not_started" } },
+      local_catalog_delayed: delayed, attention_counts: null, automatic_approvals: null, details_available: true, code: "",
+    });
+    local("live");
+    service(true, false);
+    mount();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(fixture.preview).not.toHaveBeenCalled();
+    service(true, true);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(host.querySelector(".sp-preview-name")).toBeTruthy();
+    service(false, true);
+    expect(host.querySelector(".sp-preview-name")).toBeNull();
+  });
 });
 
 describe("former-parent containers in Sessions", () => {

@@ -1667,6 +1667,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::start,
         commands::fleet_refresh,
         commands::next_batch,
+        commands::session_list_preview,
         commands::git_rows,
         commands::follow,
         commands::unfollow,
