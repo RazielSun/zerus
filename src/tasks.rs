@@ -1542,6 +1542,10 @@ fn change_guarded(
         matches!(action, "send" | "handoff" | "cancel"),
         team.is_some(),
     )?;
+    let recovery_request = match &recovery {
+        Some(decision) => decision.authorize(&who, &machines)?,
+        None => None,
+    };
     let assignee_name = quick_review.as_ref()
         .map(|review| review.assignee_name(&machines)).transpose()?.flatten();
     if let Some(text) = &text {
@@ -1571,7 +1575,7 @@ fn change_guarded(
         }
     };
     let mut task = find(&store, &r.task)?;
-    if let Some(decision) = &recovery { decision.check(&task, &who)?; }
+    if let Some(decision) = &recovery { decision.check(&task)?; }
     if let Some(review) = &quick_review {
         review.precheck(&task, project_id)?;
     }
@@ -1655,9 +1659,18 @@ fn change_guarded(
             if recovery.is_some() { "stage" } else { action },
             args,
             &mut meeting,
-            None,
+            recovery_request.as_ref(),
         )?
     };
+    if let Some(request) = recovery_request {
+        if !matches!(&who, Actor::Agent(own) if request.is_of(own))
+            || !request.continues(person.as_ref())
+        {
+            return Err(fail("The person request for this task changed."));
+        }
+        task.at_request(Some(request.reference()));
+        person = Some(request);
+    }
     if let Some(team) = &team {
         let task_ref = zerus_team_plan::model::TaskRef {
             project: project_id.clone(),

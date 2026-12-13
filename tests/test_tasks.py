@@ -174,6 +174,11 @@ class TaskCommands(Fixture):
             command = ("recover-execution", ref, "--json")
             data = recovery_request(task, decision)
             self.hgs(*command, text=json.dumps(data), session="codex/worker", ok=False)
+            if decision == "done":
+                forged = dict(data, person_request={"request_id": str(uuid.uuid4()), "origin": "desktop"})
+                self.hgs(*command, text=json.dumps(forged), ok=False)
+                self.hgs(*command, "--agent", f"{data['machine']}/codex/worker",
+                         text=json.dumps(data), ok=False)
             self.hgs("comment", ref, text="Evidence added after the dialog opened")
             self.hgs(*command, text=json.dumps(data), ok=False)
             fresh = self.hgs("get", ref)["task"]

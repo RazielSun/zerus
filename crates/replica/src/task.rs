@@ -1807,6 +1807,48 @@ impl TaskDoc {
         Ok(())
     }
 
+    /// An explicit disposition of a reviewed interruption. The caller checks
+    /// the execution guard and holds person authority for a delegated decision.
+    /// Keep the real actor on both entries without granting that actor the
+    /// executor's normal report privileges.
+    pub fn complete_interrupted(&mut self, actor: &Actor, now: i64) -> Result<()> {
+        self.require(&[Stage::Active], "only a task In progress can be reconciled")?;
+        self.not_held()?;
+        let view = self.view()?;
+        if let Actor::Agent(own) = actor {
+            if self.fields().get(QUEUED_REVIEW).is_some()
+                || view.review_assignment.is_some()
+                || !self.request().is_some_and(|request| {
+                    !own.session_id.is_empty()
+                        && request.machine == own.machine
+                        && request.session_id == own.session_id
+                })
+            {
+                return Err(Error::new(
+                    "an ordinary task and a matching person request are required",
+                ));
+            }
+        }
+        let summary = "Marked complete after reviewing the interrupted execution.";
+        let fields = self.fields();
+        fields.insert("summary", summary)?;
+        fields.insert("stage", Stage::Done.as_str())?;
+        fields.insert("stage_at", now)?;
+        self.log("report", actor, now, summary, None)?;
+        self.record_report_fact(
+            &view,
+            &ReportDecision {
+                moves: true,
+                stale: None,
+            },
+            ReportKind::Ready,
+            actor,
+            now,
+        )?;
+        self.log("stage", actor, now, Stage::Done.as_str(), None)?;
+        self.commit()
+    }
+
     pub fn record_cancel(&mut self, reason: &str, actor: &Actor, now: i64) -> Result<()> {
         self.require(&[Stage::Active], "only a task In progress can be cancelled")?;
         // An attempt whose delivery is unknown is cancelled as that attempt,
@@ -3712,6 +3754,48 @@ mod tests {
                     current.execution.unwrap().current.unwrap().phase,
                     Phase::Ready
                 );
+            }
+        }
+
+        #[test]
+        fn delegated_completion_preserves_the_attempt_and_does_not_authorize_reports() {
+            let mut task = task(Stage::Todo);
+            task.record_send(&worker(), "request-1", &Actor::Person, 10)
+                .unwrap();
+            task.record_attempt_for_test(&attempt(A1, 1), &[delivered(2, A1), began(1, A1)]);
+            let reviewer = Actor::Agent(SessionKey {
+                session_id: "launch_id:reviewer".into(),
+                ..api()
+            });
+            let mut request = crate::PersonRequestRef {
+                machine: api().machine,
+                session: api().session,
+                session_id: worker().session_id,
+                run_id: "run-1".into(),
+                conversation_id: "conversation-1".into(),
+                request_id: "44444444-4444-4444-8444-444444444444".into(),
+                origin: "desktop".into(),
+            };
+            assert!(task.complete_interrupted(&reviewer, 61).is_err());
+            task.at_request(Some(request.clone()));
+            assert!(task.complete_interrupted(&reviewer, 62).is_err());
+            request.session_id = "launch_id:reviewer".into();
+            task.at_request(Some(request.clone()));
+            let mut reviewed = TaskDoc::from_bytes(&task.snapshot().unwrap()).unwrap();
+            reviewed.at_request(Some(request.clone()));
+            reviewed.fields().insert(QUEUED_REVIEW, "unreadable").unwrap();
+            assert!(reviewed.complete_interrupted(&reviewer, 63).is_err());
+            assert!(!task.record_report("Different agent", &reviewer, 63).unwrap());
+            task.complete_interrupted(&reviewer, 64).unwrap();
+            assert!(task.complete_interrupted(&reviewer, 65).is_err());
+            let restored = TaskDoc::from_bytes(&task.snapshot().unwrap()).unwrap();
+            let view = restored.view().unwrap();
+            assert_eq!(view.stage, Stage::Done);
+            let current = view.execution.unwrap().current.unwrap();
+            assert_eq!((current.id.as_str(), current.phase), (A1, Phase::Ready));
+            for entry in view.log.iter().rev().take(2) {
+                assert_eq!(entry.actor, reviewer);
+                assert_eq!(entry.person_request.as_ref(), Some(&request));
             }
         }
 
