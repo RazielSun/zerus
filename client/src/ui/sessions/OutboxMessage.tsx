@@ -28,8 +28,14 @@ export const outboxStamp = (item: OutboxItem) => {
 export function DeliveryHeader(props: { item: ActivityItem } | { outbox: OutboxItem }) {
   const it: Partial<ActivityItem> = "item" in props ? props.item : props;
   const queued = () => queuedDate(it.queuedAt ?? it.outbox?.queued_at);
-  const label = () => it.outbox ? outboxStamp(it.outbox) : it.local?.stamp ?? it.receipt;
+  const cold = () => it.outbox?.state === "waiting" && composer.view()?.cold_queue?.request_id === it.outbox.request_id;
+  const compacting = () => it.outbox?.state === "reserved" && composer.view()?.queue_compacting
+    && composer.waitingMessages()[0]?.request_id === it.outbox.request_id;
+  const label = () => cold() ? tr("Review cold cache") : compacting() ? tr("Compacting…")
+    : it.outbox ? outboxStamp(it.outbox) : it.local?.stamp ?? it.receipt;
   const hint = () => {
+    if (cold()) return tr("Choose how to send this queued message.");
+    if (compacting()) return tr("Waiting for compaction before sending this message.");
     const match = it.codexBusyMatch;
     const transport = it.local ? it.local.stampHint ?? it.local.stamp : it.receiptHint;
     if (match) return [transport, tr("Codex input at %1", match.at), tr("The match does not confirm delivery of the Zerus send.")]
@@ -61,7 +67,10 @@ export function DeliveryHeader(props: { item: ActivityItem } | { outbox: OutboxI
           sent: !!it.local?.stampHint }}>
         <Icon name={delivery() === "failed" ? "circle-alert" : delivery() === "unknown" ? "circle-question-mark"
           : delivery() === "sent" ? "check" : "clock"} size={11} />
-        <span class="ell">{text()}</span>
+        <Show when={cold()} fallback={<span class="ell">{text()}</span>}>
+          <button type="button" class="act-cold-queue ell" disabled={composer.operationLocked()}
+            onClick={() => composer.reviewColdQueue(it.outbox!.request_id)}>{text()}</button>
+        </Show>
       </span>
     }</Show>
   </>;

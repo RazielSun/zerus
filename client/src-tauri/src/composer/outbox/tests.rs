@@ -2662,3 +2662,175 @@ fn waiting_actions_cannot_rewrite_or_cross_delivery_barriers() {
     c.remove_waiting_intent(before.handle, &before.waiting_in_zerus[0].request_id, None, tx);
     assert!(rx.blocking_recv().unwrap().is_err());
 }
+
+#[test]
+fn cold_queue_requires_its_own_choice_for_each_ready_claude_message() {
+    use crate::composer::send::Answer;
+    use zerus_client_core::cache::ColdAction::*;
+    for action in [Send, Compact, Clear] {
+        let root = dir("cold-claude-queue");
+        let store = drafts(&root);
+        let (c, fake) = send_hub_with(&store, std::sync::Arc::new(|job| job()));
+        let target = target_session("claude");
+        present(&c, &fake, &target, "claude");
+        let first = enqueue(&c, "first").waiting_in_zerus[0].request_id.clone();
+        let second = enqueue(&c, "second").waiting_in_zerus[1].request_id.clone();
+        let v = c.current().unwrap();
+        c.edit(
+            v.handle,
+            v.rev + 1,
+            v.text_epoch,
+            "other draft".into(),
+            0,
+            0,
+        );
+        store.flush();
+        let mut idle = details(&target, "claude", false, Some(false));
+        idle["cache_hint"] = json!({"status":"cold"});
+        idle["pending_questions_complete"] = json!(true);
+        idle["pending_questions"] = json!([{"source":"claude_permission_mode"}]);
+        lock(&fake.row).phase = Some("idle".into());
+        c.observe(&state(idle.clone()));
+        settle_next(&c, &fake, &store, idle.clone());
+        assert!(c.current().unwrap().cold_queue.is_none());
+        idle["pending_questions"] = json!([]);
+        c.observe(&state(idle.clone()));
+        settle_next(&c, &fake, &store, idle.clone());
+        let offer = c.current().unwrap().cold_queue.expect("one cold offer");
+        assert_eq!(offer.request_id, first);
+        assert!(offer.prompt.choices.iter().all(|choice| choice.enabled));
+        assert!(lock(&fake.calls).is_empty());
+        settle_next(&c, &fake, &store, idle.clone());
+        assert_eq!(c.current().unwrap().cold_queue.unwrap().token, offer.token);
+        *lock(&fake.outcome) = Box::new(move |_, id| Outcome::Done {
+            receipt: json!({"request_id":id, "name":target.name, "run_id":"run-1",
+                "conversation_id":"conv-1", "status":"submitted"}),
+            cleanup: None,
+        });
+        let reply = c.answer(offer.token, Answer::Cold { action });
+        store.flush();
+        if action == Clear {
+            assert!(matches!(reply, SendReply::ClearContext { .. }));
+            assert!(lock(&fake.calls).is_empty());
+            assert_eq!(c.current().unwrap().waiting_in_zerus.len(), 2);
+            continue;
+        }
+        if action == Compact {
+            until(&c, |v| v.queue_compacting);
+            let id = lock(&fake.calls)[0].2.clone();
+            assert!(matches!(lock(&fake.calls)[0].1, Action::CompactContext));
+            idle["compact_context_request"] = json!({"request_id":"other","status":"completed"});
+            settle_next(&c, &fake, &store, idle.clone());
+            assert_eq!(lock(&fake.calls).len(), 1);
+            idle["compact_context_request"]["request_id"] = json!(id);
+            settle_next(&c, &fake, &store, idle.clone());
+            assert!(matches!(&lock(&fake.calls)[1].1, Action::Send {
+                expected_compaction_id:Some(command), text, .. } if command == &id && text=="first"));
+        }
+        let v = until(&c, |v| v.waiting_in_zerus.len() == 1);
+        assert_eq!(v.waiting_in_zerus[0].request_id, second);
+        assert_eq!(v.text, "other draft");
+        assert_eq!(lock(&fake.calls).last().unwrap().2, first);
+        settle_next(&c, &fake, &store, idle.clone());
+        let next = c.current().unwrap().cold_queue.unwrap();
+        assert_ne!(next.token, offer.token);
+        c.answer(offer.token, Answer::Cold { action: Send });
+        assert_eq!(
+            lock(&fake.calls).len(),
+            if action == Compact { 2 } else { 1 }
+        );
+        assert_eq!(next.request_id, second);
+    }
+}
+
+#[test]
+fn cold_queue_rechecks_selection_input_and_compaction_before_delivery() {
+    use crate::composer::send::Answer;
+    use zerus_client_core::cache::ColdAction;
+    for change in [
+        "cancel",
+        "background",
+        "selection",
+        "new question",
+        "unconfirmed",
+        "failed",
+        "timeout",
+    ] {
+        let root = dir("cold-queue-stale");
+        let store = drafts(&root);
+        let (c, fake) = send_hub_with(&store, std::sync::Arc::new(|job| job()));
+        let target = target_session("claude");
+        present(&c, &fake, &target, "claude");
+        let queued = enqueue(&c, "original");
+        let original = &queued.waiting_in_zerus[0].request_id;
+        let mut idle = details(&target, "claude", false, Some(false));
+        idle["session_usage"] = json!({"prompt_cache":{"status":"warm","expires_at":1.0}});
+        idle["pending_questions_complete"] = json!(true);
+        idle["pending_questions"] = json!([]);
+        lock(&fake.row).phase = Some("idle".into());
+        c.observe(&state(idle.clone()));
+        if change == "background" {
+            c.open(None);
+            settle_next(&c, &fake, &store, idle);
+            assert!(lock(&fake.calls).is_empty());
+            assert!(c.lock().queue_prompt.is_none());
+            continue;
+        }
+        settle_next(&c, &fake, &store, idle.clone());
+        let token = c.current().unwrap().cold_queue.unwrap().token;
+        let send = Answer::Cold {
+            action: ColdAction::Send,
+        };
+        match change {
+            "cancel" => {
+                c.answer(token, Answer::Cancel);
+                assert_ne!(c.current().unwrap().cold_queue.unwrap().token, token);
+                c.answer(token, send);
+            }
+            "selection" => {
+                c.open(None);
+                c.answer(token, send);
+            }
+            "new question" | "unconfirmed" => {
+                if change == "new question" {
+                    idle["pending_questions"] = json!([{"source":"hook"}]);
+                } else {
+                    idle["previous_message_pending"] = json!(true);
+                }
+                // The selected view has not caught up yet. The fresh inspection
+                // after reservation still prevents a native send.
+                *lock(&fake.inspected) = Some(idle);
+                c.answer(token, send);
+                until(&c, |v| v.waiting_in_zerus[0].state == State::Waiting);
+            }
+            _ => {
+                c.answer(
+                    token,
+                    Answer::Cold {
+                        action: ColdAction::Compact,
+                    },
+                );
+                until(&c, |v| v.queue_compacting);
+                let id = lock(&fake.calls)[0].2.clone();
+                if change == "timeout" {
+                    *lock(&fake.now) += 601.;
+                } else {
+                    idle["compact_context_request"] = json!({"request_id":id,"status":"failed"});
+                }
+                settle_next(&c, &fake, &store, idle.clone());
+                let v = until(&c, |v| v.waiting_in_zerus[0].state == State::Failed);
+                assert_eq!(&v.waiting_in_zerus[0].request_id, original);
+                idle["session_usage"] = Value::Null;
+                settle_next(&c, &fake, &store, idle);
+                assert_eq!(lock(&fake.calls).len(), 1);
+                assert!(matches!(lock(&fake.calls)[0].1, Action::CompactContext));
+                continue;
+            }
+        }
+        store.flush();
+        assert!(lock(&fake.calls).is_empty(), "{change}");
+        let draft = zerus_client_core::drafts::read_draft(store.root(), &queued.key).draft;
+        assert_eq!(&draft.outbox[0].request_id, original);
+        assert_eq!(draft.outbox[0].state, State::Waiting);
+    }
+}

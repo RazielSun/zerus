@@ -135,7 +135,7 @@ import { draftKey } from "./draftKeys";
 export { draftKey, nameDraftKey } from "./draftKeys";
 
 export type Dialog =
-  | { kind: "cold"; token: number; prompt: ColdPrompt }
+  | { kind: "cold"; token: number; prompt: ColdPrompt; queued?: { id: string; preview: string } }
   | { kind: "start"; token: number; question: StartQuestion }
   /** The Clear session dialog keeps the control it showed; the confirm sends its identity back. */
   | { kind: "clear"; control: ClearControl };
@@ -260,6 +260,19 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
   const hasContent = () => text().trim() !== "" || (view()?.attachments.length ?? 0) > 0;
   const ordinaryInputHeld = () => !!view()?.earlier_input_held || view()?.previous_message_pending === true;
   const waitingMessages = () => opening() > 0 ? [] : view()?.waiting_in_zerus ?? [];
+  // Only the visible head can ask. Repeated observations of the same
+  // message never reopen a dismissed dialog or reset keyboard focus.
+  let offeredQueue: string | undefined;
+  function reviewColdQueue(request?: string) {
+    const v = view(), head = waitingMessages()[0], ask = v?.cold_queue;
+    const ready = ask && head && head.request_id === ask.request_id && head.state === "waiting"
+      && !head.target_changed && v.input_visible !== false && !ordinaryInputHeld();
+    const d = dialog();
+    if (d?.kind === "cold" && d.queued && (!ready || d.token !== ask.token || d.queued.id !== head.request_id)) dropDialog();
+    if (!ready || dialog() || operationLocked() || (request ? request !== head.request_id : offeredQueue === head.request_id)) return;
+    offeredQueue = head.request_id;
+    setDialog({ kind: "cold", token: ask.token, prompt: ask.prompt, queued: { id: head.request_id, preview: head.preview } });
+  }
   const canSubmitDraft = () => {
     const v = view();
     if (!v || retiredSession() || !v.loaded || !v.available || v.uncertain || v.input_visible === false || locked() || tooLong() || !hasContent()) return false;
@@ -307,6 +320,7 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
       if (previous?.handle === next.handle && previous.key === next.key
         && (previous.queue_revision ?? 0) > (next.queue_revision ?? 0)) return;
       if (next.handle !== previous?.handle) {
+        offeredQueue = undefined;
         epoch = 0;
         rev = next.rev;
         dirty = false;
@@ -333,6 +347,7 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
       }
       if (next.sending || next.waiting) setStarting(false);
       takeOffer(next);
+      if (!opening()) reviewColdQueue();
     });
     if (rebaseEdit) void flush();
   }
@@ -561,7 +576,7 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
 
   return {
     view, text, selection, dialog, locked, operationLocked, ordinaryInputHeld, sendEnabled, sendAvailability, pushEnabled, queue, held: heldNow, hint,
-    waitingMessages, removeWaiting, skipWaitingBinding, clearedWaitingBinding, removedWaiting, opening: () => opening() > 0,
+    waitingMessages, reviewColdQueue, removeWaiting, skipWaitingBinding, clearedWaitingBinding, removedWaiting, opening: () => opening() > 0,
     queuedAnnouncement: () => queuedAnnouncement() !== undefined && queuedAnnouncement() === handle(),
     /** The status line: Qt's order, with the composer's own error and the typed length. */
     status: (): StatusLine => statusLine(view(), error(), tooLong(), hasContent()),
@@ -586,6 +601,7 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
         if (later && inFlight === 0) receive(later);
       } finally {
         setOpening((n) => n - 1);
+        if (!opening()) reviewColdQueue();
       }
     },
     input(next: string, start: number, end: number) {
@@ -642,13 +658,16 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
       const h = handle();
       if (!d || d.kind === "clear" || h === undefined) return;
       const sends = answer.kind === "cold" && (answer.action === "send" || answer.action === "compact");
+      const queuedClear = d.kind === "cold" && d.queued && answer.kind === "cold" && answer.action === "clear"
+        ? view()?.clear : undefined;
       if (sends && ordinaryInputHeld()) return;
       batch(() => { setDialog(undefined); calling.add(h); });
       let r: SendReply;
       let at = epoch;
       try {
         await flush();
-        if (sends && (h !== handle() || opening() > 0 || ordinaryInputHeld())) {
+        if ((sends && (h !== handle() || opening() > 0 || ordinaryInputHeld()))
+          || (d.kind === "cold" && d.queued && (view()?.cold_queue?.token !== d.token || opening() > 0))) {
           calling.remove(h);
           return;
         }
@@ -658,7 +677,19 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
         calling.remove(h);
         return;
       }
-      batch(() => { calling.remove(h); reply(r, h, at, false); });
+      batch(() => {
+        calling.remove(h);
+        if (r.kind === "clear_context" && d.kind === "cold" && d.queued) {
+          // A new conversation can reuse the same editor while the native
+          // answer is in flight. Never open its clear confirmation instead.
+          const current = view()?.clear;
+          if (h === handle() && current?.enabled && !current.dismiss && queuedClear?.enabled
+            && current.run === queuedClear.run && current.conversation === queuedClear.conversation
+            && waitingMessages()[0]?.request_id === d.queued.id) openClear(queuedClear);
+          return;
+        }
+        reply(r, h, at, false);
+      });
     },
     /** Cancel or Escape: a question answers Cancel; the Clear dialog just closes. */
     closeDialog: dropDialog,

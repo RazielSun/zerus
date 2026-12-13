@@ -137,6 +137,7 @@
   .act-error { margin-top: 6px; font-size: var(--fs-sm); color: color-mix(in srgb, var(--z-color-warn) 78%, var(--z-color-text)); white-space: pre-wrap; }
   .act-local-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; white-space: normal; }
   .act-outbox { position: relative; }
+  .act-cold-queue { color: var(--z-color-accent); padding: 0; border: 0; background: none; font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
   /* Keep the same line count through all delivery states. On narrow cards
      give the stamp a dedicated line, including after the queue releases it. */
   .act-col .act-msg.k-user:not(.media) { container-type: inline-size; }

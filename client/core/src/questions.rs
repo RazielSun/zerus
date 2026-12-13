@@ -1743,6 +1743,29 @@ pub fn native_cache_choice(question: &Question) -> bool {
     question.source == "kimi_cache_hint" && question.transport == "kimi_tui"
 }
 
+// This exact native chooser only changes a Claude preference. Answering it
+// gives no consent to send a message or approve an agent's tool request.
+fn needs_cache_consent(question: &Question) -> bool {
+    let local_mode = question.source == "claude_permission_mode"
+        && question.transport == "claude_tui"
+        && question.raw["tool_call_id"] == "claude_permission_mode"
+        && question.hash.len() == 64
+        && question.hash.bytes().all(|b| b.is_ascii_hexdigit())
+        && question.id.strip_prefix("claude-permissions:") == Some(question.hash.as_str())
+        && question.items.len() == 1
+        && question.items[0].id == "permission_mode"
+        && question.items[0]
+            .options
+            .iter()
+            .map(|o| o.id.as_str())
+            .eq(["mode_0", "mode_1"])
+        && !question.approval
+        && !question.approval_choices
+        && !question.plan_review
+        && !question.trust_request;
+    !local_mode && !native_cache_choice(question)
+}
+
 /// Whether the answer may still go after its durable save; otherwise the
 /// draft shows [`CHANGED_KEPT`].
 pub fn still_answerable(r: &Recheck<'_>) -> bool {
@@ -1772,7 +1795,7 @@ pub fn still_answerable(r: &Recheck<'_>) -> bool {
     if &consent_identity(&refreshed) != r.pinned {
         return false;
     }
-    if !native_cache_choice(r.question)
+    if needs_cache_consent(r.question)
         && !r.consent
         && (cache::expired(r.captured, r.now) || cache::expired(r.evidence, r.now))
     {
@@ -1794,10 +1817,9 @@ pub struct ColdAnswer {
     pub proceed: String,
 }
 
-/// "Submit with a cold cache?" when the prompt cache expired, except for
-/// Kimi's own cache panel. Cancel keeps the answers.
+/// Confirm a potentially paid continuation. Cancel keeps the answers.
 pub fn cold_answer(details: &Value, question: &Question, now: f64) -> Option<ColdAnswer> {
-    if native_cache_choice(question) || !cache::expired(details, now) {
+    if !needs_cache_consent(question) || !cache::expired(details, now) {
         return None;
     }
     Some(ColdAnswer {

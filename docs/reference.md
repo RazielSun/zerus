@@ -2864,6 +2864,14 @@ views identify one original, it counts once. Plan & agents still links to
 the original waiting messages. Delivered messages and their files remain
 in Activity.
 
+When Claude is idle and the first queued message is ready but the prompt
+cache has expired, open that session to choose how to proceed. **Send with full
+context** applies only to that message. **Compact and continue** waits for
+successful compaction of the same conversation before sending it. **Clear
+context** asks for confirmation and keeps the original message for review.
+**Cancel** leaves it queued. Choose **Review cold cache** on the message to
+open the choices again. These actions preserve any separate editor draft.
+
 For **Queued in Zerus**, use **Edit** to change the text in place, the arrows
 to swap adjacent waiting entries, or the trash button to review a removal.
 Editing keeps the files, enqueue time and position, assigns the changed text
@@ -3183,6 +3191,9 @@ estimated lifetime has expired. Resuming with the full conversation can increase
 token usage, cost or subscription usage. **Cancel** keeps the form answers.
 Compaction or clearing can invalidate the pending question, so this confirmation
 offers neither action. A changed question, session or draft cancels consent.
+Claude's native **Make auto mode your default permission mode?** chooser only
+sets a local preference. It still requires a manual answer and skips the cache
+warning. That answer grants no consent to send a queued message.
 Kimi's native cold-cache chooser already provides the explicit cost and context
 choices. Its selected row is submitted directly, without a second full-context
 confirmation; the same identity and durable delivery checks still apply.
