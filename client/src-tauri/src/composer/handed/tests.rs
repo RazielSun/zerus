@@ -980,6 +980,7 @@ fn a_handed_compact_and_continue_locks_cancel_send_and_is_checked_until_settled(
     // stands for its row: the exact text, until it is sent.
     assert!(view.text.is_empty());
     let pending = view.held.clone().expect("the held message");
+    assert!(!pending.after_resume);
     assert_eq!(
         (pending.request_id.as_str(), pending.text.as_str()),
         (view.local[0].id.as_str(), "slow")
@@ -1397,6 +1398,7 @@ fn a_handed_resume_and_send_locks_cancel_send_and_is_checked_until_settled() {
     assert_eq!(view.local[0].status, Status::Sending);
     assert!(view.text.is_empty());
     let pending = view.held.clone().expect("the held message");
+    assert!(pending.after_resume);
     assert_eq!(
         (pending.request_id.as_str(), pending.text.as_str()),
         (view.local[0].id.as_str(), "slow")

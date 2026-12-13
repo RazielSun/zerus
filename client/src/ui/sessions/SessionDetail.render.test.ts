@@ -578,6 +578,56 @@ it("offers context choices on the queued row without replacing its body or consu
   expect(dialog()).toBeUndefined();
 });
 
+it.each(["en", "ru"] as const)("shows one compact held preview until the service returns the draft in %s", async lang => {
+  transport.language = lang;
+  const row = { ...fixtureRow("Held preview"), agent: "claude", name: "claude/example/held" };
+  const text = "Keep this message exactly.\n\n  And its indentation.";
+  const held = { request_id: uuid(98945), text, attachments: ["report.md", "a".repeat(180) + ".png"] };
+  const status = "The desktop service is still sending this message. Its result appears here when it finishes.";
+  const initial: ComposerView = { ...sessionComposer(row), available: true, unavailable_reason: "", text: "",
+    sending: true, cancel_send: true, cancel_locked: true, status, held, send_label: { source: "Sending…" } };
+  vi.mocked(bridge.composerOpen).mockImplementation(async session => session?.name === row.name ? initial : null);
+  await open(row);
+  const toggle = () => host.querySelector<HTMLButtonElement>(".act-held-toggle")!;
+  await vi.waitFor(() => expect(toggle()).not.toBeNull());
+  expect(host.querySelectorAll(".act-held")).toHaveLength(1);
+  expect(host.querySelector(".act-queue")).toBeNull();
+  expect(toggle().getAttribute("aria-expanded")).toBe("false");
+  expect(toggle().querySelector(".act-held-label")?.textContent)
+    .toBe(lang === "ru" ? "Отправится после сжатия контекста" : "Sends after compaction");
+  expect(toggle().querySelector(".act-held-count")?.textContent).toBe("2");
+  expect(toggle().textContent).toContain(text);
+  const notice = () => host.querySelector<HTMLButtonElement>(".cmp-draft-notice")!;
+  expect(notice().textContent).toBe(lang === "ru" ? "Ожидает отправки…" : "Waiting to send…");
+  expect(notice().title.length).toBeGreaterThan(notice().textContent!.length);
+  expect(host.querySelector<HTMLButtonElement>(".cmp-toolbar .tchip.link")!.disabled).toBe(true);
+  const editor = host.querySelector<HTMLTextAreaElement>(".cmp-editor")!;
+  expect(editor.value).toBe("");
+  toggle().click();
+  const body = host.querySelector<HTMLElement>(".act-held-details")!;
+  expect(body.hidden).toBe(false);
+  expect(body.querySelector("p")?.textContent).toBe(text);
+  expect([...body.querySelectorAll("li")].map(f => f.textContent)).toEqual(held.attachments);
+  expect(body.querySelector(".act-held-note")).not.toBeNull();
+  receive({ ...emptyBatch(), composer: { ...initial, rev: 2, held: { ...held }, status_error: true, status: "Read failed" } });
+  expect(notice().textContent).toBe("Read failed");
+  expect(host.querySelector(".act-held-details")).toBe(body);
+  expect(toggle().getAttribute("aria-expanded")).toBe("true");
+  expect(host.querySelector(".cmp-editor")).toBe(editor);
+  receive({ ...emptyBatch(), composer: { ...initial, rev: 3, held: {
+    request_id: uuid(98946), text: "", attachments: ["only.txt"], after_resume: true,
+  } } });
+  expect(toggle().getAttribute("aria-expanded")).toBe("false");
+  expect(toggle().textContent).toContain("only.txt");
+  expect(toggle().querySelector(".act-held-label")?.textContent)
+    .toBe(lang === "ru" ? "Отправится после возобновления сессии" : "Sends when the session resumes");
+  receive({ ...emptyBatch(), composer: { ...initial, rev: 4, text_epoch: 2, held: null, text, sending: false,
+    cancel_locked: false, cancel_send: false, status: "Not sent", status_error: true } });
+  await flush();
+  expect(host.querySelector(".act-held")).toBeNull();
+  expect(host.querySelector<HTMLTextAreaElement>(".cmp-editor")!.value).toBe(text);
+});
+
 it("keeps Send steady while the earlier queued message has a delivery reservation", async () => {
   const row = fixtureRow("Queue delivery in progress");
   const queued = { request_id: uuid(98950), run_id: row.run_id!, conversation_id: row.conversation_id!,
