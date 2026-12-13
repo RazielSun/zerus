@@ -5,6 +5,7 @@ import hashlib
 import hook_caller_fixtures
 import codex_refusal_artifacts
 import input_listing_custody
+import helper_custody
 import json
 import os
 from pathlib import Path
@@ -136,6 +137,20 @@ finally:
 '''
 
 
+def input_helpers(case):
+    """Keep detached indexers inside the private InputTransport lifetime."""
+    if case._input_helpers is None:
+        case._input_helpers = helper_custody.HelperCustody()
+        case.addCleanup(case._input_helpers.close)
+    return case._input_helpers
+
+
+def run_with_helpers(case, *args, **kwargs):
+    if os.name != 'posix' or not hasattr(case, '_input_helpers'):
+        return subprocess.run(*args, **kwargs)
+    return input_helpers(case).run(*args, **kwargs)
+
+
 class InputTransport(unittest.TestCase):
     def setUp(self, *, agent_name="agent.py", root=None):
         # A caller with its own teardown gate can supply a manually managed root.
@@ -159,6 +174,7 @@ class InputTransport(unittest.TestCase):
         self.env.pop('NO_COLOR', None)
         if self._testMethodName.startswith('test_no_color_'):
             self.env['NO_COLOR'] = '1'
+        self._input_helpers = None
         self._listing_worker = None
         if owns_listing:
             self._listing_worker = input_listing_custody.ListingWorker(HGS, self.state, self.env)
@@ -194,6 +210,11 @@ class InputTransport(unittest.TestCase):
         try:
             if worker is not None:
                 worker.settle()
+            # A hook or inspect can return before its archive/receipt worker
+            # even takes a lease. Wait for inherited pipe EOF before rmtree.
+            helpers = getattr(self, "_input_helpers", None)
+            if helpers is not None:
+                helpers.wait_until(time.monotonic() + 30)
             InputTransport._remove_fixture(self)
         finally:
             if worker is not None:
