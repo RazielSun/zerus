@@ -46,7 +46,7 @@
   .team-task-card.needs-decision, .team-task-card.is-held { border-color: var(--z-color-warn); }
   .team-task-card.is-working { border-color: var(--z-color-accent-muted); }
   .team-task-card.team-task-selected { outline: 2px solid var(--z-color-accent); outline-offset: -2px; }
-  .team-task-card:focus-visible { outline: 2px solid var(--z-color-focus); outline-offset: 1px; }
+  :where(:root:not([data-pointer-focus])) .team-task-card:focus-visible { outline: 2px solid var(--z-color-focus); outline-offset: 1px; }
   .team-task-heading { display: flex; gap: 6px; align-items: center; min-width: 0; }
   .team-task-heading > svg { flex: none; color: var(--z-color-accent-muted); }
   .team-task-ref { flex: none; font-variant-numeric: tabular-nums; font-size: var(--fs-xs); font-weight: 600; }

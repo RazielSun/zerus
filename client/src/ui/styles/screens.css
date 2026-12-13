@@ -99,7 +99,7 @@
   .ov-cell .scard { background: var(--z-color-card); border-color: var(--z-color-card-border); }
   .ov-cell:hover .scard { background: var(--z-color-card-hover); border-color: var(--z-color-border); }
   .ov-cell:focus-visible { outline: none; }
-  .ov-cell:focus-visible .scard { box-shadow: var(--z-shadow-focus-ring); }
+  :where(:root:not([data-pointer-focus])) .ov-cell:focus-visible .scard { box-shadow: var(--z-shadow-focus-ring); }
   .ov-skel { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 8px; }
 
   /* ---- Projects ---------------------------------------------------------- */
@@ -166,7 +166,7 @@
   .su-table tbody tr { cursor: default; transition: background var(--z-motion-fast); }
   .su-table tbody tr:hover { background: var(--z-color-hover); }
   .su-table tbody tr.on { background: var(--z-color-row-selected); }
-  .su-table tbody tr:focus-visible { outline: 2px solid var(--z-color-focus); outline-offset: -2px; }
+  .su-table tbody tr:focus-visible { outline-offset: -2px; }
   .su-th { display: inline-flex; align-items: center; gap: 4px; color: inherit; font-weight: inherit; }
   .proj-table th:nth-child(1) { width: 30%; }
   .proj-table th:nth-child(2) { width: 130px; }

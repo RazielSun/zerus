@@ -28,7 +28,6 @@
   .ns-choice { position: relative; min-width: 0; }
   .ns-choice-btn { display: flex; align-items: center; gap: 6px; width: 100%; padding: 0 8px; text-align: left; cursor: pointer; }
   .ns-choice-btn:disabled { opacity: .5; cursor: default; }
-  .ns-choice-btn:focus-visible { outline: none; border-color: var(--z-color-accent-muted); box-shadow: var(--z-shadow-focus-ring); }
   .ns-choice-value { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
   .ns-choice-chevron { flex: none; color: var(--z-color-dim); }
   .ns-placeholder { color: var(--z-color-dim); }
@@ -63,7 +62,6 @@
 
   /* Account and agent (AccountChoice::Delegate): logo, bold name, meters or summary. */
   .ns-accounts { min-height: 180px; max-height: 250px; overflow: auto; padding: 4px; border: 1px solid var(--z-color-border); border-radius: var(--z-radius-md); background: var(--z-color-field); }
-  .ns-accounts:focus-visible { outline: 2px solid var(--z-color-focus); outline-offset: 1px; }
   .ns-accounts[aria-disabled="true"] { opacity: .6; }
   .ns-accounts li { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: var(--z-radius-sm); cursor: default; font-size: var(--fs-sm); }
   .ns-accounts li:hover:not([aria-disabled="true"]) { background: var(--z-color-hover); }
@@ -103,7 +101,6 @@
   .wt-body { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; }
   .wt-status { font-size: var(--fs-sm); color: var(--z-color-muted); white-space: pre-line; overflow-wrap: anywhere; }
   .wt-tree { flex: 1 1 auto; min-height: 120px; overflow: auto; padding: 4px; border: 1px solid var(--z-color-border); border-radius: var(--z-radius-md); background: var(--z-color-field); }
-  .wt-tree:focus-visible { outline: 2px solid var(--z-color-focus); outline-offset: 1px; }
   .wt-tree li { display: flex; flex-direction: column; gap: 1px; padding: 5px 8px; border-radius: var(--z-radius-sm); font-size: var(--fs-sm); cursor: default; }
   .wt-tree li:hover { background: var(--z-color-hover); }
   .wt-tree li.on { background: var(--z-color-row-selected); }
@@ -132,7 +129,6 @@
   .ns-model-native { align-self: flex-start; }
   .ocm { display: flex; flex-direction: column; gap: 6px; flex: 1 1 auto; min-height: 0; }
   .ocm-list { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 2px; border: 1px solid var(--z-color-border); border-radius: var(--z-radius-md); background: var(--z-color-field); }
-  .ocm-list:focus-visible { outline: 2px solid var(--z-color-focus); outline-offset: 1px; }
   .ocm-group { padding: 6px 8px 2px; font-size: var(--fs-sm); font-weight: 600; color: var(--z-color-text); }
   .ocm-row { display: flex; align-items: center; gap: 8px; padding: 3px 4px 3px 18px; border-radius: var(--z-radius-sm); font-size: var(--fs-sm); cursor: default; }
   .ocm-row:hover, .ocm-row.active { background: var(--z-color-hover); }

@@ -10,7 +10,6 @@
   .teams-list > li { min-width: 0; }
   .teams-row { width: 100%; min-width: 0; display: flex; flex-wrap: wrap; text-align: left; color: var(--z-color-text); background: var(--z-color-card); border: 1px solid var(--z-color-card-border); border-radius: var(--z-radius-lg); }
   .teams-row:hover { background: var(--z-color-card-hover); }
-  .teams-row-open:focus-visible { outline: 2px solid var(--z-color-focus); outline-offset: 1px; }
   .teams-row-open { flex: 1 1 16rem; min-width: 0; max-width: 100%; display: flex; flex-direction: column; gap: 9px; padding: 13px; color: inherit; text-align: left; border-radius: inherit; }
   .teams-row-actions { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px; }
   .teams-row-details { min-width: 0; }

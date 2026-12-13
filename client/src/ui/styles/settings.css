@@ -109,7 +109,7 @@
   .set-table tbody tr[tabindex]:hover { background: var(--z-color-row-hover); }
   .set-table tbody tr.on { background: var(--z-color-row-selected); }
   .set-table tbody tr.on td { color: var(--z-color-text); }
-  .set-table tbody tr:focus-visible { outline: 2px solid var(--z-color-focus); outline-offset: -2px; }
+  .set-table tbody tr:focus-visible { outline-offset: -2px; }
   .set-table .set-table-group td { font-weight: 600; color: var(--z-color-text); background: var(--z-color-card); font-size: var(--fs-xs); padding: 6px 10px; }
   .set-table .set-table-empty td { text-align: center; padding: 22px 10px; }
   .set-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
