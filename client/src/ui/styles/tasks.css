@@ -128,7 +128,6 @@
   .tk-card.sel { background: var(--z-color-card-selected); border-color: var(--z-color-card-selected-border); }
   .tk-card.mine::before { content: ""; position: absolute; left: -1px; top: 12px; bottom: 12px; width: 3px; border-radius: 0 2px 2px 0; background: var(--z-color-accent); }
   .tk-card.dragging { opacity: .4; }
-  .tk-card:focus-visible { outline: 2px solid var(--z-color-focus); outline-offset: 1px; }
   .tk-card-main { min-width: 0; }
   .tk-card-title { font-size: var(--fs-md); font-weight: 600; line-height: 1.32; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
   .tk-card.quiet .tk-card-title { color: var(--z-color-muted); }
@@ -141,8 +140,11 @@
   }
   .task-id svg { opacity: 0; }
   .tk-meta .task-id:first-child { margin-left: 0; }
-  .tk-card:is(:hover, :focus-within) .task-id svg, .task-id:is(:hover, :focus-visible, .copied) svg { opacity: 1; }
-  .task-id:is(:hover, :focus-visible, .copied) { background: var(--z-color-accent-bg); color: var(--z-color-accent); }
+  .tk-card:hover .task-id svg, .task-id:is(:hover, .copied) svg,
+  :where(:root:not([data-pointer-focus])) .tk-card:focus-within .task-id svg,
+  :where(:root:not([data-pointer-focus])) .task-id:focus-visible svg { opacity: 1; }
+  .task-id:is(:hover, .copied),
+  :where(:root:not([data-pointer-focus])) .task-id:focus-visible { background: var(--z-color-accent-bg); color: var(--z-color-accent); }
   .task-id:focus-visible { outline-offset: -2px; }
   @media (hover: none) { .task-id svg { opacity: 1; } }
   .tk-id { font-size: var(--fs-2xs); color: var(--z-color-dim); }
@@ -357,7 +359,7 @@
 .tk-manual input:checked { background: var(--z-color-accent); border-color: var(--z-color-accent); }
 .tk-manual input:checked::before { content: ""; width: 9px; height: 9px; background: var(--z-color-accent-text);
   clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0, 43% 62%); }
-.tk-manual input:focus-visible { outline: 2px solid var(--z-color-focus); outline-offset: 2px; }
+.tk-manual input:focus-visible { outline-offset: 2px; }
 .tk-manual input:disabled { opacity: .55; cursor: default; }
 .tk-manual .tk-review-info { width: 20px; height: 20px; padding: 0; color: var(--z-color-muted); }
 .tk-review-hint { position: fixed; z-index: 80; width: min(280px, calc(100vw - 16px)); pointer-events: none;

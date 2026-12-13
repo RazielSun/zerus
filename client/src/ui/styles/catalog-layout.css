@@ -36,7 +36,8 @@
   .catalog-title { justify-content: space-between; }
   .catalog-title > h2 { font-size: var(--fs-xl); font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
   .catalog-box { border: 1px solid var(--z-color-card-border); border-radius: var(--z-radius-lg); background: var(--z-color-card); padding: 14px 16px; }
-  .catalog-remove:hover:not(:disabled), .catalog-remove:focus-visible { color: var(--z-color-danger); }
+  .catalog-remove:hover:not(:disabled),
+  :where(:root:not([data-pointer-focus])) .catalog-remove:focus-visible { color: var(--z-color-danger); }
   .catalog-action-text { font-size: var(--fs-sm); overflow-wrap: anywhere; line-height: 1.45; }
   @container catalog (width < 620px) {
     .catalog-content { padding: 12px; }

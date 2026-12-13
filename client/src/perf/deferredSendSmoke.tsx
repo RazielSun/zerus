@@ -13,6 +13,7 @@ import { setSelectedKey } from "../store/ui";
 import type { VoiceShown } from "../store/voice";
 import { emptyBatch, emptyUsage, type ComposerView } from "../types";
 import { applySkin, skin } from "../skin/runtime";
+import { installFocusVisibility } from "../ui/lib/focus-visibility";
 import "../ui/styles/base.css";
 import "../ui/styles/app.css";
 import "../ui/styles/detail.css";
@@ -100,7 +101,15 @@ async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void)
       const tools = q(".cmp-toolbar-tools");
       for (const selector of [".cmp-attachments", ".cmp-reference", ".cmp-queue"]) {
         const control = q(selector);
+        // Recreate a click which transfers focus from an editor. WebKit
+        // still matches :focus-visible after the programmatic transfer.
+        editor.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        editor.focus();
+        check(getComputedStyle(editor).outlineStyle === "solid", `pointer editor ring at ${width}`);
         control.focus();
+        check(document.activeElement === control && getComputedStyle(control).outlineStyle === "none",
+          `${selector} pointer focus has no ring at ${width}`);
+        control.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
         const focus = getComputedStyle(control);
         const edge = parseFloat(focus.outlineWidth) + parseFloat(focus.outlineOffset);
         const rect = control.getBoundingClientRect(), clip = tools.getBoundingClientRect();
@@ -112,6 +121,7 @@ async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void)
     const indicatorNode = q(".cmp-work-indicator");
     const indicator = indicatorNode.getBoundingClientRect();
     const labelBounds = q(".cmp-live-label").getBoundingClientRect();
+    const statusBounds = q(".cmp-session-status").getBoundingClientRect();
     const radius = Number.parseFloat(getComputedStyle(editor).borderTopLeftRadius);
     check(Math.abs(indicator.left - field.left - radius) < 1, `indicator inset at ${width}`);
     check(q(".cmp-elapsed").textContent?.startsWith("17m ") === true, `working time at ${width}`);
@@ -191,8 +201,12 @@ async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void)
     apply({ ...draft, rev: rev + 4, waiting, status: waiting, can_send: false });
     await frame();
     const notice = q<HTMLButtonElement>(".cmp-status-row .cmp-draft-notice");
+    // Narrow layouts put elapsed time on a second row. The notice replaces
+    // both lines and stays centered in the original status area.
+    const noticeBounds = notice.getBoundingClientRect();
     check(notice.textContent === waiting && !!notice.closest(".waiting")
-      && notice.getBoundingClientRect().x === labelBounds.x && notice.getBoundingClientRect().y === labelBounds.y
+      && noticeBounds.x === labelBounds.x && noticeBounds.height === labelBounds.height
+      && Math.abs(noticeBounds.y + noticeBounds.height / 2 - statusBounds.y - statusBounds.height / 2) < .5
       && q(".cmp-work-indicator") === indicatorNode && q(".cmp-metrics").getBoundingClientRect().x === metrics.x
       && composer.getBoundingClientRect().height === composerHeight && editor.getBoundingClientRect().top === field.top
       && send.getBoundingClientRect().top === button.top, `waiting status preserves geometry at ${width}`);
@@ -258,6 +272,7 @@ async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void)
 }
 
 async function run() {
+  installFocusVisibility(window);
   applySkin(skin());
   applyBatch({ ...emptyBatch(), computers: [{ computer: "", status: "live", attempt: 0 }], upserts: [{ computer: "", key, row }] });
   setSelectedKey(toSession("", key, row).key);
@@ -266,6 +281,8 @@ async function run() {
   const { Composer } = await import("../ui/sessions/Composer");
   const root = document.getElementById("root")!;
   root.style.cssText = "width:880px;padding:16px;box-sizing:border-box";
+  // Match Activity's bottom placement so upward-opening popovers have room.
+  if (checkLayout) root.style.cssText += "position:absolute;bottom:0;";
   render(() => <div class="cmp-col"><Composer /></div>, root);
   await new Promise((resolve) => setTimeout(resolve, 600));
   const retry = [...document.querySelectorAll("button")].some((b) => b.textContent?.includes("Allow retry"));

@@ -87,7 +87,8 @@
   .col-edge { position: absolute; z-index: 1; top: 0; bottom: 0; left: -10px; width: 10px; cursor: ew-resize; touch-action: none; outline: none; }
   .col-edge.right { left: auto; right: -10px; }
   .col-edge::before { content: ""; position: absolute; top: 0; bottom: 0; left: 4px; width: 2px; border-radius: 1px; background: var(--z-color-accent); opacity: 0; transition: opacity var(--z-motion-fast); }
-  .col-edge:hover::before, .col-edge:focus-visible::before { opacity: .55; }
+  .col-edge:hover::before,
+  :where(:root:not([data-pointer-focus])) .col-edge:focus-visible::before { opacity: .55; }
   .col-edge.dragging::before { opacity: 1; transition: none; }
   .act-label { padding: 2px 0; }
   .act-history-header { display: flex; align-items: center; gap: 8px; min-height: 26px; }
@@ -158,7 +159,7 @@
   .att-chip.unavailable { color: var(--z-color-dim); }
   .act-copy { flex: none; opacity: 0; transition: opacity var(--z-motion-fast), color var(--z-motion-fast), background var(--z-motion-fast); }
   :is(.act-msg, .act-notice):hover .act-copy,
-  .act-copy:focus-visible { opacity: 1; }
+  :where(:root:not([data-pointer-focus])) .act-copy:focus-visible { opacity: 1; }
   @media (hover: none) { .act-copy { opacity: 1; } }
   .act-body { line-height: 1.5; color: var(--z-color-text); }
   .act-body code { font-family: var(--z-font-mono); font-size: .9em; padding: 1px 5px; border-radius: 4px; background: var(--z-color-code-bg); }
@@ -297,7 +298,8 @@
   .vm-play svg { fill: currentColor; }
   .vm-poster:hover .vm-play { scale: 1.06; }
   .vm-poster.playing .vm-play { opacity: 0; }
-  .vm-poster.playing:hover .vm-play, .vm-poster.playing:focus-visible .vm-play { opacity: 1; }
+  .vm-poster.playing:hover .vm-play,
+  :where(:root:not([data-pointer-focus])) .vm-poster.playing:focus-visible .vm-play { opacity: 1; }
   .vm-time { align-self: end; margin-bottom: 14px; padding: 1px 8px; border-radius: 10px; background: var(--z-color-backdrop); color: var(--ring); font-size: 11px; }
   :root[data-appearance="light"] .vm-time { background: color-mix(in srgb, var(--z-color-entity-ink-base) 52%, transparent); }
   .vm-text { margin-top: 6px; white-space: pre-wrap; line-height: 1.5; color: var(--z-color-text); animation: fadeIn var(--z-motion-base) both; }
@@ -460,7 +462,8 @@
   .cmp-resize { grid-column: 2; align-self: stretch; display: grid; place-items: center;
     cursor: ns-resize; touch-action: none; user-select: none; outline: none; }
   .cmp-grip { width: 26px; height: 2px; border-radius: 1px; background: var(--z-color-accent); opacity: 0; pointer-events: none; }
-  .cmp-resize:is(:hover, :focus-visible, .dragging) .cmp-grip { opacity: 1; }
+  .cmp-resize:is(:hover, .dragging) .cmp-grip,
+  :where(:root:not([data-pointer-focus])) .cmp-resize:focus-visible .cmp-grip { opacity: 1; }
   .cmp-status-row { display: grid; grid-template-columns: minmax(0, 1fr) 44px minmax(max-content, 1fr);
     align-items: center; gap: 6px; min-height: 26px; margin-bottom: 4px; }
   .cmp-session-status { min-width: 0; padding-inline-start: var(--z-radius-xl); display: flex; align-items: center; gap: 7px;
@@ -504,14 +507,16 @@
   .att-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 2px 6px 6px; font-size: var(--fs-xs); }
   .att-head .btn { flex: none; }
   .att-row { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 4px 4px 4px 6px; border-radius: 6px; cursor: pointer; outline: none; }
-  .att-row:hover, .att-row:focus-visible { background: var(--z-color-hover); }
-  .att-row:focus-visible { box-shadow: inset 0 0 0 1px var(--z-color-accent); }
+  .att-row:hover,
+  :where(:root:not([data-pointer-focus])) .att-row:focus-visible { background: var(--z-color-hover); }
+  :where(:root:not([data-pointer-focus])) .att-row:focus-visible { box-shadow: inset 0 0 0 1px var(--z-color-accent); }
   .att-pop .att-thumb { flex: none; width: 30px; height: 22px; border-radius: 3px; overflow: hidden; display: grid; place-items: center; background: var(--z-color-tile); color: var(--z-color-muted); }
   .att-pop .att-row .att-thumb img { object-fit: contain; }
   .att-text { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 11px; line-height: 1.35; color: var(--z-color-text); }
   .att-ref { color: var(--z-color-muted); }
   .att-remove { flex: none; width: 24px; height: 24px; color: var(--z-color-muted); }
-  .att-remove:hover, .att-remove:focus-visible { color: var(--z-color-danger); background: var(--z-color-danger-bg); }
+  .att-remove:hover,
+  :where(:root:not([data-pointer-focus])) .att-remove:focus-visible { color: var(--z-color-danger); background: var(--z-color-danger-bg); }
   .att-removed { display: flex; align-items: center; gap: 8px; padding: 4px 4px 2px 6px; font-size: var(--fs-xs); color: var(--z-color-muted); }
   .att-empty { padding: 6px; font-size: var(--fs-xs); }
   .att-preview { position: absolute; left: calc(100% + 8px); bottom: 0; width: 320px; padding: 6px; border-radius: 10px; border: 1px solid var(--z-color-border); background: var(--z-color-raised); box-shadow: var(--z-shadow-popover); pointer-events: none; animation: fadeIn var(--z-motion-fast) both; }
@@ -632,7 +637,9 @@
      rule with the session list's handle in sessions.css). */
   .insp-resize { position: absolute; z-index: 3; top: 0; bottom: 0; left: 0; width: 8px; cursor: col-resize; touch-action: none; outline: none; }
   .insp-resize > i { left: 1px; }
-  .insp-resize:hover > i, .insp-resize:focus-visible > i, .insp-resize.dragging > i { opacity: 1; }
+  .insp-resize:hover > i,
+  :where(:root:not([data-pointer-focus])) .insp-resize:focus-visible > i,
+  .insp-resize.dragging > i { opacity: 1; }
   .insp-resize.dragging > i { transition: none; }
   .inspector.leaving .insp-resize { display: none; }
   .insp-tabs { padding: 0 6px 0 8px; border-bottom: 1px solid var(--z-color-divider); align-items: center; height: 34px; }
@@ -667,17 +674,20 @@
      row it replaces the label at the right end; in Session usage it sits just left of the number. */
   .copy-mark { position: absolute; display: grid; place-items: center; color: var(--z-color-muted); opacity: 0; pointer-events: none; transition: opacity .12s; }
   .copyable { cursor: pointer; }
-  .copyable:hover .copy-mark, .copyable:focus-visible .copy-mark { opacity: 1; }
+  .copyable:hover .copy-mark,
+  :where(:root:not([data-pointer-focus])) .copyable:focus-visible .copy-mark { opacity: 1; }
   button.irow.copyable { position: relative; }
   button.irow.copyable .copy-mark { top: 0; bottom: 0; right: 6px; }
   button.irow.copyable .irow-label { transition: opacity .12s; }
-  button.irow.copyable:hover .irow-label, button.irow.copyable:focus-visible .irow-label { opacity: 0; }
+  button.irow.copyable:hover .irow-label,
+  :where(:root:not([data-pointer-focus])) button.irow.copyable:focus-visible .irow-label { opacity: 0; }
   .usage .u-val { position: relative; }
   .usage .u-val .copy-mark { top: 0; bottom: 0; right: calc(100% + 6px); }
   .usage tr.copyable td { transition: background var(--z-motion-fast); }
-  .usage tr.copyable:hover td, .usage tr.copyable:focus-visible td { background: var(--z-color-hover); }
+  .usage tr.copyable:hover td,
+  :where(:root:not([data-pointer-focus])) .usage tr.copyable:focus-visible td { background: var(--z-color-hover); }
   .usage tr.copyable:focus-visible { outline: none; }
-  .usage tr.copyable:focus-visible td { box-shadow: inset 0 1px 0 var(--z-color-accent), inset 0 -1px 0 var(--z-color-accent); }
+  :where(:root:not([data-pointer-focus])) .usage tr.copyable:focus-visible td { box-shadow: inset 0 1px 0 var(--z-color-accent), inset 0 -1px 0 var(--z-color-accent); }
   .irow.done .irow-ico { color: var(--z-color-accent); }
   .irow.doing .irow-ico { color: var(--z-color-warn); }
   .irow.agent.working .irow-label { color: var(--z-color-status-working); }
@@ -732,7 +742,7 @@
   .proc-chevron { display: inline-block; width: 14px; }
   .proc-table tr.current td:first-child { box-shadow: inset 2px 0 0 var(--z-color-accent); }
   .proc-list:focus { outline: none; }
-  .proc-list:focus-visible .proc-table tr.focused td { box-shadow: inset 0 0 0 1px var(--z-color-accent); }
+  :where(:root:not([data-pointer-focus])) .proc-list:focus-visible .proc-table tr.focused td { box-shadow: inset 0 0 0 1px var(--z-color-accent); }
   /* Qt's state colours (ProcessView.cpp:224). */
   .proc-state.danger { color: light-dark(#b42332, #ff8c93); }
   .proc-state.muted { color: light-dark(#657582, #9aabb8); }
@@ -754,7 +764,7 @@
   dialog.saved-drafts.no-drafts[open] { height: fit-content; }
   .saved-drafts-body { flex: 1 1 auto; display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow: hidden; }
   .saved-drafts .draft-list { flex: 3 1 0; max-height: none; min-height: 120px; padding: 2px; border: 1px solid var(--z-color-divider); border-radius: var(--z-radius-md); outline: none; }
-  .saved-drafts .draft-list:focus-visible { border-color: var(--z-color-accent-muted); }
+  :where(:root:not([data-pointer-focus])) .saved-drafts .draft-list:focus-visible { border-color: var(--z-color-accent-muted); }
   .draft-section { display: flex; flex-direction: column; gap: 2px; }
   .draft-section + .draft-section { margin-top: 8px; }
   .draft-section-title { padding: 6px 8px 2px; }
@@ -851,7 +861,7 @@
 .qchoice > input:checked { border-color: var(--z-color-accent); }
 .qchoice > input[type="checkbox"]:checked { background: var(--z-color-accent); }
 .qchoice > input:checked::before { transform: scale(1); }
-.qchoice > input:focus-visible { outline: 2px solid var(--z-color-focus); outline-offset: 2px; }
+.qchoice > input:focus-visible { outline-offset: 2px; }
 .qcard-text { min-height: 30px; padding: 5px 9px; border: 1px solid var(--z-color-border); border-radius: var(--z-radius-md); background: var(--z-color-field); color: var(--z-color-text); }
 .qcard-text:focus { border-color: var(--z-color-accent); outline: none; }
 /* One footer line whose height never follows the buttons: a review countdown

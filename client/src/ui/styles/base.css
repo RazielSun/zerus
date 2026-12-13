@@ -44,6 +44,12 @@
   .mono { font-family: var(--z-font-mono); }
   .tabular { font-variant-numeric: tabular-nums; }
   :focus-visible { outline: 2px solid var(--z-color-focus); outline-offset: 1px; }
+  /* A pointer-initiated focus transfer can still match :focus-visible in
+     WebKit. Only reset the default ring here, below selection and hover
+     styles. Text editors keep their usual indication for either input. */
+  :where(:root[data-pointer-focus]) :focus-visible:where(:not(:read-write, textarea, [role="textbox"], [contenteditable])) {
+    outline: none;
+  }
   * { scrollbar-width: thin; scrollbar-color: var(--z-color-scrollbar) transparent; }
   ::-webkit-scrollbar { width: 7px; height: 7px; }
   ::-webkit-scrollbar-track { background: transparent; }
@@ -86,7 +92,10 @@
     font-size: var(--fs-sm); min-width: 0;
     transition: border-color var(--z-motion-fast), box-shadow var(--z-motion-fast);
   }
-  .field:focus { outline: none; border-color: var(--z-color-accent-muted); box-shadow: var(--z-shadow-focus-ring); }
+  .field:where(input, textarea, [contenteditable]):focus,
+  :where(:root:not([data-pointer-focus])) .field:focus-visible {
+    outline: none; border-color: var(--z-color-accent-muted); box-shadow: var(--z-shadow-focus-ring);
+  }
   .field::placeholder { color: var(--z-color-dim); }
   textarea.field { height: auto; padding: 8px 10px; resize: vertical; line-height: 1.45; }
   select.field { padding-right: 24px; }
@@ -176,7 +185,8 @@
     display: flex; align-items: center; gap: 8px; width: 100%; min-height: 26px; padding: 3px 8px;
     border-radius: var(--z-radius-sm); text-align: left; color: var(--z-color-text-2);
   }
-  .menu-item:hover, .menu-item:focus-visible { background: var(--z-color-hover); color: var(--z-color-text); outline: none; }
+  .menu-item:hover,
+  :where(:root:not([data-pointer-focus])) .menu-item:focus-visible { background: var(--z-color-hover); color: var(--z-color-text); outline: none; }
   .menu-item.danger { color: var(--z-color-danger); }
   .menu-item .kbd { margin-left: auto; }
   .menu-item[aria-disabled="true"] { opacity: .45; cursor: default; }

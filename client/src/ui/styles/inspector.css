@@ -9,7 +9,9 @@
      rule with the session list's handle in sessions.css). */
   .insp-resize { position: absolute; z-index: 3; top: 0; bottom: 0; left: 0; width: 8px; cursor: col-resize; touch-action: none; outline: none; }
   .insp-resize > i { left: 1px; }
-  .insp-resize:hover > i, .insp-resize:focus-visible > i, .insp-resize.dragging > i { opacity: 1; }
+  .insp-resize:hover > i,
+  :where(:root:not([data-pointer-focus])) .insp-resize:focus-visible > i,
+  .insp-resize.dragging > i { opacity: 1; }
   .insp-resize.dragging > i { transition: none; }
   .inspector.leaving .insp-resize { display: none; }
   .insp-tabs { padding: 0 6px 0 8px; border-bottom: 1px solid var(--z-color-divider); align-items: center; height: 34px; }
