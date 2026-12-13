@@ -17,12 +17,11 @@ import { MenuLayer, Toasts } from "./ui/components/Overlays";
 import { ActionDialogs } from "./ui/sessions/ActionDialogs";
 import { newSessionFromShortcut, newSessionOpened } from "./ui/sessions/newsession-view";
 import { OrganizationDialogs } from "./ui/sessions/OrganizationDialogs";
-import { SessionList } from "./ui/sessions/SessionList";
 import { SessionDetail } from "./ui/sessions/SessionDetail";
 import { CreationPanel } from "./ui/sessions/CreationPanel";
 import { selectedCreation } from "./store/creations";
 import { applySkin, skin } from "./skin/runtime";
-import { contentScale, page, selectedKey, setContentScale, setPage, toast } from "./store/ui";
+import { contentScale, page, selectedKey, sessionsWidth, setContentScale, setPage, stripMode, STRIP_WIDTH, toast } from "./store/ui";
 import { num, setSetting } from "./store/settings";
 import { installShortcutRouter, onCommand } from "./store/shortcuts";
 import { openGoTo, openShortcutHelp, goToOrigin, shortcutHelpOrigin } from "./store/goTo";
@@ -37,6 +36,7 @@ import { teams } from "./store/teams";
 import { watchTeamNavigation } from "./ui/teams/lead-navigation";
 import { lazyView } from "./ui/lazy-view";
 import { LazyBoundary } from "./ui/lazy-boundary";
+const SessionList = lazyView(() => import("./ui/sessions/SessionList"), (m) => m.SessionList);
 const ParentDialogs = lazyView(() => import("./ui/sessions/ParentDialogs"), (m) => m.ParentDialogs);
 
 // The client shell: the rail, the pages and the status bar.
@@ -164,7 +164,10 @@ export function App(props: { mode: () => BridgeMode | "starting" }) {
         <Switch>
           <Match when={page() === "sessions"}>
             <div class="sessions-page" classList={{ "layout-right": skin().layout["sessions-pane"] === "right" }}>
-              <SessionList />
+              <LazyBoundary loading={
+                <section class="sessions-pane" aria-busy="true" aria-label={tr("Sessions")}
+                  style={{ "--pane-w": `${stripMode() ? STRIP_WIDTH : sessionsWidth()}px` }} />
+              }><SessionList /></LazyBoundary>
               <Show when={selectedCreation() !== undefined} fallback={<SessionDetail />}><CreationPanel /></Show>
             </div>
           </Match>

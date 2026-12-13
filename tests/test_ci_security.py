@@ -1450,11 +1450,20 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertFalse((ROOT / ".gitleaks.toml").exists())
         fingerprints = [line.strip() for line in (ROOT / ".gitleaksignore").read_text().splitlines()
                         if line.strip() and not line.lstrip().startswith("#")]
-        self.assertEqual(fingerprints, [
+        self.assertEqual(fingerprints[:3], [
             "54ece01be80c6dfb552eb9fc31a6455011fda1a2:mobile/ios/ZerusKit/Tests/ZerusKitTests/TasksPresentationTests.swift:generic-api-key:148",
             "54ece01be80c6dfb552eb9fc31a6455011fda1a2:mobile/android/app/src/test/java/app/zerus/mobile/TasksPresentationTest.kt:generic-api-key:134",
             "907468c65d867742cca2ce8342cf3d5107ac4823:client/src-tauri/src/native_ui.rs:generic-api-key:138",
         ])
+
+        # Pin the complete, ordered set of immutable synthetic quota fixtures
+        # reviewed in 7781463b4. Even a change to one line number must fail.
+        quota_fixtures = fingerprints[3:]
+        self.assertEqual(len(quota_fixtures), 58)
+        self.assertEqual(
+            hashlib.sha256("\n".join(quota_fixtures).encode()).hexdigest(),
+            "3412ad202d57031f88b167be1ac5db17bafcfdabafb9e8743418d7fb80aa1522",
+        )
 
     def test_cache_directories_stay_outside_uploaded_paths(self):
         checks = (ROOT / ".github/workflows/checks.yml").read_text()

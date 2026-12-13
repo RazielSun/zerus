@@ -492,11 +492,8 @@ fn read_refresh(
             wanted.extend(probe.stale);
             native |= refs.iter().any(|row| row["name"].as_str().is_some_and(source::native));
         }
-        Some(Probe::Structure) if wanted.is_empty() => {
-            if structure.is_none() || source::structure_now().ok() != structure {
-                return Ok(None);
-            }
-        }
+        Some(Probe::Structure) if wanted.is_empty()
+            && (structure.is_none() || source::structure_now().ok() != structure) => return Ok(None),
         _ => {}
     }
     let mut rows = Vec::new();

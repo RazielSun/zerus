@@ -28,6 +28,7 @@ pub mod download_cache;
 pub mod drafts;
 pub mod end_action;
 pub mod external_file;
+pub mod favorite;
 pub mod file_download;
 pub mod fleet;
 pub mod fsx;
@@ -60,7 +61,6 @@ pub mod processes;
 #[cfg(unix)]
 mod pty;
 pub mod qt_lock;
-pub mod favorite;
 pub mod question_routing;
 pub mod questions;
 pub mod quit_journal;

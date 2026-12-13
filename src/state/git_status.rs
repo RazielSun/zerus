@@ -63,9 +63,7 @@ struct Remote {
 fn local_remote(path: &Path, branch: &str, common: &str, data: &mut Value, local_deadline: Instant) -> Option<Remote> {
     // A failed or timed-out lookup is no evidence that no upstream is
     // configured: keep remote_state unknown.
-    let Some(upstream) = text(path, &["for-each-ref", "--format=%(upstream:remotename)%00%(upstream:remoteref)", branch], local_deadline) else {
-        return None;
-    };
+    let upstream = text(path, &["for-each-ref", "--format=%(upstream:remotename)%00%(upstream:remoteref)", branch], local_deadline)?;
     let Some((remote, reference)) = upstream.split_once('\0') else {
         data["remote_state"] = json!("no_upstream"); return None;
     };
@@ -81,8 +79,7 @@ fn local_remote(path: &Path, branch: &str, common: &str, data: &mut Value, local
         // With --quiet, a name that does not resolve exits 1 without a message.
         Err(e) if e.code == Some(1) && e.detail.is_empty() => Some(String::new()),
         Err(_) => None,
-    };
-    let Some(tracking) = tracking else { return None; };
+    }?;
     let Some(endpoint) = text(path, &["remote", "get-url", "--", remote], local_deadline) else {
         data["remote_state"] = json!("unavailable");
         return None;

@@ -88,6 +88,8 @@ export const compactRows = new Proxy<Record<string, boolean>>({}, {
 export const setCompactRows = rowDensity.set;
 export const expandCompactRows = rowDensity.expandAll;
 export const hasCompactRows = rowDensity.any;
+// Strip geometry (SessionCardDelegate.h SessionStrip): tile side 84, strip 98.
+export const STRIP_WIDTH = 98;
 export const [stripMode, setStripMode] = createSignal(params.get("strip") === "1");
 // sessionKey is a transient highlight, independent of conversation selection.
 type Menu = { x: number; y: number; items: MenuEntry[]; sessionKey?: string };
