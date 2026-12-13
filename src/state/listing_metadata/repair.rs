@@ -1,4 +1,5 @@
 use super::*;
+mod decode;
 use anyhow::Context;
 use std::{collections::BTreeSet, fs, io::Read};
 
@@ -19,6 +20,7 @@ pub(in crate::state) struct Background {
     changes: Option<changes::Changes>,
     covered_cut: Option<coverage::Cut>,
     deferred_rename: Option<PendingRename>,
+    decoders: decode::Pool,
     #[cfg(all(test, target_os = "linux"))]
     pub(super) before_point_commit: Option<PointCommitHook>,
     #[cfg(all(test, target_os = "linux"))]
@@ -360,6 +362,7 @@ fn save(store: &Store, s: &Scan) -> anyhow::Result<()> {
     Ok(())
 }
 enum Observation {
+    Pending(decode::ResultSlot, String),
     Known {
         seed: Option<String>,
         stamp: Option<String>,
@@ -443,7 +446,12 @@ impl WriterSeeds {
     }
 }
 
-fn observe(store: &Store, key: &Key, stats: &mut Stats, writers: Option<&WriterSeeds>) -> anyhow::Result<Observation> {
+fn observe(
+    store: &Store,
+    key: &Key,
+    stats: &mut Stats,
+    census: Option<(&WriterSeeds, &mut decode::Pool)>,
+) -> anyhow::Result<Observation> {
     key.validate()?;
     let mut parent = checked(Directory::open_listing(&store.root.path))?;
     let relative = Path::new(&key.0);
@@ -485,7 +493,7 @@ fn observe(store: &Store, key: &Key, stats: &mut Stats, writers: Option<&WriterS
         "Display source exceeds the saved-record bound"
     );
     if let Some((seed, projected)) = cached_source(store, key, &stamp)?
-        .or_else(|| writers?.get(store, key, &stamp))
+        .or_else(|| census.as_ref()?.0.get(store, key, &stamp))
     {
         if projected.get("damaged").is_some() {
             damage::legacy_route_absent(&store.root, key)?;
@@ -521,7 +529,25 @@ fn observe(store: &Store, key: &Key, stats: &mut Stats, writers: Option<&WriterS
         store::version(&current)? == stamp,
         "Display source route changed during bounded read"
     );
-    let value: Value = match serde_json::from_slice(&bytes) {
+    let bytes = if let Some((_, pool)) = census {
+        match pool.submit(bytes) {
+            Ok(result) => return Ok(Observation::Pending(result, stamp)),
+            Err(bytes) => bytes,
+        }
+    } else {
+        bytes
+    };
+    decoded(store, key, stats, stamp, serde_json::from_slice(&bytes))
+}
+
+fn decoded(
+    store: &Store,
+    key: &Key,
+    stats: &mut Stats,
+    stamp: String,
+    result: serde_json::Result<Value>,
+) -> anyhow::Result<Observation> {
+    let value = match result {
         Ok(value) => value,
         Err(error) if damage::malformed(&error) => {
             damage::legacy_route_absent(&store.root, key)?;
@@ -539,8 +565,21 @@ fn observe(store: &Store, key: &Key, stats: &mut Stats, writers: Option<&WriterS
         shadow: value["rename_shadow"] == true,
     })
 }
-fn project(store: &Store, s: &mut Scan, key: &Key, stats: &mut Stats, writers: Option<&WriterSeeds>) -> anyhow::Result<bool> {
-    match observe(store, key, stats, writers) {
+fn project(
+    store: &Store,
+    s: &mut Scan,
+    key: &Key,
+    stats: &mut Stats,
+    item: anyhow::Result<Observation>,
+) -> anyhow::Result<bool> {
+    let observed = match item {
+        Ok(Observation::Pending(result, stamp)) => {
+            decoded(store, key, stats, stamp, result.recv().context("Catalog decoder stopped")?)
+        }
+        other => other,
+    };
+    match observed {
+        Ok(Observation::Pending(..)) => unreachable!("a completed decode cannot be pending"),
         Ok(Observation::Later) => return Ok(false),
         Ok(Observation::Known { seed, stamp, shadow }) => {
             let size = seed.as_ref().map_or(0, String::len);
@@ -580,6 +619,49 @@ fn project(store: &Store, s: &mut Scan, key: &Key, stats: &mut Stats, writers: O
     stats.rows += 1;
     Ok(true)
 }
+// Read at most four records ahead, only in the initial queue phase.
+// Charge each read immediately. A later byte or seed limit leaves the
+// cursor before the first uncommitted key, including any prefetched rows.
+fn project_queue(
+    store: &Store,
+    s: &mut Scan,
+    names: Vec<String>,
+    stats: &mut Stats,
+    writers: &WriterSeeds,
+    pool: &mut decode::Pool,
+    until: Instant,
+) -> anyhow::Result<bool> {
+    let mut pending = std::collections::VecDeque::new();
+    let mut names = names.into_iter();
+    loop {
+        while pending.len() < decode::WINDOW
+            && stats.entries + pending.len() < STEP_ENTRIES
+            && stats.rows + pending.len() < STEP_ROWS
+            && Instant::now() < until
+        {
+            let Some(name) = names.next() else { break };
+            let key = Key(name);
+            let item = observe(store, &key, stats, Some((writers, pool)));
+            let scheduled = matches!(item, Ok(Observation::Pending(..)));
+            pending.push_back((key, item));
+            if !scheduled {
+                break;
+            }
+        }
+        let Some((key, item)) = pending.pop_front() else {
+            return Ok(true);
+        };
+        if !project(store, s, &key, stats, item)? {
+            return Ok(false);
+        }
+        s.after = key.0;
+        stats.entries += 1;
+        if Instant::now() >= until {
+            return Ok(false);
+        }
+    }
+}
+
 fn keys(store: &Store, sql: &str, generation: i64, after: &str) -> anyhow::Result<Vec<String>> {
     let mut statement = store.db.prepare_cached(sql)?;
     let rows = statement
@@ -869,6 +951,7 @@ fn try_point(
 
 impl Background {
     fn reset_feed(&mut self) {
+        self.decoders = decode::Pool::default();
         self.iterator = None;
         self.changes = None;
         self.covered_cut = None;
@@ -1218,8 +1301,20 @@ impl Background {
                         };
                         let names = keys(&store, sql, s.generation, &s.after)?;
                         if names.is_empty() {
+                            if s.phase == 2 {
+                                self.decoders = decode::Pool::default();
+                            }
                             s.phase += 1;
                             s.after.clear();
+                            continue;
+                        }
+                        if s.phase == 2 {
+                            if !project_queue(
+                                &store, &mut s, names, &mut stats, &writers, &mut self.decoders, until,
+                            )? {
+                                save(&store, &s)?;
+                                return Ok(stats);
+                            }
                             continue;
                         }
                         for name in names {
@@ -1229,19 +1324,17 @@ impl Background {
                             {
                                 break;
                             }
-                            if s.phase == 3 {
-                                let visited: bool = store.db.prepare_cached(
-                                    "SELECT EXISTS(SELECT 1 FROM queue WHERE generation=?1 AND source=?2)",
-                                )?.query_row(params![s.generation, name], |r| r.get(0))?;
-                                if visited {
-                                    s.after = name;
-                                    stats.entries += 1;
-                                    continue;
-                                }
+                            let visited: bool = store.db.prepare_cached(
+                                "SELECT EXISTS(SELECT 1 FROM queue WHERE generation=?1 AND source=?2)",
+                            )?.query_row(params![s.generation, name], |r| r.get(0))?;
+                            if visited {
+                                s.after = name;
+                                stats.entries += 1;
+                                continue;
                             }
                             let key = Key(name.clone());
-                            let cache = (s.phase == 2).then_some(&writers);
-                            if !project(&store, &mut s, &key, &mut stats, cache)? {
+                            let item = observe(&store, &key, &mut stats, None);
+                            if !project(&store, &mut s, &key, &mut stats, item)? {
                                 save(&store, &s)?;
                                 return Ok(stats);
                             }
@@ -1268,7 +1361,8 @@ impl Background {
                                 break;
                             }
                             let key = Key(name.clone());
-                            if !project(&store, &mut s, &key, &mut stats, None)? {
+                            let item = observe(&store, &key, &mut stats, None);
+                            if !project(&store, &mut s, &key, &mut stats, item)? {
                                 save(&store, &s)?;
                                 return Ok(stats);
                             }
@@ -1455,6 +1549,7 @@ pub(super) fn background_for(
             changes: None,
             covered_cut: None,
             deferred_rename: None,
+            decoders: decode::Pool::default(),
             #[cfg(all(test, target_os = "linux"))]
             before_point_commit: None,
             #[cfg(all(test, target_os = "linux"))]

@@ -1,7 +1,7 @@
 import { countBlocks, countRow } from "./countBlocks";
 import { batch, createMemo, createSignal, untrack } from "solid-js";
 import { createStore } from "solid-js/store";
-import { catalog, computerConnected, orderedRows } from "./catalog";
+import { catalog, computerConnected, orderedRows, sectionDensity } from "./catalog";
 import { documentVisibility } from "./visibility";
 import { countedAttention, filterActive, filterAttention, isActive, isWorking, needsAttention } from "./attention";
 import { settings, settingsReady, setSetting, num } from "./settings";
@@ -78,6 +78,7 @@ export const [subagentOpen, setSubagentOpen] = createSignal<string | undefined>(
 export const [search, setSearch] = createSignal(params.get("q") ?? "");
 export const [expandedChildren, setExpandedChildren] = createStore<Record<string, boolean>>({});
 const rowDensity = createRowDensity({
+  sectionDensity,
   stored: () => settings[ROW_DENSITY_KEY], ready: settingsReady,
   save: (keys) => setSetting(ROW_DENSITY_KEY, keys),
   keys: (key) => (catalog.rows[key] ?? archivedRow(key))?.compactKeys,
@@ -86,6 +87,7 @@ export const compactRows = new Proxy<Record<string, boolean>>({}, {
   get: (_target, key) => typeof key === "string" ? rowDensity.get(key) : undefined,
 });
 export const setCompactRows = rowDensity.set;
+export const compactSection = rowDensity.section;
 export const expandCompactRows = rowDensity.expandAll;
 export const hasCompactRows = rowDensity.any;
 // Strip geometry (SessionCardDelegate.h SessionStrip): tile side 84, strip 98.
