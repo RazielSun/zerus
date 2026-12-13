@@ -38,18 +38,22 @@ export function sessionMatchesSearch(s: Session, q: string): boolean {
 export function groupMembers(order: readonly string[], rows: Record<string, Session>,
                              assigned: Record<string, { group: string; rank: number } | undefined>, fallback: string): Map<string, Session[]> {
   const map = new Map<string, Session[]>();
-  const rank = new Map<string, number>();
+  const lastRank = new Map<string, number>();
+  const unsorted = new Set<string>();
+  const rank = (key: string) => assigned[key]?.rank ?? Number.MAX_SAFE_INTEGER;
   for (const id of order) {
     const s = rows[id];
     if (!s) continue;
     const a = assigned[id];
-    rank.set(id, a?.rank ?? Number.MAX_SAFE_INTEGER);
     const group = a?.group ?? fallback;
+    const value = a?.rank ?? Number.MAX_SAFE_INTEGER;
+    if (value < (lastRank.get(group) ?? -Infinity)) unsorted.add(group);
+    lastRank.set(group, value);
     const list = map.get(group);
     if (list) list.push(s);
     else map.set(group, [s]);
   }
-  for (const list of map.values()) list.sort((x, y) => rank.get(x.key)! - rank.get(y.key)!);
+  for (const group of unsorted) map.get(group)!.sort((x, y) => rank(x.key) - rank(y.key));
   return map;
 }
 
@@ -357,11 +361,10 @@ const perProject = createMemo(() => Array.from(membersByGroup(), ([id, rows]) =>
 })));
 const selectedProjects = createMemo(() => new Set(projectFilter()));
 
-export const filterCounts = createMemo(() => {
-  const wanted = selectedProjects();
+function sumTabs(wanted?: Set<string>) {
   const total = { all: 0, active: 0, attention: 0, working: 0, paused: 0 };
   for (const group of perProject()) {
-    if (wanted.size && !wanted.has(group.id)) continue;
+    if (wanted && !wanted.has(group.id)) continue;
     const part = group.tabs();
     total.all += part.all;
     total.active += part.active;
@@ -370,29 +373,41 @@ export const filterCounts = createMemo(() => {
     total.paused += part.paused;
   }
   return total;
-});
+}
 
+const allTabs = createMemo(() => sumTabs());
+export const filterCounts = createMemo(() => selectedProjects().size ? sumTabs(selectedProjects()) : allTabs());
+
+// Keep the all-project totals across filter toggles. Selected counts visit
+// only the requested projects' blocks, preserving first-seen machine order.
+function sumChoices(wanted?: Set<string>) {
+  const machine = new Map<string, number>(), project = new Map<string, number>(), account = new Map<string, number>();
+  for (const group of perProject()) {
+    if (wanted && !wanted.has(group.id)) continue;
+    for (const choices of group.choices) {
+      const part = choices();
+      const count = part.project.get(group.id);
+      if (count) project.set(group.id, (project.get(group.id) ?? 0) + count);
+      for (const [key, value] of part.machine) machine.set(key, (machine.get(key) ?? 0) + value);
+      for (const [key, value] of part.account) account.set(key, (account.get(key) ?? 0) + value);
+    }
+  }
+  return { machine, project, account };
+}
+const allChoices = createMemo(() => sumChoices());
 export const pickerCounts = createMemo(() => {
   if (stateFilter() === "archived") {
     return scopeCounts(archive.rows(), projectOf, scopes(), s => archive.includes((s as { archivedAt?: number }).archivedAt ?? 0));
   }
   const wanted = selectedProjects();
-  const machine = new Map<string, number>(), project = new Map<string, number>(), account = new Map<string, number>();
-  for (const group of perProject()) for (const choices of group.choices) {
-    const part = choices();
-    const count = part.project.get(group.id);
-    if (count) project.set(group.id, (project.get(group.id) ?? 0) + count);
-    if (wanted.size && !wanted.has(group.id)) continue;
-    for (const [key, value] of part.machine) machine.set(key, (machine.get(key) ?? 0) + value);
-    for (const [key, value] of part.account) account.set(key, (account.get(key) ?? 0) + value);
-  }
-  return { machine, project, account };
+  if (!wanted.size) return allChoices();
+  const { machine, account } = sumChoices(wanted);
+  return { machine, account, project: allChoices().project };
 });
 
 /** Machines with their session counts, in first-seen order (the machine filter's choices). */
-export const machineChoices = createMemo(() => {
-  return archiveMachineChoices(fleetComputers(catalog.computers, orderedRows(), machineCards), pickerCounts().machine);
-});
+const fleet = createMemo(() => fleetComputers(catalog.computers, orderedRows(), machineCards));
+export const machineChoices = createMemo(() => archiveMachineChoices(fleet(), pickerCounts().machine));
 
 /** Projects with members and their member counts, in the organization's order (the project filter's choices, by id). */
 export const projectChoices = createMemo(() => {

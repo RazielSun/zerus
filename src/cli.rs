@@ -3040,7 +3040,7 @@ const WATCH_TERMINAL_RANK: &str = "_watch_terminal_rank";
 
 pub(crate) fn local_indexed_listing(
     config: &Config,
-    mut save: impl FnMut(&mut Value) -> anyhow::Result<()>,
+    mut save: impl FnMut(&mut Value, Box<serde_json::value::RawValue>) -> anyhow::Result<()>,
 ) -> anyhow::Result<(Value, state::WatchCut)> {
     const MAX_PAGES: usize = 4096;
     let root = state::watch_source::state_root();
@@ -3087,12 +3087,14 @@ pub(crate) fn local_indexed_listing(
         }
         // The walk already charged the full rows. Keep only the fields needed
         // for catalog assembly in memory while fetching subsequent pages.
-        for row in &mut rows {
+        let wires = walk.take_wires();
+        anyhow::ensure!(wires.len() == rows.len(), "Mismatched indexed page bodies");
+        for (row, wire) in rows.iter_mut().zip(wires) {
             if row.get(state::WATCH_SAVED_SOURCE).is_some()
                 && row.get(WATCH_TERMINAL_RANK).is_none()
                 && row.get(state::watch_source::UNCLAIMED_TERMINAL).is_none()
             {
-                save(row)?;
+                save(row, wire.ok_or_else(|| anyhow::anyhow!("Missing indexed row body"))?)?;
             }
         }
         sessions.extend(rows);

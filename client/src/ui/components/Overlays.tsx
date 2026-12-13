@@ -3,7 +3,7 @@ import { Icon } from "../lib/icons";
 import { ProviderGlyph } from "../sessions/SessionCard";
 import { agentKind } from "../../store/catalog";
 import { menuItemActivates } from "../sessions/actions-ui";
-import { menu, visibleMenu, setMenu, type MenuEntry } from "../../store/ui";
+import { menu, visibleMenu, setMenu, type MenuEntry, type ProjectOptions } from "../../store/ui";
 import { bus, dismissNotice, noticeDuration, notices } from "../../store/notices";
 import { tr } from "../../i18n";
 
@@ -58,16 +58,75 @@ function MenuPopup(props: { menu: () => NonNullable<ReturnType<typeof visibleMen
   });
   onMount(() => el.querySelector<HTMLElement>(".menu-item:not([aria-disabled=true])")?.focus({ preventScroll: true }));
   return (
-    <div class="menu" role="menu" data-shortcut-context="none" ref={(node) => { el = node; props.reference(node); }} style={{ visibility: "hidden" }} onKeyDown={props.onKey}>
-      <Index each={props.menu().items}>{(item) => <MenuItem item={item} />}</Index>
+    <div class="menu" classList={{ "project-menu": !!props.menu().projects }} role="menu" data-shortcut-context="none" ref={(node) => { el = node; props.reference(node); }} style={{ visibility: "hidden" }} onKeyDown={props.onKey}>
+      <Show when={props.menu().projects} fallback={<MenuItems items={props.menu().items} />}>
+        {(options) => <ProjectMenu options={options()} items={props.menu().items} />}
+      </Show>
     </div>
   );
+}
+
+function MenuItems(props: { items: MenuEntry[] }) {
+  return <Index each={props.items}>{(item) => <MenuItem item={item} />}</Index>;
+}
+
+// The heading and All projects stay fixed. Only materialize the viewport,
+// a small overscan and the focused button, even when scrolling by mouse.
+function ProjectMenu(props: { options: ProjectOptions; items: MenuEntry[] }) {
+  const height = 28, page = 12;
+  let scroll!: HTMLDivElement, header!: HTMLDivElement;
+  const [offset, setOffset] = createSignal(0);
+  const [focused, setFocused] = createSignal(-1);
+  const indices = createMemo(() => {
+    const n = props.options.length;
+    const start = Math.max(0, Math.min(offset(), n - page) - 3);
+    const end = Math.min(n, start + page + 6);
+    const result = Array.from({ length: end - start }, (_, i) => start + i);
+    const keep = focused();
+    if (keep >= 0 && keep < start) result.unshift(keep);
+    if (keep >= end && keep < n) result.push(keep);
+    return result;
+  });
+  const navigate = (e: KeyboardEvent) => {
+    const last = props.options.length - 1;
+    const current = focused();
+    const step = Math.max(1, Math.floor(scroll.clientHeight / height));
+    let next: number;
+    switch (e.key) {
+      case "ArrowDown": next = current >= last ? -1 : current + 1; break;
+      case "ArrowUp": next = current < 0 ? last : current - 1; break;
+      case "Home": next = -1; break;
+      case "End": next = last; break;
+      case "PageUp": next = Math.max(-1, current - step); break;
+      case "PageDown": next = Math.min(last, current + step); break;
+      default: return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    const top = Math.max(0, next * height);
+    scroll.scrollTop = Math.max(top + height - scroll.clientHeight, Math.min(top, scroll.scrollTop));
+    setOffset(Math.floor(scroll.scrollTop / height));
+    const button = next < 0 ? header.querySelector("button") : scroll.querySelector(`[data-choice="${next}"] button`);
+    (button as HTMLElement | null)?.focus({ preventScroll: true });
+  };
+  return <div onKeyDown={navigate}>
+    <div ref={header} onFocusIn={() => setFocused(-1)}><MenuItems items={props.items} /></div>
+    <div class="project-menu-scroll" ref={scroll} style={{ "max-height": `min(${page * height}px, calc(100vh - 110px))` }}
+      onScroll={() => setOffset(Math.floor(scroll.scrollTop / height))}>
+      <div style={{ position: "relative", height: `${props.options.length * height}px` }}>
+        <For each={indices()}>{i => <div data-choice={i} style={{ position: "absolute", top: `${i * height}px`, width: "100%", height: `${height}px` }}
+          onFocusIn={() => setFocused(i)}>
+          <MenuItem item={createMemo(() => props.options.at(i))} position={i + 1} size={props.options.length} />
+        </div>}</For>
+      </div>
+    </div>
+  </div>;
 }
 
 /** Ids that tie a closed item to its visible note. */
 let menuNotes = 0;
 /** Position-based slots retain buttons and focus across async scope counts. */
-function MenuItem(props: { item: () => MenuEntry }) {
+function MenuItem(props: { item: () => MenuEntry; position?: number; size?: number }) {
   const action = () => { const item = props.item(); return "label" in item ? item : undefined; };
   const heading = () => { const item = props.item(); return "heading" in item ? item.heading : undefined; };
   const noteId = `menu-note-${++menuNotes}`;
@@ -76,7 +135,8 @@ function MenuItem(props: { item: () => MenuEntry }) {
     <Match when={heading()}><div class="menu-label">{heading()}</div></Match>
     <Match when={action()}>{(item) => (<>
       <button class="menu-item" classList={{ danger: item().danger }} role={item().checked !== undefined ? "menuitemcheckbox" : "menuitem"}
-        aria-checked={item().checked} aria-disabled={item().disabled} title={item().hint} aria-describedby={item().note ? noteId : undefined}
+        aria-posinset={props.position} aria-setsize={props.size}
+        aria-checked={item().checked} aria-disabled={item().disabled} title={item().hint ?? (props.position ? item().label : undefined)} aria-describedby={item().note ? noteId : undefined}
         onClick={() => { const entry = item(); if (!menuItemActivates(entry)) return; setMenu(undefined); entry.action?.(); }}>
         <Show when={item().checked !== undefined} fallback={<Show when={item().icon} fallback={<span style={{ width: "14px" }} />}><Icon name={item().icon!} size={14} /></Show>}>
           <Icon name={item().checked && item().checked !== "mixed" ? "check" : "minus"} size={14} style={{ opacity: item().checked ? 1 : 0 }} />

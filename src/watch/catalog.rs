@@ -162,13 +162,17 @@ fn simple_json(value: &Value, depth: usize) -> bool {
 
 impl Packed {
     pub fn new(row: &mut Value) -> Option<Self> {
+        Self::pack(row, None)
+    }
+
+    pub fn pack(row: &mut Value, encoded: Option<Box<RawValue>>) -> Option<Self> {
         if row["parent"].is_object() || row["cwd_source"] != "saved"
             || !matches!(row["state"].as_str(), Some("stopped" | "paused"))
             || !matches!(row["backend"].as_str(), None | Some("" | "tmux"))
         {
             return None;
         }
-        let wire = to_raw_value(row).ok()?;
+        let wire = encoded.or_else(|| to_raw_value(row).ok())?;
         if !simple_json(row, 0) && serde_json::from_str::<Value>(wire.get()).ok().as_ref() != Some(row) {
             return None;
         }

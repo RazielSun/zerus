@@ -77,6 +77,9 @@ const PAGE_LIMIT: usize = protocol::PAGE_BYTES - 4096;
 
 enum Input {
     Listed(Box<anyhow::Result<Listing>>),
+    Scanned(Box<anyhow::Result<LegacyScan>>),
+    #[cfg(target_os = "linux")]
+    Progress(Option<Box<crate::state::SavedProgress>>),
     Refreshed(RefreshResult),
     Line(String),
     TooLong,
@@ -161,6 +164,14 @@ pub(crate) fn run(config: &Config, args: &[String], dry: bool) -> Result<i32> {
                 None,
                 None,
             ),
+            #[cfg(target_os = "linux")]
+            Ok(Input::Progress(result)) => {
+                watch.catalog_job = None;
+                if let Some(progress) = result {
+                    let _ = watch.apply_progress(*progress);
+                }
+            }
+            Ok(Input::Scanned(result)) => watch.finish_scan(*result),
             Ok(Input::Listed(result)) => watch.finish_listing(*result),
             Ok(Input::Refreshed(result)) => watch.finish_refresh(result),
             Ok(Input::Git(done)) => watch.git_done(done),
@@ -399,6 +410,7 @@ struct ListingCounters {
     revision_retries: u64,
     row_refreshes: u64,
     point_upserts: u64,
+    saved_progress: u64,
     point_retries: u64,
     scheduled: BTreeMap<&'static str, u64>,
     coalesced: BTreeMap<&'static str, u64>,
@@ -455,11 +467,11 @@ impl Listing {
         let structure = source::structure_now().ok();
         let mut saved = BTreeMap::new();
         let (listing, cut) = if indexed {
-            let (listing, cut) = crate::cli::local_indexed_listing(config, |row| {
+            let (listing, cut) = crate::cli::local_indexed_listing(config, |row, wire| {
                 let marker = crate::state::WATCH_SAVED_SOURCE;
                 let Some(source) = row[marker].as_str().map(str::to_owned) else { return Ok(()) };
                 row.as_object_mut().unwrap().remove(marker);
-                let body = Packed::new(row);
+                let body = Packed::pack(row, Some(wire));
                 anyhow::ensure!(saved.insert(source.clone(), body).is_none(), "Repeated saved listing source");
                 row[marker] = Value::String(source);
                 Ok(())
@@ -493,6 +505,9 @@ impl Listing {
 
 #[derive(PartialEq)]
 enum CatalogJob {
+    #[cfg(target_os = "linux")]
+    Progress,
+    Scan,
     List,
     Refresh,
 }
@@ -551,6 +566,42 @@ fn read_refresh(
     Ok(Some(rows))
 }
 
+type Identities = BTreeMap<PathBuf, Option<(String, String)>>;
+
+struct LegacyScan {
+    scan: stamps::Scan,
+    identities: Identities,
+    whole: Option<&'static str>,
+    names: BTreeSet<String>,
+}
+
+impl LegacyScan {
+    fn read(root: &std::path::Path, config: &std::path::Path, before: stamps::Scan,
+        mut identities: Identities) -> anyhow::Result<Self> {
+        #[cfg(test)]
+        crate::state::pause_watch_paging("legacy-scan", None)?;
+        let scan = stamps::scan(root, config);
+        let (changed, removed) = scan.changed_bindings(&before);
+        let mut whole = (scan.global != before.global).then_some("global_inputs");
+        if removed {
+            whole.get_or_insert("binding_removed");
+            identities.retain(|path, _| scan.bindings.contains_key(path));
+        }
+        let mut names = BTreeSet::new();
+        for path in changed {
+            let identity = source::binding_identity(&path);
+            match &identity {
+                Some((name, _)) if identities.get(&path) == Some(&identity) => {
+                    names.insert(name.clone());
+                }
+                _ => { whole.get_or_insert("binding_changed"); }
+            }
+            identities.insert(path, identity);
+        }
+        Ok(Self { scan, identities, whole, names })
+    }
+}
+
 struct Watch<'a> {
     config: &'a Config,
     out: Out,
@@ -576,7 +627,8 @@ struct Watch<'a> {
     source_revision: i64,
     revision_retry: Option<RevisionRetry>,
     /// Legacy mode: each binding file's session and journal names (None: no binding).
-    identities: BTreeMap<PathBuf, Option<(String, String)>>,
+    identities: Identities,
+    legacy_observed: bool,
     /// The terminal's structure when the rows were derived.
     structure: Option<u64>,
     listing_due: Option<Instant>,
@@ -594,6 +646,10 @@ struct Watch<'a> {
     applied_cut: Option<crate::state::WatchCut>,
     point_clean: bool,
     point_pending_since: Option<Instant>,
+    #[cfg(target_os = "linux")]
+    progress_revision: i64,
+    #[cfg(target_os = "linux")]
+    publication_retry_until: Option<Instant>,
     // Row refreshes between listings.
     stale: BTreeSet<String>,
     stale_native: bool,
@@ -636,12 +692,7 @@ impl<'a> Watch<'a> {
             source::prepare_listing_paths(&root);
             stamps::global(&root, &config.dir)
         } else {
-            stamps::scan(&root, &config.dir)
-        };
-        let identities = if indexed {
-            BTreeMap::new()
-        } else {
-            scan.bindings.keys().map(|path| (path.clone(), source::binding_identity(path))).collect()
+            stamps::Scan::default()
         };
         Self {
             config,
@@ -665,7 +716,8 @@ impl<'a> Watch<'a> {
             indexed,
             source_revision: 0,
             revision_retry: None,
-            identities,
+            identities: Identities::new(),
+            legacy_observed: false,
             structure: None,
             listing_due: None,
             catalog_job: None,
@@ -682,6 +734,10 @@ impl<'a> Watch<'a> {
             applied_cut: None,
             point_clean: false,
             point_pending_since: None,
+            #[cfg(target_os = "linux")]
+            progress_revision: 0,
+            #[cfg(target_os = "linux")]
+            publication_retry_until: None,
             stale: BTreeSet::new(),
             stale_native: false,
             refresh_due: None,
@@ -767,6 +823,8 @@ impl<'a> Watch<'a> {
 
     fn schedule(&mut self, at: Instant, cause: &'static str) {
         self.point_clean = false;
+        #[cfg(target_os = "linux")]
+        { self.publication_retry_until = None; }
         if let Some(counters) = &mut self.listing_counters {
             let counts = if self.listing_due.is_some() {
                 &mut counters.coalesced
@@ -790,7 +848,13 @@ impl<'a> Watch<'a> {
 
     /// Re-runs the `ls --json --local --no-archives` builder, paged when indexed.
     fn list(&mut self, now: Instant) {
+        if !self.indexed && !self.legacy_observed {
+            self.start_scan();
+            return;
+        }
         self.point_clean = false;
+        #[cfg(target_os = "linux")]
+        { self.publication_retry_until = None; }
         if let Some(counters) = &mut self.listing_counters {
             counters.full_walks = counters.full_walks.saturating_add(1);
         }
@@ -850,6 +914,8 @@ impl<'a> Watch<'a> {
                 }
                 self.point_clean = cut.is_some();
                 self.applied_cut = cut;
+                #[cfg(target_os = "linux")]
+                { self.progress_revision = self.source_revision; }
                 self.changed_slots = None;
                 self.point_pending_since = None;
             }
@@ -873,7 +939,13 @@ impl<'a> Watch<'a> {
                     counters.publication_retries = counters.publication_retries.saturating_add(1);
                 }
                 self.listing_pace.cost = now.elapsed();
+                #[cfg(target_os = "linux")]
+                let retry_only = self.listing_due.is_none() && self.indexed;
                 self.schedule(now + DEBOUNCE, "publication_pending");
+                #[cfg(target_os = "linux")]
+                if retry_only {
+                    self.publication_retry_until = Some(now + FULL);
+                }
                 return;
             }
             Err(error) => {
@@ -1307,17 +1379,10 @@ impl<'a> Watch<'a> {
         self.scan = if indexed {
             stamps::global(&self.root, &self.config.dir)
         } else {
-            stamps::scan(&self.root, &self.config.dir)
+            stamps::Scan::default()
         };
-        self.identities = if indexed {
-            BTreeMap::new()
-        } else {
-            self.scan
-                .bindings
-                .keys()
-                .map(|path| (path.clone(), source::binding_identity(path)))
-                .collect()
-        };
+        self.legacy_observed = false;
+        self.identities.clear();
         self.schedule(now, "index_mode_changed");
     }
 
@@ -1446,41 +1511,168 @@ impl<'a> Watch<'a> {
         Ok(None)
     }
 
+    // Let already listed, unambiguous saved sessions show their latest
+    // witnessed prompt while a full reconciliation remains due. Never
+    // change the order, identity, status, selection or the applied cut.
+    #[cfg(target_os = "linux")]
+    fn start_progress(&mut self) {
+        let Some(applied) = self.applied_cut.clone() else { return };
+        let root = self.root.clone();
+        let after = self.progress_revision;
+        let sender = self.git_results.clone();
+        if std::thread::Builder::new().name("hgs-watch-progress".into()).spawn(move || {
+            let progress = std::panic::catch_unwind(|| applied.saved_progress(&root, after))
+                .ok().and_then(|result| result.ok()).flatten().map(Box::new);
+            let _ = sender.send(Input::Progress(progress));
+        }).is_ok() {
+            self.catalog_job = Some(CatalogJob::Progress);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn apply_progress(&mut self, progress: crate::state::SavedProgress) -> anyhow::Result<()> {
+        if self.pending || self.catalog_resync || self.out.writer.backlog() > DEFER_BYTES {
+            return Ok(());
+        }
+        let mut updates = Vec::new();
+        for change in &progress.rows {
+            let key = catalog::key(&change.row);
+            let Some(slot) = self.slots.get(&key) else { continue };
+            let Some(old) = &self.packed[slot.index] else { continue };
+            if slot.saved_source.as_ref() != Some(&change.source) || !key.starts_with("run:") {
+                continue;
+            }
+            let mut row = old.expand();
+            if row["prompt"] == change.row["prompt"] { continue; }
+            row["prompt"] = change.row["prompt"].clone();
+            if row != change.row && catalog::row_digest(&row) != catalog::row_digest(&change.row) {
+                continue;
+            }
+            if let Some(body) = Packed::new(&mut row) {
+                updates.push((slot.index, body));
+            }
+        }
+        if !updates.is_empty() {
+            if self.structure.is_none() || source::structure_now().ok() != self.structure
+                || stamps::global(&self.root, &self.config.dir).global != self.scan.global
+                || self.journal.as_ref().map_or_else(|| self.root.join("events.sqlite3").exists(),
+                    |db| source::data_version(db).ok() != self.data_version)
+            {
+                return Ok(());
+            }
+            progress.verify(&self.root)?;
+            let mut changed = BTreeSet::new();
+            for (index, body) in updates {
+                self.digests[index] = body.digest;
+                self.packed[index] = Some(body);
+                changed.insert(index);
+            }
+            if let Some(counters) = &mut self.listing_counters {
+                counters.saved_progress += changed.len() as u64;
+            }
+            self.changed_slots = Some(changed);
+            self.pending = true;
+            self.emit_catalog();
+            // While a saved-only walk keeps being superseded, give active
+            // writers two quiet pulses before retrying. No other request
+            // can be deferred and the original five-second ceiling holds.
+            if self.live_subset.as_ref().is_some_and(Vec::is_empty) {
+                if let (Some(until), Some(due)) = (self.publication_retry_until, &mut self.listing_due) {
+                    *due = (*due).max(until.min(Instant::now() + 2 * PULSE));
+                }
+            }
+        }
+        self.progress_revision = progress.through;
+        Ok(())
+    }
+
+    // On hosts without a qualified index, observe bindings before the
+    // initial list and again after it. Use the same single-flight slot as
+    // listings and row refreshes. The controller remains free to answer.
+    fn start_scan(&mut self) {
+        self.catalog_job = Some(CatalogJob::Scan);
+        let root = self.root.clone();
+        let config = self.config.dir.clone();
+        let before = std::mem::take(&mut self.scan);
+        let identities = std::mem::take(&mut self.identities);
+        let sender = self.git_results.clone();
+        if let Err(error) = std::thread::Builder::new().name("hgs-watch-scan".into()).spawn(move || {
+            let result = std::panic::catch_unwind(move || LegacyScan::read(&root, &config, before, identities))
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Binding scan worker stopped")));
+            let _ = sender.send(Input::Scanned(Box::new(result)));
+        }) {
+            self.finish_scan(Err(error.into()));
+        }
+    }
+
+    fn finish_scan(&mut self, result: anyhow::Result<LegacyScan>) {
+        self.catalog_job = None;
+        let now = Instant::now();
+        self.update_mode(now);
+        if self.indexed { return; }
+        let LegacyScan { scan, identities, mut whole, mut names } = match result {
+            Ok(observed) => observed,
+            Err(error) => {
+                self.legacy_observed = false;
+                self.refresh_due = None;
+                self.out.failure("listing_failed", &error.to_string(), Some(topic::CATALOG), None);
+                self.listing_due = Some(now + LISTING_GAP);
+                return;
+            }
+        };
+        self.scan = scan;
+        self.identities = identities;
+        if !self.legacy_observed {
+            self.legacy_observed = true;
+            self.list(now);
+            return;
+        }
+        match self.poll_journal() {
+            Journal::Unknown => { whole.get_or_insert("journal_unknown"); }
+            Journal::Names(journals) => {
+                for (name, journal) in self.identities.values().flatten() {
+                    if journals.contains(journal) {
+                        names.insert(name.clone());
+                    }
+                }
+            }
+            Journal::Unchanged => {}
+        }
+        self.pulse_git(now);
+        self.finish_catalog_pulse(now, whole, names);
+    }
+
     fn pulse_catalog(&mut self, now: Instant) {
         self.update_mode(now);
+        if !self.indexed {
+            // A due job wins even when a scan takes longer than one pulse.
+            if self.listing_due.is_none_or(|at| at > now) && self.refresh_due.is_none_or(|at| at > now)
+                && self.legacy_observed
+            {
+                self.start_scan();
+            }
+            return;
+        }
         let journal = self.poll_journal();
         // Until the first successful listing there is no revision to
         // advance. An already scheduled walk includes all intervening writes.
-        if self.indexed && !self.listed && self.listing_due.is_some() {
+        if !self.listed && self.listing_due.is_some() {
             return;
         }
         let (since, journal) = match self.revision_retry.take() {
             Some(retry) => (retry.since, retry.merge(journal)),
             None => (now, journal),
         };
-        let scan = if self.indexed {
-            stamps::global(&self.root, &self.config.dir)
-        } else {
-            stamps::scan(&self.root, &self.config.dir)
-        };
-        let (changed, removed) = if self.indexed {
-            (Vec::new(), false)
-        } else {
-            scan.changed_bindings(&self.scan)
-        };
-        // Inputs other than bindings, and added or removed bindings, change
-        // the whole listing; a changed binding changes its own row.
+        let scan = stamps::global(&self.root, &self.config.dir);
         let mut whole = if scan.global != self.scan.global {
             Some("global_inputs")
-        } else if removed {
-            Some("binding_removed")
         } else if matches!(journal, Journal::Unknown) {
             Some("journal_unknown")
         } else {
             None
         };
         let mut names = BTreeSet::new();
-        if self.indexed && whole.is_none() && matches!(journal, Journal::Unchanged)
+        if whole.is_none() && matches!(journal, Journal::Unchanged)
             && self.point_clean && self.listing_due.is_none() && self.refresh_due.is_none()
             && !self.pending && !self.catalog_resync
         {
@@ -1506,34 +1698,14 @@ impl<'a> Watch<'a> {
                 }
                 Err(_) => whole = Some("point_read_failed"),
             }
-        } else if self.indexed {
+        } else if self.listing_due.is_none() || !matches!(journal, Journal::Unchanged) {
+            // A pending walk already covers the complete interval. Keep
+            // the revision cursor in place until it succeeds. Changed
+            // journal names still need their own live row refresh.
             whole = whole.or_else(|| self.indexed_changes(&journal, &mut names));
-        } else {
-            for path in changed {
-                let identity = source::binding_identity(&path);
-                match &identity {
-                    Some((name, _)) if self.scan.bindings.contains_key(&path) => {
-                        names.insert(name.clone());
-                    }
-                    _ => { whole.get_or_insert("binding_changed"); }
-                }
-                self.identities.insert(path, identity);
-            }
-            if removed {
-                self.identities.retain(|path, _| scan.bindings.contains_key(path));
-            }
-            // Journal rows change the rows of the sessions they belong to. Rows
-            // of other names belong to no listed binding.
-            if let Journal::Names(journals) = &journal {
-                for (name, journal) in self.identities.values().flatten() {
-                    if journals.contains(journal) {
-                        names.insert(name.clone());
-                    }
-                }
-            }
         }
         self.scan = scan;
-        if self.indexed && self.applied_cut.is_some() && self.listing_due.is_none()
+        if self.applied_cut.is_some() && self.listing_due.is_none()
             && matches!(whole, Some("index_pending" | "revision_pending" | "revision_unready"))
         {
             if let Some(retry) = RevisionRetry::keep(since, now, journal) {
@@ -1547,6 +1719,10 @@ impl<'a> Watch<'a> {
                 }
             }
         }
+        self.finish_catalog_pulse(now, whole, names);
+    }
+
+    fn finish_catalog_pulse(&mut self, now: Instant, whole: Option<&'static str>, names: BTreeSet<String>) {
         if let Some(cause) = whole {
             self.schedule(now + DEBOUNCE, cause);
         } else if !names.is_empty() {
@@ -1561,6 +1737,15 @@ impl<'a> Watch<'a> {
         let interval = if self.live_subset.is_some() && self.indexed { Duration::from_secs(300) } else { FULL };
         if !self.full_emit_pending && self.full_observed_at.or(self.listed_at).is_none_or(|at| now >= at + interval) {
             self.schedule(now, "safety_interval");
+        }
+        // A normal point update or full invalidation gets its usual
+        // attempt first. Only a superseded listing needs display progress.
+        #[cfg(target_os = "linux")]
+        if self.publication_retry_until.is_some() && self.listing_due.is_some_and(|due| due > now)
+            && self.snapshot_sent && !self.pending && !self.catalog_resync
+            && self.out.writer.backlog() <= DEFER_BYTES
+        {
+            self.start_progress();
         }
     }
 
@@ -2604,7 +2789,9 @@ mod tests {
                 Input::Tasks(done) => format!("<tasks {}>", done.key),
                 Input::Organization(_) => "<organization>".into(),
                 Input::DriveFolders(_) => "<drive_folders>".into(),
-                Input::Listed(_) | Input::Refreshed(_) => unreachable!(),
+                #[cfg(target_os = "linux")]
+                Input::Progress(_) => unreachable!(),
+                Input::Listed(_) | Input::Scanned(_) | Input::Refreshed(_) => unreachable!(),
                 Input::End => "<end>".into(),
             })
             .collect()

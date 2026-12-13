@@ -12,6 +12,7 @@ import { findTaskSession, taskProject } from "../store/taskContext";
 import { setCompactRows, setMulti, setProjectFilter, setSelectedKey, setStripMode } from "../store/ui";
 import { emptyBatch, type Batch } from "../types";
 import { filterCounts, listRows, projectChoices, shownSummary } from "../ui/sessions/model";
+import { MenuLayer } from "../ui/components/Overlays";
 import { SessionList } from "../ui/sessions/SessionList";
 import "../ui/styles/base.css";
 import "../ui/styles/app.css";
@@ -44,7 +45,7 @@ async function run() {
     (starts[label] ??= []).push(performance.timeOrigin + start);
   }
 
-  render(() => <SessionList />, document.getElementById("root")!);
+  render(() => <><SessionList /><MenuLayer /></>, document.getElementById("root")!);
   await settle();
   const mixed = import.meta.env.VITE_BENCH_MIXED === "1";
   const { initial, row } = projectListFixture(size, projects, mixed);
@@ -98,6 +99,32 @@ async function run() {
     await frame();
     record("clearFrames", start);
     check(panel, size);
+  }
+
+  // Exercise the real popup, including its keyboard boundary and actions.
+  if (import.meta.env.VITE_BENCH_MENU === "1") {
+    const trigger = document.querySelectorAll<HTMLButtonElement>(".scope-btn")[1];
+    const key = (key: string) => document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    for (let i = 0; i < 10; i++) {
+      const start = performance.now();
+      measure("menuOpen", () => trigger.click());
+      await frame();
+      record("menuFirstFrame", start);
+      await frame();
+      const mounted = document.querySelectorAll(".menu .menu-item");
+      if (mounted.length < 2) throw new Error("Missing project menu");
+      if (document.querySelector(".project-menu-scroll") && mounted.length > 20) throw new Error("Unbounded project menu");
+      if (i % 2) (mounted[0] as HTMLElement).click();
+      else {
+        key("ArrowUp"); // Last project is the empty default group.
+        key("ArrowUp");
+        const selected = document.activeElement as HTMLElement;
+        if (!selected?.textContent?.includes("p499 (200)")) throw new Error("Wrong project after arrow wrap");
+        selected.click();
+      }
+      await settle();
+      check(panel, i % 2 ? size : size / projects);
+    }
   }
 
   for (let i = 0; i < 20; i++) {

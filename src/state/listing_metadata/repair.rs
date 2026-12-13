@@ -724,7 +724,7 @@ fn collect(store: &Store, until: Instant) -> anyhow::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn same_point_namespace(old: &str, new: &str, key: &Key) -> anyhow::Result<bool> {
+pub(super) fn same_point_namespace(old: &str, new: &str, key: &Key) -> anyhow::Result<bool> {
     let old: Vec<Value> = serde_json::from_str(old)?;
     let new: Vec<Value> = serde_json::from_str(new)?;
     let parent = Path::new(&key.0).parent().and_then(Path::to_str).unwrap_or_default();
@@ -736,19 +736,21 @@ fn same_point_namespace(old: &str, new: &str, key: &Key) -> anyhow::Result<bool>
         }))
 }
 
-pub(super) fn saved_prompt_change(key: &Key, old: &str, new: &str) -> anyhow::Result<bool> {
-    let mut before = Seed::decode(key, old)?;
-    let mut after = Seed::decode(key, new)?;
-    let record = &before["record"];
-    if key.0.starts_with("dsh/") || key.0.starts_with("opencode/")
+pub(super) fn saved_prompt_eligible(key: &Key, record: &Value) -> bool {
+    !(key.0.starts_with("dsh/") || key.0.starts_with("opencode/")
         || !matches!(string(record, "backend"), "" | "tmux")
         || !(matches!(string(record, "state"), "stopped" | "paused") || record["phase"] == "interrupted")
         || string(record, "conversation_id").is_empty()
         || !record["pid"].is_null() || !record["supervisor_pid"].is_null()
         || record["_listing"]["requires_canonical"] != false
         || record["_listing"]["live_public"] != false
-        || record["rename_shadow"] == true
-    {
+        || record["rename_shadow"] == true)
+}
+
+pub(super) fn saved_prompt_change(key: &Key, old: &str, new: &str) -> anyhow::Result<bool> {
+    let mut before = Seed::decode(key, old)?;
+    let mut after = Seed::decode(key, new)?;
+    if !saved_prompt_eligible(key, &before["record"]) {
         return Ok(false);
     }
     let before = before["record"].as_object_mut().unwrap();

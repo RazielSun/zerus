@@ -608,13 +608,17 @@ fn saved_row(record: &Value, shared: &Shared<'_>, counts: bool) -> Value {
 }
 
 pub(super) fn project_saved_point(record: &Value) -> anyhow::Result<Value> {
+    Ok(project_saved_points([record])?.pop().expect("one saved row"))
+}
+
+pub(super) fn project_saved_points<'a>(records: impl IntoIterator<Item = &'a Value>) -> anyhow::Result<Vec<Value>> {
     let until = Instant::now() + Duration::from_millis(250);
     let observation = storage::listing_scope::Scope::enter(until);
     let marks = read_marks::load();
     let preferences = notifications::load();
     let warm = keep_warm::load();
     let routing = question_routing::load();
-    let mut row = saved_row(record, &Shared {
+    let shared = Shared {
         replies: &ListingReplies::default(),
         marks: &marks,
         preferences: preferences.as_ref(),
@@ -624,10 +628,11 @@ pub(super) fn project_saved_point(record: &Value) -> anyhow::Result<Value> {
         budget: until,
         #[cfg(target_os = "linux")]
         readiness_until: until,
-    }, false);
-    finish_rows(std::slice::from_mut(&mut row), &marks, &BTreeMap::new());
+    };
+    let mut rows: Vec<_> = records.into_iter().map(|record| saved_row(record, &shared, false)).collect();
+    finish_rows(&mut rows, &marks, &BTreeMap::new());
     observation.verify().map_err(anyhow::Error::msg)?;
-    Ok(row)
+    Ok(rows)
 }
 
 fn push_row(rows: &mut Vec<Value>, counts: &mut crate::status::Counts, query: &Query<'_>, row: Value) {
@@ -1181,8 +1186,8 @@ pub(in crate::state) fn merge(
         if query.paged {
             value["listing_page"] = json!({"abi":control::MARKER,"complete":cursor.is_none(),"coverage":"ready","generation":reader.as_ref().unwrap().generation()?,"next_cursor":cursor.as_ref().map(pages::Cursor::encode).transpose()?});
         }
-        let (body_bytes, rows_bytes) = if query.watch.is_some() {
-            watch_page_bytes(&mut value)?
+        let (body_bytes, rows_bytes) = if let Some(walk) = query.watch {
+            watch_page_bytes(&mut value, &mut walk.wires.borrow_mut())?
         } else {
             (serde_json::to_vec(&value)?.len(), 0)
         };
@@ -1241,13 +1246,31 @@ pub(in crate::state) fn merge(
     })
 }
 
-// Charge exactly the same JSON array to both the page and the full
-// walk before packing any rows. Only the envelope needs a second encode.
-fn watch_page_bytes(value: &mut Value) -> anyhow::Result<(usize, usize)> {
+// Account for the exact internal array including its private source
+// markers. Preserve each saved row's public JSON for the packer instead
+// of encoding it again when assembling a large cold catalog.
+fn watch_page_bytes(value: &mut Value, wires: &mut watch::PageWires) -> anyhow::Result<(usize, usize)> {
     let rows = std::mem::replace(&mut value["sessions"], Value::Array(Vec::new()));
     let envelope = serde_json::to_vec(&value);
     value["sessions"] = rows;
-    let bytes = serde_json::to_vec(&value["sessions"])?.len();
+    let rows = value["sessions"].as_array_mut().ok_or_else(|| anyhow::anyhow!("Invalid watch page"))?;
+    wires.clear();
+    let mut bytes = 2 + rows.len().saturating_sub(1); // brackets and commas
+    for row in rows {
+        if row[WATCH_SAVED_SOURCE].is_string() {
+            let source = row.as_object_mut().unwrap().remove(WATCH_SAVED_SOURCE).unwrap();
+            let wire = serde_json::value::to_raw_value(&*row)?;
+            // Quoted field name, colon, quoted/escaped source, and a
+            // separator when the public object has at least one field.
+            bytes += wire.get().len() + WATCH_SAVED_SOURCE.len() + 3 + serde_json::to_vec(&source)?.len()
+                + usize::from(wire.get() != "{}");
+            row[WATCH_SAVED_SOURCE] = source;
+            wires.push(Some(wire));
+        } else {
+            bytes += serde_json::to_vec(&row)?.len();
+            wires.push(None);
+        }
+    }
     Ok((envelope?.len() - b"[]".len() + bytes, bytes))
 }
 
@@ -1257,10 +1280,17 @@ mod retry_tests {
 
     #[test]
     fn watch_byte_budgets_include_escaping_separators_and_empty_arrays() {
-        for rows in [json!([]), json!([{"name":"a\\b"}, {"text":"\"\n🚀"}])] {
+        for rows in [json!([]), json!([{WATCH_SAVED_SOURCE: "only"}, {"name": "a", WATCH_SAVED_SOURCE: "x\\y\n🚀"}, {"id": 2}]), json!([{"name":"a\\b"}, {"text":"\"\n🚀"}])] {
             let original = json!({"sessions":rows, "listing_page":{"complete":true}, "other":[1]});
             let mut page = original.clone();
-            let (body, array) = watch_page_bytes(&mut page).unwrap();
+            let mut wires = Vec::new();
+            let (body, array) = watch_page_bytes(&mut page, &mut wires).unwrap();
+            assert_eq!(wires.len(), rows.as_array().unwrap().len());
+            for (row, wire) in rows.as_array().unwrap().iter().zip(wires) {
+                let mut public = row.clone();
+                let saved = public.as_object_mut().unwrap().remove(WATCH_SAVED_SOURCE).is_some();
+                assert_eq!(wire.map(|w| w.get().to_owned()), saved.then(|| public.to_string()));
+            }
             assert_eq!(page, original);
             assert_eq!(body, original.to_string().len());
             assert_eq!(array, rows.to_string().len());

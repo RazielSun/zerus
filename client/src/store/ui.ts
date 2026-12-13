@@ -94,7 +94,8 @@ export const hasCompactRows = rowDensity.any;
 export const STRIP_WIDTH = 98;
 export const [stripMode, setStripMode] = createSignal(params.get("strip") === "1");
 // sessionKey is a transient highlight, independent of conversation selection.
-type Menu = { x: number; y: number; items: MenuEntry[]; sessionKey?: string };
+export type ProjectOptions = { length: number; at: (index: number) => MenuEntry };
+type Menu = { x: number; y: number; items: MenuEntry[]; sessionKey?: string; projects?: ProjectOptions };
 // Keep the logical snapshot synchronous for guarded asynchronous menu reads.
 // Only its painted layer waits for the native child to acknowledge hiding.
 export const [menu, rememberMenu] = createSignal<Menu | undefined>();
