@@ -14,13 +14,10 @@
   .set-status-text { min-width: 0; white-space: pre-line; }
   .set-spinner { display: inline-block; width: 14px; height: 14px; flex: none; border-radius: 50%; border: 2px solid var(--z-color-border); border-top-color: var(--z-color-accent); animation: spin .8s linear infinite; }
   /* ---------------------------------------------------------------- Machines and Accounts */
-  .mach-page { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; display: flex; }
-  .mach-shell { flex: 1; min-width: 0; margin: 8px; padding: 18px 22px 28px; display: flex; flex-direction: column; gap: 10px; background: var(--z-color-surface); border: 1px solid var(--z-color-divider); border-radius: var(--z-radius-dialog); height: max-content; min-height: calc(100% - 16px); }
-  .mach-head { display: flex; align-items: center; gap: 8px; }
-  .mach-head h1 { font-size: var(--fs-2xl); font-weight: 600; letter-spacing: -.01em; }
-  .mach-summary { font-size: var(--fs-sm); margin-top: -4px; }
-  .mach-body { display: grid; grid-template-columns: minmax(240px, 300px) minmax(0, 1fr); gap: 24px; align-items: start; margin-top: 6px; }
-  .mach-list { position: sticky; top: 0; display: flex; flex-direction: column; gap: 4px; }
+  .mach-summary { font-size: var(--fs-sm); }
+  .mach-list { display: flex; flex-direction: column; min-height: 0; gap: 4px; overflow-y: auto; }
+  .mach-list > [role="listitem"] { flex: none; }
+  .mach-list .mach-card:focus-visible { outline-offset: -2px; }
   .mach-card { display: flex; align-items: flex-start; gap: 12px; width: 100%; padding: 10px 12px; border-radius: var(--z-radius-lg); border: 1px solid transparent; text-align: left; }
   .mach-card > .mtile { margin-top: 2px; }
   .mach-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
@@ -37,19 +34,25 @@
   .mach-conn.reconnecting { color: var(--z-color-warn); }
   .mach-state { font-size: var(--fs-sm); color: var(--z-color-text-2); }
   .mach-meta { font-size: var(--fs-xs); color: var(--z-color-dim); }
-  .mach-editor { display: flex; flex-direction: column; gap: 12px; max-width: 760px; min-width: 0; }
-  .mach-title { display: flex; align-items: center; gap: 10px; }
-  .mach-title h2 { font-size: var(--fs-xl); font-weight: 600; }
-  .mach-chip-ok { background: var(--z-color-accent-bg); color: var(--z-color-accent); }
-  .mach-origin { font-size: var(--fs-sm); line-height: 1.5; max-width: 680px; }
+  .mach-editor { overflow-wrap: anywhere; }
+  .mach-title .mach-label { font-size: inherit; height: auto; white-space: normal; padding-block: 4px; }
+  .mach-origin { font-size: var(--fs-sm); line-height: 1.5; }
   .mach-host { font-size: var(--fs-sm); padding: 8px 10px; border-radius: var(--z-radius-md); background: var(--z-color-tile); }
-  .mach-section { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--z-color-divider); }
-  .mach-section h3 { font-size: var(--fs-2xs); text-transform: uppercase; letter-spacing: .5px; color: var(--z-color-dim); font-weight: 600; }
-  .mach-appearance select { width: auto; }
-  .mach-swatch { width: 12px; height: 12px; border-radius: var(--z-radius-xs); background: var(--entity); }
-  .mach-preview { font-size: var(--fs-sm); }
-  .mach-form-row { grid-template-columns: 150px minmax(0, 460px); margin: 4px 0; }
-  .mach-port { width: 260px; }
+  .mach-section { display: flex; flex-direction: column; gap: 12px; }
+  .mach-section h3 { font-size: var(--fs-md); font-weight: 600; }
+  .mach-editor summary { cursor: pointer; font-weight: 500; font-size: var(--fs-sm); }
+  .mach-editor details[open] > summary { margin-bottom: 10px; }
+  .mach-schedule { padding: 6px 0; }
+  .mach-schedule .mach-section h3 { display: none; }
+  .mach-editor .mach-form-row { grid-template-columns: 150px minmax(0, 1fr); margin: 0; }
+  .mach-form-row :is(.col, .row, .field) { min-width: 0; }
+  .mach-form-row .mach-port { width: min(100%, 300px); }
+  .mach-form-row .check { white-space: normal; }
+  @container catalog (width < 560px) {
+    .mach-editor .mach-form-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+    .mach-form-row > span:empty { display: none; }
+  }
+  @media (max-width: 570px) { .mach-summary { display: none; } }
   .mach-retry { display: flex; flex-direction: column; gap: 6px; }
   .mach-retry-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: var(--fs-sm); min-height: 28px; }
   .mach-retry-state { color: var(--z-color-text); font-weight: 500; }
@@ -60,8 +63,8 @@
   .mach-retry-defaults { font-size: var(--fs-xs); }
   .mach-effective { padding: 8px 10px; border-radius: var(--z-radius-md); background: var(--z-color-tile); border: 1px solid var(--z-color-card-border); font-size: var(--fs-sm); line-height: 1.5; color: var(--z-color-text-2); }
   .mach-log { margin: 0; padding: 10px 12px; max-height: 200px; overflow: auto; border-radius: var(--z-radius-md); background: var(--z-color-terminal-bg); color: var(--z-color-terminal-fg); font-family: var(--z-font-mono); font-size: var(--fs-xs); white-space: pre-wrap; }
-  .mach-foot { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 12px; border-top: 1px solid var(--z-color-divider); }
   .mach-phones { margin-top: 14px; padding-top: 6px; border-top: 1px solid var(--z-color-divider); }
+  .catalog-actions .btn[aria-pressed=true] { border-color: var(--z-color-accent); color: var(--z-color-accent); }
   .cd-preview { padding: 6px 0 12px; }
   .cd-swatches { display: grid; grid-template-columns: repeat(6, 34px); gap: 8px; margin-bottom: 10px; }
   .cd-swatch { aspect-ratio: 1; border-radius: var(--z-radius-md); background: var(--sw); border: 2px solid transparent; transition: scale var(--z-motion-fast) var(--ease); }

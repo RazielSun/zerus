@@ -4057,6 +4057,13 @@ order and Android lists projects by ID. Empty-project visibility, collapse state
 session order within a project and default project are local.
 **All swarm projects** explicitly shows the full shared catalog.
 
+On **Projects**, search by project name, ID, folder, path or computer. Enter
+opens the first accessible result. A match by folder opens that folder in the
+project. Clear the search before reordering projects. Use the arrow keys to
+select folders and **More folder actions** to copy a path or move or copy an
+entry to another project. **Unlink folder** asks you to review the project,
+computer and path. It leaves the directory and its contents in place.
+
 A newly discovered session appears in the local default project until a shared
 assignment arrives. Discovery alone does not publish that fallback as a project
 assignment, so another desktop can launch the session into its chosen project
@@ -7399,6 +7406,14 @@ path explicitly to curl's `--cacert`, so Schannel verifies the relay using that
 PEM CA bundle. If the variable is absent or empty, curl keeps its default
 trust behavior. An invalid bundle or failed certificate verification refuses
 the request; there is no fallback to an unverified connection.
+
+On **Machines**, search by name, SSH host or user. The local computer has
+no SSH form. Use **Add machine** to create a connection, then save it to
+test it, open a terminal or set up HGS. Changing machines with unsaved edits
+asks whether to discard the draft. **Reset SSH overrides** is available for
+local overrides of a shared connection and requires confirmation.
+**Label color** includes the automatic palette and the local label style.
+The reconnect schedule applies to all machines on this computer.
 
 Multiple machine filters narrow both sessions and content search. Label color,
 Bright/Soft mode and appearance previews are local. Color pickers cancel on an
