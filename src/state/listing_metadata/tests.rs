@@ -1339,6 +1339,23 @@ fn unsupported_display_inputs_still_reserve_an_unknown_change_before_canonical_i
 
 #[test]
 #[cfg(unix)]
+fn fresh_and_cached_rename_shadows_stay_out_of_repaired_pages() {
+    let root = fixture();
+    let mut value = record();
+    let source = path(root.path());
+    for (shadow, expected) in [(true, 0), (false, 1), (true, 0)] {
+        value["rename_shadow"] = json!(shadow);
+        storage::atomic(&source, &value.to_string()).unwrap();
+        for _ in 0..2 {
+            assert!(repair_to_end(root.path()).complete);
+            let page = Store::open(root.path()).unwrap().page(None).unwrap();
+            assert_eq!(page.rows.len(), expected);
+        }
+    }
+}
+
+#[test]
+#[cfg(unix)]
 fn loading_preview_is_bounded_and_exposes_only_verified_names() {
     use std::os::unix::fs::symlink;
     let root = tempfile::tempdir().unwrap();

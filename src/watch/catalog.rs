@@ -156,7 +156,15 @@ impl Packed {
         if serde_json::from_str::<Value>(&wire).ok().as_ref() != Some(row) {
             return None;
         }
-        let digest = row_digest(row);
+        // Most stopped rows have no observation clocks. Their exact wire
+        // bytes are already the masked digest input, including key order.
+        let digest = if VOLATILE_ROW.iter().any(|path| {
+            path.iter().try_fold(&*row, |value, field| value.get(*field)).is_some()
+        }) {
+            row_digest(row)
+        } else {
+            Sha256::digest(wire.as_bytes()).into()
+        };
         row.as_object_mut()?.retain(|field, _| matches!(field.as_str(),
             "name" | "run_id" | "session_id" | "conversation_id" | "launch_id" |
             "state" | "process_state" | "parent" | "backend" | "tracked" | "activity" |
@@ -388,6 +396,17 @@ mod tests {
         names.get_mut("codex/p/live").unwrap().pop();
         rows[0].1["tracked"] = false.into();
         assert!(live_subset(&rows, &slots, &names).is_none());
+    }
+
+    #[test]
+    fn packed_digests_match_expanded_rows_with_or_without_observation_clocks() {
+        for clocks in [json!({}), json!({"process_work":{"sampled_at":null,"jobs":2}}),
+                       json!({"goal_observed_at":null}), json!({"process_work":null})] {
+            let mut row = json!({"state":"paused","cwd_source":"saved","summary":"a\\b\n\"z\"","busy":false});
+            row.as_object_mut().unwrap().extend(clocks.as_object().unwrap().clone());
+            let expected = row_digest(&row);
+            assert_eq!(Packed::new(&mut row).unwrap().digest, expected);
+        }
     }
 
     #[test]

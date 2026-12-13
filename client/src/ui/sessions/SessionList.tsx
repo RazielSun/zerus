@@ -483,7 +483,7 @@ function useRows(strip: boolean) {
   const layout = createMemo(on([dimensions, scope], ([next, scope], previous): ReturnType<typeof dimensions> => {
     restoreOffset = undefined;
     play = undefined;
-    if (!previous || previous[1] !== scope) { motion.cancel(); return next; }
+    if (!previous || previous[1] !== scope) { viewport.resetBuffer(); motion.cancel(); return next; }
     const old = previous[0];
     // One owner for row translations, including height-only changes (team
     // summaries, compact rows). A second change can interrupt either kind.

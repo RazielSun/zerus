@@ -2,6 +2,7 @@ import { batch, createSignal, onCleanup, onMount } from "solid-js";
 import type { ListLayout } from "./list-layout";
 
 const OVERSCAN = 6;
+const INITIAL_OVERSCAN = 2;
 const clamp = (layout: ListLayout, top: number, height: number) => Math.max(0, Math.min(top, layout.total - height));
 
 function firstVisible(layout: ListLayout, top: number) {
@@ -24,26 +25,29 @@ export function anchoredTop(old: ListLayout, next: ListLayout, top: number, heig
 
 /** Fixed row heights already include summaries and children. Only walk the
  * visible range, even when a project switch brings back the entire catalog. */
-export function visibleKeys(layout: ListLayout, offset: number, height: number) {
+export function visibleKeys(layout: ListLayout, offset: number, height: number, overscan = OVERSCAN) {
   if (!layout.count || !height) return [];
   const top = clamp(layout, offset, height);
   const first = firstVisible(layout, top);
   let end = first;
   while (end < layout.count && layout.start(end) < top + height) end++;
   const keys: string[] = [];
-  const limit = Math.min(end + OVERSCAN, layout.count);
-  for (let i = Math.max(0, first - OVERSCAN); i < limit; i++) keys.push(layout.keyAt(i));
+  const limit = Math.min(end + overscan, layout.count);
+  for (let i = Math.max(0, first - overscan); i < limit; i++) keys.push(layout.keyAt(i));
   return keys;
 }
 
 export function listViewport(layout: () => ListLayout) {
   const [offset, setOffset] = createSignal(0);
   const [height, setHeight] = createSignal(0);
+  // Avoid constructing a full scroll buffer of complex cards on every
+  // filter switch. Grow it with the first scroll, in the same commit.
+  const [overscan, setOverscan] = createSignal(INITIAL_OVERSCAN);
   let element: HTMLElement | undefined;
   function ref(el: HTMLElement) {
     element = el;
-    const scrolled = () => setOffset(el.scrollTop);
-    const resize = () => batch(() => { setHeight(el.clientHeight); scrolled(); });
+    const scrolled = () => batch(() => { setOverscan(OVERSCAN); setOffset(el.scrollTop); });
+    const resize = () => batch(() => { setHeight(el.clientHeight); setOffset(el.scrollTop); });
     const observer = new ResizeObserver(resize);
     observer.observe(el);
     el.addEventListener("scroll", scrolled, { passive: true });
@@ -71,6 +75,6 @@ export function listViewport(layout: () => ListLayout) {
       : start < top ? start : end > top + size ? end - size : top;
     scrollToOffset(clamp(rows, target, size));
   }
-  return { ref, element: () => element, keys: (rows: ListLayout) => visibleKeys(rows, offset(), height()),
-    predict: setOffset, scrollToOffset, scrollToIndex };
+  return { ref, element: () => element, keys: (rows: ListLayout) => visibleKeys(rows, offset(), height(), overscan()),
+    resetBuffer: () => setOverscan(INITIAL_OVERSCAN), predict: setOffset, scrollToOffset, scrollToIndex };
 }

@@ -582,20 +582,14 @@ fn saved_row(record: &Value, shared: &Shared<'_>, counts: bool) -> Value {
     let name = string(record, "name");
     let parts: Vec<_> = name.splitn(3, '/').collect();
     let mut row = json!({"name":name,"cmd":record["agent"],"project":parts.get(1),"tag":parts.get(2),"attached":0,"clients":[],"created":record["created"],"state":if record["paused"]==true {"paused"}else{"stopped"},"resumable":true});
-    if counts {
-        row.as_object_mut().unwrap().extend(
-            journal::normalized_activity(record, false)
-                .as_object()
-                .unwrap()
-                .clone(),
-        );
+    let summary = if counts {
+        journal::normalized_activity(record, false)
     } else {
-        row.as_object_mut().unwrap().extend(
-            journal::listing_summary(record, false, None, shared.replies)
-                .as_object()
-                .unwrap()
-                .clone(),
-        );
+        journal::listing_summary(record, false, None, shared.replies)
+    };
+    let Value::Object(fields) = summary else { unreachable!("listing summary is an object") };
+    row.as_object_mut().unwrap().extend(fields);
+    if !counts {
         read_marks::enrich_listing(
             &mut row,
             shared.marks,
@@ -841,7 +835,7 @@ pub(in crate::state) fn merge(
                     }
                     continue;
                 }
-                let mut record = seed["record"].clone();
+                let mut record = std::borrow::Cow::Borrowed(&seed["record"]);
                 let witness = if let Some(reader) = reader {
                     let stamp = seed["native_stamp"].as_str().ok_or_else(|| {
                         anyhow::anyhow!(source!("Missing public native version"))
@@ -854,7 +848,7 @@ pub(in crate::state) fn merge(
                         match selected_record_at(&root, source, seed, (&mut canonical_bytes, &mut canonical_files), overlay_files, until, allow_newer)
                         {
                             Ok((current, stamp)) => {
-                                record = current;
+                                record = std::borrow::Cow::Owned(current);
                                 Some(witnesses.push(source, &stamp, Some(&seed["record"]), witness_limit)?)
                             }
                             Err(error) => {
@@ -867,11 +861,11 @@ pub(in crate::state) fn merge(
                     None
                 };
                 if source.starts_with("dsh/") {
-                    deepseek.push(record);
+                    deepseek.push(record.into_owned());
                     continue;
                 }
                 if source.starts_with("opencode/") {
-                    opencode.push(record);
+                    opencode.push(record.into_owned());
                     continue;
                 }
                 if record["backend"] == "agy" {
@@ -912,7 +906,7 @@ pub(in crate::state) fn merge(
                                     until,
                                     allow_newer,
                                 )?;
-                                record = current;
+                                record = std::borrow::Cow::Owned(current);
                                 witnesses.canonical(witness.unwrap(), stamp, &seed["record"], witness_limit)?;
                                 if !matches(&record, panes_of(&snapshot, &record)) {
                                     return Err(OverlaySourceChanged.into());
@@ -934,15 +928,15 @@ pub(in crate::state) fn merge(
                                 observe_until(until, || {
                                     checked(live_display_row(
                                         &mut row,
-                                        record,
+                                        record.into_owned(),
                                         &shared,
                                         &mut process_work,
                                     ))
                                 })?;
                             } else if query.counts {
-                                checked(count_live_row(&mut row, record))?;
+                                checked(count_live_row(&mut row, record.into_owned()))?;
                             } else {
-                                checked(live_row(&mut row, record, &shared, &mut process_work))?;
+                                checked(live_row(&mut row, record.into_owned(), &shared, &mut process_work))?;
                             }
                             push_row(&mut rows, &mut counts, query, row);
                             Ok(())
@@ -973,7 +967,7 @@ pub(in crate::state) fn merge(
                         allow_newer,
                     ) {
                         Ok((current, stamp)) => {
-                            record = current;
+                            record = std::borrow::Cow::Owned(current);
                             witnesses.canonical(witness.unwrap(), stamp, &seed["record"], witness_limit)?;
                         }
                         Err(error) => {

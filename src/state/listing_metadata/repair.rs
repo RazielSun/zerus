@@ -363,6 +363,7 @@ enum Observation {
     Known {
         seed: Option<String>,
         stamp: Option<String>,
+        shadow: bool,
     },
     Later,
 }
@@ -407,7 +408,7 @@ fn current_route(
 }
 fn observe(store: &Store, key: &Key, stats: &mut Stats) -> anyhow::Result<Observation> {
     key.validate()?;
-    let mut parent = checked(Directory::open(&store.root.path))?;
+    let mut parent = checked(Directory::open_listing(&store.root.path))?;
     let relative = Path::new(&key.0);
     for part in relative.parent().unwrap().components() {
         let name = part.as_os_str().to_str().unwrap();
@@ -417,6 +418,7 @@ fn observe(store: &Store, key: &Key, stats: &mut Stats) -> anyhow::Result<Observ
                 return Ok(Observation::Known {
                     seed: None,
                     stamp: None,
+                    shadow: false,
                 });
             }
             Err(e) => return Err(e.into()),
@@ -431,10 +433,11 @@ fn observe(store: &Store, key: &Key, stats: &mut Stats) -> anyhow::Result<Observ
     let mut file = match crate::platform::no_follow(fs::OpenOptions::new().read(true)).open(&path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            checked(parent.verify())?;
+            checked(parent.verify_listing())?;
             return Ok(Observation::Known {
                 seed: None,
                 stamp: None,
+                shadow: false,
             });
         }
         Err(e) => return Err(e.into()),
@@ -452,7 +455,7 @@ fn observe(store: &Store, key: &Key, stats: &mut Stats) -> anyhow::Result<Observ
         } else if !current_route(store, key, &projected["record"], stats)? {
             return Ok(Observation::Later);
         }
-        checked(parent.verify())?;
+        checked(parent.verify_listing())?;
         let current = crate::platform::no_follow(fs::OpenOptions::new().read(true)).open(&path)?;
         anyhow::ensure!(
             store::version(&current)? == stamp,
@@ -461,6 +464,7 @@ fn observe(store: &Store, key: &Key, stats: &mut Stats) -> anyhow::Result<Observ
         return Ok(Observation::Known {
             seed: Some(seed),
             stamp: Some(stamp),
+            shadow: projected["record"]["rename_shadow"] == true,
         });
     }
     let length = file.metadata()?.len();
@@ -471,7 +475,7 @@ fn observe(store: &Store, key: &Key, stats: &mut Stats) -> anyhow::Result<Observ
     if length as usize > STEP_BYTES - stats.bytes {
         return Ok(Observation::Later);
     }
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(length as usize);
     let read = Read::by_ref(&mut file).take(length).read_to_end(&mut bytes);
     stats.bytes += bytes.len();
     read?;
@@ -479,7 +483,7 @@ fn observe(store: &Store, key: &Key, stats: &mut Stats) -> anyhow::Result<Observ
         bytes.len() as u64 == length && store::version(&file)? == stamp,
         "Display source changed during bounded read"
     );
-    checked(parent.verify())?;
+    checked(parent.verify_listing())?;
     let current = crate::platform::no_follow(fs::OpenOptions::new().read(true)).open(&path)?;
     anyhow::ensure!(
         store::version(&current)? == stamp,
@@ -489,7 +493,7 @@ fn observe(store: &Store, key: &Key, stats: &mut Stats) -> anyhow::Result<Observ
         Ok(value) => value,
         Err(error) if damage::malformed(&error) => {
             damage::legacy_route_absent(&store.root, key)?;
-            return Ok(Observation::Known { seed: Some(damage::encode(key)?), stamp: Some(stamp) });
+            return Ok(Observation::Known { seed: Some(damage::encode(key)?), stamp: Some(stamp), shadow: false });
         }
         Err(error) => return Err(error.into()),
     };
@@ -500,12 +504,13 @@ fn observe(store: &Store, key: &Key, stats: &mut Stats) -> anyhow::Result<Observ
     Ok(Observation::Known {
         seed: Some(seed),
         stamp: Some(stamp),
+        shadow: value["rename_shadow"] == true,
     })
 }
 fn project(store: &Store, s: &mut Scan, key: &Key, stats: &mut Stats) -> anyhow::Result<bool> {
     match observe(store, key, stats) {
         Ok(Observation::Later) => return Ok(false),
-        Ok(Observation::Known { seed, stamp }) => {
+        Ok(Observation::Known { seed, stamp, shadow }) => {
             let size = seed.as_ref().map_or(0, String::len);
             if size > (512 << 10) - stats.seed_bytes {
                 return Ok(false);
@@ -520,13 +525,11 @@ fn project(store: &Store, s: &mut Scan, key: &Key, stats: &mut Stats) -> anyhow:
                  revision=excluded.revision,tombstone=excluded.tombstone,issue=NULL",
             )?.execute(params![key.0, seed, stamp, i64::from(stamp.is_none())])?;
             store.db.prepare_cached("DELETE FROM intents WHERE source=?1")?.execute([&key.0])?;
-            let value = seed.as_deref().map(serde_json::from_str::<Value>).transpose()?;
-            let shadow = value.as_ref().is_some_and(|value| value["record"]["rename_shadow"] == true);
             #[cfg(target_os = "linux")]
             Store::record_change(
                 &store.db, key, seed.as_deref(), stamp.as_deref(), stamp.is_none() || shadow,
             )?;
-            if let Some(seed) = seed.filter(|_| !shadow || value.as_ref().is_some_and(|v| v.get("damaged").is_some())) {
+            if let Some(seed) = seed.filter(|_| !shadow) {
                 store.db.prepare_cached(
                     "INSERT OR REPLACE INTO snapshots(generation,source,seed,stamp) VALUES(?1,?2,?3,?4)",
                 )?.execute(params![s.generation, key.0, seed, stamp])?;
@@ -744,7 +747,7 @@ fn try_point(
             params![cut.generation, key.0, revision],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).optional()? else { return Ok(false) };
-        let Ok(Observation::Known { seed: Some(seed), stamp: Some(stamp) }) = observe(store, key, stats) else {
+        let Ok(Observation::Known { seed: Some(seed), stamp: Some(stamp), .. }) = observe(store, key, stats) else {
             return Ok(false);
         };
         if stamp == old_stamp || !saved_prompt_change(key, &old_seed, &seed).unwrap_or(false) {

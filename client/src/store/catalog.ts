@@ -1,4 +1,4 @@
-import { batch, createMemo, createSignal } from "solid-js";
+import { batch, createMemo, createSignal, untrack } from "solid-js";
 import { applyMachines } from "./machines";
 import { createStore, produce, reconcile, unwrap } from "solid-js/store";
 import type { Batch, ComputerId, RowOut, ViewRow } from "../types";
@@ -332,6 +332,7 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
   // A row keyed by session ID also counts a draft still under its name key,
   // which moves to the ID key when its composer opens.
   const drafted = (row: Pick<Session, "computer" | "catalogKey" | "name" | "sessionId">) => {
+    if (!drafts.size) return false;
     const ref = { computer: row.computer, key: row.catalogKey, name: row.name, archive_id: null, session_id: row.sessionId ?? null };
     return [draftKey(ref), nameDraftKey(ref)].some((owner) => drafts.has(owner) || childDraftParents.has(owner));
   };
@@ -451,20 +452,23 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
       const upserted: Session[] = [];
       const resumed = new Map<string, string>();
       for (const r of b.replaces) {
-        const keep = new Set<string>();
-        const successors = new Map<string, Session | null>();
+        // No previous rows on first load, so no selection to transfer.
+        const order = unwrap(catalog.order);
+        const keep = order.length ? new Set<string>() : undefined;
+        const successors = order.length ? new Map<string, Session | null>() : undefined;
         for (const row of r.rows) {
           const id = rowId(r.computer, row.key);
-          keep.add(id);
+          keep?.add(id);
           const next = toSession(r.computer, row.key, row.row, marks);
           put(id, next, fresh, false);
           upserted.push(next);
-          if (next.runId && next.conversationId && !next.archiveId && next.state !== "archived") {
+          if (successors && next.runId && next.conversationId && !next.archiveId && next.state !== "archived") {
             const identity = JSON.stringify([next.name, next.conversationId]);
             successors.set(identity, successors.has(identity) ? null : next);
           }
         }
-        for (const id of catalog.order) if (computerOf(id) === r.computer && !keep.has(id)) {
+        if (!keep || !successors) continue;
+        for (const id of order) if (computerOf(id) === r.computer && !keep.has(id)) {
           gone.add(id);
           const previous = catalog.rows[id];
           // Coalescing into a full catalog loses the explicit removal reason.
@@ -620,8 +624,12 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
 /** The app's catalog. Tests build their own with `createCatalog`. */
 export const { catalog, activityTarget, revision, applyBatch, onReplaced, setDraftKeys, hasDraftKey, plainRows, plainComputers, sessionRowId, gitInterests } = createCatalog(appMarks, applyMachines);
 
-/** Rows in display order. */
-export const orderedRows = createMemo(() => catalog.order.map((id) => catalog.rows[id]).filter(Boolean));
+// Membership changes replace order. Existing rows reconcile in place, so
+// consumers still get reactive rows without a signal per array slot and id.
+export const orderedRows = createMemo(() => {
+  const order = unwrap(catalog.order);
+  return untrack(() => order.map((id) => catalog.rows[id]).filter(Boolean));
+});
 
 /** A computer whose stream is down shows its rows as last known. */
 export function computerOffline(computer: ComputerId): boolean {

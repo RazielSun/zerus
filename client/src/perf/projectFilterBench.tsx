@@ -57,6 +57,7 @@ async function run() {
     return { mounted: mounted.length, visible: visible.length };
   }
   const viewport = check(panel, size);
+  if (viewport.mounted !== viewport.visible + 2) throw new Error("Initial viewport built extra rows");
   const before = listRows();
   for (let i = 0; i < changes; i++) {
     measure("unchanged", () => apply({ upserts: [row(i)] }));
@@ -65,12 +66,18 @@ async function run() {
   if (listRows() !== before || shownSummary().working !== changes) throw new Error("Status update rebuilt or lost rows");
 
   for (let i = 0; i < 20; i++) {
+    const filterStart = performance.now();
     measure("filter", () => setProjectFilter(["p" + i]));
-    await settle();
+    await frame();
+    record("filterFirstFrame", filterStart);
+    await frame();
+    record("filterFrames", filterStart);
     check(panel, size / projects);
     const start = performance.now();
     measure("clear", () => setProjectFilter([]));
-    await settle();
+    await frame();
+    record("clearFirstFrame", start);
+    await frame();
     record("clearFrames", start);
     check(panel, size);
   }
@@ -79,7 +86,8 @@ async function run() {
   // eligibility through scope changes. Keep this outside the timings above.
   panel.scrollTop = panel.scrollHeight;
   await settle();
-  check(panel, size);
+  const end = check(panel, size);
+  if (end.mounted !== end.visible + 6) throw new Error("Scrolling lost the row buffer");
   if (![...panel.querySelectorAll<HTMLElement>(".vrow")].some(el => el.dataset.key === listRows().at(-1)?.id)) {
     throw new Error("Last row did not mount");
   }
