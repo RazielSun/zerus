@@ -11,6 +11,7 @@ const calls = vi.hoisted(() => ({
   offer: vi.fn(), cancel: vi.fn(), end: vi.fn(), perform: vi.fn(), notify: vi.fn(), endAfter: vi.fn(), refresh: vi.fn((out: unknown) => out),
   children: { ending: [], staying: [] } as ChildOffer, asked: [] as string[],
 }));
+vi.mock("./SessionPicker", () => ({ SessionPicker: () => null }));
 vi.mock("../../bridge", () => ({ terminationCleanupOffer: calls.offer, terminationCleanupCancel: calls.cancel }));
 vi.mock("../../store/actions", () => ({
   clearNotice: vi.fn(),
