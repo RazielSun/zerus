@@ -2148,6 +2148,14 @@ pub(crate) fn dispatch_scoped(args: &[String], allow_local_namespace: bool) -> R
         }
         return archive_catalog::worker();
     }
+    if args.first().map(String::as_str) == Some("session-list-preview") {
+        if args.len() != 1 {
+            return Err("Unexpected session list preview arguments".into());
+        }
+        let names = listing_metadata::preview::names(&storage::root()).unwrap_or_default();
+        println!("{}", json!({"preview": names}));
+        return Ok(0);
+    }
     if args.first().map(String::as_str) == Some("listing-metadata-worker") {
         if args.len() != 1 {
             return Err("Unexpected listing metadata worker arguments".into());

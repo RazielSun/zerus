@@ -438,9 +438,13 @@ fn observe(store: &Store, key: &Key, stats: &mut Stats) -> anyhow::Result<Observ
         Err(e) => return Err(e.into()),
     };
     let stamp = store::version(&file)?;
-    let cached:Option<String>=store.db.query_row("SELECT CASE WHEN length(CAST(seed AS BLOB))<=262144 THEN seed ELSE NULL END FROM sources WHERE source=?1 AND stamp=?2 AND tombstone=0 AND issue IS NULL",params![key.0,stamp],|r|r.get(0)).optional()?.flatten();
-    if let Some(seed) = cached.filter(|seed| model::display_decode(key, seed).is_ok()) {
-        let projected = model::display_decode(key, &seed)?;
+    let cached: Option<String> = store.db.prepare_cached(
+        "SELECT CASE WHEN length(CAST(seed AS BLOB))<=262144 THEN seed ELSE NULL END
+         FROM sources WHERE source=?1 AND stamp=?2 AND tombstone=0 AND issue IS NULL",
+    )?.query_row(params![key.0, stamp], |r| r.get(0)).optional()?.flatten();
+    if let Some((seed, projected)) = cached.and_then(|seed| {
+        model::display_decode(key, &seed).ok().map(|value| (seed, value))
+    }) {
         if projected.get("damaged").is_some() {
             damage::legacy_route_absent(&store.root, key)?;
         } else if !current_route(store, key, &projected["record"], stats)? {
@@ -505,43 +509,28 @@ fn project(store: &Store, s: &mut Scan, key: &Key, stats: &mut Stats) -> anyhow:
                 return Ok(false);
             }
             stats.seed_bytes += size;
-            store
-                .db
-                .execute("UPDATE meta SET revision=revision+1 WHERE id=1", [])?;
-            store.db.execute("INSERT INTO sources(source,seed,stamp,revision,tombstone,issue) VALUES(?1,?2,?3,(SELECT revision FROM meta WHERE id=1),?4,NULL)
-                ON CONFLICT(source) DO UPDATE SET seed=excluded.seed,stamp=excluded.stamp,revision=excluded.revision,tombstone=excluded.tombstone,issue=NULL",params![key.0,seed,stamp,i64::from(stamp.is_none())])?;
-            store
-                .db
-                .execute("DELETE FROM intents WHERE source=?1", [&key.0])?;
+            store.db.prepare_cached("UPDATE meta SET revision=revision+1 WHERE id=1")?
+                .execute([])?;
+            store.db.prepare_cached(
+                "INSERT INTO sources(source,seed,stamp,revision,tombstone,issue)
+                 VALUES(?1,?2,?3,(SELECT revision FROM meta WHERE id=1),?4,NULL)
+                 ON CONFLICT(source) DO UPDATE SET seed=excluded.seed,stamp=excluded.stamp,
+                 revision=excluded.revision,tombstone=excluded.tombstone,issue=NULL",
+            )?.execute(params![key.0, seed, stamp, i64::from(stamp.is_none())])?;
+            store.db.prepare_cached("DELETE FROM intents WHERE source=?1")?.execute([&key.0])?;
+            let value = seed.as_deref().map(serde_json::from_str::<Value>).transpose()?;
+            let shadow = value.as_ref().is_some_and(|value| value["record"]["rename_shadow"] == true);
             #[cfg(target_os = "linux")]
-            {
-                let shadow = seed.as_deref().map(serde_json::from_str::<Value>).transpose()?;
-                Store::record_change(
-                    &store.db,
-                    key,
-                    seed.as_deref(),
-                    stamp.as_deref(),
-                    stamp.is_none() || shadow.as_ref().is_some_and(|value| value["record"]["rename_shadow"] == true),
-                )?;
-            }
-            if let Some(seed) = seed {
-                let value: Value = serde_json::from_str(&seed)?;
-                if value.get("damaged").is_some() || value["record"]["rename_shadow"] != true {
-                    store.db.execute(
-                        "INSERT OR REPLACE INTO snapshots(generation,source,seed,stamp) VALUES(?1,?2,?3,?4)",
-                        params![s.generation, key.0, seed, stamp],
-                    )?;
-                } else {
-                    store.db.execute(
-                        "DELETE FROM snapshots WHERE generation=?1 AND source=?2",
-                        params![s.generation, key.0],
-                    )?;
-                }
+            Store::record_change(
+                &store.db, key, seed.as_deref(), stamp.as_deref(), stamp.is_none() || shadow,
+            )?;
+            if let Some(seed) = seed.filter(|_| !shadow || value.as_ref().is_some_and(|v| v.get("damaged").is_some())) {
+                store.db.prepare_cached(
+                    "INSERT OR REPLACE INTO snapshots(generation,source,seed,stamp) VALUES(?1,?2,?3,?4)",
+                )?.execute(params![s.generation, key.0, seed, stamp])?;
             } else {
-                store.db.execute(
-                    "DELETE FROM snapshots WHERE generation=?1 AND source=?2",
-                    params![s.generation, key.0],
-                )?;
+                store.db.prepare_cached("DELETE FROM snapshots WHERE generation=?1 AND source=?2")?
+                    .execute(params![s.generation, key.0])?;
             }
         }
         Err(error) => {
@@ -1142,7 +1131,8 @@ impl Background {
                                     s.problems += 1;
                                 }
                                 if let Some(key) = Key::at(&store.root.path, &entry.path()) {
-                                    store.db.execute("INSERT OR IGNORE INTO queue(generation,source) VALUES(?1,?2)",params![s.generation,key.0])?;
+                                    store.db.prepare_cached("INSERT OR IGNORE INTO queue(generation,source) VALUES(?1,?2)")?
+                                        .execute(params![s.generation, key.0])?;
                                 }
                             }
                             Some(Err(e)) => return Err(e.into()),
@@ -1196,7 +1186,9 @@ impl Background {
                                 break;
                             }
                             if s.phase == 3 {
-                                let visited:bool=store.db.query_row("SELECT EXISTS(SELECT 1 FROM queue WHERE generation=?1 AND source=?2)",params![s.generation,name],|r|r.get(0))?;
+                                let visited: bool = store.db.prepare_cached(
+                                    "SELECT EXISTS(SELECT 1 FROM queue WHERE generation=?1 AND source=?2)",
+                                )?.query_row(params![s.generation, name], |r| r.get(0))?;
                                 if visited {
                                     s.after = name;
                                     stats.entries += 1;

@@ -37,8 +37,8 @@ const PULSE: Duration = Duration::from_millis(250);
 /// A listing or a row refresh waits this long after a change, so a burst
 /// derives once.
 const DEBOUNCE: Duration = Duration::from_millis(150);
-/// Listings, and row refreshes, start at least this far apart, and at least
-/// four times the previous one's duration apart.
+/// Minimum spacing for listing and row refresh starts. Normally both
+/// also wait four times the cost of the previous read.
 const LISTING_GAP: Duration = Duration::from_millis(500);
 /// What no file shows is probed this often: a session that starts, ends, is
 /// killed, renamed, attached or detached, an exited agent process, ended
@@ -404,6 +404,39 @@ struct ListingCounters {
     coalesced: BTreeMap<&'static str, u64>,
 }
 
+/// Permit one prompt recovery from a slow indexed walk. Charge it on
+/// actual dispatch, never on a coalesced request. Sustained invalidations
+/// stay paced until a full extra quiet interval has elapsed.
+#[derive(Default)]
+struct ListingPace {
+    cost: Duration,
+    spent: bool,
+}
+
+impl ListingPace {
+    fn interval(&self) -> Duration {
+        LISTING_GAP.max(self.cost * 4)
+    }
+
+    fn due(&self, started: Instant, at: Instant, indexed: bool, cause: &str) -> Instant {
+        let urgent = indexed && !self.spent && self.cost >= Duration::from_secs(1)
+            && matches!(cause, "global_inputs" | "point_interval" | "point_slot" | "point_pending"
+                | "revision_tombstone" | "revision_gap" | "row_refresh_unavailable"
+                | "publication_pending");
+        let gap = if urgent { LISTING_GAP } else { self.interval() };
+        at.max(started + gap)
+    }
+
+    fn dispatch(&mut self, previous: Instant, now: Instant) {
+        let gap = self.interval();
+        if now < previous + gap {
+            self.spent = true;
+        } else if now >= previous + gap * 2 {
+            self.spent = false;
+        }
+    }
+}
+
 struct Listing {
     rows: Vec<(String, Value)>,
     packed: Vec<Option<Packed>>,
@@ -553,7 +586,7 @@ struct Watch<'a> {
     by_name: BTreeMap<String, Vec<usize>>,
     parents: bool,
     listed_at: Option<Instant>,
-    listing_cost: Duration,
+    listing_pace: ListingPace,
     full_emit_pending: bool,
     full_observed_at: Option<Instant>,
     listing_counters: Option<ListingCounters>,
@@ -641,7 +674,7 @@ impl<'a> Watch<'a> {
             by_name: BTreeMap::new(),
             parents: false,
             listed_at: None,
-            listing_cost: Duration::ZERO,
+            listing_pace: ListingPace::default(),
             full_emit_pending: false,
             full_observed_at: None,
             listing_counters: std::env::var_os("ZERUS_WATCH_PROFILE")
@@ -743,8 +776,9 @@ impl<'a> Watch<'a> {
             let count = counts.entry(cause).or_default();
             *count = count.saturating_add(1);
         }
-        let gap = LISTING_GAP.max(self.listing_cost * 4);
-        let due = self.listed_at.map_or(at, |started| at.max(started + gap));
+        let due = self.listed_at.map_or(at, |started| {
+            self.listing_pace.due(started, at, self.indexed, cause)
+        });
         self.listing_due = Some(self.listing_due.map_or(due, |current| current.min(due)));
     }
 
@@ -762,6 +796,9 @@ impl<'a> Watch<'a> {
         }
         self.revision_retry = None;
         self.listing_due = None;
+        if let Some(previous) = self.listed_at {
+            self.listing_pace.dispatch(previous, now);
+        }
         self.listed_at = Some(now);
         // The listing covers every row refresh and probe asked for so far.
         self.probed_at = Some(now);
@@ -821,7 +858,7 @@ impl<'a> Watch<'a> {
                     || crate::state::WatchIndexDisabled::observed(&self.root)
             ) => {
                 // Disable can arrive during the bounded canonical writer wait.
-                self.listing_cost = now.elapsed();
+                self.listing_pace.cost = now.elapsed();
                 self.update_mode(now);
                 self.schedule(now + DEBOUNCE, "index_disabled");
                 return;
@@ -835,7 +872,7 @@ impl<'a> Watch<'a> {
                 if let Some(counters) = &mut self.listing_counters {
                     counters.publication_retries = counters.publication_retries.saturating_add(1);
                 }
-                self.listing_cost = now.elapsed();
+                self.listing_pace.cost = now.elapsed();
                 self.schedule(now + DEBOUNCE, "publication_pending");
                 return;
             }
@@ -844,7 +881,7 @@ impl<'a> Watch<'a> {
                 self.out.failure("listing_failed", &message, Some(topic::CATALOG), None);
             }
         }
-        self.listing_cost = now.elapsed();
+        self.listing_pace.cost = now.elapsed();
         self.full_observed_at = Some(Instant::now());
     }
 
@@ -2496,6 +2533,31 @@ fn initial_process_subscription(processes: &mut processes::Processes, key: &str,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slow_indexed_walk_allows_one_urgent_retry_then_requires_quiet() {
+        let mut pace = ListingPace { cost: Duration::from_secs(30), spent: false };
+        let start = Instant::now();
+        let change = start + pace.cost + DEBOUNCE;
+        let normal = start + pace.interval();
+        assert_eq!(pace.due(start, change, true, "safety_interval"), normal);
+        assert_eq!(pace.due(start, change, false, "global_inputs"), normal);
+        assert_eq!(pace.due(start, change, true, "point_interval"), change);
+        assert_eq!(pace.due(start, change, true, "publication_pending"), change);
+        pace.dispatch(start, change);
+        let mut prev = change;
+        for _ in 0..10 {
+            let at = pace.due(prev, prev + pace.cost, true, "global_inputs");
+            assert_eq!(at, prev + pace.interval());
+            pace.dispatch(prev, at);
+            prev = at;
+        }
+        let next = prev + pace.interval() * 2;
+        pace.dispatch(prev, next);
+        assert_eq!(pace.due(next, next + pace.cost, true, "point_slot"), next + pace.cost);
+        pace.cost = Duration::from_millis(300);
+        assert_eq!(pace.due(next, next + pace.cost, true, "point_slot"), next + pace.interval());
+    }
 
     #[test]
     fn a_first_process_subscription_and_reconnect_apply_the_interval() {

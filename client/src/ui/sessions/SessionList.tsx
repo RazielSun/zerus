@@ -3,7 +3,7 @@ import { sessionTitle } from "../../store/rename";
 import { TextInput } from "../lib/TextField";
 import { ListingIssues } from "./ListingIssues";
 import { steadyTitle } from "../lib/steady-title";
-import { advisorBinding, inspectSession, windowVisibility } from "../../bridge";
+import { advisorBinding, inspectSession, sessionListPreview, windowVisibility } from "../../bridge";
 import { openSession } from "../../store/desk";
 import { sessionTerminalEntry } from "../../store/sessionTerminal";
 import { groupOf } from "../../store/organization";
@@ -18,6 +18,7 @@ import { parentBadgeText,
   emphasis, childStatus, captionText, openCodeAvailabilityCaption, refusalCaption, gitTooltip, paletteIndex, folderOf, ProviderGlyph,
 } from "./SessionCard";
 import { agentKind, catalog, computerConnected, computerFresh, computerOffline, sessionRowId } from "../../store/catalog";
+import { desktopService } from "../../store/desktopService";
 import { servicePausedEmpty } from "../components/DesktopServiceStatus";
 import { CleanupReviewButton } from "../screens/CleanupChip";
 import { visibleUnreadReply } from "../../store/attention";
@@ -1128,7 +1129,26 @@ function NoMatches() {
  * a passive service shows no skeletons, since nothing is loading until Resume. */
 function ListPlaceholder() {
   const computers = () => Object.values(catalog.computers);
-  const waiting = () => !computers().length || computers().some((c) => c.status === "probing");
+  const localLoading = createMemo(() => desktopService.enabled()
+    ? desktopService.ready("fleet") && desktopService.localCatalogDelayed()
+    : catalog.computers[""]?.status === "probing");
+  const waiting = () => localLoading() || !computers().length || computers().some((c) => c.status === "probing");
+  const unfiltered = createMemo(() => stateFilter() === "all" && !search().trim()
+    && !machineFilter().length && !projectFilter().length && !accountFilterSet().size && !folderFilter());
+  const [preview, setPreview] = createSignal<string[]>([]);
+  // Avoid starting a child on a warm load. The only possible consumer is
+  // this placeholder, which is disposed even for the first remote row.
+  createEffect(on(localLoading, (loading) => {
+    setPreview([]);
+    if (!loading) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      if (unfiltered()) void sessionListPreview().then((names) => {
+        if (active) setPreview(names);
+      });
+    }, 250);
+    onCleanup(() => { active = false; clearTimeout(timer); });
+  }));
   const unsupported = () => computers().length > 0 && computers().every((c) => c.status === "unsupported");
   return (
     <Show when={!servicePausedEmpty()} fallback={
@@ -1138,11 +1158,16 @@ function ListPlaceholder() {
       </div>
     }>
     <Show when={!waiting()} fallback={
-      <div>
-        <For each={[0, 1, 2, 3, 4]}>
-          {() => (
+      <div aria-busy="true">
+        <Show when={unfiltered() && preview().length}>
+          <div class="sp-reveal-notice">{tr("Loading sessions… Preview of names on this computer")}</div>
+        </Show>
+        <For each={unfiltered() && preview().length ? preview() : ["", "", "", "", ""]}>
+          {(name) => (
             <div class="skel-card">
-              <div class="skeleton" style={{ width: "55%", height: "14px" }} />
+              <Show when={name} fallback={<div class="skeleton" style={{ width: "55%", height: "14px" }} />}>
+                <bdi class="ell sp-preview-name">{name}</bdi>
+              </Show>
               <div class="skeleton" style={{ width: "80%", height: "10px" }} />
               <div class="skeleton" style={{ width: "70%", height: "11px" }} />
               <div class="skeleton" style={{ width: "35%", height: "9px" }} />

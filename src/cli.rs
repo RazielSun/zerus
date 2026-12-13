@@ -3221,10 +3221,6 @@ fn local_json_archives_attempt(
         }
         return Ok(raw);
     }
-    let mut projects = serde_json::Map::new();
-    for project in config.projects()? {
-        projects.insert(project.name, json!(project.dir));
-    }
     // Before the terminal lists: a launch's session that this listing does not
     // show existed before it began and has ended.
     let launches = watch_terminal.is_none().then(state::launches::Evidence::read);
@@ -3241,6 +3237,20 @@ fn local_json_archives_attempt(
         for (rank, row) in sessions.iter_mut().enumerate() {
             row[WATCH_TERMINAL_RANK] = json!(rank);
         }
+    }
+    // Only the first internal Watch page supplies metadata. Every later
+    // page still resolves terminal claims and verifies its own rows, but
+    // rebuilding the project map, metrics and archive revision for each
+    // continuation would multiply that work by the number of pages.
+    if let Some(query) = ordinary.filter(|q| q.watch.is_some() && q.cursor.is_some()) {
+        let ids = state::listed_ids(listing);
+        let mut raw = json!({});
+        raw["sessions"] = Value::Array(sessions);
+        return state::merge_ordinary_listing(raw, &ids, archives, query, until, replies);
+    }
+    let mut projects = serde_json::Map::new();
+    for project in config.projects()? {
+        projects.insert(project.name, json!(project.dir));
     }
     let mut raw = json!({"host":config.host(),"ok":true,"hgs_version":env!("CARGO_PKG_VERSION"),"projects":projects,"sessions":sessions,"peers":config.peers,"metrics":crate::metrics::snapshot(&config.state)});
     // Phone alerts wait while the owner is active here; see src/presence.rs.

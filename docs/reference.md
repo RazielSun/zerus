@@ -10847,9 +10847,13 @@ derives only that session's row again, through the steps and under the lock of
 the listing. Where parent links exist, their states are checked against the
 whole roster so a derived child never reads its listed parent as missing and a parent's
 change reaches its children at once (zerus-sa9qn.16). Any other change lists
-all rows again. Both wait 150 ms after a
-change and start at most every 500 ms and at most once per four durations of
-the previous one. Every 5 s the stream probes what no file shows: tmux sessions
+all rows again. Watch debounces changes for 150 ms and leaves at least
+500 ms between starts of the same kind. Normally the interval is at least
+four times the previous duration. After an indexed walk of at least one
+second, an invalidated roster or publication race can use one early full
+retry. The next early retry requires a start after two normal intervals.
+Periodic checks and partial refreshes keep their regular spacing.
+Every 5 s the stream probes what no file shows: tmux sessions
 that start, end, are renamed, attached or detached, exited agent processes,
 ended background work, sessions that have not reported a hook event yet and the
 DeepSeek and OpenCode hosts. The five-second check includes terminal choosers
@@ -10858,6 +10862,15 @@ identifies saved rows and all remaining terminals are uniquely tracked (up to
 128), only those terminals need this refresh. A change in terminal structure,
 ambiguous identity or an incomplete derivation requires a full listing. The
 periodic full check for such indexed catalogs runs every five minutes.
+
+While the first local catalog is loading, the unfiltered desktop Sessions
+view can show up to eight local names as noninteractive placeholders.
+The window asks once after 250 ms, skips replay and inactive sources, and
+discards the preview when rows arrive or loading ends. A private read
+samples at most 128 directory entries and 16 private binding files of at
+most 512 KiB each with a 150 ms work budget and a one-second child timeout.
+The names do not establish status, identity, counts, selection or absence.
+They may differ from the final ordering.
 
 Watch runs one catalog job at a time. Full listings, terminal probes and
 live row reads run on a worker while the stream handles controls and other

@@ -1240,6 +1240,7 @@
   "Live sessions shown (%1)": "Сессии, работающие по данным списка (%1)",
   "Live video preview": "Предпросмотр видео",
   "Load more": "Загрузить ещё",
+  "Loading sessions… Preview of names on this computer": "Загружаем сессии… Пока видны только имена с этого компьютера",
   "Loading tasks…": "Загрузка задач…",
   "Local Git refs": "Локальные ссылки Git",
   "Local copy moved aside. The next received copy can be accepted.": "Локальная копия отложена. Следующая полученная копия может быть принята.",

@@ -1324,3 +1324,44 @@ fn unsupported_display_inputs_still_reserve_an_unknown_change_before_canonical_i
     drop(store);
     assert!(!repair_to_end(root.path()).complete);
 }
+
+#[test]
+#[cfg(unix)]
+fn loading_preview_is_bounded_and_exposes_only_verified_names() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let original = path(dir);
+    let mut value = record();
+    let save = |value: &Value| storage::atomic(&original, &value.to_string()).unwrap();
+    save(&value);
+    assert_eq!(preview::names(dir).unwrap(), ["codex/example/one"]);
+    assert!(!dir.join("listing-metadata").exists());
+    value["rename_shadow"] = json!(true);
+    save(&value);
+    assert!(preview::names(dir).unwrap().is_empty());
+    value["rename_shadow"] = json!(false);
+    value["name"] = json!("codex/example/wrong");
+    save(&value);
+    assert!(preview::names(dir).unwrap().is_empty());
+    value = record();
+    value["prompt"] = json!("x".repeat(512 << 10));
+    save(&value);
+    assert!(preview::names(dir).unwrap().is_empty());
+    fs::remove_file(&original).unwrap();
+    let other = dir.join("other");
+    storage::atomic(&other, &record().to_string()).unwrap();
+    symlink(other, &original).unwrap();
+    assert!(preview::names(dir).unwrap().is_empty());
+    for i in 0..24 {
+        let name = format!("codex/example/{i}");
+        let mut saved = record();
+        saved["name"] = json!(name);
+        let path = dir.join(format!("{}.json", storage::label_key(&name)));
+        storage::atomic(&path, &saved.to_string()).unwrap();
+    }
+    assert_eq!(preview::names(dir).unwrap().len(), 8);
+    fs::create_dir(dir.join("renames")).unwrap();
+    fs::write(dir.join("renames/busy.json"), b"{}").unwrap();
+    assert!(preview::names(dir).unwrap().is_empty());
+}
