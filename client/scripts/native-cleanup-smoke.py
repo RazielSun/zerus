@@ -41,16 +41,18 @@ if sys.flags.optimize:
 # test_native_cleanup_smoke.py pins each against its source in CI
 # (zerus-2ldeb.3), so a product change fails there instead of silently
 # breaking this manual walk.
-TERMINATE = 'Terminate session'
-REMOVE_FOLDER = 'Remove the working folder'
+# The fixture has a tracked conversation and another program using its folder.
+# Both menu and checkbox have distinct labels for the other cases.
+TERMINATE = 'Stop and archive'
+REMOVE_FOLDER = 'Stop programs using the folder'
 ONE_PROGRAM = '1 other program'
 PROGRAM_PID = 'PID '
 STOP_AND_REMOVE = 'Stop and remove folder'
 REVIEW_TITLE = 'Remove working folders'
 ANCHORS = (
     # (what the walk relies on, repository file, literal text that must appear there)
-    ('menu Terminate', 'client/src/ui/sessions/actions-ui.ts', 'trNoop("Terminate session…")'),
-    ('Remove working folder choice', 'client/src/ui/sessions/ActionDialogs.tsx', 'tr("Remove the working folder after stopping")'),
+    ('menu Terminate', 'client/src/ui/sessions/actions-ui.ts', 'label: archives ? trNoop("Stop and archive…")'),
+    ('Remove working folder choice', 'client/src/ui/sessions/ActionDialogs.tsx', 'programs().length ? tr("Stop programs using the folder and remove it")'),
     ('Stop and remove folder button', 'client/src/ui/sessions/ActionDialogs.tsx', 'tr("Stop and remove folder")'),
     ('one other program summary', 'client/src/ui/sessions/TerminationPrograms.tsx', 'tr("1 other program will be asked to stop. Save its work before continuing.")'),
     ('program PID line', 'client/src/ui/sessions/TerminationPrograms.tsx', 'tr("%1 (PID %2)"'),
