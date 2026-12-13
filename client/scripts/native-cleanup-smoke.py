@@ -64,6 +64,7 @@ ANCHORS = (
     ('hgs worktrees create', 'src/state/worktrees.rs', '"create" if super::worktree_requests::has_receipt_id'),
     ('hgs worktrees program-cleanup-status', 'src/state/worktrees.rs', 'action == Some("program-cleanup-status")'),
     ('hgs desktop ownership-status', 'src/desktop/mod.rs', '["ownership-status", "--json"]'),
+    ('archive metadata worker', 'src/state/mod.rs', 'Some("archive-catalog-worker")'),
     ('hgs desktop serve --background', 'src/desktop/mod.rs', 'args[6] == "--background"'),
     ('hgs inspect --after', 'src/state/mod.rs', '"--after" =>'),
     ('program-stop journal folder', 'src/state/worktree_programs/journal.rs', 'const DIRECTORY: &str = "worktree-program-stops";'),
@@ -608,6 +609,11 @@ time.sleep(400)
         dump(root / 'before-offer-census.json',census())
         outcomes={}
         for tag in ('clean','kept','unknown','changed'):
+            if outcomes:
+                # The previous archive can leave the private catalog cold.
+                # Finish metadata maintenance between independent cases, never
+                # while a stop or cleanup is pending. No action is retried.
+                call('__state', 'archive-catalog-worker')
             screen.wait(tag+'-row', lambda lines: any(re.fullmatch(tag+r'( Ready)?', line['text']) for line in lines))
             screen.row(tag);time.sleep(.25);screen.capture(tag+'-menu')
             screen.click(TERMINATE)
