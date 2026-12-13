@@ -450,6 +450,13 @@
   .cmp-elapsed { flex: none; margin-inline-start: 5px; padding-inline-end: 2px; color: var(--z-color-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
   .cmp-metrics { grid-column: 3; justify-self: end; display: flex; align-items: center; gap: 3px; }
   .cmp-metrics .tchip { white-space: nowrap; padding-inline: 6px; }
+  /* Center the grip when possible. Let recovery and usage borrow space
+     from the status before wrapping, leaving it at least a quarter. */
+  .cmp-status-row:has(.cmp-alert) { grid-template-columns: minmax(25%, 1fr) 44px minmax(calc(50% - 28px), auto); }
+  .cmp-metrics:has(.cmp-alert) { min-width: 0; max-width: 100%; justify-content: flex-end; flex-wrap: wrap; }
+  .cmp-alert > .tchip { max-width: 100%; height: auto; min-height: 24px; white-space: normal; overflow-wrap: anywhere; }
+  .composer.compact .cmp-metrics:has(.cmp-alert) .tchip { padding-inline: 4px; gap: 3px; }
+  .composer.stacked .cmp-metrics:has(.cmp-alert) { grid-column: 1 / -1; grid-row: 2; }
   .cmp-metrics .cache-chip.ok { background: var(--z-color-accent-bg); }
   .tchip:disabled { opacity: .45; cursor: default; }
   .tchip[hidden] { display: none; }

@@ -2251,20 +2251,24 @@ coverage and cursor contract. Discovery bytes also reduce the existing total
 history-read budget. This display-only scan never replaces a complete canonical
 inventory used for lifecycle, cleanup, caller proof or other authority decisions.
 
-**New reply** stays unread until its latest result is visible in an active window
-or an attached Terminal at the bottom. Background windows and old search results
-do not clear it. Read state is kept on the session's host: a reply or request
-read on any desktop or phone is read everywhere after the next poll and its
-notification is withdrawn; it survives rename and resume. Hosts with an older
-`hgs` keep read state on each device. Viewing never answers an approval. **Mark
-as read** clears the current reminder without answering the agent; **Mark needs
-attention** creates a local review reminder.
-Opening the conversation does not clear an explicit review reminder.
+**New reply** clears after about a second at the latest reply in Activity or
+at the bottom of the attached Terminal. The window must be active. Background
+windows and old search results do not clear it. The session's host keeps read
+state across renames and resumes. Reading a reply or request on any desktop
+or phone clears the notification everywhere after the next poll. Hosts with
+an older `hgs` keep read state on each device. Viewing never answers an approval.
+
+In the session menu, **Mark as read** clears the current reminder without
+answering the agent. **Mark needs attention** creates a local review reminder
+that stays until explicitly cleared.
 **Mark all as read** (right-click the Sessions icon in the rail, the icon beside
 Saved drafts, or the project and machine action menus) marks current replies on
 every machine as read, including hidden sessions. Sessions marked as needing
 attention keep their reply unread; pending approvals, questions and errors stay
 highlighted.
+
+Provider error details, recovery controls and account limit warnings appear
+beside cache and context usage above the message field.
 
 Ctrl/Command-click selects multiple sessions while preserving the open conversation
 and draft. Shift-click selects the visible range from the last selection anchor;

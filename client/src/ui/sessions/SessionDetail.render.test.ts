@@ -1066,6 +1066,33 @@ it("keeps live Activity concise until detailed output is enabled", async () => {
   expect(host.querySelector(".cmp-elapsed, .cmp-live-detail")).toBeNull();
 });
 
+it("keeps provider recovery beside usage and manual read actions out of the composer", async () => {
+  const row = { ...fixtureRow("Provider failure"), status: "error", phase: "error", caption: "Provider error", unread: true };
+  const view = { ...sessionComposer(row), available: true, unavailable_reason: "" };
+  vi.mocked(bridge.composerOpen).mockResolvedValue(view);
+  const key = (await open(row)).slice(1);
+  const publish = (rev: number, run_id: string) => activity.applyActivity([{
+    computer: "", key, kind: "state", payload: { rev, value: {
+      run_id, conversation_id: row.conversation_id, phase: "error",
+      provider_error: { error_kind: "quota", detail: "Example quota exceeded" },
+    } },
+  }]);
+  publish(2, row.run_id!);
+  const recovery = () => host.querySelector<HTMLButtonElement>('.cmp-metrics button[aria-label^="Provider error"]');
+  await vi.waitFor(() => expect(recovery()?.textContent).toBe("Details"));
+  expect(host.querySelector(".cmp-live-label")?.textContent).toBe("Provider error");
+  expect(host.querySelector('.composer [aria-label="Mark as read"], .cmp-toolbar .cmp-alert')).toBeNull();
+  recovery()!.click();
+  expect(host.querySelector(".recovery-detail")?.textContent).toBe("Example quota exceeded");
+  expect(host.querySelector(".recovery-actions")?.textContent).toContain("Refresh usage");
+  receive({ ...emptyBatch(), composer: { ...view, rev: 2, status_error: true, status: "Check draft" } });
+  expect(host.querySelector(".cmp-draft-notice")?.textContent).toBe("Check draft");
+  expect(recovery()?.textContent).toBe("Provider error");
+  publish(3, "different-run");
+  expect(recovery()).toBeNull();
+  expect(host.querySelector(".recovery-pop")).toBeNull();
+});
+
 it("keeps full cache and context controls independent and draft files outside the editor", async () => {
   const row = fixtureRow("Action bar");
   const view: ComposerView = {
