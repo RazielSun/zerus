@@ -99,16 +99,17 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 
-private val Mint = Color(0xFF67E8CB)
-private val Amber = Color(0xFFFFCB7D)
-private val Background = Color(0xFF101517)
-private val Surface = Color(0xFF1A2225)
-private val Muted = Color(0xFF9AACB2)
+private val Mint = Color(0xFF8BDFC0)
+private val Amber = Color(0xFFF6C77F)
+private val Background = Color(0xFF161B21)
+private val Surface = Color(0xFF1C2229)
+private val Muted = Color(0xFFABB9CA)
 /** Desktop's notice violet. */
-private val Notice = Color(0xFFC5A8F5)
+private val Notice = Color(0xFFCCB4FF)
 private val Scheme = darkColorScheme(primary = Mint, onPrimary = Background, secondary = Amber,
-    background = Background, surface = Surface, surfaceContainer = Surface, onSurface = Color(0xFFE9F0F2),
-    onSurfaceVariant = Muted, outline = Color(0xFF354449))
+    secondaryContainer = Color(0xFF26413A), onSecondaryContainer = Mint,
+    background = Background, surface = Surface, surfaceContainer = Surface, surfaceContainerLow = Surface, surfaceContainerHigh = Color(0xFF242D36), error = Color(0xFFFFA6AE), onSurface = Color(0xFFE9F0F2),
+    onSurfaceVariant = Muted, outline = Color(0xFF333C47))
 
 class MainActivity : ComponentActivity() {
     private val model: ZerusViewModel by viewModels()
@@ -220,7 +221,7 @@ class MainActivity : ComponentActivity() {
     var reviewOutgoing by remember { mutableStateOf<OutgoingMessage?>(null) }
     var discard by remember { mutableStateOf<Draft?>(null) }
     var stopRequest by remember { mutableStateOf<Pair<Session, Double>?>(null) }
-    val readingPositions = remember { mutableMapOf<String, ConversationAnchor>() }
+    val readingPositions = model.readingPositions
     var messageJump by remember { mutableStateOf<ConversationMessageJump?>(null) }
     if(pairing || disconnect != null || review != null || reviewOutgoing != null || discard != null || stopRequest != null) ObscureConversation()
     val live = LiveConnectionService.running
@@ -271,6 +272,27 @@ class MainActivity : ComponentActivity() {
     }
     BackHandler(model.selected != null || tab == 1 && model.selectedProject != null || tab == 0 && model.sessionProjectScope != null) { back() }
     val selected = model.selected
+    val window = androidx.compose.ui.platform.LocalConfiguration.current
+    val pane = catalogPaneWidth(window.screenWidthDp, window.fontScale)
+    val rail = pane > 0 || window.screenHeightDp < 480 && window.screenWidthDp > 520
+    val split = pane > 0 && tab == 0 && (model.demo || model.connections.isNotEmpty())
+    val shortEditor = window.screenHeightDp < 500 && selected != null && WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    fun selectTab(id: Int) {
+        if (selected != null) {
+            keyboard?.hide()
+            model.returnToList()
+            if (id == tab) return
+        }
+        tab = id
+        model.clearSessionScope()
+        model.clearProject()
+    }
+    // A visible list needs fresh reports even while a conversation has its own faster read loop.
+    LaunchedEffect(model, lifecycle, split, selected != null, model.demo) {
+        if (split && selected != null && !model.demo) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) { delay(10_000L); if (!model.catalogBusy) model.refresh() }
+        }
+    }
     val conversationLoad = selected?.let { rememberConversationLoad(model, it.target) }
     val conversationObscured = LocalConversationObscuration.current?.obscured == true
     var sessionDetails by remember(selected?.target?.key) { mutableStateOf(false) }
@@ -283,7 +305,7 @@ class MainActivity : ComponentActivity() {
     }
     val project = if (tab == 1) model.selectedProject else model.sessionProjectScope.takeIf { tab == 0 }
     Scaffold(modifier = Modifier.fillMaxSize(), containerColor = Background,
-        topBar = { TopAppBar(title = {
+        topBar = { if (!shortEditor) TopAppBar(title = {
             if (selected == null && project != null) Text(project.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
             else if (selected == null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Image(painterResource(R.drawable.zerus_brand), "Zerus", Modifier.size(32.dp))
@@ -297,6 +319,11 @@ class MainActivity : ComponentActivity() {
         }, navigationIcon = { if (selected != null || project != null) IconButton(onClick = { back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
             actions = {
                 if (selected == null) NewSessionButton(model)
+                if (split && selected != null && WindowInsets.ime.getBottom(LocalDensity.current) == 0) {
+                    Box(Modifier.width((window.screenWidthDp - pane - 230).coerceIn(252, 440).dp)) {
+                        SessionHeaderTools(model,selected,onDetails = { sessionDetails = true }) { messageJump = it }
+                    }
+                }
                 if (selected != null && selected.target.agentId.isBlank() && selected.target.archiveId.isBlank() && model.activityVerified && model.activity?.optBoolean("interrupt_supported") == true)
                     IconButton(onClick = { stopRequest = selected to model.activity!!.optDouble("turn_started") }) {
                         Icon(Icons.Default.StopCircle, "Stop turn")
@@ -318,16 +345,24 @@ class MainActivity : ComponentActivity() {
                         Icon(Icons.Default.Settings, "Settings")
                     }
                 }
-            }, expandedHeight = if (selected == null) 64.dp else sessionHeaderHeight,
+            }, expandedHeight = if (selected != null) sessionHeaderHeight else if (rail) 52.dp else 60.dp,
             colors = TopAppBarDefaults.topAppBarColors(containerColor = Background)) },
-        bottomBar = { if (selected == null) NavigationBar(containerColor = Background) {
-            listOf(Triple(0, "Sessions", DesktopIcons.Sessions), Triple(1, "Projects", DesktopIcons.Projects),
-                Triple(2, "Drafts", Icons.Default.EditNote), Triple(4, "Accounts", Icons.Default.AccountCircle),
-                Triple(3, "Machines", DesktopIcons.Machines)).forEach { (id, label, icon) ->
-                NavigationBarItem(selected = tab == id, onClick = { tab = id; model.clearSessionScope(); model.clearProject() }, icon = { Icon(icon, label) }, label = { Text(label) })
+        bottomBar = { if (selected == null && !rail) NavigationBar(containerColor = Surface) {
+            workspaceTabs.forEach { (id, label, icon) ->
+                NavigationBarItem(selected = tab == id, onClick = { selectTab(id) }, icon = { Icon(icon, label) }, label = { Text(label) })
             }
         } }) { padding ->
-        Column(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize()) {
+        Row(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize()) {
+            if (rail && (selected == null || split)) WorkspaceRail(tab, ::selectTab)
+            if (split) {
+                Column(Modifier.width(pane.dp).fillMaxHeight()) {
+                    MainListsRefresh(model, tab to project?.key?.key) {
+                        SessionsScreen(model, onPair = { tab = 3 }, compact = true)
+                    }
+                }
+                VerticalDivider(color = MaterialTheme.colorScheme.outline)
+            }
+            Column(Modifier.weight(1f).fillMaxHeight()) {
             if (selected == null) Box(Modifier.fillMaxWidth().height(4.dp)) {
                 if (!model.demo && (model.busy || model.catalogProgress))
                     LinearProgressIndicator(Modifier.fillMaxWidth(), color = Mint)
@@ -335,7 +370,7 @@ class MainActivity : ComponentActivity() {
             if (selected == null) CatalogRefreshStatus(model)
             // Give the request disclosure room above the IME. The title still opens details;
             // the secondary tools return when editing ends, while refresh stays visible.
-            if (selected != null && WindowInsets.ime.getBottom(LocalDensity.current) == 0)
+            if (!split && selected != null && WindowInsets.ime.getBottom(LocalDensity.current) == 0)
                 SessionHeaderTools(model,selected,onDetails = { sessionDetails = true }) { messageJump = it }
             if (selected != null) ConversationReadTiming(model, conversationLoad)
             // The open conversation's own read failure is shown, with its details, by its status strip.
@@ -347,6 +382,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             if (selected != null) Conversation(model, selected, conversationLoad, onReview = { review = it }, onReviewOutgoing = { reviewOutgoing = it }, onAttach = onAttach, positions = readingPositions,jumpRequest = messageJump,onJumpConsumed = { messageJump = null })
+            else if (split) WorkspaceOverview(model)
             else MainListsRefresh(model,tab to project?.key?.key) { when (tab) {
                 0 -> SessionsScreen(model, onPair = { tab = 3 })
                 1 -> if (project != null) ProjectDetails(model, project, onViewSessions = { model.viewProjectSessions(project); tab = 0 })
@@ -358,6 +394,7 @@ class MainActivity : ComponentActivity() {
                     })
                 else -> AccountsScreen(model,onMachines = { tab=3 })
             } }
+            }
         }
     }
     LaunchSessionDialog(model)
@@ -589,7 +626,7 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
     }
 }
 
-@Composable internal fun SessionsScreen(model: ZerusViewModel, onPair: () -> Unit) {
+@Composable internal fun SessionsScreen(model: ZerusViewModel, onPair: () -> Unit, compact: Boolean = false) {
     val project = model.sessionProjectScope
     if (model.connections.isEmpty() && !model.demo) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -615,10 +652,11 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
     val filter = model.sessionFilter
     val archiveRange = model.archive.range
     val teams = model.teamCollapse
-    val projectionGeneration = remember(sessions, machines, projects, drafts, selectedMachines, query, project?.key, filter, archiveRange, teams) { Any() }
+    val stars = model.favoritesOnly && filter != SessionFilter.Archive
+    val projectionGeneration = remember(stars, sessions, machines, projects, drafts, selectedMachines, query, project?.key, filter, archiveRange, teams) { Any() }
     val preparedProjection by produceState<Pair<Any, SessionListPresentation>?>(null, projectionGeneration) {
         val prepared = withContext(Dispatchers.Default) {
-            SessionListPresentation.prepare(sessions, machines, projects, selectedMachines, query, project?.key, filter, drafts, archiveRange, teams)
+            SessionListPresentation.prepare(sessions, machines, projects, selectedMachines, query, project?.key, filter, drafts, archiveRange, teams, stars)
         }
         value = projectionGeneration to prepared
     }
@@ -637,6 +675,9 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
     var sessionActions by remember { mutableStateOf<Session?>(null) }
     val listState = rememberLazyListState(model.sessionListIndex, model.sessionListOffset)
     var machineDialog by remember { mutableStateOf(false) }
+    var projectDialog by remember { mutableStateOf(false) }
+    if (projectDialog) ProjectSwitcher(model) { projectDialog = false }
+    var searching by rememberSaveable { mutableStateOf(false) }
     val gitViewport = rememberGitViewport(model.gitStatus, listState,
         model.storageReady && !model.demo && filter != SessionFilter.Archive && sessionActions == null && !machineDialog)
     val scrollReset = model.sessionScrollReset
@@ -646,10 +687,19 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
         if (appliedReset != scrollReset) { appliedReset = scrollReset; listState.scrollToItem(model.sessionListIndex, model.sessionListOffset) }
     }
     DisposableEffect(listState, scrollScope, scrollReset) { onDispose { model.saveSessionScroll(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, scrollScope, scrollReset) } }
-    LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(horizontal = if(compact) 8.dp else 12.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         item { Column {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(project?.name ?: if(model.sessionFilter==SessionFilter.Archive) "Archive" else "Sessions", Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
+                TextButton(onClick = { projectDialog = true }, modifier = Modifier.weight(1f).semantics { contentDescription = "Filter projects" },
+                    contentPadding = PaddingValues(horizontal = 4.dp)) {
+                    Text(project?.name ?: "All projects", Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurface)
+                    Icon(Icons.Default.ExpandMore, null, Modifier.size(18.dp))
+                }
+                if(compact) IconButton(onClick = { searching = !searching }) {
+                    Icon(Icons.Default.Search, "Search sessions", Modifier.size(20.dp), tint = if(searching || query.isNotBlank()) Mint else Muted)
+                }
+                if (!compact || model.selected != null && !model.demo) SyncButton(model)
                 if(model.sessionFilter!=SessionFilter.Archive) TextButton(onClick = {
                     val capturedTargets = readAllTargets.toList()
                     val result = model.markAllRead(capturedTargets,visibleRepliesOnly = true)
@@ -660,14 +710,25 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
                         else if (generation !== projectionGeneration) "Read all unavailable while the session scope is updating"
                         else if (readAllTargets.none(model::readAllPending)) "Read all unavailable. No unread replies or review reminders are shown in the current scope"
                         else "Read all unavailable. The current scope needs verified history or loaded replies on this phone"
-                }) { Text("Read all") }
+                }) { Icon(Icons.Default.DoneAll, "Read all", Modifier.size(20.dp)) }
             }
         } }
-        item { OutlinedTextField(model.sessionQuery, { model.changeSessionQuery(it) }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text(if(model.sessionFilter==SessionFilter.Archive) "Search archive names and IDs" else "Search sessions and IDs") },
+        if(!compact || searching || query.isNotEmpty()) item { OutlinedTextField(model.sessionQuery, { model.changeSessionQuery(it) }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text(if(model.sessionFilter==SessionFilter.Archive) "Search archive names and IDs" else "Search sessions and IDs") },
             leadingIcon = { Icon(Icons.Default.Search, "Search sessions") },
             trailingIcon = { if (model.sessionQuery.isNotEmpty()) IconButton(onClick = { model.changeSessionQuery("") }) { Icon(Icons.Default.Close, "Clear search") } },
             shape = RoundedCornerShape(14.dp)) }
         item { Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (filter != SessionFilter.Archive) OutlinedButton(onClick = model::toggleFavorites,
+                modifier = Modifier.height(48.dp).widthIn(min = 48.dp).semantics {
+                    contentDescription = "Favorites, ${projection.favoriteCount} sessions"
+                    stateDescription = if (stars) "Selected" else "Show favorites only"
+                }, contentPadding = PaddingValues(horizontal = 8.dp), shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.outlinedButtonColors(containerColor = if (stars) Amber.copy(.14f) else Color.Transparent,
+                    contentColor = if (stars || projection.favoriteCount > 0) Amber else Muted)) {
+                Icon(if (stars) Icons.Default.Star else Icons.Default.StarOutline, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(projection.favoriteCount.toString(), style = MaterialTheme.typography.labelMedium)
+            }
             SessionFilter.entries.forEach { filter ->
                 val selected = model.sessionFilter == filter
                 val count = if(filter==SessionFilter.Archive && !model.demo && model.archiveSupportedMachines.isNotEmpty()) {
@@ -675,31 +736,37 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
                     else counts.getValue(filter).toString() + if(model.archive.partial) "+" else ""
                 } else counts.getValue(filter).toString()
                 val accent = if (filter == SessionFilter.Attention && counts.getValue(filter) > 0) Amber else if (selected) Mint else Muted
-                OutlinedButton(onClick = { model.chooseSessionFilter(filter) }, modifier = Modifier.height(48.dp).widthIn(min = 56.dp).semantics {
+                OutlinedButton(onClick = { model.chooseSessionFilter(filter) }, modifier = Modifier.height(48.dp).widthIn(min = 48.dp).semantics {
                     contentDescription = "${filter.caption}, $count sessions${if (selected) ", selected" else ""}"
-                }, contentPadding = PaddingValues(horizontal = 9.dp), shape = RoundedCornerShape(12.dp),
+                }, contentPadding = PaddingValues(horizontal = 7.dp), shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.outlinedButtonColors(containerColor = if (selected) Color(0xFF243136) else Color.Transparent, contentColor = accent)) {
-                    Icon(DesktopIcons.forName(filter.id), null, Modifier.size(20.dp)); Spacer(Modifier.width(5.dp)); Text(count, style = MaterialTheme.typography.labelMedium)
+                    Icon(DesktopIcons.forName(filter.id), null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    if (selected) Text(when(filter) {
+                        SessionFilter.All -> "All "
+                        SessionFilter.Saved -> "Saved "
+                        SessionFilter.Attention -> "Attention "
+                        else -> filter.caption + " "
+                    }, style = MaterialTheme.typography.labelMedium)
+                    Text(count, style = MaterialTheme.typography.labelMedium)
                 }
             }
-            OutlinedButton(onClick = { machineDialog = true }, modifier = Modifier.height(48.dp).widthIn(min = 56.dp).semantics { contentDescription = "Filter machines" },
-                contentPadding = PaddingValues(horizontal = 9.dp), shape = RoundedCornerShape(12.dp)) {
+            OutlinedButton(onClick = { machineDialog = true }, modifier = Modifier.height(48.dp).widthIn(min = 48.dp).semantics { contentDescription = "Filter machines" },
+                contentPadding = PaddingValues(horizontal = 7.dp), shape = RoundedCornerShape(12.dp)) {
                 Icon(DesktopIcons.Machines, null, Modifier.size(20.dp)); Spacer(Modifier.width(5.dp))
                 Text(if (model.selectedMachines.isEmpty()) model.machines.size.toString() else model.selectedMachines.size.toString(), style = MaterialTheme.typography.labelMedium)
             }
         } }
         if(model.sessionFilter==SessionFilter.Archive) item { ArchiveFiltersUi(model.archive,model.archiveMachines.associate { MachineKey(it.connectionId,it.id) to it.name },model.archiveMachines.filter { it !in model.archiveSupportedMachines }.map { it.name },projection.visibleCount) }
-        item { Text("${model.sessionFilter.caption} (${projection.visibleCount})" + if (model.selectedMachines.isEmpty()) "" else " on selected machines", color = Muted, style = MaterialTheme.typography.bodyMedium) }
-        if (model.demo) item { Text("Preview data. Pair a workspace to interact with real sessions.", color = Amber, style = MaterialTheme.typography.bodySmall) }
         groups.forEach { group ->
             val accent = runCatching { Color(android.graphics.Color.parseColor(group.color)) }.getOrDefault(Mint)
-            val collapsed = group.key.key in model.collapsedProjects && model.sessionQuery.isBlank()
+            val collapsed = group.key.key in model.collapsedProjects && model.sessionQuery.isBlank() && !stars
             item(key = "group:${group.key.key}") { Surface(onClick = { model.toggleProject(group.key) }, color = Surface, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().semantics {
                 contentDescription = "${group.name}, ${group.sessions.size} sessions, ${if (collapsed) "collapsed" else "expanded"}"
             }) {
-                Row(Modifier.padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.width(4.dp).height(24.dp).background(accent, RoundedCornerShape(2.dp)))
-                    Text(group.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.width(3.dp).height(18.dp).background(accent, RoundedCornerShape(2.dp)))
+                    Text(group.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(group.sessions.size.toString(), color = Muted, style = MaterialTheme.typography.labelMedium)
                     Icon(if (collapsed) Icons.Default.ExpandMore else Icons.Default.ExpandLess, if (collapsed) "Expand project" else "Collapse project", tint = Muted)
                 }
@@ -712,13 +779,18 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
                     "session:${session.target.key}" in gitViewport)
                 // A child session sits under its parent, indented with a tree connector (spec 3.3).
                 Box(Modifier.fillMaxWidth().childTree(entry, MaterialTheme.colorScheme.outline).padding(start = childIndent(entry.depth))) {
-                Card(Modifier.sessionCardGestures(RoundedCornerShape(14.dp), onOpen = { model.open(session, preserveProject = true) }, onActions = { sessionActions = session }),
-                    colors = CardDefaults.cardColors(containerColor = Surface), shape = RoundedCornerShape(14.dp)) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                val current = model.selected?.target?.sameDurableIdentity(session.target) == true
+                val shape = RoundedCornerShape(11.dp)
+                Card(Modifier.fillMaxWidth().sessionCardGestures(shape, onOpen = {
+                    if (!current) model.open(session, preserveProject = true)
+                }, onActions = { sessionActions = session }),
+                    border = if(current) BorderStroke(1.dp, Mint.copy(.55f)) else null,
+                    colors = CardDefaults.cardColors(containerColor = if(current) Color(0xFF223634) else Surface), shape = shape) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            ProviderBadge(session.agent, Modifier.size(24.dp))
+                            ProviderBadge(session.agent, Modifier.size(20.dp))
                             SupervisedMark(session)
-                            Text(SessionFilters.label(session), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(SessionFilters.label(session), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             if(SessionNotificationPreferences.muted(session)) Icon(Icons.Default.NotificationsOff,"Notifications muted on all devices",tint=Muted,modifier=Modifier.size(18.dp))
                             // A reply read on another device needs no badge here.
                             (if (!SharedReadPolicies.canShowReplyBadge(session) || SessionFilters.replyInProgress(session, online)) null else UnreadPresentation.badge(model.unreadCount(session.target), model.loadedUnreadCount(session.target),
@@ -729,7 +801,23 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
                                         style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                                 }
                             }
-                            Icon(Icons.Default.ChevronRight, "Open", tint = Muted, modifier = Modifier.size(20.dp))
+                            val star = SessionFavorites.read(session)
+                            if (star != null && !SessionFilters.archived(session)) {
+                                val pending = model.sessionActions.lastOrNull { it.operation == SessionFavorites.operation &&
+                                    it.target.sameDurableIdentity(session.target) && it.blocksSending }
+                                IconButton(onClick = { model.toggleStar(session) }, modifier = Modifier.size(32.dp)) {
+                                    if (pending?.status == "sending") CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    else Icon(when {
+                                        pending != null -> Icons.Default.SyncProblem
+                                        star.on -> Icons.Default.Star
+                                        else -> Icons.Default.StarOutline
+                                    }, when {
+                                        pending != null -> "Check favorite change"
+                                        star.on -> "Remove from favorites"
+                                        else -> "Add to favorites"
+                                    }, tint = if(star.on || pending != null) Amber else Muted, modifier = Modifier.size(21.dp))
+                                }
+                            } else Icon(Icons.Default.ChevronRight, "Open", tint = Muted, modifier = Modifier.size(20.dp))
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             SessionBadge(session, online, if(online && SessionFilters.waitingIdle(session)) Modifier.weight(1.5f,fill=false) else Modifier)
@@ -741,11 +829,11 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
                         }
                         entry.fromParent?.let { parent -> FromParentLine(parent, entry.fromParentKey?.let { key ->
                             model.sessions.find { it.target.key == key }?.let { listed -> { model.open(listed, preserveProject = true) } } }) }
-                        SessionCheckoutLine(session, gitBadge)
+                        if (!compact) SessionCheckoutLine(session, gitBadge)
                         SessionFilters.archiveDate(session).takeIf { it.isNotBlank() }?.let { archivedDate ->
                             Text("Archived $archivedDate", color = Muted, style = MaterialTheme.typography.labelSmall)
                         }
-                        Text(if(online && SessionFilters.waitingIdle(session)) SessionFilters.waitingLabel(session) else session.preview.ifBlank { "Open to view activity" }, maxLines = 2, overflow = TextOverflow.Ellipsis, color = Muted, style = MaterialTheme.typography.bodyMedium, lineHeight = 20.sp)
+                        Text(if(online && SessionFilters.waitingIdle(session)) SessionFilters.waitingLabel(session) else session.preview.ifBlank { "Open to view activity" }, maxLines = if(compact) 1 else 2, overflow = TextOverflow.Ellipsis, color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
                         if (model.connections.size > 1) Text(model.connections.find { it.id == session.target.connectionId }?.displayName.orEmpty(), color = Muted, style = MaterialTheme.typography.labelSmall)
                         SessionSubagentRows(model, session, online)
                     }
@@ -1160,12 +1248,11 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
     }
     // zerus-a4mub.10: one time-bound conversation status with details on demand. Presentation
     // only: nothing below takes question, send or read authority from it.
+    val sync = model.conversationSync
     val syncFacts = ConversationSyncStatus.Facts(now = 0L, demo = model.demo, archived = archived,
-        loaded = raw != null || events.isNotEmpty() || questions.isNotEmpty(),
-        verified = model.activityVerified, observedAt = model.conversationObservedAt,
-        refreshing = model.detailBusy, refreshVisible = model.detailBusy && model.detailProgress,
-        failure = model.conversationReadFailure(target),
-        offline = model.conversationReadOffline(target) || model.computerReportedOffline(target),
+        loaded = sync.loaded, verified = model.activityVerified, observedAt = sync.observedAt,
+        refreshing = sync.refreshing, refreshVisible = sync.refreshVisible,
+        failure = sync.failure, offline = sync.offline,
         // Newer messages outside the loaded window; older ones are history, below.
         tailPartial = model.hasNewer,
         history = when {
@@ -1179,8 +1266,48 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
         }, historyMessage = model.olderError,
         atLatest = follow.following && !model.hasNewer, unreadLabel = unread?.label.orEmpty(),
         read = model.sharedReadStatus(target))
+    val short = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 500
+    val navigationButtons: @Composable (Modifier) -> Unit = { modifier ->
+        if ((events.isNotEmpty() || questions.isNotEmpty()) && !(questions.isNotEmpty() && cardVisible))
+            Row(modifier,horizontalArrangement = Arrangement.spacedBy(if (short) 2.dp else 8.dp),verticalAlignment = Alignment.CenterVertically) {
+            val page = ownPage()
+            val selection = ownSelection()
+            val busy = ownDirection != null || latestPending || model.olderLoading || listState.isScrollInProgress || !follow.opened || obscured
+            val directions = ownAvailability.project(page,selection,historyReason.isBlank() && !model.demo,busy,
+                listState.isScrollInProgress || !navigationIdle)
+            SideEffect { ownAvailability.commit(directions) }
+            for (direction in OwnMessageNavigation.Direction.entries) {
+                val previous = direction == OwnMessageNavigation.Direction.Previous
+                val label = stringResource(if (previous) R.string.activity_previous_own else R.string.activity_next_own)
+                val loading = stringResource(if (previous) R.string.activity_reading_previous_own else R.string.activity_reading_next_own)
+                FilledTonalIconButton(onClick = { requestOwn(direction) },enabled = if (previous) directions.previous else directions.next,
+                    modifier = Modifier.size(if (short) 34.dp else 48.dp).semantics {
+                        contentDescription = label
+                        if (ownDirection == direction) { stateDescription = loading; liveRegion = LiveRegionMode.Polite }
+                    },shape = RoundedCornerShape(16.dp),colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = Color(0xFF2D4142),contentColor = Mint,disabledContainerColor = Color(0xFF2D4142),disabledContentColor = Muted)) {
+                    if (ownDirection == direction) CircularProgressIndicator(Modifier.size(18.dp),color = Mint,strokeWidth = 2.dp)
+                    else Icon(if (previous) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,null)
+                }
+            }
+            if (!follow.following || model.hasNewer || latestPending)
+            FilledTonalButton(onClick = ::requestLatest,enabled = !latestPending,
+                contentPadding = PaddingValues(horizontal = if(short) 8.dp else 14.dp),
+                modifier = Modifier.heightIn(min = if(short) 34.dp else 48.dp).semantics {
+                    contentDescription = "Jump to latest messages"
+                    stateDescription = UnreadPresentation.latest(latestPending).description
+                }, shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(containerColor = Color(0xFF2D4142),contentColor = Mint,
+                    disabledContainerColor = Color(0xFF2D4142),disabledContentColor = Muted)) {
+                if(latestPending) CircularProgressIndicator(Modifier.size(18.dp),color = Mint,strokeWidth = 2.dp)
+                else Icon(Icons.Default.KeyboardArrowDown, null)
+                Text(UnreadPresentation.latest(latestPending).text,
+                    Modifier.padding(start = 4.dp),style = MaterialTheme.typography.labelMedium)
+            }
+            }
+    }
     Column(Modifier.fillMaxSize().imePadding()) {
-        ConversationStatusStrip(syncFacts, refreshing = model.detailBusy && model.detailProgress,
+        ConversationStatusStrip(syncFacts, refreshing = sync.refreshVisible, sync = sync,
             onRefresh = { model.refreshActivity(explicit = true) }) {
             // Compact here ("17 unread", "17+ unread"); the full wording is its description and the Position detail.
             if (unread != null) Text("${unread.text} unread", Modifier.semantics { contentDescription = unread.description },
@@ -1189,6 +1316,7 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
             if (offeredQuestionCount > 0) TextButton(onClick = {
                 if (!questionDisplay.expanded) questionQueue.selected?.let { question -> updateQuestionDisplay { it.open(question) } }
             }) { Text("Questions ($offeredQuestionCount)") }
+            if (short && !imeVisible && offeredQuestionCount == 0) navigationButtons(Modifier)
         }
         if(searchNotice.isNotBlank()) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),verticalAlignment = Alignment.CenterVertically) {
             Text(searchNotice,Modifier.weight(1f),color = Amber,style = MaterialTheme.typography.bodySmall)
@@ -1199,7 +1327,7 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
             Box(Modifier.fillMaxSize().semantics { if (videoCapture || videoOverlayVisible) hideFromAccessibility() }) {
             ConversationTailRefresh(model, target.key, Modifier.fillMaxSize()) {
             // Keep the newest bubble above the floating navigation controls.
-            LazyColumn(Modifier.fillMaxSize().nestedScroll(ownGesture), state = listState, contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 72.dp),
+            LazyColumn(Modifier.fillMaxSize().nestedScroll(ownGesture), state = listState, contentPadding = PaddingValues(start = 12.dp, top = 10.dp, end = 12.dp, bottom = if (short) 4.dp else 72.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item(key = "history:earlier") { if (loadStatus?.initial != true) Column(Modifier.fillMaxWidth(),horizontalAlignment = Alignment.CenterHorizontally) {
                     if(model.olderError.isNotBlank()) {
@@ -1269,42 +1397,7 @@ private class MainListPullMotion(private val scope:CoroutineScope,private val ma
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(loadStatus.text, Modifier.semantics { if (!obscured) liveRegion = LiveRegionMode.Polite }, color = Muted, style = MaterialTheme.typography.bodyMedium)
             }
-            if ((events.isNotEmpty() || questions.isNotEmpty()) && !(questions.isNotEmpty() && cardVisible))
-                Row(Modifier.align(Alignment.BottomEnd).padding(16.dp),horizontalArrangement = Arrangement.spacedBy(8.dp),verticalAlignment = Alignment.CenterVertically) {
-                val page = ownPage()
-                val selection = ownSelection()
-                val busy = ownDirection != null || latestPending || model.olderLoading || listState.isScrollInProgress || !follow.opened || obscured
-                val directions = ownAvailability.project(page,selection,historyReason.isBlank() && !model.demo,busy,
-                    listState.isScrollInProgress || !navigationIdle)
-                SideEffect { ownAvailability.commit(directions) }
-                for (direction in OwnMessageNavigation.Direction.entries) {
-                    val previous = direction == OwnMessageNavigation.Direction.Previous
-                    val label = stringResource(if (previous) R.string.activity_previous_own else R.string.activity_next_own)
-                    val loading = stringResource(if (previous) R.string.activity_reading_previous_own else R.string.activity_reading_next_own)
-                    FilledTonalIconButton(onClick = { requestOwn(direction) },enabled = if (previous) directions.previous else directions.next,
-                        modifier = Modifier.size(48.dp).semantics {
-                            contentDescription = label
-                            if (ownDirection == direction) { stateDescription = loading; liveRegion = LiveRegionMode.Polite }
-                        },shape = RoundedCornerShape(16.dp),colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = Color(0xFF2D4142),contentColor = Mint,disabledContainerColor = Color(0xFF2D4142),disabledContentColor = Muted)) {
-                        if (ownDirection == direction) CircularProgressIndicator(Modifier.size(18.dp),color = Mint,strokeWidth = 2.dp)
-                        else Icon(if (previous) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,null)
-                    }
-                }
-                if (!follow.following || model.hasNewer || latestPending)
-                FilledTonalButton(onClick = ::requestLatest,enabled = !latestPending,
-                    modifier = Modifier.heightIn(min = 48.dp).semantics {
-                        contentDescription = "Jump to latest messages"
-                        stateDescription = UnreadPresentation.latest(latestPending).description
-                    }, shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = Color(0xFF2D4142),contentColor = Mint,
-                        disabledContainerColor = Color(0xFF2D4142),disabledContentColor = Muted)) {
-                    if(latestPending) CircularProgressIndicator(Modifier.size(18.dp),color = Mint,strokeWidth = 2.dp)
-                    else Icon(Icons.Default.KeyboardArrowDown, null)
-                    Text(UnreadPresentation.latest(latestPending).text,
-                        Modifier.padding(start = 4.dp),style = MaterialTheme.typography.labelMedium)
-                }
-                }
+            if (!short) navigationButtons(Modifier.align(Alignment.BottomEnd).padding(16.dp))
             }
             RoundVideoRecordingOverlay(model.speech, Modifier.matchParentSize()) { videoOverlayVisible = it }
         }
@@ -1337,19 +1430,19 @@ private data class ReadViewport(val ids:Set<String>,val first:Pair<String,Int>?,
     val replies = parsedReply.takeIf { it.first == event.text }?.second
     val roundVideo = event.voice?.video != null
     val messageColor = if (roundVideo && own) MaterialTheme.colorScheme.primary.copy(alpha = .14f)
-        .compositeOver(MaterialTheme.colorScheme.surface) else if (own) Color(0xFF203733) else Surface
+        .compositeOver(MaterialTheme.colorScheme.surface) else if (own) Color(0xFF243730) else Surface
     // A fork's inherited row is its source's history: dimmed, and never acting on this session.
     val inherited = event.inheritedFrom.isNotBlank()
     Row(Modifier.fillMaxWidth().alpha(if (inherited) .72f else 1f), horizontalArrangement = if (own) Arrangement.End else Arrangement.Start) {
         Surface(color = if (roundVideo) Color.Transparent else messageColor,
             border = if (highlighted) BorderStroke(2.dp,Mint) else null,
-            shape = if (roundVideo) RectangleShape else RoundedCornerShape(17.dp),
+            shape = if (roundVideo) RectangleShape else RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth(if (own) .92f else 1f).semantics {
                 contentDescription = (if (inherited) "Inherited, " else "") + if (own) "You" else agent.ifBlank { "Agent" }
             }) {
             Column(Modifier.padding(horizontal = if (roundVideo) 0.dp else 12.dp,
                 vertical = if (roundVideo) 0.dp else 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (!own) Text(agent.ifBlank { event.role }, color = Muted, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                if (!own) Text(agent.ifBlank { event.role }, color = Color(0xFF9AC8FF), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                 if (replies == null && event.role == "You (answer)") Text("You (answer)", color = Muted, style = MaterialTheme.typography.labelMedium)
                 if (event.voice != null) {
                     ProvideTextStyle(conversationTextStyle()) { VoiceMessageContent(model, target, event.voice,
@@ -1509,7 +1602,7 @@ private data class ReadViewport(val ids:Set<String>,val first:Pair<String,Int>?,
             Box(Modifier.weight(1f, fill = false).fillMaxWidth().heightIn(max = 280.dp)
                 .verticalScroll(rememberScrollState())) { SpeechComposerStatus(model) }
         }
-        ContextFooter(model, session) {
+        if (WindowInsets.ime.getBottom(LocalDensity.current) == 0 || androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp >= 500) ContextFooter(model, session) {
             model.edit(target, editor.text.toString())
             model.draft(target)
         }

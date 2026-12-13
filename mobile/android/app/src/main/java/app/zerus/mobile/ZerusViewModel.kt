@@ -209,7 +209,13 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         if(window)check(result.opt("previous_cursor") is String && result.opt("position") is Number && result.getDouble("position")==result.getInt("position").toDouble()){"Invalid archive window"}
         return ArchivePage(ProjectParser.parse(connection,listOf(machine),rows).sessions,result.getString("next_cursor"),result.getInt("total"),result.optString("previous_cursor",""),if(window)result.getInt("position")else null)
     }
-    fun chooseSessionFilter(value: SessionFilter) { sessionFilter = value; resetSessionScroll() }
+    var favoritesOnly by mutableStateOf(false); private set
+    fun toggleFavorites() { favoritesOnly = !favoritesOnly; resetSessionScroll() }
+    fun chooseSessionFilter(value: SessionFilter) {
+        if (value == SessionFilter.Archive) favoritesOnly = false
+        sessionFilter = value
+        resetSessionScroll()
+    }
     fun changeSessionQuery(value: String) { sessionQuery = value; resetSessionScroll() }
     fun toggleMachine(key: MachineKey) { selectedMachines = if (key in selectedMachines) selectedMachines - key else selectedMachines + key; resetSessionScroll() }
     fun allMachines() { selectedMachines = emptySet(); resetSessionScroll() }
@@ -1137,6 +1143,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
     var activity by mutableStateOf<JSONObject?>(null); private set
     var busy by mutableStateOf(false); private set
     var detailBusy by mutableStateOf(false); private set
+    internal val readingPositions = ReadingPositions()
     var catalogBusy by mutableStateOf(false); private set
     var catalogProgress by mutableStateOf(false); private set
     var catalogRefresh by mutableStateOf(CatalogRefreshState()); private set
@@ -2394,6 +2401,19 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             written.sessionActions.find { it.applyAttemptId == action.requestId }?.let { next=next.action(it) }
             next
         })
+        if (action.operation == SessionFavorites.operation) {
+            if (result.status == "completed") {
+                notificationPreferenceRevision++
+                while (true) {
+                    val before = catalogSessions
+                    val updated = withContext(Dispatchers.Default) { SessionFavorites.merge(before, emptyList(), listOf(result)) }
+                    if (before !== catalogSessions) continue
+                    catalogSessions = updated
+                    break
+                }
+            } else error = result.error
+            refresh()
+        }
         // The computer's listing and inspection show the confirmed switch.
         if(action.operation == SessionQuestionRouting.operation || action.operation == SessionQuestionRouting.personOperation) refresh(explicit=true)
         if(action.operation == SessionNotificationPreferences.operation) {
@@ -2435,6 +2455,71 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         val reason=recoveryActionReason(target,jobId,choice);if(reason.isNotBlank()) { error=reason;return }
         sessionAction(target,"recovery_action",JSONObject().put("job_id",jobId).put("action",choice))
     }
+    private fun canStar(row: Session): Boolean {
+        val t = row.target
+        return storageReady && !updateInstallPreparing && SessionFavorites.editable(row) &&
+            !row.raw.optBoolean("last_known") && machines.any {
+                it.connectionId == t.connectionId && it.id == t.computerId && it.online && !it.lastKnown
+            } && SessionFavorites.operation in relayOperations[t.connectionId].orEmpty() &&
+            SessionFavorites.operation in machineOperations[MachineKey(t.connectionId, t.computerId)].orEmpty()
+    }
+
+    // Starring from the list must not open the conversation or acknowledge a reply.
+    // The catalog grants no control over a session. Only this preference can use this path.
+    internal fun toggleStar(row: Session) {
+        val t = row.target
+        val before = SessionFavorites.read(row) ?: return
+        if (demo) {
+            catalogSessions = catalogSessions.map { if (it.target == t)
+                SessionFavorites.withStar(it, SessionFavorites.Star(!before.on, before.revision + 1)) else it }
+            return
+        }
+        if (t.key in preparingTargets) return
+        messageState.sessionActions.find { it.target.sameDurableIdentity(t) && it.blocksSending }?.let {
+            if (it.operation == SessionFavorites.operation) checkSessionAction(it)
+            else error = "Resolve the pending session action first."
+            return
+        }
+        if (!canStar(row)) {
+            error = "Shared favorites need an online computer, relay and connector with favorite support."
+            return
+        }
+        val connection = connections.find { it.id == t.connectionId } ?: return
+        val payload = SessionFavorites.payload(row)
+        val action = SessionAction(UUID.randomUUID().toString(), t, SessionFavorites.operation, payload.toString())
+        preparingTargets += t.key
+        actionFlights += action.requestId
+        viewModelScope.launch {
+            var attempted = false
+            try {
+                durable({ state -> state.action(action) })
+                val catalog = catalogSessions
+                val latest = withContext(Dispatchers.Default) { catalog.find { it.target == t } }
+                check(catalog === catalogSessions && connections.contains(connection) && latest != null &&
+                    SessionFavorites.read(latest) == before && canStar(latest)) { "The session changed. Refresh before changing its favorite status." }
+                attempted = true
+                val initial = try { api.submit(connection, t, action.operation, payload, action.requestId, SendAttempt()) }
+                    catch (e: RelayException) {
+                        if (e.status in listOf(400, 401, 403, 404, 409, 413, 429)) attempted = false
+                        throw e
+                    }
+                settleSessionAction(action, api.await(connection, initial))
+            } catch (e: Exception) {
+                val reason = if (attempted) "Favorite change unconfirmed. Tap the star to check its receipt."
+                    else e.message ?: "Could not change favorite."
+                runCatching { durable({ state ->
+                    val saved = state.sessionActions.find { it.requestId == action.requestId && it.blocksSending }
+                    if (saved == null) state else state.action(saved.copy(status = if (attempted) "uncertain" else "failed", error = reason))
+                }) }
+                if (e is CancellationException) throw e
+                error = reason
+            } finally {
+                actionFlights -= action.requestId
+                preparingTargets -= t.key
+            }
+        }
+    }
+
     fun checkSessionAction(action: SessionAction) {
         if(action.operation==SessionProjectProtocol.assign) { sessionProjects.check(action);return }
         if(action.requestId in actionFlights) return
@@ -2611,10 +2696,16 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             ProjectFolder("demo-build-main", "zerus", "/workspace/build/zerus", "demo-build", previewMachines.getValue("demo-build"))
         ), previewMachines)
         projects = listOf(project,ProjectSummary(ProjectKey("demo","demo","empty-preview"),"Empty preview project","#8DA9E8",emptyList(),emptyMap()))
-        catalogSessions = Demo.sessions.map { it.copy(projectKey = project.key) }
+        catalogSessions = Demo.sessions.mapIndexed { index, row ->
+            val id = UUID.nameUUIDFromBytes(row.target.session.toByteArray()).toString()
+            val raw = JSONObject(row.raw.toString()).put("session_id", id).put("run_id", row.target.run)
+                .put("conversation_id", row.target.conversation)
+            SessionFavorites.withStar(row.copy(target = row.target.copy(sessionId = id), projectKey = project.key, raw = raw),
+                SessionFavorites.Star(index == 1, 1))
+        }
         machines = previewMachines.map { (id,name) -> Machine("demo",id,name,true) }
     }
-    fun stopPreview() { demo = false; back(); selectedProject = null; catalogSessions = emptyList(); archive.configure(emptySet(),"",false); projects = emptyList(); machines = emptyList(); refresh() }
+    fun stopPreview() { favoritesOnly = false; demo = false; back(); selectedProject = null; catalogSessions = emptyList(); archive.configure(emptySet(),"",false); projects = emptyList(); machines = emptyList(); refresh() }
     fun pair(url: String, code: String, onDone: () -> Unit) = viewModelScope.launch {
         if (!storageReady || busy) return@launch
         busy = true
@@ -3287,6 +3378,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         processOutputJob?.cancel();processOutputLoading=false;processOutputResult=null;processOutputError=""
         terminalJob?.cancel();terminalVisible=false;terminalLoading=false;terminalVerified=false;terminalState=null
     }
+    fun returnToList() { parentSelection = null; back() }
     fun back() {
         if(selected?.target?.agentId?.isNotBlank() == true && parentSelection != null) { val parent=parentSelection!!;parentSelection=null;open(parent,true);return }
         cancelCompactContinuation(); clearExpectation = null

@@ -71,7 +71,7 @@ internal fun ConversationSyncStatus.Tone.color() = when (this) {
  * never changes with the state, so the messages and the editor keep their positions.
  */
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable internal fun ConversationStatusStrip(facts: ConversationSyncStatus.Facts, refreshing: Boolean,
+@Composable internal fun ConversationStatusStrip(facts: ConversationSyncStatus.Facts, refreshing: Boolean, sync: ConversationSyncState = ConversationSyncState(),
     onRefresh: () -> Unit, trailing: @Composable RowScope.() -> Unit) {
     // Only this row recomposes as the age ticks; [facts].now is replaced by the shown clock.
     val now = rememberStatusNow()
@@ -103,7 +103,25 @@ internal fun ConversationSyncStatus.Tone.color() = when (this) {
         // Fully expanded: every fact and the explicit refresh are visible at once.
         ModalBottomSheet(onDismissRequest = { details = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.background) {
-            ConversationStatusDetails(status, refreshing, onRefresh = { onRefresh() })
+            val source = when {
+                facts.demo -> "Demo on this phone"
+                sync.cached -> "Saved on this phone"
+                sync.checkingCache && !sync.loaded -> "Checking saved history"
+                !sync.loaded -> "Waiting for computer"
+                else -> "Computer via relay"
+            }
+            val transfer = when (sync.phase) {
+                ConversationSyncPhase.Opening -> "Opening conversation"
+                ConversationSyncPhase.Refreshing -> "Checking for messages"
+                ConversationSyncPhase.Reconnecting -> "Reconnecting"
+                ConversationSyncPhase.Paging -> "Loading history"
+                ConversationSyncPhase.Failed -> "Update failed"
+                ConversationSyncPhase.Saved -> "Showing saved history"
+                ConversationSyncPhase.Idle -> ""
+            }
+            val extra = listOf(ConversationSyncStatus.Detail("Source", source)) +
+                if (transfer.isBlank()) emptyList() else listOf(ConversationSyncStatus.Detail("Transfer", transfer))
+            ConversationStatusDetails(status.copy(details = extra + status.details), refreshing, onRefresh = { onRefresh() })
         }
     }
 }
