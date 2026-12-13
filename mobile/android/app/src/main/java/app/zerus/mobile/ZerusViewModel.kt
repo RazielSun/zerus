@@ -962,7 +962,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         sharedReadStatuses = (sharedReadStatuses - target.key + (target.key to status)).entries.toList().takeLast(64).associate { it.toPair() }
     }
     var conversationHistoryTruncated by mutableStateOf(false); private set
-    private data class Frame(val target: Target, val raw: JSONObject, val events: List<Event>, val questions: List<Question>, val observedAt: Long, val bytes: Int, val truncated: Boolean = false, var presentation: Presentation? = null,val window:HistoryWindow?=null,val indexComplete:Boolean=false,val indexing:Boolean=false,val unreadBoundary:String?=null,val inspectedEvents:List<Event> = emptyList(),val settingsInspectionStartNanos:Long=0,val supersededIds:Map<String,String> = emptyMap())
+    private data class Frame(val target: Target, val raw: JSONObject, val events: List<Event>, val questions: List<Question>, val observedAt: Long, val bytes: Int, val truncated: Boolean = false, var presentation: Presentation? = null,val window:HistoryWindow?=null,val indexComplete:Boolean=false,val indexing:Boolean=false,val unreadBoundary:String?=null,val inspectedEvents:List<Event> = emptyList(),val settingsInspectionStartNanos:Long=0,val supersededIds:Map<String,String> = emptyMap(),val savedObservedAt:Long?=null)
     internal val conversationSupersededIds:Map<String,String> get() = activeFrame?.supersededIds.orEmpty()
     private data class Presentation(val messages: List<OutgoingMessage>, val events: List<Event>, val questions: List<Question>)
     private data class FrameInstall(val source: Frame, val frame: Frame, val guarded: HistoryWindow?, val changed: Boolean)
@@ -1326,7 +1326,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
                 conversationEvents = prepared.events; conversationOutgoing = prepared.messages; conversationQuestions = prepared.questions
                 activity = frame.raw; activityVerified = verified /* BEGIN QUESTION_AVAILABILITY_PROBE writer-install-presentation */; questionVerificationProbe(QuestionUiProbe.VerificationWriter.INSTALL_PRESENTATION) /* END QUESTION_AVAILABILITY_PROBE writer-install-presentation */; historyCached = !verified; conversationHistoryTruncated = frame.truncated
-                conversationObservedAt = frame.observedAt.takeIf { it > 0 }
+                conversationObservedAt = frame.observedAt.takeIf { it > 0 } ?: frame.savedObservedAt
                 if (verified) { questionCheckedAt = android.os.SystemClock.elapsedRealtime(); questionProjectionComplete = frame.raw.optBoolean("pending_questions_complete", true) }
                 publishPagingMetadata(frame)
                 captureUnreadBoundary(frame.target,prepared.events)
@@ -1371,7 +1371,7 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
                 if (conversationEvents != merged.events) conversationEvents = merged.events
                 if (conversationOutgoing != messages) conversationOutgoing = messages
                 activity = frame.raw; activityVerified = activeFrameVerified /* BEGIN QUESTION_AVAILABILITY_PROBE writer-prepare-presentation */; questionVerificationProbe(QuestionUiProbe.VerificationWriter.PREPARE_PRESENTATION) /* END QUESTION_AVAILABILITY_PROBE writer-prepare-presentation */; historyCached = !activeFrameVerified; conversationHistoryTruncated = frame.truncated
-                conversationObservedAt = frame.observedAt.takeIf { it > 0 }
+                conversationObservedAt = frame.observedAt.takeIf { it > 0 } ?: frame.savedObservedAt
                 if (activeFrameVerified) { questionCheckedAt = android.os.SystemClock.elapsedRealtime(); questionProjectionComplete = frame.raw.optBoolean("pending_questions_complete", true) }
                 publishPagingMetadata(frame)
                 if(pendingHistoryPosition==frame.target.key) { pendingHistoryPosition="";readPositionReady=true }
@@ -3192,13 +3192,13 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
             checkingCache = true
             cacheJob = viewModelScope.launch {
                 try {
-                    val raw = historyCache.read(session.target) ?: return@launch
+                    val saved = historyCache.saved(session.target) ?: return@launch
                     val frame = withContext(Dispatchers.Default) {
-                        val decoded = ConversationDisplayCache.decode(raw)
+                        val decoded = ConversationDisplayCache.decode(saved.raw)
                         val inspected = NativeParser.events(decoded.raw)
                         Frame(session.target, decoded.raw, if (following) inspected.ifEmpty { decoded.events } else decoded.events,
-                            NativeParser.questions(decoded.raw), 0, raw.toString().toByteArray(Charsets.UTF_8).size,
-                            decoded.truncated, inspectedEvents = inspected)
+                            NativeParser.questions(decoded.raw), 0, saved.bytes, decoded.truncated,
+                            inspectedEvents = inspected, savedObservedAt = saved.observedAt)
                     }
                     if (navigationId == navigation && selected?.target == session.target && !activityVerified && activeFrame == null) {
                         rememberFrame(frame); installFrame(frame, false)
