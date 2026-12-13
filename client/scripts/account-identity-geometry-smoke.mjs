@@ -211,7 +211,7 @@ async function checkAccountFilters(bidi, output) {
     states.push({name, ...state});
   };
   const search = async (value) => {
-    await bidi.json(`(() => { const input = document.querySelector('.acct-search'); input.focus(); input.value = ${JSON.stringify(value)}; input.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    await bidi.json(`(() => { const input = document.querySelector('.acct-search input'); input.focus(); input.value = ${JSON.stringify(value)}; input.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
     await pause(30);
   };
   const choose = async (selector, label) => {
@@ -228,7 +228,7 @@ async function checkAccountFilters(bidi, output) {
   await expectRows('provider filter', ['Kimi Personal']);
   await choose('.acct-filter', 'Workstation');
   await expectRows('combined machine/provider', ['Kimi Personal']);
-  await bidi.json(`(() => { [...document.querySelectorAll('.acct-count button')].find(button => button.textContent === 'Clear filters').click(); return true; })()`);
+  await bidi.json(`(() => { [...document.querySelectorAll('.acct-count button')].find(button => button.getAttribute('aria-label') === 'Clear filters').click(); return true; })()`);
   await expectRows('clear filters retains catalog accounts', ['Claude Team', 'Codex Work', 'Kimi Personal']);
   await bidi.json("window.accountIdentityFixture.setLabel('A personal')");
   await expectRows('default order still groups a renamed account by agent', ['Claude Team', 'Codex Work', 'A personal']);
