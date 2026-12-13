@@ -213,6 +213,7 @@ pub const KEYS: &[Key] = &[
         kind: Kind::Flag(false),
         seeded: false,
     },
+    client("tasks/assignToActivity", Kind::Flag(false)),
     client("tasks/reviewBeforeClosing", Kind::Flag(false)),
     // New session's remembered choices (NewSessionDialog.cpp:845-851,
     // SessionCreationController.cpp:244-249). launchAccounts is compact JSON

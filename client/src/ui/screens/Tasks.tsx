@@ -16,7 +16,7 @@ import { selectedTask, openTask, requestTaskRename } from "../../store/taskNavig
 import { tasks } from "../../store/tasks";
 import { flag, setSetting } from "../../store/settings";
 import { now, selected, setMenu } from "../../store/ui";
-import { RECENT_DONE, STAGE_ICON, STAGE_LABEL, stageLabel, TASK_PAGE, assignmentLabel, ordinaryReviewReturn, reportReviewOnly, boardRows, boardTask, projectTask, belongsTo, keepsSessionFilter, executorRef, sessionIdentity, taskPageOffset, type Stage, type Task } from "./tasks-ui";
+import { RECENT_DONE, STAGE_ICON, stageIcon, STAGE_LABEL, stageLabel, TASK_PAGE, assignmentLabel, ordinaryReviewReturn, reportReviewOnly, boardRows, boardTask, projectTask, belongsTo, keepsSessionFilter, executorRef, sessionIdentity, taskPageOffset, type Stage, type Task } from "./tasks-ui";
 import { openTaskAssignment, assigningTask, canAssign, draggedTask, setDraggedTask, taskDragStart, readTaskDrag, TASK_MIME, assign, taskAssignmentAt } from "../../store/taskAssignment";
 import { POINTER_DRAG, pointerDrag } from "../lib/pointerDrag";
 import { ACTION_ICON, ACTION_LABEL, actionLabel, actOnTask, boardActions, canDrag, primaryAction, reorderGap, sendToTeam, stageDropAction, writingTask } from "../../store/taskBoard";
@@ -241,7 +241,7 @@ export function TasksPanel() {
     previousScope = scope;
     return next;
   });
-  return <div class="tk-panel"><Suspense><TaskCreate project={project()?.id} scope={project() ? project()!.name : tr("Open a project session to see tasks")} accessible={!!project()?.accessible} backlog={stage() === "backlog"}>
+  return <div class="tk-panel"><Suspense><TaskCreate project={project()?.id} sessions={sessions()} scope={project() ? project()!.name : tr("Open a project session to see tasks")} accessible={!!project()?.accessible} backlog={stage() === "backlog"}>
     <button class="tk-sq" classList={{ on: flag("tasks/onlySession") }} aria-label={tr("Only this session")} title={tr("Only this session")} aria-pressed={flag("tasks/onlySession")} disabled={!project()} onClick={() => void setSetting("tasks/onlySession", !flag("tasks/onlySession"))}><Icon name="funnel" size={15} /></button>
     <button class="tk-sq" aria-label={tr("Task settings")} title={project() ? tr("Task settings for %1", project()!.name) : tr("Task settings")} disabled={!project()?.accessible || taskSettings.busy()} onClick={(e) => { const p = project(); if (p) void taskSettings.open(p.id, p.name, e.currentTarget); }}><Icon name="settings" size={15} /></button>
   </TaskCreate></Suspense>
@@ -292,7 +292,7 @@ export function TasksPanel() {
           return stage() === "current" || task.stage === "review" ? stageLabel(task.stage) : "";
         };
         return <article class={`tk-card st-${t().stage}`} data-task={t().uuid} data-stage={t().stage} classList={{ sel: selectedTask()?.uuid === t().uuid, mine: !!selected() && belongsTo(t(), selected()!), quiet: ["backlog", "done"].includes(t().stage), dragging: draggedTask()?.uuid === t().uuid }} tabindex="0" role="listitem" aria-label={`${t().id}: ${t().title}`} draggable={!POINTER_DRAG && canDrag(t()) && !writingTask()} onDragStart={(e) => taskDragStart(e, t())} onPointerDown={(e) => pointerTask(e, t())} onDragEnd={() => { setDraggedTask(undefined); setDropTile(undefined); endDrag(); }} onClick={() => openTask(project()!.id, t().uuid)} onContextMenu={(e) => menu(e, t())} onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openTask(project()!.id, t().uuid); } else if (e.key === "ContextMenu" || e.shiftKey && e.key === "F10") menu(e, t()); }}>
-        <span class={`tk-glyph st-${t().stage}`} aria-hidden="true"><Show when={t().stage === "todo" && t().queue > 0}>{t().queue}</Show><Show when={["review", "done"].includes(t().stage)}><Icon name={t().stage === "review" ? "inbox" : "check"} size={11} /></Show></span>
+        <span class={`tk-glyph st-${t().stage}`} aria-hidden="true"><Show when={t().stage === "todo" && t().queue > 0}>{t().queue}</Show><Show when={["review", "done"].includes(t().stage)}><Icon name={stageIcon(t().stage)} size={t().stage === "review" ? 20 : 11} /></Show></span>
         <div class="tk-card-main">
           <div class="tk-card-title">{t().title || tr("Untitled task")}</div>
           <div class="tk-meta">

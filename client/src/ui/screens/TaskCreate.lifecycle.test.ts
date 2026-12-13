@@ -4,21 +4,24 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
+import type { Session } from "../sessions/types";
 import type { FormKind, FormSubmit } from "../../store/taskForms";
 import type { TaskEditorView } from "../../store/taskEditor";
 import type { TeamBar } from "../../store/teams";
 
-const f = vi.hoisted(() => ({ open: vi.fn(), files: vi.fn(), image: vi.fn(), edit: vi.fn(), submit: vi.fn(), cancel: vi.fn(), notify: vi.fn(), inspector: vi.fn() }));
+const f = vi.hoisted(() => ({ setSelected: (_row: Session) => {}, open: vi.fn(), files: vi.fn(), image: vi.fn(), edit: vi.fn(), submit: vi.fn(), cancel: vi.fn(), notify: vi.fn(), inspector: vi.fn() }));
 const TEAM = "33333333-3333-4333-8333-333333333333";
 const OTHER = "22222222-2222-4222-8222-222222222222";
 vi.mock("../../bridge", async (original) => ({
   ...await original<typeof import("../../bridge")>(), taskFormOpen: f.open, taskFormFiles: f.files, clipboardImage: f.image, taskFormEdit: f.edit, taskFormSubmit: f.submit, taskFormCancel: f.cancel,
 }));
 vi.mock("../../store/actions", () => ({ notify: f.notify }));
-vi.mock("../../store/ui", () => ({ selected: () => ({
-  key: "example", name: "codex/example/current", tracked: true, state: "running",
-  computer: "local", runId: "current", catalogKey: "run:current",
-}) }));
+vi.mock("../../store/ui", async () => {
+  const { createSignal } = await import("solid-js");
+  const [selected, setSelected] = createSignal<Session>();
+  f.setSelected = setSelected;
+  return { selected };
+});
 vi.mock("../../store/organization", () => ({ groupOf: () => "example-project" }));
 vi.mock("../../store/taskNavigation", () => ({ requestTaskDescription: vi.fn(), openTask: vi.fn() }));
 vi.mock("../../store/taskBoard", () => ({ sendToTeam: vi.fn(), writingTask: () => undefined }));
@@ -48,12 +51,18 @@ const view = (handle: number, over: Partial<TaskEditorView<FormKind>> = {}): Tas
 const tick = async () => { for (let n = 0; n < 60; n++) await Promise.resolve(); };
 let dispose: (() => void) | undefined;
 let release: (() => void) | undefined;
-function mount() {
+const row = (id: string, over: Partial<Session> = {}) => ({
+  key: id, name: "codex/example/" + id, title: id, tracked: true, state: "running",
+  computer: "local", runId: id, conversationId: "conversation-" + id, catalogKey: "run:" + id, ...over,
+} as Session);
+function mount(sessions: readonly Session[] = []) {
   const host = document.createElement("div"); document.body.append(host);
-  dispose = render(() => createComponent(TaskCreate, { project: "example-project", scope: "Tasks", backlog: false, accessible: true, children: null }), host);
+  dispose = render(() => createComponent(TaskCreate, { sessions, project: "example-project", scope: "Tasks", backlog: false, accessible: true, children: null }), host);
   return host;
 }
 beforeEach(async () => {
+  f.setSelected(row("current"));
+  await setSetting("tasks/assignToActivity", false);
   await setSetting("tasks/reviewBeforeClosing", false);
   newCard.follow(); await tick();
   f.cancel.mockReset();
@@ -71,13 +80,78 @@ it("offers an unassigned task alongside the current session without pinning a ta
   f.submit.mockResolvedValueOnce(view(79, { text: "", saved: true }));
   const host = mount(); await tick();
   const choice = host.querySelector<HTMLButtonElement>('[aria-label="Task executor"]')!;
-  expect(choice.textContent).toContain("codex/example/current");
-  choice.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
   expect(choice.textContent).toContain("Unassigned");
   enter(host); await tick();
   expect(f.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     target: null, catalog_key: null, session_id: null, recover: false,
   }));
+});
+
+const picker = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('[aria-label="Task executor"]')!;
+const choices = () => [...document.querySelectorAll<HTMLButtonElement>('.tk-session-menu [role="option"]')];
+const press = (key: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+
+it("pins the chosen project session for this card, then follows Activity until Unassigned is chosen", async () => {
+  f.open.mockResolvedValueOnce(view(81));
+  f.submit.mockResolvedValueOnce(view(81, { text: "", saved: true }));
+  f.cancel.mockResolvedValueOnce(view(81, { text: "", rev: 2 }));
+  const host = mount([row("current"), row("worker", { computer: "remote" }), row("next")]); await tick();
+  picker(host).click(); await tick();
+  expect(choices().map(o => o.title)).toEqual(["", "codex/example/current", "codex/example/worker", "codex/example/next"]);
+  expect(choices()[1].textContent).toContain("Activity");
+  choices()[2].click(); await tick();
+  f.setSelected(row("next"));
+  expect(picker(host).title).toBe("codex/example/worker");
+  expect(flag("tasks/assignToActivity")).toBe(true);
+  enter(host); await tick();
+  expect(f.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    target: { name: "codex/example/worker", computer: "remote", run_id: "worker", conversation_id: "conversation-worker" },
+    catalog_key: "run:worker", session_id: "run_id:worker", recover: false,
+  }));
+  host.querySelector<HTMLButtonElement>(".tk-head .add")!.click(); await tick();
+  expect(picker(host).title).toBe("codex/example/next");
+  f.setSelected(row("current"));
+  expect(picker(host).title).toBe("codex/example/current");
+  picker(host).click(); await tick();
+  press("ArrowUp"); press("Enter"); await tick();
+  expect(picker(host).textContent).toContain("Unassigned");
+  expect(flag("tasks/assignToActivity")).toBe(false);
+  cancelButton(host).click(); await tick();
+  dispose!(); await tick();
+  f.setSelected(row("next")); f.open.mockResolvedValueOnce(view(82));
+  const next = mount(); await tick();
+  expect(picker(next).textContent).toContain("Unassigned");
+});
+
+it("pages and searches eligible project sessions and rejects a replaced target without losing the draft", async () => {
+  f.open.mockResolvedValueOnce(view(83));
+  const workers = Array.from({ length: 40 }, (_, i) => row("worker-" + i));
+  const host = mount([row("archived", { state: "archived" }), row("untracked", { tracked: false }),
+    row("missing", { runId: "" }), ...workers]); await tick();
+  picker(host).click(); await tick();
+  expect(choices()).toHaveLength(34);
+  expect(choices()[2].title).toBe("codex/example/worker-0");
+  document.querySelector<HTMLButtonElement>(".tk-session-menu .tk-assign-nav button:last-child")!.click();
+  expect(choices()).toHaveLength(10);
+  expect(choices()[2].title).toBe("codex/example/worker-32");
+  press("Escape"); await tick();
+  expect(choices()).toHaveLength(0);
+  expect(document.activeElement).toBe(picker(host));
+  picker(host).click(); await tick();
+  const search = document.querySelector<HTMLInputElement>(".tk-session-menu input")!;
+  search.value = "WORKER-38";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  expect(choices()).toHaveLength(1);
+  press("Enter"); await tick();
+  expect(picker(host).title).toBe("codex/example/worker-38");
+  picker(host).click(); await tick();
+  expect(choices().find(o => o.getAttribute("aria-selected") === "true")?.title).toBe("codex/example/worker-38");
+  press("Escape"); await tick();
+  workers[38].runId = "replacement";
+  enter(host); await tick();
+  expect(f.submit).not.toHaveBeenCalled();
+  expect(host.querySelector(".tk-create-error")?.textContent).toContain("session changed");
+  expect(host.querySelector<HTMLInputElement>(".tk-newtitle")!.value).toBe("Retained draft");
 });
 
 it("remembers review after creation, Cancel and remount until explicitly switched off", async () => {
@@ -227,6 +301,7 @@ it("only closes a reserved card and keeps its recovery action", async () => {
   f.open.mockResolvedValueOnce(view(72, { recovery: true, read_only: true }));
   const host = mount(); await tick();
   expect(cancelButton(host).textContent).toBe("Close");
+  expect(picker(host)).toBeNull();
   cancelButton(host).click(); await tick();
   expect(host.querySelector(".tk-create")).toBeNull();
   host.querySelector<HTMLButtonElement>(".tk-head .add")!.click(); await tick();

@@ -5835,8 +5835,8 @@ expected to review an ordinary project task. Put a one-line acceptance criterion
 on stdin. Set it in Backlog or To do, alongside the executor assignment.
 The person may also change this before the active executor reports.
 Use `hgs task add-reviewed` with the usual ordinary creation arguments to
-require personal review from the outset. The desktop checkbox **Require my
-review before closing** uses this writer and can also change the policy on
+require personal review from the outset. The desktop checkbox **Review
+before closing** uses this writer and can also change the policy on
 a queued or running task against its displayed revision.
 `person` is for a concrete decision or personal verification.
 `technical` is for the coordinator or reviewer. `review-owner REF unspecified`
@@ -6198,10 +6198,19 @@ empty array to remove them. Listings contain file metadata and omit history;
 `get` includes the retained bytes.
 
 Choose **New task** on the desktop Tasks board. Enter a title and optional
-description, attach or paste files, choose To do or Backlog and select the
-current session or **Unassigned**. An unassigned task belongs to the project.
-You can assign it later. If you press **Start task** while it is still
-unassigned, the selected session receives it. Creating a task sends nothing.
+description, attach or paste files and choose To do or Backlog. New tasks
+default to **Unassigned**. Choose the session marked **Activity** or another
+tracked, non-archived project session with a verified identity. Longer lists
+support search by title, session name or computer and show 32 sessions per
+page in addition to the current session.
+
+Choosing a session sets the executor for this task. Subsequent new tasks
+suggest the session open in Activity. Choose **Unassigned** to keep new tasks
+unassigned until you select a session again. This computer remembers the
+preference across Cancel and restart without saving a specific session as
+the default. An unassigned task belongs to the project. You can assign it
+later. If you press **Start task** while it is still unassigned, the selected
+session receives it. Creating a task sends nothing.
 Use **Create task** or Ctrl+Enter. Enter on
 the title also creates the card. The local draft keeps the title, description,
 review choice and attachments together. **Cancel** clears the current project's
