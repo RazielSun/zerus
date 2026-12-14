@@ -719,6 +719,60 @@ class Cleanup(Repository,unittest.TestCase):
         self.assertEqual(codes(row['reasons']),['processes_unavailable'])
         self.assertRegex(row['process_fingerprint'],r'^v2:[0-9]+:[a-f0-9]{64}$')
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS unlinked executable review')
+    def test_unlinked_image_protects_its_worktree_without_blocking_unrelated_cleanup(self):
+        import ctypes
+        import errno
+        import select
+
+        origin, working, held, free, gone = [
+            self.linked(name) for name in ('image', 'cwd', 'open-file', 'free', 'gone')
+        ]
+        self.age(free)
+        shutil.rmtree(gone)
+        image = origin / 'temporary program'
+        compiler = os.environ.get('HGS_TEST_WORKTREE_CC') or shutil.which('cc')
+        self.assertIsNotNone(compiler)
+        subprocess.run([compiler, '-x', 'c', '-', '-o', str(image)], input="""
+            #include <fcntl.h>
+            #include <unistd.h>
+            int main(int argc, char **argv) {
+                if (argc != 2 || open(argv[1], O_RDONLY) < 0) return 1;
+                if (write(1, "!", 1) != 1) return 2;
+                sleep(90);
+                return 0;
+            }
+        """, env=self.env, text=True, timeout=30, check=True)
+        child = subprocess.Popen([str(image), str(held / '.gitignore')], cwd=working,
+                                 env=self.env, stdout=subprocess.PIPE)
+        self.addCleanup(child.stdout.close)
+        self.addCleanup(child.wait, timeout=5)
+        self.addCleanup(lambda: child.poll() is None and child.kill())
+        self.assertTrue(select.select([child.stdout], [], [], 10)[0])
+        self.assertEqual(child.stdout.read(1), b'!')
+        image.unlink()
+        lib = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
+        buf = ctypes.create_string_buffer(4096)
+        ctypes.set_errno(0)
+        self.assertEqual(lib.proc_pidpath(child.pid, buf, len(buf)), 0)
+        self.assertEqual(ctypes.get_errno(), errno.ENOENT)
+
+        report = self.review()
+        for path in (origin, working, held):
+            row = self.row(path, report)
+            self.assertIn('processes', codes(row['reasons']))
+            self.assertIn(child.pid, [p['pid'] for p in row['processes']])
+            self.assertNotIn('process_fingerprint', row)
+        self.assertEqual(self.row(free, report)['verdict'], 'ready')
+        missing = self.row(gone, report)
+        self.assertEqual(missing['verdict'], 'missing')
+        result = self.remove(gone, missing['fingerprint'])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['status'], 'forgotten')
+        self.assertFalse((self.repo / '.git/worktrees/gone').exists())
+        self.assertTrue(self.git('-C', str(self.repo), 'show-ref', 'refs/heads/feature/gone'))
+        self.assertIsNone(child.poll())
+
     @unittest.skipUnless(sys.platform == 'linux', 'Linux protected-process review')
     def test_guarded_forget_missing_only_after_consent_and_fresh_absence_check(self):
         child=subprocess.Popen([sys.executable,'-I','-c',
