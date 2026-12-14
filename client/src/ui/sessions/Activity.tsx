@@ -912,6 +912,19 @@ export function paneStates(source: ActivitySource, s: Session | undefined) {
   };
 }
 
+// The bridge sends fresh JSON objects even for an attachment-only draft
+// change. Compare just the bounded inputs to Activity, without serializing
+// message bodies or keeping a second copy of the draft or transcript.
+function sameSnapshot(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((v, i) => sameSnapshot(v, b[i]));
+  if (Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(k => Object.hasOwn(b, k)
+    && sameSnapshot((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
+}
+
 export function ActivityView(props: { source?: ActivitySource; children?: JSX.Element }) {
   const s = () => selected();
   const preview = shownSearchPreview;
@@ -937,19 +950,22 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
   const [resizing, setResizing] = createSignal(false);
   const overscan = () => activityOverscan(resizing());
   // Items keep their identity while events append, including across the virtual window.
-  const [view, setView] = createStore<{ items: TranscriptItem[]; expired: boolean; loaded: boolean; pane: ReturnType<typeof paneStates> }>({ items: [], expired: false, loaded: false, pane: paneStates(source(), s()) });
-  const local = createMemo(() => localRows(source(), s()), undefined, { equals: (a, b) => a === b || (a.length === 0 && b.length === 0) });
+  const paneState = createMemo(() => paneStates(source(), s()), undefined, { equals: sameSnapshot });
+  const [view, setView] = createStore<{ items: TranscriptItem[]; expired: boolean; loaded: boolean; pane: ReturnType<typeof paneStates> }>({ items: [], expired: false, loaded: false, pane: paneState() });
+  const local = createMemo(() => localRows(source(), s()), undefined, { equals: sameSnapshot });
   const mainComposer = createMemo(() => {
     const row = s(), view = composer.view();
     if (!row || !view?.loaded || composer.opening() || source().readOnly || row.state === "archived" || subagentOpen()
       || view.subagent || source().target()?.id !== row.key) return undefined;
     const key = draftKey({ computer: row.computer, key: row.catalogKey, name: row.name, session_id: row.sessionId ?? null, archive_id: null });
-    return view.key === key ? view : undefined;
-  });
+    if (view.key !== key) return undefined;
+    const { handle, discard_binding, queue_binding, queue_revision, terminal_only_outbox } = view;
+    return { key, handle, discard_binding, queue_binding, queue_revision, terminal_only_outbox, queue: composer.waitingMessages() };
+  }, undefined, { equals: sameSnapshot });
   const outbox = createMemo((): readonly OutboxItem[] => {
     const view = mainComposer(), row = s();
     if (!view || !row) return [];
-    const queue = composer.waitingMessages();
+    const queue = view.queue;
     const head = queue[0];
     const proof = view.discard_binding ?? view.queue_binding;
     const binding = proof && proof.handle === view.handle && proof.key === view.key
@@ -1011,7 +1027,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
     const items = built(), loaded = source().loaded();
     const expired = !source().hasNewerNative?.() && source().olderDone() && source().events().length > 0
       && source().summary()?.history_truncated === true;
-    const pane = paneStates(source(), s());
+    const pane = paneState();
     resetTarget();
     holdSelection();
     motion.update(() => untrack(() => {
