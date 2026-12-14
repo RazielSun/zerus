@@ -117,6 +117,7 @@ class MacPlan(unittest.TestCase):
         workflow = {'jobs': {'cli-macos-core': {'runs-on': 'macos-15', 'steps': steps}}}
         rows = MAC.plan(workflow, (ROOT / 'scripts/ci/cli.sh').read_text())[0]['steps']
         self.assertEqual([row['name'] for row in rows], ['CLI shell smoke', 'CLI Python integration', 'CLI release build'])
+        self.assertTrue(rows[-1]['body'].startswith('phase=remaining\n'))
         self.assertIn('python3 scripts/ci/python-tests.py', rows[1]['body'])
         self.assertIn('voice_recovery_fixture', rows[1]['body'])
 
