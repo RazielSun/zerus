@@ -28,12 +28,25 @@ def title_request(body):
     return schema.get('required') == ['title'] and 'title' in schema.get('properties', {})
 
 
-class RecordingProvider(questions.Provider):
-    def do_POST(self):
-        raw = self.rfile.read(int(self.headers.get('Content-Length', '0')))
-        self.server.raw_requests.append(json.loads(raw))
-        self.rfile = io.BytesIO(raw)
-        super().do_POST()
+def recording_server(case):
+    # Busy, scrolled and held-tool fixtures replace do_POST. Give every
+    # server its own class so a held response cannot leak into a later case.
+    class RecordingProvider(questions.Provider):
+        def do_POST(self):
+            raw = self.rfile.read(int(self.headers.get('Content-Length', '0')))
+            self.server.raw_requests.append(json.loads(raw))
+            self.rfile = io.BytesIO(raw)
+            super().do_POST()
+
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), RecordingProvider)
+    server.raw_requests = []
+    server.requests, server.release, server.questions = [], threading.Event(), []
+    server.collaboration = False
+    case.addCleanup(server.server_close)
+    case.addCleanup(server.shutdown)
+    case.addCleanup(server.release.set)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
 
 
 @unittest.skipUnless(os.environ.get('HGS_CODEX_TEST_BIN'), 'Set HGS_CODEX_TEST_BIN for isolated native Codex input')
@@ -49,14 +62,7 @@ class NativeCodexInput(unittest.TestCase):
     native_features = 'mentions_v2=false\n'
 
     def setUp(self):
-        self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), RecordingProvider)
-        self.server.raw_requests = []
-        self.server.requests, self.server.release, self.server.questions = [], threading.Event(), []
-        self.server.collaboration = False
-        self.addCleanup(self.server.server_close)
-        self.addCleanup(self.server.shutdown)
-        self.addCleanup(self.server.release.set)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.server = recording_server(self)
         self.provider_url = f'http://127.0.0.1:{self.server.server_port}/v1'
         if self._testMethodName in (
             'test_native_hook_turn_is_the_rollout_turn_of_the_input',
@@ -906,14 +912,7 @@ class StartupFixture(test_pause.Harness):
         for key in list(self.env):
             if key.startswith(('OPENAI_', 'CODEX_', 'ANTHROPIC_', 'CLAUDE_')):
                 self.env.pop(key, None)
-        self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), RecordingProvider)
-        self.server.raw_requests = []
-        self.server.requests, self.server.release, self.server.questions = [], threading.Event(), []
-        self.server.collaboration = False
-        self.addCleanup(self.server.server_close)
-        self.addCleanup(self.server.shutdown)
-        self.addCleanup(self.server.release.set)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.server = recording_server(self)
         self.native_home = self.root / '.codex'
         self.native_home.mkdir()
         (self.native_home / 'config.toml').write_text(
