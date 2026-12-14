@@ -1,6 +1,6 @@
-import { For, Show, batch, createEffect, createMemo, createSignal, on, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Show, Switch, Match, batch, createEffect, createMemo, createSignal, on, onCleanup, onMount, type JSX } from "solid-js";
 import { tr } from "../../i18n";
-import { selected } from "../../store/ui";
+import { selected, teamPlanPreferences } from "../../store/ui";
 import { canDropTeamTask, requestTeamTask, teamTaskBlocked, teamTaskDragOver, teamTaskDrop } from "../../store/teamTaskIntake";
 import { tasks } from "../../store/tasks";
 import { machineCards } from "../../store/machines";
@@ -22,7 +22,7 @@ import { TextInput } from "../lib/TextField";
 import { composing } from "../lib/keys";
 import { Icon } from "../lib/icons";
 import type { TeamView } from "./types";
-import { boardColumns, stageAgrees, type BoardColumn } from "./pipeline-view";
+import { stageAgrees } from "./pipeline-view";
 import { followTeamScope, type TeamScope } from "./team-tab-scope";
 import { TaskDependencies } from "./TaskDependencies";
 import { TaskPlacement } from "./TaskPlacement";
@@ -30,7 +30,9 @@ import { TaskEvidence } from "./TaskEvidence";
 import { PlanView } from "./PlanView";
 import { ActionFailureNotice } from "./TeamActionFailure";
 import { LanesView } from "./LanesView";
-import { TeamTaskCard } from "./TeamTaskCard";
+import { TeamBoard } from "./TeamBoard";
+import { TeamDiagnostics } from "./TeamDiagnostics";
+import type { TeamMode } from "../../store/teamPlan";
 import { TeamAdvanceBase } from "./TeamAdvanceBase";
 import { PhasePane } from "./PhasePane";
 import { phaseFocus } from "../../store/team-phases";
@@ -47,21 +49,6 @@ import "../styles/team-scroll.css";
 // detail and decisions. Graph and Layers share the core's projection. Feed,
 // Inbox, Reports and Cards read bounded pages; Lead chat uses the bound lead's
 // ordinary guarded composer. Team actions use the store's existing intents.
-
-function columnLabel(column: BoardColumn): string {
-  switch (column.key) {
-    case "queue": return tr("Queue");
-    case "work": return tr("In work");
-    case "submitted": return tr("Submitted");
-    case "review": return tr("In review");
-    case "test": return tr("In test");
-    case "land":
-    case "land_v1": return tr("Landing");
-    case "accepted": return tr("Accepted");
-    case "cancelled": return tr("Cancelled");
-    default: return column.role || column.key;
-  }
-}
 
 /** Board pages read to find the node Open task names before a notice says so. */
 export const OPEN_NODE_PAGES = 4;
@@ -89,15 +76,19 @@ export function TeamWorkspace(props: {
   /** Open Settings once when the workspace first shows (the row menu's Settings…). */
   openSettings?: boolean;
 }) {
-  const [planMode, setPlanMode] = createSignal<"board" | "graph" | "lanes" | "layers">("board");
+  const planMode = () => teamPlanPreferences.get(props.view.bar.id).mode ??
+    (props.view.settings?.queue === false || props.view.bar.status === "planning" ||
+      props.view.groups.some(group => group.cards.some(card => !!card.phase)) ? "graph" : "board");
+  const setPlanMode = (mode: TeamMode) => teamPlanPreferences.update(props.view.bar.id, { mode });
   const [settingsView, setSettingsView] = createSignal<TeamView>();
   onMount(() => { if (props.openSettings && props.onSettingsSave) setSettingsView(props.view); });
   const [selectedNode, setSelectedNode] = createSignal<number | null>(null);
   const [drawer, setDrawer] = createSignal<TeamDrawer | null>(null);
   /** The member whose start card Launch again looks for in Cards (review of #2558). */
+  const [focusCard, setFocusCard] = createSignal<number>();
   const [launchMember, setLaunchMember] = createSignal<string>();
   const [launchRequest, setLaunchRequest] = createSignal(0);
-  createEffect(on(drawer, (kind) => { if (kind !== "cards") setLaunchMember(undefined); }, { defer: true }));
+  createEffect(on(drawer, (kind) => { if (kind !== "cards") { setLaunchMember(undefined); setFocusCard(undefined); } }, { defer: true }));
   const [advance, setAdvance] = createSignal(false);
   const [narrow, setNarrow] = createSignal(false);
   const [membersOpen, setMembersOpen] = createSignal(false);
@@ -107,7 +98,7 @@ export function TeamWorkspace(props: {
   // Match the workspace container query, including a narrow split pane in a
   // wide window. This observes layout only; it never reads team data.
   onMount(() => {
-    const measure = (width: number) => { if (width > 0) setNarrow(width <= 760); };
+    const measure = (width: number) => { if (width > 0) setNarrow(width <= 960); };
     measure(workspace.getBoundingClientRect().width);
     const observer = new ResizeObserver((entries) => measure(entries[0].contentRect.width));
     observer.observe(workspace);
@@ -127,6 +118,9 @@ export function TeamWorkspace(props: {
   const [openNotice, setOpenNotice] = createSignal("");
   const [asking, setAsking] = createSignal<TaskButton | null>(null);
   const [reason, setReason] = createSignal("");
+  // Selection may come from the graph, a cross-page link or an owner card.
+  // Never reuse a previous task's reason with a newly selected node.
+  createEffect(on(selectedNode, () => { setAsking(null); setReason(""); }, { defer: true }));
   let lookups = 0;
   let lookup: ReturnType<typeof openTeamNode> = null;
   /** A requested cursor must arrive before another status/page can settle it. */
@@ -143,14 +137,12 @@ export function TeamWorkspace(props: {
   createEffect(on(teamId, () => setAdvance(false), { defer: true }));
   createEffect(on(teamId, (next) => batch(() => {
     setSettingsView(undefined); setMembersOpen(false); returnFocus = null;
-    if (planMode() === "layers" || planMode() === "lanes") setPlanMode("board");
     setSelectedNode(null); setFocusStage(null); setOpenNotice(""); setAsking(null); setReason("");
     lookup = null; awaitingPage = undefined; awaitingRequest = undefined; lookups = 0; looked.clear();
     // Both kinds of navigation wait for this team's reset to finish.
     setSelectionTeam(next);
   }), { defer: true }));
   createEffect(() => { if (phaseFocus()?.team === selectionTeam()) { setSelectedNode(null); setPlanMode("layers"); } });
-  const groups = createMemo(() => boardColumns(props.view));
   const all = createMemo(() => props.view.groups.flatMap((group) => group.cards));
   // One bounded pass finds every member's own session row (G2 of zerus-rzvct).
   const memberRows = createMemo(() => memberSessions(props.view.members));
@@ -215,6 +207,10 @@ export function TeamWorkspace(props: {
     setOpenTeamNode(null); lookups = 0; looked.clear();
   });
   const select = (node: number) => { rememberFocus(); batch(() => { setMembersOpen(false); setSelectedNode(node); setFocusStage(null); setOpenNotice(""); }); };
+  const openRelated = (node: number) => {
+    if (all().some(t => t.node === node)) select(node);
+    else setOpenTeamNode({ team: props.view.bar.id, node });
+  };
   const cancelLookup = () => {
     setOpenNotice(""); lookups = 0; looked.clear();
     if (openTeamNode()?.team === props.view.bar.id) setOpenTeamNode(null);
@@ -255,11 +251,12 @@ export function TeamWorkspace(props: {
   };
   const dismissBlank = (event: MouseEvent) => {
     if (event.defaultPrevented || event.button !== 0 || !(event.target instanceof Element)) return;
-    if (event.target.closest('.team-task-card,button,a,input,textarea,select,[contenteditable],[role="button"]')) return;
+    if (event.target.closest('.team-board-tools,.team-task-card,button,a,input,textarea,select,[contenteditable],[role="button"]')) return;
     dismissPreview();
   };
   const card = createMemo(() => all().find((candidate) => candidate.node === selectedNode()) ?? null);
   /** The inspector's evidence is of another revision than its decisions (review of #2531). */
+  const [acceptBlocked, setAcceptBlocked] = createSignal<string>();
   const [evidenceUpdating, setEvidenceUpdating] = createSignal(false);
   const evidenceWait = () => evidenceUpdating() ? tr("The report and verdicts are being read again.") : undefined;
   /** Why an open reason form's Send waits: Accept and Return wait for matching evidence. */
@@ -281,22 +278,30 @@ export function TeamWorkspace(props: {
   const send = (kind: string, fields: Record<string, unknown> = {}) => { if (kind === "swap_member") { editors.open(kind, String(fields.member)); return; } props.onAction(kind, fields); setAsking(null); setReason(""); };
   return (
     <div ref={workspace} class="team-tab" data-team-tab on:keydown={dismissKey}>
+      <div class="team-overview">
       <TeamBar view={props.view} liveSessions={liveSessions()} busy={props.busy} onAction={(kind) => kind === "advance_base" ? setAdvance(true) : send(kind)}
         onSettings={props.onSettingsSave ? () => setSettingsView(props.view) : undefined} settingsBlocked={props.settingsBlocked}
-        drawers={<><TeamDrawerButtons value={drawer()} leadNotices={props.view.bar.counts.lead_notices} onOpen={(kind) => setDrawer(drawer() === kind ? null : kind)} />{props.barExtra}</>} />
+        drawers={<><TeamDrawerButtons value={drawer()} counts={props.view.bar.counts} leadNotices={props.view.bar.counts.lead_notices} onOpen={(kind) => setDrawer(drawer() === kind ? null : kind)} />{props.barExtra}</>} />
       <Show when={props.view.bar.status === "running"}>
         <TeamLeadAvailability lead={lead()} row={memberRows().get(props.view.bar.lead)?.row}
           busy={props.busy} readOnly={props.readOnly} pending={pendingLead()} onAction={(kind, member) => send(kind, { member })} />
       </Show>
+      <div class="team-shortcuts">
       <TeamLeadContact team={props.view.bar.id} revision={props.view.revision} status={props.view.bar.status}
         busy={props.busy} onAction={props.onAction} />
+      <details class="team-manage">
+        <summary>{tr("Manage team")}</summary>
+      <TeamEditButtons view={props.view} busy={props.busy} open={editors.open} />
+      </details>
+      </div>
+      </div>
       <Show when={settingsView()}><TeamSettingsDialog view={props.view} providerHome={props.providerHome} busy={props.busy || !!props.settingsBlocked}
         onSave={(call) => props.onSettingsSave!(call)} onClose={() => setSettingsView(undefined)} /></Show>
       <Show when={advance()}><TeamAdvanceBase team={props.view.bar.id} busy={props.busy}
         onCancel={() => setAdvance(false)} onAdvance={(commit, revision) => { props.onAction("advance_base", { commit }, revision); setAdvance(false); }} /></Show>
       <Show when={drawer()} keyed>{(kind) => <TeamDrawers kind={kind} view={props.view} busy={props.busy} onAction={props.onAction} onClose={() => setDrawer(null)}
-        focusMember={kind === "cards" ? launchMember() : undefined} focusRequest={launchRequest()} />}</Show>
-      <TeamEditButtons view={props.view} busy={props.busy} open={editors.open} />
+        focusCard={kind === "cards" ? focusCard() : undefined} focusMember={kind === "cards" ? launchMember() : undefined} focusRequest={launchRequest()} />}</Show>
+
       {editors.dialogs()}
       <Show when={openNotice()}>{(text) => <div class="notice team-notice" role="status" data-team-open-notice><Icon name="info" size={16} /><span>{text()}</span></div>}</Show>
       <Show when={props.actionFailure}>{(reason) => <ActionFailureNotice failure={reason()} onDismiss={() => props.onDismissFailure?.()} />}</Show>
@@ -310,39 +315,35 @@ export function TeamWorkspace(props: {
       </Show>
       <div class="team-body">
         <section class="team-main">
-          <header class="team-board-head"><Icon name="columns-3" size={14} /><button type="button" class="btn small" aria-pressed={planMode() === "board"} onClick={() => setPlanMode("board")}>{tr("Board")}</button><button type="button" class="btn small" data-team-graph-mode aria-pressed={planMode() === "graph"} onClick={() => setPlanMode("graph")}>{tr("Graph")}</button><button type="button" class="btn small" data-team-lanes-mode aria-pressed={planMode() === "lanes"} onClick={() => setPlanMode("lanes")}>{tr("Lanes")}</button><button type="button" class="btn small" data-team-layers-mode aria-pressed={planMode() === "layers"} onClick={() => { setSelectedNode(null); setPlanMode("layers"); }}>{tr("Layers")}</button><span class="grow" /><button type="button" class="btn small team-members-toggle" data-team-members-toggle onClick={showMembers}><Icon name="users" size={12} />{tr("Members")}</button><button type="button" class="btn small" data-team-add-task disabled={!!addTaskWhy() || !["running", "paused"].includes(props.view.bar.status)} title={addTaskWhy()} onClick={props.onAddTask}><Icon name="plus" size={12} />{tr("Add task")}</button></header>
+          <header class="team-board-head">
+            <div class="team-mode-tabs" role="group" aria-label={tr("Team view")}>
+              <button type="button" class="btn small" data-team-graph-mode aria-pressed={planMode() === "graph"} onClick={() => setPlanMode("graph")}>{tr("Graph")}</button>
+              <button type="button" class="btn small" data-team-board-mode aria-pressed={planMode() === "board"} onClick={() => setPlanMode("board")}>{tr("Board")}</button>
+              <button type="button" class="btn small" data-team-layers-mode aria-pressed={planMode() === "layers"} onClick={() => { setSelectedNode(null); setPlanMode("layers"); }}>{tr("Layers")}</button>
+              <button type="button" class="btn small" data-team-lanes-mode aria-pressed={planMode() === "lanes"} onClick={() => setPlanMode("lanes")}>{tr("Lanes")}</button>
+              <button type="button" class="btn small" data-team-profile-mode aria-pressed={planMode() === "profile"} onClick={() => setPlanMode("profile")}>{tr("Profile")}</button>
+              <button type="button" class="btn small" data-team-tests-mode aria-pressed={planMode() === "tests" || planMode() === "builds"} onClick={() => setPlanMode("tests")}>{tr("Checks")}</button>
+            </div>
+            <span class="grow" /><button type="button" class="btn small team-members-toggle" data-team-members-toggle onClick={showMembers}><Icon name="users" size={12} />{tr("Members")}</button><button type="button" class="btn small" data-team-add-task disabled={!!addTaskWhy() || !["running", "paused"].includes(props.view.bar.status)} title={addTaskWhy()} onClick={props.onAddTask}><Icon name="plus" size={12} />{tr("Add task")}</button></header>
           <div class="team-canvas" data-team-task-drop={planMode() === "board" ? props.view.bar.id : undefined} classList={{ "team-canvas-board": planMode() === "board", "team-task-drop": planMode() === "board" && canDropTeamTask(props.view.bar) }}
             onDragOver={(event) => { if (planMode() === "board") teamTaskDragOver(event, props.view.bar); }}
             onDrop={(event) => { if (planMode() === "board") teamTaskDrop(event, props.view.bar); }}>
-            <Show when={planMode() === "layers"} fallback={
-              <Show when={planMode() === "lanes"} fallback={
-                <Show when={planMode() === "graph"} fallback={
-                  <div class="team-board" data-team-board onClick={dismissBlank}>
-                    <Show when={all().length} fallback={<div class="empty team-empty"><Icon name="list-todo" size={24} /><h3>{tr("The queue is empty.")}</h3><p>{tr("Send a task to the team from the task board.")}</p></div>}>
-                      <div class="team-board-columns">
-                        <For each={groups()}>
-                          {(group) => (
-                            <section class="team-column" data-group={group.key}>
-                              <h3><Show when={group.kind}><Icon name={group.kind === "review" ? "search-check" : group.kind === "test" ? "flask-conical" : "git-merge"} size={12} /></Show><span>{columnLabel(group)}</span><span class="count">{group.cards.length}</span></h3>
-                              <div class="team-column-cards">
-                                <Show when={!group.cards.length}><p class="team-column-empty">—</p></Show>
-                                <For each={group.cards}>{(task) => <TeamTaskCard task={task} members={props.view.members} selected={selectedNode() === task.node} onSelect={() => select(task.node)} />}</For>
-                      </div>
-                    </section>
-                  )}
-                </For>
-                      </div>
-                    </Show>
-                  </div>
-                }>
-                  <Show when={all().length} fallback={<div class="empty team-empty"><Icon name="list-todo" size={24} /><h3>{tr("The queue is empty.")}</h3><p>{tr("Send a task to the team from the task board.")}</p></div>}>
-                    <PlanView view={props.view} busy={props.busy} selected={selectedNode()} onSelect={select} onSetDeps={(node, deps) => send("set_deps", { node, deps })} />
-                  </Show>
+            <Switch>
+              <Match when={planMode() === "board"}>
+                <TeamBoard view={props.view} selected={selectedNode()} onSelect={select} onBlank={dismissBlank} />
+              </Match>
+              <Match when={planMode() === "graph"}>
+                <Show when={all().length} fallback={<div class="empty team-empty"><Icon name="list-todo" size={24} /><h3>{tr("No tasks to draw yet")}</h3>
+                  <button type="button" class="btn small" onClick={() => setPlanMode("layers")}>{tr("Open planned phases")}</button></div>}>
+                  <PlanView view={props.view} busy={props.busy} selected={selectedNode()} onSelect={select} onSetDeps={(node, deps) => send("set_deps", { node, deps })} />
                 </Show>
-              }>
+              </Match>
+              <Match when={planMode() === "lanes"}>
                 <LanesView view={props.view} selected={selectedNode()} onOpen={select} />
-              </Show>
-            }><PhasePane view={props.view} busy={props.busy} /></Show>
+              </Match>
+              <Match when={planMode() === "layers"}><PhasePane view={props.view} busy={props.busy} onOpen={select} /></Match>
+              <Match when={true}><TeamDiagnostics view={props.view} mode={planMode()} setMode={setPlanMode} onOpen={select} /></Match>
+            </Switch>
           </div>
           <div class="team-toolbar">
             <Show when={planMode() === "board" && ["running", "paused"].includes(props.view.bar.status)}><span class="team-note">{tr("Drop a Backlog or To do task here to send it to this team.")}</span></Show>
@@ -401,10 +402,13 @@ export function TeamWorkspace(props: {
                         )}</For>
                       </dl>
                     </Show>
-                    <TaskDependencies task={shown()} status={props.view.bar.status} busy={props.busy} onSetDeps={(deps) => send("set_deps", { node: shown().node, deps })} />
-                    <TaskEvidence team={props.view.bar.id} card={shown()} revision={props.view.revision} onUpdating={setEvidenceUpdating} />
+                    <TaskDependencies cards={all()} onOpen={openRelated} task={shown()} status={props.view.bar.status} busy={props.busy} onSetDeps={(deps) => send("set_deps", { node: shown().node, deps })} />
+                    <TaskEvidence team={props.view.bar.id} card={shown()} revision={props.view.revision} onUpdating={setEvidenceUpdating}
+                      onAcceptBlocked={setAcceptBlocked} onCards={card => batch(() => {
+                        setLaunchMember(undefined); setFocusCard(card); setLaunchRequest(n => n + 1); setDrawer("cards");
+                      })} onReports={() => setDrawer("reports")} />
                     <TaskActions card={shown()} teamStatus={props.view.bar.status} busy={props.busy} onAction={(kind) => send(kind, { node: shown().node })}
-                      evidenceUpdating={evidenceWait()}
+                      evidenceUpdating={evidenceWait()} acceptBlocked={acceptBlocked()}
                       onReason={(button) => { setAsking(button); setReason(""); }} />
                     <Show when={asking()}>
                       {(button) => (
@@ -431,8 +435,8 @@ export function TeamWorkspace(props: {
             <section class="team-members" data-team-members hidden={!!card()} aria-label={tr("Members")}>
               <header class="team-section-head"><Icon name="users" size={14} /><h3>{tr("Members")}</h3><span class="count">{props.view.members.length}</span><span class="grow" /><button type="button" class="icon-btn team-members-close" data-team-members-close aria-label={tr("Close")} title={tr("Close")} onClick={dismissPreview}><Icon name="x" size={16} /></button></header>
               <For each={props.view.members}>
-                {(member) => <MemberCard member={member} teamStatus={props.view.bar.status} cards={all()} busy={props.busy} onSelect={select}
-                  session={memberRows().get(member.id)} onAction={(kind, id) => { if (WINDOW_ONLY_MEMBER_ACTIONS.has(kind)) { batch(() => { setLaunchMember(id); setLaunchRequest((n) => n + 1); setDrawer("cards"); }); } else send(kind, { member: id }); }} />}
+                {(member) => <MemberCard project={props.view.bar.project} member={member} teamStatus={props.view.bar.status} cards={all()} busy={props.busy} onSelect={select}
+                  session={memberRows().get(member.id)} onAction={(kind, id) => { if (WINDOW_ONLY_MEMBER_ACTIONS.has(kind)) { batch(() => { setFocusCard(undefined); setLaunchMember(id); setLaunchRequest((n) => n + 1); setDrawer("cards"); }); } else send(kind, { member: id }); }} />}
               </For>
             </section>
         </aside>

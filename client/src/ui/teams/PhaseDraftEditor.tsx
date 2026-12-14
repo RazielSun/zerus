@@ -26,8 +26,10 @@ export function PhaseDraftEditor(props: {
   const [notice, setNotice] = createSignal("");
   const current = createMemo(() => nodes().find((n) => n.id === selected()));
   const update = (id: number, patch: Partial<DraftNode>) => setNodes(nodes().map((n) => n.id === id ? { ...n, ...patch } : n));
+  const leadAllowed = (node: DraftNode) => !frozen.correction && node.kind === "task" &&
+    props.routes.some(r => r.role === node.role && r.pipeline === node.pipeline && r.lead_assignable);
   const valid = () => title().trim() && nodes().length > 0 && nodes().length <= 200
-    && nodes().every((n) => n.title.trim() && n.criteria.length > 0 && n.criteria.every((c) => c.trim()) && n.role && n.pipeline && Number.isInteger(n.estimate_minutes) && n.estimate_minutes >= 0);
+    && nodes().every((n) => (!props.members.some(m => m.lead && m.id === n.assignee) || leadAllowed(n)) && n.title.trim() && n.criteria.length > 0 && n.criteria.every((c) => c.trim()) && n.role && n.pipeline && Number.isInteger(n.estimate_minutes) && n.estimate_minutes >= 0);
   onMount(() => dialog.showModal());
   onCleanup(() => { if (dialog.open) dialog.close(); });
   const add = () => {
@@ -79,7 +81,7 @@ export function PhaseDraftEditor(props: {
             }}><For each={props.routes}>{(r) => <option value={r.pipeline}>{r.pipeline}</option>}</For></select></label>
             <label class="phase-field">{tr("Assigned to")}<select class="field" value={n().assignee ?? ""} disabled={pending()} onChange={(e) => update(n().id, { assignee: e.currentTarget.value || null })}>
               <option value="">{tr("A free member of the role")}</option>
-              <For each={props.members.filter((m) => !m.lead && m.state !== "removed" && m.role === n().role)}>{(m) => <option value={m.id}>{m.id}</option>}</For>
+              <For each={props.members.filter((m) => m.lead ? m.state === "active" && !!m.session?.session_id && leadAllowed(n()) : m.state !== "removed" && m.role === n().role)}>{(m) => <option value={m.id} selected={m.id === n().assignee}>{m.lead ? tr("Team lead") : m.id}</option>}</For>
             </select></label>
             <fieldset class="phase-dependencies"><legend>{tr("Dependencies")}</legend>
               <For each={nodes().filter((other) => other.id !== n().id).map((other) => other.id)}>{(id) => <div class="phase-dependency">

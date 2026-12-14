@@ -48,7 +48,7 @@ it("keeps Graph and Board beside drawers and Settings without losing the graph",
   expect(host.querySelector("[data-team-settings]")).toBeNull();
   expect(save).not.toHaveBeenCalled();
   expect(host.querySelector("[data-team-graph]")).toBe(canvas);
-  host.querySelector<HTMLButtonElement>(".team-board-head button")!.click();
+  host.querySelector<HTMLButtonElement>("[data-team-board-mode]")!.click();
   expect(host.querySelector("[data-team-board]")).not.toBeNull();
   expect(host.querySelectorAll("[data-team-drawer]")).toHaveLength(6);
 });

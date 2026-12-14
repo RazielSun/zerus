@@ -33,7 +33,7 @@ it("shows the team's name, status and progress", () => {
 it("shows the counts the core gave, a singular for one and a plural for more", () => {
   const chips = (inbox: number, cards: number) => {
     const { host } = setup({ ...teamView, bar: { ...teamView.bar, counts: { ...teamView.bar.counts, inbox, cards } } });
-    const text = [...host.querySelectorAll("[data-strip-chips] .team-chip")].map((chip) => chip.textContent);
+    const text = [...host.querySelectorAll("[data-strip-chips] .team-chip")].map((chip) => chip.getAttribute("title") ?? chip.textContent);
     dispose?.(); dispose = undefined; host.remove();
     return text;
   };

@@ -1,28 +1,50 @@
-.team-plan { padding: 12px; min-width: 0; outline-offset: -2px; }
-.team-plan-help { color: var(--z-color-muted); max-width: 72ch; }
-.team-plan-phase h3 { margin: 12px 0 6px; }
-.team-plan-scroll { overflow: auto; max-width: 100%; border: 1px solid var(--z-color-border); border-radius: 8px; }
+.team-plan { padding: 1px 2px; min-width: 0; outline-offset: -2px; }
+
+.team-plan-phase h3 { font-size: var(--fs-sm); margin: 4px 0 0; }
+.team-plan-scroll { overflow: auto; max-width: 100%; border-top: 1px solid var(--z-color-divider); }
 .team-plan-canvas { position: relative; min-width: 100%; }
-.team-plan-layer { position: absolute; top: 6px; display: flex; justify-content: center; gap: 12px; color: var(--z-color-muted); font-size: 11px; }
+.team-plan-layer { position: absolute; top: 6px; display: flex; justify-content: center; gap: 6px; align-items: center; color: var(--z-color-muted); font-size: 11px; }
+.team-plan-layer > span { font-variant-numeric: tabular-nums; background: var(--z-color-tile); padding: 0 5px; border-radius: 8px; }
 .team-plan-edges { position: absolute; inset: 0; overflow: visible; }
 .team-plan-edges marker path { fill: var(--z-color-muted, #7d8797); }
-.team-plan-edge { fill: none; stroke: var(--z-color-muted, #7d8797); stroke-width: 3px; pointer-events: none; }
+.team-plan-edge { fill: none; stroke: var(--z-color-muted, #7d8797); stroke-width: 1.75px; pointer-events: none; }
 .team-plan-edge-hit { fill: none; stroke: transparent; stroke-width: 14px; cursor: pointer; pointer-events: stroke; }
 :where(:root:not([data-pointer-focus])) .team-plan-edge-hit:focus-visible { stroke: var(--z-color-accent); stroke-opacity: 0.25; outline: none; }
 .team-plan-edge.soft { stroke-dasharray: 5 4; }
 .team-plan-edge.selected,
-:where(:root:not([data-pointer-focus])) .team-plan-edge:focus-visible { stroke: var(--z-color-accent); stroke-width: 5px; outline: none; }
-.team-plan-node { position: absolute; display: flex; border: 1px solid var(--z-color-border); border-radius: 6px; background: var(--z-color-tile); }
-.team-plan-node.selected { border-color: var(--z-color-accent); }
-.team-plan-node.dim { opacity: 0.45; }
-.team-plan-node[data-state="accepted"] { border-left: 4px solid #64a981; }
-.team-plan-node[data-state="in_progress"] { border-left: 4px solid #75b8dd; }
-.team-plan-node[data-state="reported"] { border-left: 4px solid #688bd5; }
-.team-plan-node[data-state="cancelled"] { opacity: 0.6; }
-.team-plan-card { flex: 1; min-width: 0; background: transparent; border: 0; text-align: left; color: inherit; cursor: pointer; padding: 7px; }
-.team-plan-card b, .team-plan-card span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.team-plan-card b { font-size: 12px; }
-.team-plan-card span { font-size: 10px; margin-top: 4px; }
-.team-plan-port { width: 16px; flex: 0 0 16px; padding: 0; border: 0; color: inherit; background: transparent; cursor: crosshair; touch-action: none; }
-.team-plan-port:disabled { opacity: 0.2; cursor: default; }
+:where(:root:not([data-pointer-focus])) .team-plan-edge:focus-visible { stroke: var(--z-color-accent); stroke-width: 3px; outline: none; }
+[data-plan-tone="work"] { --card-tone: var(--z-color-info); }
+[data-plan-tone="review"] { --card-tone: var(--z-color-violet); }
+[data-plan-tone="done"] { --card-tone: var(--z-color-accent); }
+[data-plan-tone="cancelled"] { --card-tone: var(--z-color-dim); }
+.team-task-card.is-held, .team-plan-node[data-plan-problem="true"] { --card-tone: var(--z-color-warn); }
+.team-plan-node { position: absolute; display: flex; border-radius: 6px; color: var(--z-color-text); background: var(--z-color-card); box-shadow: inset 3px 0 var(--card-tone, var(--z-color-muted)); }
+.team-plan-node.selected { background: color-mix(in srgb, var(--z-color-accent) 15%, var(--z-color-card)); outline: 1px solid var(--z-color-accent); }
+.team-plan-node.dim { opacity: 0.48; }
+.team-plan-node:hover { background: var(--z-color-card-hover); }
+.team-plan-edge.faded { opacity: 0.25; }
+.team-plan-edge.trail { stroke: var(--z-color-accent); stroke-width: 2.5px; }
+.team-plan-card { flex: 1; min-width: 0; background: transparent; border: 0; text-align: left; color: inherit; cursor: pointer; padding: 6px 10px 6px 12px; }
+.team-plan-card b, .team-node-meta > span { display: block; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.team-plan-card b { font-size: 12px; font-weight: 580; }
+.team-plan-card small { font-size: 11px; font-weight: 500; color: var(--z-color-muted); }
+.team-node-meta { display: flex; align-items: center; gap: 7px; color: var(--z-color-muted); font-size: 11px; margin-top: 5px; overflow: hidden; white-space: nowrap; }
+.team-node-status { color: var(--card-tone, var(--z-color-muted)); margin-inline-start: auto; }
+.team-node-external { font-variant-numeric: tabular-nums; }
+.team-plan-port { position: absolute; width: 18px; height: 22px; top: calc(50% - 11px); padding: 0; border: 0; border-radius: 5px; background: var(--z-color-accent); color: var(--z-color-pane); cursor: crosshair; touch-action: none; opacity: 0; }
+.team-plan-port.input { left: -9px; }
+.team-plan-port.output { right: -9px; }
+.team-plan-node:is(:hover,:focus-within) .team-plan-port:enabled, .team-plan-port.input:enabled { opacity: 1; }
+.team-plan-port:disabled { pointer-events: none; }
 :where(:root:not([data-pointer-focus])) .team-plan-port:focus-visible { outline: 2px solid var(--z-color-accent); }
+.team-phase-meter { flex: 0 1 74px; height: 4px; background: var(--z-color-divider); border-radius: 3px; margin-left: auto; }
+.team-phase-meter i { display: block; background: var(--z-color-accent); height: 100%; border-radius: inherit; }
+.team-plan-section-toggle .count { color: var(--z-color-muted); font-weight: 500; font-size: var(--fs-xs); }
+.team-plan-toolbar .btn { padding: 3px 6px; border-color: transparent; background: transparent; color: var(--z-color-muted); }
+.team-plan-toolbar .btn:hover { color: var(--z-color-text); background: var(--z-color-tile); }
+.team-plan-help { color: var(--z-color-muted); }
+.team-plan-help summary { display: flex; padding: 5px; cursor: pointer; align-items: center; }
+.team-plan-help[open] { flex-basis: 100%; }
+.team-plan-help[open] summary { float: right; }
+.team-plan-help .team-plan-legend { gap: 6px 15px; margin-bottom: 4px; }
+.team-plan-help p { margin: 4px 0; }

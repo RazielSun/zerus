@@ -17,7 +17,7 @@ export { PhaseLayers } from "./PhaseDraftLayers";
 import "../styles/team-phases.css";
 
 export function PhasePane(props: {
-  view: TeamView; busy: boolean; follow?: PhaseFollow;
+  view: TeamView; busy: boolean; profile?: boolean; onOpen?: (node: number) => void; follow?: PhaseFollow;
   submit?: (snapshot: DraftSnapshot, input: DraftInput) => Promise<TeamOutcome>;
 }) {
   const team = { id: props.view.bar.id, name: props.view.bar.name };
@@ -43,6 +43,13 @@ export function PhasePane(props: {
   const active = () => ["planning", "running", "paused"].includes(props.view.bar.status);
   const editable = () => !!draft()?.editable && !draft()?.unknown_fields && !failed() && active() && !props.busy;
   const routes = () => [...(list()?.routes ?? [])].sort((a, b) => Number(b.pipeline === list()?.default_pipeline) - Number(a.pipeline === list()?.default_pipeline));
+  const editorRoutes = () => {
+    const phase = draft()?.phase;
+    const lead = editor()?.generation === null ? props.view.settings?.phase_acceptance === "lead"
+      : phase?.mode === "standard" && phase.acceptance === "lead" && phase.n === editor()?.phase;
+    return routes().map(r => ({ ...r, lead_assignable: lead && props.view.routing_pipelines?.some(p =>
+      p.role === r.role && p.id === r.pipeline && !!p.lead_assignable) }));
+  };
   const edit = () => {
     const d = draft(); if (!d || !editable() || d.generation === null) return;
     setEditor({ phase: d.phase.n, revision: d.revision, generation: d.generation, next_node: d.next_node,
@@ -67,10 +74,25 @@ export function PhasePane(props: {
     catch (cause) { setPageError(String(cause)); }
   };
   const next = async () => { const cursor = list()?.next; if (cursor) await page(cursor); };
+  const levels = createMemo(() => {
+    const rows = props.view.groups.flatMap(g => g.cards).filter(card => card.layer != null);
+    return [...new Set(rows.map(t => t.layer!))].sort((a,b) => a - b).map(layer =>
+      ({ layer, tasks: rows.filter(row => row.layer === layer) }));
+  });
   return <section class="phase-pane" data-phase-pane>
-    <PlanningNotice status={props.view.bar.status} goal={props.view.bar.goal} planning={props.view.planning} />
+    <Show when={!props.profile && props.onOpen && levels().length}>
+      <details class="team-page-levels" open={!props.view.plan?.list?.rows.some(row => row.kind === "plan")}>
+        <summary>{tr("Dependency layers on this page")}</summary>
+        <For each={levels()}>{({layer, tasks}) => <section>
+          <h3>{tr("Layer %1", layer + 1)}</h3>
+          <For each={tasks}>{t => <button type="button" class="team-fact-row" onClick={() => props.onOpen?.(t.node)}>
+            <b>#{t.node} {t.title}</b><span class="dim">{t.deps?.map(dep => "#" + dep.node).join(", ")}</span></button>}</For>
+        </section>}</For>
+      </details>
+    </Show>
+    <Show when={!props.profile}><PlanningNotice status={props.view.bar.status} goal={props.view.bar.goal} planning={props.view.planning} /></Show>
     <header class="phase-toolbar"><h2>{tr("Planned phases")}</h2><span class="grow" />
-      <button type="button" class="btn small" disabled={!list()?.drafts_available || !!failed() || props.busy || !active()} onClick={create}>{tr("New phase draft")}</button>
+      <Show when={!props.profile}><button type="button" class="btn small" disabled={!list()?.drafts_available || !!failed() || props.busy || !active()} onClick={create}>{tr("New phase draft")}</button></Show>
       <button type="button" class="btn small" onClick={() => { setPageError(""); follower.select(selected()); }}>{tr("Read again")}</button>
     </header>
     <Show when={failed()}>{(message) => <div class="notice danger" role="status"><p>{tr("Planned phases are unavailable or could not be read.")}</p><details><summary>{tr("Details")}</summary><pre>{message()}</pre></details></div>}</Show>
@@ -84,16 +106,19 @@ export function PhasePane(props: {
           <PhaseMetrics metrics={d().metrics} readFailed={!!failed() || !!pane()?.list_failure || !!pane()?.draft_failure} />
           <Show when={phaseHeader(d().phase).barrier}><span class="dim">{phaseHeader(d().phase).barrier}</span></Show>
           <Show when={phaseHeader(d().phase).paused}><span class="dim">{phaseHeader(d().phase).paused}</span></Show>
-          <span class="grow" /><button type="button" class="btn small" disabled={!editable()} onClick={edit}>{tr("Edit draft")}</button>
+          <Show when={!props.profile}><span class="grow" /><button type="button" class="btn small" disabled={!editable()} onClick={edit}>{tr("Edit draft")}</button>
           <PhaseControls draft={d()} view={props.view} busy={props.busy} readFailed={!!failed()} onChanged={() => follower.select(selected())} />
+          </Show>
         </header>
         <ObservedPanel team={team.id} phase={d().phase.n} pane={pane()?.observed} estimates={pane()?.estimates} readFailed={!!failed()} />
+        <Show when={!props.profile}>
         <PhaseActions draft={d()} view={props.view} busy={props.busy} available={!!metadata().approval_available} readFailed={!!failed()} onChanged={() => follower.select(selected())} />
         <PhaseRework view={props.view} draft={d()} routes={routes()} busy={props.busy} readFailed={!!failed()} onChanged={() => follower.select(selected())} />
         <Show when={d().unknown_fields}><p class="notice" role="status">{tr("This draft has fields this window cannot edit.")}</p></Show>
         <Show when={d().complete} fallback={<p class="dim">{tr("This phase has no editable draft. Open the Board to see its tasks.")}</p>}><Show when={d().live} fallback={<PhaseLayers draft={d()} />}>{(live) => <PhaseLiveLayers team={team.id} draft={d()} live={live()} />}</Show></Show>
+        </Show>
       </>}</Show>
     </>}</Show>
-    <Show when={editor()}>{(snapshot) => <PhaseDraftEditor snapshot={snapshot()} routes={routes()} members={props.view.members} close={() => setEditor(null)} submit={submit} />}</Show>
+    <Show when={editor()}>{(snapshot) => <PhaseDraftEditor snapshot={snapshot()} routes={editorRoutes()} members={props.view.members} close={() => setEditor(null)} submit={submit} />}</Show>
   </section>;
 }

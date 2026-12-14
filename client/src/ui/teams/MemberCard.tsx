@@ -1,4 +1,6 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
+import { setPage } from "../../store/ui";
+import { setProjectToShow } from "../../store/organization";
 import { tr } from "../../i18n";
 import { Icon } from "../lib/icons";
 import { accountLabel } from "./members";
@@ -15,7 +17,7 @@ import type { MemberView, TaskView } from "./types";
 // omitted, never inferred from a role or a live session. The member's name,
 // "Session linked" and Open session in its menu open the member's own bound
 // session; `session` is the members panel's one lookup for every member.
-export function MemberCard(props: { member: MemberView; teamStatus: string; cards?: readonly TaskView[]; busy: boolean; onAction: (kind: string, member: string) => void; onSelect?: (node: number) => void; session?: MemberSession }) {
+export function MemberCard(props: { project?: string; member: MemberView; teamStatus: string; cards?: readonly TaskView[]; busy: boolean; onAction: (kind: string, member: string) => void; onSelect?: (node: number) => void; session?: MemberSession }) {
   const [detailsOpen, setDetailsOpen] = createSignal(false);
   const session = createMemo(() => props.session ?? memberSessions([props.member]).get(props.member.id)!);
   const openSession = () => { const row = session().row; if (row) openMemberSession(row); };
@@ -71,7 +73,7 @@ export function MemberCard(props: { member: MemberView; teamStatus: string; card
       <Show when={props.member.state === "active" ? current() : undefined} fallback={<Show when={props.member.state === "active"}><p class="team-member-idle">{tr("No current assignment on this page.")}</p></Show>}>
         {(item) => <div class="team-member-activity">
           <Show when={props.onSelect} fallback={<div class="team-member-work-copy">{assignment(item()!)}</div>}><button type="button" class="team-member-work-copy" onClick={() => props.onSelect?.(item()!.card.node)}>{assignment(item()!)}</button></Show>
-          <Show when={item()!.stage} fallback={<Show when={item()!.card.round > 0}><span class="dim">{tr("Round %1", item()!.card.round)}</span></Show>}>{(stage) => <StageChip stage={stage()} rounds={item()!.card.rounds} />}</Show>
+          <Show when={item()!.stage} fallback={<Show when={item()!.card.round > 1}><span class="dim">{tr("Round %1", item()!.card.round)}</span></Show>}>{(stage) => <StageChip stage={stage()} rounds={item()!.card.rounds} />}</Show>
         </div>}
       </Show>
       <Show when={queue().length}>
@@ -85,7 +87,14 @@ export function MemberCard(props: { member: MemberView; teamStatus: string; card
           <span class="team-member-session">{props.member.session ? tr("Session linked") : tr("No linked session")}</span>
           <Show when={props.member.session}><span class="dim">{session().reason}</span></Show>
         </>}>
+          <span class="team-account">{session().row?.machine || session().row?.computer || tr("This computer")}</span>
+          <Show when={session().row?.cwdPath || session().row?.cwd}>{folder =>
+            <span class="team-account" title={folder()}>{folder()}</span>}
+          </Show>
           <button type="button" class="team-member-session team-member-link" title={tr("Open this member's session")} onClick={openSession}>{tr("Session linked")}</button>
+        </Show>
+        <Show when={props.project}>{project =>
+          <button type="button" class="team-member-link" onClick={() => { setProjectToShow(project()); setPage("projects"); }}>{tr("Project settings")}</button>}
         </Show>
       </div></Show>
     </div>

@@ -68,7 +68,9 @@ export default function TaskCreate(props: { project?: string; sessions?: readonl
   createEffect(on(() => [props.project, props.accessible] as const, ([project, accessible]) => { setCreating(false); newCard.follow(project && accessible ? { project, task: "", mode: "new_card" } : undefined); }));
   onCleanup(() => newCard.follow());
   const view = () => newCard.view()?.project === props.project ? newCard.view() : undefined;
-  const hasDetails = () => !!view()?.description || !!view()?.files?.length || !!view()?.manual;
+  const content = () => !!view()?.description || !!view()?.files?.length;
+  const hasDetails = () => content() || !!view()?.manual;
+  const richTeam = () => !!team() && content() && !view()?.recovery;
   // A choice belongs to the form's project and to a new card: another project,
   // lost access, Teams going off or a reserved card clear it.
   // Compared by value: an edit of the title is a new view of the same card and keeps the choice.
@@ -83,6 +85,12 @@ export default function TaskCreate(props: { project?: string; sessions?: readonl
     // recovery retains its original team.
     if (newCard.opening() || !view()?.handle) return;
     const recovering = !!view()?.recovery;
+    if (!recovering && (view()?.manual || review())) {
+      setCreating(true);
+      setRefusal(tr("A task with required review must be sent by the team lead."));
+      setTeamTaskCreation(undefined);
+      return;
+    }
     if (!recovering && hasDetails()) {
       setCreating(true);
       setRefusal(tr("Finish the current task draft before creating a team task."));
@@ -127,6 +135,15 @@ export default function TaskCreate(props: { project?: string; sessions?: readonl
       setTeam(""); setRefusal(tr("The chosen team is no longer offered for this project. Nothing was sent."));
       return;
     }
+    if (chosen && (view()?.manual || draftReview() === true)) {
+      setRefusal(tr("A task with required review must be sent by the team lead."));
+      return;
+    }
+    const separate = richTeam();
+    if (separate && role()) {
+      setRefusal(tr("Select Template default to create this task with its files and description. Route it after sending."));
+      return;
+    }
     setRefusal(""); recovery.dismiss();
     const name = teamChoices().find((candidate) => candidate.id === chosen)?.label ?? chosen;
     const route = chosen && routing() && role() && pipeline() ? { role: role(), pipeline: pipeline() } : undefined;
@@ -139,7 +156,13 @@ export default function TaskCreate(props: { project?: string; sessions?: readonl
         return;
       }
     }
-    if (await (route ? createCard(project, false, target, chosen, route) : createCard(project, chosen ? false : backlog(), target, chosen || undefined))) {
+    // The title-only native queue route cannot carry a rich payload. Reserve
+    // one ordinary unassigned card, then offer a separate guarded send using
+    // its exact returned UUID. Never send or infer a destination on recovery.
+    const created = separate ? await createCard(project, false)
+      : route ? await createCard(project, false, target, chosen, route)
+      : await createCard(project, chosen ? false : backlog(), target, chosen || undefined);
+    if (created && props.project === project) {
       // The answer settles this submit only: its project's card, and the team
       // choice it sent, never one the person made meanwhile.
       setCreating(false); setDraftReview(undefined); setPicked(undefined);
@@ -147,13 +170,15 @@ export default function TaskCreate(props: { project?: string; sessions?: readonl
       const done = newCard.view();
       const id = done?.project === project ? done.created : undefined, refused = done?.not_queued;
       if (id && refused && refused.task === id && (!chosen || refused.team === chosen)) recovery.show({ project, task: id, team: refused.team, name: refused.team === chosen ? name : teamChoices().find((candidate) => candidate.id === refused.team)?.label ?? refused.team, reason: refused.reason, code: refused.code ?? "" });
-      if (id) teamCard ? requestTaskDescription(project, id) : openTask(project, id);
+      if (id && separate) {
+        recovery.show({ project, task: id, team: chosen, name, reason: "", awaitingSend: true });
+      } else if (id) teamCard ? requestTaskDescription(project, id) : openTask(project, id);
     }
   };
   const locked = () => newCard.locked() || !!view()?.read_only;
   const change = (description: string) => {
     const card = view();
-    if (card && !locked()) newCard.edit(card.text, card.position, card.anchor, { description, manual: review() });
+    if (card && !locked()) newCard.edit(card.text, card.position, card.anchor, { description, manual: !team() && review() });
   };
   // An attachment can be the first edit. Apply the choice once there is
   // content, without turning a remembered preference into an empty draft.
@@ -166,7 +191,7 @@ export default function TaskCreate(props: { project?: string; sessions?: readonl
     if (!!card.manual !== review()) change(card.description ?? "");
   });
   const paste = async (e: ClipboardEvent) => {
-    if (team() || locked()) return;
+    if (reserved() || locked()) return;
     const target = e.target instanceof HTMLTextAreaElement ? e.target : undefined;
     const draft = handle(), tail = target ? target.value.length - target.selectionEnd : 0;
     const attached = newCard.attach(e, target);
@@ -201,15 +226,17 @@ export default function TaskCreate(props: { project?: string; sessions?: readonl
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); hide(); }
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void submit(); }
     }} onPaste={paste}
-      onDragOver={e => { if (!team() && e.dataTransfer?.types.includes("Files")) e.preventDefault(); }}
-      onDrop={e => { if (!team() && !locked()) void newCard.attach(e); }}>
+      onDragOver={e => { if (!reserved() && e.dataTransfer?.types.includes("Files")) e.preventDefault(); }}
+      onDrop={e => { if (!reserved() && !locked()) void newCard.attach(e); }}>
     <TextInput ref={field} class="field tk-newtitle" maxlength={512} placeholder={tr("Task title")} aria-label={tr("New task title")} data-shortcut-context="none" value={view()?.text ?? ""} disabled={!!view()?.blocked} readOnly={newCard.opening() || newCard.busy() || view()?.read_only}
       onInput={(e) => newCard.edit(e.currentTarget.value, e.currentTarget.selectionEnd ?? 0, e.currentTarget.selectionStart ?? 0, { manual: !team() && review() })} onBlur={() => void newCard.flush().catch(() => {})}
       onKeyDown={(e) => { if (e.isComposing) return; if (e.key === "Enter") { e.preventDefault(); void submit(); } }} />
-    <Show when={!team() && !reserved()}>
+    <Show when={!reserved()}>
       <TextArea ref={description} historyKey={handle()} class="field" rows={3} data-shortcut-context="none"
         aria-label={tr("Task description")} placeholder={tr("Describe the task…")} value={view()?.description ?? ""}
         readOnly={locked()} onInput={e => change(e.currentTarget.value)} />
+    </Show>
+    <Show when={!team() && !reserved()}>
       <Show when={!view()?.recovery}><div class="tk-choices">
         <Dropdown aria-label={tr("Task stage")} disabled={locked()} value={backlog() ? "backlog" : "todo"}
           options={[{ value: "todo", label: tr("To do") }, { value: "backlog", label: tr("Backlog") }]} onChange={v => setBacklog(v === "backlog")} />
@@ -228,7 +255,7 @@ export default function TaskCreate(props: { project?: string; sessions?: readonl
         value={reserved()!} onChange={() => {}} options={[{ value: reserved()!, textValue: reservedName(), label: () => <TeamChip name={reservedName()} /> }]} />
     </Show><Show when={creating() && reserved() === undefined && teamChoices().length}>
       <Dropdown class="field tk-team" aria-label={tr("Team")} title={tr("Send the new task to a team's queue")}
-        disabled={hasDetails() && !team()} value={team()} onChange={(value) => { setTeam(value); setRefusal(""); }} options={[{ value: "", label: tr("No team") }, ...teamChoices().map((candidate) => ({ value: candidate.id, textValue: candidate.label, label: () => <TeamChip name={candidate.label} /> }))]} />
+        disabled={locked() || (!team() && review()) || !!view()?.manual} value={team()} onChange={(value) => { setTeam(value); setRefusal(""); }} options={[{ value: "", label: tr("No team") }, ...teamChoices().map((candidate) => ({ value: candidate.id, textValue: candidate.label, label: () => <TeamChip name={candidate.label} /> }))]} />
     </Show><Show when={creating() && reserved() === undefined && routing()}>
       <Dropdown class="field tk-team-role" data-new-task-role aria-label={tr("Role")} value={role()}
         onChange={value => { setRole(value); setPipeline(pipelines()[0]?.id ?? ""); }}
@@ -236,22 +263,32 @@ export default function TaskCreate(props: { project?: string; sessions?: readonl
       <Dropdown class="field tk-team-pipeline" data-new-task-pipeline aria-label={tr("Pipeline")} value={pipeline()} disabled={!role()}
         onChange={setPipeline} options={!role() ? [{ value: "", label: tr("Template default") }] : pipelines().map(c => ({ value: c.id, label: c.name || c.id }))} />
     </Show>
+    <Show when={richTeam()}>
+      <span class="dim" data-team-content-hint>{role()
+        ? tr("Select Template default to create this task with its files and description. Route it after sending.")
+        : tr("Create the task with its description and files first. Then send that task to the team.")}</span>
+    </Show>
+    <Show when={!team() && review() && teamChoices().length > 0 && !view()?.recovery}>
+      <span class="dim">{tr("A task with required review must be sent by the team lead.")}</span>
+    </Show>
     <div class="tk-create-actions">
-      <Show when={!team() && !reserved()}>
+      <Show when={!reserved()}>
         <TaskAttachments handle={handle()} files={view()?.files ?? []} locked={locked()}
           pick={() => void newCard.pick()} remove={index => void newCard.remove(index)} />
       </Show>
       <span class="grow" />
       <button class="btn small ghost" disabled={newCard.opening() || newCard.busy()} onClick={() => void cancel()}>
         {closeOnly() ? tr("Close") : tr("Cancel")}</button>
-      <button class="btn small primary" disabled={newCard.locked() || !view()?.text.trim() && !view()?.recovery} onClick={() => void submit()}>
+      <button class="btn small primary" disabled={!!(richTeam() && role()) || newCard.locked() || !view()?.text.trim() && !view()?.recovery} onClick={() => void submit()}>
         {view()?.recovery ? tr("Recover task") : tr("Create task")}</button>
     </div>
     </div>
   </Show>
     <Show when={(refusal() || newCard.error()) && creating()}><div class="tk-create-error" role="alert">{refusal() || newCard.error()}</div></Show>
-    <Show when={recovery.notice()?.project === props.project ? recovery.notice() : undefined}>{(created) => <div class="tk-create-error" role="alert" data-not-queued>
-      <span>{queueRefused(created())
+    <Show when={recovery.notice()?.project === props.project ? recovery.notice() : undefined}>{(created) => <div class={created().awaitingSend ? "notice" : "tk-create-error"} role={created().awaitingSend ? "status" : "alert"} data-not-queued>
+      <span>{created().awaitingSend
+        ? tr("Task created. Send it to %1?", created().name)
+        : queueRefused(created())
         ? tr("The task was created, but %1 did not queue it: %2", created().name, created().reason)
         : tr("The task was created; whether %1 queued it is not known. Send to team queues it now, and never twice.", created().name)}</span>{" "}
       <Show when={!recovery.row() && recovery.reading().state === "reading"}><span class="dim" role="status" data-recovery-reading>{tr("Reading the task…")}</span>{" "}</Show>
@@ -260,7 +297,10 @@ export default function TaskCreate(props: { project?: string; sessions?: readonl
         <button type="button" class="btn small" onClick={() => recovery.readAgain()}>{tr("Read again")}</button>{" "}
       </Show>}</Show>
       <Show when={recovery.refusal()}><span data-recovery-refusal>{recovery.refusal()}</span>{" "}</Show>
-      <button type="button" class="btn small" disabled={!recovery.row() || recovery.sending()} aria-busy={!recovery.row() || recovery.sending() ? "true" : undefined}
+      <Show when={created().awaitingSend}>
+        <button type="button" class="btn small" onClick={() => openTask(created().project, created().task)}>{tr("Open task")}</button>
+      </Show>
+      <button type="button" class="btn small" disabled={!recovery.row() || recovery.sending() || (created().awaitingSend && !teams.available())} aria-busy={!recovery.row() || recovery.sending() ? "true" : undefined}
         title={!recovery.row() ? tr("Reading the task…") : undefined} onClick={() => void recovery.send()}>{tr("Send to team")}</button>{" "}
       <button type="button" class="btn small" onClick={() => recovery.dismiss()}>{tr("Dismiss")}</button>
     </div>}</Show></>;

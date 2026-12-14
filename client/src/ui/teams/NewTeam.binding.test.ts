@@ -15,6 +15,7 @@ import unknownPermission from "../../../core/src/teams/fixtures/form-catalog-unk
 import planningSource from "./fixtures/planning-start.json";
 import { projectsView } from "./fixtures";
 
+const autonomy = { lead_self_accept: true, answer_recommended: true, choice_minutes: 10 };
 const FIVE = ["accept_results", "answer_members", "confirm_trust", "resume_exited", "merge_accepted"] as const;
 type Five = Record<(typeof FIVE)[number], boolean>;
 const f = vi.hoisted(() => ({ catalog: null as unknown as TeamCatalog, acts: [] as TeamCall[], grants: [] as unknown[], reads: 0, refusal: "", pick: async (): Promise<string | null> => null }));
@@ -98,7 +99,7 @@ it("a second window cannot grant permissions different from those shown (the rev
   await vi.waitFor(() => expect(f.acts).toHaveLength(1));
   const first = f.acts[0].action as Record<string, unknown>;
   expect(first.expected_template, "the digest of the template that was shown").toBe(D1);
-  expect(first.delegations).toEqual(visible);
+  expect(first.delegations).toEqual({ ...visible, autonomy });
   expect(f.grants, "the changed template was refused: no team").toEqual([]);
   // Shown again as it is now; nothing is sent again by itself.
   await vi.waitFor(() => expect(host.querySelector("[data-template-changed]")).not.toBeNull());
@@ -116,7 +117,7 @@ it("a second window cannot grant permissions different from those shown (the rev
   const second = f.acts[1];
   expect((second.action as Record<string, unknown>).expected_template).toBe(D2);
   expect(second.request_id).not.toBe(f.acts[0].request_id);
-  expect(f.grants[0]).toEqual(now);
+  expect(f.grants[0]).toEqual({ ...now, autonomy });
 });
 
 it("starts only a planning intent with the writer-derived catalog, required goal and shown permissions", async () => {
@@ -162,8 +163,8 @@ it("sends the checkboxes as they are for every combination that differs from the
     expect(shown(host)).toEqual(wanted);
     button(host, "Create team").click();
     await vi.waitFor(() => expect(created).toHaveLength(1));
-    expect(created[0].delegations, `combination ${bits}`).toEqual(wanted);
-    expect(Object.keys(created[0].delegations)).toEqual([...FIVE]);
+    expect(created[0].delegations, `combination ${bits}`).toEqual({ ...wanted, autonomy });
+    expect(Object.keys(created[0].delegations)).toEqual([...FIVE, "autonomy"]);
     expect(created[0].expected_template).toBe(catalog.templates[0].digest);
     stop(); host.remove(); checked++;
   }
@@ -179,14 +180,14 @@ it("sends the digest of the template on screen, never one read later, with the p
   await vi.waitFor(() => expect(f.acts).toHaveLength(1));
   expect(f.reads, "the create reads no catalog before it is sent").toBe(1);
   expect((f.acts[0].action as Record<string, unknown>).expected_template).toBe(D1);
-  expect((f.acts[0].action as Record<string, unknown>).delegations).toEqual({ ...none, accept_results: true });
+  expect((f.acts[0].action as Record<string, unknown>).delegations).toEqual({ autonomy, ...none, accept_results: true });
   // Read again: the screen is the new template with the person's own choice
   // over it, and the next create binds that pair.
   await vi.waitFor(() => expect(shown(host)).toEqual({ ...none, accept_results: true, resume_exited: true }));
   button(host, "Create team").click();
   await vi.waitFor(() => expect(f.grants).toHaveLength(1));
   expect((f.acts[1].action as Record<string, unknown>).expected_template).toBe(D2);
-  expect(f.grants[0]).toEqual({ ...none, accept_results: true, resume_exited: true });
+  expect(f.grants[0]).toEqual({ autonomy, ...none, accept_results: true, resume_exited: true });
 });
 
 it("a changed template is shown as it is now: choices stay only where their permission still exists, and nothing is resent", async () => {

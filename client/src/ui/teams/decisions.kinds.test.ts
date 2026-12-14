@@ -14,6 +14,8 @@ import { resolveIcon } from "../lib/icons";
 // sentence and icon, never another kind's text.
 
 const TABLE: Record<string, { label: string; icon: string }> = {
+  implementation_choice: { label: "Implementation choice", icon: "list-todo" },
+  task_review: { label: "Task review", icon: "git-pull-request-arrow" },
   phase_review: { label: "Phase review", icon: "layers" },
   phase_acceptance: { label: "Phase acceptance", icon: "check-check" },
   note: { label: "Note", icon: "message-square" },

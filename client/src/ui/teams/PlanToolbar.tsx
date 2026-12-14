@@ -25,16 +25,8 @@ export function PlanToolbar(props: {
       <button type="button" class="btn small" aria-pressed={props.state.showCancelled} data-plan-toggle="cancelled" onClick={() => props.onChange({ showCancelled: !props.state.showCancelled })}><Icon name="eye" size={12} />{tr("Show cancelled")}</button>
       <button type="button" class="btn small" aria-pressed={props.state.hideFinished} data-plan-toggle="finished" onClick={() => props.onChange({ hideFinished: !props.state.hideFinished })}><Icon name="eye-off" size={12} />{tr("Hide finished")}</button>
     </div>
-    <div class="team-plan-legend" aria-label={tr("Task states")}>
-      <span><i data-plan-swatch="done" />{tr("Done")}</span>
-      <span><i data-plan-swatch="work" />{tr("In progress")}</span>
-      <span><i data-plan-swatch="review" />{tr("In review")}</span>
-      <span><i data-plan-swatch="notstarted" />{tr("Not started")}</span>
-      <span><i data-plan-swatch="cancelled" />{tr("Cancelled")}</span>
-    </div>
+    <span class="grow" />
     <Show when={props.onFit}>
-      <span class="team-plan-legend"><span><i class="team-plan-dependency-key" />{tr("Depends on")}</span></span>
-      <Show when={props.showOrigins}><span class="team-plan-legend"><span><i class="team-plan-origin-key" />{tr("Spawned from")}</span></span></Show>
       <div class="team-plan-controls">
         <button type="button" class="btn small" aria-label={tr("Zoom out")} disabled={props.state.zoom <= PLAN_ZOOM_MIN} onClick={() => zoom(-0.1)}><Icon name="minus" size={12} /></button>
         <button type="button" class="btn small team-plan-zoom" aria-label={tr("Reset zoom")} data-plan-zoom={props.state.zoom} onClick={() => props.onChange({ zoom: 1 })}>{Math.round(props.state.zoom * 100)}%</button>
@@ -45,5 +37,20 @@ export function PlanToolbar(props: {
     <Show when={props.sections}>{(sections) => <button type="button" class="btn small" data-plan-fold-all onClick={() => sections().onFold(!sections().allCollapsed)}>
       <Icon name={sections().allCollapsed ? "chevrons-down" : "arrow-up-to-line"} size={12} />{sections().allCollapsed ? tr("Expand all") : tr("Collapse all")}
     </button>}</Show>
+    <details class="team-plan-help">
+      <summary title={tr("Graph key and shortcuts")} aria-label={tr("Graph key and shortcuts")}><Icon name="info" size={14} /></summary>
+    <div class="team-plan-legend" aria-label={tr("Task states")}>
+      <span><i data-plan-swatch="done" />{tr("Done")}</span>
+      <span><i data-plan-swatch="work" />{tr("In progress")}</span>
+      <span><i data-plan-swatch="review" />{tr("In review")}</span>
+      <span><i data-plan-swatch="notstarted" />{tr("Not started")}</span>
+      <span><i data-plan-swatch="cancelled" />{tr("Cancelled")}</span>
+    </div>
+    <Show when={props.onFit}>
+      <span class="team-plan-legend"><span><i class="team-plan-dependency-key" />{tr("Depends on")}</span></span>
+      <Show when={props.showOrigins}><span class="team-plan-legend"><span><i class="team-plan-origin-key" />{tr("Spawned from")}</span></span></Show>
+      <p>{tr("Connect an output port to a task's input port to add a dependency. Select an arrow and press Delete to remove it.")}</p>
+      </Show>
+    </details>
   </div>;
 }

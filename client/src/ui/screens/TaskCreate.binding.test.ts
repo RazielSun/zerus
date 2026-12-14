@@ -227,3 +227,28 @@ it.each([
   }
   expect([...host.querySelectorAll("[data-not-queued] button")].map((button) => button.textContent)).toContain("Send to team");
 });
+
+it("keeps a rich draft in Tasks, then offers one explicit send by its returned UUID", async () => {
+  const project = "example-project";
+  f.setList({ teams: [fixes], truncated: false, next: null });
+  f.setView(card(project));
+  const created = "55555555-5555-4555-8555-555555555555";
+  f.create.mockImplementationOnce(async () => {
+    f.setView(card(project, { text: "", created }));
+    return true;
+  });
+  const host = setup(() => project);
+  choose(host);
+  expect(host.querySelector('textarea[aria-label="Task description"]')).not.toBeNull();
+  f.setView(card(project, { description: "See the attached example", files: [{ name: "example.png", kind: "image" }] }));
+  expect(host.querySelector("[data-team-content-hint]")).not.toBeNull();
+  enter(host);
+  await vi.waitFor(() => expect(host.querySelector("[data-not-queued]")?.textContent).toContain("Send it to Fixes?"));
+  expect(f.create).toHaveBeenCalledExactlyOnceWith(project, false);
+  expect(f.send).not.toHaveBeenCalled();
+  const send = [...host.querySelectorAll<HTMLButtonElement>("[data-not-queued] button")].find(b => b.textContent === "Send to team")!;
+  send.click();
+  await vi.waitFor(() => expect(f.send).toHaveBeenCalledWith(project, { uuid: created }, TEAM, "Fixes", expect.anything()));
+  expect(f.create).toHaveBeenCalledTimes(1);
+  expect(host.querySelector("[data-not-queued]")).toBeNull();
+});

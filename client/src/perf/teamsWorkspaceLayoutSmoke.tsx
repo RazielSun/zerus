@@ -136,7 +136,28 @@ async function run() {
     check("programmatic stage Open task retains its parent and focus marker", !!detail() && !!host.querySelector(`[data-stage-focus][aria-current="true"]`));
     close().click(); await pause(); setView(workspaceLayoutView()); await pause(); check("same-team refresh does not reopen dismissed inspector", !detail());
     check("all layout/dismissal controls cause zero task mutations or reads", operations.length === 0 && pages.length === 0);
-    clickCard(); await pause(); pick<HTMLButtonElement>('[data-task-action="accept"]').click();
+    clickCard(); await pause();
+    const accept = () => pick<HTMLButtonElement>('[data-task-action="accept"]');
+    check("missing evidence blocks acceptance", accept().disabled && !!pick("[data-evidence-retry]"));
+    // The smoke page has a rejecting invoke stub. Provide only a synthetic
+    // read for this team, task and revision, keeping all writes unavailable.
+    const expected = view();
+    const bridge = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args: { team: string; node: number }) => Promise<unknown> } }).__TAURI_INTERNALS__;
+    const refuse = bridge.invoke;
+    bridge.invoke = async (cmd, args) => {
+      if (cmd !== "teams_task_evidence" || args.team !== expected.bar.id || args.node !== 1) return refuse(cmd, args);
+      return { team: args.team, node: args.node, revision: view().revision, generation: 2, stages: [], more_stages: false,
+        report: { outcome: "ready", attempt: "00000000-0000-4000-8000-000000000022", text: "Synthetic result",
+          commit: "a".repeat(40), generation: view().revision === expected.revision ? 1 : 2, member: "m1", notes: [], text_truncated: false } };
+    };
+    try {
+      pick<HTMLButtonElement>("[data-evidence-retry]").click(); await pause();
+      check("a previous ready report stays readable but blocks acceptance", accept().disabled && !!host.querySelector("[data-report-history]") && !!host.querySelector("[data-evidence-report]"));
+      setView({ ...expected, revision: expected.revision + 1 }); await pause();
+    }
+    finally { bridge.invoke = refuse; }
+    check("fresh matching evidence allows acceptance", !accept().disabled);
+    accept().click();
     check("real Accept button keeps its exact callback", JSON.stringify(operations) === JSON.stringify([["accept", { node: 1 }]]));
     pick<HTMLButtonElement>('[data-task-action="return"]').click();
     const reason = pick<HTMLInputElement>(".team-reason input"); reason.value = "Synthetic follow-up"; reason.dispatchEvent(new Event("input", { bubbles: true })); button("Send").click();

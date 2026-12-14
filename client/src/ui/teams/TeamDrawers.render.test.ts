@@ -128,3 +128,21 @@ it("a read refusal is visible, leaves actions disabled and is never retried auto
   await settle(); expect(host.querySelector('[role="alert"]')?.textContent).toContain("teams_inactive");
   expect(port).toHaveBeenCalledTimes(1); expect(host.querySelector("[data-report-accept]")).toBeNull();
 });
+
+it("finds the exact open owner card on the next bounded page without focusing an answer", async () => {
+  const reads: DrawerRead[] = [], act = vi.fn();
+  const review = { ...cards.rows[0].card!, card: 73, kind: "task_review", node: 2, state: "open", decisions: ["approve", "reject"] };
+  const host = mount(() => createComponent(TeamDrawers, {
+    kind: "cards", focusCard: 73, view: teamView, busy: false, onAction: act, onClose: vi.fn(),
+    port: async read => {
+      reads.push(read);
+      return read.after ? { ...cards, after: read.after, next: null, rows: [{ ...cards.rows[0], seq: 73, card: review }] }
+        : { ...cards, next: "next" };
+    },
+  }));
+  await vi.waitFor(() => expect(document.activeElement).toBe(host.querySelector('[data-proposal="73"]')));
+  expect(reads.map(read => read.after)).toEqual([null, "next"]);
+  expect(act).not.toHaveBeenCalled();
+  host.querySelector<HTMLButtonElement>('[data-card-decision="reject"]')!.click();
+  expect(act).toHaveBeenCalledWith("decide", { card: 73, decision: "reject" });
+});

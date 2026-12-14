@@ -20,6 +20,7 @@ afterEach(() => {
   teamPlanPreferences.update(data.before.bar.id, { filter: "all" });
 });
 function setup(view = data.before) {
+  teamPlanPreferences.update(view.bar.id, { mode: "board" });
   const [current, setView] = createSignal(view);
   const host = document.createElement("div"); document.body.append(host);
   const action = vi.fn(), page = vi.fn(), save = vi.fn(), add = vi.fn();
@@ -52,7 +53,7 @@ it.each(["Board", "Graph", "Lanes"])("Close clears the shared %s selection witho
   quiet(); expect(page).not.toHaveBeenCalled();
 });
 
-it("empty board and column space dismiss, while nested card text and normal task actions work", () => {
+it("empty board and column space dismiss, and missing evidence only blocks acceptance", () => {
   const { host, select, action, quiet, page } = setup();
   host.querySelector<HTMLElement>('.team-task-card[data-node="1"] .team-task-title')!.click();
   expect(host.querySelector("[data-team-detail]")).not.toBeNull(); quiet();
@@ -60,8 +61,8 @@ it("empty board and column space dismiss, while nested card text and normal task
   select(); host.querySelector<HTMLElement>(".team-column-empty")!.click(); dismissed(host); quiet();
   select();
   const accept = host.querySelector<HTMLButtonElement>('[data-task-action="accept"]')!;
-  expect(accept.disabled).toBe(false); accept.click();
-  expect(action).toHaveBeenCalledExactlyOnceWith("accept", { node: 1 });
+  expect(accept.disabled).toBe(true); accept.click();
+  quiet();
   host.querySelector<HTMLButtonElement>('[data-task-action="return"]')!.click();
   const input = host.querySelector<HTMLInputElement>(".team-reason input")!;
   input.value = "Please add coverage"; input.dispatchEvent(new Event("input", { bubbles: true }));

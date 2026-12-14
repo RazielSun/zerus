@@ -20,10 +20,13 @@ const TeamLeadChat = lazy(() => import("./TeamLeadChat").then((module) => ({ def
 
 export const drawerLabel = (kind: TeamDrawer) => ({ timeline: tr("Timeline"), feed: tr("Feed"), inbox: tr("Inbox"), reports: tr("Reports"), cards: tr("Cards"), chat: tr("Lead chat") })[kind];
 
-export function TeamDrawerButtons(props: { value: TeamDrawer | null; leadNotices?: number; onOpen: (kind: TeamDrawer) => void }) {
+export function TeamDrawerButtons(props: { value: TeamDrawer | null; counts?: { cards: number; inbox: number }; leadNotices?: number; onOpen: (kind: TeamDrawer) => void }) {
   return <div class="team-drawer-buttons" role="group" aria-label={tr("Team drawers")}>
     <For each={["timeline", "feed", "inbox", "reports", "cards", "chat"] as const}>{(kind) =>
       <button type="button" class="btn small" aria-expanded={props.value === kind} data-team-drawer={kind} onClick={() => props.onOpen(kind)}>{drawerLabel(kind)}
+        <Show when={(kind === "cards" || kind === "inbox") && !!props.counts?.[kind]}>
+          <span class="team-needs-count" title={kind === "cards" ? tr("Open cards") : tr("Open inbox items")}>{kind === "cards" ? props.counts?.cards : props.counts?.inbox}</span>
+        </Show>
         <Show when={kind === "cards" && (props.leadNotices ?? 0) > 0}>
           <span class="team-pill" data-team-lead-notices title={tr("Unread updates from the lead")}>
             {Math.min(props.leadNotices ?? 0, 200)}{(props.leadNotices ?? 0) > 200 ? "+" : ""}
@@ -104,6 +107,8 @@ type StartFocus = { state: "seeking"; pages: number; rows: number } | { state: "
 export function TeamDrawers(props: { kind: TeamDrawer; view: TeamView; busy: boolean; onAction: DrawerAction; onClose: () => void; port?: DrawerPort; visible?: boolean; exportPort?: PageExportPort;
   /** Launch again: the member whose own start card Cards looks for (review of #2558). */
   focusMember?: string;
+  /** A question or personal review from the selected task's evidence. */
+  focusCard?: number;
   /** Each explicit Launch again, including another request for the same member. */
   focusRequest?: number }) {
   let panel!: HTMLElement;
@@ -122,14 +127,14 @@ export function TeamDrawers(props: { kind: TeamDrawer; view: TeamView; busy: boo
   let lookupGeneration = 0;
   const resetFocus = () => {
     ++lookupGeneration;
-    setFocus(props.focusMember && props.kind === "cards" ? { state: "seeking", pages: 1, rows: 0 } : undefined);
+    setFocus((props.focusMember || props.focusCard) && props.kind === "cards" ? { state: "seeking", pages: 1, rows: 0 } : undefined);
   };
-  const restartMember = () => batch(() => {
+  const restartLookup = () => batch(() => {
     resetFocus(); setReadRevision(props.view.revision);
     model.open(props.view.bar.id, "cards");
   });
   const refresh = () => {
-    if (props.kind === "cards" && props.focusMember) restartMember();
+    if (props.kind === "cards" && (props.focusMember || props.focusCard)) restartLookup();
     else model.refresh();
   };
   const browse = (direction: "first" | "next") => batch(() => {
@@ -148,25 +153,31 @@ export function TeamDrawers(props: { kind: TeamDrawer; view: TeamView; busy: boo
     setReadRevision(revision);
     if (active() && props.kind !== "timeline") refresh();
   }, { defer: true }));
-  createEffect(on(() => [props.focusMember, props.focusRequest] as const, () => {
-    if (props.kind === "cards" && props.focusMember) restartMember();
+  createEffect(on(() => [props.focusMember, props.focusCard, props.focusRequest] as const, () => {
+    if (props.kind === "cards" && (props.focusMember || props.focusCard)) restartLookup();
     else resetFocus();
   }, { defer: true }));
   onCleanup(() => { ++lookupGeneration; model.close(); exporter.retire(); });
   createEffect(() => {
-    const seeking = focus(), member = props.focusMember, state = read();
-    if (seeking?.state !== "seeking" || !member || state.loading || state.error || !state.page) return;
+    const seeking = focus(), member = props.focusMember, card = props.focusCard, state = read();
+    if (seeking?.state !== "seeking" || (!member && !card) || state.loading || state.error || !state.page) return;
     const rows = state.page.rows.slice(0, START_CARD_ROWS - seeking.rows);
     const seen = seeking.rows + rows.length;
-    const row = rows.find((candidate) => candidate.card && candidate.card.state === "open" && START_KINDS.has(candidate.card.kind) && startMember(candidate.card) === member);
+    const row = rows.find((candidate) => candidate.card && candidate.card.state === "open" &&
+      (card ? candidate.card.card === card && ["task_review", "implementation_choice"].includes(candidate.card.kind)
+        : START_KINDS.has(candidate.card.kind) && startMember(candidate.card) === member));
     if (row?.card) {
-      const retry = (row.card.decisions ?? []).includes("retry");
+      const retry = !card && (row.card.decisions ?? []).includes("retry");
       setFocus({ state: "found", card: row.card.card, retry });
       const generation = lookupGeneration;
-      if (retry) queueMicrotask(() => {
+      if (retry || card) queueMicrotask(() => {
         const current = focus();
-        if (generation !== lookupGeneration || props.focusMember !== member || read().loading || read().error
+        if (generation !== lookupGeneration || props.focusMember !== member || props.focusCard !== card || read().loading || read().error
           || readRevision() !== props.view.revision || current?.state !== "found" || current.card !== row.card!.card) return;
+        if (card) {
+          panel.querySelector<HTMLElement>(`[data-proposal="${card}"]`)?.focus();
+          return;
+        }
         panel.querySelector<HTMLButtonElement>(`[data-proposal="${row.card!.card}"] [data-card-decision="retry"]`)?.focus();
       });
       return;
@@ -177,6 +188,8 @@ export function TeamDrawers(props: { kind: TeamDrawer; view: TeamView; busy: boo
   const focusLine = () => {
     if (read().loading || read().error || !read().page || readRevision() !== props.view.revision) return undefined;
     const shown = focus(), member = props.focusMember ?? "";
+    if (props.focusCard) return shown?.state === "none"
+      ? tr("This card is no longer open or is outside the pages checked.") : undefined;
     if (shown?.state === "found") return shown.retry ? tr("Retry on %1's start card starts it again.", member) : tr("%1's start card offers no Retry now; the card says why.", member);
     if (shown?.state === "none") return shown.searched ? tr("%1's start card is not on the Cards pages that were read.", member) : tr("%1 has no open start card. Zerus starts the member when there is room.", member);
     return undefined;

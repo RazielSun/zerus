@@ -10,11 +10,12 @@ import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { NewTeam, pipelineLines, settingLines, type NewTeamInput } from "./NewTeam";
 import { catalog as fixture, projectsView } from "./fixtures";
-import type { TeamCatalog, TeamCatalogTemplate } from "../../store/teams";
+import { teams, type TeamCatalog, type TeamCatalogTemplate } from "../../store/teams";
 
 let dispose: (() => void) | undefined;
 afterEach(() => { dispose?.(); dispose = undefined; document.body.replaceChildren(); });
 
+const autonomy = { lead_self_accept: true, answer_recommended: true, choice_minutes: 10 };
 function setup(start: TeamCatalog = fixture) {
   const [catalog, setCatalog] = createSignal(start);
   const created: NewTeamInput[] = [];
@@ -63,7 +64,7 @@ it("creates from the template with its digest and the permissions as shown", asy
   await vi.waitFor(() => expect(created).toHaveLength(1));
   expect(created[0].template).toBe("bugfix");
   expect(created[0].expected_template).toBe(fixture.templates[0].digest);
-  expect(created[0].delegations).toEqual({ accept_results: true, answer_members: true, confirm_trust: true, resume_exited: true, merge_accepted: true });
+  expect(created[0].delegations).toEqual({ autonomy, accept_results: true, answer_members: true, confirm_trust: true, resume_exited: true, merge_accepted: true });
 });
 
 it("changed permissions go with the create, without saving a template first", async () => {
@@ -79,7 +80,7 @@ it("changed permissions go with the create, without saving a template first", as
   expect(saved).toHaveLength(0);
   expect(created[0].template).toBe("bugfix");
   expect(created[0].expected_template).toBe(fixture.templates[0].digest);
-  expect(created[0].delegations).toEqual({ accept_results: false, answer_members: true, confirm_trust: true, resume_exited: true, merge_accepted: true });
+  expect(created[0].delegations).toEqual({ autonomy, accept_results: false, answer_members: true, confirm_trust: true, resume_exited: true, merge_accepted: true });
 });
 
 it("Save as template stays an action of its own: the saved row has no digest, and the form takes the saved one", async () => {
@@ -92,7 +93,7 @@ it("Save as template stays an action of its own: the saved row has no digest, an
   await vi.waitFor(() => expect(saved).toHaveLength(1));
   expect("digest" in saved[0], "a shown row's digest is never sent to a template save").toBe(false);
   expect(Object.keys(saved[0]).sort(), "only the template's own fields, never the row's facts").toEqual(["default_pipeline", "description", "id", "lead", "name", "roster", "settings"]);
-  expect(saved[0].settings.delegations).toEqual({ accept_results: true, answer_members: true, confirm_trust: true, resume_exited: true, merge_accepted: false });
+  expect(saved[0].settings.delegations).toEqual({ autonomy, accept_results: true, answer_members: true, confirm_trust: true, resume_exited: true, merge_accepted: false });
   await vi.waitFor(() => expect(host.querySelector<HTMLInputElement>(`[data-template="${saved[0].id}"] input`)?.checked).toBe(true));
   expect(delegations(host).at(-1)).toEqual(["merge_accepted", false]);
   button(host, "Create team").click();
@@ -140,4 +141,26 @@ it("a template this version cannot show whole cannot be saved either, so nothing
   const other = { ...fixture.templates[0], unknown_permissions: [], unknown_fields: ["settings/auto_land"] };
   dispose?.(); dispose = undefined; document.body.replaceChildren();
   expect(button(setup({ ...fixture, templates: [other] }).host, "Save as template").disabled).toBe(true);
+});
+
+it("restores a window draft against the latest template without replaying authorization", async () => {
+  // Other cases supply a test-only create port which never settles its intent.
+  const intent = vi.spyOn(teams, "createIntent").mockReturnValue(null);
+  const { host, created } = setup();
+  const goal = host.querySelector<HTMLInputElement>('input[placeholder="What should the team work on?"]')!;
+  goal.value = "Build checkout";
+  goal.dispatchEvent(new Event("input", { bubbles: true }));
+  host.querySelector<HTMLInputElement>("[data-start-planning]")!.click();
+  host.querySelector<HTMLInputElement>('[data-autonomy="lead_self_accept"]')!.click();
+  button(host, "Save draft").click();
+  expect(created).toEqual([]);
+  dispose?.(); host.remove();
+  const next = setup();
+  button(next.host, "Resume draft").click();
+  expect(next.host.querySelector<HTMLInputElement>("[data-start-planning]")!.checked).toBe(true);
+  expect(next.host.querySelector<HTMLInputElement>('input[placeholder="What should the team work on?"]')!.value).toBe("Build checkout");
+  expect(next.host.querySelector<HTMLInputElement>('[data-autonomy="lead_self_accept"]')!.checked).toBe(true);
+  expect(next.host.querySelector("[data-team-saved-draft]")).toBeNull();
+  expect(next.created).toEqual([]);
+  intent.mockRestore();
 });

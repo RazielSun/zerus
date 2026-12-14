@@ -228,6 +228,15 @@ pub(crate) fn run(
             );
         };
         prompt
+    } else if matches!(
+        review.card_kind.as_str(),
+        "implementation_choice" | "task_review"
+    ) {
+        return failed(
+            &call,
+            "owner_card_changed",
+            "Update the desktop service to verify this decision.",
+        );
     } else {
         legacy_card_prompt(&review)
     };

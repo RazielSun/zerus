@@ -15,7 +15,7 @@
         "nodes": {
           "accepted": 0,
           "cancelled": 0,
-          "in_progress": 2,
+          "in_progress": 1,
           "pending": 5,
           "reported": 1,
           "waiting": 0
@@ -409,7 +409,7 @@
         "nodes": {
           "accepted": 0,
           "cancelled": 0,
-          "in_progress": 2,
+          "in_progress": 1,
           "pending": 5,
           "reported": 1,
           "waiting": 0
@@ -1160,7 +1160,7 @@
           "nodes": {
             "accepted": 0,
             "cancelled": 0,
-            "in_progress": 2,
+            "in_progress": 1,
             "pending": 5,
             "reported": 1,
             "waiting": 0
@@ -1381,7 +1381,7 @@
           "nodes": {
             "accepted": 0,
             "cancelled": 0,
-            "in_progress": 2,
+            "in_progress": 1,
             "pending": 5,
             "reported": 1,
             "waiting": 0
@@ -1603,7 +1603,7 @@
           "nodes": {
             "accepted": 0,
             "cancelled": 0,
-            "in_progress": 2,
+            "in_progress": 1,
             "pending": 5,
             "reported": 1,
             "waiting": 0
@@ -1838,7 +1838,7 @@
           "nodes": {
             "accepted": 0,
             "cancelled": 0,
-            "in_progress": 2,
+            "in_progress": 1,
             "pending": 5,
             "reported": 1,
             "waiting": 0
@@ -2059,7 +2059,7 @@
           "nodes": {
             "accepted": 0,
             "cancelled": 0,
-            "in_progress": 2,
+            "in_progress": 1,
             "pending": 5,
             "reported": 1,
             "waiting": 0
@@ -2281,7 +2281,7 @@
           "nodes": {
             "accepted": 0,
             "cancelled": 0,
-            "in_progress": 2,
+            "in_progress": 1,
             "pending": 5,
             "reported": 1,
             "waiting": 0
@@ -2502,7 +2502,7 @@
           "nodes": {
             "accepted": 0,
             "cancelled": 0,
-            "in_progress": 2,
+            "in_progress": 1,
             "pending": 5,
             "reported": 1,
             "waiting": 0
@@ -2723,7 +2723,7 @@
           "nodes": {
             "accepted": 0,
             "cancelled": 0,
-            "in_progress": 2,
+            "in_progress": 1,
             "pending": 5,
             "reported": 1,
             "waiting": 0
@@ -2944,7 +2944,7 @@
           "nodes": {
             "accepted": 0,
             "cancelled": 0,
-            "in_progress": 2,
+            "in_progress": 1,
             "pending": 5,
             "reported": 1,
             "waiting": 0
@@ -3361,6 +3361,14 @@
         "accepted": 0,
         "cancelled": 0,
         "in_progress": 2,
+        "pending": 5,
+        "reported": 1,
+        "waiting": 0
+      },
+      "tasks": {
+        "accepted": 0,
+        "cancelled": 0,
+        "in_progress": 1,
         "pending": 5,
         "reported": 1,
         "waiting": 0

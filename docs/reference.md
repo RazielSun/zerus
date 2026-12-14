@@ -6081,7 +6081,13 @@ the normal technical review route after the agent's report.
 The shared **In review** stage contains results awaiting a decision.
 Choose **In review** on the desktop board to filter by outcome or reviewer. Counts cover the whole selected project, or the current session and
 search when those filters are on. Use **In review** for the combined queue.
-Team-routed tasks follow the team's own review policy. Older entries without
+An explicit personal or technical reviewer blocks ordinary transfer to a
+team. For an eligible queued task, the verified lead can instead
+[retain the original review](team-task-contract.md) with
+`hgs task target REF team TEAM --retain-review REV` and, for technical
+review, `--team-reviewer MEMBER`. A later review assignment still blocks
+team completion.
+Older entries without
 an assignment and cancelled, conflicting or unconfirmed results remain in
 coordinator triage.
 
@@ -6208,8 +6214,9 @@ existing conflict, phase and unknown-delivery guards still apply. A successful
 agent report (default or `--ready`) closes an ordinary task in the same save
 as the report. The report stays available under Done. Required personal and
 technical reviews, an explicit `--blocked` result, and a mismatched declared
-requirement revision leave the result In review. Team tasks retain their own
-policy. Existing results are never closed by refresh or migration.
+requirement revision leave the result In review. Final history entries carry
+`report_outcome` and `report_applied`. A blocked team report stops the pipeline.
+The lead can Return or Reassign the task for a new attempt. Existing results are never closed by refresh or migration.
 Use `--progress` for ongoing work. The JSON fields `moved_to_done` and
 `moved_to_review` identify the final destination. The report retains its declared
 origin as optional `reported_attempt` log metadata. A stale origin records
@@ -6983,6 +6990,7 @@ hgs team list [--limit 1..200] [--after CURSOR]
 hgs team waiting [--limit 1..200] [--after CURSOR]
 hgs team status [--team TEAM] [--bundle]
 hgs team inbox|queue|cards|journal [--team TEAM] [--limit 1..200] [--after CURSOR]
+hgs team choices [--team TEAM] [--pending] [--limit 1..200] [--after CURSOR]
 hgs team journal [--team TEAM] [--limit 1..200] [--after CURSOR] --recorded-timings
 hgs team evidence [--team TEAM] --node N
 hgs team land-ready --team TEAM --receipt UUID
@@ -6991,9 +6999,16 @@ hgs team settings|pause|resume|stop|archive|decide < request.json
 hgs team admit|route|accept|return|reassign|hold|release|cancel|reply < request.json
 hgs team pause-member|resume-member|stop-member|archive-member < request.json
 hgs team add-member|swap-member|rename-team|set-goal < request.json
-hgs team ask|verdict < request.json
+hgs team ask|ask-owner|ask-routine|review-verdict|verdict < request.json
 hgs team record-land|land-verdict < request.json
 ```
+
+A lead can use `ask-owner` on an active task. Read `active_attempt` from
+`evidence` and use the exact generation and attempt UUID. The lead and
+person can page `choices` or restrict that page to pending decisions.
+`current` shows up to eight choices to the holder. See
+[the decision contract](team-task-contract.md#task-bound-design-choices)
+and `hgs guide team-choices` for the typed options and policy limits.
 
 `evidence --node N` reads the evidence beside one task's decision: the task's
 latest report (`generation`; as `member`, the member that generation was handed
@@ -7007,6 +7022,8 @@ returned; `more_stages` says whether older ones exist. `revision` is the
 team's revision in the same read as the evidence. A stage node is refused
 with `invalid_state` (its verdict is read with its task) and an unknown task
 with `not_found`. The desktop's task inspector reads it for the task it shows.
+Reports add `attempt` and `outcome`. Older reports without proof are
+`unresolved`. Stages add nullable `task_uuid` for opening the ordinary task.
 Legacy `land` rows carry `legacy_land:true`. Versioned `land_v1` rows can carry
 `land_receipt`: the immutable qualification, original member session, explicit
 `reported_by` provenance and local main observation time. A passing versioned
@@ -7139,6 +7156,9 @@ its operation: `op`, `actor` and any other foreign field are refused.
 | `rename-team` | yes | | | `name` |
 | `set-goal` | yes | | | `goal` |
 | `ask` | | | the attempt's holder | `node`, `generation`, `text` |
+| `ask-owner` | | yes | | `node`, `generation`, `attempt`, `question` |
+| `ask-routine` | | | current non-lead task holder | `node`, `generation`, `attempt`, `recommended` |
+| `review-verdict` | | | the pinned technical reviewer | `node`, `generation`, `attempt`, `commit`, `digest`, `pass`, `findings` |
 | `verdict` | | | the stage's holder | `node`, `generation`, `pass`, `text` |
 | `record-land` | | | original qualified Land holder | `qualification` |
 | `land-verdict` | | | original receipt's Land holder | `node`, `generation`, `receipt_id`, `text` |
@@ -7365,8 +7385,13 @@ desktop service launches the members. `expected_template` is the template's
 has another digest, `create` is refused with `template_changed` before anything
 is written. `delegations` names all five booleans (`accept_results`,
 `answer_members`, `confirm_trust`, `resume_exited`, `merge_accepted`), which
-the team gets in place of the template's. Without the two fields the team takes
-the template as the catalog holds it.
+the team gets in place of the template's. The optional nested `autonomy`
+object requires `lead_self_accept` and `answer_recommended`. Both default
+off when absent. Only the person's explicit choices can enable them.
+Timed owner choices also require explicit `choice_minutes` (5, 10, 15, 30
+or 60 minutes). A policy without that field retains its original scope.
+See the [Teams and Tasks contract](team-task-contract.md) for eligibility,
+the ten-minute proposal for new teams and stale question handling.
 
 **Replies.** The read shapes are pinned in `crates/team-plan/fixtures/`:
 `cli-list.json` (`list`: `{ok, actor, rows, next}`, each row

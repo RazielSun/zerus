@@ -8,6 +8,7 @@ import { teamCall } from "./actions";
 import { delegationWords } from "./NewTeam";
 import { CAPS, DELEGATIONS, TIMERS, capMax, completeSettings, wholeNumber, type TeamSettings } from "./team-settings";
 import "./team-settings.css";
+import { TeamAutonomy } from "./TeamAutonomy";
 import { ProviderSettings } from "./ProviderSettings";
 
 // Adapted from WhiteWh's TeamSettingsDialog: one saved settings object, the
@@ -127,6 +128,8 @@ export function TeamSettingsDialog(props: TeamSettingsDialogProps): JSX.Element 
         <Show when={discardedEdits()}><span> {tr("Your unsaved edits were replaced. Review the reloaded settings before saving.")}</span></Show></p></Show>
       <Show when={settings()} fallback={<p role="alert">{tr("This version cannot show all team settings. Update Zerus and hgs before changing them.")}</p>}>
         <fieldset class="team-settings-fields" disabled={locked()}>
+          <TeamAutonomy delayRequired={!!initial()?.delegations.autonomy?.choice_minutes} value={settings()!.delegations.autonomy} accept={settings()!.delegations.accept_results} answer={settings()!.delegations.answer_members}
+            disabled={locked()} onChange={autonomy => set("delegations", { ...settings()!.delegations, autonomy })} />
           <section><h3>{tr("Delegations")}</h3><For each={DELEGATIONS}>{(key) => <label class="check team-setting-check">
             <input type="checkbox" data-setting={key} checked={settings()!.delegations[key]} onChange={(event) => set("delegations", { ...settings()!.delegations, [key]: event.currentTarget.checked })} />
             <span>{delegationWords(key).name}<small class="hint">{delegationWords(key).sentence}</small></span>

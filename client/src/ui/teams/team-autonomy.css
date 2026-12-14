@@ -1,0 +1,9 @@
+.team-autonomy { display: grid; gap: 10px; min-width: 0; padding-block: 10px; }
+.team-autonomy h3 { margin: 0; font-size: var(--fs-sm); }
+.team-autonomy > label { display: flex; align-items: flex-start; gap: 9px; font-size: var(--fs-sm); cursor: pointer; }
+.team-autonomy > label input { flex: none; margin-top: 2px; }
+.team-autonomy small { display: block; color: var(--z-color-muted); font-size: var(--fs-xs); margin-top: 3px; }
+.team-choice-delay { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.team-choice-delay .field { width: auto; min-width: 96px; }
+.team-choice-status { color: var(--z-color-warn); overflow-wrap: anywhere; }
+.team-autonomy .field, .team-choice-status { font-size: var(--fs-sm); }
