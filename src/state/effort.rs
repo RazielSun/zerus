@@ -785,6 +785,20 @@ fn agy_catalog_model_id<'a>(models: &'a [ModelOption], raw: &str) -> Option<&'a 
 }
 
 fn catalog(record: &Value) -> Vec<ModelOption> {
+    // Managed sessions pin the server model. Listing sessions must never
+    // contact a server or advertise the signed-in account's cloud models.
+    if let Some(binding) = record.get("model_server") {
+        return binding["api_model"].as_str().or_else(|| binding["model"].as_str())
+            .filter(|model| safe_model(model))
+            .map(|model| ModelOption {
+                id: model.to_owned(),
+                label: model.to_owned(),
+                efforts: Vec::new(),
+                default_effort: String::new(),
+            })
+            .into_iter()
+            .collect();
+    }
     if string(record, "agent") == "claude" {
         return claude_catalog(record);
     }

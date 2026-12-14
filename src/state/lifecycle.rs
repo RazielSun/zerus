@@ -438,6 +438,11 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
         if experimental {
             record["claude_gateway"] = json!("omniroute");
         }
+        // A session on a model server names the server and model it runs on,
+        // so a later resume applies the same provider or refuses.
+        if let Some(model_server) = model_server_record() {
+            record["model_server"] = model_server;
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if agent == "claude" {
             if let Some(directory) = continuations::launch_registry_home() {
@@ -510,6 +515,11 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
             record["expected_id"] = json!(expected);
             record["conversation_id"] = json!(expected);
             record["transcript"] = previous["transcript"].clone();
+            if let Some(binding) = previous.get("model_server") {
+                if ["root", "server", "model"].iter().any(|key| binding[*key] != record["model_server"][*key]) {
+                    return Err("The resumed model server no longer matches the original session".into());
+                }
+            }
             carry_resumed(&previous, &mut record);
             if record["pending_settings"].is_object() {
                 record["pending_settings"]["run_id"] = json!(token);
@@ -1323,6 +1333,15 @@ fn session_spec(
     dry: bool,
 ) -> Result<backend::LaunchSpec> {
     let name = string(record, "name");
+    let mut argv = argv;
+    let mut model_server_vars = Vec::new();
+    if let Some(binding) = record.get("model_server") {
+        let config = crate::config::Config::load().map_err(|error| error.message)?;
+        model_server_vars = super::model_servers::resume_settings(&config, binding, string(record,"agent"), &mut argv, dry)
+            .map_err(|error| format!("{name}: {}",error.message))?;
+        let config_dir = std::path::absolute(&config.dir).map_err(|e|e.to_string())?;
+        model_server_vars.push(format!("HGS_CONFIG_DIR={}",config_dir.display()));
+    }
     if !(Path::new(string(record, "launch_dir")).is_dir() || archive_id.is_some() && super::worktree_lifecycle::restorable(record)) {
         return Err(format!(
             "{name}: directory is missing: {}",
@@ -1389,6 +1408,7 @@ fn session_spec(
             .map(|(key, value)| format!("{key}={value}"))
             .chain(account_variables(record))
             .chain(hint_environment)
+            .chain(model_server_vars)
             .collect(),
         command: launch,
         detached: true,
@@ -1844,6 +1864,22 @@ fn supervisor_started(
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+fn model_server_record() -> Option<Value> {
+    nonempty_env("HGS_MODEL_SERVER").map(|server| {
+        let mut binding = json!({"server": server, "root":nonempty_env("HGS_MODEL_SERVER_ROOT"), "model": nonempty_env("HGS_MODEL_SERVER_MODEL").unwrap_or_default()});
+        // model-catalog/2: the service, API name, variant and window at launch.
+        for (field, var) in [("service", "HGS_MODEL_SERVER_SERVICE"), ("api_model", "HGS_MODEL_SERVER_API_MODEL"), ("variant", "HGS_MODEL_SERVER_VARIANT")] {
+            if let Some(value) = nonempty_env(var) {
+                binding[field] = json!(value);
+            }
+        }
+        if let Some(tokens) = nonempty_env("HGS_MODEL_SERVER_CONTEXT").and_then(|tokens| tokens.parse::<u64>().ok()) {
+            binding["context"] = json!(tokens);
+        }
+        binding
+    })
 }
 
 /// `hgs resume <session> --fresh`: the stopped session's own launch recipe,

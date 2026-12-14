@@ -76,6 +76,8 @@ mod metrics;
 #[cfg(feature = "live")]
 mod mobile;
 #[cfg(feature = "live")]
+mod model_servers;
+#[cfg(feature = "live")]
 mod native_text;
 pub mod native_ui;
 #[cfg(feature = "live")]
@@ -784,6 +786,8 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
                 app.manage(team_drawers::DrawerReader::default());
                 app.manage(team_profile_export::ProfileExporter::default());
                 app.manage(team_providers::ProviderReader::default());
+                // The Model servers tab and Settings > Model servers.
+                app.manage(model_servers::ModelServers::new(replay));
                 app.manage(termination_cleanup::TerminationCleanup::default());
                 app.manage(worktree_cleanup::WorktreeCleanup::default());
                 app.manage(recovery::start(app.handle()));
@@ -1851,6 +1855,19 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         task_details::task_board_action,
         task_details::task_cancel_execution,
         task_details::task_cancel_attempt,
+        model_servers::model_servers_list,
+        model_servers::model_server_status,
+        model_servers::model_server_up,
+        model_servers::model_server_up_result,
+        model_servers::model_server_sessions,
+        model_servers::model_server_down,
+        model_servers::model_server_variant,
+        model_servers::model_server_logs,
+        model_servers::model_server_save,
+        model_servers::model_server_delete,
+        model_servers::model_server_test,
+        model_servers::model_server_test_logs,
+        model_servers::model_server_session,
         task_start::task_start_open,
         task_start::task_start,
         task_start::task_start_release,

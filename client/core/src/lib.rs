@@ -49,6 +49,7 @@ pub mod marks;
 pub mod menubar;
 pub mod migration;
 pub mod mobile;
+pub mod model_servers;
 pub mod native_notice;
 pub mod notification_preferences;
 pub mod operation_recovery;
