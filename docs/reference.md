@@ -9784,7 +9784,10 @@ is checked before dispatch; large request bodies belong on stdin. POSIX peers
 keep their existing `~/.local/bin/hgs` commands and quoting. `machine check`
 uses the Windows local-session marker instead of requiring tmux; POSIX source
 bootstrap is refused for Windows. Remote downloads also accept absolute drive
-paths such as `C:\work\report.txt` through SFTP.
+paths such as `C:\work\report.txt` through SFTP. On Windows, Zerus reads
+both previews and manual downloads through the SSH SFTP subsystem into an
+open temporary file. The SSH client receives no local destination path.
+Manual downloads allow empty files and keep the two-minute transfer timeout.
 
 **Commands.** Commands for another machine (`hgs @host …`) work as on Linux. Until local sessions
 are enabled, `ls`, `machine`, `project`, `swarm`, `presence` and `session-host`
