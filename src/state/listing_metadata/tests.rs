@@ -1000,6 +1000,13 @@ fn cached_after_drop(store: Store, root: &Path) -> Value {
 #[cfg(unix)]
 fn paged_generation_is_stable_while_new_canonical_records_arrive() {
     let root = fixture();
+    // Each step intentionally opens its own store. A parallel fork can keep
+    // the previous writer's lock alive until exec even after this test drops it.
+    let reopen = || {
+        #[cfg(target_os = "linux")]
+        await_writer_release(root.path());
+        Store::open(root.path()).unwrap()
+    };
     for n in 0..150 {
         let mut value = record();
         value["name"] = json!(format!("codex/example/s-{n}"));
@@ -1010,7 +1017,7 @@ fn paged_generation_is_stable_while_new_canonical_records_arrive() {
         storage::atomic(&path, &value.to_string()).unwrap();
     }
     assert!(repair_to_end(root.path()).complete);
-    let first = Store::open(root.path()).unwrap().page(None).unwrap();
+    let first = reopen().page(None).unwrap();
     assert_eq!(first.rows.len(), 128);
     let cursor = first.next.unwrap();
     let mut value = record();
@@ -1019,15 +1026,14 @@ fn paged_generation_is_stable_while_new_canonical_records_arrive() {
         "{}.json",
         storage::label_key(string(&value, "name"))
     ));
+    #[cfg(target_os = "linux")]
+    await_writer_release(root.path());
     write_at(root.path(), &path, &value, |publication| {
         storage::atomic_observed(&path, &value.to_string(), publication)
     })
     .unwrap();
     assert!(repair_to_end(root.path()).complete);
-    let old = Store::open(root.path())
-        .unwrap()
-        .page(Some(&cursor))
-        .unwrap();
+    let old = reopen().page(Some(&cursor)).unwrap();
     assert_eq!(old.rows.len(), 22);
     assert!(old.next.is_none());
     assert!(!old.fresh);
@@ -1039,10 +1045,7 @@ fn paged_generation_is_stable_while_new_canonical_records_arrive() {
     let mut got = 0;
     let mut next = None;
     loop {
-        let page = Store::open(root.path())
-            .unwrap()
-            .page(next.as_ref())
-            .unwrap();
+        let page = reopen().page(next.as_ref()).unwrap();
         assert!(page.fresh);
         got += page.rows.len();
         next = page.next;
