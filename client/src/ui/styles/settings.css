@@ -121,6 +121,10 @@
   :root[data-reduce-motion="1"] .skin-card:hover { translate: none; }
   :root[data-reduce-motion="1"] .set-content, :root[data-reduce-motion="1"] .set-nav-item.on::before { animation: none; }
   .set-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0; }
+  /* Move whole actions to the next line first. A single translated label
+     can still exceed the pane on macOS, especially at larger text sizes. */
+  .set-content .set-actions > .btn { flex: none; max-width: 100%; height: auto; min-height: var(--control-h);
+    padding-block: 4px; white-space: normal; overflow-wrap: anywhere; }
   .set-table-wrap { border: 1px solid var(--z-color-card-border); border-radius: var(--z-radius-md); overflow: auto; background: var(--z-color-tile); }
   .set-table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
   .set-table th { position: sticky; top: 0; z-index: 1; text-align: left; padding: 7px 10px; font-size: var(--fs-xs); font-weight: 600; color: var(--z-color-label); background: var(--z-color-raised); border-bottom: 1px solid var(--z-color-divider); white-space: nowrap; }
