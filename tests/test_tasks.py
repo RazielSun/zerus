@@ -2654,6 +2654,10 @@ class AdvisorConsultation(DeliveryFixture):
             conversation_id=str(uuid.uuid4()), run_id=str(uuid.uuid4()), paused=True, created=time.time())))
 
     def test_scoped_replies_reach_the_managed_task_and_composer_turn(self):
+        import helper_custody
+        # The advisor listing can start a resident helper. Settle its writes
+        # before retiring the private fixture state, even on assertion failure.
+        self.run_fixture = helper_custody.fixture_runner(self, HGS)
         requester = json.loads(self.record_path.read_text())
         requester_id = str(uuid.uuid4())
         requester["session_id"] = requester_id
@@ -2678,8 +2682,8 @@ class AdvisorConsultation(DeliveryFixture):
                             pid=advisor_pid, pane=pane, session_id=advisor_id)
 
         def cli(*args, body=None):
-            result = subprocess.run([str(HGS), *args], input=json.dumps(body) if body else None,
-                                    env=self.env, text=True, capture_output=True, timeout=30)
+            result = self.run_fixture([str(HGS), *args], input=json.dumps(body) if body else None,
+                                      env=self.env, text=True, capture_output=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
 
