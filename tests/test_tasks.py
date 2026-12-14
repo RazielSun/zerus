@@ -896,13 +896,14 @@ class TechnicalReviewDelivery(DeliveryFixture):
         self.eventually(ready)
         return service
 
-    def eventually(self, check):
+    def eventually(self, check, describe=None):
         until = time.monotonic() + 18
         while time.monotonic() < until:
             if value := check():
                 return value
             time.sleep(0.08)
-        self.fail("The ordinary technical review operation did not settle.")
+        detail = " " + describe() if describe else ""
+        self.fail("The ordinary technical review operation did not settle." + detail)
 
     def detail(self, task):
         return self.hgs("get", task["ref"], "--history-limit", "30", "--attachments", "metadata")["task"]
@@ -925,13 +926,23 @@ class TechnicalReviewDelivery(DeliveryFixture):
         report = json.loads(self.as_reporter("report", task["ref"], "--ready", "--json",
                            text="The exact request passed its native check."))
         self.assertTrue(report["moved_to_review"])
-        return self.detail(task)
+        return report["task"]
 
     def audits(self, task):
         return [entry["technical_review"] for entry in self.detail(task)["log"] if "technical_review" in entry]
 
-    def wait_action(self, task, action):
-        return self.eventually(lambda: next((a for a in self.audits(task) if a["action"] == action), None))
+    def wait_action(self, task, action, *, marker=None):
+        def observed():
+            if marker and marker not in self.received():
+                return None
+            return next((a for a in self.audits(task) if a["action"] == action), None)
+
+        def describe():
+            actions = [audit["action"] for audit in self.audits(task)]
+            notices = self.received().count(marker) if marker else 0
+            return f"Expected {action}, observed {actions}, matching notices {notices}."
+
+        return self.eventually(observed, describe)
 
     def test_report_notifies_enrolled_reviewer_then_verifies_once_after_restart(self):
         legacy = self.submit_report("technical")
@@ -952,6 +963,7 @@ class TechnicalReviewDelivery(DeliveryFixture):
         self.assertEqual(settled_legacy["decision_id"], grant["decision_id"])
         self.assertEqual(self.detail(legacy)["stage"], "done")
 
+        personal = self.submit_report("person")
         criterion = "The exact fixture completes after the background service restarts."
         args = ("add-technical", "--project", "orchard", "--start", "--json",
                 "--title", "Check the original fixture", "--request-id", str(uuid.uuid4()))
@@ -966,10 +978,14 @@ class TechnicalReviewDelivery(DeliveryFixture):
         self.assertIn("another input", self.as_reporter(
             *args, "--criterion", "A different criterion.", text=body, ok=False))
         task = self.report_started_task(task)
-        personal = self.submit_report("person")
         self.assertEqual(task["stage"], "review")
         self.assertEqual(task["review_lane"], "technical")
-        notice = self.wait_action(task, "notified")
+        # A task get takes the same exclusive project lock the worker needs
+        # between reserving this notice and its one admission. Observe the
+        # reviewer pane first, without competing for that lock. A lost
+        # reservation must stay lost, including across restart.
+        marker = f'[Zerus technical review {task["project"]}/{task["id"]}]'
+        notice = self.wait_action(task, "notified", marker=marker)
         self.assertEqual(notice["report_id"], task["review_report_id"])
         self.assertEqual(self.received().count("[Zerus technical review "), 1)
         self.assertEqual(self.detail(personal)["quick_review_status"], "unclassified")
