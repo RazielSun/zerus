@@ -221,7 +221,7 @@ export function AnalyticsSection() {
       <Show when={view()?.shorten_pending}>
         {(days) => (
           <Question title={tr("Shorten local analytics history?")} yes={tr("Shorten retention")}
-            text={tr("Keep only the latest %1 UTC days of agent analytics on this computer. Older daily aggregates will be deleted. Speech statistics and durable delivery receipts are unaffected.", days())}
+            text={tr("Keep only the latest %1 UTC days of agent analytics on this computer. Older daily aggregates and older token detail will be deleted. Speech statistics and durable delivery receipts are unaffected.", days())}
             answer={answer("analytics_configure_answer")} />
         )}
       </Show>
@@ -243,7 +243,7 @@ export function AnalyticsSection() {
 
 /** A destructive question: the action, or Cancel (the default). An answer
  *  that could not be delivered asks again. */
-function Question(props: { title: string; text: string; yes: string; answer: (yes: boolean) => Promise<unknown> }) {
+export function Question(props: { title: string; text: string; yes: string; answer: (yes: boolean) => Promise<unknown> }) {
   let dialog: HTMLDialogElement | undefined;
   const answer = (yes: boolean) => {
     if (dialog?.open) dialog.close();

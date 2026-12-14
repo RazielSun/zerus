@@ -45,7 +45,7 @@ export const SECTIONS: readonly Section[] = [
   { id: "processes", label: "Processes", icon: "activity", component: ProcessesSection },
   { id: "updates", label: "Updates", icon: "download", component: UpdatesSection, refresh: refreshUpdates },
   { id: "mobile", label: trNoop("Mobile connection"), icon: "smartphone", component: MobileSection },
-  { id: "files", label: "Files", icon: "hard-drive", component: FilesSection },
+  { id: "files", label: trNoop("Storage"), icon: "hard-drive", component: FilesSection },
   { id: "worktrees", label: "Worktrees", icon: "folder-git-2", component: WorktreesSection, refresh: refreshWorktrees },
   { id: "approvals", label: trNoop("Automatic approvals"), icon: "shield-check", component: ApprovalsSection },
   { id: "teams", label: trNoop("Agent Teams"), icon: "users", component: TeamsSection },
