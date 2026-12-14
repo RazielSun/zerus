@@ -726,6 +726,26 @@ export const orderedRows = createMemo<Session[]>((previous) => {
   });
 }, []);
 
+// Fleet labels use the first arrival on each computer. A computer with
+// no rows must not force a full scan on every page. The computer is part
+// of the immutable key. Keep the reactive row so its name can change.
+export function firstComputerRows(state: CatalogState, change: typeof orderChange) {
+  let sequence = 0;
+  return createMemo<Map<ComputerId, Session>>(previous => {
+    const order = unwrap(state.order), step = change();
+    const append = step.sequence === sequence + 1 && step.from >= 0;
+    sequence = step.sequence;
+    let first = append ? previous : new Map<ComputerId, Session>();
+    for (let i = append ? step.from : 0; i < order.length; i++) {
+      const computer = computerOf(order[i]);
+      if (first.has(computer)) continue;
+      if (first === previous) first = new Map(previous);
+      first.set(computer, untrack(() => state.rows[order[i]]));
+    }
+    return first;
+  }, new Map());
+}
+
 /** A computer whose stream is down shows its rows as last known. */
 export function computerOffline(computer: ComputerId): boolean {
   const status = catalog.computers[computer]?.status;

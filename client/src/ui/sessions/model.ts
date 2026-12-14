@@ -4,7 +4,7 @@ import { teams } from "../../store/teams";
 import { agentTeamIndex, agentTeamProjects } from "./agent-teams";
 export { groupRows, withContainers, endedParent, type Row, type ListInput, type Container } from "./group-rows";
 import { mapArray, createMemo, createSignal, untrack } from "solid-js";
-import { archive, archiveRows, fleetComputers } from "../../store/archive";
+import { archive, archiveRows, fleet } from "../../store/archive";
 import { catalog, computerConnected, computerFresh, hasDraftKey, lookupParent, orderedRows } from "../../store/catalog";
 import { machineCards } from "../../store/machines";
 import { archiveMachineChoices, archiveProjectChoices } from "./archive-filters";
@@ -585,7 +585,6 @@ export const pickerCounts = createMemo(() => {
 });
 
 /** Machines with their session counts, in first-seen order (the machine filter's choices). */
-const fleet = createMemo(() => fleetComputers(catalog.computers, orderedRows(), machineCards));
 export const machineChoices = createMemo(() => archiveMachineChoices(fleet(), pickerCounts().machine));
 
 /** Projects with members and their member counts, in the organization's order (the project filter's choices, by id). */

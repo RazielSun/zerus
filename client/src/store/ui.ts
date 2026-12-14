@@ -225,8 +225,8 @@ export function listedByFilter(s: Session, f: StateFilter): boolean {
   return (f === "attention" || f === "active") && s.state !== "archived" && s.key === readSelectionKey() && s.key === selectedKey();
 }
 
-const countPages = createMemo<Session[][]>(old => stableBlocks(orderedRows(), old), []);
-const countParts = createMemo(mapArray(countPages, rows => createMemo(() => {
+export const orderedRowBlocks = createMemo<Session[][]>(old => stableBlocks(orderedRows(), old), []);
+const countParts = createMemo(mapArray(orderedRowBlocks, rows => createMemo(() => {
   let all = 0, active = 0, attention = 0, working = 0, paused = 0;
   for (const row of rows) {
     const s = countRow(row);
