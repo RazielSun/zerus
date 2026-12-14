@@ -1,5 +1,6 @@
 //! Explicit remote file downloads. SFTP preserves path bytes; local publication
 //! is atomic and never exposes a partial transfer as the requested file.
+mod preview;
 use crate::{
     cli::{Error, Result},
     config::Config,
@@ -34,6 +35,7 @@ pub fn dispatch(config: &Config, host: &str, args: &[String], dry: bool) -> Resu
         ));
     }
     let (mut path, mut output) = (None, None);
+    let mut preview_limit = None;
     for pair in args.chunks(2) {
         if pair.len() != 2 || pair[1].is_empty() {
             return Err(usage());
@@ -41,6 +43,11 @@ pub fn dispatch(config: &Config, host: &str, args: &[String], dry: bool) -> Resu
         match pair[0].as_str() {
             "--path" if path.is_none() => path = Some(pair[1].as_str()),
             "--output" if output.is_none() => output = Some(pair[1].as_str()),
+            "--preview-max-bytes" if preview_limit.is_none() => {
+                let bytes = pair[1].parse::<u64>().map_err(|_| usage())?;
+                if !(1..=64 * 1024 * 1024).contains(&bytes) { return Err(usage()); }
+                preview_limit = Some(bytes);
+            }
             _ => return Err(usage()),
         }
     }
@@ -66,6 +73,25 @@ pub fn dispatch(config: &Config, host: &str, args: &[String], dry: bool) -> Resu
         .unwrap_or(Path::new("."));
     let temporary = tempfile::NamedTempFile::new_in(parent)
         .map_err(|e| Error::new(1, format!("Cannot prepare the local download: {e}")))?;
+    let temporary = if let Some(limit) = preview_limit {
+        preview::transfer(config, host, path, limit, temporary.as_file().try_clone()?)?;
+        temporary
+    } else {
+        download(config, host, path, temporary)?
+    };
+    platform::make_private(temporary.as_file())?;
+    temporary.as_file().sync_all()?;
+    let bytes = fs::metadata(temporary.path())?.len();
+    platform::persist(temporary, destination)
+        .map_err(|e| Error::new(1, format!("Cannot save the downloaded file: {}", e.error)))?;
+    println!(
+        "{}",
+        json!({"host":host,"path":path,"local_path":output,"bytes":bytes})
+    );
+    Ok(0)
+}
+
+fn download(config: &Config, host: &str, path: &str, temporary: tempfile::NamedTempFile) -> Result<tempfile::NamedTempFile> {
     let ssh = platform::ssh_program();
     // Keep Windows on the same OpenSSH distribution as its selected ssh.exe.
     let sibling = Path::new(&ssh).with_file_name(if cfg!(windows) { "scp.exe" } else { "scp" });
@@ -110,16 +136,7 @@ pub fn dispatch(config: &Config, host: &str, args: &[String], dry: bool) -> Resu
     transfer(command, Duration::from_secs(120))?;
     #[cfg(windows)]
     let temporary = windows_transfer(temporary, || transfer(command, Duration::from_secs(120)))?;
-    platform::make_private(temporary.as_file())?;
-    temporary.as_file().sync_all()?;
-    let bytes = fs::metadata(temporary.path())?.len();
-    platform::persist(temporary, destination)
-        .map_err(|e| Error::new(1, format!("Cannot save the downloaded file: {}", e.error)))?;
-    println!(
-        "{}",
-        json!({"host":host,"path":path,"local_path":output,"bytes":bytes})
-    );
-    Ok(0)
+    Ok(temporary)
 }
 
 fn usage() -> Error {
