@@ -26,7 +26,7 @@ REPOSITORY = {'id': overlap.REPOSITORY_ID, 'full_name': overlap.REPOSITORY}
 REGRESSION_PREFIX = 'Main regression tests / '
 FULL_CHECKS = yaml.load((ROOT / '.github/workflows/checks.yml').read_text(), Loader=yaml.BaseLoader)['jobs']
 OTHER_PLATFORM = {'client-native-windows', 'ios', 'windows-tests', 'windows-encrypted-runtime',
-                  'windows-desktop', 'windows-host'}
+                  'windows-desktop', 'windows-host', 'cli-units'}
 
 
 def run(workflow='ci-regression.yml', **changes):
@@ -110,7 +110,7 @@ class OverlapTests(unittest.TestCase):
                    for name in FULL_CHECKS if name != 'gate'}
         with patch.dict(os.environ, RESULTS=json.dumps(results), RUN_LINUX='true', RUN_ARCH='true',
                         PR_DESKTOP='false', RUN_QUICK='true', RUN_CLIENT_CORE='true', RUN_CLIENT_FRONTEND='true',
-                        RUN_RELAY='true', RUN_CONNECTOR='true', RUN_ANDROID='true',
+                        RUN_RELAY='true', RUN_CONNECTOR='true', RUN_ANDROID='true', PARALLEL_CLI_TESTS='false',
                         RUN_MACOS='true', RUN_WINDOWS='false', RUN_IOS='false'), contextlib.redirect_stdout(io.StringIO()):
             exec(gate, {})
         names = [FULL_CHECKS[key]['name'] for key in enabled | {'gate'}]
@@ -326,6 +326,9 @@ class OverlapTests(unittest.TestCase):
         self.assertTrue(overlap.admission(fetch, 99)['run_checks'])
         fetch.jobs.append(job('Stable source recipe / source',
                               steps=[step('Build and check the exact source recipe')]))
+        for platform in ('ubuntu-24.04', 'macos-15'):
+            self.assertTrue(overlap.admission(fetch, 99)['run_checks'])
+            fetch.jobs.append(job(f'verify / CLI Rust tests ({platform})', steps=[step('Run CLI Rust tests')]))
         self.assertFalse(overlap.admission(fetch, 99)['run_checks'])
         fetch.jobs[0]['conclusion'] = 'cancelled'
         self.assertTrue(overlap.admission(fetch, 99)['run_checks'])

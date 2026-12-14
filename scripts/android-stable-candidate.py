@@ -84,7 +84,7 @@ def reviewed_gates(names):
     return matches[0]
 
 
-def validate_ci(run, workflow, jobs, request, gates):
+def validate_ci(run, workflow, jobs, request, gates, *, parallel_cli=False):
     require(type(run.get('id')) is int and run['id'] == request['ci_run_id'], 'Wrong qualification run.')
     callers = {'.github/workflows/ci.yml': ('push', 'Trusted main checks'),
                '.github/workflows/nightly.yml': (('schedule', 'workflow_dispatch'), 'verify'),
@@ -120,6 +120,8 @@ def validate_ci(run, workflow, jobs, request, gates):
              'Arch package',
              'Windows client, desktop and portable zip', 'Windows real agents through the session host',
              'Suite results']
+    if parallel_cli and run['path'] == '.github/workflows/release.yml':
+        names.extend(('CLI Rust tests (ubuntu-24.04)', 'CLI Rust tests (macos-15)'))
     required = [prefix + ' / ' + name for name in names]
     if run['path'] == '.github/workflows/ci.yml':
         required.append('CI gate')
@@ -149,7 +151,8 @@ def json_api(endpoint, end):
     return json.loads(raw)
 
 
-def main_ci(request, end, gates):
+def main_ci(request, end, source_policy):
+    gates, parallel_cli = source_policy
     run = json_api('actions/runs/' + str(request['ci_run_id']), end)
     require(run.get('path') in ('.github/workflows/ci.yml', '.github/workflows/nightly.yml',
                                 '.github/workflows/release.yml'), 'Wrong full qualification workflow.')
@@ -167,7 +170,7 @@ def main_ci(request, end, gates):
         jobs += data['jobs']
         if len(jobs) >= data['total_count']:
             require(len(jobs) == data['total_count'], 'Main CI job inventory changed.')
-            return validate_ci(run, workflow, jobs, request, gates)
+            return validate_ci(run, workflow, jobs, request, gates, parallel_cli=parallel_cli)
         require(len(data['jobs']) == 100, 'Incomplete main CI job inventory.')
     raise ValueError('Main CI inventory exceeded bounds.')
 
@@ -216,22 +219,26 @@ def source_check(request):
         return git('cat-file', 'blob', source + ':' + path)
 
     stable_identity(blob('mobile/android/app/build.gradle.kts'), blob('mobile/android/VERSION_CODE'), request)
-    return reviewed_gates(re.findall(r'^    name: (.+)$', blob('.github/workflows/checks.yml'), re.M))
+    checks = blob('.github/workflows/checks.yml')
+    # Historical candidates ran these suites inline. Bind the required layout
+    # to the selected source, never to the jobs returned by a partial rerun.
+    return (reviewed_gates(re.findall(r'^    name: (.+)$', checks, re.M)),
+            '  cli-units:' in checks.splitlines())
 
 
 def qualify(env):
     """One bounded read after completion, outside the release environment."""
     request = context(env)
-    gates = source_check(request)
-    main_ci(request, time.monotonic() + 120, gates)
+    source_policy = source_check(request)
+    main_ci(request, time.monotonic() + 120, source_policy)
     print('Full qualification succeeded. Protected admission can start.')
 
 
 def admit(env):
     request = context(env)
     end = time.monotonic() + WHOLE_SECONDS
-    gates = source_check(request)
-    ci = main_ci(request, min(end - CLEANUP_SECONDS, time.monotonic() + 120), gates)
+    source_policy = source_check(request)
+    ci = main_ci(request, min(end - CLEANUP_SECONDS, time.monotonic() + 120), source_policy)
     before(end - CLEANUP_SECONDS)
     root = run_root(env, request)
     root.mkdir(mode=0o700)  # exclusive, after trust/full CI; no old admission reuse

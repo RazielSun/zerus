@@ -67,6 +67,9 @@ def plan(workflow, cli, selected=None):
             item = dict(name=name, index=index, status='not run')
             row['steps'].append(item)
             body = step.get('run', '')
+            # Local plans always execute the full inline suite.
+            if key == 'cli-macos-debug' and body == "bash scripts/ci/cli.sh debug ${{ inputs.parallel_cli_tests && 'separate' || 'inline' }}":
+                body = 'bash scripts/ci/cli.sh debug'
             action = step.get('uses', '')
             if action and body:
                 item['reason'] = 'mixed action and command; no infrastructure substitution'

@@ -130,6 +130,7 @@ jobs:
       run_ios: ${{ inputs.run_ios || false }}
       filter_pr_platforms: ${{ github.event_name == 'pull_request' }}
       arch_check_in_source: ${{ inputs.release_rehearsal || false }}
+      parallel_cli_tests: ${{ inputs.release_rehearsal || false }}
   windows-start-refusal:
     name: Windows Start-refusal qualification
     if: github.event_name == 'workflow_dispatch' && inputs.qualify_start_refusal

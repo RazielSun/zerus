@@ -16,6 +16,10 @@ on:
       run_macos:
         type: boolean
         default: false
+      parallel_cli_tests:
+        description: Run required Linux and macOS CLI Rust tests alongside full release qualification
+        type: boolean
+        default: false
       arch_check_in_source:
         description: Release source job runs check() for this exact same SHA before sealing
         type: boolean
@@ -1083,6 +1087,67 @@ jobs:
             ~/.cargo/git
           key: ${{ steps.rust-cache.outputs.cache-primary-key }}
 
+  # Stable and its rehearsal run the ordinary Rust suites independently.
+  # Do not delay the macOS binary handoff or the Linux native contracts.
+  cli-units:
+    name: CLI Rust tests (${{ matrix.os }})
+    needs: source
+    if: inputs.parallel_cli_tests
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - name: Linux test dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/install-tmux-deps.sh fish
+      - name: Pinned tmux with verified input-mode support
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          bash scripts/ci/install-tmux.sh "$RUNNER_TEMP/tmux"
+          echo "$RUNNER_TEMP/tmux/bin" >> "$GITHUB_PATH"
+      - name: macOS test dependencies
+        if: runner.os == 'macOS'
+        run: brew install tmux python
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Rust cache identity
+        id: rust
+        run: |
+          echo "rustc=$(rustc -Vv | git hash-object --stdin | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: Restore Rust cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-
+      - name: Run CLI Rust tests
+        run: bash scripts/ci/cli.sh units
+      - name: Retain unit test logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-unit-results-${{ runner.os }}-${{ runner.arch }}
+          path: artifacts/test-results
+          retention-days: 7
+
   cli:
     name: CLI (ubuntu-24.04)
     needs: source
@@ -1139,7 +1204,8 @@ jobs:
             --evidence "$GITHUB_WORKSPACE/artifacts/test-results/dsh-fixture"
           echo "$RUNNER_TEMP/dsh/node_modules/.bin" >> "$GITHUB_PATH"
           echo "ZERUS_TEST_DSH_RECEIPT=$GITHUB_WORKSPACE/artifacts/test-results/dsh-fixture/installed.json" >> "$GITHUB_ENV"
-      - run: bash scripts/ci/cli.sh
+      - name: Run bash scripts/ci/cli.sh
+        run: bash scripts/ci/cli.sh all ${{ inputs.parallel_cli_tests && 'separate' || 'inline' }}
       - name: Save Rust cache
         if: inputs.save_caches && steps.rust-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1218,7 +1284,7 @@ jobs:
             cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('Cargo.lock') }}
             cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-
       - name: Complete original unit, debug and fake-agent builds
-        run: bash scripts/ci/cli.sh debug
+        run: bash scripts/ci/cli.sh debug ${{ inputs.parallel_cli_tests && 'separate' || 'inline' }}
       - name: Seal the private same-source native Effort test image
         run: |
           python3 scripts/ci/native-effort-seed.py build --source-sha "$SOURCE_COMMIT" \
@@ -2060,7 +2126,7 @@ jobs:
     name: Suite results
     if: >-
       !cancelled() && (github.event.repository.private == false || github.event_name == 'workflow_dispatch')
-    needs: [source, fast, quick, client-core, client-frontend, relay, connector, connector-macos, ios, android, client-native-linux, client-native-macos-core, client-native-macos-tauri, client-native-windows, cli, cli-macos-debug, cli-macos-core, cli-macos-native, cli-macos, clippy-macos, arch-package, windows-tests, windows-encrypted-runtime, windows-desktop, windows-host]
+    needs: [source, fast, quick, client-core, client-frontend, relay, connector, connector-macos, ios, android, client-native-linux, client-native-macos-core, client-native-macos-tauri, client-native-windows, cli-units, cli, cli-macos-debug, cli-macos-core, cli-macos-native, cli-macos, clippy-macos, arch-package, windows-tests, windows-encrypted-runtime, windows-desktop, windows-host]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -2072,6 +2138,7 @@ jobs:
       RUN_RELAY: ${{ needs.source.outputs.run_relay }}
       RUN_CONNECTOR: ${{ needs.source.outputs.run_connector }}
       RUN_ANDROID: ${{ needs.source.outputs.run_android }}
+      PARALLEL_CLI_TESTS: ${{ inputs.parallel_cli_tests }}
       RUN_LINUX: ${{ needs.source.outputs.run_linux }}
       RUN_ARCH: ${{ needs.source.outputs.run_arch }}
       RUN_MACOS: ${{ needs.source.outputs.run_macos }}
@@ -2101,6 +2168,7 @@ jobs:
               'client-native-macos-core': selected_suite('RUN_MACOS') or desktop,
               'client-native-macos-tauri': selected_suite('RUN_MACOS') or desktop,
               'client-native-windows': selected_suite('RUN_WINDOWS') or desktop,
+              'cli-units': selected_suite('PARALLEL_CLI_TESTS'),
               'cli': selected_suite('RUN_LINUX'),
               'cli-macos-debug': selected_suite('RUN_MACOS'),
               'cli-macos-core': selected_suite('RUN_MACOS'),
@@ -2115,6 +2183,8 @@ jobs:
               'windows-desktop': selected_suite('RUN_WINDOWS'),
               'windows-host': selected_suite('RUN_WINDOWS'),
           }
+          if selected['cli-units'] and not (selected['cli'] and selected['cli-macos']):
+              raise SystemExit("Parallel CLI tests require Linux and macOS")
           if desktop and not (selected['client-core'] and selected['client-frontend']):
               raise SystemExit("Incomplete desktop selection")
           for name, enabled in selected.items():

@@ -169,6 +169,10 @@ def plan(workflow, cli, selected=None, online=False, source_commit=None):
             item["container_image"] = job["container"]["image"]
         for index, step in enumerate(job.get("steps", [])):
             original_body = step.get("run")
+            # Local plans always execute the full inline suite.
+            if key == "cli" and original_body == "bash scripts/ci/cli.sh all ${{ inputs.parallel_cli_tests && 'separate' || 'inline' }}":
+                original_body = "bash scripts/ci/cli.sh"
+                step = dict(step, run=original_body)
             if source_commit is not None and isinstance(original_body, str):
                 rendered = original_body.replace('${{ needs.source.outputs.commit }}', source_commit)
                 step = dict(step, run=rendered)
