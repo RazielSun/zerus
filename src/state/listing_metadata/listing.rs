@@ -226,18 +226,24 @@ impl Canonical {
                 Instant::now() < until,
                 "Session listing verification timed out"
             );
-            let file = crate::platform::no_follow(std::fs::OpenOptions::new().read(true))
-                .open(self.root.path.join(&key.0))?;
-            if store::version(&file)? != *stamp {
+            let observed = match crate::platform::no_follow(std::fs::OpenOptions::new().read(true))
+                .open(self.root.path.join(&key.0))
+            {
+                Ok(file) => Some(store::version(&file)?),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            };
+            if observed.as_ref() != Some(stamp) {
                 return Err(PublicationPending::Canonical(
                     "Session listing changed before publication",
                 ).into());
             }
         }
-        anyhow::ensure!(
-            repair::directories_at(&self.root)? == self.dirs,
-            "Session listing membership changed before publication"
-        );
+        if repair::directories_at(&self.root)? != self.dirs {
+            return Err(PublicationPending::Canonical(
+                "Session listing membership changed before publication",
+            ).into());
+        }
         checked(self.root.verify())
     }
 }
@@ -340,8 +346,12 @@ fn selected_record_at(
     let path = directory.path.join(Path::new(source).file_name().unwrap());
     #[cfg(test)]
     super::watch::pause("overlay", None)?;
-    let mut file =
-        crate::platform::no_follow(std::fs::OpenOptions::new().read(true)).open(&path)?;
+    // Archive can retire a binding after its row was selected. Invalidate the
+    // observation just as for a changed stamp. Never publish a partial page.
+    let mut file = match crate::platform::no_follow(std::fs::OpenOptions::new().read(true)).open(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(OverlaySourceChanged.into()),
+        opened => opened?,
+    };
     anyhow::ensure!(
         file.metadata()?.is_file(),
         "Selected listing source is not regular"

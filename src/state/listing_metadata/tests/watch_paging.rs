@@ -1402,26 +1402,66 @@ fn legacy_watch_retries_a_changed_census_on_the_same_stream() {
     stream.snapshot(&fixture.names);
 }
 
-#[test]
-fn ordinary_listing_retries_a_changed_canonical_source_before_publication() {
-    let fixture = Fixture::new(1);
-    assert!(fixture.command("disable_index_fixture").status().unwrap().success());
+fn ordinary_rows_after(mut fixture: Fixture, point: &str, change: impl FnOnce(&mut Fixture)) -> Vec<Value> {
     fixture.write_gate("armed", "");
     let mut child = fixture.command("ordinary_listing_fixture")
-        .env("ZERUS_WATCH_PAGING_PAUSE", "canonical-publication")
+        .env("ZERUS_WATCH_PAGING_PAUSE", point)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn().unwrap();
-    fixture.held_child("canonical-publication", &mut child);
-    let name = fixture.names.iter().next().unwrap();
-    fixture.replace_prompt(name, "Replacement before publication");
-    fixture.write_gate("canonical-publication-release", "");
+    fixture.held_child(point, &mut child);
+    change(&mut fixture);
+    fixture.write_gate(&format!("{point}-release"), "");
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let stdout = String::from_utf8(output.stdout).unwrap();
     let body: Value = stdout.lines().find_map(|line| serde_json::from_str(line).ok()).unwrap();
-    let rows = body["sessions"].as_array().unwrap();
+    body["sessions"].as_array().unwrap().clone()
+}
+
+fn canonical_rows_after(change: impl FnOnce(&mut Fixture)) -> Vec<Value> {
+    let fixture = Fixture::new(1);
+    assert!(fixture.command("disable_index_fixture").status().unwrap().success());
+    ordinary_rows_after(fixture, "canonical-publication", change)
+}
+
+#[test]
+fn ordinary_listing_retries_a_removed_indexed_overlay() {
+    let mut fixture = Fixture::new(0);
+    fixture.add_agent(0, "kimi");
+    let (generation, _) = fixture.publish(0);
+    let rows = ordinary_rows_after(fixture, "overlay", |fixture| {
+        fixture.remove_first_source();
+        fixture.publish(generation);
+    });
+    assert!(rows.is_empty());
+}
+
+#[test]
+fn ordinary_listing_retries_a_changed_canonical_source_before_publication() {
+    let name = "codex/example/row-0000";
+    let rows = canonical_rows_after(|fixture| {
+        fixture.replace_prompt(name, "Replacement before publication");
+    });
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["name"], name.as_str());
+    assert_eq!(rows[0]["name"], name);
     assert_eq!(rows[0]["prompt"], "Replacement before publication");
+}
+
+#[test]
+fn ordinary_listing_retries_a_removed_canonical_source_before_publication() {
+    let rows = canonical_rows_after(|fixture| {
+        fixture.remove_first_source();
+    });
+    assert!(rows.is_empty());
+}
+
+#[test]
+fn ordinary_listing_retries_a_new_canonical_source_before_publication() {
+    let rows = canonical_rows_after(|fixture| {
+        fixture.add(1);
+    });
+    let mut names: Vec<_> = rows.iter().map(|row| row["name"].as_str().unwrap()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["codex/example/row-0000", "codex/example/row-0001"]);
 }
