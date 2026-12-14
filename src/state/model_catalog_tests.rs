@@ -23,6 +23,7 @@ fn server() -> Server {
         name: "lan".into(),
         base_url: "http://192.0.2.79:4000".into(),
         kind: "anthropic".into(),
+        #[cfg(not(windows))]
         ssh: "lan".into(),
         protocol: CATALOG_PROTOCOL.into(),
         catalog: vec!["lan-model".into(), "catalog".into()],
