@@ -6,6 +6,7 @@ use super::*;
 use crate::teams::ops::ReportNote;
 use rusqlite::{params, OptionalExtension};
 use serde_json::Value;
+use zerus_team_plan::choice::ActiveAttempt;
 
 /// The most stages one read returns (rounds times stages of a pipeline).
 pub const MAX_STAGES: usize = 24;
@@ -54,6 +55,8 @@ pub struct StageEvidence {
 pub struct TaskEvidence {
     /// The team's revision in the same snapshot as the evidence.
     pub revision: u64,
+    pub active_attempt: Option<ActiveAttempt>,
+    pub recent: choices::Recent,
     pub report: Option<ReportEvidence>,
     /// Stage nodes of the task, newest first, with each one's latest verdict.
     pub stages: Vec<StageEvidence>,
@@ -239,9 +242,26 @@ impl Store {
                 land_receipt,
             });
         }
+        let active_attempt = if task.state == NodeState::InProgress {
+            tx.query_row(
+                "SELECT request_id,member,state FROM effects WHERE team=?1 AND node=?2 AND generation=?3 ORDER BY seq DESC LIMIT 1",
+                params![team,id,task.generation], |r| {
+                    let state: String = r.get(2)?;
+                    Ok((state == "submitted").then_some(ActiveAttempt {
+                        generation:task.generation,
+                        attempt:r.get(0)?,
+                        member:r.get(1)?,
+                    }))
+                }).optional().map_err(storage)?.flatten()
+        } else {
+            None
+        };
+        let recent = choices::recent(&tx, team, id, None)?;
         tx.commit().map_err(storage)?;
         Ok(TaskEvidence {
             revision: pinned.revision,
+            recent,
+            active_attempt,
             report,
             stages,
             more_stages,

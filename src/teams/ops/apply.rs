@@ -580,6 +580,12 @@ fn dispatch(ctx: &mut Context<'_>, config: Option<&crate::config::Config>) -> Re
         Operation::RecordIntegration { .. } => decisions::integration(ctx),
         Operation::RecordIntegrationConflict { .. } => decisions::conflict(ctx),
         Operation::Ask { .. } => talk::ask(ctx),
+        Operation::AskOwner { .. } => choices::ask(ctx),
+        Operation::AnswerChoice {
+            card,
+            node,
+            generation,
+        } => choices::answer(ctx, *card, *node, Some(*generation), None),
         Operation::AskRoutine { .. } => routine::ask(ctx),
         Operation::AnswerRoutine { .. } => routine::answer(ctx),
         Operation::AskLead { text } => person_contact::ask(ctx, text),

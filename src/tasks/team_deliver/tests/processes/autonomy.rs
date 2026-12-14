@@ -60,8 +60,13 @@ fn assigned_lead_must_record_a_ready_result_and_explicitly_accept_it() {
     }
 }
 
+mod choices;
+
 fn running() -> Fixture {
-    let mut f = Fixture::new();
+    start(Fixture::new())
+}
+
+fn start(mut f: Fixture) -> Fixture {
     assert_eq!(f.run("submitted", false)["reply"]["state"], "submitted");
     f.h.outcome(
         &f.body.id,

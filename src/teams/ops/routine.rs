@@ -32,7 +32,7 @@ pub(crate) fn enabled(team: &Team) -> bool {
         && d.autonomy.is_some_and(|p| p.answer_recommended)
 }
 
-fn current(
+pub(super) fn current(
     ctx: &Context<'_>,
     id: u32,
     generation: u32,
@@ -42,14 +42,13 @@ fn current(
 ) -> Result<String> {
     let node = ctx.live_node(id)?;
     let owner = ctx.member(member)?;
-    if !enabled(ctx.team)
+    if ctx.team.status != TeamStatus::Running
         || ctx.generation(id)? != generation
         || node.hold
         || node.state != NodeState::InProgress
         || node.kind != NodeKind::Task
         || owner.state != MemberState::Active
         || owner.session.as_ref() != Some(session)
-        || member == ctx.team.lead
         || ctx.pending(id)?.is_some()
     {
         return Err(stale());
@@ -94,6 +93,9 @@ pub(super) fn ask(ctx: &mut Context<'_>) -> Result<()> {
     else {
         return Err(stale());
     };
+    if !enabled(ctx.team) || member == &ctx.team.lead {
+        return Err(stale());
+    }
     uuid(attempt)?;
     let revision = current(ctx, *node, *generation, attempt, member, session)?;
     let due = ctx
@@ -137,7 +139,9 @@ pub(super) fn answer(ctx: &mut Context<'_>) -> Result<()> {
     let exact = current(ctx, *node, *generation, &attempt, &member, &session);
     // An obsolete or unreadable question remains available for a human
     // answer. Never silently revive it when the team resumes or a task returns.
-    let valid = exact.is_ok_and(|r| r == revision)
+    let valid = enabled(ctx.team)
+        && member != ctx.team.lead
+        && exact.is_ok_and(|r| r == revision)
         && recommended.question() == body
         && encode(&original)? == actor;
     ctx.db

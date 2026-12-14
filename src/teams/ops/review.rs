@@ -179,15 +179,17 @@ pub(super) struct Prepared {
 pub(super) fn prepare(store: &Store, request: &Request) -> Result<Option<Prepared>> {
     let db = store.db.as_ref().ok_or_else(missing)?;
     let id = match &request.operation {
-        Operation::AskRoutine { node, .. }
+        Operation::AskOwner { node, .. }
+        | Operation::AnswerChoice { node, .. }
+        | Operation::AskRoutine { node, .. }
         | Operation::AnswerRoutine { node, .. }
         | Operation::Accept { node }
         | Operation::RecordReport { node, .. }
         | Operation::Verdict { node, .. } => *node,
-        Operation::DecideCard { card, decision } if decision == "approve" => {
+        Operation::DecideCard { card, decision } => {
             let node: Option<u32> = db.query_row(
-                "SELECT node FROM cards WHERE team=?1 AND seq=?2 AND kind IN ('integration','pipeline_acceptance')",
-                params![request.team,card], |r|r.get(0)).optional().map_err(storage)?;
+                "SELECT node FROM cards WHERE team=?1 AND seq=?2 AND (kind='implementation_choice' OR (?3='approve' AND kind IN ('integration','pipeline_acceptance')))",
+                params![request.team,card,decision], |r|r.get(0)).optional().map_err(storage)?;
             let Some(node) = node else { return Ok(None) };
             node
         }

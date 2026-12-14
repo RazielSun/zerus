@@ -28,6 +28,7 @@ allocations! {
     TIMER_HOLD_OWNERS = 11;
     TIMER_KEY_REFUSAL_ORDER = 12;
     TIMER_TASK_RESULTS = 13;
+    TIMER_IMPLEMENTATION_CHOICES = 14;
     PINNED_LAYOUT_FLAG = 1 << 31;
     PINNED_EXTENSION = PINNED_LAYOUT_FLAG | TIMER_CURRENT;
 }
@@ -35,7 +36,7 @@ allocations! {
 // TODO(reserved PRs above): promote only with the real older-store migration
 // and its writer tests. Update these aliases and the controls below in that PR.
 pub(crate) const CORE_CURRENT: u32 = CORE_NATIVE_FLOOR;
-pub(crate) const TIMER_CURRENT: u32 = TIMER_TASK_RESULTS;
+pub(crate) const TIMER_CURRENT: u32 = TIMER_IMPLEMENTATION_CHOICES;
 
 #[cfg(test)]
 mod tests {
@@ -52,6 +53,7 @@ mod tests {
         TIMER_HOLD_OWNERS,
         TIMER_KEY_REFUSAL_ORDER,
         TIMER_TASK_RESULTS,
+        TIMER_IMPLEMENTATION_CHOICES,
     ];
 
     #[test]
@@ -116,14 +118,15 @@ mod tests {
                 11,
                 12,
                 13,
+                14,
                 0x8000_0000,
-                0x8000_000d
+                0x8000_000e
             ]
         );
         assert_eq!(CORE_CURRENT, CORE_NATIVE_FLOOR);
         assert_eq!(super::super::LEGACY_QUEUE_LAYOUT, CORE_LEGACY);
         assert_eq!(super::super::LEGACY_PLANNING_LAYOUT, CORE_PLANNING);
-        assert_eq!(TIMER_CURRENT, TIMER_TASK_RESULTS);
+        assert_eq!(TIMER_CURRENT, TIMER_IMPLEMENTATION_CHOICES);
         assert_eq!(super::super::SCHEMA_VERSION, CORE_CURRENT);
         assert_eq!(timers::EXTENSION, TIMER_CURRENT);
         assert_eq!(super::super::bases::PINNED_EXTENSION, PINNED_EXTENSION);

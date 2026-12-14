@@ -102,6 +102,8 @@ pub(super) fn list(
 ) -> Result<Value, Problem> {
     let flags: &[&str] = if command == "journal" {
         &["--recorded-timings"]
+    } else if command == "choices" {
+        &["--pending"]
     } else {
         &[]
     };
@@ -137,6 +139,11 @@ pub(super) fn list(
             )
         }
         "inbox" => page(&identity, &team, store.inbox(&team, limit, cursor)?),
+        "choices" => page(
+            &identity,
+            &team,
+            store.choices(&team, limit, cursor, options.has("--pending"))?,
+        ),
         "cards" => page(&identity, &team, store.cards(&team, limit, cursor)?),
         "journal" if options.has("--recorded-timings") => {
             let recorded = if let Some(ids) = options.get("--timing-seqs") {
@@ -357,6 +364,9 @@ pub(super) fn current(config: &Config, caller: &Caller, args: &[String]) -> Resu
     let row = store
         .member(&team, &member)?
         .ok_or_else(|| Problem::new(code::UNKNOWN_MEMBER, "Member does not exist."))?;
+    let Actor::Session { session, .. } = &identity.actor else {
+        return Err(not_found_team(&team));
+    };
     let team_row = store.team(&team)?.ok_or_else(|| not_found_team(&team))?;
     let mut reply = json!({
         "ok": true,
@@ -364,7 +374,7 @@ pub(super) fn current(config: &Config, caller: &Caller, args: &[String]) -> Resu
         "team": team,
         "revision": team_row.revision,
         "member": row,
-        "nodes": held(&store, &team, &member)?,
+        "nodes": held(&store, &team, &member, session)?,
     });
     if member == team_row.lead && team_row.status == TeamStatus::Planning {
         reply["planning"] = json!({"goal":team_row.goal,"state":store.planning(&team)?});
@@ -374,7 +384,12 @@ pub(super) fn current(config: &Config, caller: &Caller, args: &[String]) -> Resu
 
 /// A member's own live nodes. The queue is bounded by the team's cap, and this
 /// walk stops after three pages even when a page keeps growing.
-fn held(store: &Store, team: &str, member: &str) -> Result<Vec<Value>, Problem> {
+fn held(
+    store: &Store,
+    team: &str,
+    member: &str,
+    session: &SessionKey,
+) -> Result<Vec<Value>, Problem> {
     let mut found = Vec::new();
     let mut cursor: Option<Cursor> = None;
     for _ in 0..3 {
@@ -385,7 +400,16 @@ fn held(store: &Store, team: &str, member: &str) -> Result<Vec<Value>, Problem> 
             if let Some(holder) = store.attempt_holder(team, node.id)? {
                 if holder.member == member {
                     let questions = store.questions(team, node.id, holder.generation, member)?;
-                    found.push(held_view(node, holder.generation, questions)?);
+                    let db = store.db.as_ref().ok_or_else(|| not_found_team(team))?;
+                    let recent = crate::teams::store::choices::recent(
+                        db,
+                        team,
+                        node.id,
+                        Some((holder.generation, member, session)),
+                    )?;
+                    let mut view = held_view(node, holder.generation, questions)?;
+                    show_choices(&mut view, recent);
+                    found.push(view);
                 }
             }
         }
@@ -556,7 +580,7 @@ pub(super) fn evidence(
             Ok::<Value, Problem>(value)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(json!({
+    let mut result = json!({
         "ok": true,
         "actor": actor::view(&identity.actor),
         "team": team,
@@ -573,7 +597,19 @@ pub(super) fn evidence(
         })),
         "stages": stages,
         "more_stages": evidence.more_stages,
-    }))
+    });
+    if let Some(attempt) = evidence.active_attempt {
+        result["active_attempt"] = json!(attempt);
+    }
+    show_choices(&mut result, evidence.recent);
+    Ok(result)
+}
+
+fn show_choices(value: &mut Value, recent: crate::teams::store::choices::Recent) {
+    if !recent.choices.is_empty() {
+        value["choices"] = json!(recent.choices);
+        value["more_choices"] = json!(recent.more_choices);
+    }
 }
 
 /// One selected receipt, read-only and with a fresh native source/task check.

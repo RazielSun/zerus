@@ -5,10 +5,11 @@ Team lead (hgs guide team-lead)
 
   hgs team queue  ranked tasks
   hgs team status  members, revision, limits
+  hgs guide team-choices  ask the owner
 
 JSON on stdin. Refresh status on stale_revision.
 
-Goals/drafts: hgs guide team-planning.
+Plans: hgs guide team-planning.
 
   hgs team accept
     {"request_id":"UUID","team":"TEAM","expected_revision":42,"node":7}
@@ -52,7 +53,7 @@ Rules
 - Pause/resume teams or members. Only the person resumes their own pauses/stops.
 - The person's proved request is required to stop/archive teams, stop/remove
   members, change settings or decide cards.
-- Project limits in status can delay work.
+- Check project limits.
 
 Member page: hgs guide team.
 

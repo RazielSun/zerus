@@ -62,10 +62,11 @@ pub(crate) fn abandon_admission(
 
 pub(crate) mod context;
 mod report;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use report::report;
-#[allow(unused_imports)] // Consumed by the service package.
-pub(crate) use report::{preview, report_text, ReportPreview};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) use report::preview;
+pub(crate) use report::{report_text, ReportPreview};
 
 fn replica_storage(error: zerus_replica::Error) -> Problem {
     if error.kind() == zerus_replica::ErrorKind::Busy {

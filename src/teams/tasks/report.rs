@@ -1,3 +1,4 @@
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
 use super::*;
 
 #[cfg(test)]
@@ -13,6 +14,7 @@ pub(crate) struct ReportPreview {
 }
 
 /// Current holder's report, bounded to 12,000 UTF-8 bytes.
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
 pub(crate) fn preview(state: &Path, task: &TaskRef) -> Result<Option<ReportPreview>> {
     use sha2::{Digest, Sha256};
     let directory = state

@@ -15,7 +15,7 @@ JSON on stdin. Use current for team, revision, node and generation. Use a fresh 
 For report formatting only, hgs team ask-routine replaces text with attempt
 (pinned UUID) and recommended (report_summary, report_checklist, checks_first
 or changes_first). If enabled, the service can use that choice after ten minutes.
-It grants no permission. Use ask for all other questions.
+Use ask otherwise. choices in current are preferences only, never permission.
 
   hgs team verdict
     {"request_id":"UUID","team":"TEAM","expected_revision":42,

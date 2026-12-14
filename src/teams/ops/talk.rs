@@ -81,6 +81,9 @@ pub(super) fn open_card(ctx: &mut Context<'_>) -> Result<()> {
         return person_contact::open_note(ctx, text, *node, decisions.as_deref(), parameters.as_deref());
     }
     planning::ordinary_card(ctx, *node)?;
+    if kind == choices::KIND {
+        return Err(invalid("Use ask-owner to open a design choice."));
+    }
     if matches!(kind.as_str(), "integration" | "pipeline_acceptance") {
         return Err(invalid(
             "Acceptance cards are opened by their pipeline or decision.",
@@ -231,6 +234,9 @@ pub(super) fn decide_card(ctx: &mut Context<'_>) -> Result<()> {
             "This card takes {}, not {decision}.",
             takes.join(" or ")
         )));
+    }
+    if kind == choices::KIND {
+        return choices::answer(ctx, *card, node.ok_or_else(missing)?, None, Some(decision));
     }
     let stale = if kind == "integration" {
         decide_integration(

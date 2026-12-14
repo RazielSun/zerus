@@ -39,6 +39,8 @@ mod terminal;
 mod timing;
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, unix))]
+pub(crate) use tests::tick_for_test;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) use tests::producers::failing_service_passes;
 /// The actor ledger of a state directory, created as the service creates
@@ -155,15 +157,19 @@ impl Runtime {
             .team(id)?
             .is_some_and(|t| t.status == TeamStatus::Running)
         {
-            for op in ops::routine::due(store, &team, now)? {
+            let mut due = ops::choices::due(store, &team, now)?;
+            due.extend(ops::routine::due(store, &team, now)?);
+            for op in due {
                 if ports.stopped() {
                     return Ok(());
                 }
-                // A concurrent manual answer wins. Only an internal team
-                // inbox row can be written by this service operation.
+                // Recheck each deadline under the same writer as a manual answer.
                 if let Err(error) = write(store, &team.id, op, now) {
-                    if error.code != zerus_team_plan::problem::code::STALE_REVISION {
-                        return Err(error);
+                    match error.code.as_str() {
+                        zerus_team_plan::problem::code::STALE_REVISION => continue,
+                        // Leave the original deadline in place for another pass.
+                        zerus_team_plan::problem::code::STORE_BUSY => break,
+                        _ => return Err(error),
                     }
                 }
             }

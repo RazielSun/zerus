@@ -6,6 +6,7 @@ use super::read::{valid_team, TeamError};
 use super::view::{self, ServiceNote, NAME_CHARS, TEXT_CHARS};
 use serde::Serialize;
 use serde_json::Value;
+use zerus_team_plan::choice::{ActiveAttempt, View as ChoiceView, RECENT};
 
 /// The CLI's own stage bound for one read.
 pub const MAX_STAGES: usize = 24;
@@ -15,6 +16,12 @@ pub struct TaskEvidence {
     pub team: String,
     pub node: u64,
     pub revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_attempt: Option<ActiveAttempt>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<ChoiceView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub more_choices: Option<bool>,
     pub report: Option<ReportEvidence>,
     /// Newest first, as the store returns them.
     pub stages: Vec<StageEvidence>,
@@ -256,10 +263,52 @@ pub fn project(reply: &Value, team: &str, node: u64) -> Result<TaskEvidence, Tea
             })
         })
         .collect::<Result<Vec<_>, TeamError>>()?;
+    let active_attempt = reply
+        .get("active_attempt")
+        .map(|value| {
+            let active: ActiveAttempt = serde_json::from_value(value.clone())
+                .map_err(|_| invalid("Invalid active attempt."))?;
+            if !valid_team(&active.attempt)
+                || active.generation == 0
+                || active.member.is_empty()
+                || active.member.len() > NAME_CHARS
+                || zerus_team_plan::forbidden_char(&active.member).is_some()
+            {
+                return Err(invalid("Invalid active task holder."));
+            }
+            Ok(active)
+        })
+        .transpose()?;
+    let (choices, more_choices) = match (reply.get("choices"), reply.get("more_choices")) {
+        (None, None) => (Vec::new(), None),
+        (Some(Value::Array(rows)), Some(Value::Bool(more))) if rows.len() <= RECENT => {
+            let mut choices = Vec::new();
+            for row in rows {
+                let choice: ChoiceView = serde_json::from_value(row.clone())
+                    .map_err(|_| invalid("Invalid team choice."))?;
+                if u64::from(choice.node) != node
+                    || !valid_team(&choice.task_uuid)
+                    || !valid_team(&choice.attempt)
+                    || !choice.consistent()
+                    || choices
+                        .last()
+                        .is_some_and(|last: &ChoiceView| last.card <= choice.card)
+                {
+                    return Err(invalid("Invalid team choice evidence."));
+                }
+                choices.push(choice);
+            }
+            (choices, Some(*more))
+        }
+        _ => return Err(invalid("Invalid team choice page.")),
+    };
     Ok(TaskEvidence {
         team: team.to_owned(),
         node,
         revision,
+        active_attempt,
+        choices,
+        more_choices,
         report,
         stages,
         more_stages: reply["more_stages"]

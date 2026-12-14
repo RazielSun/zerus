@@ -570,6 +570,17 @@ pub enum Operation {
         member: String,
         reason: String,
     },
+    AskOwner {
+        node: NodeId,
+        generation: u32,
+        attempt: String,
+        question: zerus_team_plan::choice::Question,
+    },
+    AnswerChoice {
+        card: u64,
+        node: NodeId,
+        generation: u32,
+    },
     AskRoutine {
         node: NodeId,
         generation: u32,

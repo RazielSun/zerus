@@ -21,6 +21,9 @@ pub(super) fn reported_text(f: &mut Fixture, text: &str) {
     )
     .unwrap();
     crate::teams::tasks::observe(&f.config.state, &f.task).unwrap();
+    finish_report(f, text);
+}
+pub(super) fn finish_report(f: &mut Fixture, text: &str) {
     let store = crate::tasks::store(&f.config, &f.task.project).unwrap();
     let mut doc = store.load(&f.task.uuid).unwrap();
     let holder = doc.attempt(&f.body.id).unwrap().unwrap().executor;

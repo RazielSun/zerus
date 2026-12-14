@@ -245,7 +245,7 @@ fn entry() {
             crate::tasks::dispatch(&config, &args, false).map(|exit| json!({"exit":exit}))
         } else if matches!(
             mode.as_str(),
-            "agent" | "holder" | "verdict" | "old-holder" | "team-member"
+            "agent" | "holder" | "verdict" | "old-holder" | "team-member" | "team-lead"
         ) {
             use sha2::{Digest, Sha256};
             let name = std::env::var("HGS_SESSION").unwrap();
@@ -257,7 +257,7 @@ fn entry() {
             record["process_start"] =
                 json!(crate::platform::process_start_time(std::process::id()).unwrap());
             std::fs::write(path, record.to_string()).unwrap();
-            if matches!(mode.as_str(), "verdict" | "team-member") {
+            if matches!(mode.as_str(), "verdict" | "team-member" | "team-lead") {
                 crate::teams::dispatch(&config, &args, false).map(|exit| json!({"exit":exit}))
             } else {
                 crate::tasks::execute(&config, &args)
@@ -565,7 +565,7 @@ impl Fixture {
         .env("HGS_TEAM_DELIVER_REPLY", &reply)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-        if mode == "agent" {
+        if matches!(mode,"agent" | "team-lead") {
             cmd.env("HGS_SESSION", &self.lead.session)
                 .env("HGS_RUN_ID", "run-lead");
         }

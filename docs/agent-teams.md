@@ -611,6 +611,12 @@ task in Tasks. Existing teams retain their settings. For the two optional
 autonomy choices, stage links and report evidence, see the
 [Teams and Tasks contract](team-task-contract.md).
 
+**A lead's design question.** On an active task a lead can ask you about
+a reversible presentation choice with `hgs team ask-owner`. See
+`hgs guide team-choices`. The team can continue other work. Only a
+specifically delegated recommendation can receive a timed Team policy
+answer. A choice grants no permission or approval.
+
 **A member's question.** A member whose task is blocked asks with
 `hgs team ask`, and the question waits in the lead's inbox. With Answer
 members on, the lead answers with `hgs team reply`. The answer stays with the

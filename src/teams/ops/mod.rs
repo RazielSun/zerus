@@ -4,6 +4,7 @@
 mod apply;
 mod authority;
 mod base;
+pub(crate) mod choices;
 mod common;
 mod decisions;
 mod delegation;

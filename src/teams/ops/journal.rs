@@ -101,9 +101,18 @@ pub(super) fn append(ctx: &Context<'_>, request: &Request) -> Result<u64> {
         {
             let policy = settings.delegations.autonomy.ok_or_else(stale)?;
             format!(
-                "Lead self-acceptance set to {}. Timed formatting recommendations set to {}.",
-                policy.lead_self_accept, policy.answer_recommended
+                "Lead self-acceptance set to {}. Timed recommendations set to {}. Implementation choices use {}.",
+                policy.lead_self_accept,
+                policy.answer_recommended,
+                policy.choice_minutes
+                    .filter(|_| policy.answer_recommended && settings.delegations.answer_members)
+                    .map_or_else(|| "manual answers".to_owned(), |m| format!("a {m} minute delay"))
             )
+        }
+        Operation::AskOwner { .. } => choices::audit(ctx, ctx.reply.item.ok_or_else(stale)?)?,
+        Operation::AnswerChoice { card, .. } => choices::audit(ctx, *card)?,
+        Operation::DecideCard { card, .. } if kind == "choice_answered" => {
+            choices::audit(ctx, *card)?
         }
         Operation::AskRoutine { recommended, .. } => recommended.question(),
         Operation::AnswerRoutine { item, .. } if kind == "routine_deferred" => {
@@ -148,6 +157,7 @@ pub(super) fn append(ctx: &Context<'_>, request: &Request) -> Result<u64> {
     let mut refs = references(request)?;
     if let Some(item) = ctx.reply.item {
         let table = match ctx.op {
+            Operation::AskOwner { .. } => Some("card"),
             Operation::AskLead { .. } | Operation::AskRoutine { .. } => Some("inbox"),
             Operation::OpenCard { kind, .. } if kind == store::person_contact::NOTE => Some("card"),
             Operation::ReplyToPerson { .. } | Operation::AcknowledgeLeadNote { .. } => Some("card"),

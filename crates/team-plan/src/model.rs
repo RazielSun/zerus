@@ -230,6 +230,9 @@ pub enum ContextMode {
 pub struct Autonomy {
     pub lead_self_accept: bool,
     pub answer_recommended: bool,
+    /// Explicit additional scope. A formatting-only policy has no such grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice_minutes: Option<u8>,
 }
 
 impl Autonomy {
@@ -237,7 +240,15 @@ impl Autonomy {
     pub const NEW_TEAM: Self = Self {
         lead_self_accept: true,
         answer_recommended: true,
+        choice_minutes: Some(10),
     };
+    pub fn choice_delay_ms(self) -> Option<i64> {
+        match self.choice_minutes {
+            Some(m @ (5 | 10 | 15 | 30 | 60)) => Some(i64::from(m) * 60_000),
+            _ => None,
+        }
+    }
+
     pub const ANSWER_TIMEOUT_MS: i64 = 10 * 60 * 1000;
 }
 

@@ -1,8 +1,8 @@
 Zerus agent coordination (hgs guide)
 
-Zerus runs persistent agent sessions on this computer and on configured peers.
-Put @alias before a command to run it on that peer over SSH (hgs machine ls).
-Session names look like provider/project/tag. [@h] marks an optional @alias.
+Sessions persist here and on configured peers.
+Run on a peer over SSH with @alias (hgs machine ls).
+Names use provider/project/tag. [@h] means optional @alias.
 
   hgs self --json             your own name, run, conversation and zerus:// reference
   hgs [@h] ls                 sessions here and on peers
@@ -16,7 +16,8 @@ Session names look like provider/project/tag. [@h] marks an optional @alias.
   hgs guide stop              interrupt, pause, kill or archive
   hgs guide tasks             the project's task list: file, report, send
   hgs guide team              your part in an Agent Teams team
-  hgs guide team-lead         leading a team: inbox, decisions, queue
+  hgs guide team-lead         leading a team
+  hgs guide team-choices      ask the owner a design question
   hgs guide team-planning     drafting and editing the lead's phase plan
   hgs guide team-rework       explicit corrections and retained acceptance gates
 

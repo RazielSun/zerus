@@ -320,7 +320,7 @@ fn autonomy_is_explicit_and_partial_edits_cannot_restore_other_permissions() {
     let h = Harness::new();
     let mut request = input(1);
     request["delegations"] = json!({"accept_results":true,"answer_members":true,"confirm_trust":false,
-        "resume_exited":false,"merge_accepted":true,"autonomy":{"lead_self_accept":true,"answer_recommended":true}});
+        "resume_exited":false,"merge_accepted":true,"autonomy":{"lead_self_accept":true,"answer_recommended":true,"choice_minutes":10}});
     let (result, exit) = create(&h, "bugfix", &request);
     assert_eq!(exit, 0, "{result}");
     let team = h.store().team(TEAM).unwrap().unwrap();

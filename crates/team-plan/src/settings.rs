@@ -3,6 +3,15 @@ use crate::problem::code;
 use crate::{Acceptance, Problem, Settings};
 
 pub fn validate_settings(settings: &Settings) -> Result<(), Problem> {
+    if let Some(policy) = settings.delegations.autonomy {
+        if policy.choice_minutes.is_some() && policy.choice_delay_ms().is_none() {
+            return Err(Problem::new(
+                code::INVALID_STATE,
+                "Choose a recommendation delay of 5, 10, 15, 30 or 60 minutes.",
+            )
+            .with_field("settings.delegations.autonomy.choice_minutes"));
+        }
+    }
     if settings.phase_acceptance == Acceptance::Pipeline {
         return Err(Problem::new(
             code::INVALID_STATE,

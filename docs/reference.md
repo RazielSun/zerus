@@ -6950,6 +6950,7 @@ hgs team list [--limit 1..200] [--after CURSOR]
 hgs team waiting [--limit 1..200] [--after CURSOR]
 hgs team status [--team TEAM] [--bundle]
 hgs team inbox|queue|cards|journal [--team TEAM] [--limit 1..200] [--after CURSOR]
+hgs team choices [--team TEAM] [--pending] [--limit 1..200] [--after CURSOR]
 hgs team journal [--team TEAM] [--limit 1..200] [--after CURSOR] --recorded-timings
 hgs team evidence [--team TEAM] --node N
 hgs team land-ready --team TEAM --receipt UUID
@@ -6958,9 +6959,16 @@ hgs team settings|pause|resume|stop|archive|decide < request.json
 hgs team admit|route|accept|return|reassign|hold|release|cancel|reply < request.json
 hgs team pause-member|resume-member|stop-member|archive-member < request.json
 hgs team add-member|swap-member|rename-team|set-goal < request.json
-hgs team ask|ask-routine|verdict < request.json
+hgs team ask|ask-owner|ask-routine|verdict < request.json
 hgs team record-land|land-verdict < request.json
 ```
+
+A lead can use `ask-owner` on an active task. Read `active_attempt` from
+`evidence` and use the exact generation and attempt UUID. The lead and
+person can page `choices` or restrict that page to pending decisions.
+`current` shows up to eight choices to the holder. See
+[the decision contract](team-task-contract.md#task-bound-design-choices)
+and `hgs guide team-choices` for the typed options and policy limits.
 
 `evidence --node N` reads the evidence beside one task's decision: the task's
 latest report (`generation`; as `member`, the member that generation was handed
@@ -7108,6 +7116,7 @@ its operation: `op`, `actor` and any other foreign field are refused.
 | `rename-team` | yes | | | `name` |
 | `set-goal` | yes | | | `goal` |
 | `ask` | | | the attempt's holder | `node`, `generation`, `text` |
+| `ask-owner` | | yes | | `node`, `generation`, `attempt`, `question` |
 | `ask-routine` | | | current non-lead task holder | `node`, `generation`, `attempt`, `recommended` |
 | `verdict` | | | the stage's holder | `node`, `generation`, `pass`, `text` |
 | `record-land` | | | original qualified Land holder | `qualification` |
@@ -7338,8 +7347,10 @@ is written. `delegations` names all five booleans (`accept_results`,
 the team gets in place of the template's. The optional nested `autonomy`
 object requires `lead_self_accept` and `answer_recommended`. Both default
 off when absent. Only the person's explicit choices can enable them.
+Timed owner choices also require explicit `choice_minutes` (5, 10, 15, 30
+or 60 minutes). A policy without that field retains its original scope.
 See the [Teams and Tasks contract](team-task-contract.md) for eligibility,
-the ten-minute recommendation timeout and stale question handling.
+the ten-minute proposal for new teams and stale question handling.
 
 **Replies.** The read shapes are pinned in `crates/team-plan/fixtures/`:
 `cli-list.json` (`list`: `{ok, actor, rows, next}`, each row
