@@ -685,6 +685,16 @@ fn uses(references: &[Reference], path: &Path) -> Vec<String> {
     names
 }
 
+struct OccupantOptions {
+    manual: bool,
+    display_limit: usize,
+}
+
+const AUTOMATIC_OCCUPANTS: OccupantOptions = OccupantOptions {
+    manual: false,
+    display_limit: MAX_SAMPLES,
+};
+
 /// Running processes and saved sessions that use a folder. Shared by worktree
 /// rows and partial-removal leftovers.
 fn occupants(
@@ -694,8 +704,7 @@ fn occupants(
     row: &mut Value,
     reasons: &mut Vec<Value>,
     notes: &mut Vec<Value>,
-    manual: bool,
-    display_limit: usize,
+    options: OccupantOptions,
 ) {
     // Without the running processes' folders, nothing may count as unused.
     let mut samples: Vec<_> = match processes {
@@ -731,7 +740,7 @@ fn occupants(
             });
             row["unreadable_processes"] = json!(processes.unreadable);
             if !processes.unreadable.is_empty() {
-                if manual && processes.membership_complete {
+                if options.manual && processes.membership_complete {
                     notes.push(reason(
                         "unreadable_processes",
                         format!(
@@ -766,7 +775,7 @@ fn occupants(
     row["process_count"] = json!(samples.len());
     row["processes"] = json!(samples
         .iter()
-        .take(display_limit)
+        .take(options.display_limit)
         .map(|(pid, name)| json!({"pid":pid,"command":name}))
         .collect::<Vec<_>>());
     if !samples.is_empty() {
@@ -808,7 +817,7 @@ pub(super) fn observe_blockers(path: &Path, until: Instant) -> Value {
     }
     let mut row = json!({});
     let mut notes = Vec::new();
-    occupants(path, &processes, &records.unwrap_or_default(), &mut row, &mut reasons, &mut notes, false, MAX_SAMPLES);
+    occupants(path, &processes, &records.unwrap_or_default(), &mut row, &mut reasons, &mut notes, AUTOMATIC_OCCUPANTS);
     let fields = row.as_object_mut().expect("blocker view");
     if let Some(coverage) = fields.remove("process_coverage") {
         if coverage["complete"] != true {
@@ -882,7 +891,15 @@ fn assess(tree: &Value, trees: &[Value], context: &Context, total: Instant, disp
         return finish(row, reasons, notes);
     }
 
-    occupants(&path, &context.processes, &context.bindings, &mut row, &mut reasons, &mut notes, context.manual, display_limit);
+    occupants(
+        &path,
+        &context.processes,
+        &context.bindings,
+        &mut row,
+        &mut reasons,
+        &mut notes,
+        OccupantOptions { manual: context.manual, display_limit },
+    );
     let archived = uses(&context.archives, &path).len();
     row["archived_sessions"] = json!(archived);
     if !context.archives_complete {
@@ -1380,7 +1397,7 @@ fn leftover(
             "Saved sessions could not be checked. Review again before removal.",
         ));
     }
-    occupants(&path, &context.processes, &context.bindings, &mut row, &mut reasons, &mut notes, false, MAX_SAMPLES);
+    occupants(&path, &context.processes, &context.bindings, &mut row, &mut reasons, &mut notes, AUTOMATIC_OCCUPANTS);
     let scan = scan_leftover(&path, step(total, WALK_TIME.as_secs()));
     #[cfg(test)]
     AFTER_LEFTOVER_SCAN.with(|hook| {
@@ -3171,7 +3188,7 @@ mod tests {
             let mut row = json!({});
             let mut reasons = vec![];
             let mut notes = vec![];
-            occupants(root, &context.processes, &context.bindings, &mut row, &mut reasons, &mut notes, false, MAX_SAMPLES);
+            occupants(root, &context.processes, &context.bindings, &mut row, &mut reasons, &mut notes, AUTOMATIC_OCCUPANTS);
             let projected = finish(row, reasons, vec![]);
             assert_eq!(projected["verdict"], "blocked");
             if observed == root && !expired {
@@ -3225,13 +3242,43 @@ mod tests {
                     cwd:true, executable:false, files:false, invocation_ancestor:false }], membership_complete:true })),
             bindings:vec![], bindings_complete:true, archives:vec![], archives_complete:true, manual: false };
         let mut row = json!({}); let mut reasons = vec![]; let mut notes = vec![];
-        occupants(dir.path(), &context.processes, &context.bindings, &mut row, &mut reasons, &mut notes, false, MAX_SAMPLES);
+        occupants(dir.path(), &context.processes, &context.bindings, &mut row, &mut reasons, &mut notes, AUTOMATIC_OCCUPANTS);
         assert_eq!(row["process_count"], 1);
         assert_eq!(row["processes"][0]["pid"], 7);
         assert!(reasons.iter().any(|r| r["code"] == "processes"));
         assert!(reasons.iter().any(|r| r["code"] == "processes_unavailable"));
         assert!(zerus_client_core::worktree_review::permission_denials_complete(&row));
         assert!(row.get("process_fingerprint").is_none(), "known use is not process-uncertainty consent");
+    }
+
+    #[test]
+    fn occupant_display_limit_never_reduces_the_blocking_count_or_clears_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let processes = ProcessReview::Ordinary(Ok(crate::platform::WorktreeProcesses {
+            paths: (1..=70).map(|pid| (pid, dir.path().to_owned(), "holder".into())).collect(),
+            unreadable: vec![],
+            membership_complete: true,
+        }));
+        for manual in [false, true] {
+            for display_limit in [0, MAX_SAMPLES, 64] {
+                let mut row = json!({});
+                let mut reasons = Vec::new();
+                let mut notes = Vec::new();
+                occupants(
+                    dir.path(),
+                    &processes,
+                    &[],
+                    &mut row,
+                    &mut reasons,
+                    &mut notes,
+                    OccupantOptions { manual, display_limit },
+                );
+                assert_eq!(row["process_count"], 70);
+                assert_eq!(row["processes"].as_array().unwrap().len(), display_limit);
+                assert!(reasons.iter().any(|r| r["code"] == "processes"));
+                assert_eq!(finish(row, reasons, notes)["verdict"], "blocked");
+            }
+        }
     }
 
     #[test]
@@ -3260,8 +3307,7 @@ mod tests {
             &mut row,
             &mut reasons,
             &mut notes,
-            true,
-            MAX_SAMPLES,
+            OccupantOptions { manual: true, display_limit: MAX_SAMPLES },
         );
         assert!(
             reasons.iter().all(|r| r["code"] != "processes_unavailable"),
@@ -3282,8 +3328,7 @@ mod tests {
             &mut row,
             &mut reasons,
             &mut notes,
-            false,
-            MAX_SAMPLES,
+            AUTOMATIC_OCCUPANTS,
         );
         assert!(reasons.iter().any(|r| r["code"] == "processes_unavailable"));
         assert!(notes.is_empty());
