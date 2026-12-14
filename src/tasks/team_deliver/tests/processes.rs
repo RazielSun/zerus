@@ -1801,9 +1801,12 @@ pub(crate) fn dialog_waiting(fixture: &str, agent: &str, marker: &str) -> Dialog
     record["process_start"] = json!(crate::platform::process_start_time(pid).unwrap());
     std::fs::write(file("claude/deliver-m1"), record.to_string()).unwrap();
     let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    // tmux can expose the prompt before the footer has been painted.
+    // Wait for the complete fixture before comparing the pane across delivery.
+    let footer = raw.trim_end().lines().next_back().unwrap().trim();
     let before = loop {
         let screen = terminal.tmux(&["capture-pane", "-p", "-t", &pane]);
-        if screen.contains(marker) {
+        if screen.contains(marker) && screen.ends_with(footer) {
             break screen;
         }
         assert!(
