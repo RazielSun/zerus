@@ -1927,6 +1927,8 @@ fn change_guarded(
                 .transpose()?;
             let kind = if progress {
                 ReportKind::Progress
+            } else if blocked {
+                ReportKind::Blocked
             } else {
                 ReportKind::Ready
             };

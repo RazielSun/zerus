@@ -34,9 +34,11 @@ pub(crate) use provider_stop::CHANGED as PROVIDER_STOP_CHANGED;
 pub(crate) use provider_stop::{ProviderConfirmation, ProviderStopProof, CONFIRMATION_CLOSED};
 pub(crate) mod publication;
 mod queue;
+pub(crate) mod routine;
 #[cfg(test)]
 pub(crate) use queue::injected;
 mod readiness;
+pub(crate) mod review;
 pub(crate) mod rework;
 mod stage_task;
 mod talk;

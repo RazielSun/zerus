@@ -35,6 +35,7 @@ const STEPS: &[(u32, Step)] = &[
     (versions::TIMER_ANSWERS, card_decisions),
     (versions::TIMER_CARD_DECISIONS, hold_owners),
     (versions::TIMER_HOLD_OWNERS, key_refusal_order),
+    (versions::TIMER_KEY_REFUSAL_ORDER, task_results),
 ];
 // Core layouts and every timer step destination stay outside the fence range.
 const _: () = {
@@ -142,6 +143,14 @@ fn key_refusal_order(db: &Connection) -> Result<()> {
     #[cfg(test)]
     record_migration(versions::TIMER_HOLD_OWNERS);
     db.execute_batch("CREATE INDEX IF NOT EXISTS key_refusals_newest ON key_clears(team,at_ms,node) WHERE state='refused';")
+        .map_err(storage)
+}
+/// Layout 12 to 13. Never backfill success from an ambiguous old report.
+/// The mark keeps earlier service binaries from opening the upgraded store.
+fn task_results(db: &Connection) -> Result<()> {
+    #[cfg(test)]
+    record_migration(versions::TIMER_KEY_REFUSAL_ORDER);
+    db.execute_batch(include_str!("../task-results.sql"))
         .map_err(storage)
 }
 /// The hand-back of a Return without a holder as layout 10 records it: the

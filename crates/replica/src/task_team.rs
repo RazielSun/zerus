@@ -21,11 +21,67 @@ impl TaskTeam {
     }
 }
 
+impl TaskView {
+    /// Only the one applied result from this attempt's executor can
+    /// authorize a team decision. An old report can still be displayed.
+    pub fn team_report_index(&self) -> Option<usize> {
+        let execution = self.execution.as_ref()?;
+        let current = execution.current.as_ref()?;
+        let holder = current.executor.as_ref()?;
+        if !matches!(self.stage, Stage::Review | Stage::Done)
+            || !self.writable
+            || self.cancelled_at.is_some()
+            || execution.conflict
+            || !execution.unknown.is_empty()
+            || !execution.unexplained.is_empty()
+            || current.legacy
+            || current.phase != execution::Phase::Ready
+            || current.requirement != execution.requirement
+            || holder.session_id.is_empty()
+            || self.session.as_ref() != Some(holder)
+        {
+            return None;
+        }
+        let mut reports = self.log.iter().enumerate().filter(|(_, entry)| {
+            entry.kind == "report"
+                && entry.stale.is_none()
+                && entry.report_applied != Some(false)
+                && entry.reported_attempt.as_deref() == Some(&current.id)
+        });
+        let (index, report) = reports.next()?;
+        (reports.next().is_none()
+            && matches!(&report.actor, Actor::Agent(key) if key == holder)
+            && (self.stage == Stage::Done || report.at == self.stage_at)
+            && report.text == self.summary
+            && report
+                .considered
+                .is_none_or(|rev| rev == execution.requirement))
+        .then_some(index)
+    }
+}
+
 impl TaskDoc {
+    /// Team pipelines cannot discharge a queued Tasks review. Check raw
+    /// presence too, so a newer or malformed policy cannot silently vanish.
+    /// A valid post-report classification applies only to its old report.
+    pub fn check_team_review(&self) -> Result<()> {
+        if self.fields().get(QUEUED_REVIEW).is_some()
+            || (self.fields().get(REPORTED_REVIEW).is_some()
+                && (self.report_review_assignment().is_none()
+                    || self.view()?.review_assignment.is_some()))
+        {
+            return Err(Error::new(
+                "This task requires a separate review. Keep it in Tasks for personal or technical review. Teams cannot satisfy that requirement.",
+            ));
+        }
+        Ok(())
+    }
+
     /// The caller proves the team's stored acceptance before entering here.
     /// No report is invented on behalf of the attempt's holder.
     pub fn finish_team_accepted(&mut self, actor: &Actor, now: i64) -> Result<()> {
         self.writable()?;
+        self.check_team_review()?;
         let key = self
             .team()?
             .ok_or_else(|| Error::new("A valid team key is required."))?;
@@ -48,6 +104,17 @@ impl TaskDoc {
         if view.cancelled_at.is_some() || !matches!(view.stage, Stage::Active | Stage::Review) {
             return Err(Error::new(
                 "Only an active or reviewed team task can finish.",
+            ));
+        }
+        if view.stage == Stage::Review
+            && !view.team_report_index().is_some_and(|index| {
+                let entry = &view.log[index];
+                entry.report_applied == Some(true)
+                    && entry.report_outcome == Some(ReportKind::Ready)
+            })
+        {
+            return Err(Error::new(
+                "The team needs one confirmed ready report for this attempt.",
             ));
         }
         self.not_held()?;

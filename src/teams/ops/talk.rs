@@ -9,6 +9,15 @@ pub(super) fn ask(ctx: &mut Context<'_>) -> Result<()> {
     else {
         unreachable!()
     };
+    question(ctx, node, generation, body)
+}
+
+pub(super) fn question(
+    ctx: &mut Context<'_>,
+    node: &u32,
+    generation: &u32,
+    body: &str,
+) -> Result<()> {
     ctx.active()?;
     let n = ctx.live_node(*node)?;
     let holder = handout::recipient(ctx, *node)?;
@@ -26,7 +35,7 @@ pub(super) fn ask(ctx: &mut Context<'_>) -> Result<()> {
         return Err(invalid("Question needs a current active attempt."));
     }
     reason(body)?;
-    let count:u32=ctx.db.query_row("SELECT count(*) FROM inbox WHERE team=?1 AND node=?2 AND generation=?3 AND kind LIKE 'question:%' AND state='open'",params![ctx.team.id,node,generation],|r|r.get(0)).map_err(storage)?;
+    let count:u32=ctx.db.query_row("SELECT count(*) FROM inbox WHERE team=?1 AND node=?2 AND generation=?3 AND kind GLOB 'question:*' AND state='open'",params![ctx.team.id,node,generation],|r|r.get(0)).map_err(storage)?;
     if count >= ctx.team.settings.caps.max_open_questions {
         return Err(over("Open question cap reached."));
     }
@@ -276,6 +285,7 @@ fn decide_integration(ctx: &Context<'_>, node: u32, seq: u64, answer: &str) -> R
     ctx.active()?;
     match answer {
         "approve" => {
+            review::ready(ctx, &ctx.node(node)?)?;
             ctx.db
                 .execute(
                     "UPDATE decisions SET state=?2 WHERE seq=?1",

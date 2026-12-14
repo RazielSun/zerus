@@ -238,6 +238,19 @@ fn write(config: &Config, action: &str, args: &[String], body: &Input) -> Result
         if !matches!(current.stage, Stage::Active | Stage::Review) {
             return Err(rule("Task is no longer active or in review."));
         }
+        let generation = teams
+            .generation(&body.team, body.node)
+            .map_err(problem)?
+            .ok_or_else(|| rule(dispatch::CHANGED))?;
+        crate::teams::ops::review::Evidence::read(&doc, &team)
+            .and_then(|e| e.ready(db, &team, &node, generation))
+            .map_err(|error| {
+                if error.code == zerus_team_plan::problem::code::STORAGE_FAILED {
+                    problem(error)
+                } else {
+                    rule(error.message)
+                }
+            })?;
     }
     if admitted
         .project()

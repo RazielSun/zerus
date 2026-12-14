@@ -364,6 +364,9 @@ pub(super) fn prepare(
         pipeline,
         Some(&task.uuid),
     )?;
+    document
+        .check_team_review()
+        .map_err(|error| Problem::new(code::INVALID_STATE, error.to_string()))?;
     let view = document.view().map_err(storage)?;
     let bound = binding(store, task)?;
     let duplicate = bound.as_ref().is_some_and(|(id, _)| *id == team);

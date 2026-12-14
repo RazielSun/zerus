@@ -17,10 +17,10 @@ fn mark(h: &Harness) -> u32 {
 fn advance_base_raises_the_private_mark_only_with_a_successful_advance() {
     let f = GitFixture::new();
     let mut h = f.harness();
-    assert_eq!(mark(&h), 12);
+    assert_eq!(mark(&h), crate::teams::store::versions::TIMER_CURRENT);
     let invalid = f.request(&h, &f.old);
     assert!(f.apply(&mut h, &person(), &invalid).is_err());
-    assert_eq!(mark(&h), 12);
+    assert_eq!(mark(&h), crate::teams::store::versions::TIMER_CURRENT);
     h.store.db.as_ref().unwrap().execute_batch(
         "CREATE TRIGGER refuse_advance_journal BEFORE INSERT ON journal WHEN NEW.kind='advance_base' BEGIN SELECT RAISE(ABORT,'fixture rollback'); END;",
     ).unwrap();
@@ -29,7 +29,7 @@ fn advance_base_raises_the_private_mark_only_with_a_successful_advance() {
         f.apply(&mut h, &person(), &req).unwrap_err().code,
         code::STORAGE_FAILED
     );
-    assert_eq!(mark(&h), 12);
+    assert_eq!(mark(&h), crate::teams::store::versions::TIMER_CURRENT);
     assert_eq!(h.store.team(TEAM).unwrap().unwrap().base_commit, f.old);
     h.store
         .db

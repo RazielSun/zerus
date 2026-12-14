@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use crate::graph;
 use crate::model::{
     DepKind, Integration, MemberId, MemberState, Node, NodeId, NodeKind, NodeState, Phase,
-    PhaseKind, PhaseState,
+    PhaseKind, PhaseState, Team,
 };
 use crate::overlap::overlaps;
 
@@ -51,7 +51,7 @@ pub struct PlanView<'a> {
     pub phases: &'a [Phase],
     pub nodes: &'a [Node],
     pub members: &'a [MemberView],
-    /// The lead's member ID. The lead never takes a task.
+    /// The lead is excluded unless explicitly routed by the team policy.
     pub lead: &'a str,
     /// The team's integration mode: whether accepted work is merged into an
     /// integration branch before a hard dependency on it releases.
@@ -92,6 +92,33 @@ pub fn ready(view: &PlanView) -> Vec<NodeId> {
 /// node, two nodes whose write sets overlap are never handed out together,
 /// and a node no member qualifies for is skipped.
 pub fn handouts(view: &PlanView) -> Vec<Handout> {
+    team_handouts(view, None)
+}
+
+/// The lead can only take a deliberately assigned queue task. Even an
+/// unstaffed stage, a skipped Land stage or a failed review is a gate.
+pub fn lead_work(team: &Team, node: &Node) -> bool {
+    use crate::model::{Acceptance, NodeSource, TeamStatus, QUEUE_PHASE};
+    let d = team.settings.delegations;
+    team.status == TeamStatus::Running
+        && d.autonomy.is_some_and(|p| p.lead_self_accept)
+        && d.accept_results
+        && (team.settings.integration == Integration::None || d.merge_accepted)
+        && team.settings.phase_acceptance == Acceptance::Lead
+        && node.kind == NodeKind::Task
+        && node.phase == QUEUE_PHASE
+        && node.source == NodeSource::Sent
+        && node.stage_of.is_none()
+        && node.assignee.as_ref() == Some(&team.lead)
+        && team.bundle.pipelines.iter().any(|pipeline| {
+            pipeline.id == node.pipeline
+                && pipeline.implementer == node.role
+                && pipeline.accept == Acceptance::Lead
+                && pipeline.stages.is_empty()
+        })
+}
+
+pub fn team_handouts(view: &PlanView, team: Option<&Team>) -> Vec<Handout> {
     let index = Index::new(view);
     let busy = busy(view);
     let mut given: BTreeSet<&str> = BTreeSet::new();
@@ -107,7 +134,10 @@ pub fn handouts(view: &PlanView) -> Vec<Handout> {
                 && member.free
                 && !busy.contains(member.id.as_str())
                 && !given.contains(member.id.as_str())
-                && index.staffing.may_take(member, &work)
+                && (index.staffing.may_take(member, &work)
+                    || team.is_some_and(|t| {
+                        member.id == view.lead && member.id == t.lead && lead_work(t, node)
+                    }))
         });
         if let Some(member) = taker {
             given.insert(&member.id);
@@ -125,12 +155,28 @@ pub fn handouts(view: &PlanView) -> Vec<Handout> {
 /// is marked unreadable. A busy, paused or not yet created member still
 /// counts as one who could take the task.
 pub fn unstaffed(view: &PlanView, marked: &BTreeSet<MemberId>) -> Vec<Unstaffed> {
+    team_unstaffed(view, marked, None)
+}
+
+pub fn team_unstaffed(
+    view: &PlanView,
+    marked: &BTreeSet<MemberId>,
+    team: Option<&Team>,
+) -> Vec<Unstaffed> {
     let index = Index::new(view);
     index
         .ready()
         .into_iter()
         .filter_map(|node| {
             let work = index.work(node);
+            if team.is_some_and(|t| view.lead == t.lead && lead_work(t, node))
+                && view
+                    .members
+                    .iter()
+                    .any(|m| m.id == view.lead && m.state != MemberState::Removed)
+            {
+                return None;
+            }
             if let Some(reason) = index.staffing.gap(&work) {
                 return Some(Unstaffed {
                     node: node.id,

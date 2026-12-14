@@ -155,6 +155,18 @@ impl Runtime {
             .team(id)?
             .is_some_and(|t| t.status == TeamStatus::Running)
         {
+            for op in ops::routine::due(store, &team, now)? {
+                if ports.stopped() {
+                    return Ok(());
+                }
+                // A concurrent manual answer wins. Only an internal team
+                // inbox row can be written by this service operation.
+                if let Err(error) = write(store, &team.id, op, now) {
+                    if error.code != zerus_team_plan::problem::code::STALE_REVISION {
+                        return Err(error);
+                    }
+                }
+            }
             self.lead_queue(store, &team, now)?;
             self.integrations(store, ports, &team, now)?;
             if ports.stopped() {

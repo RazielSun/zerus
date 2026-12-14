@@ -243,7 +243,10 @@ fn entry() {
                 std::env::set_var("HGS_TEST_TEAM_COMPLETION_AFTER_SAVE", "1");
             }
             crate::tasks::dispatch(&config, &args, false).map(|exit| json!({"exit":exit}))
-        } else if matches!(mode.as_str(), "agent" | "holder" | "verdict" | "old-holder") {
+        } else if matches!(
+            mode.as_str(),
+            "agent" | "holder" | "verdict" | "old-holder" | "team-member"
+        ) {
             use sha2::{Digest, Sha256};
             let name = std::env::var("HGS_SESSION").unwrap();
             let path = config
@@ -254,7 +257,7 @@ fn entry() {
             record["process_start"] =
                 json!(crate::platform::process_start_time(std::process::id()).unwrap());
             std::fs::write(path, record.to_string()).unwrap();
-            if mode == "verdict" {
+            if matches!(mode.as_str(), "verdict" | "team-member") {
                 crate::teams::dispatch(&config, &args, false).map(|exit| json!({"exit":exit}))
             } else {
                 crate::tasks::execute(&config, &args)
@@ -316,6 +319,23 @@ impl Fixture {
         Self::with_intake_seed("codex", false)
     }
     fn with_intake_seed(agent: &str, native_person: bool) -> Self {
+        Self::with_review_probe(agent, native_person, None, false)
+    }
+    fn with_review_probe(
+        agent: &str,
+        native_person: bool,
+        review: Option<zerus_replica::ReviewOwner>,
+        lead_only: bool,
+    ) -> Self {
+        Self::with_policy(agent, native_person, review, lead_only, false)
+    }
+    fn with_policy(
+        agent: &str,
+        native_person: bool,
+        review: Option<zerus_replica::ReviewOwner>,
+        lead_only: bool,
+        assign_lead: bool,
+    ) -> Self {
         let h = Harness::empty();
         let config = Config {
             home: h.temp.path().display().to_string(),
@@ -350,12 +370,31 @@ impl Fixture {
         assert_eq!(f.finish(child, reply)["ok"], true);
         let home = crate::swarm::local_node_id(&f.config).unwrap();
         let mut create = ops::tests::create();
+        // Same lead-only route as the Teams lifecycle harness. Keep the original route as a control.
+        if lead_only {
+            if let ops::Operation::Create { bundle, .. } = &mut create {
+                bundle.pipelines[0].stages.clear();
+            }
+        }
         if let ops::Operation::Create { home: machine, .. } = &mut create {
             *machine = home.clone();
         }
         if agent == "dsh" {
             if let ops::Operation::Create { bundle, .. } = &mut create {
-                bundle.roles.iter_mut().find(|r| r.id == "developer").unwrap().agent = agent.into();
+                bundle
+                    .roles
+                    .iter_mut()
+                    .find(|r| r.id == "developer")
+                    .unwrap()
+                    .agent = agent.into();
+            }
+        }
+        if assign_lead {
+            if let ops::Operation::Create { delegations, .. } = &mut create {
+                *delegations = Some(zerus_team_plan::model::Delegations {
+                    autonomy: Some(zerus_team_plan::model::Autonomy::NEW_TEAM),
+                    ..Default::default()
+                });
             }
         }
         f.h.run(&person(), create).unwrap();
@@ -388,6 +427,12 @@ impl Fixture {
                     false,
                 )
                 .unwrap();
+            if let Some(owner) = review {
+                let policy =
+                    zerus_replica::ReviewAssignment::new(owner, "Check proof".into()).unwrap();
+                task.set_review_assignment(Some(&policy), &Actor::Person, now())
+                    .unwrap();
+            }
             f.task.uuid = task.uuid().into();
             tasks.save(&mut task).unwrap();
         }
@@ -405,10 +450,21 @@ impl Fixture {
             TEAM,
             None,
             None,
-        )
-        .unwrap();
-        f.body.node = reply.node.unwrap();
-        f.body.id = f.h.intent(f.body.node, "m1");
+        );
+        if review.is_some() {
+            assert!(reply.unwrap_err().message.contains("separate review"));
+            return f;
+        }
+        f.body.node = reply.unwrap().node.unwrap();
+        if assign_lead {
+            let mut route = ops::tests::route(f.body.node);
+            if let ops::Operation::Route { assignee, .. } = &mut route {
+                *assignee = Some("lead".into());
+            }
+            f.h.run(&completion_tests::lead(&f), route).unwrap();
+            f.body.member = "lead".into();
+        }
+        f.body.id = f.h.intent(f.body.node, &f.body.member);
         f
     }
     fn bind(&mut self, member: &str, machine: &str) -> SessionKey {
@@ -513,7 +569,7 @@ impl Fixture {
             cmd.env("HGS_SESSION", &self.lead.session)
                 .env("HGS_RUN_ID", "run-lead");
         }
-        if mode == "old-holder" {
+        if matches!(mode, "old-holder" | "team-member") {
             cmd.env("HGS_SESSION", "codex/deliver-m1")
                 .env("HGS_RUN_ID", "run-m1");
         }
@@ -954,6 +1010,7 @@ fn every_preflight_refusal_leaves_the_task_and_native_session_untouched() {
     }
 }
 
+mod autonomy;
 mod completion_tests;
 
 #[test]

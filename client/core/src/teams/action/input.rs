@@ -333,6 +333,11 @@ impl TeamAction {
             }
             Self::Pause {} | Self::Resume {} | Self::Stop {} | Self::Archive {} => Ok(()),
             Self::ValidationConfig { selection } => selection.check(),
+            // The current native form confirms only the original five
+            // delegations. A renderer cannot add an undisplayed grant.
+            Self::Settings { settings } if settings.delegations.autonomy.is_some() => {
+                Err("This window cannot confirm team autonomy settings.".into())
+            }
             Self::Settings { settings } => zerus_team_plan::settings::validate_settings(settings)
                 .map_err(|problem| problem.message),
             Self::PauseMember { member }

@@ -96,6 +96,30 @@ pub(super) fn append(ctx: &Context<'_>, request: &Request) -> Result<u64> {
                 .map_err(storage)?;
             format!("Base advanced from {} to {commit} via {reference}. Earlier hand-outs keep their assigned base.",ctx.team.base_commit)
         }
+        Operation::ChangeSettings { settings }
+            if settings.delegations.autonomy != ctx.team.settings.delegations.autonomy =>
+        {
+            let policy = settings.delegations.autonomy.ok_or_else(stale)?;
+            format!(
+                "Lead self-acceptance set to {}. Timed formatting recommendations set to {}.",
+                policy.lead_self_accept, policy.answer_recommended
+            )
+        }
+        Operation::AskRoutine { recommended, .. } => recommended.question(),
+        Operation::AnswerRoutine { item, .. } if kind == "routine_deferred" => {
+            format!("Question {item} needs a manual answer because its original context could not be verified.")
+        }
+        Operation::AnswerRoutine { item, .. } if kind == "routine_answered" => {
+            let reply: String = ctx
+                .db
+                .query_row(
+                    "SELECT reply FROM inbox WHERE team=?1 AND seq=?2",
+                    params![ctx.team.id, item],
+                    |r| r.get(0),
+                )
+                .map_err(storage)?;
+            format!("After ten minutes the team service used the explicit recommendation for question {item}. {reply}")
+        }
         Operation::CloseCard { reason, .. } => reason.clone(),
         Operation::NoteConfirmation { text, .. } => text.clone(),
         Operation::ObserveTask { node, observation }
@@ -124,7 +148,7 @@ pub(super) fn append(ctx: &Context<'_>, request: &Request) -> Result<u64> {
     let mut refs = references(request)?;
     if let Some(item) = ctx.reply.item {
         let table = match ctx.op {
-            Operation::AskLead { .. } => Some("inbox"),
+            Operation::AskLead { .. } | Operation::AskRoutine { .. } => Some("inbox"),
             Operation::OpenCard { kind, .. } if kind == store::person_contact::NOTE => Some("card"),
             Operation::ReplyToPerson { .. } | Operation::AcknowledgeLeadNote { .. } => Some("card"),
             _ => None,

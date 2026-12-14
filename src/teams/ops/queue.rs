@@ -233,18 +233,50 @@ pub(super) fn route(ctx: &mut Context<'_>) -> Result<()> {
         return Err(invalid("Only waiting or pending tasks may be routed."));
     }
     validation::route_valid(ctx.team, role, pipeline)?;
-    validate_deps(ctx, *node, deps)?;
-    validation::write_paths(writes)?;
-    if let Some(id) = assignee {
-        let m = ctx.member(id)?;
-        if m.role != *role || m.id == ctx.team.lead || m.state == MemberState::Removed {
-            return Err(invalid("Assignee cannot take this role."));
+    // A lead cannot first strip an independent gate and then assign the
+    // ungated pipeline to itself in a second request.
+    if !is_person(ctx.actor)
+        && ctx
+            .team
+            .settings
+            .delegations
+            .autonomy
+            .is_some_and(|p| p.lead_self_accept)
+        && !n.pipeline.is_empty()
+        && n.pipeline != *pipeline
+    {
+        let routes = &ctx.team.bundle.pipelines;
+        let independent = routes
+            .iter()
+            .find(|p| p.id == n.pipeline)
+            .is_none_or(|p| !p.stages.is_empty() || p.accept != Acceptance::Lead);
+        if independent
+            && routes
+                .iter()
+                .any(|p| p.id == *pipeline && p.stages.is_empty() && p.accept == Acceptance::Lead)
+        {
+            return Err(invalid(
+                "Only the person can replace this review route with lead acceptance.",
+            ));
         }
     }
+    validate_deps(ctx, *node, deps)?;
+    validation::write_paths(writes)?;
     n.role = role.clone();
     n.pipeline = pipeline.clone();
     n.writes = writes.clone();
     n.assignee = assignee.clone();
+    if let Some(id) = assignee {
+        let m = ctx.member(id)?;
+        let allowed = if m.id == ctx.team.lead {
+            zerus_team_plan::ready::lead_work(ctx.team, &n)
+        } else {
+            m.role == *role
+        };
+        if !allowed || m.state == MemberState::Removed {
+            return Err(invalid("Assignee cannot take this role."));
+        }
+    }
     ctx.db
         .execute(
             "UPDATE nodes SET data=?3,routed=1 WHERE team=?1 AND id=?2",

@@ -215,6 +215,7 @@ fn apply_inputs(
     let state = store.state().to_owned();
     let task_custody = phase_controls::prepare(store, request);
     let land_prepared = land::prepare(store, actor, request);
+    let review = review::prepare(store, request);
     let db = store.db.as_mut().ok_or_else(missing)?;
     let provider = provider_stop.is_some();
     let tx = if provider {
@@ -282,6 +283,7 @@ fn apply_inputs(
         request_id: &request.request_id,
         provider_stop,
         closed_confirmation_card: None,
+        review,
         task_custody: task_custody.as_ref(),
         land_prepared: land_prepared.as_ref(),
         now,
@@ -578,6 +580,8 @@ fn dispatch(ctx: &mut Context<'_>, config: Option<&crate::config::Config>) -> Re
         Operation::RecordIntegration { .. } => decisions::integration(ctx),
         Operation::RecordIntegrationConflict { .. } => decisions::conflict(ctx),
         Operation::Ask { .. } => talk::ask(ctx),
+        Operation::AskRoutine { .. } => routine::ask(ctx),
+        Operation::AnswerRoutine { .. } => routine::answer(ctx),
         Operation::AskLead { text } => person_contact::ask(ctx, text),
         Operation::ReplyToPerson { item, text } => person_contact::reply(ctx, *item, text),
         Operation::AcknowledgeLeadNote { card } => person_contact::acknowledge(ctx, *card),
@@ -646,6 +650,7 @@ pub(crate) fn observe_native_intake(
         request_id: &request.request_id,
         provider_stop: None,
         closed_confirmation_card: None,
+        review: Ok(None),
         task_custody: None,
         land_prepared: None,
         now,

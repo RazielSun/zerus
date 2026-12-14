@@ -219,6 +219,17 @@ pub enum PublicationProblemKind {
     Deferred,
 }
 
+/// Only presentation choices have a deterministic, non-authorizing answer.
+/// Never parse a recommendation from prose, a provider dialog or a card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Recommendation {
+    ReportChecklist,
+    ReportSummary,
+    ChangesFirst,
+    ChecksFirst,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
@@ -558,6 +569,17 @@ pub enum Operation {
         node: NodeId,
         member: String,
         reason: String,
+    },
+    AskRoutine {
+        node: NodeId,
+        generation: u32,
+        attempt: String,
+        recommended: Recommendation,
+    },
+    AnswerRoutine {
+        item: u64,
+        node: NodeId,
+        generation: u32,
     },
     Ask {
         node: NodeId,

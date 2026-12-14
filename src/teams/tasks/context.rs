@@ -55,7 +55,16 @@ pub(crate) fn build_delivery(
         }
     }
     out.push("Goal: ", &team.goal);
-    if let Some(role) = team.bundle.roles.iter().find(|r| r.id == member.role) {
+    if member.id == team.lead {
+        out.push("", "You are the assigned implementer. Report this exact attempt first. You may then accept it only if the team still allows it.");
+    }
+    if node.kind == zerus_team_plan::model::NodeKind::Task
+        && member.id != team.lead
+        && ops::routine::enabled(team)
+    {
+        out.push("", "For report formatting only, hgs team ask-routine can use an explicit recommended answer after ten minutes. See hgs guide team.");
+    }
+    if let Some(role) = team.bundle.roles.iter().find(|r| r.id == node.role) {
         out.push("Role: ", &role.name);
         out.push("Role instructions: ", &role.prompt);
     }

@@ -85,3 +85,14 @@ fn product_written_refusals_keep_their_field_in_the_desktop_outcome() {
         assert_eq!(outcome["detail"], row["error"]["message"]);
     }
 }
+
+#[test]
+fn the_current_window_refuses_undisplayed_autonomy_grants() {
+    let mut call = call();
+    if let TeamAction::Settings { settings } = &mut call.action {
+        settings.delegations.autonomy = Some(zerus_team_plan::model::Autonomy::NEW_TEAM);
+    }
+    call.confirmed = true;
+    assert!(call.action.check().unwrap_err().contains("autonomy"));
+    assert!(prepare(&call).is_err());
+}

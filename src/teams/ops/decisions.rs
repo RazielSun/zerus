@@ -28,6 +28,20 @@ pub(super) fn accept_result(
     decider: Decider,
     owner_approved: bool,
 ) -> Result<()> {
+    if n.implementer.as_ref() == Some(&ctx.team.lead)
+        && n.kind != NodeKind::Stage
+        && decider != Decider::Person
+    {
+        if decider != Decider::Lead
+            || n.hold
+            || !zerus_team_plan::ready::lead_work(ctx.team, n)
+            || handout::holder(ctx, n.id)?.as_ref() != Some(&ctx.team.lead)
+        {
+            return Err(invalid("This result requires a separate decision."));
+        }
+        ctx.event = Some("lead_self_accept");
+    }
+    review::ready(ctx, n)?;
     let node = n.id;
     let owner =
         !owner_approved && needs_merge(ctx, n) && !ctx.team.settings.delegations.merge_accepted;

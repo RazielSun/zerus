@@ -74,10 +74,16 @@ impl Ports for Work {
         }
         .into()
     }
-    fn report(&mut self, _: &TaskRef) -> Result<Option<String>> {
+    fn report(&mut self, _: &TaskRef) -> Result<Option<crate::teams::tasks::ReportPreview>> {
         self.phase.push("report");
         self.reports += 1;
-        Ok(self.text.clone())
+        Ok(self
+            .text
+            .clone()
+            .map(|text| crate::teams::tasks::ReportPreview {
+                text,
+                needs_commit: true,
+            }))
     }
     fn reported(&mut self, _: &Team, _: &Member) -> Result<integrate::Reported> {
         self.heads += 1;

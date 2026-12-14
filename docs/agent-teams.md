@@ -605,6 +605,12 @@ does not become a service note.
 A lead can accept only work its pipeline handed over, and cannot accept or
 cancel a stage: a stage ends by its holder's verdict or by you.
 
+A blocked report waits for the lead to resolve the blocker and Return or
+Reassign the task. An explicit personal or technical reviewer keeps the
+task in Tasks. Existing teams retain their settings. For the two optional
+autonomy choices, stage links and report evidence, see the
+[Teams and Tasks contract](team-task-contract.md).
+
 **A member's question.** A member whose task is blocked asks with
 `hgs team ask`, and the question waits in the lead's inbox. With Answer
 members on, the lead answers with `hgs team reply`. The answer stays with the

@@ -809,6 +809,8 @@ impl TaskDoc {
                     },
                     stale: string(&entry, "stale").and_then(|s| Stale::parse(&s)),
                     reported_attempt: string(&entry, "reported_attempt"),
+                    report_outcome: decode(&entry, "report_outcome").ok(),
+                    report_applied: decode(&entry, "report_applied").ok(),
                     considered: integer(&entry, "considered").and_then(|n| u64::try_from(n).ok()),
                     reviews: string(&entry, "reviews"),
                     of: string(&entry, "of"),
@@ -920,13 +922,7 @@ impl TaskDoc {
         };
         #[cfg(not(feature = "test-without-team"))]
         let (team, team_invalid) = (self.team()?, self.team_invalid());
-        #[cfg(not(feature = "test-without-team"))]
-        let assignment = if team.is_none() && !team_invalid {
-            self.review_assignment()
-        } else {
-            None
-        };
-        #[cfg(feature = "test-without-team")]
+        // Ownership changes the review lane, never the queued criterion.
         let assignment = self.review_assignment();
         let mut view = TaskView {
             uuid: self.uuid.clone(),
@@ -956,7 +952,7 @@ impl TaskDoc {
                 worker => worker?,
             },
             summary: string(&fields, "summary").unwrap_or_default(),
-            review_assignment: None,
+            review_assignment: assignment,
             review_report_id: None,
             quick_review_status: None,
             quick_review_assignee_name: None,
@@ -969,14 +965,20 @@ impl TaskDoc {
             log,
             execution,
         };
-        view.review_assignment = match self.report_review_assignment() {
-            Some(decision)
-                if view.review_report().and_then(|at| ids.get(at)) == Some(&decision.report) =>
-            {
-                decision.assignment
+        if let Some(decision) = self.report_review_assignment() {
+            let at = view.review_report();
+            // A peer may have classified the same report while detached.
+            // Keep this reviewer visible without opening ordinary quick review.
+            #[cfg(not(feature = "test-without-team"))]
+            let at = if view.team.is_some() && decision.assignment.is_some() {
+                view.team_report_index()
+            } else {
+                at
+            };
+            if at.and_then(|i| ids.get(i)) == Some(&decision.report) {
+                view.review_assignment = decision.assignment;
             }
-            _ => assignment,
-        };
+        }
         crate::quick_review::project(&mut view, &ids);
         Ok((view, ids))
     }
@@ -1357,6 +1359,7 @@ impl TaskDoc {
             || !view.review_report().is_some_and(|i| {
                 let report = &view.log[i];
                 &report.actor == actor
+                    && report.report_outcome == Some(ReportKind::Ready)
                     && report
                         .considered
                         .is_none_or(|rev| rev == self.requirement())
@@ -1719,9 +1722,13 @@ impl TaskDoc {
         }
         let entry_kind = match kind {
             ReportKind::Progress => "progress",
-            ReportKind::Ready => "report",
+            ReportKind::Ready | ReportKind::Blocked => "report",
         };
         let entry = self.log(entry_kind, actor, now, summary, None)?;
+        if kind != ReportKind::Progress {
+            entry.insert("report_outcome", serde_json::to_string(&kind)?)?;
+            entry.insert("report_applied", serde_json::to_string(&decision.moves)?)?;
+        }
         if let Some(origin) = origin {
             entry.insert("reported_attempt", origin)?;
         }

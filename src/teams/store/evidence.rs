@@ -12,6 +12,8 @@ pub const MAX_STAGES: usize = 24;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportEvidence {
+    pub outcome: String,
+    pub attempt: Option<String>,
     pub generation: u32,
     /// The member the report's own generation was handed to (its received
     /// effect), the only member the report writer accepts it from; `None`
@@ -36,6 +38,8 @@ pub struct VerdictEvidence {
 /// never read on this path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StageEvidence {
+    /// Stable link even when completion has cleared the task's team marker.
+    pub task_uuid: Option<String>,
     pub node: NodeId,
     /// The stage's kind in the team's bundle, or `None` when the bundle has
     /// no such pipeline stage.
@@ -130,10 +134,14 @@ impl Store {
         }
         let report = tx
             .query_row(
-                "SELECT generation,text,commit_id,notes FROM reports WHERE team=?1 AND node=?2 ORDER BY generation DESC LIMIT 1",
+                "SELECT r.generation,r.text,r.commit_id,r.notes,COALESCE(t.outcome,'unresolved'),t.attempt
+                 FROM reports r LEFT JOIN task_results t USING(team,node,generation)
+                 WHERE r.team=?1 AND r.node=?2 ORDER BY r.generation DESC LIMIT 1",
                 params![team, id],
                 |r| {
                     Ok(ReportEvidence {
+                        outcome: r.get(4)?,
+                        attempt: r.get(5)?,
                         generation: r.get(0)?,
                         member: None,
                         text: r.get(1)?,
@@ -212,7 +220,17 @@ impl Store {
             } else {
                 None
             };
+            let task_uuid = tx
+                .query_row(
+                    "SELECT NULLIF(task_uuid,'') FROM node_identity WHERE team=?1 AND id=?2",
+                    params![team, stage],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(storage)?
+                .flatten();
             stages.push(StageEvidence {
+                task_uuid,
                 node: stage,
                 kind,
                 round: meta.round,

@@ -216,7 +216,9 @@
           "session_id": "launch_id:00000000-0000-4000-8000-000000000002"
         },
         "at": 1790000003000,
-        "text": "Ready for review"
+        "text": "Ready for review",
+        "report_outcome": "ready",
+        "report_applied": true
       }
     ]
   },
@@ -286,7 +288,9 @@
           "session_id": "launch_id:00000000-0000-4000-8000-000000000002"
         },
         "at": 1790000003000,
-        "text": "Ready for review"
+        "text": "Ready for review",
+        "report_outcome": "ready",
+        "report_applied": true
       },
       {
         "kind": "stage",
@@ -364,7 +368,9 @@
           "session_id": "launch_id:00000000-0000-4000-8000-000000000002"
         },
         "at": 1790000003000,
-        "text": "Ready for review"
+        "text": "Ready for review",
+        "report_outcome": "ready",
+        "report_applied": true
       },
       {
         "kind": "stage",

@@ -23,6 +23,8 @@ pub struct TaskEvidence {
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct ReportEvidence {
+    pub outcome: String,
+    pub attempt: Option<String>,
     pub generation: u64,
     /// The task's implementer; absent when the store names none.
     pub member: Option<String>,
@@ -34,6 +36,7 @@ pub struct ReportEvidence {
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct StageEvidence {
+    pub task_uuid: Option<String>,
     pub node: u64,
     /// `review`, `test`, `land`, or absent when the pinned bundle has no such stage.
     pub kind: Option<String>,
@@ -96,6 +99,14 @@ fn optional_name(value: &Value, what: &str) -> Result<Option<String>, TeamError>
         _ => Err(invalid(&format!("The evidence names an invalid {what}."))),
     }
 }
+fn optional_uuid(value: &Value) -> Result<Option<String>, TeamError> {
+    match value {
+        Value::Null => Ok(None),
+        Value::String(id) if valid_team(id) => Ok(Some(id.clone())),
+        _ => Err(invalid("The evidence gives an invalid task or attempt ID.")),
+    }
+}
+
 fn text(value: &Value, what: &str) -> Result<(String, bool), TeamError> {
     let text = value
         .as_str()
@@ -126,7 +137,25 @@ pub fn project(reply: &Value, team: &str, node: u64) -> Result<TaskEvidence, Tea
             if !report["notes"].is_array() {
                 return Err(invalid("The report gives no notes."));
             }
+            let outcome = match report.get("outcome") {
+                None => "unresolved",
+                Some(Value::String(s))
+                    if matches!(
+                        s.as_str(),
+                        "ready" | "blocked" | "review_required" | "unresolved"
+                    ) =>
+                {
+                    s
+                }
+                _ => return Err(invalid("The evidence gives an invalid report outcome.")),
+            };
+            let attempt = optional_uuid(&report["attempt"])?;
+            if outcome != "unresolved" && attempt.is_none() {
+                return Err(invalid("A report outcome needs its attempt ID."));
+            }
             Some(ReportEvidence {
+                outcome: outcome.to_owned(),
+                attempt,
                 generation: count(&report["generation"], "report generation")?,
                 member: optional_name(&report["member"], "member")?,
                 commit: report["commit"]
@@ -213,6 +242,7 @@ pub fn project(reply: &Value, team: &str, node: u64) -> Result<TaskEvidence, Tea
                 ));
             }
             Ok(StageEvidence {
+                task_uuid: optional_uuid(&stage["task_uuid"])?,
                 node: stage_node,
                 kind: optional_name(&stage["kind"], "stage kind")?,
                 round: count(&stage["round"], "round")?,

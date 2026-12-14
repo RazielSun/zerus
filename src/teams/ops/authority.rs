@@ -92,6 +92,8 @@ pub fn authority(actor: &Actor, op: &Operation, team: &Team) -> Result<()> {
         | Operation::SetDeps { .. } => person,
         Operation::AddTask { .. } => true,
         Operation::Ask { .. } => member || person,
+        Operation::AskRoutine { .. } => member,
+        Operation::AnswerRoutine { .. } => service,
         Operation::AskLead { .. } | Operation::ReadLeadNotice { .. } => person,
         Operation::ReplyToPerson { .. } | Operation::AcknowledgeLeadNote { .. } => lead,
         Operation::Accept { .. } => person || (lead && team.settings.delegations.accept_results),

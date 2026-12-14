@@ -536,6 +536,7 @@ pub(super) fn evidence(
         .map(|stage| {
             let mut value = json!({
                 "node": stage.node,
+                "task_uuid":stage.task_uuid,
                 "kind": stage.kind,
                 "round": stage.round,
                 "state": stage.state,
@@ -563,6 +564,8 @@ pub(super) fn evidence(
         "node": node,
         "report": evidence.report.map(|report| json!({
             "generation": report.generation,
+            "outcome": report.outcome,
+            "attempt": report.attempt,
             "member": report.member,
             "commit": report.commit,
             "text": report.text,
