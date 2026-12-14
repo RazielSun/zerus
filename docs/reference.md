@@ -1934,8 +1934,10 @@ notifications.
 **Sessions**, **Projects**, **Machines** and **Accounts** share the navigation rail;
 click the logo for **Overview**. Overview shows attention, work in progress,
 online machines, CPU, memory and load, plus account limits. Counts open the matching
-filter, sessions open Activity, and machine settings lead to Machines. Native
-account quotas are grouped by verified identity instead of adding machine usage.
+filter and machine settings lead to Machines. Selecting a session on Overview
+or in **View all** opens the conversation. The Sessions list centers and
+highlights its row just like **Show in session list**. Native account quotas
+are grouped by verified identity instead of adding machine usage.
 
 On Overview, the refresh icon beside the title, F5 and Ctrl+R (Command+R on Mac) request new
 machine readings, session listings and account limits and retry unavailable

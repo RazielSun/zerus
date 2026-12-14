@@ -274,6 +274,36 @@ python3() { echo "verify $*"; }
         mixed = dict(uses='actions/setup-node@123', run='exit 19', with_={})
         self.assertEqual(CI.infrastructure(mixed, online=True)[0], 'not run')
 
+    @unittest.skipUnless(sys.platform == "linux", "Arch container uses GNU coreutils")
+    def test_arch_cargo_wrapper_leaves_a_real_target_in_the_extracted_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = root / 'workspace/pkg/src/zerus'
+            source.mkdir(parents=True)
+            cache = root / 'cache'
+            (cache / 'release').mkdir(parents=True)
+            (cache / 'release/hgs').touch()
+            wrapper = (CI.Container.cargo_wrapper().replace('/mnt/workspace', str(root / 'workspace'))
+                       .replace('/mnt/build', str(cache)).replace('/usr/bin/cargo', '/usr/bin/printenv'))
+            def invoke(target):
+                return subprocess.run(['bash', '-c', wrapper, 'cargo', 'CARGO_TARGET_DIR'], cwd=source,
+                                      env=dict(PATH=os.defpath, CARGO_TARGET_DIR=str(target)),
+                                      capture_output=True, text=True)
+            target = source / 'target'
+            for _ in range(2):
+                result = invoke(target)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), str(cache))
+                self.assertEqual(target.resolve(strict=True), target)
+                self.assertTrue((target / 'release/hgs').samefile(cache / 'release/hgs'))
+            (target / 'release').unlink()
+            (target / 'release').symlink_to(root)
+            self.assertNotEqual(invoke(target).returncode, 0)
+            self.assertNotEqual(invoke(source / '../../../../target').returncode, 0)
+            target.rename(source / 'saved')
+            target.symlink_to(cache)
+            self.assertNotEqual(invoke(target).returncode, 0)
+
     def test_container_does_not_inherit_the_namespace_only_home_paths(self):
         with tempfile.TemporaryDirectory(prefix='container-ci-') as temporary:
             root = Path(temporary)
@@ -343,7 +373,8 @@ echo mounted > target/receipt
         self.assertFalse((self.runner.workspace / "crate/target").is_symlink())
         self.assertFalse((self.runner.workspace / "target").is_symlink())
         self.runner.new_checkout(dict(id="arch-package", container_image="archlinux"))
-        self.assertEqual(os.readlink(self.runner.workspace / "target"), "/mnt/build")
+        self.assertTrue((self.runner.workspace / "target").is_dir())
+        self.assertFalse((self.runner.workspace / "target").is_symlink())
 
     def test_only_the_requested_mobile_package_has_a_local_target_link(self):
         packages = ("services/mobile/connector", "services/mobile/relay", "archive/client/core")
