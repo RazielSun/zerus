@@ -1,3 +1,4 @@
+import { Fleet } from "./fleet";
 import { describe, expect, it } from "vitest";
 import { project, optionSize, tableSize, type Names, type Fact, type Query } from "./report";
 import { bounds, range, valid, HOUR } from "./time";
@@ -110,5 +111,56 @@ describe("Usage periods", () => {
     expect(valid({ ...r, from: "2025-12-01" })).toBe(false);
     expect(valid({ ...r, from: "2026-01-04" })).toBe(false);
     expect(valid({ ...r, from: "2025-12-32" })).toBe(false);
+  });
+});
+
+describe("Computer reports", () => {
+  const a = "11111111-1111-4111-8111-111111111111",
+    b = "22222222-2222-4222-8222-222222222222";
+  const page = (machine_id: string, extra: object = {}) =>
+    JSON.stringify({
+      machine_id,
+      enabled: true,
+      entries: 2,
+      epoch: a,
+      salt: b,
+      days: 14,
+      now: 20,
+      rows: [[10, "dsh", "a".repeat(64), "b".repeat(64), "deepseek-v4-pro", 3, 9, 10, 1, 2, null, 4]],
+      ...extra,
+    });
+  const bins = [10, 20, 30];
+  it("isolates aliases, accounts, provider names and partial reasoning coverage", () => {
+    const f = new Fleet();
+    expect(f.accept(page(a), bins, "one", a).state).toBe("ok");
+    expect(f.accept(page(a), bins, "two").state).toBe("duplicate");
+    expect(f.accept(page(b), bins, "three", a).state).toBe("unavailable");
+    expect(f.accept(page(b), bins, "three", b).state).toBe("ok");
+    const labels = { ...names, machines: f.machines };
+    const r = project(f.facts, labels, request({ group: "machine", facet: "provider" }));
+    expect(r.choices[0].name).toBe("DeepSeek");
+    expect(r.groups.map((g) => g.label.name).sort()).toEqual(["one", "three"]);
+    expect(r.full).toMatchObject({ reason: 4, covered: 8, total: 46 });
+    expect(project(f.facts, labels, request()).groupCount).toBe(2);
+    expect(project(f.facts, labels, request({ filters: { machine: [b] } })).total.total).toBe(23);
+  });
+  it("discards incomplete and mismatched streams before another route starts", () => {
+    const f = new Fleet();
+    for (const broken of [
+      page(b),
+      page(a, { epoch: b }),
+      page(a, { rows: [[10]] }),
+      "not JSON",
+      page(a, { machine_id: null }),
+    ]) {
+      f.accept(page(a, { next: { id: 5 } }), bins, "one");
+      expect(f.accept(broken, bins, "one").state).toBe("unavailable");
+      expect(f.facts).toHaveLength(0);
+    }
+    f.accept(page(a, { next: { id: 5 } }), bins, "one");
+    f.discard();
+    f.accept(page(a), bins, "other");
+    expect(f.facts).toHaveLength(1);
+    expect(f.machines.get(a)).toBe("other");
   });
 });

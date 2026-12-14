@@ -435,7 +435,7 @@ function Detail(props: { a: Account }) {
           </div>
         </Show>
       </section>
-      <Show when={m().host==="" && ["codex","claude"].includes(m().provider)}>
+      <Show when={m().id}>
         <button type="button" class="btn" onClick={()=>showProfileUsage(m())}><Icon name="analytics" size={16}/>{tr("Token usage")}</button>
       </Show>
       <UsagePanel a={props.a} />

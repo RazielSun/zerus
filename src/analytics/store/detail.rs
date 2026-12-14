@@ -4,6 +4,8 @@ use super::*;
 use serde::Deserialize;
 
 const PAGE: usize = 1024;
+pub(super) const MAX_MIB: i64 = 1024;
+const REPORT_SCAN: usize = 8192;
 const CREATE: &str = "
 CREATE TABLE IF NOT EXISTS detail_policy(
  id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL, since INTEGER NOT NULL,
@@ -44,6 +46,7 @@ enum Request {
         from: i64,
         until: i64,
         cursor: Option<Cursor>,
+        bins: Option<Vec<i64>>,
     },
 }
 #[derive(Deserialize)]
@@ -70,6 +73,20 @@ fn uuid() -> String {
 fn limit(mib: i64) -> i64 {
     // Conservative 1 KiB admission charge for a bounded row plus time index.
     mib * 1024
+}
+// A request scope is also a replay guard. A fixed 10k quota would stop
+// request-based providers long before their configured detail budget.
+pub(super) fn admission_rows(tx: &Connection) -> Result<i64> {
+    if !exists(tx)? {
+        return Ok(0);
+    }
+    let mib: i64 = tx
+        .query_row("SELECT mib FROM detail_policy WHERE enabled=1", [], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .unwrap_or(0);
+    Ok(limit(mib.clamp(0, MAX_MIB)))
 }
 pub(super) fn prune_detail(tx: &Connection, now: i64) -> Result<()> {
     if !exists(tx)? {
@@ -191,7 +208,7 @@ pub(crate) fn handle(root: &Path, value: Value, now: i64) -> Result<Value> {
                     && before["epoch"] == epoch
                     && (1..=30).contains(&days)
                     && days <= before["retention"].as_i64().unwrap()
-                    && matches!(mib, 16 | 32 | 64)
+                    && (1..=MAX_MIB).contains(&mib)
                     && (!enabled || before["daily"] == true),
                 "Refresh settings and confirm"
             );
@@ -213,11 +230,21 @@ pub(crate) fn handle(root: &Path, value: Value, now: i64) -> Result<Value> {
             from,
             until,
             cursor,
+            bins,
         } => {
             ensure!(
                 from >= 0 && from < until && until <= now + 2 * DAY && until - from <= 32 * DAY,
                 "Invalid usage period"
             );
+            if let Some(times) = &bins {
+                ensure!(
+                    (2..=33).contains(&times.len())
+                        && times.first() == Some(&from)
+                        && times.last() == Some(&until)
+                        && times.windows(2).all(|p| p[0] < p[1]),
+                    "Invalid usage bins"
+                );
+            }
             let mut out = before;
             out["rows"] = json!([]);
             if !exists(&tx)? {
@@ -230,7 +257,7 @@ pub(crate) fn handle(root: &Path, value: Value, now: i64) -> Result<Value> {
                     out["epoch"] == c.epoch
                         && out["evicted"] == c.evicted
                         && c.floor <= floor
-                        && c.floor >= floor - 60_000
+                        && c.floor >= floor - if bins.is_some() { 300_000 } else { 60_000 }
                         && c.at >= from
                         && c.at < until
                         && c.id >= 0
@@ -244,6 +271,10 @@ pub(crate) fn handle(root: &Path, value: Value, now: i64) -> Result<Value> {
                 (high, from.max(floor), 0, floor)
             };
             let mut stmt=tx.prepare("SELECT at,id,provider,session,account,model,input,output,hit,written,reasoning,other FROM detail WHERE (at,id)>(?,?) AND at>=? AND at<? AND id<=? ORDER BY at,id LIMIT ?")?;
+            if let Some(times) = bins {
+                report_page(&mut stmt, &mut out, &times, start, id, floor, high)?;
+                return Ok(out);
+            }
             let mut rows = stmt
                 .query_map(params![start, id, floor, until, high, PAGE + 1], |r| {
                     let n = |i: usize| r.get::<_, Option<i64>>(i);
@@ -281,6 +312,71 @@ pub(crate) fn handle(root: &Path, value: Value, now: i64) -> Result<Value> {
     Ok(result)
 }
 
+// Fold a bounded time-index scan on its owner before any network transfer.
+// Do not skip the first row belonging to a group that did not fit this page.
+fn report_page(
+    stmt: &mut rusqlite::Statement<'_>,
+    out: &mut Value,
+    times: &[i64],
+    start: i64,
+    id: i64,
+    floor: i64,
+    high: i64,
+) -> Result<()> {
+    use std::collections::BTreeMap;
+    let until = times.last().context("missing end")?;
+    let mut groups = BTreeMap::new();
+    let mut rows = stmt.query(params![start, id, floor, until, high, REPORT_SCAN + 1])?;
+    let mut last = (start, id);
+    let mut count = 0;
+    while let Some(row) = rows.next()? {
+        let at: i64 = row.get(0)?;
+        let bin = times.partition_point(|t| *t <= at) - 1;
+        let text = |i| row.get::<_, String>(i);
+        let key = (times[bin], text(2)?, text(3)?, text(4)?, text(5)?);
+        if count == REPORT_SCAN || (groups.len() == PAGE && !groups.contains_key(&key)) {
+            out["next"] = json!({"epoch":out["epoch"],"evicted":out["evicted"],"at":last.0,"id":last.1,"high":high,"floor":floor});
+            break;
+        }
+        let totals = groups.entry(key).or_insert([None::<i64>; 7]);
+        for (i, total) in totals.iter_mut().enumerate() {
+            // Preserve the denominator for reported reasoning independently.
+            let value = if i == 6 {
+                if row.get::<_, Option<i64>>(10)?.is_some() {
+                    row.get::<_, Option<i64>>(7)?
+                } else {
+                    None
+                }
+            } else {
+                row.get::<_, Option<i64>>(6 + i)?
+            };
+            if let Some(n) = value {
+                ensure!(n >= 0, "Negative usage");
+                *total = Some(
+                    total
+                        .unwrap_or(0)
+                        .checked_add(n)
+                        .context("Usage overflow")?,
+                );
+            }
+        }
+        count += 1;
+        last = (at, row.get(1)?);
+    }
+    out["rows"] = Value::Array(
+        groups
+            .into_iter()
+            .map(|((bin, provider, session, account, model), n)| {
+                json!([
+                    bin, provider, session, account, model, n[0], n[1], n[2], n[3], n[4], n[5],
+                    n[6]
+                ])
+            })
+            .collect(),
+    );
+    Ok(())
+}
+
 // Hash only explicit, source-scoped binding identifiers. The local view
 // resolves these references against the already authorized live catalog.
 fn opaque(salt: &str, kind: &str, provider: &str, id: &str) -> String {
@@ -295,13 +391,29 @@ fn opaque(salt: &str, kind: &str, provider: &str, id: &str) -> String {
 fn model(value: &Value) -> String {
     value
         .as_str()
+        .map(|s| s.strip_prefix("kimi-code/").unwrap_or(s))
         .filter(|s| {
+            let lower = s.to_ascii_lowercase();
             s.len() <= 96
                 && s.bytes()
                     .all(|c| c.is_ascii_alphanumeric() || b"._-:".contains(&c))
                 && (s.starts_with("claude-")
                     || s.starts_with("gpt-")
                     || s.starts_with("codex-")
+                    || [
+                        "gemini-",
+                        "kimi-",
+                        "qwen",
+                        "deepseek-",
+                        "glm-",
+                        "grok-",
+                        "minimax-",
+                        "llama-",
+                        "mistral-",
+                        "opus-",
+                    ]
+                    .iter()
+                    .any(|prefix| lower.starts_with(prefix))
                     || s.starts_with("o1")
                     || s.starts_with("o3")
                     || s.starts_with("o4"))
@@ -310,6 +422,8 @@ fn model(value: &Value) -> String {
         .into()
 }
 pub(crate) struct Detail {
+    provider: String,
+    advanced: bool,
     source: Identity,
     file: Identity,
     since: i64,
@@ -366,6 +480,14 @@ impl Detail {
         let (model, previous, continuous, splits) =
             prior.filter(|_| continuous).unwrap_or_default();
         Ok(Some(Self {
+            provider: match provider {
+                "codex" | "claude" | "kimi" | "qwen" | "agy" | "dsh" | "opencode" | "hermes" => {
+                    provider
+                }
+                _ => "other",
+            }
+            .into(),
+            advanced: false,
             source: source.clone(),
             file: file.clone(),
             since,
@@ -386,7 +508,36 @@ impl Detail {
         self.model.clear();
         self.continuous = false;
     }
+    pub(crate) fn snapshot(&mut self, name: &Value, read: Option<u64>) {
+        self.model = model(name);
+        self.read = read;
+    }
+    pub(crate) fn advanced(&self) -> bool {
+        self.advanced
+    }
     pub(crate) fn row(&mut self, row: &Value) {
+        match self.provider.as_str() {
+            "kimi" => {
+                if matches!(row["agentId"].as_str(), None | Some("" | "main")) {
+                    if matches!(row["type"].as_str(), Some("profile.bind" | "llm.request")) {
+                        self.model = model(&row["modelAlias"]);
+                    }
+                    self.read = row["usage"]["inputCacheRead"].as_u64();
+                    self.write = row["usage"]["inputCacheCreation"].as_u64();
+                }
+                return;
+            }
+            "agy" | "qwen" => {
+                self.model = model(&row["model"]);
+                self.read = if self.provider == "agy" {
+                    row["cache_read_tokens"].as_u64()
+                } else {
+                    row["usageMetadata"]["cachedContentTokenCount"].as_u64()
+                };
+                return;
+            }
+            _ => (),
+        }
         if row["type"] == "event_msg"
             && matches!(
                 row["payload"]["type"].as_str(),
@@ -435,6 +586,7 @@ impl Detail {
         // The daily ledger deliberately carries missing counters forward.
         // Never subtract a cache/reasoning baseline spanning a different
         // interval than the inclusive input/output counter.
+        self.advanced = true;
         let prior_splits = self.splits;
         self.splits = u8::from(tokens.input_tokens.is_some() && tokens.cache_tokens.is_some())
             | (u8::from(tokens.output_tokens.is_some() && tokens.reasoning_tokens.is_some()) << 1);
@@ -469,7 +621,16 @@ impl Detail {
             .filter(|_| !cumulative || prior_splits & 1 != 0)
             .filter(|n| input.is_some_and(|i| *n <= i));
         let plain = input.zip(cache).map(|(i, c)| i - c);
-        let (hit, write) = if cumulative {
+        let (hit, write) = if cumulative && self.provider != "codex" {
+            match self.read.zip(cache).filter(|(r, c)| r <= c) {
+                Some((r, c)) => (Some(r), Some(c - r)),
+                None => (None, None),
+            }
+        } else if cumulative
+            || (prior.is_none()
+                && matches!(self.provider.as_str(), "agy" | "qwen")
+                && self.read == cache)
+        {
             (cache, None)
         } else if prior.is_none()
             && cache.is_some()
@@ -503,7 +664,7 @@ impl Detail {
                 [],
             )?;
         }
-        db.execute("INSERT INTO detail(at,provider,session,account,model,input,output,hit,written,reasoning,other) VALUES(?,?,?,?,?,?,?,?,?,?,?)",params![at,event.provider.name(),self.session,account,self.model,plain,output,hit,write,reasoning,other])?;
+        db.execute("INSERT INTO detail(at,provider,session,account,model,input,output,hit,written,reasoning,other) VALUES(?,?,?,?,?,?,?,?,?,?,?)",params![at,self.provider,self.session,account,self.model,plain,output,hit,write,reasoning,other])?;
         Ok(())
     }
 }

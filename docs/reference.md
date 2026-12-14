@@ -2001,11 +2001,14 @@ Clients recover interrupted requests by the original message UUID without blindl
 uploading or sending again. Hiding the composer stops unsubmitted capture.
 See [persistent voice messages](voice-messages.md) for storage and delivery details.
 Voice settings also show the selected computer's
-90-day counters. Desktop Settings > Private analytics and Android Settings > Computer analytics
+90-day counters. Desktop Analytics and Android Settings > Computer analytics
 show bounded per-computer and fleet summaries with explicit coverage. Installed
 desktop apps enable agent collection by default and respect existing opt-outs.
-**Analytics** (Ctrl+6 or ⌘6) shows local token usage for all accounts. Manage
-detail retention and clearing in **Settings > Storage**.
+**Analytics** (Ctrl+6 or ⌘6) includes Tokens, Activity, Reliability and Voice.
+Tokens starts on this computer for all accounts over the last 24 hours.
+Choose one configured peer or all computers to request read-only reports.
+Manage local collection, retention, the 1–1,024 MiB detail allowance and
+clearing in **Settings > Storage**.
 See [analytics](analytics.md) for the private storage and read contracts.
 
 If microphone access is denied, Voice shows a permission explanation with

@@ -36,12 +36,12 @@ const PAGES: Page[] = ["dashboard", "sessions", "projects", "machines", "account
 export const [page, setPage] = createSignal<Page>(PAGES.find((p) => p === params.get("page")) ?? "sessions");
 // An Accounts shortcut applies to just this visit, even if a lazy import is
 // still loading when the user leaves. Direct rail and keyboard visits start unfiltered.
-type UsageProfile = Pick<Profile, "id" | "provider" | "label" | "machine">;
+export type UsageProfile = Pick<Profile, "id" | "provider" | "label" | "machine"> & { host?: string };
 const [analyticsProfile, setAnalyticsProfile] = createSignal<UsageProfile>();
 export { analyticsProfile };
-export function showProfileUsage({ id, provider, label, machine }: UsageProfile) {
+export function showProfileUsage({ id, provider, label, machine, host }: UsageProfile) {
   batch(() => {
-    setAnalyticsProfile({ id, provider, label, machine });
+    setAnalyticsProfile({ id, provider, label, machine, host });
     setPage("analytics");
   });
 }

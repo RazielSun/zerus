@@ -361,6 +361,36 @@ fn owner_session(title: &str) -> Option<&str> {
 }
 
 /// The Hermes home of this launch: `HERMES_HOME`, else Hermes's default.
+/// The native session table has disjoint input, cache read and cache write
+/// counters. Look up only the exact session named by the verified hook.
+pub(crate) fn hermes_totals(record: &Value, hook: &Value) -> Option<Value> {
+    let native = string(hook, "hermes_session_id");
+    if !valid_native(native) || record["conversation_id"] != conversation_id(native) {
+        return None;
+    }
+    let database = hermes_home().join("state.db");
+    session_totals(&database, native)
+}
+
+fn session_totals(database: &Path, native: &str) -> Option<Value> {
+    if !fs::symlink_metadata(database).ok()?.is_file() {
+        return None;
+    }
+    let db = rusqlite::Connection::open_with_flags(
+        database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    ).ok()?;
+    db.busy_timeout(std::time::Duration::ZERO).ok()?;
+    db.query_row(
+        "SELECT input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,reasoning_tokens,substr(model,1,97) FROM sessions WHERE id=?",
+        [native], |row| {
+            let count = |i| row.get::<_, u64>(i);
+            Ok(json!({"uncached_input":count(0)?, "output":count(1)?, "cache_read":count(2)?,
+                "cache_write":count(3)?, "reasoning":row.get::<_,Option<u64>>(4)?, "model":row.get::<_,Option<String>>(5)?}))
+        }
+    ).ok()
+}
+
 fn hermes_home() -> PathBuf {
     if let Some(home) = nonempty_env("HERMES_HOME") {
         return PathBuf::from(home);
@@ -437,6 +467,22 @@ mod tests {
 
     fn payload(event: &str, extra: Value) -> Value {
         json!({"hook_event_name":event,"tool_name":null,"tool_input":null,"session_id":NATIVE,"cwd":"C:\\x","profile":"default","extra":extra})
+    }
+
+    #[test]
+    fn totals_use_only_the_named_session_and_require_native_counters() {
+        let temp = tempfile::tempdir().unwrap();
+        let database = temp.path().join("state.db");
+        let db = rusqlite::Connection::open(&database).unwrap();
+        db.execute_batch("CREATE TABLE sessions (id TEXT PRIMARY KEY, model TEXT, input_tokens INTEGER,
+            output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER);
+            INSERT INTO sessions VALUES ('one','qwen3',12,4,3,1,2),('two','qwen3',999,4,3,1,2)").unwrap();
+        assert_eq!(session_totals(&database, "one").unwrap(), json!({
+            "model":"qwen3","uncached_input":12,"output":4,"cache_read":3,"cache_write":1,"reasoning":2
+        }));
+        assert!(session_totals(&database, "missing").is_none());
+        db.execute_batch("DROP TABLE sessions").unwrap();
+        assert!(session_totals(&database, "one").is_none());
     }
 
     #[test]
