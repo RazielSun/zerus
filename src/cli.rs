@@ -275,6 +275,7 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
        question-route-person-v1
        question-route-person-v2
        retired-provider-selector-v1
+       agy-terminal-v1
        session-parent-v1
        session-parent-project-v1
        launch-parent-v1
@@ -307,6 +308,7 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
        Mobile task media ABI: task-media-upload-v1
        Mobile task edit ABI: task-admitted-edit-v1
        hgs [@host] team preview on|off|status | catalog | template | create | list | waiting | status | inbox | queue | cards | journal | current | admit | route | accept | return | reassign | hold | release | cancel | reply | ask | pause-member | resume-member | stop-member | archive-member   Agent Teams (preview; JSON on stdin)
+       hgs preview agy on|off|status [--json]   per-computer Google Antigravity preview switch
        hgs clip                       PNG from this box's clipboard to stdout (rc 1: no image)
        hgs paste <session> <pane> [client]   the tmux C-v binding; not for hand use
   cmd      claude | codex | kimi (know --resume) | opencode (native API) | sh (login shell) | any command
@@ -1562,6 +1564,10 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
             Err(local_team_writer())
         }
         "team" => crate::teams::dispatch(&config, args, dry),
+        "preview" if (guarded || explicit_client) && crate::agy_preview::mutation(args) => {
+            Err(local_preview_writer())
+        }
+        "preview" => crate::agy_preview::dispatch(&config, args, dry),
         _ => launch(&config, command, args, &client, dry, None),
     }
 }
@@ -1580,9 +1586,6 @@ fn run(args: &[String]) -> Result<i32> {
             1,
             "--run needs a base command after the resume arguments",
         ));
-    }
-    if retired_agy_program(&args[n + 1]) || n != 0 && retired_agy_program(&args[1]) {
-        return Err(Error::new(1, state::retired_agy::RETIRED));
     }
     if env::var("HGS_SESSION").is_ok_and(|s| !s.is_empty())
         && env::var("HGS_TRACKING").as_deref() != Ok("0")
@@ -1863,7 +1866,9 @@ fn selector_markers(command: &str, args: &[String]) -> Result<Option<Vec<Marker>
     let selector = session_id_flag(inner, rest)?;
     let reference = is_reference_call(inner, rest);
     let keep_saved = inner == "terminate" && rest.iter().any(|arg| arg == "--keep-saved");
-    if selector.is_none() && !reference && !keep_saved {
+    if needs_agy_terminal(command, args) {
+        markers.push(Marker::Line("agy-terminal-v1"));
+    } else if selector.is_none() && !reference && !keep_saved {
         return Ok(None);
     }
     if keep_saved {
@@ -1970,24 +1975,16 @@ fn retired_agy_program(command: &str) -> bool {
     leaf.eq_ignore_ascii_case("agy") || leaf.eq_ignore_ascii_case("agy.exe")
 }
 
-fn retired_agy_route(command: &str, args: &[String], forwarding: bool) -> bool {
+fn retired_agy_route(command: &str, args: &[String], _forwarding: bool) -> bool {
+    routed_words(command, args).is_some_and(|(verb, _)| verb == "agy-worker")
+}
+
+// A pre-retirement peer could interpret these commands as writes to its old
+// ACP backend. Only peers advertising the terminal implementation may act.
+fn needs_agy_terminal(command: &str, args: &[String]) -> bool {
     use state::retired_agy::{named, ACCOUNT};
-    let (command, args) = if command == "--expect-machine" {
-        let offset = if args.get(1).is_some_and(|arg| arg == "--client") { 3 } else { 1 };
-        let Some((inner, rest)) = args.get(offset..).and_then(<[String]>::split_first) else {
-            return false;
-        };
-        (inner.as_str(), rest)
-    } else {
-        (command, args)
-    };
-    let (command, args) = if command == "__state" {
-        let Some((inner, rest)) = args.split_first() else { return false };
-        (inner.as_str(), rest)
-    } else {
-        (command, args)
-    };
-    if retired_agy_program(command) || command == "agy-worker" {
+    let Some((command, args)) = routed_words(command, args) else { return false; };
+    if retired_agy_program(command) || (command == "preview" && args.first().is_some_and(|arg| arg == "agy")) {
         return true;
     }
     if command == "account" {
@@ -2002,7 +1999,7 @@ fn retired_agy_route(command: &str, args: &[String], forwarding: bool) -> bool {
     }
     let target = if command == "delivery" && args.first().is_some_and(|op| op == "outbox-offer") {
         args.get(1)
-    } else if retired_agy_session_command(command) || forwarding && command == "session-action" {
+    } else if retired_agy_session_command(command) || command == "session-action" {
         args.first()
     } else {
         None
@@ -2217,7 +2214,7 @@ fn bound_terminal(session: &str) -> Result<Option<(String, String)>> {
 /// Commands that start a session, one list for the hosted forwarding refusal,
 /// the claimed-parent gate (`fork` takes no `--parent`) and the forwarded
 /// parent link; with `--parent` a launch names its parent.
-const LAUNCH_COMMANDS: &[&str] = &["claude", "codex", "kimi", "dsh", "opencode", "fork"];
+const LAUNCH_COMMANDS: &[&str] = &["claude", "codex", "kimi", "agy", "dsh", "opencode", "fork"];
 
 /// Why forwarding `command` to another computer is refused for a resident
 /// DeepSeek host's tool call (`HGS_AGENT=dsh`) without its hosted proof, or
@@ -2366,7 +2363,7 @@ fn remote(
 /// Commands that act the same for an agent and the person (answer,
 /// interrupt, terminal input, `wait` with its ticket), or that refuse an
 /// unknown caller there (`parent`, `wait begin`), still forward.
-pub(crate) const PERSON_ONLY_FORWARDED: &[&str] = &["task", "team", "question-routing"];
+pub(crate) const PERSON_ONLY_FORWARDED: &[&str] = &["task", "team", "preview", "question-routing"];
 
 /// The command a forwarded call runs: past `--expect-machine ID [--client
 /// C]` and the private `__state` entry.
@@ -2422,6 +2419,13 @@ fn local_team_writer() -> Error {
     Error::new(
         1,
         "Run this Teams command locally on the computer that owns the team.",
+    )
+}
+
+fn local_preview_writer() -> Error {
+    Error::new(
+        1,
+        "Run this preview command locally on the computer you want to change.",
     )
 }
 
@@ -2558,6 +2562,11 @@ fn remote_via(
         .is_some_and(|(verb, words)| verb == "team" && crate::teams::mutation(words))
     {
         return Err(local_team_writer());
+    }
+    if routed_words(command, args)
+        .is_some_and(|(verb, words)| verb == "preview" && crate::agy_preview::mutation(words))
+    {
+        return Err(local_preview_writer());
     }
     person_only_forwarding(command, args)?;
     let login = account_sign_in(command, args);
@@ -2936,7 +2945,7 @@ fn remote_via(
             "path-info" => vec![("hgs [@host] path-info --path", false)],
             "watch" => vec![(zerus_watch_protocol::HELP_MARKER, false)],
             "guide" => vec![("hgs [@host] guide", false)],
-            "claude" | "codex" | "kimi" | "dsh" | "opencode" if args.iter().take_while(|s| s.as_str() != "--").any(|s| s == "--parent") => vec![("claimed-parent-v1", true)],
+            "claude" | "codex" | "kimi" | "agy" | "dsh" | "opencode" if args.iter().take_while(|s| s.as_str() != "--").any(|s| s == "--parent") => vec![("claimed-parent-v1", true)],
             _ => vec![],
         };
         if let Some(selected) = selector_markers(command, &args)? {
@@ -4352,18 +4361,25 @@ fn launch(
     let switch_project = crate::swarm::SwitchProject::take_env();
     let experimental = gateway_recipe.is_some();
     let mut options = LaunchOptions::parse(args, global_dry)?;
-    if retired_agy_program(command) || options.account.as_deref() == Some(state::retired_agy::ACCOUNT) {
-        return Err(Error::new(1, state::retired_agy::RETIRED));
+    if retired_agy_program(command) && !crate::agy_preview::enabled(&config.state) {
+        return Err(Error::new(
+            1,
+            format!(
+                "{}: {}",
+                crate::agy_preview::INACTIVE_CODE,
+                crate::agy_preview::INACTIVE_MESSAGE
+            ),
+        ));
     }
     let (directory, project) = resolve_project(config, command, &options)?;
     let command_name = basename(command);
     if options.require_creation
-        && (!options.new_only || !matches!(command_name.as_str(), "claude" | "codex" | "kimi"))
+        && (!options.new_only || !matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "agy"))
     {
         return Err(Error::new(1, state::launch_identity::WRITER_CLOSED));
     }
-    if state::parent_link::claimed_launch() && !matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "dsh" | "opencode") {
-        return Err(Error::new(1, "--parent is available for Claude, Codex, Kimi, DeepSeek and OpenCode launches"));
+    if state::parent_link::claimed_launch() && !matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "agy" | "dsh" | "opencode") {
+        return Err(Error::new(1, "--parent is available for Claude, Codex, Kimi, Antigravity, DeepSeek and OpenCode launches"));
     }
     if command_name=="opencode" {
         if options.account.as_deref().is_some_and(|id|id!="native-opencode") {return Err(Error::new(1,"Choose native-opencode; separate OpenCode profiles are not supported"));}
@@ -4439,10 +4455,10 @@ fn launch(
         Vec::new()
     };
     let requested_session = if let Some(id) = &options.resume_id {
-        if !matches!(command_name.as_str(), "claude" | "codex" | "kimi") {
+        if !matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "agy") {
             return Err(Error::new(
                 1,
-                "resuming a conversation ID requires claude, codex or kimi",
+                "resuming a conversation ID requires claude, codex, kimi or agy",
             ));
         }
         if options.tag.is_empty() {
@@ -4471,7 +4487,7 @@ fn launch(
             }
         )
     });
-    let tracked = matches!(command_name.as_str(), "claude" | "codex" | "kimi")
+    let tracked = matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "agy")
         && env::var("HGS_TRACKING").as_deref() != Ok("0");
     let terminal_exists = session_exists(&session);
     let creation = if options.new_only
@@ -4542,7 +4558,7 @@ fn launch(
     #[cfg(unix)]
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
     let (mut base, mut resume): (Vec<String>, Vec<String>) = match command_name.as_str() {
-        "claude" | "kimi" => (
+        "claude" | "kimi" | "agy" => (
             vec![command_name.clone()],
             vec![command_name.clone(), "-c".into()],
         ),
@@ -4578,7 +4594,7 @@ fn launch(
         base.extend([
             match command_name.as_str() {
                 "codex" => "resume",
-                "claude" => "--resume",
+                "claude" | "agy" => "--resume",
                 "kimi" => "--session",
                 _ => unreachable!(),
             }
@@ -4622,6 +4638,16 @@ fn launch(
             {
                 auto = false
             }
+            "agy"
+                if options.extra.iter().any(|arg| {
+                    matches!(
+                        arg.as_str(),
+                        "-c" | "--continue" | "-r" | "--resume" | "--conversation"
+                    )
+                }) =>
+            {
+                auto = false
+            }
             _ => {}
         }
         base.extend(options.extra.clone());
@@ -4636,7 +4662,7 @@ fn launch(
         && !auto
         && options.resume_id.is_none()
         && (creation.is_some() || options.fresh || !binding_exists(config, &session)?)
-        && ["codex", "claude", "kimi"].contains(&command_name.as_str()) {
+        && ["codex", "claude", "kimi", "agy"].contains(&command_name.as_str()) {
         crate::accounts::apply_model_defaults(config, options.account.as_deref().unwrap_or(""), &command_name, &mut base)?;
     }
     if options.remote_control {
@@ -4910,23 +4936,34 @@ mod tests {
     }
 
     #[test]
-    fn retired_antigravity_old_client_routes_refuse_before_forwarding() {
+    fn explicit_antigravity_writes_require_a_terminal_peer() {
         for words in [
-            &["agy", "/srv/example"][..],
-            &["/opt/example/agy", "/srv/example"],
-            &["account", "login", "native-agy"],
-            &["account", "ls", "--provider", "agy"],
-            &["--expect-machine", "machine", "--client", "peer", "account", "install", "native-agy"],
-            &["codex", "/srv/example", "--account", "native-agy"],
-            &["resume", "agy/project/tag", "--archive", "id"],
-            &["session-action", "agy/project/tag", "--json"],
-            &["__state", "agy-worker", "agy/project/tag"],
+            &["agy", "/example"][..],
+            &["account", "inspect", "native-agy"],
+            &["send", "agy/project/tag", "--json"],
+            &["--expect-machine", "host", "--client", "resume", "agy/project/tag"],
+            &["preview", "agy", "status"],
+        ] {
+            let args = words[1..].iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            let markers = super::selector_markers(words[0], &args).unwrap().unwrap();
+            assert!(markers.iter().any(|m| matches!(m, super::Marker::Line("agy-terminal-v1"))));
+        }
+        assert!(!super::needs_agy_terminal("inspect", &["agy/project/tag".into()]));
+    }
+
+    #[test]
+    fn retired_antigravity_worker_route_refuses_before_forwarding() {
+        for words in [
+            &["__state", "agy-worker", "agy/project/tag"][..],
+            &["--expect-machine", "machine", "__state", "agy-worker", "agy/project/tag"],
         ] {
             let args: Vec<String> = words[1..].iter().map(ToString::to_string).collect();
             assert!(super::retired_agy_route(words[0], &args, true), "{words:?}");
         }
         for words in [
-            &["codex", "/srv/example", "--", "--account", "native-agy"][..],
+            &["agy", "/srv/example"][..],
+            &["account", "ls", "--provider", "agy"],
+            &["codex", "/srv/example", "--", "--account", "native-agy"],
             &["opencode", "/srv/example", "--model", "google/gemini"],
             &["account", "ls"],
             &["inspect", "agy/project/tag", "--archive", "id"],

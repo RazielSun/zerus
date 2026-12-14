@@ -1719,7 +1719,7 @@ function sessionComposer(row: ViewRow): ComposerView {
     loaded: true, rev: 1, text_epoch: 1, text: "Private Antigravity draft", position: 0, anchor: 0,
     attachments: [], removed: null, attaching: false, sending: false, waiting: null, uncertain: false,
     status: "", status_error: false, can_send: false, send_label: { source: "Send" }, available: false,
-    unavailable_reason: "Antigravity integration has been retired from Zerus.",
+    unavailable_reason: "Legacy Antigravity sessions are read-only.",
     block_reason: null, attachments_available: false, attachments_reason: "", session_status: "", session_status_error: false,
     session_blocks_input: false, inspect_error: false, local: [], compacting: false, cancel_send: false, input_visible: true,
     question: null, queue: null, cache: { visible: false, tone: "quiet", label: "", short_label: "" },
@@ -1911,7 +1911,7 @@ it.each(["en", "ru"] as const)("keeps retired Antigravity history readable witho
   expect(host.querySelector('[data-tab="terminal"]')).toBeNull();
   expect(host.querySelector(".cmp-actions .btn:not(.primary)")).toBeNull();
   expect(host.querySelector(".cmp-status")?.textContent).toContain(lang === "ru"
-    ? "Интеграция Antigravity удалена из Zerus." : "Antigravity integration has been retired from Zerus.");
+    ? "Старые сессии Antigravity доступны только для чтения." : "Legacy Antigravity sessions are read-only.");
   expect(host.querySelector(".qcard[role=status]")).toBeNull();
   const sendDraft = () => host.querySelector<HTMLButtonElement>(".cmp-actions .primary")!;
   expect(sendDraft().disabled).toBe(true);
