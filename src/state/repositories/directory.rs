@@ -409,6 +409,16 @@ impl Directory {
     }
 
     pub fn create(&self, name: &str, staging: &str) -> Result<Self> {
+        self.create_inner(name, staging, false)
+    }
+
+    /// Switch owns its private, empty staging directory until publication.
+    /// Clone operations keep their existing retained-staging policy.
+    pub(in crate::state) fn create_history(&self, name: &str, staging: &str) -> Result<Self> {
+        self.create_inner(name, staging, true)
+    }
+
+    fn create_inner(&self, name: &str, staging: &str, history: bool) -> Result<Self> {
         use std::os::fd::AsRawFd;
         self.verify()?;
         let from = c_name(std::ffi::OsStr::new(staging))?;
@@ -453,10 +463,18 @@ impl Directory {
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let rc = -1; // Refuse publication without an atomic no-replace primitive.
         if rc != 0 {
-            return Err(format!(
-                "Cannot reserve destination; staging folder retained: {}",
-                std::io::Error::last_os_error()
-            ));
+            let error = std::io::Error::last_os_error();
+            if history {
+                let staged = Self {
+                    path: self.path.join(staging),
+                    file,
+                };
+                return Err(match staged.remove_own(self) {
+                    Ok(()) => format!("Cannot reserve conversation destination: {error}"),
+                    Err(retained) => format!("Cannot reserve conversation destination: {error}; {retained}"),
+                });
+            }
+            return Err(format!("Cannot reserve destination; staging folder retained: {error}"));
         }
         let directory = Self {
             path: self.path.join(name),

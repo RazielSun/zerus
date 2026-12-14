@@ -82,7 +82,11 @@ impl Destination {
             // This name was absent at admission. Never adopt a directory
             // that arrived while the original session was being paused.
             let parent: &Directory = held.last().unwrap_or(&self.anchor);
-            let next = parent.create(name, &format!(".zerus-dir-{}", uuid::Uuid::new_v4()))?;
+            let staging = format!(".zerus-dir-{}", uuid::Uuid::new_v4());
+            #[cfg(unix)]
+            let next = parent.create_history(name, &staging)?;
+            #[cfg(windows)]
+            let next = parent.create(name, &staging)?;
             held.push(next);
         }
         self.verify()?;
