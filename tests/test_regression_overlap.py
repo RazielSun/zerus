@@ -26,7 +26,7 @@ REPOSITORY = {'id': overlap.REPOSITORY_ID, 'full_name': overlap.REPOSITORY}
 REGRESSION_PREFIX = 'Main regression tests / '
 FULL_CHECKS = yaml.load((ROOT / '.github/workflows/checks.yml').read_text(), Loader=yaml.BaseLoader)['jobs']
 OTHER_PLATFORM = {'client-native-windows', 'ios', 'windows-tests', 'windows-encrypted-runtime',
-                  'windows-desktop', 'windows-host', 'cli-units'}
+                  'windows-desktop', 'windows-host', 'cli-parallel'}
 
 
 def run(workflow='ci-regression.yml', **changes):
@@ -329,6 +329,9 @@ class OverlapTests(unittest.TestCase):
         for platform in ('ubuntu-24.04', 'macos-15'):
             self.assertTrue(overlap.admission(fetch, 99)['run_checks'])
             fetch.jobs.append(job(f'verify / CLI Rust tests ({platform})', steps=[step('Run CLI Rust tests')]))
+        self.assertTrue(overlap.admission(fetch, 99)['run_checks'])
+        fetch.jobs.append(job('verify / CLI native contracts (ubuntu-24.04)',
+                              steps=[step('Keyless latest Codex, Claude Code and OpenCode compatibility')]))
         self.assertFalse(overlap.admission(fetch, 99)['run_checks'])
         fetch.jobs[0]['conclusion'] = 'cancelled'
         self.assertTrue(overlap.admission(fetch, 99)['run_checks'])

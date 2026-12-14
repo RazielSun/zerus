@@ -143,14 +143,15 @@ def suite_result(jobs, prefix, *, stable=False):
     if conclusions['Resolve commit'] != 'success':
         return None
     if stable:
-        # Stable separates the ordinary suites from both CLI jobs. A
-        # cancelled or never-started unit runner leaves coverage incomplete.
-        for platform in ('ubuntu-24.04', 'macos-15'):
-            name = f'CLI Rust tests ({platform})'
-            units = [j for j in suite if j['name'] == prefix + name]
-            if len(units) != 1 or not finished_job(units[0], ('Run CLI Rust tests',)):
+        # A cancelled or never-started release runner leaves coverage incomplete.
+        for name, marker in (
+                ('CLI Rust tests (ubuntu-24.04)', 'Run CLI Rust tests'),
+                ('CLI Rust tests (macos-15)', 'Run CLI Rust tests'),
+                ('CLI native contracts (ubuntu-24.04)', 'Keyless latest Codex, Claude Code and OpenCode compatibility')):
+            matches = [j for j in suite if j['name'] == prefix + name]
+            if len(matches) != 1 or not finished_job(matches[0], (marker,)):
                 return None
-            conclusions[name] = units[0]['conclusion']
+            conclusions[name] = matches[0]['conclusion']
         # Stable's verify/Arch package delegates check() to the source recipe.
         recipes = [j for j in jobs if j['name'].startswith('Stable source recipe / ')]
         if not (len(recipes) == 1 and finished_job(recipes[0], ('Build and check the exact source recipe',))

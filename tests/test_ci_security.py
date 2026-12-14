@@ -572,22 +572,30 @@ class WorkflowSecurityTests(unittest.TestCase):
         checks = (ROOT / ".github/workflows/checks.yml").read_text()
         self.assertEqual(checks.count("android-gradle-v1-"), 2)
 
-    def test_release_cli_units_are_parallel_and_required_before_signing(self):
+    def test_release_cli_jobs_are_parallel_and_required_before_signing(self):
         workflows = ROOT / ".github/workflows"
         checks = (workflows / "checks.yml").read_text()
         self.assertIn("parallel_cli_tests: true", job((workflows / "release.yml").read_text(), "verify"))
         self.assertIn("parallel_cli_tests: ${{ inputs.release_rehearsal || false }}",
                       job((workflows / "ci.yml").read_text(), "review"))
-        units = job(checks, "cli-units")
-        self.assertEqual(field(units, "if"), "inputs.parallel_cli_tests")
-        self.assertEqual(field(units, "needs"), "source")
-        self.assertIn("os: [ubuntu-24.04, macos-15]", units)
-        self.assertIn("fail-fast: false", units)
-        self.assertIn("ref: ${{ needs.source.outputs.commit }}", units)
-        self.assertIn("persist-credentials: false", units)
-        self.assertIn("run: bash scripts/ci/cli.sh units", units)
-        self.assertNotIn("continue-on-error", units)
-        self.assertNotIn("actions/cache/save", units)
+        parallel = job(checks, "cli-parallel")
+        self.assertEqual(field(parallel, "if"), "inputs.parallel_cli_tests")
+        self.assertEqual(field(parallel, "needs"), "source")
+        self.assertEqual(field(parallel, "name"), "${{ matrix.suite }} (${{ matrix.os }})")
+        self.assertEqual(re.findall(r"(?m)^          - os: (.+)\n            suite: (.+)$", parallel),
+                         [("ubuntu-24.04", "CLI Rust tests"), ("macos-15", "CLI Rust tests"),
+                          ("ubuntu-24.04", "CLI native contracts")])
+        self.assertIn("fail-fast: false", parallel)
+        self.assertIn("ref: ${{ needs.source.outputs.commit }}", parallel)
+        self.assertIn("persist-credentials: false", parallel)
+        self.assertNotIn("continue-on-error", parallel)
+        self.assertNotIn("actions/cache/save", parallel)
+        self.assertIn("strategy.job-index", parallel)
+        script = "run: bash scripts/ci/native-compatibility.sh '${{ needs.source.outputs.commit }}'"
+        self.assertIn("if: matrix.suite == 'CLI Rust tests'\n        run: bash scripts/ci/cli.sh units", parallel)
+        self.assertIn("if: matrix.suite == 'CLI native contracts'\n        " + script, parallel)
+        self.assertIn("if: ${{ !inputs.parallel_cli_tests }}\n        " + script, job(checks, "cli"))
+        self.assertEqual(checks.count(script), 2)
         for key, phase in (("cli", "all"), ("cli-macos-debug", "debug")):
             self.assertIn("run: bash scripts/ci/cli.sh " + phase +
                           " ${{ inputs.parallel_cli_tests && 'separate' || 'inline' }}", job(checks, key))
@@ -600,7 +608,7 @@ class WorkflowSecurityTests(unittest.TestCase):
         with patch.dict(os.environ, env, RESULTS=json.dumps(rows)):
             exec(code, {})
             for state in ("skipped", "failure", "cancelled"):
-                changed = dict(rows, **{"cli-units": {"result": state}})
+                changed = dict(rows, **{"cli-parallel": {"result": state}})
                 with patch.dict(os.environ, RESULTS=json.dumps(changed)), self.assertRaises(SystemExit):
                     exec(code, {})
             with patch.dict(os.environ, PARALLEL_CLI_TESTS="false"), self.assertRaises(SystemExit):
@@ -608,14 +616,14 @@ class WorkflowSecurityTests(unittest.TestCase):
 
     def test_checks_gate_requires_exactly_the_selected_suites(self):
         gate = job((ROOT / ".github/workflows/checks.yml").read_text(), "gate")
-        self.assertIn("needs: [source, fast, quick, client-core, client-frontend, relay, connector, connector-macos, ios, android, client-native-linux, client-native-macos-core, client-native-macos-tauri, client-native-windows, cli-units, cli, "
+        self.assertIn("needs: [source, fast, quick, client-core, client-frontend, relay, connector, connector-macos, ios, android, client-native-linux, client-native-macos-core, client-native-macos-tauri, client-native-windows, cli-parallel, cli, "
                       "cli-macos-debug, cli-macos-core, cli-macos-native, cli-macos, clippy-macos, arch-package, windows-tests, windows-encrypted-runtime, windows-desktop, windows-host]", gate)
         self.assertIn("RUN_WINDOWS: ${{ needs.source.outputs.run_windows }}", gate)
         script = re.search(r"(?s)python3 - <<'PY'\n(.*?)\n          PY", gate)[1]
         code = compile(textwrap.dedent(script), "workflow-checks-gate", "exec")
         base = {"source": "success", "fast": "success", "quick": "success", "client-core": "success", "client-frontend": "success", "relay": "success", "connector": "success",
                 "android": "success", "client-native-linux": "success", "client-native-macos-core": "success",
-                "client-native-macos-tauri": "success", "cli-units": "skipped", "cli": "success", "cli-macos-debug": "success", "cli-macos-core": "success",
+                "client-native-macos-tauri": "success", "cli-parallel": "skipped", "cli": "success", "cli-macos-debug": "success", "cli-macos-core": "success",
                 "cli-macos-native": "success", "cli-macos": "success", "clippy-macos": "success", "arch-package": "success",
                 "connector-macos": "success", "ios": "success"}
         # All Windows jobs are selected together, and each must pass on its own.
@@ -999,7 +1007,7 @@ class WorkflowSecurityTests(unittest.TestCase):
                                                  ("true", "skipped", False), ("false", "skipped", True),
                                                  ("false", "success", False)]:
             results = dict.fromkeys(names, "success")
-            results["cli-units"] = "skipped"
+            results["cli-parallel"] = "skipped"
             if run_macos == "false":
                 results["client-native-macos-core"] = "skipped"
                 results["client-native-macos-tauri"] = "skipped"
@@ -1043,7 +1051,7 @@ class WorkflowSecurityTests(unittest.TestCase):
                                                ("true", "skipped", False), ("true", "cancelled", False),
                                                ("false", "skipped", True), ("false", "success", False)]:
             results = dict.fromkeys(names, "success")
-            results["cli-units"] = "skipped"
+            results["cli-parallel"] = "skipped"
             results["ios"] = ios_result
             environment = {**FULL_COMPONENTS, "RESULTS": json.dumps({name: {"result": value} for name, value in results.items()}),
                            "RUN_LINUX": "true", "RUN_ARCH": "true", "RUN_MACOS": "true", "RUN_IOS": run_ios, "RUN_WINDOWS": "true"}
@@ -1155,7 +1163,7 @@ class WorkflowSecurityTests(unittest.TestCase):
                          {"actions/cache/restore", "actions/cache/save"})
         names = re.findall(r"(?m)^  ([a-z][\w-]*):\n", checks.split("\njobs:\n", 1)[1])
         # Restore-only consumers never save: two jobs saving one key would race.
-        read_only = {"cli-units": {"rust-cache"}, "client-core": {"rust-cache"}, "windows-tests": {"rust-cache"}, "windows-encrypted-runtime": {"rust-cache"}, "windows-host": {"rust-cache"}, "client-native-macos-core": {"rust-cache"},
+        read_only = {"cli-parallel": {"rust-cache"}, "client-core": {"rust-cache"}, "windows-tests": {"rust-cache"}, "windows-encrypted-runtime": {"rust-cache"}, "windows-host": {"rust-cache"}, "client-native-macos-core": {"rust-cache"},
                      "clippy-macos": {"rust-cache"}}
         saves = 0
         for name in names:
