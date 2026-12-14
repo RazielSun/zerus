@@ -4,11 +4,15 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 
 
 PLATFORMS = ('linux', 'arch', 'macos', 'windows', 'ios')
 COMPONENTS = ('quick', 'client_core', 'client_frontend', 'relay', 'connector', 'android')
 FULL = frozenset((*PLATFORMS, *COMPONENTS))
+DESKTOP = frozenset(('client_core', 'client_frontend'))
+CATALOGS = ('client/src/i18n.ru.json', 'client/src/i18n.next-ru.json')
+INVENTORY_LIMIT = 2 * 1024**2
 # Only the server feature in services/mobile/relay/src/lib.rs uses these.
 # The other modules can be consumed by the connector or directly by hgs.
 SERVER_MODULES = frozenset(('config', 'db', 'http', 'notification_highwater', 'push', 'registry', 'store', 'test_backend'))
@@ -20,12 +24,14 @@ def affected(path):
         return FULL
     # Never infer documentation from an extension alone. Some Markdown is
     # compiled into hgs, and license inputs ship in the platform packages.
-    if path in ('README.md', 'CONTRIBUTING.md', 'AGENTS.md', 'CLAUDE.md', 'SECURITY.md') or (
+    if path in ('README.md', 'client/README.md', 'CONTRIBUTING.md', 'AGENTS.md', 'CLAUDE.md', 'SECURITY.md') or (
             path.startswith('docs/') and not path.startswith('docs/licenses/') and path.endswith('.md')):
         return set()
-    # The Rust team worktree tests compile NewTeam.tsx into hgs. Keep the
-    # webview entry point, IPC types, bindings, fixtures and translations
-    # with native coverage as well.
+    # The Tauri client embeds the generated catalog. Both it and the
+    # source supplement need the desktop tests on every supported OS.
+    if path in CATALOGS:
+        return DESKTOP
+    # The Rust team worktree tests compile NewTeam.tsx into hgs.
     if path in ('client/src/ui/teams/NewTeam.tsx', 'client/src/main.tsx',
                 'client/src/bridge.ts', 'client/src/types.ts'):
         return FULL
@@ -63,18 +69,35 @@ def pr_coverage(paths):
         chosen.update(affected(path))
         if chosen == FULL:
             break
+    if chosen != DESKTOP and not set(paths).isdisjoint(CATALOGS):
+        return FULL
     return chosen
+
+
+def git_inventory(*args):
+    # A matched source line can be as large as its blob. Bound reads even
+    # when Git writes a very large result. subprocess.run reaps timeouts.
+    with tempfile.TemporaryFile() as output:
+        result = subprocess.run(['git', *args], stdout=output, timeout=30)
+        output.seek(0)
+        raw = output.read(INVENTORY_LIMIT + 1)
+    if args[0] == 'grep' and result.returncode == 1 and not raw:
+        return b''
+    result.check_returncode()
+    if len(raw) > INVENTORY_LIMIT:
+        raise ValueError('Git inventory exceeds bounds')
+    return raw
 
 
 def changed_paths(base, head):
     if not all(re.fullmatch('[0-9a-f]{40}', value or '') for value in (base, head)):
         raise ValueError('Unknown PR revisions')
-    ancestor = subprocess.check_output(['git', 'merge-base', '--all', base, head], timeout=30, text=True).strip()
+    ancestor = git_inventory('merge-base', '--all', base, head).decode('ascii').strip()
     if not re.fullmatch('[0-9a-f]{40}', ancestor):
         raise ValueError('Unknown or ambiguous merge base')
     # Treat a move as a deletion and an addition, even across components.
-    raw = subprocess.check_output(['git', 'diff', '--no-renames', '--name-only', '-z', ancestor, head, '--'], timeout=30)
-    if len(raw) > 2 * 1024**2 or raw and not raw.endswith(b'\0'):
+    raw = git_inventory('diff', '--no-renames', '--name-only', '-z', ancestor, head, '--')
+    if raw and not raw.endswith(b'\0'):
         raise ValueError('Unknown bounded PR inventory')
     paths = raw[:-1].decode('utf-8').split('\0') if raw else []
     if len(paths) > 10000:
@@ -82,27 +105,46 @@ def changed_paths(base, head):
     return paths
 
 
-def native_bridge_changed(paths, base, head):
+def mock_binding(path, line):
+    # Limit exceptions to known mock definitions. An additional import or a
+    # reference to an actual bridge, even in a smoke test, keeps the full run.
+    if line.count('__TAURI') + line.count('@tauri-apps/') != 1:
+        return False
+    if path.startswith('client/src/perf/'):
+        return line.startswith('Object.assign(window, { __TAURI_INTERNALS__: {')
+    if path.endswith(('.test.ts', '.test.tsx')):
+        return line.startswith('vi.mock("@tauri-apps/api/core", ') or line in (
+            'const core = await original<typeof import("@tauri-apps/api/core")>();',
+            'Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });',
+            'finally { Reflect.deleteProperty(window, "__TAURI_INTERNALS__"); }',
+        )
+    return False
+
+
+def bridge_coverage(paths, base, head):
     # Also inspect the original side of a deletion or rename, and the merge
     # checkout. Pathspecs are fixed. No PR filenames become command arguments.
     if not all(re.fullmatch('[0-9a-f]{40}', value or '') for value in (base, head)):
         raise ValueError('Unknown PR revisions')
-    found = subprocess.run(
-        ['git', 'grep', '-azlF', '--no-textconv', '-e', '@tauri-apps/', '-e', '__TAURI',
-         base, head, 'HEAD', '--', 'client/src'], timeout=30, stdout=subprocess.PIPE)
-    if found.returncode == 1 and not found.stdout:
-        return False
-    found.check_returncode()
-    if len(found.stdout) > 2 * 1024**2 or not found.stdout.endswith(b'\0'):
+    raw = git_inventory('grep', '-azF', '--no-textconv', '-e', '@tauri-apps/', '-e', '__TAURI',
+                        base, head, 'HEAD', '--', 'client/src')
+    if not raw:
+        return set()
+    if not raw.endswith(b'\n'):
         raise ValueError('Unknown native bridge inventory')
     changed = set(paths)
-    for row in found.stdout[:-1].decode('utf-8').split('\0'):
-        revision, _, path = row.partition(':')
-        if revision not in (base, head, 'HEAD') or not path.startswith('client/src/'):
+    needed = set()
+    for row in raw[:-1].decode('utf-8').split('\n'):
+        filename, separator, line = row.partition('\0')
+        revision, _, path = filename.partition(':')
+        if (not separator or '\0' in line or revision not in (base, head, 'HEAD')
+                or not path.startswith('client/src/')):
             raise ValueError('Malformed native bridge inventory')
         if path in changed:
-            return True
-    return False
+            if not mock_binding(path, line.strip()):
+                return FULL
+            needed = DESKTOP
+    return needed
 
 
 def select(env):
@@ -125,14 +167,19 @@ def select(env):
             base, head = env.get('PR_BASE'), env.get('PR_HEAD')
             paths = changed_paths(base, head)
             chosen = pr_coverage(paths)
-            if chosen != FULL and 'client_frontend' in chosen and native_bridge_changed(paths, base, head):
-                chosen = FULL
+            if chosen != FULL and 'client_frontend' in chosen:
+                bridge = bridge_coverage(paths, base, head)
+                if bridge:
+                    chosen = bridge if chosen <= DESKTOP else FULL
         except (OSError, ValueError, UnicodeError, subprocess.SubprocessError):
             chosen = FULL
             print('PR inventory unavailable. Retaining full coverage.')
     else:
         chosen = set(COMPONENTS)
-    return {'run_' + name: name in requested or name in chosen for name in (*PLATFORMS, *COMPONENTS)}
+    selected = {'run_' + name: name in requested or name in chosen for name in (*PLATFORMS, *COMPONENTS)}
+    if filter_pr:
+        selected['pr_desktop'] = chosen == DESKTOP or chosen == FULL
+    return selected
 
 
 def main():

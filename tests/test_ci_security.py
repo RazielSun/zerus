@@ -21,6 +21,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 FULL_COMPONENTS = dict.fromkeys(('RUN_QUICK', 'RUN_CLIENT_CORE', 'RUN_CLIENT_FRONTEND',
                                  'RUN_RELAY', 'RUN_CONNECTOR', 'RUN_ANDROID'), 'true')
+FULL_COMPONENTS['PR_DESKTOP'] = 'false'
 
 
 def job(text, name):
@@ -670,7 +671,8 @@ class WorkflowSecurityTests(unittest.TestCase):
             with self.subTest(job=name):
                 self.assertEqual(field(native, "runs-on"), runner)
                 self.assertEqual(field(native, "needs"), "source")
-                self.assertEqual(field(native, "if"), f"needs.source.outputs.run_{selected} == 'true'")
+                self.assertEqual(field(native, "if"),
+                                 f"needs.source.outputs.run_{selected} == 'true' || needs.source.outputs.pr_desktop == 'true'")
                 self.assertEqual(field(native, "timeout-minutes"), timeout)
                 self.assertIn("ref: ${{ needs.source.outputs.commit }}\n          persist-credentials: false", native)
                 if name in macos_steps:
