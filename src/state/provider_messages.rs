@@ -388,6 +388,8 @@ fn claude_thinking(event: &Value) -> Option<Value> {
         || event["message"]["role"] != "assistant"
         || event["isMeta"] == true
         || event["isSidechain"] == true
+        || event["isCompactSummary"] == true
+        || matches!(string(&event["origin"], "kind"), "task-notification" | "peer")
     {
         return None;
     }
@@ -398,13 +400,19 @@ fn claude_thinking(event: &Value) -> Option<Value> {
         .filter_map(|part| part["thinking"].as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    if text.trim().is_empty() {
+    let detail = journal::clipped(&Value::String(text), 32_000);
+    if detail.trim().is_empty() {
         return None;
     }
-    Some(json!({"type":"AgentThinking","source":"claude_transcript",
+    let mut message = json!({"type":"AgentThinking","source":"claude_transcript",
         "at":search::timestamp(&event["timestamp"]),
         "message_id":format!("{}:thinking",string(event,"uuid")),"agent_id":"",
-        "detail":journal::clipped(&json!(text),32_000)}))
+        "detail":detail});
+    // Expose only the native display hint. Progress never creates a reply.
+    if event["thinkingDisplay"] == "updates" {
+        message["display"] = json!("updates");
+    }
+    Some(message)
 }
 
 fn agy_thinking(event: &Value) -> Option<Value> {
@@ -548,6 +556,7 @@ mod tests {
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0]["type"], "AgentThinking");
         assert_eq!(messages[0]["detail"], "Read all 24 pages.");
+        assert!(messages[0].get("display").is_none());
         assert_eq!(messages[1]["type"], "AgentMessage");
         assert_eq!(messages[1]["detail"], "Still working.");
         assert_ne!(messages[0]["message_id"], messages[1]["message_id"]);
@@ -557,11 +566,30 @@ mod tests {
         assert!(!serde_json::to_string(&messages)
             .unwrap()
             .contains("REDACTED"));
-        for flag in ["isMeta", "isSidechain"] {
-            let mut hidden = claude.clone();
+        // A block Claude Code shows in its terminal as an update.
+        let mut shown = claude.clone();
+        shown["thinkingDisplay"] = json!("updates");
+        fs::write(&path, shown.to_string() + "\n").unwrap();
+        let messages =
+            read(&json!({"agent":"claude","conversation_id":id,"transcript":path})).unwrap();
+        assert_eq!(messages[0]["type"], "AgentThinking");
+        assert_eq!(messages[0]["display"], "updates");
+        assert_eq!(messages[1]["type"], "AgentMessage");
+        assert!(messages[1].get("display").is_none());
+        assert_eq!(messages[0]["detail"], "Read all 24 pages.");
+        assert_eq!(messages[0]["message_id"], "msg-one:thinking");
+        for flag in ["isMeta", "isSidechain", "isCompactSummary"] {
+            let mut hidden = shown.clone();
             hidden[flag] = json!(true);
             assert!(claude_thinking(&hidden).is_none());
         }
+        for kind in ["task-notification", "peer"] {
+            let mut hidden = shown.clone();
+            hidden["origin"] = json!({"kind":kind});
+            assert!(claude_thinking(&hidden).is_none());
+        }
+        shown["message"]["content"][1]["thinking"] = json!(" \n\x1b[0m");
+        assert!(claude_thinking(&shown).is_none());
     }
 
     fn append(path: &Path, text: &str) {

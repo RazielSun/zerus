@@ -541,3 +541,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// Dedicated local-only detail channel. The ordinary analytics schema and
+/// remote transport must never expose linkable session or profile references.
+#[tauri::command(async)]
+pub async fn token_usage(request: serde_json::Value) -> Result<String, String> {
+    use std::time::Duration;
+    use zerus_client_core::actions::{Exit, Invocation};
+    use zerus_client_core::run::run_limited;
+
+    if crate::actions::blocked() {
+        return Err(REPLAY.into());
+    }
+    let input = request.to_string().into_bytes();
+    if input.len() > 4096 {
+        return Err("Invalid usage request".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        static SLOT: Mutex<()> = Mutex::new(());
+        let _slot = SLOT.try_lock().map_err(|_| "Usage busy")?;
+        let hgs = default_hgs();
+        let mut call = Invocation {
+            args: vec!["--help".into()],
+            stdin: None,
+            timeout: Duration::from_secs(8),
+            request_id: None,
+        };
+        let supported = matches!(run_limited(&hgs, &call, &[], 256*1024),
+            Ok(Exit::Code{code:0,stdout,..}) if String::from_utf8_lossy(&stdout).contains("hgs analytics --json --token-usage"));
+        if !supported {
+            return Err("Update hgs to view token usage".to_string());
+        }
+        call.args = vec!["analytics".into(), "--json".into(), "--token-usage".into()];
+        call.stdin = Some(input);
+        match run_limited(&hgs, &call, &[], 1024*1024) {
+            Ok(Exit::Code{code:0,stdout,..})=>String::from_utf8(stdout).map_err(|_| "Invalid usage response".to_string()),
+            _=>Err("Usage unavailable. Refresh before making changes.".to_string()),
+        }
+    }).await.map_err(|_| "Usage worker unavailable".to_string())?
+}

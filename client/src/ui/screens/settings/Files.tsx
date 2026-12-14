@@ -1,3 +1,4 @@
+import { UsageStorage } from "./UsageStorage";
 import { Show, createSignal, onCleanup, onMount } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { inTauri } from "../../../bridge";
@@ -70,8 +71,9 @@ export function FilesSection() {
   };
   return (
     <>
-      <SectionHead title={trNoop("Files")} intro={tr("Download and open reuses a verified saved copy from the same machine and path. Show file selects it in your file manager. Download again gets a fresh copy; Download… lets you choose where to save. Existing files are preserved.")} />
-      <Group>
+      <SectionHead title={trNoop("Storage")} intro={tr("Download and open reuses a verified saved copy from the same machine and path. Show file selects it in your file manager. Download again gets a fresh copy; Download… lets you choose where to save. Existing files are preserved.")} />
+      <UsageStorage/>
+      <Group title={trNoop("Files")}>
         <Row label={trNoop("Downloaded files")} for="set-dl-folder">
           <input id="set-dl-folder" class="field mono set-path" readOnly value={view()?.folder ?? ""} />
           <button type="button" class="icon-btn" aria-label={tr("Open folder")} disabled={!view()} onClick={() => void invoke("files_open_folder").catch(failed)}>

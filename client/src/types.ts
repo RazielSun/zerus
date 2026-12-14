@@ -420,6 +420,8 @@ export interface ClaudeNativeInput { uuid: string; prompt_id: string }
 /** One Activity event as `inspect` returns it; unknown fields are kept. */
 export interface ActivityEvent {
   seq?: number;
+  /** `updates`: a Claude thinking block its terminal shows as the agent's update. */
+  display?: string;
   claude_prompt_id?: string;
   claude_terminal?: boolean;
   claude_native_input?: ClaudeNativeInput;

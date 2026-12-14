@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildTranscript, mergeAttachmentMessages, createActivityProjections, localFileAvailable, mergeLocal, createTranscriptProjection, timeText, toolPreview, TOOL_PREVIEW_SCAN } from "./transcript";
+import { buildTranscript, isDetailedActivityEvent, mergeAttachmentMessages, createActivityProjections, localFileAvailable, mergeLocal, createTranscriptProjection, timeText, toolPreview, TOOL_PREVIEW_SCAN } from "./transcript";
 import type { ActivityEvent, EventAttachment, LocalMessage, TerminalOutboxReceipt } from "../../types";
 import type { ActivityItem, MediaMessage } from "./types";
 import { cardTarget, rowScope } from "./attachment-card";
@@ -813,6 +813,31 @@ describe("delayed Claude replies in desktop Activity", () => {
     expect(rows(render([prompt, stop(body, 2)], [final])).map(item => item.id)).toEqual(["s104"]);
   });
 
+  it("joins a reply to its Stop thirteen seconds later", () => {
+    const body = "The result is ready.";
+    expect(rows(render([prompt, stop(body, 14)], [reply("reply", 1, body)])).map(item => item.id)).toEqual(["s104"]);
+    expect(rows(render([prompt, stop(body, 61)], [reply("reply", 1, body)])).map(item => item.id)).toEqual(["s104"]);
+    expect(rows(render([prompt, stop(body, 62)], [reply("reply", 1, body)])).map(item => item.id))
+      .toEqual(["pclaude_transcript:AgentMessage:reply", "s104"]);
+  });
+
+  it("keeps the original Stop once when Claude updates, replies and then finishes with the same text", () => {
+    const body = "Everything passed.";
+    const update = { ...reply("progress:thinking", 0.5, body + "\n\n"), type: "AgentThinking", display: "updates" };
+    const answer = reply("reply", 1, body);
+    const complete = stop(body, 14);
+    const projection = createActivityProjections();
+    for (const detailed of [false, true]) {
+      const view = (message_events: ActivityEvent[], provider_messages: ActivityEvent[]) =>
+        projection(false, "claude", [], { message_events, provider_messages }, [], [], [], { detailed });
+      expect(view([prompt], [update]).at(-1)).toMatchObject({ kind: "agent", label: "Progress", body });
+      expect(rows(view([prompt], [update, answer])).map(row => row.id)).toEqual(["pclaude_transcript:AgentMessage:reply"]);
+      for (const messages of [[update], [update, answer]]) {
+        expect(rows(view([prompt, complete], messages))).toEqual(rows(render([prompt, complete], [])));
+      }
+    }
+  });
+
   it("joins the delayed reply with explicit same-run final metadata", () => {
     const body = "The result is ready.";
     const final = { ...reply("reply", 1, body), run_id: "run", message_phase: "final" };
@@ -878,7 +903,7 @@ describe("delayed Claude replies in desktop Activity", () => {
       [[], stop(body)],
       [[prompt], { ...stop(body), run_id: "another-run" }],
       [[prompt], { ...stop(body), message_text_truncated: true }],
-      [[prompt], stop(body, 12)],
+      [[prompt], stop(body, 62)],
     ] as const) {
       expect(rows(render([...events, complete], [earlier])).map(item => item.id))
         .toEqual(["pclaude_transcript:AgentMessage:reply", "s104"]);
@@ -1872,4 +1897,50 @@ it("folds first-turn Antigravity local row sent before conversation_id existed",
     { kind: "user", body: "First message straight from Activity tab", receipt: "Sent" },
     { kind: "agent", body: "Loud and clear!" },
   ]);
+});
+
+// Claude Code's `thinkingDisplay: "updates"` shows these blocks in
+// the terminal as the agent's own lines; a mid-turn answer can be one of them.
+describe("Claude thinking shown as updates", () => {
+  const update: ActivityEvent = { seq: 2, type: "AgentThinking", source: "claude_transcript", display: "updates",
+    detail: "All files are downloaded; the next step can start.\n\n" };
+  const thinking: ActivityEvent = { seq: 3, type: "AgentThinking", source: "claude_transcript", detail: "Internal reasoning" };
+  it("an update is the agent's text, private thinking stays folded", () => {
+    const items = buildTranscript([update, thinking]).filter((item) => item.kind !== "context");
+    expect(items.map((item) => [item.kind, (item as ActivityItem).body])).toEqual([
+      ["agent", "All files are downloaded; the next step can start."],
+      ["thinking", "Internal reasoning"],
+    ]);
+  });
+  it("the concise view keeps an update and hides private thinking", () => {
+    expect(isDetailedActivityEvent(update)).toBe(false);
+    expect(isDetailedActivityEvent(thinking)).toBe(true);
+    const unrelated = [thinking, { ...update, source: "agy_transcript" }, { ...update, source: undefined },
+      { ...update, agent_id: "child" }, { ...update, display: "other" }, { ...update, detail: "  " }];
+    const items = createTranscriptProjection().build([update, ...unrelated], undefined, [], [], [], { detailed: false });
+    expect(items).toMatchObject([{ kind: "agent", label: "Progress", body: update.detail!.trim() }]);
+  });
+
+  it("can identify two blocks of one Claude row even on a page without the prompt", () => {
+    const first = { ...update, message_id: "row:thinking" };
+    const next = { ...update, seq: 3, display: undefined, type: "AgentMessage", message_id: "row" };
+    expect(buildTranscript([first, next])).toMatchObject([{ kind: "agent", id: "s3" }]);
+    expect(buildTranscript([first, { ...next, message_id: "different" }])).toHaveLength(2);
+  });
+
+  it("preserves progress across turn boundaries and ambiguous, partial or unrelated replies", () => {
+    const prompt = { seq: 1, type: "UserPromptSubmit", at: 100, run_id: "a", detail: "Check" };
+    const first = { ...update, at: 101, run_id: "a", conversation_id: "one" };
+    const final = { seq: 4, type: "Stop", at: 114, run_id: "a", detail: first.detail };
+    for (const events of [
+      [first, final], [prompt, first, { ...final, at: 162 }], [prompt, first, { ...final, run_id: "b" }],
+      [prompt, first, { ...final, conversation_id: "two" }], [prompt, first, { ...final, message_text_truncated: true }],
+      [prompt, first, { ...final, message_phase: "commentary" }], [prompt, first, { ...final, source: "agy_transcript" }],
+      [prompt, first, { ...prompt, seq: 3, at: 103 }, final],
+      [prompt, { seq: 9, type: "PreToolUse" }, { seq: 10, type: "Interrupt" }, first, final],
+      [prompt, { ...first, detail: "Same prefix…\n" }, { ...final, detail: "Same prefix…" }],
+    ]) {
+      expect(buildTranscript(events).filter(item => item.kind === "agent")).toHaveLength(2);
+    }
+  });
 });

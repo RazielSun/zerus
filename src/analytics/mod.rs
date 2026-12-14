@@ -155,7 +155,8 @@ pub(crate) fn handle(root: &Path, machine: &str, value: &Value) -> Result<Value>
 
 pub(crate) fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i32> {
     let read_only = args == ["--json", "--read-only"];
-    if dry || (args != ["--json"] && !read_only) {
+    let detail = args == ["--json", "--token-usage"];
+    if dry || (args != ["--json"] && !read_only && !detail) {
         return Err(bad("usage: hgs [@host] analytics --json"));
     }
     let mut bytes = Vec::new();
@@ -163,7 +164,18 @@ pub(crate) fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i3
     if bytes.len() > 4096 {
         return Err(bad("Analytics request exceeds 4 KiB"));
     }
-    let value: Value = serde_json::from_slice(crate::state::without_bom(&bytes)).map_err(|_| bad("Invalid analytics JSON"))?;
+    let value: Value = serde_json::from_slice(crate::state::without_bom(&bytes))
+        .map_err(|_| bad("Invalid analytics JSON"))?;
+    if detail {
+        let reply = store::detail::handle(&config.state, value, Utc::now().timestamp_millis())
+            .map_err(bad)?;
+        let bytes = serde_json::to_string(&reply).map_err(bad)?;
+        if bytes.len() >= 1024 * 1024 {
+            return Err(bad("Token usage reply too large"));
+        }
+        println!("{bytes}");
+        return Ok(0);
+    }
     validate_request(&value)?;
     if read_only && value["action"] != "summary" {
         return Err(bad("Remote analytics only permits summary reads"));

@@ -1748,6 +1748,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         files::files_usage,
         files::files_apply_limit,
         files::files_open_folder,
+        analytics::token_usage,
         analytics::analytics_view,
         analytics::analytics_refresh,
         analytics::analytics_rows,
