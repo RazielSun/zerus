@@ -101,7 +101,7 @@ export function UpdatesSection() {
 
       <LoginItemDialog />
 
-      <Group title={trNoop("Update checks")}>
+      <Group anchor="update-checks" title={trNoop("Update checks")}>
         <ToggleRow label={trNoop("Check for updates automatically")} checked={updates().automatic}
           disabled={changing()}
           hint={trNoop("Available updates appear in the tray and workspace, with a system notification.")}
