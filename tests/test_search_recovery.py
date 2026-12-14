@@ -31,8 +31,17 @@ class SearchRecovery(unittest.TestCase):
                 result=subprocess.run(args,env=env,text=True,capture_output=True,timeout=10)
                 self.assertEqual(result.returncode,0,result.stderr)
                 return json.loads(result.stdout)
+            # The 9 MiB record exceeds foreground discovery's 4 MiB budget.
+            # Complete preparation before testing cache reuse. The independent
+            # cold-start cases below exercise the asynchronous handoff.
+            prepared=subprocess.run([str(HGS),'__state','content-search-worker'],env=env,
+                                    text=True,capture_output=True,timeout=20)
+            self.assertEqual(prepared.returncode,0,prepared.stderr)
+            worker=json.loads((state/'content-search-v1/worker.json').read_text())
+            self.assertEqual(worker['state'],'complete',worker)
             plain=query(False)
-            self.assertEqual(len(plain['results']),1)
+            self.assertEqual(len(plain['results']),1,plain)
+            self.assertEqual(plain['discovery']['metadata_io'],0)
             indexed=query(True)
             self.assertEqual(len({hit['message_id'] for hit in indexed['results']+indexed['fallback']['results']}),1,json.dumps(indexed))
             self.assertTrue(indexed['fallback']['discovery']['complete'])

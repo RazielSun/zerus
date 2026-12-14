@@ -2022,24 +2022,53 @@ os.execv('/bin/sh',['sh','-c',sys.argv[-1]])
                 self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
         self.assertEqual(sorted(p.name for p in (self.state / 'input_diagnostics').iterdir()), ['claude.json', 'codex.json'])
 
-    def test_redraw_between_cursor_and_capture_refuses_without_input(self):
+    def redraw_during_capture(self, *, continuous):
         self.record.update(activity='busy', phase='tool')
         self.write_record()
-        # Capture the old empty frame, then let this fixture's native process
-        # move its own cursor before the capture returns to hgs.
-        (self.root / 'screen').write_text('\x1b[1;4H')
-        self.script('tmux', '#!/usr/bin/env python3\n' +
-            f'import os,signal,subprocess,sys,time\nargs=sys.argv[1:]\nbase={[TMUX,"-S",str(self.socket),"-f","/dev/null"]!r}\n' +
-            'r=subprocess.run(base+args,stdout=subprocess.PIPE)\n' +
-            'if args and args[0]=="capture-pane":\n' +
-            f' os.kill({self.record["pid"]},signal.SIGUSR1)\n' +
-            f' for _ in range(100):\n  if subprocess.check_output(base+["display-message","-p","-t",{self.pane!r},"#{{cursor_x}}"]).strip()==b"3":break\n  time.sleep(.01)\n' +
-            'sys.stdout.buffer.write(r.stdout)\nsys.exit(r.returncode)\n')
-        self.assertIn('agent busy:', self.send(success=False))
+        # Move the fixture's real cursor after capture but before hgs can
+        # verify the frame. A single move now settles on the next read.
+        self.script('tmux', f"""#!/usr/bin/env python3
+import os, pathlib, signal, subprocess, sys, time
+args = sys.argv[1:]
+base = {[TMUX, "-S", str(self.socket), "-f", "/dev/null"]!r}
+result = subprocess.run(base + args, stdout=subprocess.PIPE)
+if args and args[0] == "capture-pane":
+    screen = pathlib.Path({str(self.root / 'screen')!r})
+    if {continuous!r} or not screen.exists():
+        def cursor():
+            return int(subprocess.check_output(base + ["display-message", "-p", "-t", {self.pane!r}, "#{{cursor_x}}"]))
+        if {continuous!r}:
+            target = 4 if cursor() == 3 else 3
+            screen.write_text(f"\\x1b[1;{{target + 1}}H")
+        else:
+            target = 7
+            screen.write_text("\\x1b[1;1H› draft")
+        os.kill({self.record["pid"]}, signal.SIGUSR1)
+        for _ in range(100):
+            if cursor() == target:
+                break
+            time.sleep(.01)
+        else:
+            sys.exit("fixture cursor never moved")
+sys.stdout.buffer.write(result.stdout)
+sys.exit(result.returncode)
+""")
+        reason = self.send(success=False)
         self.assertEqual(self.received(), b'')
         sample = json.loads((self.state / 'input_diagnostics/codex.json').read_text())
+        return reason, sample
+
+    def test_redraw_between_cursor_and_capture_refuses_without_input(self):
+        reason, sample = self.redraw_during_capture(continuous=True)
+        self.assertIn('the terminal kept redrawing while its prompt was read; nothing was submitted', reason)
         self.assertFalse(sample['cursor_stable'])
         self.assertEqual(sample['cursor_row'], '')
+
+    def test_single_redraw_rechecks_the_settled_draft_without_input(self):
+        reason, sample = self.redraw_during_capture(continuous=False)
+        self.assertIn('agent busy:', reason)
+        self.assertTrue(sample['cursor_stable'])
+        self.assertEqual(sample['cursor_row'], '› draft')
 
     def test_no_color_refusal_names_the_verified_agents_environment_and_keeps_drafts(self):
         self.record.update(agent='claude', activity='busy', phase='tool', active_tools={'one': {}})
