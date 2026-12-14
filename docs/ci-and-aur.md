@@ -405,9 +405,10 @@ cache entries of each key family (the key without its last segment, which is a
 run ID or a content hash) and deletes pull-request entries older than a day. It
 logs each deleted key and size and the totals. The job has only `actions: write`
 and `cache-mode: none`, checks out nothing and runs one inline `gh api` script.
-An entry deleted concurrently is not an error, and a failed trim never fails the
-run or holds back Dev. Its first `main` run confirms whether `cache-mode: none`
-permits REST cache deletion; refused deletions appear in its log.
+Concurrent deletions are harmless. A failed trim never fails the run.
+Cancelled runs skip trimming so a superseded push can release its concurrency
+slot without waiting for another runner. The next trusted run applies the
+same retention policy and logs any refused deletions.
 
 The Arch base image is digest-pinned, but `pacman -Syu` intentionally uses current
 Arch packages. This tests rolling-distribution compatibility; it does not promise

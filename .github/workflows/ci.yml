@@ -250,9 +250,10 @@ jobs:
   cache-trim:
     name: Trim superseded caches
     needs: [automatic, qualification]
-    # Housekeeping only: a failure never fails the run or holds back Dev.
+    # Do not keep a superseded push in the shared slot waiting for a runner.
+    # A failed check still allows housekeeping when the run was not cancelled.
     if: >-
-      always() && github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && (!inputs.ref || inputs.ref == github.sha)
+      !cancelled() && github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && (!inputs.ref || inputs.ref == github.sha)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     continue-on-error: true
