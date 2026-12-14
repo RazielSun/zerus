@@ -60,11 +60,11 @@ default features do not include media.
 
 Native macOS checks are split into two parallel standard-runner jobs with
 90-minute timeouts: `client-native-macos-core` runs core tests and the
-media/video check, while `client-native-macos-tauri` runs clippy with a
-25-minute step timeout. Hosted src-tauri tests are disabled until
-`zerus-5wmh.78` is fixed; the local Mac gate continues to run them. Every cargo
-command has its own named workflow step and calls
-`scripts/ci/client-native.sh macos` with its stage. Only the Tauri job saves the
+media/video check. In `client-native-macos-tauri`, the Tauri tests step has
+40 minutes to build the candidate CLI, compile the Tauri test targets and run
+the unit and integration suites. Clippy runs in a separate 25-minute step
+even if the tests fail. Each step calls `scripts/ci/client-native.sh macos`
+with its stage. Only the Tauri job saves the
 shared registry cache, so the two jobs cannot race to save one key. Linux keeps
 45 minutes and Windows 60.
 
