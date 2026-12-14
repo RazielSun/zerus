@@ -412,16 +412,24 @@ mod tests {
         }
         let mut store = Store::open(&state.join("content-search-v1")).unwrap();
         let cancel = AtomicBool::new(false);
-        store
-            .discover(state, &DiscoveryBudget::interactive(), &cancel)
-            .unwrap();
+        // Measure the commit count for a full page. A cold filesystem can
+        // exhaust an interactive slice before even the first row is read.
+        let discovery = DiscoveryBudget {
+            deadline: Instant::now() + Duration::from_secs(2),
+            ..DiscoveryBudget::interactive()
+        };
+        assert_eq!(store.discover(state, &discovery, &cancel).unwrap().staged, 30);
         let commits = Arc::new(AtomicUsize::new(0));
         let count = commits.clone();
         store.index.connection().commit_hook(Some(move || {
             count.fetch_add(1, Ordering::Relaxed);
             false
         }));
-        let result = store.prepare_metadata(state, &Budget::interactive(), &cancel);
+        let preparation = Budget {
+            deadline: Instant::now() + Duration::from_secs(2),
+            ..Budget::interactive()
+        };
+        let result = store.prepare_metadata(state, &preparation, &cancel);
         store.index.connection().commit_hook(None::<fn() -> bool>);
         assert_eq!(result.unwrap().visited_paths, 30);
         assert!(
