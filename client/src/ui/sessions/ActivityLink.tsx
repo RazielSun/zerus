@@ -2,7 +2,7 @@ import { type JSX } from "solid-js";
 import { tr } from "../../i18n";
 import { selected, toast } from "../../store/ui";
 import { parseActivityReference, type SessionMention } from "./activity-reference";
-import { linkMenu } from "./activity-menu";
+import { linkMenu, selectedLinkText } from "./activity-menu";
 import { SearchHighlight } from "./SearchHighlight";
 
 let generation = 0;
@@ -25,7 +25,7 @@ async function follow(mention: SessionMention) {
 
 export function ActivityLink(props: { target: SessionMention; children?: JSX.Element }) {
   return <button class="act-session-link" type="button" role="link" title={props.target.name}
-    onClick={event => { event.stopPropagation(); void follow(props.target); }}
+    onClick={event => { event.stopPropagation(); if (!selectedLinkText(event)) void follow(props.target); }}
     onContextMenu={event => {
       const target = props.target;
       const source = selected();

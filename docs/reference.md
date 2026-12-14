@@ -2479,6 +2479,9 @@ reply's header puts its Markdown source on the clipboard; a text selection still
 copies the visible text. Right-click a message link to open it, copy its address
 or copy its visible text when that differs. Web links open in the default browser,
 file links use the session's file reference dialog and session links open in Zerus.
+Right-clicking keeps the selected text highlighted. With a selection, the link
+menu offers **Copy selection** first. Ctrl+C (Command+C on Mac) copies that
+selection while the menu is open.
 Claude's recorded thinking appears in
 full as a quieter **Thinking** card: the same Markdown at the same size, without
 the card fill and with dimmer text. Adjacent tool events collapse into groups.
