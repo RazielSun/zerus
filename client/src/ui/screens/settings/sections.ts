@@ -9,7 +9,7 @@ import { RecoverySection, refreshRecovery } from "./Recovery";
 import { FilesSection } from "./Files";
 import { ApprovalsSection } from "./Approvals";
 import { TeamsSection } from "./Teams";
-import { AntigravitySection } from "./Antigravity";
+import { AgentsSection } from "./Agents";
 import { ModelServersSection } from "./ModelServersSection";
 import { WorktreesSection, refreshWorktrees } from "./Worktrees";
 import { MobileSection } from "./Mobile";
@@ -26,7 +26,7 @@ import { trNoop } from "../../../i18n";
 
 export type SectionId =
   | "appearance" | "sessions" | "claude-gateway" | "recovery" | "processes" | "updates" | "mobile" | "files"
-  | "worktrees" | "approvals" | "teams" | "antigravity" | "modelservers" | "voice" | "keyboard" | "about";
+  | "worktrees" | "approvals" | "teams" | "agents" | "modelservers" | "voice" | "keyboard" | "about";
 
 export interface Section {
   id: SectionId;
@@ -48,7 +48,7 @@ export const SECTIONS: readonly Section[] = [
   { id: "worktrees", label: "Worktrees", icon: "folder-git-2", component: WorktreesSection, refresh: refreshWorktrees },
   { id: "approvals", label: trNoop("Automatic approvals"), icon: "shield-check", component: ApprovalsSection },
   { id: "teams", label: trNoop("Agent Teams"), icon: "users", component: TeamsSection },
-  { id: "antigravity", label: trNoop("Antigravity"), icon: "sparkles", component: AntigravitySection },
+  { id: "agents", label: trNoop("Agents"), icon: "sparkles", component: AgentsSection },
   { id: "modelservers", label: trNoop("Model servers"), icon: "hard-drive", component: ModelServersSection },
   { id: "voice", label: trNoop("Voice input"), icon: "mic", component: VoiceSection, refresh: refreshVoice },
   { id: "keyboard", label: "Keyboard", icon: "keyboard", component: KeyboardSection },
@@ -59,7 +59,7 @@ export const SECTIONS: readonly Section[] = [
 export const available = (): Section[] => SECTIONS.filter((s) => s.component);
 
 const params = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
-const initial = params.get("section")==="analytics" ? "files" : available().find((s) => s.id === params.get("section"))?.id ?? "appearance";
+const initial = params.get("section")==="analytics" ? "files" : params.get("section")==="antigravity" ? "agents" : available().find((s) => s.id === params.get("section"))?.id ?? "appearance";
 export const [section, setSection] = createSignal<SectionId>(initial);
 
 /** Opens Settings at `id` (Qt's openUpdates, openKeyboard, openRecovery, openAbout). */

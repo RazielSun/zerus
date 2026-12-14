@@ -258,7 +258,7 @@ function Detail(props: { a: Account }) {
     });
   };
   const shown = () => visibleMembers(props.a, m().key);
-  const nativeConfig = () => props.a.provider === "opencode";
+  const nativeConfig = () => props.a.provider === "opencode" || props.a.provider === "hermes";
   // zerus-f0uz8: one permission mode for the account unless it keeps one per computer.
   const perComputer = () => !!props.a.permissions_per_computer;
   const defaultable = () => props.a.provider !== "dsh" && props.a.provider !== "agy" && !nativeConfig();
@@ -309,7 +309,7 @@ function Detail(props: { a: Account }) {
       <section class="acct-card box">
         <div class="acct-section-head">
           <h3>{tr("Machines")}</h3>
-          <Show when={props.a.provider !== "agy"}>
+          <Show when={props.a.provider !== "agy" && props.a.provider !== "hermes"}>
             <button class="btn small acct-add" disabled={managementBusy()} onClick={event=>{accountManagement.close();accountSetup.close();accountManagement.clearNotice();accountSetup.clearNotice();void accountDistribution.open(props.a.key,m().key,event.currentTarget);}}><Icon name="plus" size={12} />{tr("Add to machine…")}</button>
           </Show>
         </div>
@@ -375,7 +375,7 @@ function Detail(props: { a: Account }) {
           <Status kind={tone(m().state)}>{trText(m().detail)}</Status>
           <Actions>
             <Show when={loginLabel(m())}>{(label) => <button class="btn" disabled={!m().online||!m().installed||managementBusy()} title={m().provider==="dsh"?tr("Save a DeepSeek API key on %1.", m().machine):undefined} onClick={event=>{accountManagement.close();accountManagement.clearNotice();void accountSetup.open(m().provider==="dsh"?"key":"login",event.currentTarget,props.a.key,m().key);}}><Icon name="key-round" size={13} />{label()}</button>}</Show>
-            <Show when={!m().installed}><button class="btn" disabled={!m().online||m().provider==="opencode"||m().provider==="agy"||managementBusy()} onClick={event=>{accountManagement.close();accountManagement.clearNotice();void accountSetup.open("install",event.currentTarget,props.a.key,m().key);}}><Icon name="download" size={13} />{tr("Install agent…")}</button></Show>
+            <Show when={!m().installed}><button class="btn" disabled={!m().online||m().provider==="opencode"||managementBusy()} onClick={event=>{accountManagement.close();accountManagement.clearNotice();void accountSetup.open("install",event.currentTarget,props.a.key,m().key);}}><Icon name="download" size={13} />{tr("Install agent…")}</button></Show>
             <Show when={m().opencode?.stopped}>
               <button class="btn" disabled={!m().online||managementBusy()} onClick={event=>{accountManagement.close();accountManagement.clearNotice();void accountSetup.open("start",event.currentTarget,props.a.key,m().key);}}><Icon name="play" size={13} />{tr("Start OpenCode on %1", m().machine)}</button>
             </Show>
@@ -829,7 +829,7 @@ export function AccountsScreen() {
         </div>
       </main>
       <Show when={accountDistribution.prompt()}>{prompt=><Suspense><AccountDistributionDialog prompt={prompt()}/></Suspense>}</Show>
-      <Show when={accountSetup.prompt()}>{prompt=><Suspense><AccountSetupDialog prompt={prompt()} busy={accountSetup.busy()} close={accountSetup.close} confirm={(values,handle)=>void accountSetup.confirm(values,handle)}/></Suspense>}</Show>
+      <Show keyed when={accountSetup.prompt()}>{prompt=><Suspense><AccountSetupDialog prompt={prompt} busy={accountSetup.busy()} close={accountSetup.close} confirm={(values,handle)=>void accountSetup.confirm(values,handle)}/></Suspense>}</Show>
       <Show when={accountUsageKeys.prompt()}>{prompt => <Suspense>
         <AccountUsageKeyDialog prompt={prompt()} busy={accountUsageKeys.busy()} applied={accountUsageKeys.applied}
           targets={addTargets().filter(t => t.online)}

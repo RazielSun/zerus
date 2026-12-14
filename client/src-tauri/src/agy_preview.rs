@@ -1,20 +1,19 @@
-//! Per-computer preview switch for Google Antigravity (`agy`).
-//!
-//! Calls `hgs preview agy status|on|off --json` with fixed arguments (no
-//! renderer-supplied argv) and refreshes the accounts cache after a toggle so
-//! entry points appear or disappear without restarting Zerus.
+//! Local agent preview switches. The legacy command names and absent
+//! provider argument retain the original Antigravity behavior.
 use crate::screens::Screens;
 use serde_json::Value;
 use std::time::Duration;
 use tauri::State;
 use zerus_client_core::{run_limited, Exit, Invocation};
 
-fn args(action: &'static str) -> &'static [&'static str] {
-    match action {
-        "on" => &["preview", "agy", "on", "--json"],
-        "off" => &["preview", "agy", "off", "--json"],
-        _ => &["preview", "agy", "status", "--json"],
+fn args(provider: &str, action: &str) -> Result<Vec<String>, String> {
+    if !matches!(provider, "agy" | "qwen" | "hermes") || !matches!(action, "on" | "off" | "status")
+    {
+        return Err("Unknown agent preview.".into());
     }
+    Ok(["preview", provider, action, "--json"]
+        .map(str::to_owned)
+        .to_vec())
 }
 
 fn decode_reply(code: i32, stdout: &[u8], stderr: &[u8]) -> Result<Value, String> {
@@ -50,25 +49,20 @@ fn preview_shape(reply: &Value, expected: Option<bool>) -> Result<Value, String>
         None => matches!(preview, Some("on" | "off")),
     };
     if !ok || !matches_expected {
-        return Err("The Antigravity preview answer had an unexpected shape.".into());
+        return Err("The agent preview answer had an unexpected shape.".into());
     }
     Ok(reply.clone())
 }
 
-async fn run_preview(action: &'static str) -> Result<Value, String> {
+fn run_preview(hgs: &std::path::Path, provider: &str, action: &str) -> Result<Value, String> {
     let invocation = Invocation {
-        args: args(action).iter().map(|s| (*s).to_owned()).collect(),
+        args: args(provider, action)?,
         stdin: None,
         timeout: Duration::from_secs(15),
         request_id: None,
     };
-    let hgs = zerus_client_core::default_hgs();
-    let exit = tauri::async_runtime::spawn_blocking(move || {
-        run_limited(&hgs, &invocation, &[], zerus_client_core::reads::READ_LIMIT)
-    })
-    .await
-    .map_err(|error| error.to_string())?
-    .map_err(|too_large| format!("hgs answer passed {} bytes", too_large.cap))?;
+    let exit = run_limited(hgs, &invocation, &[], zerus_client_core::reads::READ_LIMIT)
+        .map_err(|too_large| format!("hgs answer passed {} bytes", too_large.cap))?;
     let (code, stdout, stderr) = match exit {
         Exit::Code {
             code,
@@ -83,28 +77,57 @@ async fn run_preview(action: &'static str) -> Result<Value, String> {
     decode_reply(code, &stdout, stderr.as_bytes())
 }
 
-#[tauri::command]
-pub async fn agy_preview_status() -> Result<Value, String> {
-    let reply = run_preview("status").await?;
-    preview_shape(&reply, None)
+pub(crate) fn set_preview(
+    hgs: &std::path::Path,
+    provider: &str,
+    on: bool,
+) -> Result<Value, String> {
+    let reply = run_preview(hgs, provider, if on { "on" } else { "off" })?;
+    preview_shape(&reply, Some(on))
 }
 
 #[tauri::command]
-pub async fn agy_preview_set(on: bool, screens: State<'_, Screens>) -> Result<Value, String> {
-    let reply = run_preview(if on { "on" } else { "off" }).await?;
-    let verified = preview_shape(&reply, Some(on))?;
-    let screens = screens.inner().clone();
-    let _ = tauri::async_runtime::spawn_blocking(move || {
-        let _ = screens.accounts(true);
+pub async fn agy_preview_status(provider: Option<String>) -> Result<Value, String> {
+    let hgs = zerus_client_core::default_hgs();
+    tauri::async_runtime::spawn_blocking(move || {
+        let reply = run_preview(&hgs, provider.as_deref().unwrap_or("agy"), "status")?;
+        preview_shape(&reply, None)
     })
-    .await;
-    Ok(verified)
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn agy_preview_set(
+    on: bool,
+    provider: Option<String>,
+    screens: State<'_, Screens>,
+) -> Result<Value, String> {
+    let hgs = zerus_client_core::default_hgs();
+    let screens = screens.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let verified = set_preview(&hgs, provider.as_deref().unwrap_or("agy"), on)?;
+        let _ = screens.accounts(true);
+        Ok(verified)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_known_local_preview_commands_are_admitted() {
+        for p in ["agy", "qwen", "hermes"] {
+            assert_eq!(args(p, "on").unwrap(), ["preview", p, "on", "--json"]);
+        }
+        assert!(args("@host", "on").is_err());
+        assert!(args("codex", "on").is_err());
+        assert!(args("agy", "--help").is_err());
+    }
 
     #[test]
     fn shape_and_refusal_decoding_are_strict() {

@@ -449,7 +449,9 @@ legacy root-only finalizer.
 Restore uses `claude --resume ID`, `codex resume ID`, `kimi --session ID`,
 `qwen --resume ID`, `hermes --resume NATIVE_ID` or the supported native DeepSeek
 operation. The [Qwen and Hermes previews](local-models.md#qwen-code-and-hermes-agent-previews)
-use `HGS_PROVIDER_PREVIEW` on the owning computer for new tracked launches.
+must be enabled on the owning computer for new tracked launches. Choose
+**Settings → Agents** there. The legacy `HGS_PROVIDER_PREVIEW` setting applies
+until the first saved choice for that agent.
 Hermes requires the matching native ID in the saved transcript header.
 Restore preserves the original folder, account
 and project wrapper. There is no fallback to the latest conversation or a new
@@ -7969,17 +7971,30 @@ session without a recorded account binding, or whose profile is not in the loade
 catalog, shows no mark. The session list reads each live computer's account
 catalog once, without profile inspects, to resolve labels.
 
-**Add account** creates a separate profile on the selected host and starts native
-sign-in. Default/native profiles retain existing authorization. Its agents use New
-session's rows: a large colored provider logo, the agent and what adding does.
-A removed profile can be added again with its saved sign-in. Choosing another agent
-never resizes the dialog or moves its fields: **Account** and **Account name** stay
-in place and are disabled when they do not apply, and the hint keeps room for its
-longest text. OpenCode has one native configuration per machine: **Rename…**
-changes only its name in Zerus, **Remove from…** takes it out of Accounts and New
-session there, keeping its configuration, credentials and sessions, and Add
-account brings it back. Its row is unavailable while it is listed or not
-installed. **New session**
+**Accounts → Add agent account** shows the agents supported by the selected
+computer, including missing CLIs and disabled previews. Selecting an agent
+does not install it or change a preview. **Install** opens a terminal on the
+chosen computer. Finish installation there, then refresh Accounts. The
+installer uses a fixed package or vendor script for that platform. For
+OpenCode it selects the supported 2.x line on Unix. An existing executable
+with an unsupported version remains visible for manual correction.
+
+**Settings → Agents** controls Qwen Code, Google Antigravity and Hermes Agent
+on this computer. Each preview starts off by default. **Enable preview** in
+the local Add dialog refreshes the catalog and returns to the selected agent.
+Only the person at the owning computer can change a preview. For a remote
+computer, open Settings there or run its local `hgs preview PROVIDER on` in
+a terminal outside an agent session.
+
+Codex, Claude, Kimi and Qwen Code support separate named profiles with their own
+sign-in. In Qwen Code use `/auth`. DeepSeek uses an API key. OpenCode, Antigravity
+and Hermes use one native configuration per computer. **View account** opens
+the existing entry, where **Set up Hermes** opens `hermes setup` and Antigravity
+offers terminal sign-in. Configure OpenCode providers in OpenCode. A removed
+profile can be added again with its saved sign-in. The dialog keeps the
+selected computer and checks the account catalog again before acting.
+
+**New session**
 shows one list of **Account and agent** pairs for the chosen computer on desktop
 (including macOS) and Android. A large colored provider logo spans two text lines: the
 account email and compact cached limits, or **limits n/a**. Desktop reuses the
@@ -8014,11 +8029,18 @@ hgs @mac codex /path/to/project --new --account work
 hgs account copy native-codex --from @local --to mac --as codex-work --label Work
 ```
 
-`account ls --provider P` (P is `codex`, `claude`, `kimi`, `dsh` or `opencode`)
+`account ls --provider P` (P is `codex`, `claude`, `kimi`, `dsh`, `opencode`,
+`qwen`, `agy` or `hermes`)
 lists only that provider's current and removed accounts, with the whole
 catalog's `revision`. It runs and asks no other provider: Teams' member model
 choices use it so that OpenCode's service is never contacted for them. An older
 `hgs` ignores the option and lists every account.
+
+Only the full `account ls` response includes `agent_setup`, keyed by provider.
+Each entry reports executable presence (`installed`), opt-in state (`enabled`)
+and platform installer support (`installable`). These values can change without
+a catalog revision. The desktop rechecks them before applying the selected
+action. Older peers keep the profile-based setup flow.
 
 `account ls` advertises `setup_revision: true` when terminal setup accepts an
 optional `--revision REV` on `account login`, `account install` and `account start`.
@@ -9056,7 +9078,7 @@ schedules and browser login.
 ## Google Antigravity (preview)
 
 Google Antigravity CLI (`agy`) integration is a per-computer preview that is off by
-default. Enable **Google Antigravity (preview)** in **Settings → Antigravity**, or
+default. Enable **Google Antigravity** in **Settings → Agents**, or
 run `hgs preview agy on` (`off` / `status` also supported) from a terminal outside any
 agent session. The marker is stored at `<state>/agy/preview`. Turning the preview off
 keeps already-live `agy` sessions running while hiding Antigravity launch and account

@@ -166,10 +166,17 @@ host memory headroom and choose model/context limits for your actual workload.
 
 ## Qwen Code and Hermes Agent previews
 
-Install the native CLI on the computer that runs the session. Set
-`HGS_PROVIDER_PREVIEW=qwen,hermes` in the environment of that computer's
-`hgs` process, or use one name to enable just that provider. Both previews
-are off by default. This switch controls account discovery and new tracked
+Open **Accounts → Add agent account** to install the native CLI on the
+computer that runs the session. Enable either preview in **Settings → Agents**
+on that computer or run `hgs preview qwen on` or `hgs preview hermes on` in
+a local terminal outside an agent session. Use `off` or `status` for the
+same provider to disable it or read the current setting. Previews default
+to off. Before an explicit choice, `HGS_PROVIDER_PREVIEW=qwen,hermes`
+in the environment of that computer's `hgs` process still opts in to both
+agents. A single name enables only that agent. A saved choice takes precedence
+over the environment for that provider.
+
+This switch controls account discovery and new tracked
 sessions. Turning it off leaves saved sessions available for inspection,
 stopping and exact CLI restore. The switch is required for a new launch
 through Zerus even with `HGS_TRACKING=0`. Use the native CLI directly for

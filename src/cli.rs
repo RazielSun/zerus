@@ -222,7 +222,7 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
        hgs [@host] account start native-opencode   start the shared OpenCode service if none runs; inspection never starts it
        hgs [@host] account favorite native-opencode --model PROVIDER/MODEL --favorite on|off --request-id UUID   star an OpenCode model on that computer
        hgs [@host] account models native-opencode [--location DIR]   every OpenCode model of that computer and folder as JSON; never starts OpenCode
-       hgs [@host] account install codex|claude|kimi|dsh   install an agent in this terminal
+       hgs [@host] account install codex|claude|kimi|dsh|qwen|hermes|agy|opencode   install an agent in this terminal
        hgs [@host] account inspect --session SESSION [--refresh]
        hgs [@host] account inspect --usage-key zai [--refresh]   the plan's limits of the saved usage key
        hgs account copy ID --from MACHINE --to MACHINE --as NEW_ID [--label NAME]
@@ -312,6 +312,7 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
        Mobile task edit ABI: task-admitted-edit-v1
        hgs [@host] team preview on|off|status | catalog | template | create | list | waiting | status | inbox | queue | cards | journal | current | admit | route | accept | return | reassign | hold | release | cancel | reply | ask | pause-member | resume-member | stop-member | archive-member   Agent Teams (preview; JSON on stdin)
        hgs preview agy on|off|status [--json]   per-computer Google Antigravity preview switch
+       hgs preview qwen|hermes on|off|status [--json]   per-computer agent preview switches
        hgs clip                       PNG from this box's clipboard to stdout (rc 1: no image)
        hgs paste <session> <pane> [client]   the tmux C-v binding; not for hand use
   cmd      claude | codex | kimi | qwen | hermes (know --resume) | opencode (native API) | sh (login shell) | any command
@@ -4397,7 +4398,7 @@ fn launch(
     }
     let (directory, project) = resolve_project(config, command, &options)?;
     let command_name = basename(command);
-    let provider_enabled = crate::accounts::enabled(&command_name);
+    let provider_enabled = crate::accounts::enabled(&command_name, &config.state);
     if !provider_enabled && (options.new_only || options.fresh || options.account.is_some())
     {
         return Err(Error::new(1, "Enable this provider's preview on the owning computer first."));

@@ -247,7 +247,6 @@
 }
 
   .acct-agents-row { align-items: start; }
-  .acct-agents { display: flex; flex-direction: column; gap: 4px; }
   .acct-agent { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: var(--z-radius-md); border: 1px solid var(--z-color-border); text-align: left; font-size: var(--fs-sm); }
   .acct-agent svg { color: var(--agent); flex: none; }
   .acct-agent .muted { font-size: var(--fs-xs); }
