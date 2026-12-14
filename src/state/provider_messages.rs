@@ -29,7 +29,7 @@ fn transcript(record: &Value) -> Option<(&str, &str, PathBuf)> {
                 .is_some_and(|v| v.to_string_lossy().contains(id));
         return (path.is_absolute() && matches_id && path.is_file()).then_some((agent, id, path));
     }
-    if !["codex", "claude"].contains(&agent) {
+    if !["codex", "claude", "qwen", "hermes"].contains(&agent) {
         return None;
     }
     let path = PathBuf::from(string(record, "transcript"));
@@ -74,7 +74,7 @@ fn line_messages(agent: &str, id: &str, line: &[u8]) -> Vec<Value> {
     let Ok(event) = serde_json::from_slice::<Value>(line) else {
         return vec![];
     };
-    if agent == "claude" && !string(&event, "sessionId").is_empty() && event["sessionId"] != id {
+    if matches!(agent, "claude" | "qwen" | "hermes") && !string(&event, "sessionId").is_empty() && event["sessionId"] != id {
         return vec![];
     }
     let mut messages = Vec::new();

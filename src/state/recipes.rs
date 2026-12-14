@@ -22,6 +22,14 @@ pub(super) fn argv(record: &Value) -> Result<Vec<String>> {
 }
 
 pub(super) fn resume_argv(agent: &str, argv: &[String], sid: &str) -> Result<Vec<String>> {
+    // A Hermes resume names Hermes's own session id.
+    let native;
+    let sid = if agent == super::hermes::AGENT && sid != "-" {
+        native = super::hermes::native_id(sid).ok_or_else(|| format!("hgs knows no Hermes session for conversation {sid}"))?;
+        native.as_str()
+    } else {
+        sid
+    };
     let value_flags: &[&str] = match agent {
         "claude" => &[
             "--model",
@@ -75,6 +83,22 @@ pub(super) fn resume_argv(agent: &str, argv: &[String], sid: &str) -> Result<Vec
             "--agent",
             "--project",
         ],
+        // Qwen Code 0.27.4's options that a resume keeps.
+        "qwen" => &[
+            "-m",
+            "--model",
+            "--approval-mode",
+            "--auth-type",
+            "--openai-base-url",
+            "--extensions",
+            "-e",
+            "--include-directories",
+            "--allowed-mcp-server-names",
+            "--allowed-tools",
+            "--exclude-tools",
+        ],
+        // Hermes Agent 0.23.2's options that a resume keeps.
+        "hermes" => &["-m", "--model", "--provider", "-t", "--toolsets"],
         _ => return Err(format!("unsupported agent: {agent}")),
     };
     let multi_flags: &[&str] = match agent {
@@ -119,6 +143,8 @@ pub(super) fn resume_argv(agent: &str, argv: &[String], sid: &str) -> Result<Vec
             "--remote-control",
             "--remote-agent",
         ],
+        "qwen" => &["-y", "--yolo", "--sandbox", "-s", "--debug", "-d", "--chat-recording"],
+        "hermes" => &["--yolo", "--cli", "--tui", "--native"],
         _ => &[],
     };
     argv.first().ok_or("saved agent executable is missing")?;
@@ -127,7 +153,7 @@ pub(super) fn resume_argv(agent: &str, argv: &[String], sid: &str) -> Result<Vec
     result.extend([
         match agent {
             "codex" => "resume",
-            "claude" | "agy" => "--resume",
+            "claude" | "qwen" | "hermes" | "agy" => "--resume",
             _ => "--session",
         }
         .into(),
@@ -241,6 +267,9 @@ pub(super) fn verify_history(record: &Value, allow_error: bool) -> Result<()> {
     if !allow_error && !string(record, "error").is_empty() {
         return Err(format!("{name}: {}", string(record, "error")));
     }
+    if string(record, "agent") == "hermes" && super::hermes::native_id(conversation).is_none() {
+        return Err(format!("{name}: Hermes session identity is unavailable"));
+    }
     if string(record, "agent") == "kimi" {
         let mut command = Command::new("kimi");
         command.args(["session", "list", "--all", "--json"]);
@@ -278,7 +307,7 @@ pub(super) fn verify_history(record: &Value, allow_error: bool) -> Result<()> {
 /// session_action reuses this same code, never a second rule.
 pub(super) fn conversation_persisted(record: &Value) -> bool {
     let agent = string(record, "agent");
-    if matches!(agent, "claude" | "codex") {
+    if matches!(agent, "claude" | "codex" | "qwen" | "hermes") {
         !string(record, "conversation_id").is_empty() && transcript_saved(record)
     } else if agent == "agy" {
         let cid = string(record, "conversation_id");

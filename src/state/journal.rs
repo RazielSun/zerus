@@ -2069,7 +2069,7 @@ pub(super) fn update_activity_at(record: &mut Value, event: &Value, timestamp: f
         // as a usage limit; Claude sends no SubagentStop after it. The child is
         // settled as an error, which never keeps its parent working. Any newer
         // event of the same child but its Start resumes it as usual.
-        let failed = kind == "StopFailure" && string(record, "agent") == "claude";
+        let failed = kind == "StopFailure" && matches!(string(record, "agent"), "claude" | "qwen");
         info["state"] = json!(if !revives {
             string(info, "state")
         } else if failed || ["SubagentStop", "SessionEnd", "Stop"].contains(&kind) {
@@ -2250,13 +2250,10 @@ pub(super) fn update_activity_at(record: &mut Value, event: &Value, timestamp: f
                 json!({"name": tool, "detail": detail(event), "started": timestamp}),
             );
             record["activity"] = json!("busy");
-            record["phase"] = json!(if [
-                "AskUserQuestion",
-                "request_user_input",
-                "AskUser",
-                "ask_question",
-            ]
-            .contains(&tool.as_str())
+            record["phase"] = json!(if ["AskUserQuestion", "request_user_input", "AskUser"]
+                .contains(&tool.as_str())
+                || (string(record, "agent") == "qwen" && tool == "ask_user_question")
+                    || (string(record, "agent") == "agy" && tool == "ask_question")
             {
                 "input"
             } else {

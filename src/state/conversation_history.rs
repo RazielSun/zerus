@@ -541,7 +541,7 @@ fn paths(record: &Value) -> Result<Vec<PathBuf>> {
         return Ok(vec![]);
     }
     let path = PathBuf::from(string(record, "transcript"));
-    if !["codex", "claude"].contains(&string(record, "agent"))
+    if !["codex", "claude", "qwen", "hermes"].contains(&string(record, "agent"))
         || uuid::Uuid::parse_str(id).is_err()
         || !path.is_absolute()
         || !path

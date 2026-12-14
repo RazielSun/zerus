@@ -27,6 +27,86 @@ fn codex_supports_no_daemon(executable: &str) -> Result<bool> {
     Ok(agent_help(executable)?.split_whitespace().any(|word| word == "--no-daemon"))
 }
 
+/// Qwen Code's default "virtualized history" draws the whole screen on every frame and turns on mouse tracking.
+/// In a Zerus terminal a wheel scroll then moved both views, and a frame that
+/// came out a few rows taller than the pane scrolled it each time: the whole
+/// terminal shook. Its sessions start with Qwen Code's own scrollback
+/// rendering instead, as a default in `QWEN_CODE_SYSTEM_DEFAULTS_PATH`, which
+/// the user's own settings still override. A path the user set is kept.
+///
+/// Qwen Code starts a subagent without asking (its agent
+/// tool is allowed by default). The defaults add a bare `Agent` ask rule, which
+/// matches every launch whatever its description or type; Qwen Code unions ask
+/// rules across settings files, and YOLO still runs without asking.
+fn qwen_defaults() -> Result<()> {
+    // Qwen also derives its defaults path from the system settings path.
+    if nonempty_env("QWEN_CODE_SYSTEM_DEFAULTS_PATH").is_some()
+        || nonempty_env("QWEN_CODE_SYSTEM_SETTINGS_PATH").is_some()
+    {
+        return Ok(());
+    }
+    // Keep administrator defaults in their original location. A malformed
+    // or inaccessible document must never cause a policy override.
+    let system = if cfg!(windows) {
+        PathBuf::from(r"C:\ProgramData\qwen-code\system-defaults.json")
+    } else if cfg!(target_os = "macos") {
+        PathBuf::from("/Library/Application Support/QwenCode/system-defaults.json")
+    } else {
+        PathBuf::from("/etc/qwen-code/system-defaults.json")
+    };
+    if system.try_exists().unwrap_or(true) {
+        return Ok(());
+    }
+    let mut defaults = json!({});
+    qwen_default_settings(&mut defaults);
+    let path = absolute_root()?.join("qwen-defaults.json");
+    let wanted = format!("{defaults}\n");
+    if hook_health::read_bounded(&path, 8192)?.as_deref() != Some(wanted.as_bytes()) {
+        atomic(&path, &wanted)?;
+    }
+    std::env::set_var("QWEN_CODE_SYSTEM_DEFAULTS_PATH", &path);
+    Ok(())
+}
+
+/// The settings Zerus adds to Qwen Code's defaults, keeping the administrator's.
+fn qwen_default_settings(defaults: &mut Value) {
+    if !defaults["ui"].is_object() {
+        defaults["ui"] = json!({});
+    }
+    if defaults["ui"].get("useTerminalBuffer").is_none() {
+        defaults["ui"]["useTerminalBuffer"] = json!(false);
+    }
+    if !defaults["permissions"].is_object() {
+        defaults["permissions"] = json!({});
+    }
+    if !defaults["permissions"]["ask"].is_array() {
+        defaults["permissions"]["ask"] = json!([]);
+    }
+    let ask = defaults["permissions"]["ask"].as_array_mut().expect("ask is an array");
+    if !ask.iter().any(|rule| rule == "Agent") {
+        ask.push(json!("Agent"));
+    }
+}
+
+#[cfg(test)]
+mod qwen_default_tests {
+    use super::*;
+
+    #[test]
+    fn qwen_defaults_ask_before_every_subagent_and_keep_the_administrators_rules() {
+        let mut empty = json!({});
+        qwen_default_settings(&mut empty);
+        assert_eq!(empty, json!({"ui": {"useTerminalBuffer": false}, "permissions": {"ask": ["Agent"]}}));
+        let mut admin = json!({"ui": {"useTerminalBuffer": true}, "permissions": {"ask": ["Bash(rm *)"], "deny": ["WebFetch"]}});
+        qwen_default_settings(&mut admin);
+        assert_eq!(admin["ui"]["useTerminalBuffer"], true);
+        assert_eq!(admin["permissions"]["ask"], json!(["Bash(rm *)", "Agent"]));
+        assert_eq!(admin["permissions"]["deny"], json!(["WebFetch"]));
+        qwen_default_settings(&mut admin);
+        assert_eq!(admin["permissions"]["ask"], json!(["Bash(rm *)", "Agent"]), "added once");
+    }
+}
+
 pub(super) fn agent_help(executable: &str) -> Result<String> {
     use std::process::Stdio;
     // Probe capabilities without starting a conversation or inheriting a hook identity.
@@ -76,6 +156,9 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
     }
     let mut name = required_env("HGS_SESSION")?;
     let agent = required_env("HGS_AGENT")?;
+    if !crate::accounts::enabled(&agent) && nonempty_env("HGS_EXPECTED_ID").is_none() {
+        return Err("Enable the provider preview on this computer first.".into());
+    }
     let allocation=launch_identity::Allocation::take()?;
     let creation_config = if creation.is_some() {
         let config = crate::config::Config::load().map_err(|error| error.message)?;
@@ -140,7 +223,7 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
         std::env::remove_var(key);
     }
     let codex_no_daemon = agent == "codex" && codex_daemon_flag(&base[0])?;
-    for key in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME"] {
+    for key in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "QWEN_HOME", "HERMES_HOME"] {
         if nonempty_env(key).is_none() {
             std::env::remove_var(key);
         }
@@ -185,6 +268,9 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
     }
     if !experimental {
         crate::accounts::prepare_mcp_servers(&agent).map_err(|e| e.message)?;
+    }
+    if agent == "qwen" {
+        qwen_defaults()?;
     }
     // A PowerShell interpreter is not an agent version witness. Keep the
     // project script's unknown-version behavior, as for Unix launchers; it is
@@ -600,6 +686,10 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
         for argv in [&mut base, &mut first] {
             crate::accounts::apply_permissions(&agent, &permission_mode, argv);
         }
+    }
+    // A fresh Hermes start names its session for its hooks.
+    if agent == hermes::AGENT {
+        hermes::name_session(&mut base, &session_id, &token);
     }
     // Claude Code reports its context window only to a status line command.
     // The saved base stays as launched; resume adds the settings again.
@@ -1285,6 +1375,9 @@ fn session_spec(
             nonempty_env("HGS_CLIENT").unwrap_or_else(|| "local".into()),
         ),
     ]);
+    if replaces.is_some() && crate::accounts::preview(string(record, "agent")) {
+        environment.insert("HGS_PROVIDER_PREVIEW", string(record, "agent").to_owned());
+    }
     if let Some(key) = optional_home_var(string(record, "agent"))? {
         environment.insert(key, string(record, "agent_home").to_owned());
     }
@@ -1777,6 +1870,9 @@ pub(super) fn fresh(args: &[String], dry: bool) -> Result<i32> {
     refuse_unsettled_clear(record)?;
     if !AGENTS.contains(&string(record, "agent")) {
         return Err(format!("{name}: only Claude, Codex and Kimi sessions can start fresh"));
+    }
+    if !crate::accounts::enabled(string(record, "agent")) {
+        return Err("Enable the provider preview on this computer before starting fresh.".into());
     }
     let argv = recipes::fresh_argv(string(record, "agent"), &recipes::argv(record)?)?;
     let run_id = uuid::Uuid::new_v4().to_string();

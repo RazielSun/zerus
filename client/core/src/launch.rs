@@ -86,7 +86,7 @@ pub const LAUNCH_ANYWAY: &str = "Launch anyway";
 
 /// The agents New session offers, in Qt's order; a session's own agent
 /// joins them.
-pub const AGENTS: [&str; 6] = ["codex", "claude", "kimi", "agy", "dsh", "opencode"];
+pub const AGENTS: [&str; 8] = ["codex", "claude", "kimi", "qwen", "hermes", "agy", "dsh", "opencode"];
 
 pub const ANTIGRAVITY_RETIRED: &str =
     crate::source!("Legacy Antigravity sessions are read-only.");

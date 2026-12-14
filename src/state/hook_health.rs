@@ -11,7 +11,7 @@ const CONFIG_MAX: usize = 1024 * 1024;
 const REQUEST_MAX: usize = 4096;
 const UNKNOWN: &str = "Native policy, trust and the configuration loaded by a running agent are not verified by this file inspection.";
 
-pub(super) fn read_bounded(path: &Path, maximum: usize) -> Result<Option<Vec<u8>>> {
+pub(crate) fn read_bounded(path: &Path, maximum: usize) -> Result<Option<Vec<u8>>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if !metadata.is_file() => {
             return Err("Hook evidence is not a regular file".into())
@@ -51,7 +51,7 @@ fn config_file(directory: &Path, provider: &str) -> Result<PathBuf> {
         return Ok(base.join("config").join("hooks.json"));
     }
     Ok(directory.join(match provider {
-        "claude" => "settings.json",
+        "claude" | "qwen" => "settings.json",
         "codex" => "hooks.json",
         "kimi" => "config.toml",
         _ => return Err("This provider uses a native API, not tracking hook configuration".into()),

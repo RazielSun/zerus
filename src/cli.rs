@@ -311,9 +311,9 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
        hgs preview agy on|off|status [--json]   per-computer Google Antigravity preview switch
        hgs clip                       PNG from this box's clipboard to stdout (rc 1: no image)
        hgs paste <session> <pane> [client]   the tmux C-v binding; not for hand use
-  cmd      claude | codex | kimi (know --resume) | opencode (native API) | sh (login shell) | any command
+  cmd      claude | codex | kimi | qwen | hermes (know --resume) | opencode (native API) | sh (login shell) | any command
   project  name from ~/.config/hgs/projects, a path, or omitted = current dir
-  -c       resume the dir's last conversation (claude/kimi -c, codex resume --last)
+  -c       resume the dir's last conversation (claude/kimi/qwen -c, codex resume --last)
   -c ID    resume this exact conversation UUID; --resume=ID is also accepted
   -n tag   separate session <cmd>/<project>/<tag>
   --account ID   use a named native agent profile for this session
@@ -2214,7 +2214,7 @@ fn bound_terminal(session: &str) -> Result<Option<(String, String)>> {
 /// Commands that start a session, one list for the hosted forwarding refusal,
 /// the claimed-parent gate (`fork` takes no `--parent`) and the forwarded
 /// parent link; with `--parent` a launch names its parent.
-const LAUNCH_COMMANDS: &[&str] = &["claude", "codex", "kimi", "agy", "dsh", "opencode", "fork"];
+const LAUNCH_COMMANDS: &[&str] = &["claude", "codex", "kimi", "qwen", "hermes", "agy", "dsh", "opencode", "fork"];
 
 /// Why forwarding `command` to another computer is refused for a resident
 /// DeepSeek host's tool call (`HGS_AGENT=dsh`) without its hosted proof, or
@@ -2945,7 +2945,7 @@ fn remote_via(
             "path-info" => vec![("hgs [@host] path-info --path", false)],
             "watch" => vec![(zerus_watch_protocol::HELP_MARKER, false)],
             "guide" => vec![("hgs [@host] guide", false)],
-            "claude" | "codex" | "kimi" | "agy" | "dsh" | "opencode" if args.iter().take_while(|s| s.as_str() != "--").any(|s| s == "--parent") => vec![("claimed-parent-v1", true)],
+            "claude" | "codex" | "kimi" | "qwen" | "hermes" | "agy" | "dsh" | "opencode" if args.iter().take_while(|s| s.as_str() != "--").any(|s| s == "--parent") => vec![("claimed-parent-v1", true)],
             _ => vec![],
         };
         if let Some(selected) = selector_markers(command, &args)? {
@@ -4373,13 +4373,18 @@ fn launch(
     }
     let (directory, project) = resolve_project(config, command, &options)?;
     let command_name = basename(command);
+    let provider_enabled = crate::accounts::enabled(&command_name);
+    if !provider_enabled && (options.new_only || options.fresh || options.account.is_some())
+    {
+        return Err(Error::new(1, "Enable this provider's preview on the owning computer first."));
+    }
     if options.require_creation
-        && (!options.new_only || !matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "agy"))
+        && (!options.new_only || !matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "qwen" | "hermes" | "agy"))
     {
         return Err(Error::new(1, state::launch_identity::WRITER_CLOSED));
     }
-    if state::parent_link::claimed_launch() && !matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "agy" | "dsh" | "opencode") {
-        return Err(Error::new(1, "--parent is available for Claude, Codex, Kimi, Antigravity, DeepSeek and OpenCode launches"));
+    if state::parent_link::claimed_launch() && !matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "qwen" | "hermes" | "agy" | "dsh" | "opencode") {
+        return Err(Error::new(1, "--parent is available for Claude, Codex, Kimi, Qwen Code, Hermes, Antigravity, DeepSeek and OpenCode launches"));
     }
     if command_name=="opencode" {
         if options.account.as_deref().is_some_and(|id|id!="native-opencode") {return Err(Error::new(1,"Choose native-opencode; separate OpenCode profiles are not supported"));}
@@ -4455,10 +4460,10 @@ fn launch(
         Vec::new()
     };
     let requested_session = if let Some(id) = &options.resume_id {
-        if !matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "agy") {
+        if !matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "qwen" | "hermes" | "agy") {
             return Err(Error::new(
                 1,
-                "resuming a conversation ID requires claude, codex, kimi or agy",
+                "resuming a conversation ID requires claude, codex, kimi, qwen, hermes or agy",
             ));
         }
         if options.tag.is_empty() {
@@ -4487,7 +4492,7 @@ fn launch(
             }
         )
     });
-    let tracked = matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "agy")
+    let tracked = matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "qwen" | "hermes" | "agy")
         && env::var("HGS_TRACKING").as_deref() != Ok("0");
     let terminal_exists = session_exists(&session);
     let creation = if options.new_only
@@ -4543,6 +4548,13 @@ fn launch(
             ),
         ));
     }
+    // Only attach and exact saved restore remain available with a preview
+    // disabled. A raw native ID must not create another session this way.
+    if !provider_enabled && !existing && !requested_saved
+        && (options.resume_id.is_some() || !binding_exists(config, &session)?)
+    {
+        return Err(Error::new(1, "Enable this provider's preview on the owning computer first."));
+    }
     // Attaching/restoring a named session keeps its saved account binding.
     if !experimental
         && !explicit_account
@@ -4558,10 +4570,13 @@ fn launch(
     #[cfg(unix)]
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
     let (mut base, mut resume): (Vec<String>, Vec<String>) = match command_name.as_str() {
-        "claude" | "kimi" | "agy" => (
+        "claude" | "kimi" | "qwen" | "agy" => (
             vec![command_name.clone()],
             vec![command_name.clone(), "-c".into()],
         ),
+        // Hermes's `-c` continues its newest session anywhere,
+        // not this folder's; a resume names the exact session instead.
+        "hermes" => (vec!["hermes".into()], Vec::new()),
         "codex" => (
             vec!["codex".into()],
             vec!["codex".into(), "resume".into(), "--last".into()],
@@ -4594,12 +4609,18 @@ fn launch(
         base.extend([
             match command_name.as_str() {
                 "codex" => "resume",
-                "claude" | "agy" => "--resume",
+                "claude" | "agy" | "qwen" | "hermes" => "--resume",
                 "kimi" => "--session",
                 _ => unreachable!(),
             }
             .into(),
-            id.clone(),
+            if command_name == "hermes" {
+                state::hermes_native_id(id).ok_or_else(|| {
+                    Error::new(1, format!("hgs knows no Hermes session for conversation {id}"))
+                })?
+            } else {
+                id.clone()
+            },
         ]);
     }
     let mut auto = options.resume && !options.fresh && options.resume_id.is_none();
@@ -4623,7 +4644,7 @@ fn launch(
     if !options.extra.is_empty() {
         match command_name.as_str() {
             "codex" => auto = false,
-            "claude"
+            "claude" | "qwen"
                 if options
                     .extra
                     .iter()
@@ -4662,7 +4683,7 @@ fn launch(
         && !auto
         && options.resume_id.is_none()
         && (creation.is_some() || options.fresh || !binding_exists(config, &session)?)
-        && ["codex", "claude", "kimi", "agy"].contains(&command_name.as_str()) {
+        && ["codex", "claude", "kimi", "qwen", "agy"].contains(&command_name.as_str()) {
         crate::accounts::apply_model_defaults(config, options.account.as_deref().unwrap_or(""), &command_name, &mut base)?;
     }
     if options.remote_control {
@@ -4745,6 +4766,10 @@ fn launch(
         } else {
             Ok(rc)
         };
+    }
+    // The saved binding may have disappeared while preparing the launch.
+    if !provider_enabled {
+        return Err(Error::new(1, "Enable this provider's preview on the owning computer first."));
     }
     if experimental && !tracked {
         return Err(Error::new(
@@ -4857,6 +4882,9 @@ fn launch(
             ),
             "HGS_TRACKING=1".into(),
         ]);
+        if crate::accounts::preview(&command_name) {
+            spec.env.push(format!("HGS_PROVIDER_PREVIEW={command_name}"));
+        }
         let allocation = allocation.as_ref().expect("tracked launch allocation");
         if options.new_only {
             if let Some(project) = switch_project {
@@ -4868,7 +4896,7 @@ fn launch(
             |helper| helper.environment(allocation),
         );
         spec.env.extend(handoff.into_iter().map(|(key, value)| format!("{key}={value}")));
-        for key in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME"] {
+        for key in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "QWEN_HOME", "HERMES_HOME"] {
             spec.env
                 .push(format!("{key}={}", env::var(key).unwrap_or_default()));
         }
@@ -5290,7 +5318,7 @@ mod tests {
             "history-projection", "processes", "terminal", "session-action", "interrupt",
             "clear-context", "compact-context", "answer", "effort", "settings", "recovery",
             "read", "notifications", "voice", "schedules", "attachment", "file-read",
-            "claude", "codex", "kimi", "sh", "resume", "pause", "fork", "reference",
+            "claude", "codex", "kimi", "qwen", "hermes", "sh", "resume", "pause", "fork", "reference",
             "archive", "terminate", "dirs", "worktrees", "git-status", "__state", "__host",
             "repository-git-worker", "Repository", "repository-extra", ""] {
             assert!(needs_local_sessions(command), "{command}");
