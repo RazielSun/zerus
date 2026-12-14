@@ -25,7 +25,10 @@
   .nt-templates legend > .btn { margin-left: auto; flex: none; }
   .nt-start { margin: 0; padding: 0; border: 0; min-width: 0; }
   .nt-start legend { padding: 0; margin-bottom: 12px; font-weight: 600; }
-  .nt-start .check { align-items: flex-start; }
+  .nt-start-options { display: flex; gap: 6px; flex-wrap: wrap; }
+  .nt-start .check { display: flex; align-items: flex-start; flex: 1 1 200px; gap: 6px; padding: 8px; border-radius: var(--z-radius-md); background: var(--z-color-tile); }
+  .nt-start .check:has(:checked) { color: var(--z-color-accent); background: var(--z-color-accent-bg); }
+  .nt-start .check:focus-within { outline: 1px solid var(--z-color-focus); }
   .nt-start .check input { flex: none; margin-top: 2px; }
   .nt-permissions { margin: 10px 0 0; padding: 0; border: 0; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
   .nt-permissions legend { margin-bottom: 4px; padding: 0; font-weight: 600; }

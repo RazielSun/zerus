@@ -165,7 +165,7 @@ impl Evidence {
         self.check(db, team, node, generation)?;
         if node.decided_by == Some(Decider::Lead)
             && node.implementer.as_ref() == Some(&team.lead)
-            && !zerus_team_plan::ready::lead_work(team, node)
+            && !store::phase_controls::lead_work(db, team, node)?
         {
             return Err(invalid("Lead self-acceptance is no longer authorized."));
         }

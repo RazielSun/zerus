@@ -1,5 +1,4 @@
-/* Queue-board and compact member anatomy adapted from the fork's PNG design
-   references at ca4cc4481. M1 has one queue and no phase/mode/profile controls. */
+/* Shared team workspace and inspector. Cards carry status on their leading edge. */
 @layer components {
   .team-tab { container: team / inline-size; flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; font-size: var(--fs-sm); background: var(--z-color-pane); }
   .team-loading { padding: 18px; }
@@ -22,7 +21,25 @@
   .team-count { color: var(--z-color-text-2); font-size: var(--fs-xs); white-space: nowrap; }
   .team-chips, .team-bar-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
   .team-bar-actions { margin-left: auto; }
-  .team-bar-compact .team-bar-actions { flex-basis: 100%; justify-content: flex-end; }
+  .team-overview { min-height: 0; max-height: 45%; flex: none; overflow: auto; }
+  .team-overview .team-bar { min-height: 36px; gap: 4px 8px; padding: 5px 10px; }
+  .team-chip { display: inline-flex; gap: 4px; align-items: center; color: var(--z-color-muted); font-size: var(--fs-xs); }
+  .team-overview .team-drawer-buttons { gap: 1px; }
+  .team-overview .team-drawer-buttons .btn, .team-overview .team-lead-contact > button { border-color: transparent; background: transparent; padding: 2px 6px; }
+  .team-overview .team-drawer-buttons .btn:hover, .team-overview .team-drawer-buttons [aria-expanded="true"], .team-overview .team-lead-contact > button:hover { color: var(--z-color-accent); background: var(--z-color-tile); }
+  .team-needs-count { font-variant-numeric: tabular-nums; color: var(--z-color-warn); }
+  .team-shortcuts { display: flex; padding: 3px 6px; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .team-manage summary { cursor: pointer; color: var(--z-color-muted); font-size: var(--fs-xs); padding: 3px; }
+  .team-manage[open] { flex-basis: 100%; }
+  .team-edit-buttons { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .team-overview .team-notice { margin: 4px 10px; }
+  .team-overview [data-team-lead-availability="live"] {
+    float: right; margin: 3px 10px; padding: 3px 0; background: transparent;
+    color: var(--z-color-muted); font-size: var(--fs-xs); border: 0;
+  }
+  .team-overview [data-team-lead-availability="live"] b { font-weight: 400; }
+  .team-overview .team-lead-contact:has(form) { flex-basis: 100%; }
+  .team-bar-compact .team-bar-actions { justify-content: flex-end; }
   .team-body { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; overflow: hidden; }
   .team-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
   .team-board-head, .team-section-head { display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 8px 12px; flex: none; }
@@ -33,28 +50,55 @@
      viewport fills the height left between the mode bar and page controls. */
   .team-canvas-board { overflow: hidden; padding-bottom: 0; }
   .team-board { height: 100%; min-height: 0; overflow: auto; }
-  .team-board-columns { display: flex; gap: 8px; align-items: stretch; min-height: 100%; min-width: 100%; width: max-content; padding: 2px 0; }
-  .team-column { flex: 1 0 200px; width: 200px; min-width: 200px; display: flex; flex-direction: column; padding: 8px; border: 1px solid var(--z-color-card-border); border-radius: var(--z-radius-lg); background: color-mix(in srgb, var(--z-color-surface) 35%, var(--z-color-pane)); }
-  .team-column[data-group="review"] { border-color: color-mix(in srgb, var(--z-color-violet) 50%, var(--z-color-card-border)); }
-  .team-column[data-group="test"] { border-color: color-mix(in srgb, var(--z-color-info) 50%, var(--z-color-card-border)); }
-  .team-column h3 { display: flex; align-items: center; gap: 6px; padding: 2px 3px 9px; text-transform: uppercase; font-size: var(--fs-xs); font-weight: 500; color: var(--z-color-muted); }
-  .team-column h3 .count { margin-left: auto; background: transparent; font-size: inherit; font-weight: 500; }
+  .team-mode-tabs, .team-board-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; min-width: 0; }
+  .team-board-head { gap: 5px; padding: 5px 10px; }
+  .team-mode-tabs .btn, .team-board-tools .btn { border-color: transparent; background: transparent; color: var(--z-color-muted); padding: 3px 8px; }
+  .team-mode-tabs .btn:hover, .team-board-tools .btn:hover { color: var(--z-color-text); background: var(--z-color-tile); }
+  .team-mode-tabs [aria-pressed=true], .team-board-tools [aria-pressed=true] { color: var(--z-color-accent); background: color-mix(in srgb, var(--z-color-accent) 12%, transparent); }
+  .team-board-tools { position: sticky; left: 0; gap: 4px; padding: 2px 1px 6px; }
+  .team-board-tools label { display: inline-flex; gap: 6px; align-items: center; padding: 4px 7px; color: var(--z-color-muted); background: var(--z-color-tile); border-radius: var(--z-radius-md); }
+  .team-board-tools label:focus-within { outline: 1px solid var(--z-color-focus); }
+  .team-board-tools input { border: 0; background: transparent; color: var(--z-color-text); font: inherit; outline: none; width: 130px; }
+  .team-board-phase { font-size: var(--fs-sm); margin: 8px 0; }
+  .team-board-columns { display: flex; gap: 9px; align-items: stretch; min-width: 100%; width: max-content; padding: 2px; }
+  .team-column { flex: 1 0 174px; width: 174px; min-width: 0; max-width: 320px; display: flex; flex-direction: column; }
+  .team-column h3 { display: flex; align-items: center; gap: 6px; padding: 4px 2px 7px; margin: 0; font-size: var(--fs-sm); font-weight: 550; color: var(--z-color-muted); }
+  .team-column h3 > span:first-of-type { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .team-column h3 .count { background: transparent; font-size: var(--fs-xs); font-weight: 500; color: var(--z-color-dim); }
   .team-column-cards { display: flex; flex-direction: column; gap: 6px; }
-  .team-column-empty { padding: 12px 0; text-align: center; font-size: var(--fs-xs); color: var(--z-color-dim); border: 1px dashed var(--z-color-border); border-radius: var(--z-radius-md); }
-  .team-task-card { display: flex; flex-direction: column; gap: 5px; width: 100%; min-width: 0; text-align: left; padding: 8px 9px; border: 1px solid var(--z-color-card-border); border-radius: var(--z-radius-lg); background: var(--z-color-card); color: var(--z-color-text); transition: background var(--z-motion-fast), border-color var(--z-motion-fast); }
+  .team-column-empty { padding: 7px 0; margin: 0; text-align: center; font-size: var(--fs-xs); color: var(--z-color-dim); border-top: 1px solid var(--z-color-divider); }
+  .team-task-card { display: flex; flex-direction: column; gap: 4px; width: 100%; min-width: 0; text-align: left; padding: 7px 8px; border: 0; border-inline-start: 3px solid var(--card-tone, var(--z-color-muted)); border-radius: 6px; background: var(--z-color-card); color: var(--z-color-text); transition: background var(--z-motion-fast); }
   .team-task-card:hover { background: var(--z-color-card-hover); }
-  .team-task-card.needs-decision, .team-task-card.is-held { border-color: var(--z-color-warn); }
-  .team-task-card.is-working { border-color: var(--z-color-accent-muted); }
-  .team-task-card.team-task-selected { outline: 2px solid var(--z-color-accent); outline-offset: -2px; }
-  :where(:root:not([data-pointer-focus])) .team-task-card:focus-visible { outline: 2px solid var(--z-color-focus); outline-offset: 1px; }
-  .team-task-heading { display: flex; gap: 6px; align-items: center; min-width: 0; }
-  .team-task-heading > svg { flex: none; color: var(--z-color-accent-muted); }
-  .team-task-ref { flex: none; font-variant-numeric: tabular-nums; font-size: var(--fs-xs); font-weight: 600; }
-  .team-task-title { min-width: 0; font-size: var(--fs-sm); font-weight: 600; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .team-task-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; font-size: var(--fs-xs); color: var(--z-color-muted); }
-  .team-task-round { white-space: nowrap; }
-  .team-task-worker { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-  .team-task-meta .role-badge { max-width: 50%; flex-shrink: 1; }
+  .team-task-card.team-task-selected { outline: 1px solid var(--z-color-accent); outline-offset: -1px; background: color-mix(in srgb, var(--z-color-accent) 13%, var(--z-color-card)); }
+  :where(:root:not([data-pointer-focus])) .team-task-card:focus-visible { outline: 2px solid var(--z-color-focus); outline-offset: 0; }
+  .team-task-heading { display: flex; gap: 5px; align-items: baseline; min-width: 0; width: 100%; }
+  .team-task-ref { flex: none; color: var(--z-color-muted); font-variant-numeric: tabular-nums; font-size: var(--fs-xs); font-weight: 500; }
+  .team-task-title { min-width: 0; font-size: var(--fs-sm); font-weight: 580; line-height: 1.28; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .team-task-meta { display: flex; align-items: center; gap: 5px; width: 100%; min-width: 0; font-size: var(--fs-xs); color: var(--z-color-muted); }
+  .team-task-meta:empty { display: none; }
+  .team-task-round, .team-task-decision, .team-task-worker, .team-parent-refs { min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+  .team-task-meta .role-badge { max-width: 58%; flex-shrink: 1; background: transparent; border: 0; padding: 0; font-weight: 500; }
+  .team-task-meta .role-badge svg { display: none; }
+  .team-task-meta .team-agent { order: -1; }
+  .team-parent-refs { display: inline-flex; gap: 3px; align-items: center; flex: none; }
+  .team-task-meta .team-task-worker { flex-shrink: 0; max-width: 34%; }
+  .team-task-round, .team-task-decision { margin-inline-start: auto; }
+  .team-task-card .team-stage-chip { padding: 0; background: transparent; border: 0; min-width: 0; }
+  .team-task-card .team-stage-chip > span { min-width: 0; overflow-wrap: anywhere; }
+  .team-task-card .team-task-stages { gap: 3px 7px; width: 100%; min-height: 0; }
+  .team-task-card .team-card-progress { width: 31px; }
+  .team-task-card .team-decision-chip { color: var(--z-color-warn); }
+  .team-related { background: transparent; border: 0; color: var(--z-color-accent); text-align: start; overflow-wrap: anywhere; cursor: pointer; }
+  .team-related:hover { text-decoration: underline; }
+  .team-diagnostics, .team-page-levels { padding: 5px 2px; }
+  .team-diagnostics h3, .team-page-levels h3 { font-size: var(--fs-sm); margin: 8px 0; }
+  .team-workload { border-bottom: 1px solid var(--z-color-divider); }
+  .team-workload summary, .team-page-levels summary { padding: 8px 0; cursor: pointer; overflow-wrap: anywhere; }
+  .team-workload summary span { color: var(--z-color-muted); margin-inline-start: 14px; }
+  .team-workload summary strong { color: var(--z-color-warn); margin-inline-start: 8px; }
+  .team-fact-row { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; width: 100%; text-align: left; padding: 8px; background: transparent; border: 0; color: inherit; cursor: pointer; overflow-wrap: anywhere; border-radius: var(--z-radius-sm); }
+  .team-fact-row b { flex: 1 1 160px; }
+  .team-fact-row:hover, .team-fact-row[aria-pressed="true"] { background: var(--z-color-tile); }
   .role-badge { --role: var(--role-dark, var(--z-color-muted)); display: inline-flex; align-items: center; gap: 4px; flex: none; max-width: 100%; padding: 1px 6px; border-radius: 12px; font-size: var(--fs-xs); font-weight: 600; color: var(--role); border: 1px solid color-mix(in srgb, var(--role) 50%, transparent); background: color-mix(in srgb, var(--role) 12%, transparent); }
   .role-badge > svg { flex: none; }
   .role-badge > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -81,14 +125,14 @@
 
   /* The reference's right-hand member panel: one compact header, one activity
      line, and only the queued stage assignments present on this bounded page. */
-  .team-inspector { flex: 0 0 clamp(290px, 28cqw, 390px); min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-left: 1px solid var(--z-color-divider); background: var(--z-color-pane); }
+  .team-inspector { flex: 0 0 clamp(268px, 23cqw, 338px); min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-left: 1px solid var(--z-color-divider); background: var(--z-color-pane); }
   .team-members { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 0 10px 12px; overflow-y: auto; }
   .team-members[hidden] { display: none; }
   .team-members-toggle, .team-members-close { display: none; }
   .team-members .team-section-head { padding-left: 2px; padding-right: 2px; margin-bottom: -8px; }
-  .team-member-card { --member-state: var(--z-color-muted); display: flex; align-items: flex-start; gap: 8px; min-width: 0; padding: 10px; border: 1px solid var(--z-color-card-border); border-radius: var(--z-radius-lg); background: var(--z-color-card); }
+  .team-member-card { --member-state: var(--z-color-muted); display: flex; align-items: flex-start; gap: 8px; min-width: 0; padding: 7px 8px; border: 0; border-radius: var(--z-radius-sm); background: var(--z-color-card); }
   .team-member-card > .team-agent { padding-top: 1px; }
-  .team-member-content { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; }
+  .team-member-content { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
   .team-member-card[data-state-color="info"] { --member-state: var(--z-color-info); }
   .team-member-card[data-state-color="warn"] { --member-state: var(--z-color-warn); border-color: color-mix(in srgb, var(--z-color-warn) 50%, var(--z-color-card-border)); }
   .team-member-card[data-state-color="danger"] { --member-state: var(--z-color-danger); }
@@ -134,10 +178,10 @@
   .team-lead-availability > [role="status"] { flex: 1 1 240px; overflow-wrap: anywhere; }
   .team-uncertain { flex-wrap: wrap; align-items: center; }
   .team-uncertain > span:first-of-type { flex: 1 1 240px; }
-  .team-toolbar { flex: none; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--z-color-divider); min-height: 38px; }
+  .team-toolbar { max-height: 32%; overflow: auto; flex: none; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--z-color-divider); min-height: 38px; }
   .team-note { color: var(--z-color-muted); font-size: var(--fs-xs); }
   .team-empty { min-height: 220px; border: 1px dashed var(--z-color-border); border-radius: var(--z-radius-lg); }
-  @container team (max-width: 760px) {
+  @container team (max-width: 960px) {
     .team-inspector { display: none; }
     .team-inspector-open { display: flex; position: absolute; top: 0; right: 0; bottom: 0; width: min(390px, 100%); z-index: 5; box-shadow: -8px 0 24px #0003; }
     .team-members-toggle, .team-members-close { display: inline-flex; }
@@ -146,7 +190,7 @@
   }
   @container team (max-width: 460px) {
     .team-progress { flex-basis: 80px; }
-    .team-chips { flex-basis: 100%; }
+    .team-chips { flex-basis: auto; }
   }
 }
 

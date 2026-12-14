@@ -96,11 +96,11 @@ it.each(["menu", "dialog"])("an external %s keeps Escape while the inspector is 
 });
 
 
-it("Close returns to the current card when a same-team refresh replaced its original trigger", async () => {
+it("Close returns to the same trigger after a same-team refresh", async () => {
   const { host, select, close, setView, quiet } = setup(650);
   const original = select(); await flush();
   setView(workspaceLayoutView()); await flush();
-  expect(original.isConnected).toBe(false);
+  expect(original.isConnected).toBe(true);
   const current = host.querySelector<HTMLButtonElement>('.team-task-card[data-node="1"]')!;
   close().click(); await flush();
   expect(document.activeElement).toBe(current); quiet();

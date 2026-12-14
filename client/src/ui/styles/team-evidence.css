@@ -3,7 +3,12 @@
 @layer components {
   .team-evidence { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--z-color-divider); min-width: 0; }
   .team-evidence > h4 { font-size: var(--fs-sm); margin: 0; }
-  .team-evidence-item { display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--z-color-divider); border-radius: var(--z-radius-sm); padding: 8px; min-width: 0; }
+  .team-evidence-item { display: flex; flex-direction: column; gap: 4px; padding: 4px 0; overflow-wrap: anywhere; min-width: 0; }
+  .team-evidence-item > .btn { align-self: flex-start; }
+  .team-recommended { color: var(--z-color-accent); font-size: var(--fs-xs); }
+  .waiting-decisions [data-decision], .team-drawer-actions [data-card-decision] {
+    max-width: 100%; height: auto; white-space: normal; overflow-wrap: anywhere; flex-wrap: wrap;
+  }
   .team-evidence-item > header, .team-evidence-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   .team-evidence-verdict { font-size: var(--fs-xs); font-weight: 600; color: var(--z-color-muted); }
   .team-evidence-verdict[data-pass="true"] { color: var(--z-color-status-ready); }

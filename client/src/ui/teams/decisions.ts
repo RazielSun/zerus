@@ -11,6 +11,7 @@ export interface WaitingDecision {
   decision: string;
   text: string;
   danger?: boolean;
+  recommended?: boolean;
 }
 
 /** Every card kind the store and the team service open on integrate/teams
@@ -23,7 +24,7 @@ export interface WaitingDecision {
 export const KNOWN_KINDS = [
   "note", "integration", "pipeline_acceptance", "launch_blocked", "launch_uncertain", "launch_capacity",
   "standing_confirmation", "team_actor_blocked", "report_waiting", "silent_lead", "late_session",
-  "rejected_merge", "phase_review", "phase_acceptance",
+  "implementation_choice", "task_review", "rejected_merge", "phase_review", "phase_acceptance",
 ] as const;
 
 /** The card's kind in words, keyed by the exact kind the store sends. A kind
@@ -35,6 +36,8 @@ export function isLeadNotice(kind: string): boolean {
 
 export function waitingKindLabel(item: Pick<WaitingItem, "kind">): string {
   switch (item.kind) {
+    case "implementation_choice": return tr("Implementation choice");
+    case "task_review": return tr("Task review");
     case "phase_review": return tr("Phase review");
     case "phase_acceptance": return tr("Phase acceptance");
     case "note": return tr("Note");
@@ -180,6 +183,8 @@ export function waitingKindSentence(item: CardCopy): string {
   const written = parameters.state === "valid" ? parameters.values.get("member") : undefined;
   const member = written !== undefined && !written.startsWith("@") ? written : undefined;
   switch (item.kind) {
+    case "implementation_choice": return tr("The team needs a choice for this task.");
+    case "task_review": return tr("Review the submitted result and accept it or ask for changes.");
     case "phase_review": return tr("A planned phase needs your approval or a rejection comment.");
     case "phase_acceptance": return tr("A completed planned phase waits for your acceptance.");
     case "note": return tr("A note that the lead, the service or you left for the person.");
@@ -210,6 +215,8 @@ export function waitingKindSentence(item: CardCopy): string {
  * the table gets a neutral icon of its own. */
 export function waitingKindIcon(kind: string): string {
   switch (kind) {
+    case "implementation_choice": return "list-todo";
+    case "task_review": return "git-pull-request-arrow";
     case "phase_review": return "layers";
     case "phase_acceptance": return "check-check";
     case "note": return "message-square";
@@ -245,7 +252,36 @@ const DECISION_WORDS: Record<string, { text: () => string; danger?: boolean }> =
  * a row without a list (an older hgs) takes acknowledged alone. A phase card's
  * acknowledgement only closes the reminder, and no later card repeats it for
  * the same draft (ops phase_review.rs), so it reads Hide card (zerus-63rru.197 C5). */
-export function waitingDecisions(item: Pick<WaitingItem, "kind" | "decisions" | "phase_reference">): WaitingDecision[] {
+type Offered = Pick<WaitingItem, "kind" | "decisions" | "phase_reference"> &
+  Partial<Pick<WaitingItem, "card" | "node" | "state" | "choice" | "created_ms">>;
+
+// The native projection verifies the full record. Never reinterpret an option
+// called "approve" or "retry" as a generic action if the projection is missing.
+export function openChoice(item: Offered) {
+  const c = item.choice, ids = item.decisions;
+  if (item.kind !== "implementation_choice" || item.state !== "open" || !c ||
+      c.card !== item.card || c.node !== item.node || item.created_ms !== c.opened_ms ||
+      !["manual", "waiting"].includes(c.state) || !ids || ids.length < 2 ||
+      new Set(ids).size !== ids.length || c.options.length !== ids.length ||
+      c.options.some((opt, i) => opt.id !== ids[i] || !opt.label.trim()) ||
+      (c.recommended != null && !ids.includes(c.recommended)) ||
+      (c.state === "waiting" && (!c.recommended || !c.deadline_ms))) return;
+  return c;
+}
+
+export function waitingDecisions(item: Offered): WaitingDecision[] {
+  if (item.kind === "implementation_choice") {
+    const c = openChoice(item);
+    return c?.options.map(o => ({ decision: o.id, text: o.label, recommended: c.recommended === o.id })) ?? [];
+  }
+  if (item.kind === "task_review") {
+    if (!item.node || item.state !== "open") return [];
+    return (item.decisions ?? []).flatMap<WaitingDecision>(id => {
+      if (id === "approve") return [{ decision: id, text: tr("Review and accept") }];
+      if (id === "reject") return [{ decision: id, text: tr("Request changes") }];
+      return [];
+    });
+  }
   return (item.decisions ?? ["acknowledged"]).flatMap((token) => {
     const words = Object.hasOwn(DECISION_WORDS, token) ? DECISION_WORDS[token] : undefined;
     const text = token === "acknowledged" && item.phase_reference ? tr("Hide card") : words?.text();

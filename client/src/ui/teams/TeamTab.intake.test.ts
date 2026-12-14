@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 import fromWriter from "./fixtures/task-intake.json";
+import { teamPlanPreferences } from "../../store/ui";
 import { teamView } from "./fixtures";
 import type { TeamView } from "../../store/teams";
 
@@ -73,6 +74,7 @@ function publish(stage: string) {
   return taskItem(raw);
 }
 beforeEach(() => {
+  teamPlanPreferences.update(teamView.bar.id, { mode: "board" });
   f.board.mockReset(); f.create.mockClear(); f.page.mockClear(); f.inspector.mockClear();
   tasks.follow("example-project"); f.setTeam(teamView); f.setAvailable(true);
   f.setList([{ ...teamView.bar, home: "example-machine" }]); f.setForm(form());

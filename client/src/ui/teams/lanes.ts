@@ -12,6 +12,7 @@ export interface LaneTask {
 export interface MemberLane {
   key: string;
   member: TeamMember | null;
+  pipeline?: string;
   tasks: LaneTask[];
 }
 
@@ -54,4 +55,19 @@ export function laneGroups(view: TeamView): MemberLane[] {
   lanes.push(unassigned);
   for (const lane of lanes) lane.tasks.sort(laneOrder);
   return lanes;
+}
+
+/** A reassignment changes the worker label, never the pipeline of the lane. */
+export function pipelineGroups(view: TeamView): MemberLane[] {
+  const groups = new Map<string, MemberLane>();
+  for (const group of view.groups) for (const card of group.cards) {
+    const id = card.pipeline;
+    if (!groups.has(id)) groups.set(id, {
+      key: "pipeline:" + id, member: null,
+      pipeline: view.routing_pipelines?.find(p => p.id === id)?.name || id, tasks: [],
+    });
+    groups.get(id)!.tasks.push(laneTask(card));
+  }
+  for (const lane of groups.values()) lane.tasks.sort(laneOrder);
+  return [...groups.values()].sort((a, b) => compare(a.key, b.key));
 }

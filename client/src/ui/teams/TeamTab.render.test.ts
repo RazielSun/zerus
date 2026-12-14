@@ -3,7 +3,7 @@
 // the bar and its counts, the member cards, the Board with the queue as its own
 // group, a card's stages (assignee and implementer apart), its decisions, the
 // next page and the empty queue. No store, no hgs.
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 import { TeamWorkspace } from "./TeamTab";
@@ -57,7 +57,11 @@ it("shows a stage's own worker apart from the task's implementer", () => {
   expect(stage?.getAttribute("title")).toContain("reviewer: m3, checks the work of m1");
 });
 
-it("a selected card shows its facts and decisions, sending by node", () => {
+it("a selected card shows its facts and decisions, sending by node", async () => {
+  const evidence = vi.spyOn(await import("../../store/teamEvidence"), "readTaskEvidence")
+    .mockImplementation(async (team, node) => ({ team, node, revision: teamView.revision, stages: [], more_stages: false,
+      report: { outcome: "ready", attempt: "00000000-0000-4000-8000-000000000022", text: "Ready", commit: "a".repeat(40),
+        generation: 1, member: "m1", notes: [], text_truncated: false } }));
   const { host, actions } = setup();
   (host.querySelector('[data-group="submitted"] .team-task-card') as HTMLButtonElement).click();
   const detail = host.querySelector("[data-team-detail]")?.textContent ?? "";
@@ -66,7 +70,11 @@ it("a selected card shows its facts and decisions, sending by node", () => {
   expect(detail).not.toContain("00000000-0000-4000-8000-000000000002");
   expect(host.querySelector("[data-team-detail] [data-task-ref]")?.getAttribute("title")).toContain("00000000-0000-4000-8000-000000000002");
   expect(detail).toContain("m1");
-  (host.querySelector('[data-task-action="accept"]') as HTMLButtonElement).click();
+  const accept = () => host.querySelector<HTMLButtonElement>('[data-task-action="accept"]')!;
+  expect(accept().disabled).toBe(true);
+  await vi.waitFor(() => expect(accept().disabled).toBe(false));
+  evidence.mockRestore();
+  accept().click();
   expect(actions.at(-1)).toEqual(["accept", { node: 2 }]);
 });
 

@@ -13,7 +13,7 @@ export interface DraftNode {
   deps: DraftDep[]; assignee: string | null; writes: string[]; estimate_minutes: number; kind: "task" | "check";
 }
 export interface DraftInput { title: string; barrier: boolean; nodes: DraftNode[] }
-export interface DraftRoute { role: string; pipeline: string }
+export interface DraftRoute { role: string; pipeline: string; lead_assignable?: boolean }
 export interface PhaseList {
   team: string; revision: number; rows: PhaseRecord[]; next: string | null;
   next_node: number; next_phase: number; drafts_available: boolean; approval_available?: boolean;

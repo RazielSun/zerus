@@ -5,9 +5,11 @@ export function PlanningStart(props: { planning: boolean; disabled: boolean; cha
   const name = createUniqueId();
   return <fieldset class="nt-section nt-start" disabled={props.disabled}>
     <legend>{tr("How to start")}</legend>
+    <div class="nt-start-options">
     <label class="check"><input type="radio" name={name} checked={!props.planning} onChange={() => props.change(false)} /> {tr("Start with a task queue")}</label>
     <label class="check"><input type="radio" name={name} checked={props.planning} onChange={() => props.change(true)} data-start-planning /> {tr("Plan a goal first")}</label>
-    <Show when={props.planning}><p class="nt-hint">{tr("Only the lead starts. Other members and the integration branch wait for your approval of the initial plan.")}</p></Show>
+    </div>
+    <Show when={props.planning} fallback={<p class="nt-hint">{tr("The team starts with its own lead session. Send project tasks from Tasks or add them on the board.")}</p>}><p class="nt-hint">{tr("Only the lead starts. Other members and the integration branch wait for your approval of the initial plan.")}</p></Show>
   </fieldset>;
 }
 

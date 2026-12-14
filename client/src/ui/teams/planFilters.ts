@@ -4,7 +4,7 @@ import type { PlanPreferences } from "../../store/teamPlan";
 import type { TeamCard } from "../../store/teams";
 
 export function planProblem(task: TeamCard): boolean {
-  return task.held || ["cancel_refused", "key_clear_refused", "pending"].includes(task.stop_outcome?.code ?? "");
+  return task.held || !!task.provider_policy_stopped || ["cancel_refused", "key_clear_refused", "pending"].includes(task.stop_outcome?.code ?? "");
 }
 
 export function planMatches(task: TeamCard, state: PlanPreferences): boolean {

@@ -13,7 +13,8 @@ import type { LandReceiptView, TaskEvidenceView } from "../../store/teamEvidence
 
 const port = vi.hoisted(() => vi.fn());
 vi.mock("../../store/teamEvidence", () => ({ readTaskEvidence: port }));
-const product = fixture as unknown as TaskEvidenceView;
+const legacy = fixture as unknown as TaskEvidenceView;
+const product: TaskEvidenceView = { ...legacy, report: { ...legacy.report!, outcome: "ready", attempt: "00000000-0000-4000-8000-000000000022" } };
 const settle = async () => { for (let n = 0; n < 10; n++) await Promise.resolve(); };
 let dispose: (() => void) | undefined;
 beforeAll(async () => {
@@ -45,6 +46,18 @@ function setup() {
   host.querySelector<HTMLButtonElement>('.team-task-card[data-node="1"]')!.click();
   return { host, view, setView, actions };
 }
+
+it.each(["blocked", "unresolved", "review_required"] as const)("refuses acceptance of %s work but allows Return", async outcome => {
+  port.mockResolvedValue({ ...legacy, report: { ...legacy.report!, outcome } });
+  const { host, actions } = setup();
+  await settle();
+  expect(host.querySelector("[data-report-outcome]")?.getAttribute("data-report-outcome")).toBe(outcome);
+  const accept = host.querySelector<HTMLButtonElement>('[data-task-action="accept"]')!;
+  expect(accept.disabled).toBe(true);
+  accept.click();
+  expect(actions).not.toHaveBeenCalled();
+  expect(host.querySelector<HTMLButtonElement>('[data-task-action="return"]')!.disabled).toBe(false);
+});
 
 it("shows translated evidence in the real inspector above unchanged Accept and Return", async () => {
   port.mockResolvedValue(product);
@@ -122,7 +135,7 @@ it("identifies retained evidence as updating while a newer decision revision is 
   expect(actions).toHaveBeenCalledWith("accept", { node: 1 });
 });
 
-it("a read that fails leaves the decisions offered, without older evidence beside them", async () => {
+it("a failed read removes old evidence and prevents approval", async () => {
   port.mockResolvedValueOnce(product);
   port.mockRejectedValueOnce(new Error("Unknown team command: evidence"));
   const { host, view, setView } = setup();
@@ -131,7 +144,7 @@ it("a read that fails leaves the decisions offered, without older evidence besid
   await settle();
   expect(host.querySelector("[data-evidence-report]")).toBeNull();
   expect(host.querySelector("[data-evidence-error]")?.textContent).toContain("Unknown team command: evidence");
-  expect(host.querySelector<HTMLButtonElement>('[data-task-action="accept"]')!.disabled).toBe(false);
+  expect(host.querySelector<HTMLButtonElement>('[data-task-action="accept"]')!.disabled).toBe(true);
 });
 
 it("distinguishes testing and landing and keeps service notes beside the report", async () => {
@@ -223,7 +236,7 @@ it("keeps a previously opened Return draft inert until evidence matches the boar
   });
 });
 
-it("removes the old report and verdict before a rejected refresh restores both decision buttons", async () => {
+it("removes the old report and verdict and keeps only Return available after a failed refresh", async () => {
   port.mockResolvedValueOnce(product).mockRejectedValueOnce(new Error("fixture refresh failed"));
   const { host, actions, view, setView } = setup();
   await settle();
@@ -239,9 +252,9 @@ it("removes the old report and verdict before a rejected refresh restores both d
   expect(host.querySelector("[data-evidence-findings]")).toBeNull();
   expect(host.querySelector("[data-evidence-updating]")).toBeNull();
   expect(host.querySelector("[data-evidence-error]")?.textContent).toContain("fixture refresh failed");
-  expect(toolbar().map((button) => button.disabled)).toEqual([false, false]);
+  expect(toolbar().map((button) => button.disabled)).toEqual([true, false]);
   toolbar()[0].click();
-  expect(actions).toHaveBeenCalledExactlyOnceWith("accept", { node: 1 });
+  expect(actions).not.toHaveBeenCalled();
 });
 
 it("marks evidence newer than the board and blocks both decisions until the board catches up", async () => {

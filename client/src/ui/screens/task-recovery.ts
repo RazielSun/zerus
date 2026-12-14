@@ -30,6 +30,8 @@ import type { Task } from "./tasks-ui";
 // its form leaves its project.
 
 export interface NotQueued {
+  /** Rich content is created in Tasks first. No team request has been made. */
+  awaitingSend?: boolean;
   project: string; task: string; team: string; name: string; reason: string;
   /** The queue's error code: a refusal's, `storage_failed`, or "" when the queue did not answer. */
   code?: string;

@@ -93,7 +93,7 @@ export interface TeamView {
   /** Complete bounded goal for the editor, distinct from the bar preview. */
   edit_goal?: string | null;
   member_roles?: Array<{ id: string; name: string; agent: string; model: string; effort: string; account: { mode: string; account?: string } }>;
-  routing_pipelines?: Array<{ id: string; name: string; role: string }>;
+  routing_pipelines?: Array<{ id: string; name: string; role: string; lead_assignable?: boolean }>;
   /** Absent when an older core or an incomplete/unknown read cannot show them whole. */
   settings?: import("./team-settings").TeamSettings | null;
   bar: TeamBar; members: TeamMember[]; groups: TeamGroup[]; truncated: boolean; next: string | null; revision: number;
@@ -111,7 +111,16 @@ export interface TeamView {
 export interface ServiceNote { code: string; text?: string | null; parameters?: string[] }
 
 /** One open owner card that waits for the person. */
+export interface TeamChoice {
+  card: number; node: number; generation: number; task_uuid: string; attempt: string; holder: string;
+  kind: string; mode: string; prompt: string; options: { id: string; label: string }[];
+  recommended: string | null; opened_ms: number; deadline_ms: number | null;
+  state: "waiting" | "manual" | "answered" | "superseded";
+  chosen_id: string | null; source: "person" | "team_policy" | null; settled_ms: number | null;
+}
+
 export interface WaitingItem {
+  choice?: TeamChoice | null;
   phase_reference?: { phase: number; generation: number; purpose: "review" | "accept" } | null;
   id: string;
   team: string;
@@ -169,7 +178,7 @@ export interface TeamCatalogSeat { role: string; count: number; optional: boolea
 export interface TeamCatalogSettings {
   queue: boolean; routing: string; plan_approval: string; phase_acceptance: string; integration: string; land_allowed: boolean;
   /** What the person lets the team decide without them (the contract's Delegations), by name. */
-  delegations?: Record<string, boolean>;
+  delegations?: Record<string, boolean | import("./team-settings").Autonomy>;
 }
 export interface TeamCatalogLead { agent: string; account: { mode: string; account?: string }; model: string; effort: string; rules: string }
 export interface TeamCatalogTemplate {

@@ -104,7 +104,7 @@ fn eligible(db: &Connection, team: &Team, node: &Node, id: &str) -> Result<()> {
         false
     };
     let allowed = if m.id == team.lead {
-        zerus_team_plan::ready::lead_work(team, node)
+        store::phase_controls::lead_work(db, team, node)?
     } else {
         m.role == node.role
     };

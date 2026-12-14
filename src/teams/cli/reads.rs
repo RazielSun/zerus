@@ -144,7 +144,22 @@ pub(super) fn list(
             &team,
             store.choices(&team, limit, cursor, options.has("--pending"))?,
         ),
-        "cards" => page(&identity, &team, store.cards(&team, limit, cursor)?),
+        "cards" => {
+            let cards = store.cards(&team, limit, cursor)?;
+            let rows = cards
+                .rows
+                .iter()
+                .map(|card| owner_card(&store, &team, card))
+                .collect::<Result<Vec<_>, Problem>>()?;
+            page(
+                &identity,
+                &team,
+                Page {
+                    rows,
+                    next: cards.next,
+                },
+            )
+        }
         "journal" if options.has("--recorded-timings") => {
             let recorded = if let Some(ids) = options.get("--timing-seqs") {
                 if ids.len() > 200 * 17 {
@@ -173,6 +188,20 @@ pub(super) fn list(
         "journal" => page(&identity, &team, store.journal(&team, limit, cursor)?),
         _ => Err(super::unknown(command)),
     }
+}
+
+fn owner_card(
+    store: &Store,
+    team: &str,
+    card: &crate::teams::store::Card,
+) -> Result<Value, Problem> {
+    let mut row = serde_json::to_value(card).map_err(storage)?;
+    if let Some(db) = store.db.as_ref() {
+        if let Some(choice) = crate::teams::store::choices::pending_card(db, team, card)? {
+            row["choice"] = json!(choice);
+        }
+    }
+    Ok(row)
 }
 
 fn page<T: Serialize>(
@@ -330,7 +359,7 @@ pub(super) fn waiting(
         .rows
         .into_iter()
         .map(|waiting| {
-            let mut row = serde_json::to_value(&waiting.card).map_err(storage)?;
+            let mut row = owner_card(&store, &waiting.team, &waiting.card)?;
             if let Some(object) = row.as_object_mut() {
                 object.insert("team".into(), json!(waiting.team));
                 if let Some(reference) = store.phase_card_ref(&waiting.team, waiting.card.seq)? {

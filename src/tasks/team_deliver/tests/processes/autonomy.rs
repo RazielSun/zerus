@@ -303,3 +303,83 @@ fn the_member_cli_accepts_only_a_typed_question_and_replays_its_receipt() {
     assert_eq!(rows.len(), 1);
     assert!(rows[0].question.contains("short summary"));
 }
+
+#[test]
+fn explicit_planned_lead_task_needs_phase_approval_then_a_ready_attempt() {
+    for person_gate in [false, true] {
+        let mut f = Fixture::with_review_probe("codex", true, None, true);
+        let node = f.h.store.next_draft_node(TEAM).unwrap();
+        let mut draft = ops::publication::tests::input(&[node]);
+        draft.nodes[0].assignee = Some("lead".into());
+        let propose = SubmitDraftPhase { phase: 1, draft };
+        assert!(f.h.run(&lead(&f), propose.clone()).is_err());
+        change(&mut f, Autonomy::NEW_TEAM);
+        f.h.run(&lead(&f), propose).unwrap();
+        let approve = ApprovePhase {
+            phase: 1,
+            generation: 1,
+            confirm_initial: false,
+        };
+        assert!(f.h.run(&lead(&f), approve.clone()).is_err());
+        f.h.run(&person(), approve).unwrap();
+        let work = f.h.store.publication_work(TEAM).unwrap().pop().unwrap();
+        f.task = work.task;
+        super::super::super::planned::write(&f.config, TEAM, node, &f.task.uuid, false).unwrap();
+        f.h.run(
+            &service(),
+            ReconcilePublication {
+                phase: 1,
+                publication: work.publication,
+            },
+        )
+        .unwrap();
+        crate::teams::tasks::observe(&f.config.state, &f.task).unwrap();
+        if person_gate {
+            let scope =
+                f.h.store
+                    .phase_draft(TEAM, 1)
+                    .unwrap()
+                    .controls
+                    .unwrap()
+                    .scope;
+            f.h.run(
+                &person(),
+                SetPhaseAcceptance {
+                    scope,
+                    acceptance: zerus_team_plan::Acceptance::Person,
+                },
+            )
+            .unwrap();
+            assert!(f
+                .h
+                .run(
+                    &service(),
+                    HandoutIntent {
+                        node,
+                        member: "lead".into(),
+                        effect_request_id: uuid::Uuid::new_v4().to_string()
+                    }
+                )
+                .is_err());
+            continue;
+        }
+        f.body.node = node;
+        f.body.member = "lead".into();
+        f.body.id = f.h.intent(node, "lead");
+        assert!(f.h.run(&lead(&f), Accept { node }).is_err());
+        reported(&mut f);
+        f.h.run(&lead(&f), Accept { node }).unwrap();
+        let decision = f.h.accept_decision(node);
+        f.h.run(
+            &service(),
+            RecordIntegration {
+                node,
+                decision,
+                commit: ops::tests::COMMIT.into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(call(&f, "team-done")["reply"]["state"], "done");
+        assert_eq!(f.document().stage().unwrap(), Stage::Done);
+    }
+}

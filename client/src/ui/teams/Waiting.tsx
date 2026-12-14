@@ -4,6 +4,7 @@ import { Icon } from "../lib/icons";
 import { openPhase } from "../../store/team-phases";
 import { TeamChip } from "./TeamChips";
 import type { WaitingItem, WaitingView } from "../../store/teams";
+import { ChoicePrompt } from "./ChoicePrompt";
 import { PHASE_CARD_HIDE, isLeadNotice, waitingAge, waitingDecisions, waitingKindIcon, waitingKindLabel, waitingKindSentence, waitingNote, waitingText } from "./decisions";
 
 // Waiting for you (the fork's Waiting.tsx, adapted to M1): the open owner
@@ -22,7 +23,7 @@ export function WaitingCard(props: {
   onOpenTask?: (item: WaitingItem) => void;
   onOpenNotice?: (item: WaitingItem) => void;
 }) {
-  const acceptance = () => props.item.kind === "pipeline_acceptance" && props.item.node !== null && !!props.onOpenTask;
+  const acceptance = () => ["task_review", "pipeline_acceptance"].includes(props.item.kind) && props.item.node !== null && !!props.onOpenTask;
   return (
     <article class="waiting-card" data-waiting={props.item.id} data-kind={props.item.kind}>
       <div class="waiting-card-head">
@@ -37,7 +38,9 @@ export function WaitingCard(props: {
         <button type="button" class="btn small primary" disabled={props.busy} data-open-lead-reply
           onClick={() => props.onOpenNotice?.(props.item)}>{tr("Open reply")}</button>
       }>
-        <p class="waiting-text">{waitingText(props.item)}</p>
+        <Show when={props.item.kind === "implementation_choice"} fallback={<p class="waiting-text">{waitingText(props.item)}</p>}>
+            <ChoicePrompt item={props.item} />
+          </Show>
       </Show>
       <Show when={(props.item.notes ?? []).length > 0}>
         <div class="waiting-notes" data-notes>
@@ -60,9 +63,9 @@ export function WaitingCard(props: {
         </Show>
         <For each={waitingDecisions(props.item)}>
           {(choice, index) => (
-            <button type="button" class="btn small" classList={{ danger: choice.danger, primary: index() === 0 && !choice.danger && !acceptance() && !props.item.phase_reference }}
+            <button type="button" class="btn small" classList={{ danger: choice.danger, primary: props.item.kind !== "implementation_choice" && index() === 0 && !choice.danger && !acceptance() && !props.item.phase_reference }}
               disabled={props.busy} data-decision={choice.decision}
-              onClick={() => props.onDecide(props.item, choice.decision)}>{choice.text}</button>
+              onClick={() => props.onDecide(props.item, choice.decision)}>{choice.text}<Show when={choice.recommended}><span class="team-recommended">{tr("Recommended")}</span></Show></button>
           )}
         </For>
         <Show when={props.item.node !== null && !acceptance()}>

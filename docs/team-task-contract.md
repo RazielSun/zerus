@@ -7,8 +7,8 @@ person-only operations and guarded task commands still apply.
 
 ## Intake and the board
 
-The following is the proposed UI flow for rich intake. It uses existing
-writers. This release adds no production form or combined rich-create command.
+Creating a task and sending it to a team are separate writes. Each has
+its own original request ID and recovery path.
 
 1. Save a normal Backlog or To do task with its title, request, acceptance
    criteria, images and other supported attachments. Use a stable original
@@ -19,7 +19,7 @@ writers. This release adds no production form or combined rich-create command.
    Keep the same card when the queue refuses it. An explicit personal or
    technical assignment blocks ordinary intake. Keep the reviewer and show
    the criterion. Use the retained review protocol below for eligible work.
-   The current native intake cannot request this protocol.
+   Only the bound lead can request that protocol.
 3. Use the existing native Send to team operation for that UUID. Bind the
    reviewed task and team revisions, route and current computer in the
    confirmation. Use a separate original request ID for this action. Check
@@ -45,6 +45,7 @@ the parent. The CLI and Rust client expose these fields.
 | --- | --- |
 | `revision` | Team snapshot for this read |
 | `task_review` | Optional retained Tasks assignment and current generation decision, described below |
+| `choices`, `more_choices` | Up to eight recent design choices and whether earlier choices exist |
 | `report.generation`, `report.attempt` | Generation and exact attempt UUID, nullable for an old report |
 | `report.outcome` | `ready`, `blocked`, `review_required` or `unresolved` when recorded |
 | `report.member`, `text`, `notes`, `commit` | Historical implementer, bounded report, service notes and commit if available |
@@ -109,33 +110,59 @@ the existing five delegation booleans. The additional field inside
 ```
 
 Omission leaves both off on old teams and for old create clients. A
-template alone cannot grant them. Once configured, a settings update must
-include both and retain the explicit delay field. Disable timing by setting
+template can store an explicit policy, but creation clears the template's
+policy before applying the person's confirmed delegations. A settings
+update must retain both flags once configured and include the delay if
+the team already has one. Disable timing by setting
 `answer_recommended` to false. Load the live values when editing. An older
 two-boolean policy without `choice_minutes` retains formatting-only scope.
-Never add that field in a migration, template or unreviewed settings edit.
+Never add that field to an older policy without an explicit choice.
 The new-team proposal uses ten minutes. The supported choices are 5, 10,
 15, 30 and 60 minutes. Both timed paths also require `answer_members`.
 
-The current native create form accepts exactly five delegation booleans.
-The Rust settings adapter also refuses a renderer-supplied autonomy object
-because this window cannot show and confirm it. A bare settings command
-returns `person_gesture_required`. The backend accepts the explicit object
-through its confirmed writer contract, tested with synthetic native
-admission. To expose this in the product, extend the strict create model,
-display both choices in native confirmation, bind them to the original
-request and replace the settings adapter refusal with that confirmation.
-The existing form must never grant the choices invisibly.
+Native `create` and `start_planning` take `action.delegations`. A `settings`
+action takes the complete `action.settings`, including its delegations.
+The desktop rejects incomplete permissions, null policies, null delays
+and unknown fields. The original request binds the policy. Native
+confirmation displays both flags, the fixed formatting delay and the
+selected design delay or manual scope. A service that cannot provide the
+required confirmation data cannot confirm a policy. A bare settings
+command returns `person_gesture_required`.
 
-**Lead can accept own work.** Route a sent queue task explicitly to the
-lead as assignee with the pipeline's normal implementer role. The running
-team must allow lead acceptance, delegate result acceptance and delegate
-integration when required. Only a pipeline with no stages and Lead
-acceptance qualifies. Planned work, independent checks, skipped stages and
-person gates stay outside this path. The lead must submit an ordinary ready
-report and explicitly Accept it after the pipeline hands it over. The
-journal records `lead_self_accept`. Revocation prevents further use of that
-decision for an automatic merge or Done.
+### Lead assignments
+
+The scheduler excludes the lead unless the task explicitly names the
+lead as assignee. Use the pipeline's normal implementer role. The team
+must enable `lead_self_accept`, delegate result acceptance and permit
+Lead phase acceptance. Branch integration also requires delegated merging.
+Only a pipeline in the pinned bundle with Lead acceptance and no stages
+qualifies. The desktop exposes `routing_pipelines[].lead_assignable` only
+when these settings and pipeline checks pass. Task and phase checks
+still apply. The shipped templates use staged pipelines. A template can
+instead pin the stage-free `check` pipeline for ordinary task nodes.
+
+- For a sent queue task, apply Route while the team is running and the
+  task is waiting or pending. Intake and routing are separate writes.
+  Supply `assignee="lead"`, the role, pipeline, dependencies and write
+  paths. A placement-only edit with `keep_task_fields=true` preserves
+  an existing lead assignment only for the same role and an eligible
+  route. Reassign cannot make the lead an implementer. Refresh the
+  holder if a hand-out wins the race.
+- For planned work, specify the same assignee on a task in a standard
+  phase draft with Lead acceptance. Ordinary phase approval and task
+  publication still apply. The live phase must remain approved, unpaused
+  and eligible. Route cannot rewrite an approved plan.
+
+Independent checks, stages, skipped review steps and technical Tasks
+reviews stay ineligible. A lead cannot replace an independent pipeline
+with a direct one to claim its result. A retained personal Tasks review
+still requires the person's verdict. The running team's ordinary readiness
+checks apply. To accept its own work the lead must submit a ready report
+and explicitly Accept the result. The journal records `lead_self_accept`.
+The writer rechecks eligibility before automatic integration and Done.
+Revoking the delegation prevents further use of that decision.
+
+### Timed formatting answers
 
 **Member report formatting.** This older path retains its ten-minute delay.
 Only the current non-lead holder of a confirmed, active
@@ -245,7 +272,11 @@ with `--after` on the same list. Each indexed page includes up to 200 rows
 in ascending card order and excludes later insertions. Refresh the first
 page for new arrivals. Settlements may remove pending rows between reads.
 The ordinary owner card has kind `implementation_choice`. Link by team
-and `card` to its `seq`. Read fresh evidence before submitting a choice.
+and `card` to its `seq`. Open rows in `hgs team cards` and `hgs team waiting`
+can include a `choice` in the same format as a task evidence entry.
+The desktop checks the card, node, opening time, attempt and task UUIDs,
+pending state and ordered option IDs. A missing or inconsistent choice
+offers no fallback action.
 
 The evidence response includes up to eight newest `choices` on the task
 and `more_choices` when choices exist. The holder reads the same fields on
@@ -301,12 +332,11 @@ For a person choosing the first alternative, send the existing verified
 native owner-card decision with the latest team revision, original card
 ID, a fresh request ID and `decision="tab"`. The ordinary CLI cannot supply
 the native gesture. A correct answer records `chosen_id="tab"` and
-`source="person"`. The tests use synthetic admission. The current window's `waitingDecisions` only knows fixed action
-tokens. It cannot offer custom choice IDs. The UI needs to display the
-bounded options and submit the selected ID through the verified gesture.
-Never translate an ID into an approval, retry or acknowledgement. Reserve
-those existing action tokens. The production renderer and native windows
-remain unchanged.
+`source="person"`. Native confirmation reads the current question from
+the service and shows the selected label and exact option ID. The
+confirmation binds the card and structured choice, including the attempt
+and generation. A missing packet or unrecognized option blocks the
+decision. Never translate an ID into an approval, retry or acknowledgement.
 
 Only explicit `mode="routine"` plus a valid recommended ID and a delegated
 delay schedules an answer. Use `mode="manual"` for a person-only design
@@ -315,7 +345,8 @@ A ten-minute timer is eligible at `opened_ms + 600000`. The next running
 home service pass can record `chosen_id="above_form"` and
 `source="team_policy"` in this example. The service reads up to eight due
 choices per pass. It never accepts a caller-supplied answer or guesses a
-recommendation. It never sends option text to a session or native dialog.
+recommendation. The timer never sends option text to a session or opens
+a native dialog.
 
 Both paths serialize with the same Teams receipt and card writer after
 locking the exact Tasks replica. They compare the immutable question,
@@ -334,20 +365,11 @@ entry. The existing member answer notification points to `hgs team current`.
 It carries no model-provided text. An answer leaves the task active.
 The holder still reports and the normal pipeline still applies.
 
-The Feed needs sentences for `ask_owner`, `answer_choice`, `choice_answered`,
+The Feed distinguishes `ask_owner`, `answer_choice`, `choice_answered`,
 `choice_recommended`, `choice_superseded`, `ask_routine`, `answer_routine`,
 `routine_answered`, `routine_deferred`, `lead_self_accept` and `report_held`.
 Map the inbox kind `choice_answer:<card>` to its original owner card.
 Always distinguish policy selections from person answers.
-
-### Assignment and human review limits
-
-The default scheduler excludes the lead. Explicitly route a waiting or
-pending sent queue task with `assignee="lead"`, the pipeline's normal
-implementer role and the required delegations described above. Reassign
-cannot convert a gated task into lead work. The lead cannot strip an
-independent pipeline to take the result. Intake and routing remain separate
-writes. If routing loses a race to hand-out, refresh the holder.
 
 ## Retaining a Tasks review
 
@@ -371,9 +393,9 @@ hgs task target "$ref" team "$team" --retain-review "$revision" --team-reviewer 
 The task must be writable, unbound, uncancelled, in Backlog or To do,
 targeted to Any and free of a current attempt. Only a canonical queued
 assignment is eligible. A report-specific assignment, unsupported schema
-or conflicting execution stays in Tasks. Ordinary Send to team, including
-the current native flow, still refuses required review. A person can
-continue to review an ordinary task entirely in Tasks.
+or conflicting execution stays in Tasks. Native Send to team acts as the
+person and refuses required review. It cannot supply the bound lead's
+session proof. A person can continue the review entirely in Tasks.
 
 The lead may supply the team's existing `--pipeline` and `--role`. The
 pinned pipeline must end in lead acceptance. It can include Review and
@@ -428,10 +450,13 @@ verdicts and journal references. This read only shows the current review.
 
 For a T-44 style checkout-copy task the lead can implement only under
 the existing explicit lead route and delegations on a stage-free pipeline.
-The person gets a `task_review` card with the criterion, commit, report,
-attempt and evidence identity. Only the original native card gesture can
-approve or reject. Approve explicitly reviews **and accepts** this result.
-Reject requests a Return to the implementer. Generic Accept, including
+The person gets a `task_review` card. Native confirmation reads the
+current personal review packet from the service, displays the criterion,
+commit, report ID and attempt, and binds the full packet to the original
+card decision. The packet must be `awaiting_review` on this card.
+Only the original native gesture can submit `approve` or `reject`.
+Approve explicitly reviews **and accepts** this result. Reject requests a
+Return to the implementer. Generic Accept, including
 by the person, cannot stand in for the gesture. A separate integration
 approval remains necessary when team settings require it.
 
@@ -482,13 +507,9 @@ a historical approval. Enrolled documents alone acquire the version 9
 review marker and schema floor. Ordinary cutover and mobile editing keep
 their version 8 contract. Older readers cannot write the newer document.
 Release is reversible at the workflow level. The schema floor remains
-after release, so use an upgraded computer for later edits. No downgrade,
-settings change, migration of an existing task into review or native
-window change is included.
+after release, so use an upgraded computer for later edits. There is no
+automatic downgrade or migration of existing tasks into review.
 
-Add Feed labels for `add_reviewed_task`, `review_verdict`,
+The Feed distinguishes `add_reviewed_task`, `review_verdict`,
 `task_review_passed` and `task_review_returned`. Keep the native
-`task_review` card separate from integration. The future intake form
-needs its own native confirmation binding the reviewed task revision,
-team, pipeline and designated seat. Keep the ordinary native refusal until
-that action has been implemented and reviewed.
+`task_review` card separate from integration.

@@ -95,27 +95,49 @@ pub fn handouts(view: &PlanView) -> Vec<Handout> {
     team_handouts(view, None)
 }
 
-/// The lead can only take a deliberately assigned queue task. Even an
-/// unstaffed stage, a skipped Land stage or a failed review is a gate.
-pub fn lead_work(team: &Team, node: &Node) -> bool {
-    use crate::model::{Acceptance, NodeSource, TeamStatus, QUEUE_PHASE};
-    let d = team.settings.delegations;
-    team.status == TeamStatus::Running
-        && d.autonomy.is_some_and(|p| p.lead_self_accept)
+/// The role picker and the writer share the same delegation and pipeline
+/// checks. An eligible route still needs an eligible task and phase.
+pub fn lead_pipeline(settings: &crate::Settings, pipeline: &crate::Pipeline) -> bool {
+    let d = settings.delegations;
+    d.autonomy.is_some_and(|p| p.lead_self_accept)
         && d.accept_results
-        && (team.settings.integration == Integration::None || d.merge_accepted)
-        && team.settings.phase_acceptance == Acceptance::Lead
+        && (settings.integration == Integration::None || d.merge_accepted)
+        && settings.phase_acceptance == crate::Acceptance::Lead
+        && pipeline.accept == crate::Acceptance::Lead
+        && pipeline.stages.is_empty()
+}
+
+/// Shared by the draft validator and live scheduler. A planned task needs
+/// its own phase policy as well as the team default. No check or stage is
+/// eligible, including when it would otherwise be unstaffed.
+pub fn lead_assignment(team: &Team, node: &Node, phase: Option<&Phase>) -> bool {
+    use crate::model::{Acceptance, NodeSource, PhaseMode, QUEUE_PHASE};
+    let eligible = match node.source {
+        NodeSource::Sent => node.phase == QUEUE_PHASE,
+        NodeSource::Planned => phase.is_some_and(|p| {
+            node.phase != QUEUE_PHASE
+                && node.phase == p.n
+                && p.kind == PhaseKind::Plan
+                && p.mode == PhaseMode::Standard
+                && p.acceptance == Acceptance::Lead
+        }),
+    };
+    eligible
         && node.kind == NodeKind::Task
-        && node.phase == QUEUE_PHASE
-        && node.source == NodeSource::Sent
         && node.stage_of.is_none()
         && node.assignee.as_ref() == Some(&team.lead)
         && team.bundle.pipelines.iter().any(|pipeline| {
             pipeline.id == node.pipeline
                 && pipeline.implementer == node.role
-                && pipeline.accept == Acceptance::Lead
-                && pipeline.stages.is_empty()
+                && lead_pipeline(&team.settings, pipeline)
         })
+}
+
+/// Runtime admission, including checks before accepting, merging and Done.
+pub fn lead_work(team: &Team, node: &Node, phase: Option<&Phase>) -> bool {
+    team.status == crate::model::TeamStatus::Running
+        && lead_assignment(team, node, phase)
+        && phase.is_none_or(|p| !p.paused && p.state == PhaseState::Approved)
 }
 
 pub fn team_handouts(view: &PlanView, team: Option<&Team>) -> Vec<Handout> {
@@ -136,7 +158,9 @@ pub fn team_handouts(view: &PlanView, team: Option<&Team>) -> Vec<Handout> {
                 && !given.contains(member.id.as_str())
                 && (index.staffing.may_take(member, &work)
                     || team.is_some_and(|t| {
-                        member.id == view.lead && member.id == t.lead && lead_work(t, node)
+                        member.id == view.lead
+                            && member.id == t.lead
+                            && lead_work(t, node, index.phases.get(&node.phase).copied())
                     }))
         });
         if let Some(member) = taker {
@@ -169,11 +193,12 @@ pub fn team_unstaffed(
         .into_iter()
         .filter_map(|node| {
             let work = index.work(node);
-            if team.is_some_and(|t| view.lead == t.lead && lead_work(t, node))
-                && view
-                    .members
-                    .iter()
-                    .any(|m| m.id == view.lead && m.state != MemberState::Removed)
+            if team.is_some_and(|t| {
+                view.lead == t.lead && lead_work(t, node, index.phases.get(&node.phase).copied())
+            }) && view
+                .members
+                .iter()
+                .any(|m| m.id == view.lead && m.state != MemberState::Removed)
             {
                 return None;
             }

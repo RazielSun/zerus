@@ -201,3 +201,44 @@ it("describes a rejected result that is still merged, with the store's facts as 
   expect(card?.textContent).not.toContain("Card: rejected_merge");
   expect(card?.querySelector('[data-decision="acknowledged"]')?.textContent).toBe("Acknowledge");
 });
+
+const choice: NonNullable<WaitingItem["choice"]> = {
+  card: 20, node: 42, holder: "m1", generation: 1, task_uuid: TEAM_A, attempt: TEAM_B,
+  kind: "placement", mode: "routine", state: "waiting", prompt: "Where should saved cards appear?",
+  options: [{ id: "tab", label: "Separate tab" }, { id: "above", label: "Above the form" }],
+  opened_ms: NOW, deadline_ms: NOW + 600000, recommended: "above", source: null, chosen_id: null, settled_ms: null,
+};
+const question = item({ card: 20, node: 42, created_ms: NOW, kind: "implementation_choice",
+  decisions: ["tab", "above"], choice, id: "choice" });
+
+it("shows the named recommendation second and submits exactly the person's option", () => {
+  const { host, decided } = setup({ view: { items: [question], next: null } });
+  expect(host.textContent).toContain(choice.prompt);
+  expect(host.querySelector("[data-choice-status]")?.textContent).toContain("Above the form");
+  const buttons = host.querySelectorAll<HTMLButtonElement>("[data-decision]");
+  expect(buttons).toHaveLength(2);
+  expect(buttons[0].classList.contains("primary")).toBe(false);
+  expect(buttons[1].querySelector(".team-recommended")).not.toBeNull();
+  expect(decided).toEqual([]);
+  buttons[0].click();
+  expect(decided).toEqual([["choice", "tab"]]);
+});
+
+it("never falls back to generic actions for stale, superseded or unverifiable options", () => {
+  const items = [{ card: 19 }, { choice: { ...choice, state: "superseded" as const } },
+    { decisions: ["approve", "retry"] }, { decisions: ["above", "tab"] },
+    { choice: null }, { node: 51 }, { created_ms: NOW - 1 }].map((patch, i) => ({ ...question, ...patch, id: String(i) }));
+  const { host } = setup({ view: { items, next: null } });
+  expect(host.querySelectorAll("[data-decision]")).toHaveLength(0);
+});
+
+it("opens the personal review result and names the combined decision", () => {
+  const review = item({ id: "review", kind: "task_review", node: 1, decisions: ["approve", "reject"] });
+  const { host, opened, decided } = setup({ view: { items: [review], next: null } });
+  host.querySelector<HTMLButtonElement>("[data-open-task]")!.click();
+  expect(opened).toEqual(["review"]);
+  const accept = host.querySelector<HTMLButtonElement>('[data-decision="approve"]')!;
+  expect(accept.textContent).toBe("Review and accept");
+  accept.click();
+  expect(decided).toEqual([["review", "approve"]]);
+});

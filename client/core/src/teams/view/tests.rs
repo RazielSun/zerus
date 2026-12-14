@@ -1239,6 +1239,27 @@ fn handwritten_routing_offers_only_pipelines_whose_implementer_is_a_bundle_role(
         .all(|choice| choice.id != "ghostly" && choice.role != "ghost"));
 }
 
+#[test]
+fn routing_offers_the_lead_only_for_explicitly_delegated_direct_work() {
+    let catalog = zerus_team_plan::builtin();
+    let mut pipeline = catalog.pipelines[0].clone();
+    pipeline.stages.clear();
+    pipeline.accept = zerus_team_plan::Acceptance::Lead;
+    let mut status = fixture("status");
+    status["team"]["bundle"] = json!({"roles": catalog.roles, "pipelines": [pipeline]});
+    status["team"]["settings"] = json!(zerus_team_plan::Settings::default());
+    let choice = |s: &Value| {
+        let view = super::board::team(s, &Value::Null);
+        json!(&view.routing_pipelines[0])
+    };
+    assert!(choice(&status).get("lead_assignable").is_none());
+    status["team"]["settings"]["delegations"]["autonomy"] =
+        json!(zerus_team_plan::model::Autonomy::NEW_TEAM);
+    assert_eq!(choice(&status)["lead_assignable"], true);
+    status["team"]["bundle"]["pipelines"][0]["accept"] = json!("person");
+    assert!(choice(&status).get("lead_assignable").is_none());
+}
+
 /// zerus-63rru.199 (C10): the product's status carries the team's home, so
 /// Tests and Builds can read it without the team being on the list's page.
 #[test]

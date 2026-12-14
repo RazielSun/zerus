@@ -3,15 +3,18 @@
 import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js";
 import { tr } from "../../i18n";
 import type { TeamView } from "../../store/teams";
+import { teamPlanPreferences } from "../../store/ui";
 import { Icon } from "../lib/icons";
 import { RoleChip, StageChip, TeamAgent } from "./TeamChips";
 import { memberStatus } from "./team-model";
 import { taskState } from "./planTasks";
-import { laneGroups, type MemberLane } from "./lanes";
+import { planTone } from "./planFilters";
+import { pipelineGroups, laneGroups, type MemberLane } from "./lanes";
 import "../styles/team-lanes.css";
 
 export function LanesView(props: { view: TeamView; selected: number | null; onOpen: (node: number) => void }) {
-  const lanes = createMemo(() => new Map(laneGroups(props.view).map((lane) => [lane.key, lane])));
+  const byPipeline = () => teamPlanPreferences.get(props.view.bar.id).laneMode === "pipelines";
+  const lanes = createMemo(() => new Map((byPipeline() ? pipelineGroups : laneGroups)(props.view).map((lane) => [lane.key, lane])));
   const keys = createMemo(() => [...lanes().keys()]);
   const [collapsed, setCollapsed] = createSignal<ReadonlySet<string>>(new Set());
   const teamId = createMemo(() => props.view.bar.id);
@@ -26,8 +29,11 @@ export function LanesView(props: { view: TeamView; selected: number | null; onOp
     if (next.has(key)) next.delete(key); else next.add(key);
     return next;
   });
-  return <div class="team-lanes" data-team-lanes role="region" aria-label={tr("Tasks by member")}>
-    <p class="dim team-lanes-note">{tr("Tasks on this queue page, grouped by member.")}</p>
+  return <div class="team-lanes" data-team-lanes role="region" aria-label={byPipeline() ? tr("Tasks by pipeline") : tr("Tasks by member")}>
+    <div class="team-mode-tabs">
+      <button class="btn small" type="button" aria-pressed={!byPipeline()} onClick={() => teamPlanPreferences.update(teamId(), { laneMode: "members" })}>{tr("By member")}</button>
+      <button class="btn small" type="button" aria-pressed={byPipeline()} onClick={() => teamPlanPreferences.update(teamId(), { laneMode: "pipelines" })}>{tr("By pipeline")}</button>
+    </div>
     <Show when={props.view.after || props.view.next || props.view.truncated}><p class="notice" role="note" data-lanes-partial>{tr("This view shows only the current queue page.")}</p></Show>
     <For each={keys()}>{(key) => <LaneSection lane={lanes().get(key)!} collapsed={collapsed().has(key)} selected={props.selected} onToggle={() => toggle(key)} onOpen={props.onOpen} />}</For>
   </div>;
@@ -38,13 +44,13 @@ export function LanesView(props: { view: TeamView; selected: number | null; onOp
 function LaneSection(props: { lane: MemberLane; collapsed: boolean; selected: number | null; onToggle: () => void; onOpen: (node: number) => void }) {
   const entries = createMemo(() => new Map(props.lane.tasks.map((entry) => [entry.task.node, entry])));
   const keys = createMemo(() => [...entries().keys()]);
-  const name = () => props.lane.member?.id ?? tr("Unassigned");
+  const name = () => props.lane.member?.id || props.lane.pipeline || tr("Unassigned");
   return <section class="team-lane" data-member-lane={props.lane.member?.id ?? ""} data-lane-key={props.lane.key}>
     <button type="button" class="team-lane-head" aria-expanded={!props.collapsed} onClick={props.onToggle}>
       <Icon name={props.collapsed ? "chevron-right" : "chevron-down"} size={13} />
-      <Show when={props.lane.member} fallback={<Icon name="inbox" size={16} />}>{(member) => <TeamAgent agent={member().agent} />}</Show>
+      <Show when={props.lane.member} fallback={<Icon name={props.lane.pipeline !== undefined ? "workflow" : "inbox"} size={16} />}>{(member) => <TeamAgent agent={member().agent} />}</Show>
       <b class="team-lane-name" title={name()}>{name()}</b>
-      <Show when={!props.lane.member && props.lane.tasks.length > 0}><span class="dim">{tr("No verified member on this page")}</span></Show>
+      <Show when={!props.lane.member && props.lane.pipeline === undefined && props.lane.tasks.length > 0}><span class="dim">{tr("No verified member on this page")}</span></Show>
       <Show when={props.lane.member}>{(member) => <><RoleChip role={member().role} lead={member().lead} /><span class="dim">{memberStatus(member()).label}</span></>}</Show>
       <span class="dim team-lane-count">{tr("Tasks on this page: %1", props.lane.tasks.length)}</span>
     </button>
@@ -59,10 +65,11 @@ function LaneSection(props: { lane: MemberLane; collapsed: boolean; selected: nu
             return taskState({ ...task, state, held });
           };
           return <button type="button" class="team-lane-task" classList={{ "is-selected": props.selected === node, cancelled: entry().state === "cancelled" }}
-            data-lane-task={node} data-state={entry().state} aria-pressed={props.selected === node}
+            data-lane-task={node} data-plan-tone={planTone({ ...entry().task, state: entry().state })} data-state={entry().state} aria-pressed={props.selected === node}
             title={entry().task.title} onClick={() => props.onOpen(entry().task.node)}>
             <b>#{node} {entry().task.title || tr("Task %1", node)}</b>
             <span class="team-lane-task-meta"><span>{label()}</span>
+              <Show when={props.lane.pipeline !== undefined}><span>{entry().worker || tr("Unassigned")}</span></Show>
               <Show when={entry().stage}>{(stage) => <StageChip stage={stage()} rounds={entry().task.rounds} on={entry().task} />}</Show>
               <Show when={entry().task.phase && entry().task.phase! > 0}><span>{tr("Phase %1", entry().task.phase!)}</span></Show>
             </span>

@@ -8,6 +8,9 @@ import {
   teams, type TeamCall, type TeamCatalog, type TeamCatalogTemplate, type TeamProjectFacts,
 } from "../../store/teams";
 import { NewTeamFooter } from "./NewTeamFooter";
+import { TeamAutonomy, NEW_AUTONOMY } from "./TeamAutonomy";
+import { validAutonomy } from "./team-settings";
+import type { Autonomy, TeamSettings } from "../../store/team-settings";
 import { PlanningStart } from "./PlanningStart";
 import { withoutCode } from "../../store/sentences";
 import { NewTeamHowTo, NewTeamIntroSteps } from "./NewTeamGuide";
@@ -95,7 +98,7 @@ export function rosterLines(catalog: TeamCatalog, template: TeamCatalogTemplate)
 
 /** The pipelines the template resolves to (its default and its seats' roles'
  * defaults) in the catalog's order, its default marked. */
-export function pipelineLines(catalog: TeamCatalog, template: TeamCatalogTemplate): string[] {
+function usedPipelines(catalog: TeamCatalog, template: TeamCatalogTemplate) {
   const used = new Set<string>();
   if (template.default_pipeline) used.add(template.default_pipeline);
   for (const seat of template.roster) {
@@ -103,9 +106,11 @@ export function pipelineLines(catalog: TeamCatalog, template: TeamCatalogTemplat
     const role = catalog.roles.find((candidate) => candidate.id === seat.role);
     if (role?.pipeline) used.add(role.pipeline);
   }
-  return catalog.pipelines
-    .filter((pipeline) => used.has(pipeline.id))
-    .map((pipeline) => {
+  return catalog.pipelines.filter((pipeline) => used.has(pipeline.id));
+}
+
+export function pipelineLines(catalog: TeamCatalog, template: TeamCatalogTemplate): string[] {
+  return usedPipelines(catalog, template).map((pipeline) => {
       const stages = pipeline.stages.map((stage) => `${stage.kind === "land_v1" ? tr("Qualified landing") : stage.kind === "land" ? tr("Legacy landing") : tr(stage.kind)}: ${stage.role}`).join(" → ");
       const mark = pipeline.id === template.default_pipeline ? ` (${tr("default")})` : "";
       return `${pipeline.name || pipeline.id}${mark}${stages ? ` — ${stages}` : ""} — ${acceptanceWords(pipeline.accept)}`;
@@ -123,8 +128,8 @@ export interface NewTeamInput {
   template: string;
   /** The digest of the template the form showed, as the catalog read gave it. */
   expected_template: string;
-  /** The five permissions exactly as the checkboxes show them. */
-  delegations: Record<(typeof CREATE_DELEGATIONS)[number], boolean>;
+  /** The five permissions and the autonomy choices shown in the confirmation. */
+  delegations: TeamSettings["delegations"];
   project: string;
   name: string;
   goal: string;
@@ -133,6 +138,14 @@ export interface NewTeamInput {
   base_commit: string;
   integration: string;
 }
+
+// One explicit, window-local draft. Never preserve delegations, request IDs,
+// folder verification or an in-flight creation as reusable form input.
+interface TeamDraft {
+  machine: string; project: string; template: string; planning: boolean;
+  name: string; goal: string; branch: string;
+}
+const [savedDraft, setSavedDraft] = createSignal<TeamDraft>();
 
 export interface NewTeamProps {
   catalog?: TeamCatalog;
@@ -244,9 +257,17 @@ export function NewTeam(props: NewTeamProps): JSX.Element {
   // read again; choosing another template starts from that template's values.
   // The create carries exactly these, with the digest of the template shown.
   const [choices, setChoices] = createSignal<Record<string, boolean>>({});
-  createEffect(on(templateId, () => setChoices({}), { defer: true }));
+  const [policyEdit, setPolicyEdit] = createSignal<Autonomy>();
+  const policy = () => {
+    const initial: unknown = template()?.settings.delegations?.autonomy;
+    return policyEdit() ?? (validAutonomy(initial) ? initial : NEW_AUTONOMY);
+  };
+  createEffect(on(templateId, () => { setChoices({}); setPolicyEdit(undefined); }, { defer: true }));
   const delegations = createMemo<Record<string, boolean>>(() => {
-    const given = template()?.settings.delegations ?? {};
+    const given: Record<string, boolean> = {};
+    for (const [key, value] of Object.entries(template()?.settings.delegations ?? {})) {
+      if (key !== "autonomy" && typeof value === "boolean") given[key] = value;
+    }
     return { ...given, ...Object.fromEntries(Object.entries(choices()).filter(([key]) => key in given)) };
   });
   /** The five permissions to send, or undefined when the shown ones are not exactly the five. */
@@ -254,11 +275,15 @@ export function NewTeam(props: NewTeamProps): JSX.Element {
     const shown = delegations();
     const keys = Object.keys(shown);
     if (keys.length !== CREATE_DELEGATIONS.length || !CREATE_DELEGATIONS.every((key) => typeof shown[key] === "boolean")) return undefined;
-    return Object.fromEntries(CREATE_DELEGATIONS.map((key) => [key, shown[key]])) as NewTeamInput["delegations"];
+    const saved: unknown = template()?.settings.delegations?.autonomy;
+    if (Object.entries(template()?.settings.delegations ?? {}).some(([key, val]) => key !== "autonomy" && typeof val !== "boolean")) return undefined;
+    if (saved !== undefined && !validAutonomy(saved)) return undefined;
+    const base = Object.fromEntries(CREATE_DELEGATIONS.map((key) => [key, shown[key]])) as Record<typeof CREATE_DELEGATIONS[number], boolean>;
+    return { ...base, autonomy: policy() };
   });
   /** The row holds what it asks to confirm and this version does not know:
    * it can be neither created nor saved, so nothing it holds is dropped. */
-  const unknownConfirmed = () => !!(template()?.unknown_permissions?.length || template()?.unknown_fields?.length);
+  const unknownConfirmed = () => !sent() || !!(template()?.unknown_permissions?.length || template()?.unknown_fields?.length);
   /** The command line said the template changed: it is shown as it is now. */
   const [changed, setChanged] = createSignal(false);
   const createWhy = createMemo(() => {
@@ -311,6 +336,32 @@ export function NewTeam(props: NewTeamProps): JSX.Element {
     } finally {
       if (generation === checkGeneration) setChecking(false);
     }
+  };
+  const [discardDraft, setDiscardDraft] = createSignal(false);
+  const draft = () => savedDraft()?.machine === props.machineId ? savedDraft() : undefined;
+  const draftProject = () => listed().find(p => p.id === draft()?.project);
+  const canRestore = () => {
+    const target = draftProject();
+    return !!target && here(target).length === 1 && props.catalog?.templates.some(t => t.id === draft()?.template);
+  };
+  const saveDraft = () => {
+    const source = template(), target = chosenProject();
+    if (!source || !target || !props.machineId || locked() || intent() || savedDraft()) return;
+    setDiscardDraft(false);
+    setSavedDraft({ machine: props.machineId, project: target.id, template: source.id,
+      name: name(), goal: goal(), branch: branch(), planning: planning() });
+    props.onClose();
+  };
+  const restoreDraft = () => {
+    const saved = draft(), target = draftProject();
+    if (!saved || !target || !canRestore() || locked() || intent()) return;
+    batch(() => {
+      setName(saved.name); setGoal(saved.goal); setBranch(saved.branch); setPlanning(saved.planning);
+      setTemplateId(saved.template); setChoices({}); setPolicyEdit(undefined);
+      setFolder(here(target)[0].path); setProject(target.id); setFacts(undefined);
+      setSavedDraft(undefined);
+    });
+    void check();
   };
   /** A refusal of the create: a changed template is shown again as it is now,
    * never sent again by itself; any other refusal keeps its reason. */
@@ -371,7 +422,7 @@ export function NewTeam(props: NewTeamProps): JSX.Element {
       const saving: TeamCatalogTemplate = {
         id: slug(`${chosen.id}-${name() || chosen.name}`), name: name().trim() || chosen.name, description: chosen.description,
         lead: chosen.lead, roster: chosen.roster, default_pipeline: chosen.default_pipeline,
-        settings: { ...chosen.settings, delegations: { ...delegations() } },
+        settings: { ...chosen.settings, delegations: { ...delegations(), autonomy: policy() } },
       };
       await props.onSaveTemplate(saving);
       setSaved(tr("Template saved."));
@@ -383,6 +434,15 @@ export function NewTeam(props: NewTeamProps): JSX.Element {
 
   return (<>
     <div class="nt-body" data-new-team-form>
+      <Show when={draft() && !intent()}><div class="nt-inline" data-team-saved-draft>
+        <span class="ell">{tr("Draft in this window")} / {draftProject()?.name || draft()?.project} / {draft()?.name || draft()?.goal}</span>
+        <button type="button" class="btn small" disabled={!canRestore() || locked()} onClick={restoreDraft}>{tr("Resume draft")}</button>
+        <Show when={discardDraft()} fallback={<button type="button" class="btn ghost small" disabled={locked()} onClick={() => setDiscardDraft(true)}>{tr("Discard draft")}</button>}>
+          <button type="button" class="btn danger small" disabled={locked()} onClick={() => setSavedDraft(undefined)}>{tr("Confirm discard")}</button>
+          <button type="button" class="btn small" onClick={() => setDiscardDraft(false)}>{tr("Cancel")}</button>
+        </Show>
+        <span class="nt-hint">{tr("Resume uses the current project folder and template permissions. Check them before starting.")}</span>
+      </div></Show>
       <Show when={props.catalogError}><div class="notice danger nt-error" role="alert"><Icon name="triangle-alert" size={16} /><span>{withoutCode(props.catalogError!)}</span></div></Show>
       <fieldset class="nt-templates" aria-labelledby={`${templateGroup}-title`}>
         <legend><span id={`${templateGroup}-title`}>{tr("Template")}</span>
@@ -401,7 +461,14 @@ export function NewTeam(props: NewTeamProps): JSX.Element {
       </fieldset>
       <PlanningStart planning={planning()} disabled={locked()} change={setPlanning} />
       <section class="nt-section" aria-label={tr("Team")}>
-        <h2>{tr("Team")}</h2>
+        <div class="nt-inline"><h2>{tr("Team")}</h2>
+          <Show when={!savedDraft() && !intent()}>
+            <button type="button" class="btn ghost small" data-save-team-draft
+              disabled={locked() || !props.machineId || !chosenProject() || !template() || !!projectFolders() || !name().trim() && !goal().trim()}
+              title={tr("Save the name, goal, branch and template in this window. Permissions are reviewed on resume.")}
+              onClick={saveDraft}>{tr("Save draft")}</button>
+          </Show>
+        </div>
         <div class="nt-pair">
           <label class="nt-field">{tr("Team name")}
             <TextInput class="field" value={name()} disabled={locked()} onInput={(event) => setName(event.currentTarget.value)} placeholder={tr("Fixes")} historyKey="team-name" />
@@ -450,6 +517,10 @@ export function NewTeam(props: NewTeamProps): JSX.Element {
                     )}
                   </For>
                 </fieldset>
+                <Show when={policy().lead_self_accept && !usedPipelines(props.catalog!, chosen()).some(p => p.accept === "lead" && !p.stages.length)}>
+                  <span class="nt-hint" data-lead-route-hint>{tr("This template has no route for the lead’s own work. Choose a pipeline without stages that ends with the lead in Catalog.")}</span>
+                </Show>
+                <TeamAutonomy value={policy()} accept={!!delegations().accept_results} answer={!!delegations().answer_members} disabled={locked()} onChange={setPolicyEdit} />
               </Show>
             </div>
           </section>

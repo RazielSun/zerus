@@ -41,7 +41,31 @@ fn hex(s: &str) -> bool {
 }
 
 impl TaskReview {
+    /// Bounds for a service-read native confirmation. Admission checks the
+    /// actual report and review packet again under both writers.
+    pub(crate) fn pending_personal(&self, card: u64) -> bool {
+        self.owner == "person"
+            && self.state == "awaiting_review"
+            && self.card == Some(card)
+            && self.attempt.as_deref().is_some_and(valid_team)
+            && self.valid_packet()
+    }
+
     fn valid(&self, report: Option<&ReportEvidence>) -> bool {
+        if !self.valid_packet() {
+            return false;
+        }
+        if self.state == "no_ready_report" {
+            return true;
+        }
+        let Some(report) = report else { return false };
+        report.generation == self.generation
+            && report.outcome == "ready"
+            && (self.state == "awaiting_stages"
+                || (self.attempt == report.attempt && self.commit.as_ref() == Some(&report.commit)))
+    }
+
+    fn valid_packet(&self) -> bool {
         let person = match (self.owner.as_str(), self.reviewer.as_deref()) {
             ("person", None) => true,
             ("technical", Some(id)) if label(id, 256) => false,
@@ -75,11 +99,6 @@ impl TaskReview {
         {
             return false;
         }
-        if self.state == "awaiting_stages"
-            && !report.is_some_and(|r| r.generation == self.generation && r.outcome == "ready")
-        {
-            return false;
-        }
         if matches!(self.state.as_str(), "no_ready_report" | "awaiting_stages") {
             return self.digest.is_none()
                 && self.commit.is_none()
@@ -88,15 +107,12 @@ impl TaskReview {
                 && self.card.is_none()
                 && self.opened_ms.is_none();
         }
-        let Some(report) = report else { return false };
         (decided || matches!(self.state.as_str(), "awaiting_review" | "superseded"))
-            && report.generation == self.generation
-            && report.outcome == "ready"
             && self.attempt.is_some()
-            && self.attempt == report.attempt
-            && self.commit.as_ref() == Some(&report.commit)
-            && matches!(report.commit.len(), 40 | 64)
-            && hex(&report.commit)
+            && self
+                .commit
+                .as_ref()
+                .is_some_and(|c| matches!(c.len(), 40 | 64) && hex(c))
             && self
                 .digest
                 .as_ref()

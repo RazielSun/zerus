@@ -236,7 +236,9 @@ fn permit(store: &Store, body: &Input, here: &str) -> Result<Permit> {
             return Err(rule("Member or lead has no active local session binding."));
         }
     }
-    if member.id == lead.id && !zerus_team_plan::ready::lead_work(&team, &node) {
+    if member.id == lead.id
+        && !crate::teams::store::phase_controls::lead_work(db, &team, &node).map_err(problem)?
+    {
         return Err(rule("Lead cannot receive a member hand-out."));
     }
     let owns:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM live_tasks WHERE task_project=?1 AND task_uuid=?2 AND team=?3 AND node=?4)",params![task.project,task.uuid,body.team,body.node],|r|r.get(0)).map_err(fail)?;

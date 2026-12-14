@@ -1,11 +1,16 @@
 import { createSignal } from "solid-js";
 
 export type PlanFilter = "all" | "active" | "problems";
+export type TeamMode = "graph" | "board" | "layers" | "lanes" | "profile" | "tests" | "builds";
 export interface PlanPreferences {
+  mode?: TeamMode;
+  groupPhases?: boolean;
+  laneMode?: "members" | "pipelines";
   filter: PlanFilter;
   showCancelled: boolean;
   hideFinished: boolean;
   zoom: number;
+  zoomSet?: boolean;
   allCollapsed: boolean;
   /** Exceptions to allCollapsed; bounded independently of the queue pages. */
   sections: readonly number[];
@@ -28,6 +33,7 @@ export function createTeamPlanPreferences() {
     setStates((old) => {
       const next = new Map(old);
       const state = { ...(old.get(team) ?? defaults), ...patch };
+      if (patch.zoom !== undefined) state.zoomSet = true;
       state.zoom = planZoom(state.zoom);
       state.sections = [...new Set(state.sections)].slice(-PLAN_SECTIONS_MAX);
       next.delete(team); next.set(team, state);

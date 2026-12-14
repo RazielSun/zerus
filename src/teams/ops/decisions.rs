@@ -34,7 +34,7 @@ pub(super) fn accept_result(
     {
         if decider != Decider::Lead
             || n.hold
-            || !zerus_team_plan::ready::lead_work(ctx.team, n)
+            || !store::phase_controls::lead_work(ctx.db, ctx.team, n)?
             || handout::holder(ctx, n.id)?.as_ref() != Some(&ctx.team.lead)
         {
             return Err(invalid("This result requires a separate decision."));

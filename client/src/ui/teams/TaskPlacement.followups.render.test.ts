@@ -74,3 +74,23 @@ it("names roles, pipelines and members in the catalog's Russian terms", async ()
   button(reassign.host, "reassign").click();
   expect(reassign.host.querySelector('[data-placement-form="reassign"]')?.textContent).toContain("Новый участник");
 });
+
+it("offers the lead only on an explicit eligible route and preserves the task fields", () => {
+  const direct = { id: "direct", role: pending.role, name: "Direct", lead_assignable: true };
+  const draft = { ...pending, assignee: "", deps: [{ node: 42 }], writes: ["ui"] };
+  const { host, actions } = mount(draft, { ...view, routing_pipelines: [...view.routing_pipelines!, direct] });
+  button(host, "route").click();
+  const form = host.querySelector<HTMLFormElement>("form")!;
+  const [, pipeline, assignee] = form.querySelectorAll<HTMLSelectElement>("select");
+  expect(assignee.querySelector('option[value="lead"]')).toBeNull();
+  pipeline.value = direct.id;
+  pipeline.dispatchEvent(new Event("change"));
+  expect(assignee.querySelector('option[value="lead"]')).not.toBeNull();
+  assignee.value = "lead";
+  assignee.dispatchEvent(new Event("change"));
+  form.dispatchEvent(new Event("submit", { cancelable: true }));
+  expect(actions).toHaveBeenCalledWith("route", {
+    node: pending.node, pipeline: direct.id, role: pending.role, keep_task_fields: false,
+    deps: draft.deps, writes: draft.writes, assignee: "lead",
+  }, view.revision, view.bar.id);
+});

@@ -4,6 +4,7 @@ import { For, Show } from "solid-js";
 import { tr } from "../../i18n";
 import type { DrawerRow } from "../../store/teamDrawers";
 import type { DrawerAction } from "./TeamReports";
+import { ChoicePrompt } from "./ChoicePrompt";
 import { PHASE_CARD_HIDE, isLeadNotice, waitingDecisions, waitingKindLabel, waitingKindSentence, waitingNote, waitingText } from "./decisions";
 import { openPhase } from "../../store/team-phases";
 import { actorLabel, itemState } from "./feed";
@@ -26,7 +27,7 @@ function CardText(props: { text: string; team?: string; onOpenNode?: () => void 
 export function ProposalCards(props: { rows: DrawerRow[]; busy: boolean; onAction: DrawerAction; team?: string; onOpenNode?: () => void; focusCard?: number }) {
   return <div class="team-proposals" role="list" aria-label={tr("Cards")}>
     <For each={props.rows} fallback={<p class="dim">{tr("No cards on this page.")}</p>}>{(row) =>
-      <Show when={row.card}>{(card) => <article class="team-proposal" classList={{ "team-proposal-focus": props.focusCard === card().card }} data-proposal={card().card}>
+      <Show when={row.card}>{(card) => <article tabIndex={-1} class="team-proposal" classList={{ "team-proposal-focus": props.focusCard === card().card }} data-proposal={card().card}>
         <header><b>{waitingKindLabel(card())}</b><span class="dim">{actorLabel(row)}</span><span class="dim">{card().decision === "acknowledged" && card().kind === "person_note_to_lead" ? tr("Acknowledged by the lead") : itemState(card().state)}</span></header>
         <Show when={!isLeadNotice(card().kind) && card().kind !== "person_note_to_lead"}><p class="dim">{waitingKindSentence(card())}</p></Show>
         <Show when={!isLeadNotice(card().kind) || card().state !== "open"} fallback={
@@ -35,7 +36,9 @@ export function ProposalCards(props: { rows: DrawerRow[]; busy: boolean; onActio
             {card().kind === "lead_reply_to_person" ? tr("Open reply") : tr("Open update")}
           </button>
         }>
-          <CardText text={waitingText(card())} team={props.team} onOpenNode={props.onOpenNode} />
+          <Show when={card().kind === "implementation_choice"} fallback={<CardText text={waitingText(card())} team={props.team} onOpenNode={props.onOpenNode} />}>
+            <ChoicePrompt item={card()} />
+          </Show>
         </Show>
         <Show when={row.text_truncated}><p class="dim">{tr("Only the beginning of this text is shown.")}</p></Show>
         <Show when={(card().notes ?? []).length}><p class="dim">{tr("Service notes")}</p>
@@ -46,8 +49,11 @@ export function ProposalCards(props: { rows: DrawerRow[]; busy: boolean; onActio
           {/* A phase card is decided on its phase (zerus-63rru.197 C5). */}
           <Show when={props.team ? card().phase_reference : undefined}>{(reference) => <button type="button" class="btn small primary" disabled={props.busy} data-open-phase
             onClick={() => { openPhase(props.team!, reference().phase); props.onOpenNode?.(); }}>{tr("Open phase")}</button>}</Show>
+          <Show when={!!props.team && card().kind === "task_review" && card().node}>{node =>
+            <button type="button" class="btn small primary" onClick={() => { setOpenTeamNode({ team: props.team!, node: node() }); props.onOpenNode?.(); }}>{tr("Open task")}</button>}
+          </Show>
           <For each={waitingDecisions(card())}>{(choice) => <button type="button" class="btn small" classList={{ danger: choice.danger }} disabled={props.busy} data-card-decision={choice.decision}
-            onClick={() => props.onAction("decide", { card: card().card, decision: choice.decision })}>{choice.text}</button>}</For>
+            onClick={() => props.onAction("decide", { card: card().card, decision: choice.decision })}>{choice.text}<Show when={choice.recommended}><span class="team-recommended">{tr("Recommended")}</span></Show></button>}</For>
         </div></Show>
       </article>}</Show>
     }</For>

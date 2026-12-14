@@ -56,7 +56,7 @@ fn binding(ctx: &Context<'_>, node: u32, generation: u32, attempt: &str) -> Resu
     let holder = handout::holder(ctx, node)?.ok_or_else(stale)?;
     let task = ctx.live_node(node)?;
     if lead.state != MemberState::Active
-        || holder == lead.id && !zerus_team_plan::ready::lead_work(ctx.team, &task)
+        || holder == lead.id && !store::phase_controls::lead_work(ctx.db, ctx.team, &task)?
     {
         return Err(stale());
     }

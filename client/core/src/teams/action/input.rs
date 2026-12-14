@@ -333,11 +333,6 @@ impl TeamAction {
             }
             Self::Pause {} | Self::Resume {} | Self::Stop {} | Self::Archive {} => Ok(()),
             Self::ValidationConfig { selection } => selection.check(),
-            // The current native form confirms only the original five
-            // delegations. A renderer cannot add an undisplayed grant.
-            Self::Settings { settings } if settings.delegations.autonomy.is_some() => {
-                Err("This window cannot confirm team autonomy settings.".into())
-            }
             Self::Settings { settings } => zerus_team_plan::settings::validate_settings(settings)
                 .map_err(|problem| problem.message),
             Self::PauseMember { member }
@@ -504,7 +499,7 @@ fn check_create(action: &TeamAction) -> Result<(), String> {
         base_commit,
         integration,
         expected_template,
-        ..
+        delegations,
     }
     | TeamAction::StartPlanning {
         template,
@@ -516,12 +511,15 @@ fn check_create(action: &TeamAction) -> Result<(), String> {
         base_commit,
         integration,
         expected_template,
-        ..
+        delegations,
     }) = action
     else {
         return Err("Not a create.".into());
     };
     word(template, "template")?;
+    if let Some(policy) = delegations.autonomy {
+        zerus_team_plan::settings::validate_autonomy(policy).map_err(|problem| problem.message)?;
+    }
     if matches!(action, TeamAction::StartPlanning { .. }) && goal.trim().is_empty() {
         return Err("Name the planning goal.".into());
     }

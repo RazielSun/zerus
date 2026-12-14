@@ -241,33 +241,7 @@ pub(super) fn route(ctx: &mut Context<'_>) -> Result<()> {
     if let Some(binding) = linked::binding(ctx.db, &ctx.team.id, *node)? {
         binding.route(ctx.team, role, pipeline, assignee.as_deref())?;
     }
-    // A lead cannot first strip an independent gate and then assign the
-    // ungated pipeline to itself in a second request.
-    if !is_person(ctx.actor)
-        && ctx
-            .team
-            .settings
-            .delegations
-            .autonomy
-            .is_some_and(|p| p.lead_self_accept)
-        && !n.pipeline.is_empty()
-        && n.pipeline != *pipeline
-    {
-        let routes = &ctx.team.bundle.pipelines;
-        let independent = routes
-            .iter()
-            .find(|p| p.id == n.pipeline)
-            .is_none_or(|p| !p.stages.is_empty() || p.accept != Acceptance::Lead);
-        if independent
-            && routes
-                .iter()
-                .any(|p| p.id == *pipeline && p.stages.is_empty() && p.accept == Acceptance::Lead)
-        {
-            return Err(invalid(
-                "Only the person can replace this review route with lead acceptance.",
-            ));
-        }
-    }
+    preserve_review(ctx, &n.pipeline, pipeline)?;
     validate_deps(ctx, *node, deps)?;
     validation::write_paths(writes)?;
     n.role = role.clone();
@@ -277,7 +251,7 @@ pub(super) fn route(ctx: &mut Context<'_>) -> Result<()> {
     if let Some(id) = assignee {
         let m = ctx.member(id)?;
         let allowed = if m.id == ctx.team.lead {
-            zerus_team_plan::ready::lead_work(ctx.team, &n)
+            store::phase_controls::lead_work(ctx.db, ctx.team, &n)?
         } else {
             m.role == *role
         };
@@ -307,6 +281,37 @@ pub(super) fn route(ctx: &mut Context<'_>) -> Result<()> {
     }
     Ok(())
 }
+pub(super) fn preserve_review(ctx: &Context<'_>, old: &str, pipeline: &str) -> Result<()> {
+    // A lead cannot first strip an independent gate and then assign the
+    // ungated pipeline to itself in a second request.
+    if !is_person(ctx.actor)
+        && ctx
+            .team
+            .settings
+            .delegations
+            .autonomy
+            .is_some_and(|p| p.lead_self_accept)
+        && !old.is_empty()
+        && old != pipeline
+    {
+        let routes = &ctx.team.bundle.pipelines;
+        let independent = routes
+            .iter()
+            .find(|p| p.id == old)
+            .is_none_or(|p| !p.stages.is_empty() || p.accept != Acceptance::Lead);
+        if independent
+            && routes
+                .iter()
+                .any(|p| p.id == pipeline && p.stages.is_empty() && p.accept == Acceptance::Lead)
+        {
+            return Err(invalid(
+                "Only the person can replace this review route with lead acceptance.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_deps(ctx: &Context<'_>, node: u32, deps: &[Dep]) -> Result<()> {
     if deps.len() > 200 {
         return Err(over("Too many dependencies."));

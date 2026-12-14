@@ -46,9 +46,11 @@ export function TaskPlacement(props: {
   const routes = () => props.view.routing_pipelines ?? [];
   const roles = createMemo(() => [...new Set(routes().map((choice) => choice.role))]);
   const pipelines = createMemo(() => routes().filter((choice) => choice.role === role()));
-  /** Who may take the task in the chosen role: its active, started members, never the lead. */
-  const assignees = createMemo(() => props.view.members.filter((seat) => seat.role === role() && !seat.lead
-    && seat.state === "active" && !!seat.session?.session_id));
+  // Only an explicit route can give the lead a task. Reassign stays independent.
+  const allowLead = () => props.view.bar.status === "running" &&
+    pipelines().some(p => p.id === pipeline() && p.lead_assignable);
+  const assignees = createMemo(() => props.view.members.filter(seat =>
+    (seat.lead ? allowLead() : seat.role === role()) && seat.state === "active" && !!seat.session?.session_id));
   /** What an untouched form keeps: the assignment while the role stays, and the paths. */
   const keptAssignee = () => role() === props.task.role ? props.task.assignee || "" : "";
   const keptWrites = () => props.task.writes ?? [];
@@ -161,7 +163,10 @@ export function TaskPlacement(props: {
           </label>
           <label class="team-block">
             <span class="team-block">{tr("Pipeline")}</span>
-            <select class="field" value={pipeline()} disabled={!role()} onChange={(event) => setPipeline(event.currentTarget.value)}>
+            <select class="field" value={pipeline()} disabled={!role()} onChange={(event) => {
+              setPipeline(event.currentTarget.value);
+              if (!assignees().some(seat => seat.id === assignee())) setAssignee("");
+            }}>
               <option value="">{tr("Choose a pipeline")}</option>
               <For each={pipelines()}>{(choice) => <option value={choice.id} selected={choice.id === pipeline()}>{choice.name || choice.id}</option>}</For>
             </select>
@@ -173,7 +178,7 @@ export function TaskPlacement(props: {
             <span class="team-block">{tr("Assign to")}</span>
             <select class="field" data-route-assignee value={assignee()} disabled={!role() || !!props.task.fields_incomplete} onChange={(event) => setAssignee(event.currentTarget.value)}>
               <option value="" selected={!assignee()}>{tr("Nobody")}</option>
-              <For each={assignees()}>{(seat) => <option value={seat.id} selected={seat.id === assignee()}>{seat.id}</option>}</For>
+              <For each={assignees()}>{(seat) => <option value={seat.id} selected={seat.id === assignee()}>{seat.lead ? tr("Team lead") : seat.id}</option>}</For>
             </select>
           </label>
           <label class="team-block">

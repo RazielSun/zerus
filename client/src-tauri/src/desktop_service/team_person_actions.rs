@@ -410,6 +410,9 @@ fn confirm(
     let prompt = match labels {
         Some(labels) => team_confirmation::action(plan, &review, labels)
             .ok_or("Read the exact team action again before confirming.")?,
+        None if plan.requires_autonomy_review() => {
+            return Err("Update the desktop service to confirm team autonomy.".into())
+        }
         None => legacy_action_prompt(&review),
     };
     let accepted = show_confirmation(app, &window, &prompt);

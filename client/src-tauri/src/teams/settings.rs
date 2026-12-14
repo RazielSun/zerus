@@ -1,7 +1,9 @@
 //! Renderer-only admission. CLI inputs, stored requests and peers use their
 //! existing types and defaults; this guard changes none of those contracts.
 use serde_json::Value;
-use zerus_client_core::teams::action::{canonical_uuid, TeamCall, TeamOutcome};
+use zerus_client_core::teams::action::{
+    canonical_uuid, types::CreateDelegations, TeamCall, TeamOutcome,
+};
 
 pub(super) fn checked_call(value: Value) -> Result<TeamCall, TeamOutcome> {
     let request_id = value["request_id"]
@@ -22,6 +24,21 @@ pub(super) fn checked_call(value: Value) -> Result<TeamCall, TeamOutcome> {
             "The complete team settings are required. Nothing was sent.",
         ));
     }
+    if matches!(
+        value["action"]["kind"].as_str(),
+        Some("create" | "start_planning")
+    ) {
+        // A null policy or delay is not equivalent to a reviewed omission.
+        let supplied = &value["action"]["delegations"];
+        let exact = serde_json::from_value::<CreateDelegations>(supplied.clone())
+            .ok()
+            .and_then(|d| serde_json::to_value(d).ok());
+        if exact.as_ref() != Some(supplied) {
+            return Err(failed(
+                "The complete team permissions are required. Nothing was sent.",
+            ));
+        }
+    }
     serde_json::from_value(value)
         .map_err(|_| failed("The team action could not be read. Nothing was sent."))
 }
@@ -38,6 +55,43 @@ mod tests {
         )))
         .unwrap();
         json!({"team":status["team"]["id"], "request_id":"00000000-0000-4000-8000-000000000001", "expected_revision":16, "action":{"kind":"settings", "settings":status["team"]["settings"]}})
+    }
+
+    #[test]
+    fn only_a_complete_explicit_policy_can_reach_native_confirmation() {
+        for kind in ["create", "start_planning", "settings"] {
+            let mut original = written_call();
+            let path = if kind == "settings" {
+                "/action/settings/delegations"
+            } else {
+                original["action"] = json!({
+                    "kind":kind,"template":"small","project":"example-project","name":"Small team",
+                    "goal":"Improve parser","home":"11111111-1111-4111-8111-111111111111",
+                    "integration_branch":"integration","base_commit":"a".repeat(40),
+                    "expected_template":"b".repeat(64),
+                    "delegations":original["action"]["settings"]["delegations"]
+                });
+                "/action/delegations"
+            };
+            for policy in [
+                Value::Null,
+                json!({"answer_recommended":true}),
+                json!({"answer_recommended":true,"lead_self_accept":false,"choice_minutes":null}),
+                json!({"answer_recommended":true,"lead_self_accept":false,"future":true}),
+            ] {
+                let mut damaged = original.clone();
+                damaged.pointer_mut(path).unwrap()["autonomy"] = policy;
+                assert!(checked_call(damaged).is_err());
+            }
+            for policy in [
+                json!({"answer_recommended":true,"lead_self_accept":false}),
+                json!({"answer_recommended":false,"lead_self_accept":true,"choice_minutes":30}),
+            ] {
+                original.pointer_mut(path).unwrap()["autonomy"] = policy;
+                let parsed = checked_call(original.clone()).unwrap();
+                assert_eq!(json!(parsed).pointer(path), original.pointer(path));
+            }
+        }
     }
 
     #[test]

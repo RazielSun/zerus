@@ -36,11 +36,15 @@ export function TaskActions(props: {
   onReason: (button: TaskButton) => void;
   /** Why Accept and Return wait: the evidence beside them is of another revision. */
   evidenceUpdating?: string;
+  acceptBlocked?: string;
 }) {
   // A task with no action has no row: neither its divider nor an empty line.
   const buttons = () => {
     const shown = taskButtons(props.card, props.teamStatus), waiting = props.evidenceUpdating;
-    return waiting ? shown.map((button) => (button.id === "accept" || button.id === "return") && !button.blocked ? { ...button, blocked: waiting } : button) : shown;
+    return shown.map(button => {
+      const blocked = button.id === "accept" ? waiting || props.acceptBlocked : button.id === "return" ? waiting : undefined;
+      return blocked && !button.blocked ? { ...button, blocked } : button;
+    });
   };
   /** Why a shown decision is disabled, each reason once. */
   const why = () => [...new Set(buttons().flatMap((button) => button.blocked ? [button.blocked] : []))];

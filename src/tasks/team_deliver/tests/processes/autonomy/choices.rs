@@ -96,6 +96,30 @@ fn lead_cli_saved_cards_restarts_service_and_advances_through_acceptance() {
     assert_eq!(q["recommended"], "above_form");
     assert_eq!(q["state"], "waiting");
     assert!(q.get("session").is_none());
+    let rows = cli(&f, "team-lead", &["cards", "--team", TEAM], "");
+    let mut row = rows["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["seq"] == card)
+        .unwrap()
+        .clone();
+    assert_eq!(&row["choice"], q);
+    let prompt =
+        crate::desktop::teams::person_gesture::fixture_card_prompt(&f.h.store, card, "above_form");
+    assert!(
+        prompt.contains("Above the new card form") && prompt.contains("above_form"),
+        "{prompt}"
+    );
+    row["team"] = json!(TEAM);
+    let waiting = |row: &Value| {
+        zerus_client_core::teams::view::waiting(&json!({"rows":[row]}))
+            .items
+            .remove(0)
+    };
+    assert_eq!(json!(waiting(&row).choice.unwrap()), *q);
+    row["decisions"] = json!(["above_form", "tab"]);
+    assert!(waiting(&row).choice.is_none());
     let deadline = q["deadline_ms"].as_i64().unwrap();
     assert_eq!(deadline - q["opened_ms"].as_i64().unwrap(), 600_000);
     assert!(due(&f, deadline - 1).is_empty());

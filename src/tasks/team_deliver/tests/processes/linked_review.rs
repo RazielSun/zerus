@@ -142,6 +142,12 @@ fn t44_lead_checkout_copy_requires_an_exact_person_verdict() {
     assert_eq!(v["attempt"], f.body.id);
     assert_eq!(v["commit"], COMMIT);
     assert_eq!(v["criterion"], "Check proof");
+    let prompt =
+        crate::desktop::teams::person_gesture::fixture_card_prompt(&f.h.store, c, "approve");
+    assert!(
+        prompt.contains("Check proof") && prompt.contains(COMMIT) && prompt.contains(&f.body.id),
+        "{prompt}"
+    );
     let projection =
         zerus_client_core::teams::evidence::project(&evidence, TEAM, u64::from(f.body.node))
             .unwrap();

@@ -42,7 +42,25 @@ pub fn list(reply: &Value) -> TeamList {
 pub(in crate::teams) fn card_item(row: &Value) -> Option<WaitingItem> {
     let team = name(row, "team");
     let card = row.get("seq").and_then(Value::as_u64)?;
+    let choice = row
+        .get("choice")
+        .and_then(|v| serde_json::from_value::<zerus_team_plan::choice::View>(v.clone()).ok())
+        .filter(|c| {
+            row["kind"] == "implementation_choice"
+                && row["state"] == "open"
+                && matches!(c.state.as_str(), "waiting" | "manual")
+                && c.consistent()
+                && c.card == card
+                && row["node"] == c.node
+                && row["created_ms"] == c.opened_ms
+                && super::super::read::valid_team(&c.task_uuid)
+                && super::super::read::valid_team(&c.attempt)
+                && row["decisions"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().eq(c.display.options.iter().map(|o| &o.id)))
+        });
     Some(WaitingItem {
+        choice,
         decision: row
             .get("decision")
             .and_then(Value::as_str)

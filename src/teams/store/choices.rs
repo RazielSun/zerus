@@ -56,6 +56,26 @@ pub(crate) fn by_card(db: &Connection, team: &str, card: u64) -> Result<Option<S
     .map_err(storage)
 }
 
+/// One indexed lookup for a structured owner card. A card can settle between
+/// a page read and this lookup, so never attach a different or closed choice.
+pub(crate) fn pending_card(db: &Connection, team: &str, card: &Card) -> Result<Option<View>> {
+    if card.kind != "implementation_choice" || card.state != "open" {
+        return Ok(None);
+    }
+    Ok(by_card(db, team, card.seq)?
+        .map(|row| row.view)
+        .filter(|view| {
+            view.consistent()
+                && matches!(view.state.as_str(), "waiting" | "manual")
+                && card.node == Some(view.node)
+                && card.created_ms == view.opened_ms
+                && card
+                    .decisions
+                    .iter()
+                    .eq(view.display.options.iter().map(|o| &o.id))
+        }))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Recent {
     pub choices: Vec<View>,

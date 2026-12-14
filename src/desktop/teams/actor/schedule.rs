@@ -265,7 +265,10 @@ impl Runtime {
                 n.hold = true;
             }
         }
-        let lead_work = r.nodes.iter().any(|n| ready::lead_work(team, n));
+        let lead_work = r.nodes.iter().any(|n| {
+            n.assignee.as_ref() == Some(&team.lead)
+                && ready::lead_work(team, n, r.phases.iter().find(|p| p.n == n.phase))
+        });
         let mut members = Vec::new();
         let mut needs = Needs::default();
         let mut readings = Vec::new();
