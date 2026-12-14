@@ -352,6 +352,40 @@ def profile(root, public, temporary, system_temp=None):
     return '\n'.join(rules) + '\n'
 
 
+def local_debug_body(cli):
+    """Keep the CLI phase intact while using the runner's private short directory."""
+    allocation = '''    cli_fixture_tmp="$(python3 -c 'from pathlib import Path; import tempfile; print(Path(tempfile.mkdtemp(prefix="zerus-cli-", dir="/tmp")).resolve(strict=True))')"'''
+    if cli.splitlines().count(allocation) != 1:
+        # A newer script may already use the runner's private TMPDIR.
+        return 'bash scripts/ci/cli.sh debug'
+    script = cli.replace(allocation + '\n', '    cli_fixture_tmp="${TMPDIR:?}"\n')
+    return 'bash -c ' + shlex.quote(script) + ' scripts/ci/cli.sh debug'
+
+
+def prepare_targets(workspace, target, job):
+    if job.startswith('cli-macos-'):
+        # The native receipt requires a clean checkout. Only a real directory
+        # is covered by the repository's /target/ ignore rule.
+        root = workspace / 'target'
+        root.mkdir()
+        for profile in ('debug', 'release'):
+            (root / profile).symlink_to(target / profile)
+        return
+    for manifest in list(workspace.rglob('Cargo.toml')):
+        path = manifest.parent / 'target'
+        if not path.exists() and not path.is_symlink():
+            path.symlink_to(target)
+
+
+def alternate_object_stores(snapshot):
+    # Local clones from shallow caches can be self-contained even with --shared.
+    # In that case the sandbox needs no additional read grants.
+    try:
+        return (snapshot / '.git/objects/info/alternates').read_text().splitlines()
+    except FileNotFoundError:
+        return []
+
+
 class Runner:
     def __init__(self, args, report):
         self.args, self.report = args, report
@@ -456,11 +490,7 @@ class Runner:
         cargo.mkdir(exist_ok=True)
         if not (cargo / 'registry').exists():
             subprocess.run(['cp', '-cR', str(Path.home() / '.cargo/registry'), str(cargo)], check=True)
-        for manifest in self.snapshot.rglob('Cargo.toml'):
-            path = manifest.parent / 'target'
-            if not path.exists():
-                path.symlink_to(self.target)
-        objects = (self.snapshot / '.git/objects/info/alternates').read_text().splitlines()
+        objects = alternate_object_stores(self.snapshot)
         self.sandbox = self.output / 'checks.sb'
         system_temp = Path(subprocess.check_output(['/usr/bin/getconf', 'DARWIN_USER_TEMP_DIR'], text=True).strip()).resolve()
         self.sandbox.write_text(profile(self.root, objects, self.temporary, system_temp))
@@ -498,9 +528,13 @@ class Runner:
             return
         name = f"{job['id']}-{step['index']:02d}-{step.get('part', 0)}"
         script = self.output / (name + '.sh')
-        script.write_text('set -euo pipefail\nmkdir -p artifacts/test-results\n' + step['body'])
+        body = step['body']
+        if job['id'] == 'cli-macos-debug' and body.strip() == 'bash scripts/ci/cli.sh debug':
+            body = local_debug_body((self.snapshot / 'scripts/ci/cli.sh').read_text())
+            step['local_body_sha256'] = CI.digest(body.encode())
+        script.write_text('set -euo pipefail\nmkdir -p artifacts/test-results\n' + body)
         log = self.output / (name + '.log')
-        private_tmp = self.temporary / job['id']
+        private_tmp = self.temporary / ('d' if job['id'] == 'cli-macos-debug' else job['id'])
         private_tmp.mkdir(mode=0o700, exist_ok=True)
         run_temp = home / 'runner-temp'
         run_temp.mkdir(exist_ok=True)
@@ -639,6 +673,7 @@ PYPROBE
             workspace = args.output / 'checkouts' / job['id']
             workspace.parent.mkdir(exist_ok=True)
             subprocess.run(['cp', '-cR', str(runner.snapshot), str(workspace)], check=True)
+            prepare_targets(workspace, runner.target, job['id'])
             home = args.output / 'homes' / job['id']; home.mkdir(parents=True, mode=0o700)
             for step in job['steps']:
                 if 'body' not in step:

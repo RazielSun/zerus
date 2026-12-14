@@ -8,6 +8,7 @@ and Python integration, which CI's cli.sh normally short-circuits.
 """
 import argparse
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -183,6 +184,11 @@ def plan(workflow, cli, selected=None, online=False, source_commit=None):
             if key == "quick" and step.get("run", "").startswith(supplied_dbus) and shutil.which("dbus-daemon"):
                 step = dict(step, run=step["run"][len(supplied_dbus):],
                             local_provisioning="preinstalled dbus-daemon replaces only the apt installation line")
+            if (key == "cli" and re.fullmatch(r"actions/setup-python@[0-9a-f]{40}", step.get("uses", ""))
+                    and step.get("with") == {"python-version": "3.14"} and "run" not in step):
+                step = dict(step, name="Verify local Python 3.14", run=(
+                    "python3 -I -c 'import sys; print(sys.version); sys.exit(sys.version_info[:2] != (3, 14))'\n"))
+                step.pop("uses")
             if step.get("uses", "").startswith("actions/setup-node@") and online:
                 major = str(step.get("with", {}).get("node-version", ""))
                 if re.fullmatch(r"[1-9][0-9]", major) and "run" not in step:
@@ -244,6 +250,33 @@ def save(path, report):
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(report, indent=2) + "\n")
     temporary.replace(path)
+
+
+def docker_subnet(value):
+    subnet = ipaddress.IPv4Network(value)
+    if not any(subnet.subnet_of(ipaddress.IPv4Network(pool))
+               for pool in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")) or not 24 <= subnet.prefixlen <= 29:
+        raise argparse.ArgumentTypeError("choose a free private IPv4 subnet with prefix /24 through /29")
+    return str(subnet)
+
+
+def checkout_candidate(repo, commit, workspace, home):
+    """Share the selected history between jobs without exposing the caller's other refs or objects."""
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_NO_REPLACE_OBJECTS": "1", "GIT_TERMINAL_PROMPT": "0"}
+    history = workspace.parent / "history.git"
+
+    def run(*args):
+        subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *map(str, args)],
+                       env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    # A direct --shared clone would let history scans see unrelated branches
+    # and would mount every object from the caller's repository in each job.
+    run("init", "--bare", "--initial-branch=candidate", history)
+    run("-C", history, "fetch", "--no-tags", "--no-recurse-submodules", repo.resolve(),
+        commit + ":refs/heads/candidate")
+    run("clone", "--shared", "--no-checkout", history, workspace)
+    run("-C", workspace, "checkout", "--detach", commit)
 
 
 class Runner:
@@ -316,18 +349,10 @@ class Runner:
         shutil.copy2(Path(rustup).resolve(), self.tools / "rustup")
         for tool in ("cargo", "rustc", "rustdoc", "rustfmt", "cargo-clippy", "clippy-driver"):
             (self.tools / tool).symlink_to("rustup")
-        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "GIT_CONFIG_NOSYSTEM": "1"}
-        subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "clone", "--shared", "--no-checkout",
-                        str(self.args.repo.resolve()), str(self.workspace)], env=env, check=True,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run(["git", "-C", str(self.workspace), "-c", "core.hooksPath=/dev/null",
-                        "checkout", "--detach", self.report["commit"]], env=env, check=True,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        manifests = list(self.workspace.rglob("Cargo.toml"))
-        for manifest in manifests:
-            target = manifest.parent / "target"
-            if not target.exists() and not target.is_symlink():
-                target.symlink_to("/mnt/build")
+        checkout_candidate(self.args.repo, self.report["commit"], self.workspace, self.home)
+        target = self.workspace / "target"
+        if target.exists() or target.is_symlink():
+            raise ValueError("Source already contains a root Cargo target")
         self.workspace.rename(self.pristine)
         self.workspace = self.pristine
         self.objects = [Path(line) for line in
@@ -351,6 +376,18 @@ class Runner:
         # Independent files, preserving source mtimes for the shared build cache.
         # No hard links: a mutating test cannot change another job's source.
         subprocess.run(["cp", "-a", "--reflink=auto", str(self.pristine) + "/.", str(destination)], check=True)
+        # The native CLI receipt verifies a clean tree. Directory-only Git
+        # ignores do not cover the links needed by other package jobs.
+        if job["id"] != "cli":
+            for manifest in list(destination.rglob("Cargo.toml")):
+                target = manifest.parent / "target"
+                if manifest.parent != destination and not target.exists() and not target.is_symlink():
+                    target.symlink_to("/mnt/build")
+        if job.get("container_image"):
+            # The disposable Arch builder verifies the link in its Cargo wrapper.
+            (destination / "target").symlink_to("/mnt/build")
+        else:
+            (destination / "target").mkdir()
         self.workspace = destination
         job["checkout"] = str(destination.relative_to(self.output))
 
@@ -363,7 +400,11 @@ class Runner:
                    "--tmpfs", "/var", "--dir", "/var/tmp",
                    "--tmpfs", "/mnt", "--tmpfs", "/home", "--tmpfs", "/root", "--tmpfs", "/tmp", "--tmpfs", "/run",
                    "--bind", str(job_home), "/home/test", "--bind", str(self.workspace), "/mnt/workspace",
-                   "--bind", str(self.target), "/mnt/build", "--bind", str(self.cache / "cargo"), str(self.cargo_home),
+                   # Filesystem identity fixtures pin every path component without
+                   # following symlinks. Mount the cache at the real root target.
+                   "--bind", str(self.target), "/mnt/workspace/target",
+                   "--symlink", "/mnt/workspace/target", "/mnt/build",
+                   "--bind", str(self.cache / "cargo"), str(self.cargo_home),
                    "--bind" if self.android_enabled else "--ro-bind", str(self.rustup_source), str(self.rustup),
                    "--ro-bind", str(self.tools), "/mnt/tools",
                    "--ro-bind", str(self.output / "harness"), "/mnt/runner",
@@ -638,6 +679,8 @@ def main(argv=None):
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--target", type=Path, help="exclusive reusable Cargo target (cache lock required)")
     parser.add_argument("--android-cache", type=Path, help="private SDK/JDK cache, optionally on a larger filesystem")
+    parser.add_argument("--docker-subnet", type=docker_subnet,
+                        help="unused private IPv4 subnet for disposable Docker networks when default pools are full")
     parser.add_argument("--tool-bin", type=Path, action="append", default=[], help="read-only private fixture tool directory")
     parser.add_argument("--workers", type=int, choices=range(1, 5), default=4)
     parser.add_argument("--heavy", type=Path, default=shutil.which("heavy"),
@@ -666,7 +709,7 @@ def main(argv=None):
               "cli_sha256": digest(cli.encode()), "runner_sha256": digest(Path(__file__).read_bytes()),
               "network_helper_sha256": file_digest(Path(__file__).with_name("local_network.py")),
               "platform": "Arch/Linux local preflight", "network": "private outbound" if args.online else "offline",
-              "rust": RUST, "workers": args.workers,
+              "rust": RUST, "workers": args.workers, "docker_subnet": args.docker_subnet,
               "heavy_wrapper": str(Path(args.heavy).resolve()) if args.heavy else None,
               "jobs": plan(workflow, cli, selected, args.online, commit), "completed": False}
     report["harness_files"] = {path.name: file_digest(path) for path in Path(__file__).parent.glob("local*.py")}
@@ -692,10 +735,10 @@ def main(argv=None):
             if any("body" in step for step in job["steps"]):
                 runner.new_checkout(job)
             if job.get("container_image"):
-                runner.container = Container(runner, job["container_image"]).start()
+                runner.container = Container(runner, job["container_image"]).start(args.docker_subnet)
                 job["container_id"] = runner.container.identity
             if job.get("services") and any("body" in step for step in job["steps"]):
-                runner.postgres = Postgres(runner.output, job["services"]["postgres"]["image"]).start()
+                runner.postgres = Postgres(runner.output, job["services"]["postgres"]["image"]).start(args.docker_subnet)
                 job["service_container_id"] = runner.postgres.container
             run_job(runner, args, report, job)
         except (RuntimeError, OSError, subprocess.CalledProcessError) as error:

@@ -33,6 +33,51 @@ def setUpModule():
 
 
 class MacPlan(unittest.TestCase):
+    def test_sandbox_debug_preserves_the_original_script_except_for_tmp_allocation(self):
+        cli = (ROOT / 'scripts/ci/cli.sh').read_text()
+        command = MAC.shlex.split(MAC.local_debug_body(cli))
+        self.assertEqual(command[:2] + command[3:], ['bash', '-c', 'scripts/ci/cli.sh', 'debug'])
+        before, after = cli.splitlines(), command[2].splitlines()
+        self.assertEqual(len(before), len(after))
+        changes = [(a, b) for a, b in zip(before, after) if a != b]
+        self.assertEqual(len(changes), 1)
+        self.assertIn('tempfile.mkdtemp(', changes[0][0])
+        self.assertEqual(changes[0][1].strip(), 'cli_fixture_tmp="${TMPDIR:?}"')
+        self.assertEqual(MAC.local_debug_body('unknown'), 'bash scripts/ci/cli.sh debug')
+
+    def test_native_cli_receipt_observes_clean_source_and_real_builds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workspace, target = root / 'src', root / 'cache'
+            workspace.mkdir()
+            (workspace / '.gitignore').write_text('/target/\n')
+            (workspace / 'crate').mkdir()
+            (workspace / 'crate/Cargo.toml').touch()
+            MAC.CI.git(workspace, 'init', '-b', 'main')
+            MAC.CI.git(workspace, 'add', '.')
+            MAC.CI.git(workspace, '-c', 'user.name=fixture', '-c', 'user.email=ci@example.invalid',
+                       '-c', 'commit.gpgSign=false', 'commit', '-m', 'base')
+            MAC.prepare_targets(workspace, target, 'cli-macos-native')
+            (target / 'debug').mkdir(parents=True)
+            binary = target / 'debug/hgs'
+            binary.touch()
+            self.assertTrue((workspace / 'target/debug/hgs').samefile(binary))
+            self.assertEqual(MAC.CI.git(workspace, 'status', '--porcelain'), '')
+            (workspace / 'drift').touch()
+            self.assertIn('?? drift', MAC.CI.git(workspace, 'status', '--porcelain'))
+
+    def test_self_contained_snapshot_needs_no_additional_object_access(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            snapshot = Path(tmp)
+            path = snapshot / '.git/objects/info/alternates'
+            path.parent.mkdir(parents=True)
+            self.assertEqual(MAC.alternate_object_stores(snapshot), [])
+            path.write_text('/public/objects\n/public2/objects\n')
+            self.assertEqual(MAC.alternate_object_stores(snapshot), ['/public/objects', '/public2/objects'])
+            with patch.object(Path, 'read_text', side_effect=PermissionError()):
+                with self.assertRaises(PermissionError):
+                    MAC.alternate_object_stores(snapshot)
+
     def workflow(self, steps):
         return {'jobs': {'cli-macos-debug': {'runs-on': 'macos-15', 'steps': steps}}}
 
@@ -159,7 +204,10 @@ print('three exact fixture directories/sockets; six adjacent lengths refused')
 ''')
             env = dict(HOME=str(root), CFFIXED_USER_HOME=str(root), TMPDIR=str(root),
                        PATH='/usr/bin:/bin', LANG='en_US.UTF-8')
-            result = subprocess.run(['/usr/bin/sandbox-exec', '-f', str(policy), sys.executable, str(script)],
+            # The probe uses only the standard library. Run the base interpreter
+            # so a controller venv outside the permitted tree stays inaccessible.
+            interpreter = Path(getattr(sys, '_base_executable', sys.executable)).resolve(strict=True)
+            result = subprocess.run(['/usr/bin/sandbox-exec', '-f', str(policy), str(interpreter), '-I', str(script)],
                                     env=env, cwd=root, capture_output=True, text=True, timeout=20)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('six adjacent lengths refused', result.stdout)
