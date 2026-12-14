@@ -72,10 +72,21 @@ class WorkflowBodies(unittest.TestCase):
                                          '--cache', str(root / 'cache')]), 2)
             report = json.loads((root / 'plan/report.json').read_text())
             job, = [job for job in report['jobs'] if job['id'] == 'cli']
-            native, = [step for step in job['steps'] if step['name'].startswith('Keyless latest')]
-            self.assertIn('body', native, 'the mandatory latest-agent contract was left not run')
-            self.assertIn(sha, native['body'])
-            self.assertNotIn('${{', native['body'])
+            contracts = [step for step in job['steps'] if step['name'].startswith('Keyless latest')]
+            expected = {
+                'Keyless latest Codex, Claude Code and OpenCode compatibility':
+                    f"bash scripts/ci/native-compatibility.sh '{sha}'",
+                'Keyless latest Antigravity terminal compatibility':
+                    'scripts/ci/agy-native.py --hgs "$PWD/target/debug/hgs"',
+                'Keyless latest Qwen Code and Hermes Agent compatibility':
+                    'scripts/ci/qwen-hermes.py --hgs "$PWD/target/debug/hgs"',
+            }
+            self.assertCountEqual([step['name'] for step in contracts], expected.keys())
+            for step in contracts:
+                with self.subTest(contract=step['name']):
+                    self.assertIn('body', step, 'the mandatory latest-agent contract was left not run')
+                    self.assertNotIn('${{', step['body'])
+                    self.assertIn(expected[step['name']], step['body'])
 
     def test_arch_plan_defaults_to_four_workers_and_rejects_more(self):
         with tempfile.TemporaryDirectory(prefix='local-ci-worker-plan-') as temporary:
