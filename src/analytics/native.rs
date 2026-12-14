@@ -524,12 +524,15 @@ mod tests {
             "payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":input,"output_tokens":1}}}})
     }
     fn drain(db: &mut Store, record: &Value) {
-        let key = Identity::new(&["codex", ID]);
+        drain_with_hook(db, record, &json!({"hook_event_name":"Stop"}));
+    }
+    fn drain_with_hook(db: &mut Store, record: &Value, hook: &Value) {
+        let key = Identity::new(&[record["agent"].as_str().unwrap(), ID]);
         let length = std::fs::metadata(record["transcript"].as_str().unwrap())
             .unwrap()
             .len();
         for _ in 0..64 {
-            read(db, record, &json!({"hook_event_name":"Stop"})).unwrap();
+            read(db, record, hook).unwrap();
             if db
                 .cursor(&key)
                 .unwrap()
@@ -663,7 +666,7 @@ mod tests {
         let (_dir, mut db, mut record, at) = fixture();
         record["agent"] = json!("claude");
         let key = Identity::new(&["claude", ID]);
-        read(&mut db, &record, &json!({"hook_event_name":"Stop"})).unwrap();
+        drain(&mut db, &record);
         let before = db.cursor(&key).unwrap().unwrap().1;
         let row = json!({"type":"assistant","timestamp":DateTime::from_timestamp_millis(at).unwrap().to_rfc3339(),
             "sessionId":ID,"uuid":"row-budget","message":{"id":"request-budget",
@@ -839,6 +842,8 @@ mod tests {
     #[test]
     fn large_codex_header_is_verified_before_reading_any_usage() {
         let (_dir, mut db, record, at) = fixture();
+        let key = Identity::new(&["codex", ID]);
+        let hook = json!({});
         for n in [28 * 1024, HEADER as usize] {
             let header =
                 json!({"type":"session_meta","payload":{"id":ID,"instructions":"x".repeat(n)}});
@@ -848,11 +853,22 @@ mod tests {
             )
             .unwrap();
             append(&record, &usage(at, 2));
-            append(&record, &usage(at + 1, 7));
-            assert_eq!(
-                read(&mut db, &record, &json!({})).is_ok(),
-                n < HEADER as usize
-            );
+            if n < HEADER as usize {
+                append(&record, &usage(at + 1, 7));
+                // Header verification can consume the whole first hook.
+                // No usage or cursor progress until a later bounded pass.
+                read_with_budget(&mut db, &record, &hook, || true).unwrap();
+                assert_eq!(total(&db, "input_tokens"), 0);
+                assert_eq!(db.cursor(&key).unwrap().unwrap().1, 0);
+                drain_with_hook(&mut db, &record, &hook);
+            } else {
+                // Distinct usage would change the total if it leaked through.
+                append(&record, &usage(at + 2, 19));
+                let before = db.cursor(&key).unwrap().unwrap().1;
+                let err = read(&mut db, &record, &hook).unwrap_err();
+                assert_eq!(err.to_string(), "Incomplete native metadata");
+                assert_eq!(db.cursor(&key).unwrap().unwrap().1, before);
+            }
             assert_eq!(total(&db, "input_tokens"), 5);
         }
     }
@@ -958,7 +974,7 @@ mod tests {
             "uuid":"one","message":{"id":"exact","model":"claude-opus-5-5","usage":{"input_tokens":120,"cache_read_input_tokens":600,"cache_creation_input_tokens":80,"output_tokens":200}}});
         for _ in 0..2 {
             append(&record, &row);
-            read(&mut db, &record, &json!({"hook_event_name":"Stop"})).unwrap();
+            drain(&mut db, &record);
         }
         let page = handle(
             dir.path(),
