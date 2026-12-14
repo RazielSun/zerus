@@ -160,7 +160,8 @@ impl BeforeEnter {
         started: Instant,
     ) -> Option<f64> {
         let turn = self.active_turn.clone()?;
-        self.observe(started + BUSY_OBSERVE_FOR, |row| {
+        let until = started + BUSY_OBSERVE_FOR;
+        self.observe(until, until, |row| {
             busy_prompt(row, &turn, enter_at, f64::INFINITY, |body| body == expected)
         })
     }
@@ -170,12 +171,18 @@ impl BeforeEnter {
         enter_at: f64,
         started: Instant,
     ) -> Option<Value> {
-        self.observe(started + OBSERVE_FOR, |row| {
+        // tmux can deliver Enter promptly but return after the observation
+        // window. Allow one final snapshot on that same file, without another
+        // wait or Enter. Only a native start in the original window qualifies.
+        let until = started + OBSERVE_FOR;
+        let event_end = enter_at + OBSERVE_FOR.as_secs_f64();
+        self.observe(until, until + OBSERVE_FOR, |row| {
             let payload = &row["payload"];
             if row["type"] == "event_msg"
                 && matches!(string(payload, "type"), "task_started" | "turn_started")
             {
-                return (timestamp(row)? >= enter_at)
+                return (enter_at..event_end)
+                    .contains(&timestamp(row)?)
                     .then(|| codex_turn(payload))
                     .flatten()
                     .map(Some);
@@ -187,16 +194,23 @@ impl BeforeEnter {
     fn observe<T>(
         &mut self,
         until: Instant,
+        finish_by: Instant,
         take: impl Fn(&Value) -> Option<Option<T>>,
     ) -> Option<T> {
-        while Instant::now() < until {
+        loop {
+            let sampled = Instant::now();
+            if sampled >= finish_by {
+                return None;
+            }
             if let Some(found) = self.read_append(&take)? {
-                return (Instant::now() < until).then_some(found);
+                return (Instant::now() < finish_by).then_some(found);
+            }
+            if sampled >= until {
+                return None;
             }
             let remaining = until.saturating_duration_since(Instant::now());
             std::thread::sleep(remaining.min(Duration::from_millis(5)));
         }
-        None
     }
 
     // Some(None) means there is no complete new turn yet. An invalid or
@@ -315,6 +329,42 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::io::Write;
+
+    #[test]
+    fn late_enter_return_preserves_only_the_first_on_time_native_start() {
+        let observed = |first: &str, age: Duration| {
+            let mut file = tempfile::NamedTempFile::new().unwrap();
+            writeln!(
+                file,
+                "{}",
+                json!({"type":"session_meta","payload":{"id":"conversation"}})
+            )
+            .unwrap();
+            let record =
+                json!({"agent":"codex","conversation_id":"conversation","transcript":file.path()});
+            let mut witness = BeforeEnter::capture(&record).unwrap();
+            for (at, turn) in [(first, "first"), ("2025-01-01T00:00:00.105Z", "second")] {
+                writeln!(
+                    file,
+                    "{}",
+                    json!({
+                        "type":"event_msg","timestamp":at,
+                        "payload":{"type":"task_started","turn_id":turn}
+                    })
+                )
+                .unwrap();
+            }
+            witness.turn_after(1_735_689_600.0, Instant::now() - age)
+        };
+        let delayed = Duration::from_millis(155);
+        let on_time = "2025-01-01T00:00:00.004Z";
+        assert_eq!(observed(on_time, delayed), Some(json!("first")));
+        assert_eq!(observed("2024-12-31T23:59:59.999Z", delayed), None);
+        assert_eq!(observed("2025-01-01T00:00:00.120Z", delayed), None);
+        assert_eq!(observed("2025-01-01T00:00:00.159Z", delayed), None);
+        assert_eq!(observed("invalid", delayed), None);
+        assert_eq!(observed(on_time, OBSERVE_FOR * 2), None);
+    }
 
     #[test]
     fn growth_during_the_final_path_check_rechecks_the_same_first_turn() {
