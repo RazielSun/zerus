@@ -991,22 +991,21 @@ pub(super) fn styled_cells(row: &str, style: &mut TerminalStyle) -> Vec<(char, T
                                 "23" => style.italic = false,
                                 "7" => style.inverse = true,
                                 "27" => style.inverse = false,
-                                "39" => style.muted_fg = false,
-                                "90" => style.muted_fg = true,
+                                "39" => {
+                                    style.foreground = false;
+                                    style.muted_fg = false;
+                                }
                                 "49" => style.background = false,
                                 // tmux prints a styled underline as `4:N`.
                                 "4" => style.underline = true,
                                 "24" | "4:0" => style.underline = false,
                                 code if code.starts_with("4:") => style.underline = true,
-                                "39" => style.foreground = false,
                                 "38" | "48" | "58" => {
                                     if parameters[i] == "48" {
                                         style.background = true;
                                     } else if parameters[i] == "38" {
                                         style.muted_fg =
                                             is_muted_extended_fg(&parameters[i + 1..]);
-                                    }
-                                    if parameters[i] == "38" {
                                         style.foreground = true;
                                     }
                                     i += if parameters.get(i + 1) == Some(&"2") {
@@ -1017,6 +1016,7 @@ pub(super) fn styled_cells(row: &str, style: &mut TerminalStyle) -> Vec<(char, T
                                 }
                                 code if code.starts_with("38:") => {
                                     let sub: Vec<_> = code.split(':').skip(1).collect();
+                                    style.foreground = true;
                                     style.muted_fg = match sub.as_slice() {
                                         ["5", n] => n
                                             .parse::<u8>()
@@ -1036,22 +1036,17 @@ pub(super) fn styled_cells(row: &str, style: &mut TerminalStyle) -> Vec<(char, T
                                     };
                                 }
                                 code if code.parse::<u8>().is_ok_and(|code| {
-                                    (30..=37).contains(&code) || (91..=97).contains(&code)
+                                    (30..=37).contains(&code) || (90..=97).contains(&code)
                                 }) =>
                                 {
-                                    style.muted_fg = false;
+                                    style.foreground = true;
+                                    style.muted_fg = code == "90";
                                 }
                                 code if code.parse::<u8>().is_ok_and(|code| {
                                     (40..=47).contains(&code) || (100..=107).contains(&code)
                                 }) =>
                                 {
                                     style.background = true
-                                }
-                                code if code.parse::<u8>().is_ok_and(|code| {
-                                    (30..=37).contains(&code) || (90..=97).contains(&code)
-                                }) =>
-                                {
-                                    style.foreground = true
                                 }
                                 _ => {}
                             }
@@ -4246,6 +4241,16 @@ and then stop"));
         let record = json!({"agent":"hermes"});
         assert_eq!(composer::read(&record, &frame(&rule, draft), 8, 3), composer::Composer::Text("Say hi".into()));
         assert_eq!(composer::read(&record, &frame(&rule, empty), 2, 3), composer::Composer::Empty);
+    }
+
+    #[test]
+    fn styled_cells_share_foreground_and_reset_across_provider_composers() {
+        let cells = styled_cells(
+            "\x1b[90ma\x1b[31mb\x1b[39mc\x1b[38:5:245md\x1b[39me",
+            &mut TerminalStyle::default(),
+        );
+        let colors: Vec<_> = cells.iter().map(|(_, s)| (s.foreground, s.muted_fg)).collect();
+        assert_eq!(colors, [(true, true), (true, false), (false, false), (true, true), (false, false)]);
     }
 
     #[test]

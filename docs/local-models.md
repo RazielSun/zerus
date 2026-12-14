@@ -217,3 +217,7 @@ the native session record in `state.db` to match that title and the live
 run. Keep the title in Hermes unchanged. A private transcript under
 `hermes-transcripts` links the resulting conversation UUID to the exact
 native session. Use Hermes' own terminal commands for context actions.
+
+When the Hermes gateway runs as a background job of the session, Zerus
+shows it in Background and can refuse Pause until it exits. Other clients
+can share that gateway. Zerus leaves the process running.
