@@ -339,6 +339,12 @@ async function run() {
     const controls = buttons();
     const latest = controls[3];
     const bounds = controls.map(button => button.getBoundingClientRect());
+    const lastRow = scroller.querySelector(".act-virtual-row:last-child")!.getBoundingClientRect();
+    const clearance = bounds[0].top - lastRow.bottom;
+    if (clearance < 16 || clearance > 20) failures.push(`Unexpected gap before Activity controls: ${clearance}px`);
+    const bar = root.querySelector(".cmp-status-row")!.getBoundingClientRect();
+    const field = root.querySelector(".cmp-editor")!.getBoundingClientRect();
+    if (!near(field.top - bar.bottom, 2)) failures.push("Unexpected gap between status and editor");
     const checkNavigation = (disabled: boolean) => {
       const current = buttons();
       if (current.length !== 4 || latest.disabled !== disabled || controls.some((button, i) => {
