@@ -720,6 +720,49 @@ class Cleanup(Repository,unittest.TestCase):
         self.assertRegex(row['process_fingerprint'],r'^v2:[0-9]+:[a-f0-9]{64}$')
 
     @unittest.skipUnless(sys.platform == 'linux', 'Linux protected-process review')
+    def test_guarded_forget_missing_only_after_consent_and_fresh_absence_check(self):
+        child=subprocess.Popen([sys.executable,'-I','-c',
+            'import ctypes,time; assert ctypes.CDLL(None).prctl(4,0,0,0,0)==0; print("ready",flush=True); time.sleep(90)'],
+            cwd=self.root,stdout=subprocess.PIPE,text=True)
+        self.addCleanup(child.stdout.close);self.addCleanup(child.wait);self.addCleanup(lambda: child.poll() is None and child.kill())
+        self.assertEqual(child.stdout.readline().strip(),'ready')
+        identity=json.loads(subprocess.check_output([str(HGS),'dirs','--creation',str(self.repo)],env=self.env,timeout=10))['computer_id']
+        def guarded(*args):
+            return subprocess.run([str(HGS),'--expect-machine',identity,'worktrees',*args,'--json'],
+                                  env=self.env,text=True,capture_output=True,timeout=30)
+        def review(path):
+            result=guarded('review','--path',str(self.repo),'--worktree',str(path))
+            self.assertEqual(result.returncode,0,result.stderr)
+            return self.row(path,json.loads(result.stdout))
+        def forget(row,*args):
+            return guarded('remove','--path',row['path'],'--common-dir',str(self.repo/'.git'),
+                           '--request-id',str(uuid.uuid4()),'--fingerprint',row['fingerprint'],*args)
+
+        gone=self.linked('gone')
+        shutil.rmtree(gone)
+        registration=self.repo/'.git/worktrees/gone'
+        row=review(gone)
+        self.assertEqual(row['verdict'],'blocked')
+        self.assertEqual(codes(row['reasons']),['processes_unavailable'])
+        self.assertNotEqual(forget(row).returncode,0)
+        self.assertNotEqual(forget(row,'--process-fingerprint','invalid').returncode,0)
+        self.assertTrue(registration.exists())
+        gone.mkdir()
+        (gone/'notes').write_text('keep')
+        self.assertNotEqual(forget(row,'--process-fingerprint',row['process_fingerprint']).returncode,0)
+        self.assertEqual((gone/'notes').read_text(),'keep')
+        self.assertTrue(registration.exists())
+        (gone/'notes').unlink()
+        gone.rmdir()
+        row=review(gone)
+        result=forget(row,'--process-fingerprint',row['process_fingerprint'])
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(json.loads(result.stdout)['status'],'forgotten')
+        self.assertFalse(registration.exists())
+        self.assertTrue(self.git('-C',str(self.repo),'show-ref','refs/heads/feature/gone'))
+        self.assertIsNone(child.poll())
+
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux protected-process review')
     def test_automatic_cleanup_still_blocks_on_denied_processes(self):
         child=subprocess.Popen([sys.executable,'-I','-c',
             'import ctypes,time; assert ctypes.CDLL(None).prctl(4,0,0,0,0)==0; print("ready",flush=True); time.sleep(90)'],
