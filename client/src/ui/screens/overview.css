@@ -84,7 +84,7 @@
     background: var(--meter, var(--edge, var(--z-list-edge-attention)));
   }
   .ov-copy { display: grid; min-width: 0; width: 100%; gap: 3px; }
-  .ov-title, .ov-account-name, .ov-hosts { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .ov-title, .ov-hosts { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .ov-title b { font-size: var(--fs-md); font-weight: 600; }
   .ov-title .muted, .ov-age { font-size: var(--fs-sm); color: var(--z-color-muted); }
   .ov-title .muted { flex-shrink: 2; }
@@ -125,8 +125,9 @@
     background: var(--z-color-surface); scroll-margin-top: 42px;
   }
   .ov-acard + .ov-acard { border-top: 1px solid var(--z-color-divider); }
-  .ov-identity { display: grid; gap: 6px; min-width: 0; }
-  .ov-account-name b { font-weight: 600; }
+  .ov-identity { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 10px; min-width: 0; }
+  .ov-identity .agent-tile { grid-row: span 2; align-self: center; }
+  .ov-identity b { font-weight: 600; }
   .ov-hosts { gap: 4px; }
   .ov-value { min-width: 0; overflow: hidden; display: flex; align-items: center; flex-direction: column; font-weight: 600; gap: 6px; font-variant-numeric: tabular-nums; }
   .ov-value:not([data-tone]) { font-size: var(--fs-xs); color: var(--z-color-muted); }

@@ -160,6 +160,29 @@ it("bounds all three previews and pages through machines without moving the sess
   expect(host.querySelector(".ov-top [aria-expanded]")?.getAttribute("aria-expanded")).toBe("false");
 });
 
+it("distinguishes accounts with the same name by their leading agent mark in both lists and details", () => {
+  const host = mount([], ["codex", "dsh"].map(provider => ({
+    key: provider, label: "Work", provider, installed: true, machines: [], members: [],
+    permission: { source: "" }, identity_lines: [], identity_note: null, usage: usageOf({ provider }),
+  })));
+  const check = (scope: string) => {
+    for (const [key, name] of [["codex", "Codex"], ["dsh", "DeepSeek"]]) {
+      const identity = host.querySelector(`${scope} [data-key="${key}"] .ov-identity`)!;
+      expect(identity.firstElementChild?.matches(`.agent-tile[title="${name}"]`)).toBe(true);
+      expect(identity.querySelector(".sr-only")?.textContent).toBe(name);
+      expect(identity.querySelector("b")?.textContent).toBe("Work");
+    }
+  };
+  check(".ov-preview");
+  host.querySelector<HTMLButtonElement>(".ov-limits .ov-heading .su-link")!.click();
+  check(".ov-directory");
+  host.querySelector<HTMLButtonElement>(".ov-filters .tu-accounts")!.click();
+  expect([...host.querySelectorAll(".ov-picker .agent-tile")].map(tile => tile.getAttribute("title"))).toEqual(["Codex", "DeepSeek"]);
+  host.querySelector<HTMLButtonElement>(".ov-picker .primary")!.click();
+  host.querySelector<HTMLButtonElement>('.ov-directory [data-key="dsh"]')!.click();
+  expect(host.querySelector(".dlg-head .agent-tile")?.getAttribute("title")).toBe("DeepSeek");
+});
+
 it("shares sorting across both limit views and resets the page on an order change", () => {
   const overview: Account[] = Array.from({ length: 24 }, (_, i) => ({
     key: "account-" + i, label: "Work " + i, provider: "codex", installed: true, machines: [], members: [],

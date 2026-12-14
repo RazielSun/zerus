@@ -4,7 +4,7 @@ import { agentKind } from "../../store/catalog";
 import { AnchoredPanel } from "../components/RangePanel";
 import { Icon } from "../lib/icons";
 import { TextInput } from "../lib/TextField";
-import { MachineBadge, AgentBadge } from "../sessions/SessionCard";
+import { AgentTile, MachineBadge } from "../sessions/SessionCard";
 import { Pager } from "../usage/Pager";
 import { facets, countSelected, emptySelection, type Facet, type Selection, type LimitRow } from "./overview-limits";
 
@@ -25,17 +25,19 @@ function options(rows: LimitRow[], key: Facet) {
 }
 
 function Choice(p: { k: Facet; option: Option; meta?: boolean }) {
-  return <Show when={p.k === "machine"} fallback={
+  const provider = () => p.k === "provider" ? p.option.id : p.option.row?.account.provider;
+  return <Show when={p.k === "machine"} fallback={<>
+    <Show when={provider()}>{id => <AgentTile agent={agentKind(id())} size={p.meta ? 34 : 20} />}</Show>
     <span class="tu-entity">
-      <span class="tu-name ell">{p.option.label}</span>
+      <span class="tu-name"><span class="ell" title={p.option.label}>{p.option.label}</span></span>
       <Show when={p.meta && p.option.row}>{row =>
         <span class="tu-meta">
-          <AgentBadge agent={agentKind(row().account.provider)} />
+          <span class="sr-only">{row().provider}</span>
           <For each={row().members}>{m => <MachineBadge alias={m.machine} computer={m.host} />}</For>
         </span>
       }</Show>
     </span>
-  }><MachineBadge alias={p.option.label} computer={p.option.id} /></Show>;
+  </>}><MachineBadge alias={p.option.label} computer={p.option.id} /></Show>;
 }
 
 function Picker(p: { rows: LimitRow[]; filters: Selection; start: Facet; anchor: HTMLButtonElement; apply(f: Selection): void; close(): void }) {
