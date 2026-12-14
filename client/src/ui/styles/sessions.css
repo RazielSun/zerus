@@ -499,7 +499,7 @@
     width: 526px; height: 16em; max-width: calc(100vw - 24px); max-height: calc(100dvh - 32px);
     margin: auto; font-size: var(--fs-base); overflow-wrap: anywhere; animation: none;
   }
-  dialog.terminate-dialog:has(.terminate-folder)[open] { width: 550px; height: 29em; }
+  dialog.terminate-dialog:has(.terminate-folder)[open] { width: 580px; height: 31em; }
   dialog.terminate-dialog:has(.dlg-child-sessions)[open] { height: 38em; }
   .terminate-dialog .dlg-head { flex: none; padding: 18px 20px 14px; }
   .terminate-dialog .dlg-head h2 { font-size: var(--fs-xl); }
@@ -524,11 +524,49 @@
   .terminate-choices input { margin: 0; width: 15px; height: 15px; flex: none; accent-color: var(--z-color-accent); }
   #terminate-folder-status { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; margin-top: 11px; color: var(--z-color-text-2); font-size: var(--fs-sm); }
   #terminate-folder-status > .btn { justify-self: start; }
-  #terminate-folder-status ul { margin-block: 4px; padding-inline-start: 20px; user-select: text; }
   .terminate-pending { color: var(--z-color-muted); }
   .terminate-dialog summary { cursor: pointer; }
-  .terminate-dialog .termination-programs { margin-bottom: 6px; }
-  .terminate-dialog .termination-programs summary { color: var(--z-color-warn); }
+  .removal-files, .removal-programs { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+  .removal-files { padding-top: 8px; border-top: 1px solid var(--z-color-divider); }
+  .removal-counts { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; font-variant-numeric: tabular-nums; }
+  .removal-counts svg { display: inline-block; vertical-align: text-bottom; margin-inline-end: 4px; }
+  .removal-counts b { font-weight: 600; }
+  .removal-files .btn, .removal-programs .btn { flex: none; margin-inline-start: auto; }
+  .removal-programs span { flex: 1 1 190px; }
+  .force-programs { max-height: 180px; overflow: auto; margin-block: 8px; overflow-wrap: anywhere; user-select: text; }
+  dialog.dlg.removal-inspector[open] {
+    width: 810px; height: 610px; margin: auto; max-width: calc(100vw - 24px); max-height: calc(100dvh - 28px);
+    font-size: var(--fs-base); animation: none;
+  }
+  .removal-inspector:has(.ri-programs)[open] { width: 610px; height: 460px; }
+  .removal-inspector :is(.dlg-head,.dlg-foot) { flex: none; }
+  .ri-tools, .ri-location { display: flex; gap: 8px; align-items: center; padding: 4px 16px 8px; }
+  .ri-tools input { flex: 1; }
+  .ri-tools .field:not(input) { width: 12em; }
+  .ri-location { font-size: var(--fs-sm); gap: 4px; color: var(--z-color-text-2); }
+  .ri-location bdi { min-width: 0; flex: 1; user-select: text; }
+  .ri-note { padding: 6px 16px; }
+  .ri-scroll { flex: 1 1 0; min-height: 0; overflow: auto; overscroll-behavior: contain; user-select: text; scrollbar-gutter: stable; }
+  .ri-scroll table { width: 100%; border-spacing: 0; table-layout: fixed; font-size: var(--fs-sm); }
+  .ri-scroll :is(td,th), .ri-programs li { padding: 8px 14px; text-align: start; border-bottom: 1px solid var(--z-color-divider); overflow-wrap: anywhere; }
+  .ri-scroll :is(td,th):nth-child(2) { width: 22%; }
+  .ri-scroll :is(td,th):last-child { width: 21%; text-align: end; font-variant-numeric: tabular-nums; }
+  .ri-scroll th { position: sticky; top: 0; background: var(--z-color-pane); color: var(--z-color-text-2); font-weight: 500; }
+  .ri-scroll tbody tr:hover { background: var(--z-color-hover); }
+  .ri-scroll bdi { white-space: pre-wrap; }
+  .ri-folder { display: flex; align-items: center; gap: 7px; color: var(--z-color-accent); text-align: start; }
+  .ri-folder :is(svg,span) { flex: none; }
+  .ri-folder span { color: var(--z-color-muted); }
+  .ri-empty { padding: 32px 16px; color: var(--z-color-text-2); text-align: center; }
+  @media (max-width: 630px) {
+    .ri-tools { flex-wrap: wrap; }
+    .ri-tools input { flex: 1 0 100%; }
+    .ri-tools .field:not(input) { flex: 1; width: auto; }
+    .ri-scroll :is(td,th) { padding: 6px; }
+    .ri-scroll :is(td,th):nth-child(2) { width: 26%; }
+    .ri-scroll :is(td,th):last-child { width: 23%; }
+    .ri-folder { flex-wrap: wrap; gap: 4px; }
+  }
   dialog.dlg.manual-removal[open] { animation: none; width: 610px; height: 34em; max-width: calc(100vw - 24px); max-height: calc(100dvh - 32px); margin: auto; overflow-wrap: anywhere; }
   .manual-removal .dlg-body { flex: 1; display: flex; flex-direction: column; gap: 12px; scrollbar-gutter: stable; }
   .manual-removal .dlg-body > * { flex: none; }

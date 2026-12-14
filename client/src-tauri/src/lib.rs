@@ -2029,6 +2029,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         composer::fetch::attachment_open,
         composer::fetch::attachment_open_draft,
         termination_cleanup::termination_cleanup_inspect,
+        termination_cleanup::termination_cleanup_files,
         termination_cleanup::termination_cleanup_view,
         termination_cleanup::termination_cleanup_offer,
         termination_cleanup::termination_cleanup_cancel,

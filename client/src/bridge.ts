@@ -1377,6 +1377,9 @@ export const terminationCleanupManualConfirm = (id: string, confirmation: string
 export const terminationCleanupDismiss = (id: string, revision: number) => desktop<import("./store/terminationCleanup").CleanupView>("termination_cleanup_dismiss", { id, revision });
 export const terminationCleanupKeep = (revision: number) => desktop<import("./store/terminationCleanup").CleanupView>("termination_cleanup_keep", { revision });
 export const terminationCleanupRestore = (source: import("./store/terminationCleanup").RestoreSource) => desktop<Outcome>("termination_cleanup_restore", { source });
+export const terminationFolderSummary = (id: string) => desktop<import("./ui/sessions/termination-offer").FolderPreview>("termination_cleanup_files", { id, query: null });
+export const terminationFolderFiles = (id: string, query: import("./ui/sessions/termination-offer").FileQuery) =>
+  desktop<import("./ui/sessions/termination-offer").FilePage | { changed: true }>("termination_cleanup_files", { id, query });
 export const terminationCleanupInspect = (id: string, file = "", offset = 0, checkStop?: boolean) => desktop<import("./store/terminationCleanup").Inspection>("termination_cleanup_inspect", { id, file, offset, checkStop });
 export const onTerminationCleanupChanged = (changed: () => void) => inTauri() ? listen("termination-cleanup-changed", changed) : Promise.resolve(() => {});
 export const onTerminationFolderRemoved = (changed: (label: string) => void) => inTauri() ? listen<string>("termination-folder-removed", (e) => changed(e.payload)) : Promise.resolve(() => {});

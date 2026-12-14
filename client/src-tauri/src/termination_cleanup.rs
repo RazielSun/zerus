@@ -42,6 +42,8 @@ struct Inner {
 #[derive(Default)]
 struct Model {
     offers: VecDeque<Offer>,
+    // At most four short-lived read handles. Never consulted by any effect.
+    previews: VecDeque<(String, Capture, Instant)>,
     manual: Option<manual::Offer>,
     jobs: VecDeque<Job>,
     reserved: usize,
@@ -272,20 +274,25 @@ struct FolderPreview {
     untracked: u64,
     ignored_count: u64,
     ignored_size: String,
-    ignored: Vec<String>,
+    inspection: String,
+    incomplete: bool,
+    generated_only: bool,
 }
 impl FolderPreview {
     fn from_review(capture: &Capture, data: &Value) -> Result<Self, String> {
         let rows = data["worktrees"].as_array().ok_or(STATE_CHANGED)?;
         let mut matches = rows.iter().filter(|row| row["path"] == capture.root);
         let row = matches.next().ok_or(STATE_CHANGED)?;
-        if !capture.owner_id.is_empty()
-            || matches.next().is_some()
+        if matches.next().is_some()
             || data["state"] != "ok"
             || data["common_dir"] != capture.common_dir
             || row["kind"] != "linked"
             || row["available"] != true
-            || !row["ownership_id"].is_null()
+            || if capture.owner_id.is_empty() {
+                !row["ownership_id"].is_null()
+            } else {
+                row["ownership_id"] != capture.owner_id
+            }
         {
             return Err(STATE_CHANGED.into());
         }
@@ -294,20 +301,20 @@ impl FolderPreview {
             untracked: row["untracked"].as_u64().ok_or(STATE_CHANGED)?,
             ignored_count: row["ignored_count"].as_u64().ok_or(STATE_CHANGED)?,
             ignored_size: review::data_size(row["ignored_bytes"].as_f64().unwrap_or_default()),
-            ignored: row["ignored"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .take(20)
-                .filter_map(|v| v["path"].as_str().map(|p| p.chars().take(4096).collect()))
-                .collect(),
+            inspection: uuid::Uuid::new_v4().to_string(),
+            incomplete: row["ignored_complete"] != true || row["disk_complete"] != true,
+            generated_only: row["generated_files_only"] == true,
         })
     }
 }
 
 /// Display only. The post-archive dialog needs its own native receipt,
 /// fresh checks, one-use confirmation and explicit discard consents.
-async fn manual_preview(capture: Capture, read: Arc<ReadGuard>) -> Result<Option<OfferView>, String> {
+async fn manual_preview(
+    inner: Arc<Inner>,
+    capture: Capture,
+    read: Arc<ReadGuard>,
+) -> Result<Option<OfferView>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _read = read;
         let data = crate::worktree_cleanup::read(
@@ -317,6 +324,11 @@ async fn manual_preview(capture: Capture, read: Arc<ReadGuard>) -> Result<Option
             &capture.root,
         )?;
         let manual = FolderPreview::from_review(&capture, &data)?;
+        let mut model = lock(&inner.model);
+        model.previews.truncate(3);
+        model
+            .previews
+            .push_front((manual.inspection.clone(), capture.clone(), Instant::now()));
         Ok(Some(OfferView {
             id: None,
             root: capture.root,
@@ -1293,7 +1305,9 @@ pub async fn termination_cleanup_offer(
             return Ok(None);
         };
         let offer = match offer {
-            programs::Review::Manual(capture) => return manual_preview(capture, preview_read).await,
+            programs::Review::Manual(capture) => {
+                return manual_preview(state.0.clone(), capture, preview_read).await
+            }
             programs::Review::Programs(offer) => offer,
         };
         let program_list = offer.programs();
@@ -1357,7 +1371,7 @@ pub async fn termination_cleanup_offer(
         return Ok(None);
     };
     if capture.owner_id.is_empty() {
-        return manual_preview(capture, preview_read).await;
+        return manual_preview(state.0.clone(), capture, preview_read).await;
     }
     let root = capture.root.clone();
     let mut m = lock(&state.0.model);
@@ -2893,6 +2907,87 @@ pub fn termination_cleanup_dismiss(
     Ok(model.view())
 }
 
+/// File list navigation is independent from every confirmation. A read may
+/// use an open offer, an unowned preview or the original retained job. Never
+/// accept a host, repository or checkout selected by the renderer.
+#[tauri::command]
+pub async fn termination_cleanup_files(
+    state: State<'_, TerminationCleanup>,
+    id: String,
+    query: Option<Value>,
+) -> Result<Value, String> {
+    if crate::actions::blocked() {
+        return Err(crate::actions::REPLAY_NEEDS_HGS.into());
+    }
+    let read = state.0.read()?;
+    let (host, machine, root, common, owned) = {
+        let model = lock(&state.0.model);
+        if let Some(offer) = model
+            .offers
+            .iter()
+            .find(|o| o.id == id && o.at.elapsed() < OFFER_AGE)
+        {
+            let c = &offer.capture;
+            (
+                c.target.computer.clone(),
+                c.machine.clone(),
+                c.root.clone(),
+                c.common_dir.clone(),
+                Some(c.clone()),
+            )
+        } else if let Some((_, c, _)) = model
+            .previews
+            .iter()
+            .find(|(key, _, at)| *key == id && at.elapsed() < OFFER_AGE)
+        {
+            (
+                c.target.computer.clone(),
+                c.machine.clone(),
+                c.root.clone(),
+                c.common_dir.clone(),
+                None,
+            )
+        } else {
+            let e = model.manual_entry(&id)?;
+            (
+                e.host,
+                e.machine,
+                e.row["path"].as_str().ok_or(STATE_CHANGED)?.to_owned(),
+                e.common_dir,
+                None,
+            )
+        }
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let _read = read;
+        if let Some(query) = query {
+            let query = serde_json::to_string(&query).map_err(|_| STATE_CHANGED)?;
+            if query.len() > 12_288 || !zerus_client_core::creation::canonical_uuid(&machine) {
+                return Err(STATE_CHANGED.into());
+            }
+            let mut inv = review::inspect_invocation(&ComputerId(host), &root, &common, "", 0);
+            inv.args.extend(["--local-data".into(), query]);
+            worktrees::guard(&mut inv.args, &machine);
+            let exit = worktrees::run_guarded(&default_hgs(), &inv, bounded_run)?;
+            let mut value = review::inspected(exit, &root, &common, "", 0)?;
+            let page = value["local_data"].take();
+            if page["changed"] != true && !page["items"].as_array().is_some_and(|v| v.len() <= 100)
+            {
+                return Err(STATE_CHANGED.into());
+            }
+            Ok(page)
+        } else {
+            let capture = owned.ok_or(STATE_CHANGED)?;
+            let data = crate::worktree_cleanup::read(&host, &machine, &common, &root)?;
+            let mut preview = FolderPreview::from_review(&capture, &data)?;
+            preview.inspection = id;
+            serde_json::to_value(preview).map_err(|_| STATE_CHANGED.into())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Read-only inspection of an opaque recorded row; never accepts a local root
 /// from the webview and never refreshes its removal fingerprint implicitly.
 #[tauri::command]
@@ -3137,7 +3232,11 @@ fn check_blocking<A: Send + 'static>(
         let data =
             |rows: Value| json!({"state":"ok","common_dir":capture.common_dir,"worktrees":rows});
         let preview = FolderPreview::from_review(&capture, &data(json!([row]))).unwrap();
-        assert_eq!(preview.ignored, ["cache"]);
+        assert_eq!(preview.ignored_count, 1);
+        assert!(serde_json::to_value(&preview)
+            .unwrap()
+            .get("ignored")
+            .is_none());
         assert_eq!((preview.changes, preview.untracked), (2, 3));
         assert!(FolderPreview::from_review(&capture, &data(json!([row, row]))).is_err());
         for (key, value) in [

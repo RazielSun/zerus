@@ -119,7 +119,7 @@ it.each([false, true])("never selects removal on a late checked response (saved 
   expect(box.checked).toBe(false);
   expect(stopButton()).toBe(archive);
   expect(archive.textContent).toBe("Stop and archive");
-  expect(document.querySelector(".termination-programs summary")?.textContent).toContain("1 other program");
+  expect(document.querySelector(".termination-programs .warn")?.textContent).toContain("1 other program");
   archive.click(); await flush();
   expect(calls.cancel).toHaveBeenCalledExactlyOnceWith("late");
   expect(calls.end).toHaveBeenCalledExactlyOnceWith(row, "terminate", { choice: "keep" });

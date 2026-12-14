@@ -5424,9 +5424,22 @@ Terminate. An older CLI that cannot accept the choice must be updated before
 the action can proceed.
 
 **Stop and remove folder** stays disabled until verification succeeds.
-Expand the program count to see what else will be asked to stop. If the
-program list expires, use **Check again** and confirm the new list.
+**View programs…** opens the full list of other programs that will be asked
+to stop. Search it by name or PID. Searching only changes the display. Force
+still shows every freshly verified survivor directly in its own confirmation.
+If the program list expires, use **Check again** and confirm the new list.
 A replacement checkout stays for manual review.
+
+Terminate and the final folder review share a compact summary of changed,
+untracked and ignored entries. Git can count a whole directory as one entry.
+Only a verified set of generated files gets the **Generated** label. **View
+files…** opens a separate read-only inspector. Browse folders, search paths
+within the current folder, filter by Git status or sort by name or size. **Show
+all files** lists individual paths across subfolders. Unknown sizes appear as
+a dash. A folder size covers the matching entries. The inspector loads 100
+entries per page and asks for a refresh if the matching list or its sizes
+change between pages. Closing it returns to the original confirmation.
+Inspecting files never grants permission to discard them or extends a review.
 
 When Zerus cannot verify ownership at launch, a registered unowned linked
 worktree can still be selected for removal. **Stop and review removal…**
@@ -5540,8 +5553,15 @@ The CLI is `hgs [@host] worktrees review --path PATH
 [--discard-fingerprint HASH] [--process-fingerprint HASH]
 [--preserve-archive-restore] [--delete-branch]
 --json`. Explicit inspection is `hgs [@host] worktrees inspect --path WORKTREE
---common-dir DIR [--file RELATIVE_PATH [--offset N]] --json`. Machines with an
-older `hgs` must be updated before cleanup is available there.
+--common-dir DIR [--file RELATIVE_PATH [--offset N]] --json`. For paged local
+data, replace the file arguments with `--local-data QUERY`. The JSON query
+`{"folder":"","search":"","kind":"all","sort":"name","flat":false,"offset":0}`
+starts at the root. The folder is a relative Git path prefix. Kinds include
+`changed`, `untracked` and `ignored`. Size sorts are `largest` and `smallest`.
+Subsequent pages use the same query with the returned `stamp` and an offset
+in steps of 100. The metadata scan stops at 200,000 entries, 16 MiB of Git
+status output or the inspection deadline. A failed scan never presents a
+partial list as complete. Older peers need an updated `hgs` for this view.
 
 ## Project tasks
 

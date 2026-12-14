@@ -1,6 +1,8 @@
-import { Show, For, createSignal, onMount, onCleanup } from "solid-js";
+import { Show, createSignal, onMount, onCleanup } from "solid-js";
 import { terminationCleanupManualOffer, terminationCleanupManualConfirm, terminationCleanupManualCancel } from "../../bridge";
 import { applyCleanup, emptyConsents, type ManualCleanupView } from "../../store/terminationCleanup";
+import { FileSummary } from "./RemovalFiles";
+import { TerminationPrograms } from "./TerminationPrograms";
 import { tr } from "../../i18n";
 
 /** Each read obtains a new single-use native confirmation. No paths or
@@ -88,18 +90,10 @@ export function RemoveAnywayDialog(props: { id: string; close: () => void }) {
         <p class="warn">{v.launch_owned
           ? tr("Removing this folder permanently deletes its local files. The branch and conversation are kept.")
           : tr("Local files will be deleted permanently. The conversation stays in Archive. You may need to recreate the folder before restoring it.")}</p>
-        <p>{tr("Changed files: %1; untracked files: %2", v.changes, v.untracked)}</p>
-        <Show when={v.ignored_count}>
-          <details>
-            <summary>{tr("Local files outside Git: %1 entries, %2", v.ignored_count, v.ignored_size)}</summary>
-            <ul><For each={v.ignored}>{path => <li class="mono cleanup-source">{path}</li>}</For></ul>
-            <Show when={v.ignored_count > v.ignored.length}><p>{tr("Showing the first %1 entries.", v.ignored.length)}</p></Show>
-          </details>
-        </Show>
-        <Show when={v.reason}><details open={!v.ready}><summary>{tr("Details")}</summary><p style={{"white-space": "pre-wrap"}}>{v.reason}</p></details></Show>
-        <For each={v.sessions}>{name => <p>{name}</p>}</For>
-        <For each={v.processes}>{program => <p>{tr("%1 (PID %2)", program.label, program.pid)}</p>}</For>
-        <Show when={!v.ready && (v.sessions.length || v.processes.length)}><p class="warn">{tr("Stop the listed programs and sessions first, then review this folder again. No folder will be removed from this review.")}</p></Show>
+        <FileSummary data={v} id={id} path={v.path} />
+        <TerminationPrograms programs={v.processes} blockers={{count: Math.max(v.process_count || 0, v.processes.length), sessions: v.sessions}} />
+        <Show when={v.reason}><details open={!v.ready && !v.process_count && !v.sessions.length}><summary>{tr("Details")}</summary><p style={{"white-space": "pre-wrap"}}>{v.reason}</p></details></Show>
+        <Show when={!v.ready && (v.sessions.length || v.process_count || v.processes.length)}><p class="warn">{tr("Stop the listed programs and sessions first, then review this folder again. No folder will be removed from this review.")}</p></Show>
         <Show when={v.ready && !expired()}>
           <Show when={v.required.local_files}><label class="check"><input type="checkbox" disabled={sending() || consumed} checked={consents().local_files} onChange={(e) => setConsents({...consents(), local_files: e.currentTarget.checked})} />{tr("Delete the reviewed local files outside Git too")}</label></Show>
           <Show when={v.required.discard_changes}><label class="check"><input type="checkbox" disabled={sending() || consumed} checked={consents().discard_changes} onChange={(e) => setConsents({...consents(), discard_changes: e.currentTarget.checked})} />{tr("Permanently discard uncommitted and untracked files")}</label></Show>

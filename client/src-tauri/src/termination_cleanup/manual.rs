@@ -20,7 +20,9 @@ pub struct ManualView {
     size: String,
     changes: u64,
     untracked: u64,
-    ignored: Vec<String>,
+    incomplete: bool,
+    generated_only: bool,
+    process_count: u64,
     ignored_count: u64,
     ignored_size: String,
     required: Consents,
@@ -131,6 +133,12 @@ impl Model {
         let presentation = cleanup.presentation_row(entry);
         let row = presentation.as_ref();
         let confirmation = uuid::Uuid::new_v4().to_string();
+        // Keep the entire blocking evidence in cleanup. Its display copy
+        // already has a separate, searchable list of occupants.
+        let mut details = row.clone();
+        if let Some(reasons) = details["reasons"].as_array_mut() {
+            reasons.retain(|r| r["code"] != "sessions" && r["code"] != "processes");
+        }
         let view = ManualView {
             confirmation: confirmation.clone(),
             launch_owned,
@@ -144,13 +152,9 @@ impl Model {
             size: review::size(row),
             changes: row["changes"].as_u64().unwrap_or(0),
             untracked: row["untracked"].as_u64().unwrap_or(0),
-            ignored: row["ignored"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .take(20)
-                .filter_map(|v| v["path"].as_str().map(|p| p.chars().take(4096).collect()))
-                .collect(),
+            incomplete: row["ignored_complete"] != true || row["disk_complete"] != true,
+            generated_only: row["generated_files_only"] == true,
+            process_count: row["process_count"].as_u64().unwrap_or_default(),
             ignored_count: row["ignored_count"].as_u64().unwrap_or(0),
             ignored_size: review::data_size(row["ignored_bytes"].as_f64().unwrap_or(0.)),
             required: cleanup.required(),
@@ -162,7 +166,7 @@ impl Model {
                     .as_array()
                     .is_some_and(|rows| !rows.is_empty())
                 && row["process_count"].as_u64().unwrap_or(0) == 0,
-            reason: review::summary(row).join("\n"),
+            reason: review::summary(&details).join("\n"),
             sessions: row["sessions"]
                 .as_array()
                 .into_iter()

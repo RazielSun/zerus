@@ -23,6 +23,7 @@ import { FORK_CHECKING, FORK_HINT } from "./fork-ui";
 import { switchAvailable } from "./switch-ui";
 import { tr, trc } from "../../i18n";
 import { readCleanupOffer, waitForCleanupOffer, type CleanupOfferState } from "./termination-offer";
+import { FileSummary, OwnedFolderFiles } from "./RemovalFiles";
 import { TerminationPrograms } from "./TerminationPrograms";
 import { CleanupOfferNotice } from "./CleanupOfferNotice";
 import { captureUntrackedShell, untrackedShell, UNVERIFIED_SHELL } from "../../store/untrackedShell";
@@ -443,21 +444,13 @@ export function TerminateDialog(props: { row: ActionRow; close: () => void }) {
                 </Match>
                 <Match when={manual()}>{preview => <>
                   <p>{tr("Zerus couldn’t verify who created this worktree. After stopping, review the files and confirm removal separately.")}</p>
-                  <Show when={preview().changes || preview().untracked}>
-                    <p>{tr("Changed files: %1; untracked files: %2", preview().changes, preview().untracked)}</p>
-                  </Show>
-                  <Show when={preview().ignored_count}>
-                    <details>
-                      <summary>{tr("Local files outside Git: %1 entries, %2", preview().ignored_count, preview().ignored_size)}</summary>
-                      <ul><For each={preview().ignored}>{path => <li><bdi>{path}</bdi></li>}</For></ul>
-                      <Show when={preview().ignored_count > preview().ignored.length}>
-                        <p>{tr("Showing the first %1 entries.", preview().ignored.length)}</p>
-                      </Show>
-                    </details>
-                  </Show>
+                  <FileSummary data={preview()} id={preview().inspection} path={root()!} />
                 </>}</Match>
                 <Match when={offer()}>
                   <TerminationPrograms programs={programs()} />
+                  <Show when={review()?.offer?.root}>
+                    <OwnedFolderFiles id={offer()!} path={root()!} />
+                  </Show>
                   <Show when={remove()}><p>{tr("Zerus checks for local changes and keeps your branch.")}</p></Show>
                 </Match>
               </Switch>
