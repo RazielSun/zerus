@@ -396,7 +396,8 @@ class ClaudeSettings(unittest.TestCase):
                                   input=json.dumps(message), text=True, capture_output=True, timeout=30)
 
         for mismatch in ({'model': 'claude-sonnet-5-5'}, {'effort': 'high'}, {'scope': 'global'},
-                         {'request_id': str(uuid.uuid4())}):
+                         {'request_id': str(uuid.uuid4())}, {'run_id': str(uuid.uuid4())},
+                         {'conversation_id': str(uuid.uuid4())}):
             receipt.write_text(json.dumps(spent | mismatch))
             result = send('refused')
             self.assertNotEqual(result.returncode, 0, mismatch)
@@ -405,11 +406,21 @@ class ClaudeSettings(unittest.TestCase):
             self.assertEqual(self.inspect()['pending_settings_id'], pending['request_id'])
         receipt.write_text(json.dumps(spent))
         before = receipt.read_bytes()
+        # A ready-looking composer alone cannot retire unread settings keys.
+        self.record['settings_unconfirmed_at'] = 3
+        self.write_record()
+        result = send('refused')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('did not react', result.stderr)
+        self.assertEqual(self.received(), b'')
+        self.assertEqual(self.inspect()['pending_settings_id'], pending['request_id'])
+        self.assertEqual(receipt.read_bytes(), before)
+        self.record['last_event_at'] = 4
+        self.write_record()
         result = send('continue')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.wait_for(lambda: self.received().endswith(b'\r'))
-        self.assertIn(b'continue', self.received())
-        self.assertNotIn(b'/model', self.received())
+        self.assertEqual(self.received(), b'\x1b[200~continue\x1b[201~\r')
         info = self.inspect()
         self.assertFalse(info['pending_settings_id'])
         self.assertEqual((info['model'], info['effort']), ('claude-opus-5-5', 'medium'))

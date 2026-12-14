@@ -221,6 +221,35 @@ class NativeClaudeSettings(unittest.TestCase):
         self.assertEqual(self.inspect()['effort'], 'low')
         self.assertEqual(self.settings_file.read_bytes(), before)
 
+    def test_send_after_an_unconfirmed_settings_change_never_reopens_the_picker(self):
+        self.record.update(activity='busy', phase='working')
+        self.write_record()
+        choice = dict(request_id=str(uuid.uuid4()), expected_run_id=self.run_id,
+                      expected_conversation_id=self.conversation_id, model='claude-sonnet-5-5', effort='high')
+        scheduled = self.run_hgs('settings', self.name, '--json', payload=choice)
+        self.assertEqual(scheduled.returncode, 0, scheduled.stderr)
+        self.assertEqual(json.loads(scheduled.stdout)['apply_when'], 'ready')
+        # Reproduce an interrupted application followed by a newer native event.
+        # The real Claude composer and its transcript witness the next Send.
+        receipt = self.state / 'settings_receipts' / (choice['request_id'] + '.json')
+        receipt.write_text(json.dumps(json.loads(receipt.read_text()) | {'status': 'in_progress'}))
+        spent = receipt.read_bytes()
+        self.record = json.loads(self.record_path.read_text())
+        now = time.time()
+        self.record.update(activity='idle', phase='idle', settings_unconfirmed_at=now - 1, last_event_at=now)
+        self.write_record()
+        text = 'Continue after the model choice.'
+        message = dict(request_id=str(uuid.uuid4()), expected_run_id=self.run_id,
+                       expected_conversation_id=self.conversation_id, text=text)
+        sent = self.run_hgs('send', self.name, '--json', payload=message)
+        self.assertEqual(sent.returncode, 0, sent.stderr + self.screen())
+        self.assertEqual(receipt.read_bytes(), spent)
+        self.assertFalse(self.inspect()['pending_settings_id'])
+        self.assertNotIn(['-l', '/model'], self.keys())
+        submitted = [row['message']['content'] for row in native.records(self.transcript)
+                     if row.get('type') == 'user' and row.get('message', {}).get('content') == text]
+        self.assertEqual(submitted, [text])
+
     def test_id_settings_unprimed_model_and_effort_preserve_shared_defaults(self):
         import native_effort_id as identity
         import native_settings_id as settings_contract
