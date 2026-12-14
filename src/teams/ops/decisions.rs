@@ -78,6 +78,9 @@ pub(super) fn return_task(ctx: &mut Context<'_>) -> Result<()> {
     let Operation::Return { node, reason: why } = ctx.op else {
         unreachable!()
     };
+    return_review(ctx, node, why)
+}
+pub(super) fn return_review(ctx: &mut Context<'_>, node: &u32, why: &str) -> Result<()> {
     ctx.active()?;
     provider_stop::no_replay(ctx.db, &ctx.team.id, *node)?;
     let earlier = ctx.supersede(*node)?;
@@ -162,6 +165,9 @@ pub(super) fn reassign(ctx: &mut Context<'_>) -> Result<()> {
     Ok(())
 }
 fn replacement(ctx: &Context<'_>, n: &Node, m: &Member) -> Result<()> {
+    if let Some(b) = linked::binding(ctx.db, &ctx.team.id, n.id)? {
+        b.route(ctx.team, &n.role, &n.pipeline, Some(&m.id))?;
+    }
     // A stage's replacement obeys the hand-out's rule too: a member who
     // implemented any round of the stage's target is refused with the
     // sentence (zerus-63rru.20 round 2).

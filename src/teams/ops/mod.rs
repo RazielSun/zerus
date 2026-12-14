@@ -18,6 +18,7 @@ mod integration;
 mod journal;
 pub(crate) mod land;
 pub(crate) mod lead_queue;
+pub(crate) mod linked;
 mod members;
 pub(crate) mod observed_timing;
 mod phase_controls;

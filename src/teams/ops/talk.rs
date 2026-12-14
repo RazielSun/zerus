@@ -84,7 +84,7 @@ pub(super) fn open_card(ctx: &mut Context<'_>) -> Result<()> {
     if kind == choices::KIND {
         return Err(invalid("Use ask-owner to open a design choice."));
     }
-    if matches!(kind.as_str(), "integration" | "pipeline_acceptance") {
+    if matches!(kind.as_str(), "integration" | "pipeline_acceptance" | linked::KIND) {
         return Err(invalid(
             "Acceptance cards are opened by their pipeline or decision.",
         ));
@@ -238,7 +238,20 @@ pub(super) fn decide_card(ctx: &mut Context<'_>) -> Result<()> {
     if kind == choices::KIND {
         return choices::answer(ctx, *card, node.ok_or_else(missing)?, None, Some(decision));
     }
-    let stale = if kind == "integration" {
+    let stale = if kind == linked::KIND {
+        let pass = match decision.as_str() {
+            "approve" => true,
+            "reject" => false,
+            _ => return Err(invalid("Invalid review decision.")),
+        };
+        let findings = if pass {
+            "The person approved the reviewed task."
+        } else {
+            "The person requested rework on the original task."
+        };
+        linked::decide(ctx, node.ok_or_else(missing)?, Some(*card), pass, findings)?;
+        false
+    } else if kind == "integration" {
         decide_integration(
             ctx,
             node.ok_or_else(missing)?,

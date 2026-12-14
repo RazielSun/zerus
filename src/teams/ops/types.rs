@@ -453,6 +453,22 @@ pub enum Operation {
     ArchiveMember {
         member: String,
     },
+    // Built only by the Tasks writer, never by a generic team command.
+    AddReviewedTask {
+        task: TaskRef,
+        role: Option<String>,
+        pipeline: Option<String>,
+        binding: Box<super::linked::Binding>,
+    },
+    ReviewVerdict {
+        node: NodeId,
+        generation: u32,
+        attempt: String,
+        digest: String,
+        commit: String,
+        pass: bool,
+        findings: String,
+    },
     AddTask {
         task: TaskRef,
         #[serde(default)]

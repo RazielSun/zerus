@@ -58,6 +58,7 @@ pub struct TaskEvidence {
     pub active_attempt: Option<ActiveAttempt>,
     pub recent: choices::Recent,
     pub report: Option<ReportEvidence>,
+    pub task_review: Option<Value>,
     /// Stage nodes of the task, newest first, with each one's latest verdict.
     pub stages: Vec<StageEvidence>,
     pub more_stages: bool,
@@ -119,6 +120,15 @@ impl Store {
     /// stage node has no evidence of its own: its verdict is read with its
     /// task.
     pub fn task_evidence(&self, team: &str, id: NodeId) -> Result<TaskEvidence> {
+        self.evidence_for(team, id, None)
+    }
+
+    pub(crate) fn evidence_for(
+        &self,
+        team: &str,
+        id: NodeId,
+        reviewer: Option<&crate::teams::ops::Actor>,
+    ) -> Result<TaskEvidence> {
         self.active()?;
         let db = self
             .db
@@ -127,6 +137,9 @@ impl Store {
         let tx = db.unchecked_transaction().map_err(storage)?;
         let pinned = rows::team(&tx, team)?
             .ok_or_else(|| Problem::new(code::NOT_FOUND, "Team does not exist."))?;
+        if let Some(actor) = reviewer {
+            crate::teams::ops::linked::can_read(&tx, &pinned, id, actor)?;
+        }
         let task = node_meta(&tx, team, id)?
             .ok_or_else(|| Problem::new(code::NOT_FOUND, "Task does not exist in this team."))?;
         if task.kind == NodeKind::Stage {
@@ -257,8 +270,10 @@ impl Store {
             None
         };
         let recent = choices::recent(&tx, team, id, None)?;
+        let task_review = crate::teams::ops::linked::projection(&tx, &pinned, id, task.generation)?;
         tx.commit().map_err(storage)?;
         Ok(TaskEvidence {
+            task_review,
             revision: pinned.revision,
             recent,
             active_attempt,

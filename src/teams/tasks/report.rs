@@ -86,7 +86,7 @@ pub(crate) fn preview(state: &Path, task: &TaskRef) -> Result<Option<ReportPrevi
         needs_commit: !ambiguous
             && entry.report_applied == Some(true)
             && entry.report_outcome == Some(zerus_replica::execution::ReportKind::Ready)
-            && doc.check_team_review().is_ok(),
+            && (doc.check_team_review().is_ok() || ops::linked::input(&doc).is_some()),
     }))
 }
 

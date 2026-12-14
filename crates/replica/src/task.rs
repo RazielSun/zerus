@@ -51,6 +51,11 @@ pub(crate) fn cutover_schema() -> i64 {
     cutover::SCHEMA
 }
 
+// Cutover and mobile editing still speak TASK_SCHEMA (8). This opt-in
+// extension raises only enrolled documents. An unmarked future document
+// and builds without Teams remain read-only, even for the same number.
+const TEAM_REVIEW_SCHEMA: i64 = 9;
+const TEAM_REVIEW: &str = "team_review";
 // Older readers know only the queued task-wide assignment. Keeping the
 // report-specific decision under a separate key prevents them from reusing it.
 const QUEUED_REVIEW: &str = "review_assignment";
@@ -520,11 +525,31 @@ impl TaskDoc {
         Ok(())
     }
 
+    fn supports_schema(&self) -> bool {
+        self.schema() <= TASK_SCHEMA
+            || (!cfg!(feature = "test-without-team")
+                && self.schema() == TEAM_REVIEW_SCHEMA
+                && integer(&self.meta(), TEAM_REVIEW) == Some(1))
+    }
+
+    fn team_review_floor(&self) -> bool {
+        self.meta().get(TEAM_REVIEW).is_some() || self.fields().get(TEAM_REVIEW).is_some()
+    }
+
+    fn require_unlinked_review(&self) -> Result<()> {
+        if self.fields().get(TEAM_REVIEW).is_some() {
+            return Err(Error::new("This review is assigned through Teams. Decide the current report there or first release the task."));
+        }
+        Ok(())
+    }
+
     /// A task that records attempts keeps their schema even when a lower
     /// upgrade by an older replica won the merged `meta.schema` value.
     pub fn schema(&self) -> i64 {
         let stored = self.stored_schema();
-        if self.meta().get("cutover").is_some() {
+        if self.team_review_floor() {
+            stored.max(TEAM_REVIEW_SCHEMA)
+        } else if self.meta().get("cutover").is_some() {
             stored.max(TASK_SCHEMA)
         } else if self.execution_managed() {
             stored.max(execution::EXECUTION_TASK_SCHEMA)
@@ -751,7 +776,7 @@ impl TaskDoc {
             stage: self.stage()?,
             cancelled: integer(&self.fields(), "cancelled_at").is_some(),
             managed: self.execution_managed(),
-            writable: !self.projection_only && self.schema() <= TASK_SCHEMA,
+            writable: !self.projection_only && self.supports_schema(),
             execution,
         })
     }
@@ -766,7 +791,7 @@ impl TaskDoc {
     pub fn view_with_history_ids(&self) -> Result<(TaskView, Vec<String>)> {
         let meta = self.meta();
         let fields = self.fields();
-        let writable = !self.projection_only && self.schema() <= TASK_SCHEMA;
+        let writable = !self.projection_only && self.supports_schema();
         let mut log = Vec::new();
         let list = self.doc.get_list("log");
         for index in 0..list.len() {
@@ -1037,7 +1062,9 @@ impl TaskDoc {
     /// schema in every commit: a lower value an older replica's concurrent
     /// upgrade left in the merge is raised again here, never lowered.
     fn commit(&self) -> Result<()> {
-        if self.meta().get("cutover").is_some() {
+        if self.team_review_floor() {
+            self.upgrade_schema(TEAM_REVIEW_SCHEMA)?;
+        } else if self.meta().get("cutover").is_some() {
             self.upgrade_schema(TASK_SCHEMA)?;
         } else if self.execution_managed() {
             self.upgrade_schema(execution::EXECUTION_TASK_SCHEMA)?;
@@ -1049,7 +1076,8 @@ impl TaskDoc {
     /// Whether the stored schema is below the execution schema its attempts
     /// need: a lower upgrade by an older replica won the merge.
     pub fn needs_schema_repair(&self) -> bool {
-        (self.meta().get("cutover").is_some() && self.stored_schema() < TASK_SCHEMA)
+        (self.team_review_floor() && self.stored_schema() < TEAM_REVIEW_SCHEMA)
+            || (self.meta().get("cutover").is_some() && self.stored_schema() < TASK_SCHEMA)
             || (self.execution_managed() && self.stored_schema() < execution::EXECUTION_TASK_SCHEMA)
     }
 
@@ -1100,7 +1128,7 @@ impl TaskDoc {
         if self.projection_only {
             return Err(Error::new("This sealed task is read-only on the phone; use its computer to change or start it"));
         }
-        if self.schema() > TASK_SCHEMA {
+        if !self.supports_schema() {
             return Err(Error::new("Update Zerus to edit this task"));
         }
         Ok(())
@@ -1251,6 +1279,9 @@ impl TaskDoc {
     /// Backlog ⇄ To do, Accept (In review → Done), Back to To do (from In review or Done).
     pub fn set_stage(&mut self, to: Stage, actor: &Actor, now: i64) -> Result<()> {
         self.writable()?;
+        if to == Stage::Done {
+            self.require_unlinked_review()?;
+        }
         let from = self.stage()?;
         if from == to {
             return Err(Error::new(format!(
@@ -1315,6 +1346,7 @@ impl TaskDoc {
         now: i64,
     ) -> Result<()> {
         self.writable()?;
+        self.require_unlinked_review()?;
         if self.stage()? != Stage::Review {
             return Err(Error::new("The technical report is no longer in review."));
         }
@@ -1377,6 +1409,7 @@ impl TaskDoc {
         actor: &Actor,
         now: i64,
     ) -> Result<()> {
+        self.require_unlinked_review()?;
         if matches!(actor, Actor::Person) {
             self.require(
                 &[Stage::Backlog, Stage::Todo, Stage::Active],
@@ -1426,6 +1459,7 @@ impl TaskDoc {
         actor: &Actor,
         now: i64,
     ) -> Result<()> {
+        self.require_unlinked_review()?;
         if self.revision() != revision {
             return Err(Error::new(
                 "The task changed. Refresh before choosing a reviewer.",
@@ -1819,6 +1853,7 @@ impl TaskDoc {
     /// Keep the real actor on both entries without granting that actor the
     /// executor's normal report privileges.
     pub fn complete_interrupted(&mut self, actor: &Actor, now: i64) -> Result<()> {
+        self.require_unlinked_review()?;
         self.require(
             &[Stage::Active],
             "only a task In progress can be reconciled",

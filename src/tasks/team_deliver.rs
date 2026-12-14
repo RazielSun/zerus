@@ -843,7 +843,14 @@ fn run(
         }
         let permit = permit(&teams_store, body, &here)?;
         marker(&task, &body.team, &here)?;
-        task.check_team_review().map_err(rule)?;
+        crate::teams::ops::linked::delivery(
+            teams_store.db.as_ref().expect("team store"),
+            &permit.team,
+            body.node,
+            &body.member,
+            &task,
+        )
+        .map_err(|error| rule(error.message))?;
         let machines = machines_for(config, here.clone())?;
         let settings = tasks.project().map_err(fail)?.settings();
         let (frozen, to, who) = request(
@@ -1015,7 +1022,14 @@ fn permit_for_reservation(
         .map_err(problem)?;
     }
     marker(task, &body.team, here)?;
-    task.check_team_review().map_err(rule)?;
+    crate::teams::ops::linked::delivery(
+        store.db.as_ref().expect("team store"),
+        &fresh.team,
+        body.node,
+        &body.member,
+        task,
+    )
+    .map_err(|error| rule(error.message))?;
     let current = task.view().map_err(fail)?;
     if fresh.task != old.task
         || fresh.kind != old.kind

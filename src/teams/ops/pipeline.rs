@@ -118,7 +118,11 @@ fn step(
     match staffed(ctx, n, next)? {
         kernel::Step::Stage { index, kind, role } => want_stage(ctx, n, index, kind, &role),
         kernel::Step::ToLead { reason } => {
-            let extra = if findings == report_text(ctx, n)? {
+            let report = report_text(ctx, n)?;
+            if linked::open(ctx, n, &report)? {
+                return Ok(());
+            }
+            let extra = if findings == report {
                 reason
             } else {
                 format!("{reason}\n{findings}")
@@ -196,7 +200,7 @@ pub(in crate::teams::ops) fn finish_verdict(
         return Err(invalid("The stage is not the current pipeline round."));
     }
     require_holder(ctx, &n)?;
-    review::ready(ctx, &target)?;
+    linked::stages::before_verdict(ctx, &target, &n, pass)?;
     let kind = spec(ctx, &target)?
         .stages
         .get(n.stage_index as usize)

@@ -61,6 +61,7 @@ pub(super) fn variant(command: &str) -> Option<&'static str> {
         "ask" => "ask",
         "ask-owner" => "ask_owner",
         "ask-routine" => "ask_routine",
+        "review-verdict" => "review_verdict",
         "verdict" => "verdict",
         "record-land" => "record_land",
         "land-verdict" => "land_verdict",
@@ -94,7 +95,13 @@ pub(super) fn run(
     }
     if matches!(
         command,
-        "ask" | "ask-owner" | "ask-routine" | "verdict" | "record-land" | "land-verdict"
+        "ask"
+            | "ask-owner"
+            | "ask-routine"
+            | "review-verdict"
+            | "verdict"
+            | "record-land"
+            | "land-verdict"
     ) {
         actor::member_session(&identity, command)?;
     }

@@ -13,6 +13,7 @@ struct Fake {
     mode: String,
 }
 mod hosted_tests;
+mod linked_review;
 impl Delivery for Fake {
     fn before_reserve(&self) {
         if std::env::var_os("HGS_TEAM_DELIVER_BARRIER").is_none() {

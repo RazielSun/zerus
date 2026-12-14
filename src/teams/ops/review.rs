@@ -16,7 +16,9 @@ pub(crate) struct Evidence {
     pub(super) attempt: String,
     pub(super) executor: SessionKey,
     pub(super) outcome: &'static str,
-    digest: String,
+    pub(super) digest: String,
+    pub(super) link: Option<linked::Input>,
+    pub(super) report_id: String,
     text: String,
 }
 
@@ -56,7 +58,8 @@ impl Evidence {
         }
         let index = view.team_report_index();
         let entry = index.map(|i| (&ids[i], &view.log[i]));
-        let outcome = if doc.check_team_review().is_err() {
+        let link = linked::input(doc);
+        let outcome = if link.is_none() && doc.check_team_review().is_err() {
             "review_required"
         } else if view.stage == Stage::Active {
             "active"
@@ -85,11 +88,26 @@ impl Evidence {
             outcome,
         ))
         .map_err(storage)?;
+        // Preserve the digest of ordinary tasks already accepted by an older
+        // writer. For linked work, editing a title and restoring the same
+        // bytes must still invalidate the review. Discussion is independent.
+        let mut hash = Sha256::new();
+        hash.update(bytes);
+        if link.is_some() {
+            for (id, event) in ids.iter().zip(&view.log) {
+                if matches!(event.kind.as_str(), "title" | "review_assignment") {
+                    hash.update((id.len() as u64).to_le_bytes());
+                    hash.update(id.as_bytes());
+                }
+            }
+        }
         Ok(Self {
             task: TaskRef {
                 project: view.project,
                 uuid: view.uuid,
             },
+            link,
+            report_id: entry.map(|(id, _)| id.clone()).unwrap_or_default(),
             revision: doc.revision(),
             attempt: current.id.clone(),
             executor: SessionKey {
@@ -97,7 +115,7 @@ impl Evidence {
                 session_id: executor.session_id.clone(),
             },
             outcome,
-            digest: format!("{:x}", Sha256::digest(bytes)),
+            digest: format!("{:x}", hash.finalize()),
             text: crate::teams::tasks::report_text(&view.summary),
         })
     }
@@ -132,6 +150,17 @@ impl Evidence {
         team: &Team,
         node: &Node,
         generation: u32,
+    ) -> Result<Option<linked::Approval>> {
+        self.reported(db, team, node, generation)?;
+        linked::approval(db, team, node, generation, self)
+    }
+
+    pub(super) fn reported(
+        &self,
+        db: &Connection,
+        team: &Team,
+        node: &Node,
+        generation: u32,
     ) -> Result<()> {
         self.check(db, team, node, generation)?;
         if node.decided_by == Some(Decider::Lead)
@@ -145,6 +174,16 @@ impl Evidence {
         if node.kind == NodeKind::Stage && matches!(self.outcome, "active" | "ready") {
             return Ok(());
         }
+        self.exact_report(db, team, node, generation)
+    }
+
+    pub(super) fn exact_report(
+        &self,
+        db: &Connection,
+        team: &Team,
+        node: &Node,
+        generation: u32,
+    ) -> Result<()> {
         if self.outcome != "ready" {
             return Err(invalid(explanation(self.outcome)));
         }
@@ -183,12 +222,13 @@ pub(super) fn prepare(store: &Store, request: &Request) -> Result<Option<Prepare
         | Operation::AnswerChoice { node, .. }
         | Operation::AskRoutine { node, .. }
         | Operation::AnswerRoutine { node, .. }
+        | Operation::ReviewVerdict { node, .. }
         | Operation::Accept { node }
         | Operation::RecordReport { node, .. }
         | Operation::Verdict { node, .. } => *node,
         Operation::DecideCard { card, decision } => {
             let node: Option<u32> = db.query_row(
-                "SELECT node FROM cards WHERE team=?1 AND seq=?2 AND (kind='implementation_choice' OR (?3='approve' AND kind IN ('integration','pipeline_acceptance')))",
+                "SELECT node FROM cards WHERE team=?1 AND seq=?2 AND (kind IN ('implementation_choice','task_review') OR (?3='approve' AND kind IN ('integration','pipeline_acceptance')))",
                 params![request.team,card,decision], |r|r.get(0)).optional().map_err(storage)?;
             let Some(node) = node else { return Ok(None) };
             node
@@ -271,7 +311,9 @@ pub(super) fn ready(ctx: &Context<'_>, node: &Node) -> Result<()> {
     if tests::modeled_task(ctx, node)? {
         return Ok(());
     }
-    evidence(ctx, node)?.ready(ctx.db, ctx.team, node, ctx.generation(node.id)?)
+    evidence(ctx, node)?
+        .ready(ctx.db, ctx.team, node, ctx.generation(node.id)?)
+        .map(|_| ())
 }
 
 pub(super) fn record(
@@ -288,20 +330,21 @@ pub(super) fn record(
     let generation = ctx.generation(node.id)?;
     evidence.check(ctx.db, ctx.team, node, generation)?;
     let observation = rows::observation(ctx.db, &ctx.team.id, node.id)?.ok_or_else(stale)?;
+    let outcome = linked::outcome(ctx.db, ctx.team, node, evidence, commit)?;
     if observation.revision != evidence.revision
         || evidence.attempt != observation.attempt_id
         || evidence.outcome == "active"
-        || (evidence.outcome == "ready" && commit.is_empty())
+        || (outcome == "ready" && commit.is_empty())
         || crate::teams::clean::lines(&evidence.text) != text
     {
         return Err(stale());
     }
     ctx.db.execute(
         "INSERT INTO task_results(team,node,generation,attempt,digest,outcome,commit_id) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-        params![ctx.team.id,node.id,generation,evidence.attempt,evidence.digest,evidence.outcome,commit]).map_err(storage)?;
-    Ok((evidence.outcome != "ready").then(|| ReportNote {
-        code: format!("report_{}", evidence.outcome),
-        text: Some(explanation(evidence.outcome).into()),
+        params![ctx.team.id,node.id,generation,evidence.attempt,evidence.digest,outcome,commit]).map_err(storage)?;
+    Ok((outcome != "ready").then(|| ReportNote {
+        code: format!("report_{outcome}"),
+        text: Some(explanation(outcome).into()),
         parameters: Vec::new(),
     }))
 }

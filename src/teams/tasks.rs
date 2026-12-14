@@ -22,7 +22,7 @@ pub(crate) mod models;
 pub(crate) mod native;
 mod policy;
 pub(crate) mod timing;
-pub(crate) use intake::{preflight, send};
+pub(crate) use intake::{preflight, send, send_reviewed};
 #[cfg(test)]
 pub(crate) use policy::guard;
 pub(crate) use policy::{clear, clear_named, decide, guarded, meet, Decision};

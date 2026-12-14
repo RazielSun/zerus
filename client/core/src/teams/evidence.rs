@@ -8,6 +8,9 @@ use serde::Serialize;
 use serde_json::Value;
 use zerus_team_plan::choice::{ActiveAttempt, View as ChoiceView, RECENT};
 
+mod task_review;
+pub use task_review::TaskReview;
+
 /// The CLI's own stage bound for one read.
 pub const MAX_STAGES: usize = 24;
 
@@ -22,6 +25,8 @@ pub struct TaskEvidence {
     pub choices: Vec<ChoiceView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub more_choices: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_review: Option<TaskReview>,
     pub report: Option<ReportEvidence>,
     /// Newest first, as the store returns them.
     pub stages: Vec<StageEvidence>,
@@ -309,6 +314,7 @@ pub fn project(reply: &Value, team: &str, node: u64) -> Result<TaskEvidence, Tea
         active_attempt,
         choices,
         more_choices,
+        task_review: task_review::project_review(reply, report.as_ref())?,
         report,
         stages,
         more_stages: reply["more_stages"]

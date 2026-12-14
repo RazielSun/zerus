@@ -65,7 +65,11 @@ pub(super) fn current(
     }
     let proof = review::evidence(ctx, &node)?;
     proof.check(ctx.db, ctx.team, &node, generation)?;
-    if proof.attempt != attempt || proof.outcome != "active" || &proof.executor != session {
+    if proof.link.is_some()
+        || proof.attempt != attempt
+        || proof.outcome != "active"
+        || &proof.executor != session
+    {
         return Err(stale());
     }
     let delivered:bool = ctx.db.query_row(

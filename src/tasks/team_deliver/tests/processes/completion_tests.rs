@@ -290,7 +290,7 @@ fn the_real_task_dispatch_finishes_the_stored_accepted_generation() {
     assert_eq!(f.document().stage().unwrap(), Stage::Done);
 }
 
-fn report_from_cli(f: &mut Fixture, text: &str, blocked: bool) {
+pub(super) fn report_from_cli(f: &mut Fixture, text: &str, blocked: bool) {
     assert_eq!(f.run("submitted", false)["reply"]["state"], "submitted");
     f.h.run(
         &ops::tests::service(),

@@ -37,6 +37,7 @@ const STEPS: &[(u32, Step)] = &[
     (versions::TIMER_HOLD_OWNERS, key_refusal_order),
     (versions::TIMER_KEY_REFUSAL_ORDER, task_results),
     (versions::TIMER_TASK_RESULTS, implementation_choices),
+    (versions::TIMER_IMPLEMENTATION_CHOICES, task_reviews),
 ];
 // Core layouts and every timer step destination stay outside the fence range.
 const _: () = {
@@ -159,6 +160,13 @@ fn implementation_choices(db: &Connection) -> Result<()> {
     #[cfg(test)]
     record_migration(versions::TIMER_TASK_RESULTS);
     db.execute_batch(include_str!("../implementation-choices.sql"))
+        .map_err(storage)
+}
+/// Layout 14 to 15. Earlier teams have no review bindings or approvals.
+fn task_reviews(db: &Connection) -> Result<()> {
+    #[cfg(test)]
+    record_migration(versions::TIMER_IMPLEMENTATION_CHOICES);
+    db.execute_batch(include_str!("../task-reviews.sql"))
         .map_err(storage)
 }
 /// The hand-back of a Return without a holder as layout 10 records it: the

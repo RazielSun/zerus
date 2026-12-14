@@ -550,10 +550,18 @@ pub(super) fn evidence(
     let store = Store::open(&config.state)?;
     let identity = actor::resolve(&store, caller)?;
     let team = actor::target_team(&store, &identity, options.team()?)?;
-    actor::lead_reader(&store, &identity, &team)?;
+    let reviewer = match actor::lead_reader(&store, &identity, &team) {
+        Ok(_) => None,
+        Err(e) if e.code == code::NOT_ALLOWED => Some(&identity.actor),
+        Err(e) => return Err(e),
+    };
     // The revision, the report and every stage come from one snapshot, so a
     // window can tell evidence of the decision it shows from an older one.
-    let evidence = store.task_evidence(&team, node)?;
+    let evidence = if let Some(reviewer) = reviewer {
+        store.evidence_for(&team, node, Some(reviewer))?
+    } else {
+        store.task_evidence(&team, node)?
+    };
     let stages: Vec<Value> = evidence
         .stages
         .iter()
@@ -598,6 +606,9 @@ pub(super) fn evidence(
         "stages": stages,
         "more_stages": evidence.more_stages,
     });
+    if let Some(review) = evidence.task_review {
+        result["task_review"] = review;
+    }
     if let Some(attempt) = evidence.active_attempt {
         result["active_attempt"] = json!(attempt);
     }

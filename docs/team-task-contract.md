@@ -16,9 +16,10 @@ writers. This release adds no production form or combined rich-create command.
    Render the short task number as a label.
 2. Select a queue-enabled team on this project and computer. Show its name,
    ID, availability, role, pipeline, independent stages and decision owner.
-   Keep the same card when the queue refuses it. An explicit Personal or
-   Technical assignment prevents transfer. Show its criterion and keep the
-   reviewer. A person can separately change the assignment in Tasks.
+   Keep the same card when the queue refuses it. An explicit personal or
+   technical assignment blocks ordinary intake. Keep the reviewer and show
+   the criterion. Use the retained review protocol below for eligible work.
+   The current native intake cannot request this protocol.
 3. Use the existing native Send to team operation for that UUID. Bind the
    reviewed task and team revisions, route and current computer in the
    confirmation. Use a separate original request ID for this action. Check
@@ -43,6 +44,7 @@ the parent. The CLI and Rust client expose these fields.
 | Field | Meaning |
 | --- | --- |
 | `revision` | Team snapshot for this read |
+| `task_review` | Optional retained Tasks assignment and current generation decision, described below |
 | `report.generation`, `report.attempt` | Generation and exact attempt UUID, nullable for an old report |
 | `report.outcome` | `ready`, `blocked`, `review_required` or `unresolved` when recorded |
 | `report.member`, `text`, `notes`, `commit` | Historical implementer, bounded report, service notes and commit if available |
@@ -75,12 +77,13 @@ taking the team writer. It binds the immutable report identity and full
 content, requirement, title, executor, attempt, generation and pinned commit.
 Ordinary comments and history-only retries preserve the result. Scope edits,
 a new requirement, conflicting attempts and an arriving review requirement
-prevent authorization. A stage can issue an independent verdict while active.
-A blocked stage cannot pass. Git admission checks again immediately before
+prevent authorization. An ordinary stage can issue an independent
+verdict while active. Retained review also requires a recorded ready
+report for each passing stage. A blocked stage cannot pass. Git admission checks again immediately before
 the ref update. Done checks the document under the same lock order.
 
 Upgrade the home CLI and service together. The Teams store uses timer
-extension layout 14, preserving the existing pinned-base bit. Existing
+extension layout 15, preserving the existing pinned-base bit. Existing
 reports have no inferred success, even if the text says ready. Older reports
 without proof are unresolved and need a new attempt for automated completion.
 Past receipts, recorded integrations and completed cards are retained.
@@ -346,12 +349,146 @@ cannot convert a gated task into lead work. The lead cannot strip an
 independent pipeline to take the result. Intake and routing remain separate
 writes. If routing loses a race to hand-out, refresh the holder.
 
-For a team-owned deliverable, a pipeline with person acceptance or a
-person's integration decision can gate completion. Neither satisfies an
-explicit personal or technical review assignment in Tasks. A future
-hand-back must retain the original card UUID, reviewer and criterion,
-bind the exact ready report, attempt, commit and stage results, keep Tasks
-in review, and consume only the designated reviewer's matching decision.
-An edit or new attempt must invalidate that decision before integration
-and Done. Until that linked hand-back exists, keep required-review work in
-Tasks. Never clear a review assignment to make intake succeed.
+## Retaining a Tasks review
+
+An existing queued assignment has an owner type and a criterion. A team
+pipeline, merge approval, timed choice and lead acceptance cannot satisfy
+that assignment. This protocol adds a separate verdict. It keeps the full
+request, attachments, assignment and history on the original Tasks UUID.
+
+### Explicit intake by the bound lead
+
+Read `hgs task get REF --json` and take the task's `history_revision`.
+These examples use shell variables for the existing task, team and revision.
+Use the first command for personal review and the second for technical
+review. Each command runs as that team's proved lead on its home computer.
+
+```sh
+hgs task target "$ref" team "$team" --retain-review "$revision" --json
+hgs task target "$ref" team "$team" --retain-review "$revision" --team-reviewer m3 --json
+```
+
+The task must be writable, unbound, uncancelled, in Backlog or To do,
+targeted to Any and free of a current attempt. Only a canonical queued
+assignment is eligible. A report-specific assignment, unsupported schema
+or conflicting execution stays in Tasks. Ordinary Send to team, including
+the current native flow, still refuses required review. A person can
+continue to review an ordinary task entirely in Tasks.
+
+The lead may supply the team's existing `--pipeline` and `--role`. The
+pinned pipeline must end in lead acceptance. It can include Review and
+Test stages, up to 24. A Land stage, automatic pipeline acceptance, or a
+separate pipeline person gate is refused. No operation silently removes a
+stage. A named technical reviewer must already have an active local
+`reviewer` seat. The binding pins its member ID and session identity.
+The lead cannot nominate itself or an implementer, or route the task to
+its reviewer. A personal assignment takes no delegate. This version lets
+the lead select the independent seat for a technical assignment. A future
+person-selected seat would require recording that choice at intake.
+
+Repeat the same command with the original revision for a committed live
+binding. It returns the same node. If the task marker was saved but the
+team write never committed, refresh the same task and retry with its
+current revision. The project lock precedes the team writer. A definite
+refusal releases a newly prepared marker. An uncertain write keeps it
+for recovery. Never create another task or clear a review to recover.
+A stopped team's ordinary release removes the link and retains the
+assignment. The person can then continue the review in Tasks.
+
+### Review packet and verdict
+
+A ready report puts Tasks in **In review**. A blocked or ambiguous result
+does not offer a review. For a linked parent each pipeline reviewer or
+tester must first report that stage's pinned attempt ready. Once the
+service records it, give the usual `hgs team verdict` on that stage.
+A pass needs both records. A failing verdict can still request rework.
+Missing staff, an exhausted round or an override cannot manufacture a
+pass. The final gate opens only after every required stage passes.
+
+Read `hgs team evidence --team "$team" --node "$node" --json`. The lead
+and person retain their usual read access. The named technical reviewer
+may read this single node with its own proved session. The lead can point
+the reviewer to the node through the existing team conversation. There
+is no automated reviewer launch or personal prompt answer. The CLI and
+Rust client expose one bounded `task_review` on that read.
+
+| Field | Meaning |
+| --- | --- |
+| `task.project`, `task.uuid`, `owner`, `criterion`, `reviewer` | Original task, assignment and optional pinned seat |
+| `generation`, `state` | Current generation and `no_ready_report`, `awaiting_stages`, `awaiting_review`, `passed`, `returned` or `superseded` |
+| `attempt`, `commit`, `report_id`, `digest` | Exact execution, full source commit, immutable report entry and review packet identity |
+| `card`, `opened_ms` | Personal decision card when applicable and gate creation time |
+| `verdict`, `actor`, `findings`, `decided_ms` | Decision request UUID, actual actor kind and optional member, findings and decision time |
+
+Before the final gate opens, show the separate report outcome and stages.
+Use the linked task for the full request, report and attachments. A
+projection describes a recorded snapshot. It grants no authority.
+Refresh after a stale refusal. Previous generations retain their reports,
+verdicts and journal references. This read only shows the current review.
+
+For a T-44 style checkout-copy task the lead can implement only under
+the existing explicit lead route and delegations on a stage-free pipeline.
+The person gets a `task_review` card with the criterion, commit, report,
+attempt and evidence identity. Only the original native card gesture can
+approve or reject. Approve explicitly reviews **and accepts** this result.
+Reject requests a Return to the implementer. Generic Accept, including
+by the person, cannot stand in for the gesture. A separate integration
+approval remains necessary when team settings require it.
+
+For technical review the pinned member uses `hgs team review-verdict --json`
+with the following fields on stdin. Replace the illustrative values with
+the current evidence, a fresh request UUID and the reviewer's findings.
+
+```json
+{
+  "request_id": "00000000-0000-4000-8000-000000000033",
+  "team": "00000000-0000-4000-8000-000000000001",
+  "expected_revision": 42,
+  "node": 44,
+  "generation": 2,
+  "attempt": "00000000-0000-4000-8000-000000000022",
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "pass": true,
+  "findings": "Verified the checkout wording against both saved-card states."
+}
+```
+
+A technical pass releases only the Tasks gate. Team acceptance and
+integration policy still apply. A technical reviewer who also checked a
+pipeline stage must give the separate Tasks verdict. Technical work
+cannot be routed to the lead as implementer in this version. A failed
+review creates the existing Return decision on the same task. Reopening
+keeps the original requirement and starts a new attempt and generation.
+There is no transfer of the earlier pass.
+
+### Integrity and compatibility
+
+The service reloads the document before the Teams transaction. It checks
+the same task, assignment history entry and link, full requirement and
+report, title edits, holder, attempt, generation, commit and ordered
+stage results. Those results include the stage task identities, ready
+report digests, commits and explicit verdicts with actors and findings.
+A second decision loses the race. A replay needs the original request
+identity and, for personal decisions, the original native evidence.
+Pause, hold, a removed or replaced reviewer, a superseding decision and
+changed work prevent a fresh verdict. Git admission and the Done writer
+check the exact approval again. Integration facts record what Git already
+did. They cannot authorize a new ref update. Rework never undoes a
+previously integrated commit.
+
+Store layout 15 creates empty binding and review tables. It never infers
+a historical approval. Enrolled documents alone acquire the version 9
+review marker and schema floor. Ordinary cutover and mobile editing keep
+their version 8 contract. Older readers cannot write the newer document.
+Release is reversible at the workflow level. The schema floor remains
+after release, so use an upgraded computer for later edits. No downgrade,
+settings change, migration of an existing task into review or native
+window change is included.
+
+Add Feed labels for `add_reviewed_task`, `review_verdict`,
+`task_review_passed` and `task_review_returned`. Keep the native
+`task_review` card separate from integration. The future intake form
+needs its own native confirmation binding the reviewed task revision,
+team, pipeline and designated seat. Keep the ordinary native refusal until
+that action has been implemented and reviewed.

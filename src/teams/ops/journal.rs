@@ -71,6 +71,11 @@ pub(super) fn append(ctx: &Context<'_>, request: &Request) -> Result<u64> {
         .map(str::to_owned)
         .map_or_else(|| kind(ctx.op), Ok)?;
     let mut body = match ctx.op {
+        Operation::ReviewVerdict { .. } | Operation::DecideCard { .. }
+            if matches!(kind.as_str(), "task_review_passed" | "task_review_returned") =>
+        {
+            linked::audit(ctx)?
+        }
         Operation::RecordLand { .. } => {
             let receipt = ctx
                 .reply
@@ -155,6 +160,12 @@ pub(super) fn append(ctx: &Context<'_>, request: &Request) -> Result<u64> {
         ));
     }
     let mut refs = references(request)?;
+    if matches!(kind.as_str(), "task_review_passed" | "task_review_returned") {
+        let task = format!("node:{}", ctx.reply.node.ok_or_else(stale)?);
+        if !refs.contains(&task) {
+            refs.push(task);
+        }
+    }
     if let Some(item) = ctx.reply.item {
         let table = match ctx.op {
             Operation::AskOwner { .. } => Some("card"),

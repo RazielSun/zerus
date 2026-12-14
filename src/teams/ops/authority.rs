@@ -91,6 +91,8 @@ pub fn authority(actor: &Actor, op: &Operation, team: &Team) -> Result<()> {
         | Operation::DecideCard { .. }
         | Operation::SetDeps { .. } => person,
         Operation::AddTask { .. } => true,
+        Operation::AddReviewedTask { .. } => lead,
+        Operation::ReviewVerdict { .. } => member,
         Operation::Ask { .. } => member || person,
         Operation::AskRoutine { .. } => member,
         Operation::AskOwner { .. } => lead,

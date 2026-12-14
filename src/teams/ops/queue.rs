@@ -1,13 +1,12 @@
 use super::*;
 
 pub(super) fn add(ctx: &mut Context<'_>) -> Result<()> {
-    let Operation::AddTask {
-        task,
-        role,
-        pipeline,
-    } = ctx.op
-    else {
-        unreachable!()
+    let (task, role, pipeline, binding) = match ctx.op {
+        Operation::AddTask { task, role, pipeline } => (task, role, pipeline, None),
+        Operation::AddReviewedTask { task, role, pipeline, binding } => {
+            (task, role, pipeline, Some(binding.as_ref()))
+        }
+        _ => unreachable!(),
     };
     ctx.active()?;
     if !ctx.team.settings.queue || task.project != ctx.team.project {
@@ -15,6 +14,9 @@ pub(super) fn add(ctx: &mut Context<'_>) -> Result<()> {
     }
     uuid(&task.uuid)?;
     if let Some(node) = existing_node(ctx, task)? {
+        if linked::binding(ctx.db, &ctx.team.id, node)?.as_ref() != binding {
+            return Err(invalid("The task already has a different review route."));
+        }
         ctx.reply.node = Some(node);
         return Ok(());
     }
@@ -35,6 +37,9 @@ pub(super) fn add(ctx: &mut Context<'_>) -> Result<()> {
         .map_err(storage)?;
     let routed = !n.role.is_empty();
     ctx.db.execute("INSERT INTO nodes(team,id,data,rank,admitted,routed,task_revision,task_stage,task_cancelled,integration_required) VALUES(?1,?2,?3,'',?4,?5,'','unobserved',0,?6)",params![ctx.team.id,n.id,rows::node_payload(&n)?,admitted,routed,ctx.team.settings.integration==Integration::Branch]).map_err(storage)?;
+    if let Some(binding) = binding {
+        linked::enroll(ctx, &n, binding)?;
+    }
     if !is_router(ctx) && (role.is_some() || pipeline.is_some()) {
         ctx.db
             .execute(
@@ -233,6 +238,9 @@ pub(super) fn route(ctx: &mut Context<'_>) -> Result<()> {
         return Err(invalid("Only waiting or pending tasks may be routed."));
     }
     validation::route_valid(ctx.team, role, pipeline)?;
+    if let Some(binding) = linked::binding(ctx.db, &ctx.team.id, *node)? {
+        binding.route(ctx.team, role, pipeline, assignee.as_deref())?;
+    }
     // A lead cannot first strip an independent gate and then assign the
     // ungated pipeline to itself in a second request.
     if !is_person(ctx.actor)
