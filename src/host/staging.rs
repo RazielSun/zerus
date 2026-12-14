@@ -1005,8 +1005,9 @@ mod guarded_chain_tests {
             .unwrap();
         assert!(
             status.status.success(),
-            "{}",
-            String::from_utf8_lossy(&status.stdout)
+            "{}\n{}",
+            String::from_utf8_lossy(&status.stdout),
+            String::from_utf8_lossy(&status.stderr)
         );
     }
 
@@ -1019,15 +1020,12 @@ mod guarded_chain_tests {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("ancestor");
         std::fs::create_dir(&folder).unwrap();
-        let user = format!(
-            "{}\\{}",
-            std::env::var("USERDOMAIN").unwrap(),
-            std::env::var("USERNAME").unwrap()
-        );
+        let user = format!("*{}", crate::host::token::user_sid().unwrap());
         icacls(
             &folder,
             &["/inheritance:r", "/grant:r", &format!("{user}:(OI)(CI)F")],
         );
+        icacls(&folder, &["/setowner", &user]);
         assert!(chain_directory(&folder, true).is_ok());
         // BUILTIN\Users may read and traverse: guarded, no longer private.
         icacls(&folder, &["/grant", "*S-1-5-32-545:(OI)(CI)RX"]);
@@ -1047,11 +1045,7 @@ mod guarded_chain_tests {
         let home = dir.path().join("home");
         let local = home.join(".local");
         std::fs::create_dir_all(&local).unwrap();
-        let user = format!(
-            "{}\\{}",
-            std::env::var("USERDOMAIN").unwrap(),
-            std::env::var("USERNAME").unwrap()
-        );
+        let user = format!("*{}", crate::host::token::user_sid().unwrap());
         icacls(
             &home,
             &["/inheritance:r", "/grant:r", &format!("{user}:(OI)(CI)F")],
@@ -1059,6 +1053,7 @@ mod guarded_chain_tests {
         icacls(&local, &["/grant", "*S-1-5-32-545:(OI)(CI)RX"]);
         let layout = Layout::new(&home.to_string_lossy(), &home.join("config"));
         std::fs::create_dir_all(&layout.images).unwrap();
+        icacls(&layout.images, &["/setowner", &user]);
         assert!(
             private_chain(&layout.images).is_err(),
             "the images folder inherited the read grant"
@@ -1076,11 +1071,7 @@ mod guarded_chain_tests {
         let home = dir.path().join("home");
         let local = home.join(".local");
         std::fs::create_dir_all(&local).unwrap();
-        let user = format!(
-            "{}\\{}",
-            std::env::var("USERDOMAIN").unwrap(),
-            std::env::var("USERNAME").unwrap()
-        );
+        let user = format!("*{}", crate::host::token::user_sid().unwrap());
         icacls(
             &home,
             &["/inheritance:r", "/grant:r", &format!("{user}:(OI)(CI)F")],
@@ -1088,6 +1079,7 @@ mod guarded_chain_tests {
         icacls(&local, &["/grant", "*S-1-5-11:(OI)(CI)RX"]);
         let layout = Layout::new(&home.to_string_lossy(), &home.join("config"));
         std::fs::create_dir_all(&layout.images).unwrap();
+        icacls(&layout.images, &["/setowner", &user]);
         icacls(&layout.images, &["/grant", "*S-1-5-11:(OI)(CI)M"]);
         assert!(
             private_chain(&layout.images).is_err(),
@@ -1106,11 +1098,7 @@ mod guarded_chain_tests {
         let home = dir.path().join("home");
         let local = home.join(".local");
         std::fs::create_dir_all(&local).unwrap();
-        let user = format!(
-            "{}\\{}",
-            std::env::var("USERDOMAIN").unwrap(),
-            std::env::var("USERNAME").unwrap()
-        );
+        let user = format!("*{}", crate::host::token::user_sid().unwrap());
         icacls(
             &home,
             &["/inheritance:r", "/grant:r", &format!("{user}:(OI)(CI)F")],
@@ -1118,6 +1106,7 @@ mod guarded_chain_tests {
         icacls(&local, &["/grant", "*S-1-5-11:(OI)(CI)M"]);
         let layout = Layout::new(&home.to_string_lossy(), &home.join("config"));
         std::fs::create_dir_all(&layout.images).unwrap();
+        icacls(&layout.images, &["/setowner", &user]);
         assert!(matches!(
             platform::repair_private(&layout.images, platform::Private::Directory),
             Ok(platform::PrivateRepair::Refused(_))
@@ -1134,11 +1123,7 @@ mod guarded_chain_tests {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("ancestor");
         std::fs::create_dir(&folder).unwrap();
-        let user = format!(
-            "{}\\{}",
-            std::env::var("USERDOMAIN").unwrap(),
-            std::env::var("USERNAME").unwrap()
-        );
+        let user = format!("*{}", crate::host::token::user_sid().unwrap());
         icacls(
             &folder,
             &[
@@ -1147,7 +1132,6 @@ mod guarded_chain_tests {
                 &format!("{user}:(OI)(CI)F"),
                 "*S-1-5-18:(OI)(CI)F",
                 "*S-1-5-32-544:(OI)(CI)F",
-                "*S-1-5-32-545:(OI)(CI)RX",
             ],
         );
         let set_owner = |sid: &str| {
@@ -1163,6 +1147,7 @@ mod guarded_chain_tests {
             eprintln!("skipping: icacls could not change ancestor ownership");
             return;
         }
+        // The ACL itself is private, so only the owner can disqualify the leaf.
         assert!(chain_directory(&folder, false).is_ok());
         assert!(chain_directory(&folder, true).is_err());
 
@@ -1170,7 +1155,9 @@ mod guarded_chain_tests {
         assert!(chain_directory(&folder, false).is_ok());
         assert!(chain_directory(&folder, true).is_err());
 
-        // BUILTIN\Users ownership stays refused even with a read-only DACL.
+        // Granting Users only read access is safe until they own the folder.
+        icacls(&folder, &["/grant", "*S-1-5-32-545:(OI)(CI)RX"]);
+        assert!(chain_directory(&folder, false).is_ok());
         assert!(set_owner("*S-1-5-32-545"));
         assert!(chain_directory(&folder, false).is_err());
 

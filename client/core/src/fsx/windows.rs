@@ -96,7 +96,7 @@ unsafe fn sid_bytes<'a>(sid: PSID) -> &'a [u8] {
     // SAFETY: caller supplies a SID from a successful native security query.
     unsafe { std::slice::from_raw_parts(sid.cast(), GetLengthSid(sid) as usize) }
 }
-fn descriptor(directory: bool) -> io::Result<Allocation> {
+pub(super) fn user_sid_string() -> io::Result<String> {
     let sid = user()?;
     let mut text = std::ptr::null_mut();
     if unsafe { ConvertSidToStringSidW(sid.as_ptr() as PSID, &mut text) } == 0 {
@@ -110,8 +110,11 @@ fn descriptor(directory: bool) -> io::Result<Allocation> {
     if length == 256 {
         return Err(refused("checkpoint SID exceeds bound"));
     }
-    let sid = String::from_utf16(unsafe { std::slice::from_raw_parts(text, length) })
-        .map_err(|_| refused("checkpoint SID is invalid"))?;
+    String::from_utf16(unsafe { std::slice::from_raw_parts(text, length) })
+        .map_err(|_| refused("checkpoint SID is invalid"))
+}
+fn descriptor(directory: bool) -> io::Result<Allocation> {
+    let sid = user_sid_string()?;
     // New directories protect and inherit the same user/SYSTEM/Admin policy as
     // managed Windows state. Files inherit that validated ACL, with explicit
     // individual ownership even when created by an elevated token.
@@ -305,18 +308,12 @@ struct SecuritySnapshot {
 }
 
 #[cfg(test)]
-pub(super) struct TestSecuritySnapshot(SecuritySnapshot);
-
-#[cfg(test)]
-impl TestSecuritySnapshot {
-    pub(super) fn ace_bytes(&self) -> io::Result<&[u8]> {
-        self.0.ace_bytes()
-    }
-}
-
-#[cfg(test)]
-pub(super) fn security_snapshot_for_test(file: &File) -> io::Result<TestSecuritySnapshot> {
-    security_snapshot(file).map(TestSecuritySnapshot)
+pub(super) fn dacl_for_test(file: &File) -> io::Result<(Vec<u8>, bool)> {
+    let snapshot = security_snapshot(file)?;
+    Ok((
+        snapshot.ace_bytes()?.to_vec(),
+        snapshot.dacl_is_protected()?,
+    ))
 }
 
 fn security_snapshot(file: &File) -> io::Result<SecuritySnapshot> {
@@ -360,6 +357,9 @@ impl SecuritySnapshot {
     }
 
     fn ace_bytes(&self) -> io::Result<&[u8]> {
+        if self.dacl.is_null() {
+            return Err(refused("directory has a missing DACL"));
+        }
         let mut size = ACL_SIZE_INFORMATION::default();
         let header = std::mem::size_of::<ACL>();
         if unsafe {
@@ -472,9 +472,6 @@ pub(crate) fn ensure_private_dir(path: &Path) -> io::Result<()> {
     let leaf = handles
         .last()
         .ok_or_else(|| refused("checkpoint parent is unavailable"))?;
-    if verify(leaf, true).is_ok() {
-        return Ok(());
-    }
     let sid = user()?;
     let leaf_info = info(leaf)?;
     let initial = security_snapshot(leaf)?;
@@ -482,7 +479,9 @@ pub(crate) fn ensure_private_dir(path: &Path) -> io::Result<()> {
         return Err(refused("directory is not owned by this user"));
     }
     let initial_foreign = initial.inherited_foreign_grants(&sid)?;
-    if initial_foreign.is_empty() {
+    // A private but inheriting ACL can still acquire new grants when a
+    // parent changes. Freeze its current safe entries on first use.
+    if initial_foreign.is_empty() && initial.dacl_is_protected()? {
         return verify(leaf, true);
     }
     let writer = OpenOptions::new()
@@ -509,7 +508,7 @@ pub(crate) fn ensure_private_dir(path: &Path) -> io::Result<()> {
         return Err(refused("directory owner changed during private repair"));
     }
     let remove = current.inherited_foreign_grants(&sid)?;
-    if remove.is_empty() {
+    if remove.is_empty() && current.dacl_is_protected()? {
         return verify(&writer, true);
     }
     for index in remove.into_iter().rev() {
