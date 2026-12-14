@@ -516,12 +516,15 @@ fn budget_history_overflow_is_bounded_and_store_reports_null_not_zero() {
     tx.commit().unwrap();
     let steps = Arc::new(AtomicUsize::new(0));
     let counted = steps.clone();
-    store.db.progress_handler(
-        1,
-        Some(move || counted.fetch_add(1, Ordering::Relaxed) > 2000),
-    );
+    store
+        .db
+        .progress_handler(
+            1,
+            Some(move || counted.fetch_add(1, Ordering::Relaxed) > 2000),
+        )
+        .unwrap();
     ledger::startup(&mut store.db).unwrap();
-    store.db.progress_handler(0, None::<fn() -> bool>);
+    store.db.progress_handler(0, None::<fn() -> bool>).unwrap();
     assert!(
         steps.load(Ordering::Relaxed) < 2000,
         "valid live counters never scan history"
