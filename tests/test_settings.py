@@ -76,9 +76,11 @@ class SessionSettings(test_effort.EffortTransport):
         models.append(dict(slug='gpt-6-sol',display_name='GPT-6-Sol',default_reasoning_level='medium',supported_reasoning_levels=[dict(effort=e) for e in ['low','medium','high','xhigh','max','ultra']]))
         self.cache.write_text(json.dumps(dict(models=models)))
 
-    def settings(self, payload=None, success=True):
+    def settings(self, payload=None, success=True, *, bom=False):
         p=payload or self.payload()
-        result=subprocess.run([str(test_input.HGS),'settings',self.name,'--json'],env=self.env,input=json.dumps(p),text=True,capture_output=True,timeout=20)
+        result = subprocess.run([str(test_input.HGS), 'settings', self.name, '--json'], env=self.env,
+                                input=("\ufeff" if bom else "") + json.dumps(p), text=True,
+                                capture_output=True, timeout=20)
         if success:
             self.assertEqual(result.returncode,0,result.stderr)
             return json.loads(result.stdout)
@@ -95,7 +97,10 @@ class SessionSettings(test_effort.EffortTransport):
         self.assertEqual(self.inspect()['effort'],'low')
         self.assertEqual(self.received().count(b'\r'),2) # open model and reasoning, never commit defaults
         self.assertTrue(self.received().endswith(b's'))
-        sent=self.received();self.settings(p);self.assertEqual(self.received(),sent)
+        sent = self.received()
+        self.settings(p)
+        self.settings(p, bom=True)
+        self.assertEqual(self.received(), sent)
         p['model']='gpt-6-astra';self.assertIn('already used',self.settings(p,False))
         self.assertEqual(self.cache.read_bytes(),before)
         self.assertFalse((self.root/'.codex/config.toml').exists())
@@ -410,8 +415,8 @@ class SessionSettings(test_effort.EffortTransport):
         self.settings(self.payload('low'))
         self.record=json.loads(self.record_path.read_text());self.record.update(activity='idle',phase='idle');self.write_record()
         message=dict(request_id=str(uuid.uuid4()),expected_run_id=self.run_id,expected_conversation_id=self.conversation_id,text='continue')
-        result=subprocess.run([str(test_input.HGS),'send',self.name,'--json'],env=self.env,input=json.dumps(message),text=True,capture_output=True,timeout=10)
-        self.assertEqual(result.returncode,0,result.stderr)
+        result = test_input.InputTransport.send(self, message, bom=True)
+        self.assertEqual(test_input.InputTransport.send(self, message), result)
         # The fixture agent records its input after hgs returns.
         self.wait_for(lambda:self.received().endswith(b'\r'))
         self.assertEqual(self.received(),b'\x1b,'*3+b'\x1b[200~continue\x1b[201~\r')

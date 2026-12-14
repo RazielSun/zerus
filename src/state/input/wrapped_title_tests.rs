@@ -334,7 +334,7 @@ fn paired_rules_keep_the_composer_independent_of_a_wrapped_title() {
     // At 80x24 Codex 0.174 wraps the title onto another status row.
     // The full placeholder between matched rules still proves the input boundary.
     let frame = include_str!("../../../tests/fixtures/codex-composer-bordered-title-wrap-0174.txt");
-    let empty = |frame| composer_empty_for_model("codex", frame, 2, 19, Some("gpt-6.1-sol"));
+    let empty = |frame: &str| composer_empty_for_model("codex", frame, 2, 19, Some("gpt-6.1-sol"));
     assert_eq!(frame.lines().count(), 24);
     assert!(empty(frame));
     assert!(!empty(&replace_row(frame, 19, "› Keep this draft")));

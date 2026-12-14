@@ -2094,12 +2094,14 @@ fn dispatch_send(
     if input.len() > MAX_JSON {
         return Err("message payload exceeds 29 MiB".into());
     }
+    // Normalize the wire prefix once before choosing a route or hashing a receipt.
+    let input = crate::state::without_bom(&input);
     if matches!(mode, SendMode::DesktopOutbox | SendMode::CodexQueue | SendMode::CodexOrderedTurn | SendMode::DesktopNativeAccept) {
-        let request: Request = serde_json::from_slice(crate::state::without_bom(&input)).map_err(|error| error.to_string())?;
+        let request: Request = serde_json::from_slice(input).map_err(|error| error.to_string())?;
         if !request.only_when_idle || request.expected_conversation_id.is_empty() {
             return Err("Automatic Send requires an exact conversation and the original outbox request".into());
         }
-        let receipt = match submit_core(name, &input, Origin::Person, true, mode, None, process) {
+        let receipt = match submit_core(name, input, Origin::Person, true, mode, None, process) {
             Ok(receipt) => receipt,
             Err(Failure::NotOffered(witness)) => {
                 let status = if witness.waits_for_idle_send() {
@@ -2121,7 +2123,7 @@ fn dispatch_send(
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if matches!(process, ProcessCheck::Legacy) {
-        if let Some(result) = native_send::front(&PublicSend(()), name, &input) {
+        if let Some(result) = native_send::front(&PublicSend(()), name, input) {
             println!("{}", result?);
             return Ok(0);
         }
@@ -2131,7 +2133,7 @@ fn dispatch_send(
     } else {
         Origin::Person
     };
-    match submit_core(name, &input, origin, true, mode, None, process) {
+    match submit_core(name, input, origin, true, mode, None, process) {
         Ok(receipt) => { println!("{receipt}"); Ok(0) }
         Err(Failure::TerminalRefusal(value)) => {
             println!("{value}");
@@ -2839,8 +2841,6 @@ fn submit_core(
 ) -> std::result::Result<Value, Failure> {
     let terminal_outcome = mode == SendMode::TerminalOutcome;
     let unknown = Failure::Unknown;
-    // A BOM is not part of the request or of its digest.
-    let input = crate::state::without_bom(input);
     let request: Request =
         serde_json::from_slice(input).map_err(|e| unknown(format!("invalid send payload: {e}")))?;
     let files = validate(&request).map_err(unknown)?;

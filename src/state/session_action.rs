@@ -543,7 +543,7 @@ fn input_bytes(args: &[String], command: &str) -> Result<Vec<u8>> {
     if bytes.len() > INPUT_LIMIT {
         return Err("Action request is too large".into());
     }
-    Ok(bytes)
+    Ok(crate::state::stdin_json_bytes(bytes))
 }
 
 fn decode_request(bytes: &[u8], name: &str) -> Result<Request> {

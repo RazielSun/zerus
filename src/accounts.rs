@@ -905,7 +905,7 @@ fn import(config: &Config, id: &str, label: &str, payload: &[u8], args: &[String
     if payload.len() > MAX_TRANSFER {
         return Err(Error::new(1, "Account transfer exceeds the size limit."));
     }
-    let transfer: Transfer = serde_json::from_slice(payload)
+    let transfer: Transfer = serde_json::from_slice(crate::state::without_bom(payload))
         .map_err(|_| Error::new(1, "Invalid account transfer payload."))?;
     let profile = Profile {
         provider: transfer.provider.clone(),

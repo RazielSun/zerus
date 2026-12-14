@@ -99,9 +99,9 @@ class EffortTransport(unittest.TestCase):
         return dict(request_id=str(uuid.uuid4()),expected_run_id=self.run_id,
                     expected_conversation_id=self.conversation_id,effort=effort)
 
-    def change(self,payload=None,success=True):
+    def change(self,payload=None,success=True, *, bom=False):
         r=subprocess.run([str(test_input.HGS),'effort',self.name,'--json'],env=self.env,
-                         input=json.dumps(payload or self.payload()),text=True,capture_output=True,timeout=15)
+                         input=("\ufeff" if bom else "") + json.dumps(payload or self.payload()),text=True,capture_output=True,timeout=15)
         if success:
             self.assertEqual(r.returncode,0,r.stderr)
             return json.loads(r.stdout)
@@ -154,7 +154,10 @@ class EffortTransport(unittest.TestCase):
         self.assertEqual(r['scope'],'session')
         self.assertEqual(self.received(),b'\x1b,'*3)
         self.assertEqual(self.inspect()['effort'],'low')
-        before=self.received();self.change(p);self.assertEqual(self.received(),before)
+        before = self.received()
+        self.change(p)
+        self.change(p, bom=True)
+        self.assertEqual(self.received(), before)
         p['effort']='high';self.assertIn('already used',self.change(p,False))
         self.assertEqual(self.received(),before)
         self.assertNotIn('ultra',self.inspect()['effort_options'])

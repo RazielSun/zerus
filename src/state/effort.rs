@@ -2094,8 +2094,9 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     if bytes.len() > 4096 {
         return Err("effort payload exceeds 4 KiB".into());
     }
+    let bytes = crate::state::without_bom(&bytes);
     let request: Request =
-        serde_json::from_slice(crate::state::without_bom(&bytes)).map_err(|e| format!("invalid effort payload: {e}"))?;
+        serde_json::from_slice(bytes).map_err(|e| format!("invalid effort payload: {e}"))?;
     let id = uuid::Uuid::parse_str(&request.request_id)
         .map_err(|_| "request_id must be a UUID")?
         .to_string();
@@ -2106,9 +2107,9 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
         return Err("a confirmed session identity and supported effort are required".into());
     }
     let name = &args[0];
-    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let digest = format!("{:x}", Sha256::digest(bytes));
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if let Some(result) = picker_scope::front(name, &bytes) { return result; }
+    if let Some(result) = picker_scope::front(name, bytes) { return result; }
     let receipt_path = absolute_root()?
         .join("effort_receipts")
         .join(format!("{id}.json"));
@@ -2379,8 +2380,9 @@ pub(super) fn dispatch_settings(args: &[String]) -> Result<i32> {
     if bytes.len() > 4096 {
         return Err("settings payload exceeds 4 KiB".into());
     }
+    let bytes = crate::state::without_bom(&bytes);
     let request: SettingsRequest =
-        serde_json::from_slice(crate::state::without_bom(&bytes)).map_err(|e| format!("invalid settings payload: {e}"))?;
+        serde_json::from_slice(bytes).map_err(|e| format!("invalid settings payload: {e}"))?;
     let id = uuid::Uuid::parse_str(&request.request_id)
         .map_err(|_| "request_id must be a UUID")?
         .to_string();
@@ -2397,9 +2399,9 @@ pub(super) fn dispatch_settings(args: &[String]) -> Result<i32> {
         );
     }
     let name = &args[0];
-    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let digest = format!("{:x}", Sha256::digest(bytes));
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if let Some(result) = picker_scope::front_settings(name, &bytes) { return result; }
+    if let Some(result) = picker_scope::front_settings(name, bytes) { return result; }
     let receipt_path = absolute_root()?
         .join("settings_receipts")
         .join(format!("{id}.json"));

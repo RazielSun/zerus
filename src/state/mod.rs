@@ -491,10 +491,21 @@ pub(super) fn now() -> f64 {
         .as_secs_f64()
 }
 
-/// JSON piped from Windows PowerShell 5.1 starts with a UTF-8 BOM, which
-/// serde refuses; every stdin JSON reader parses the bytes after it.
+const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
+
+/// A single JSON document piped from Windows PowerShell can start with a
+/// UTF-8 BOM. Count it toward the input limit, then exclude it from both
+/// parsing and receipt digests. Plain text and framed streams stay intact.
 pub(crate) fn without_bom(bytes: &[u8]) -> &[u8] {
-    bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes)
+    bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes)
+}
+
+/// For JSON readers that pass ownership of the original request onward.
+pub(crate) fn stdin_json_bytes(mut bytes: Vec<u8>) -> Vec<u8> {
+    if bytes.starts_with(UTF8_BOM) {
+        bytes.drain(..UTF8_BOM.len());
+    }
+    bytes
 }
 
 pub(super) fn stdin_json() -> Result<Value> {

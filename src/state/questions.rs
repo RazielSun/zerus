@@ -930,11 +930,12 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     if input.len() as u64 > MAX_PAYLOAD_BYTES {
         return Err("answer payload exceeds128 KiB".into());
     }
-    let request = read_request(&input)?;
+    let input = crate::state::without_bom(&input);
+    let request = read_request(input)?;
     let request_id = uuid::Uuid::parse_str(&request.request_id)
         .map_err(|_| "request_id must be a UUID")?
         .to_string();
-    let digest = format!("{:x}", Sha256::digest(&input));
+    let digest = format!("{:x}", Sha256::digest(input));
     let receipt_path = absolute_root()?
         .join("question_receipts")
         .join(format!("{request_id}.json"));
