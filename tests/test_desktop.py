@@ -20,6 +20,8 @@ import time
 import unittest
 import uuid
 
+import helper_custody
+
 HGS = Path(os.environ.get('HGS_TEST_BIN', Path(__file__).resolve().parents[1] / 'target/debug/hgs')).resolve()
 
 
@@ -1007,6 +1009,12 @@ finally:
         # The service must create a private endpoint even when its launcher
         # supplies a permissive mask; probing readiness races socket creation.
         options = {'umask': 0} if os.name != 'nt' else {}
+        if background and os.name == 'posix':
+            # The local source may launch a listing worker just before stop.
+            # Register first so service shutdown precedes helper settlement.
+            helpers = helper_custody.HelperCustody()
+            helper_custody.fixture_runner(self, getattr(self, 'hgs', HGS), helpers=helpers)
+            options['pass_fds'] = (helpers.writer,)
         args = [str(getattr(self, 'hgs', HGS)), 'desktop', 'serve'] + (['--background'] if background else [])
         process = subprocess.Popen(args, env=self.env,
                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **options)
