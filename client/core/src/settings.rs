@@ -293,6 +293,14 @@ pub const KEYS: &[Key] = &[
     // Automatic recovery: the newest shared policy known (recovery_settings).
     key(crate::recovery_settings::SHARED_POLICY_KEY, Kind::Text("")),
     // Files (DownloadCache), Updates (UpdateController.cpp).
+    client(
+        "downloads/previewMiB",
+        Kind::Whole {
+            default: 10,
+            min: 0,
+            max: 64,
+        },
+    ),
     key("downloads/folder", Kind::Text("")),
     key("downloads/cacheBytes", Kind::Long { default: 0, min: 0 }),
     key("updates/channel", Kind::Text("stable")),

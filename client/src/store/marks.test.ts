@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createComputed, createRoot } from "solid-js";
 import { createCatalog } from "./catalog";
+import { bus } from "./notices";
 import { CAP, attentionKey, byCodePoint, createMarks, fallbackKey, replyKey, type AttentionSnapshot, type Mark, type MarksPort, type MigratedStorage, type RowsPort } from "./marks";
 import { snapshotOf } from "../ui/sessions/actions-ui";
 import { emptyBatch, type Batch, type ReadMark, type RowOut, type ViewRow } from "../types";
@@ -850,6 +851,7 @@ describe("legacy read marks", () => {
 // These reads belong to the service actor. A GUI may only overlay a committed
 // exact identity; IPC availability, a local queue or a superseded row is not it.
 describe("service read intents", () => {
+  const pending = { required: true, complete: false, running: true, code: "pending_read_import_waiting", through: 0, superseded: 0, delivered: false as const };
   it("finds the renamed reply and overlays the exact computer without enumerating the catalog", async () => {
     const { createDesktopService } = await import("./desktopService");
     const service = createDesktopService();
@@ -896,8 +898,48 @@ describe("service read intents", () => {
     const store = createMarks(port, memoryStorage(), service), data = createCatalog(store);
     data.applyBatch(batchOf({ upserts: [rowOut(extra)] }));
     await store.load(); await flush();
-    return { port, store, ...data, row: () => data.catalog.rows[id()] };
+    return { port, store, service, ...data, row: () => data.catalog.rows[id()] };
   }
+  it("pauses repeated dwell, manual and bulk reads until the frozen transfer completes", async () => {
+    const f = await fixture(true);
+    const state = f.service.state()!;
+    for (const running of [true, false]) {
+      f.service.apply({ ...state, pending_read_import: { ...pending, running } });
+      expect(f.store.markReadUnavailable(snapshotOf(f.row()))).toContain(running ? "Transferring saved read marks" : "Retry to continue");
+      for (let i = 0; i < 3; i++) {
+        expect(f.store.markReplyRead("", NAME, "conv-1", "r1")).toBe(false);
+        await flush();
+      }
+      expect(f.store.markRead(snapshotOf(f.row()))).toBe(false);
+      expect(f.store.markAllRead()).toBe(0);
+      expect(f.port.queueReadMarks).not.toHaveBeenCalled();
+      expect(f.row().unreadReply).toBe(true);
+    }
+    f.service.apply({ ...state, pending_read_import: { ...pending, running: false, complete: true, code: "complete" } });
+    expect(f.store.markReadUnavailable(snapshotOf(f.row()))).toBeUndefined();
+    expect(f.store.markReplyRead("", NAME, "conv-1", "r1")).toBe(true);
+    expect(f.row().unreadReply).toBe(true);
+    await flush();
+    expect(f.port.queueReadMarks).toHaveBeenCalledOnce();
+    expect(f.row().unreadReply).toBe(false);
+  });
+  it("rechecks the transfer before dispatching queued reads without raising another toast", async () => {
+    const f = await fixture(true);
+    f.applyBatch(batchOf({ upserts: [rowOut({}, "run:b", "peer-b"), rowOut({}, "run:c", "peer-c")] }));
+    const state = f.service.state()!;
+    const notices = bus.notices();
+    expect(f.store.markAllRead()).toBe(3);
+    expect(f.port.queueReadMarks).toHaveBeenCalledTimes(2);
+    f.service.apply({ ...state, pending_read_import: pending });
+    await flush();
+    expect(f.port.queueReadMarks).toHaveBeenCalledTimes(2);
+    expect(f.store.unreadReplyCount()).toBe(1);
+    expect(bus.notices()).toEqual(notices);
+    f.service.apply({ ...state, pending_read_import: { ...pending, running: false, complete: true, code: "complete" } });
+    expect(f.store.markAllRead()).toBe(1);
+    await flush();
+    expect(f.store.unreadReplyCount()).toBe(0);
+  });
   it("shows retained exact local read overlays without claiming host acknowledgement or starting a writer", async () => {
     const f = await fixture(false, { local_read_reply: true, local_read_attention: true, attention_signature: "s1" });
     expect(f.row().unread).toBe(false);

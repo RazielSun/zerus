@@ -1,32 +1,52 @@
-//! Per-computer preview switch for Google Antigravity (`agy`).
-//!
-//! Off by default: while inactive, Antigravity entry points stay hidden and
-//! launches refuse before touching worktrees, panes, or hooks. Existing
-//! archived or saved sessions remain inspectable read-only.
+//! Person-controlled previews on this computer. The existing Antigravity
+//! switch keeps its original location and off semantics. Explicit Qwen and
+//! Hermes settings take precedence over the historical environment opt-in.
 use crate::cli::Result;
 use crate::config::Config;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-const DIR: &str = "agy";
+const USAGE: &str = "Usage: hgs preview agy|qwen|hermes on|off|status";
+fn directory(provider: &str) -> &'static str {
+    match provider {
+        "agy" => "agy",
+        "qwen" => "qwen-preview",
+        "hermes" => "hermes-preview",
+        _ => unreachable!("preview provider validated before lookup"),
+    }
+}
 const PREVIEW: &str = "preview";
 
 pub(crate) const INACTIVE_CODE: &str = "agy_preview_inactive";
 pub(crate) const INACTIVE_MESSAGE: &str =
-    "Google Antigravity preview is off on this computer. Turn it on in Settings > Antigravity or run: hgs preview agy on";
+    "Google Antigravity preview is off on this computer. Turn it on in Settings > Agents or run: hgs preview agy on";
 
-fn preview_file(state: &Path) -> PathBuf {
-    state.join(DIR).join(PREVIEW)
+pub(crate) fn enabled(state: &Path) -> bool {
+    active(state, "agy")
 }
 
-/// Whether the person turned the Antigravity preview on for this computer.
-pub(crate) fn enabled(state: &Path) -> bool {
-    if !real_directory(&state.join(DIR)) {
-        return false;
+pub(crate) fn active(state: &Path, provider: &str) -> bool {
+    let fallback = || {
+        provider != "agy"
+            && std::env::var("HGS_PROVIDER_PREVIEW")
+                .is_ok_and(|value| value.split(',').any(|name| name.trim() == provider))
+    };
+    read_choice(&state.join(directory(provider)), fallback)
+}
+
+fn read_choice(folder: &Path, fallback: impl FnOnce() -> bool) -> bool {
+    let path = folder.join(PREVIEW);
+    // Only absence allows fallback. Never follow links or open a FIFO.
+    for (name, dir) in [(folder, true), (path.as_path(), false)] {
+        match std::fs::symlink_metadata(name) {
+            Ok(m) if (dir && m.is_dir()) || (!dir && m.is_file()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return fallback(),
+            _ => return false,
+        }
     }
     let mut opts = std::fs::OpenOptions::new();
-    let Ok(file) = crate::platform::no_follow(opts.read(true)).open(preview_file(state)) else {
+    let Ok(file) = crate::platform::no_follow(opts.read(true)).open(path) else {
         return false;
     };
     let mut bytes = Vec::new();
@@ -48,45 +68,50 @@ fn words(args: &[String]) -> Vec<&str> {
 
 /// Whether `args` after `hgs preview` would change the preview state.
 pub(crate) fn mutation(args: &[String]) -> bool {
-    matches!(words(args).as_slice(), ["agy", "on" | "off", ..])
+    matches!(
+        words(args).as_slice(),
+        ["agy" | "qwen" | "hermes", "on" | "off", ..]
+    )
 }
 
-fn turn_on(state: &Path) -> std::io::Result<()> {
-    crate::platform::private_dir(&state.join(DIR))?;
-    if !real_directory(&state.join(DIR)) {
-        return Err(std::io::Error::other(
-            "Expected an Antigravity state folder",
-        ));
+fn write_choice(state: &Path, provider: &str, on: bool) -> std::io::Result<()> {
+    let folder = state.join(directory(provider));
+    let path = folder.join(PREVIEW);
+    if !on && provider == "agy" {
+        if !real_directory(&folder) {
+            return if folder.try_exists()? {
+                Err(std::io::Error::other("Unexpected Antigravity state folder"))
+            } else {
+                Ok(())
+            };
+        }
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let _ = std::fs::remove_dir(folder);
+        return Ok(());
     }
-    let mut temp = tempfile::NamedTempFile::new_in(state.join(DIR))?;
+    if std::fs::symlink_metadata(&folder).is_ok_and(|m| !m.is_dir()) {
+        return Err(std::io::Error::other("Unexpected preview folder"));
+    }
+    crate::platform::private_dir(&folder)?;
+    if !real_directory(&folder) {
+        return Err(std::io::Error::other("Expected a preview folder"));
+    }
+    let mut temp = tempfile::NamedTempFile::new_in(&folder)?;
     crate::platform::make_private(temp.as_file())?;
-    temp.write_all(b"on\n")?;
-    crate::platform::persist(temp, preview_file(state))
+    temp.write_all(if on { b"on\n" } else { b"off\n" })?;
+    crate::platform::persist(temp, path)
         .map(|_| ())
         .map_err(|error| error.error)
 }
 
-fn turn_off(state: &Path) -> std::io::Result<()> {
-    if !real_directory(&state.join(DIR)) {
-        return if state.join(DIR).try_exists()? {
-            Err(std::io::Error::other("Unexpected Antigravity state folder"))
-        } else {
-            Ok(())
-        };
-    }
-    match std::fs::remove_file(preview_file(state)) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    let _ = std::fs::remove_dir(state.join(DIR));
-    Ok(())
-}
-
-fn shown(state: &Path) -> Value {
+fn shown(state: &Path, provider: &str) -> Value {
     json!({
         "ok": true,
-        "preview": if enabled(state) { "on" } else { "off" },
+        "preview": if active(state, provider) { "on" } else { "off" },
     })
 }
 
@@ -102,39 +127,26 @@ fn refusal(code: &str, message: &str) -> (Value, i32) {
 
 fn handle(state: &Path, args: &[String], dry: bool, from_agent: bool) -> (Value, i32) {
     let words = words(args);
-    let action = match words.as_slice() {
-        ["agy"] => "status",
-        ["agy", action] => *action,
-        _ => return refusal("invalid_usage", "Usage: hgs preview agy on|off|status"),
+    let (provider, action) = match words.as_slice() {
+        [p @ ("agy" | "qwen" | "hermes")] => (*p, "status"),
+        [p @ ("agy" | "qwen" | "hermes"), a @ ("on" | "off" | "status")] => (*p, *a),
+        _ => return refusal("invalid_usage", USAGE),
     };
     if action == "status" {
-        return (shown(state), 0);
-    }
-    if !matches!(action, "on" | "off") {
-        return refusal("invalid_usage", "Usage: hgs preview agy on|off|status");
+        return (shown(state, provider), 0);
     }
     if dry {
-        return refusal(
-            "not_allowed",
-            "A dry run cannot change the Antigravity preview.",
-        );
+        return refusal("not_allowed", "A dry run cannot change the agent preview.");
     }
     if from_agent {
         return refusal(
             "not_allowed",
-            "An agent session cannot change the Antigravity preview.",
+            "An agent session cannot change the agent preview.",
         );
     }
-    match action {
-        "on" => match turn_on(state) {
-            Ok(()) => (shown(state), 0),
-            Err(_) => refusal("invalid_state", "Cannot turn the Antigravity preview on."),
-        },
-        "off" => match turn_off(state) {
-            Ok(()) => (shown(state), 0),
-            Err(_) => refusal("invalid_state", "Cannot turn the Antigravity preview off."),
-        },
-        _ => unreachable!(),
+    match write_choice(state, provider, action == "on") {
+        Ok(()) => (shown(state, provider), 0),
+        Err(_) => refusal("invalid_state", "Cannot change the agent preview."),
     }
 }
 
@@ -169,7 +181,7 @@ mod tests {
         let (reply, exit) = handle(state, &["agy".into(), "status".into()], false, false);
         assert_eq!(exit, 0);
         assert_eq!(reply, json!({"ok": true, "preview": "off"}));
-        assert!(!state.join(DIR).exists());
+        assert!(!state.join("agy").exists());
 
         let (reply, exit) = handle(
             state,
@@ -189,7 +201,7 @@ mod tests {
         assert_eq!(exit, 0);
         assert_eq!(reply, json!({"ok": true, "preview": "off"}));
         assert!(!enabled(state));
-        assert!(!state.join(DIR).exists());
+        assert!(!state.join("agy").exists());
     }
 
     #[test]
@@ -219,19 +231,44 @@ mod tests {
     fn malformed_markers_and_links_cannot_activate_preview() {
         let tmp = tempfile::tempdir().unwrap();
         let state = tmp.path();
-        turn_on(state).unwrap();
-        std::fs::write(preview_file(state), b"on\njunk").unwrap();
+        write_choice(state, "agy", true).unwrap();
+        std::fs::write(state.join("agy").join(PREVIEW), b"on\njunk").unwrap();
         assert!(!enabled(state));
         #[cfg(unix)]
         {
             let other = state.join("other");
             std::fs::write(&other, b"on\n").unwrap();
-            std::fs::remove_file(preview_file(state)).unwrap();
-            std::os::unix::fs::symlink(&other, preview_file(state)).unwrap();
+            std::fs::remove_file(state.join("agy").join(PREVIEW)).unwrap();
+            std::os::unix::fs::symlink(&other, state.join("agy").join(PREVIEW)).unwrap();
             assert!(!enabled(state));
             std::fs::write(&other, b"kept").unwrap();
-            turn_on(state).unwrap();
+            write_choice(state, "agy", true).unwrap();
             assert_eq!(std::fs::read(other).unwrap(), b"kept");
+        }
+    }
+
+    #[test]
+    fn independent_switches_override_legacy_opt_in_and_keep_the_same_guards() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path();
+        for p in ["qwen", "hermes"] {
+            let folder = state.join(directory(p));
+            assert!(read_choice(&folder, || true));
+            let args = ["--json".into(), p.into(), "on".into()];
+            assert!(mutation(&args));
+            assert_eq!(handle(state, &args, false, true).1, 1);
+            assert_eq!(handle(state, &args, true, false).1, 1);
+            assert!(!folder.exists());
+            assert_eq!(handle(state, &args, false, false).0["preview"], "on");
+            assert!(read_choice(&folder, || false));
+            assert!(!enabled(state));
+            assert_eq!(
+                handle(state, &[p.into(), "off".into()], false, false).0["preview"],
+                "off"
+            );
+            assert!(!read_choice(&folder, || true));
+            std::fs::write(folder.join(PREVIEW), b"on\njunk").unwrap();
+            assert!(!read_choice(&folder, || true));
         }
     }
 

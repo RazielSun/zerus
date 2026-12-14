@@ -62,7 +62,7 @@ class Model(http.server.BaseHTTPRequestHandler):
 class PreviewAgents(unittest.TestCase):
     def setUp(self):
         # Keep Unix socket paths bounded, including in long source worktrees.
-        root = tempfile.TemporaryDirectory(prefix="zerus-native-", dir="/tmp")
+        root = tempfile.TemporaryDirectory(prefix="zerus-native-", dir=os.environ.get("ZERUS_TEST_SHORT_TMPDIR", "/tmp"))
         self.addCleanup(root.cleanup)
         self.home = Path(root.name)
         self.bin = self.home / ".local/bin"

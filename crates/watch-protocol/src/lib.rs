@@ -300,6 +300,27 @@ pub enum Control {
     Ping(Ping),
 }
 
+/// Volatile machine readings only. Never change the session probe cadence.
+pub const DASHBOARD_INTERVAL_MS: u64 = 2_000;
+
+impl Control {
+    /// Renew or release the short-lived fast feed on the existing catalog
+    /// stream. Older watch-v1 hosts ignore catalog.meta subscriptions.
+    pub fn dashboard(visible: bool, refresh: bool) -> Self {
+        let request = Subscription {
+            topic: topic::CATALOG_META.into(),
+            interval_ms: Some(DASHBOARD_INTERVAL_MS),
+            refresh: refresh.then_some(true),
+            ..Default::default()
+        };
+        if visible {
+            Self::Subscribe(request)
+        } else {
+            Self::Unsubscribe(request)
+        }
+    }
+}
+
 /// A topic and its key. Activity and processes take `session`, git takes
 /// `path` (an absolute folder) and tasks takes `project` (its ID).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -311,11 +332,11 @@ pub struct Subscription {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
-    /// Processes polling interval, clamped by the server to 1–600 seconds.
+    /// Processes polling interval (1–600 s), or the catalog.meta dashboard interval.
     /// Older watch-v1 servers ignore this additive field and keep their default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interval_ms: Option<u64>,
-    /// Request one processes read after its minimum gap, without dropping state.
+    /// Request a processes read or an explicit dashboard refresh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh: Option<bool>,
     /// Resume Activity after this journal `seq`.

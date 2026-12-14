@@ -25,12 +25,14 @@ import helper_custody
 HGS = Path(os.environ.get('HGS_TEST_BIN', Path(__file__).resolve().parents[1] / 'target/debug/hgs')).resolve()
 
 
-def current_store_schema():
+def current_store_schema(sources=None):
     """Read the selected Rust constant, following its leaf alias: a leaf's
     constant, or one more alias into that leaf's own child module."""
     desktop = Path(__file__).resolve().parents[1] / 'src/desktop'
 
     def expression(path, name='SCHEMA'):
+        if sources is not None:
+            sources.append(path)
         match = re.search(rf'\bconst\s+{name}\s*:\s*i64\s*=\s*([^;]+);', path.read_text(encoding='utf-8'))
         if match is None:
             raise ValueError(f'No Store schema constant in {path.name}')

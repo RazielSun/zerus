@@ -1,4 +1,4 @@
-import { CenteredPage } from "../components/CenteredPage";
+import { AnalyticsScreen, type TokenProps } from "./AnalyticsScreen";
 import { Pager } from "./Pager";
 import {
   batch,
@@ -34,7 +34,7 @@ import {
   type Group,
   type Query,
   type Result,
-  type Status,
+  type Coverage,
 } from "./report";
 import {
   bounds,
@@ -52,7 +52,7 @@ import {
 import { loader } from "./data";
 import { reference } from "./reference";
 import { setPage } from "../../store/ui";
-import type { Profile } from "../../types";
+import type { UsageProfile } from "../../store/ui";
 import "./usage.css";
 
 const color = ["#78b6f5", "#bc96ed", "#66cca9", "#eab16e", "#99a5b7"];
@@ -195,19 +195,24 @@ function Metric(p: { label: string; value: string; children: JSX.Element }) {
   );
 }
 
-export default function TokenUsage(props: { profile?: Pick<Profile, "id" | "provider" | "label" | "machine"> }) {
+export default function Analytics(props:{profile?:UsageProfile}) {
+  return <AnalyticsScreen profile={props.profile} tokens={TokenUsage} />;
+}
+function TokenUsage(props:TokenProps) {
   let initial = props.profile;
   const [r, setRange] = createSignal(range("24h", Date.now()));
   const [q, setQ] = createSignal(empty());
   const [response, setResponse] = createSignal<Result>();
-  const [meta, setMeta] = createSignal<Status>();
+  const [meta, setMeta] = createSignal<Coverage>();
   const [busy, setBusy] = createSignal(true),
     [error, setError] = createSignal(false);
   const [panel, setPanel] = createSignal<"dates" | "picker" | "info">();
   const [draft, setDraft] = createSignal<Filters>({});
   const [shown, setShown] = createSignal(r());
   const [appliedQuery, setApplied] = createSignal<Query>();
-  let page!: HTMLElement;
+  const problem=()=>meta()?.sources?.some(s=>s.state==="unavailable"||s.state==="limit");
+  const overflow=()=>meta()?.sources?.some(s=>s.state==="limit");
+  const remote=()=>props.hosts.length>1 || !!props.hosts[0];
   const [hover, setHover] = createSignal(-1);
   let anchor!: HTMLButtonElement;
   const history: { r: Range; q: Query; scroll: number }[] = [];
@@ -217,17 +222,23 @@ export default function TokenUsage(props: { profile?: Pick<Profile, "id" | "prov
   const time = createMemo(() => bounds(shown()));
   const hourly = () => shown().period === "24h" || shown().from === shown().until;
   const remember = () => {
-    history.push({ r: r(), q: q(), scroll: page.scrollTop });
+    history.push({ r: r(), q: q(), scroll: props.page().scrollTop });
     if (history.length > 32) history.shift();
     setBack(true);
   };
   const patch = (change: Partial<Query>) => setQ((old) => ({ ...old, ...change }));
   const narrow = (change: Partial<Query>) => {
-    remember();
-    patch({ page: 0, ...change });
+    const old = q();
+    const next = { ...old, page: 0, ...change };
+    // Only changes to the report belong in history. Picker state can change on its own.
+    const fields = ["page", "group", "focus", "filters", "color", "search", "sort", "desc"] as const;
+    if (fields.some((key) => old[key] !== next[key])) remember();
+    setQ(next);
   };
   function period(next: Range) {
-    remember();
+    const old = r();
+    const changed = next.period !== old.period || next.utc !== old.utc || next.from !== old.from || next.until !== old.until;
+    if (changed || q().focus >= 0 || q().page !== 0) remember();
     patch({ focus: -1, page: 0 });
     setRange(next);
   }
@@ -327,7 +338,7 @@ export default function TokenUsage(props: { profile?: Pick<Profile, "id" | "prov
           setBusy(false);
         });
         if (restore !== undefined) {
-          page.scrollTop = restore;
+          props.page().scrollTop = restore;
           restore = undefined;
         }
       }, failed);
@@ -338,17 +349,17 @@ export default function TokenUsage(props: { profile?: Pick<Profile, "id" | "prov
     untrack(
       () =>
         void worker
-          .load(times, tr("This machine"))
+          .load(times, tr("This machine"),props.hosts)
           .then(async (info) => {
             if (!live) return;
             if (initial && info.salt) {
               const { id: raw, provider: agent, label, machine } = initial;
-              const id = await reference(info.salt, "profile", agent, raw);
+              const id = (info.machine_id || "local") + ":" + await reference(info.salt, "profile", agent, raw);
               if (!live) return;
               names.set(categoryKey("account", id), { id, agent, name: label || raw, machine });
               patch({ filters: { account: [id] }, group: "session" });
             }
-            initial = undefined;
+            if(info.salt) initial = undefined;
             setMeta(info);
             setSource(worker);
           })
@@ -382,6 +393,13 @@ export default function TokenUsage(props: { profile?: Pick<Profile, "id" | "prov
   const result = () => response();
   const totalCount = () => result()?.total.total || 0;
   const measured = () => result()?.total.parts.some((v) => v != null);
+  const notice = () => {
+    if (error()) return tr("Token usage unavailable. Check hgs and refresh.");
+    if (!meta()) return;
+    if (overflow()) return tr("Too many groups. Select a shorter period or one computer.");
+    if (problem()) return tr("Some computers are unavailable. Check coverage.");
+    if (!meta()?.enabled) return remote() ? tr("Detailed collection is off.") : tr("Detailed collection is off on this machine.");
+  };
   const full = () => result()?.full;
   const inputs = () => [0, 2, 3].reduce((n, i) => n + (full()?.parts[i] ?? 0), 0);
   const peak = createMemo(() => {
@@ -437,7 +455,7 @@ export default function TokenUsage(props: { profile?: Pick<Profile, "id" | "prov
       sort: "total",
       desc: true,
     });
-    page.scrollTop = 0;
+    props.page().scrollTop = 0;
   }
   function choose(k: Group, l: Label) {
     if (k === "session") {
@@ -448,14 +466,21 @@ export default function TokenUsage(props: { profile?: Pick<Profile, "id" | "prov
     select(k, l.id);
   }
   return (
-    <CenteredPage page="analytics" scroller={(el) => { page = el; }}>
+    <>
       <div class="tu-line tu-heading">
-        <div class="tu-inline">
-          <h2>{tr("Analytics")}</h2>
-          <button class="icon-btn" disabled={!canBack() && !props.profile} aria-label={tr("Back")}
-            onClick={() => canBack() ? back() : setPage("accounts")}>
-            <Icon name="chevron-left" size={16} />
-          </button>
+        <div class="tu-inline tu-token-title">
+          <h3>{tr("Token usage")}</h3>
+          <Show when={canBack() || props.profile}>
+            <button
+              type="button"
+              class="btn small tu-back"
+              title={canBack() ? tr("Restore the previous date range, filters and grouping") : undefined}
+              onClick={() => canBack() ? back() : setPage("accounts")}
+            >
+              <Icon name="chevron-left" size={13} />
+              {canBack() ? tr("Previous view") : tr("Back to Accounts")}
+            </button>
+          </Show>
         </div>
         <div class="tu-inline tu-period">
           <div class="tu-segment">
@@ -547,12 +572,12 @@ export default function TokenUsage(props: { profile?: Pick<Profile, "id" | "prov
           </Show>
         </div>
         <div class="tu-inline">
-          <button class="btn tu-coverage" onClick={(e) => open("info", e.currentTarget)}>
+          <button class="btn tu-coverage" title={notice()} onClick={(e) => open("info", e.currentTarget)}>
             <Icon name="info" size={14} />
             {tr("Partial data")}
           </button>
           <button class="icon-btn" title={tr("Refresh")} aria-label={tr("Refresh")} disabled={busy()} onClick={refresh}>
-            <Icon name="refresh-cw" size={16} />
+            <span class="an-refresh" classList={{ "su-spin": busy() }}><Icon name="refresh-cw" size={16} /></span>
           </button>
           <button
             class="icon-btn"
@@ -564,19 +589,7 @@ export default function TokenUsage(props: { profile?: Pick<Profile, "id" | "prov
           </button>
         </div>
       </div>
-      <Show when={error() || (!busy() && !meta()?.enabled)}>
-        <div class="tu-notice">
-          <span>
-            {error()
-              ? tr("Token usage unavailable. Check hgs and refresh.")
-              : tr("Detailed collection is off on this machine.")}
-          </span>
-          <button class="btn" onClick={() => openSettings("files")}>
-            {tr("Storage")}
-          </button>
-        </div>
-      </Show>
-      <section class="tu-box" aria-busy={busy()}>
+      <section class="tu-box" classList={{ "tu-initial": busy() && !result() }} aria-busy={busy()}>
         <div class="tu-kpis">
           <Metric label={tr("Recorded tokens")} value={number(measured() ? totalCount() : null)}>
             {q().filters.component?.length
@@ -599,7 +612,7 @@ export default function TokenUsage(props: { profile?: Pick<Profile, "id" | "prov
             label={q().focus >= 0 ? tr("Selected hour") : hourly() ? tr("Peak hour") : tr("Peak day")}
             value={totalCount() || q().focus >= 0 ? when(peak()) : "—"}
           >
-            <Show when={result()?.bins[peak()]}>
+            <Show when={measured() && result()?.bins[peak()]}>
               {(bin) => (
                 <button onClick={() => focus(peak())}>
                   {q().focus >= 0 ? tr("Clear hour") : number(total(bin()))}
@@ -623,6 +636,16 @@ export default function TokenUsage(props: { profile?: Pick<Profile, "id" | "prov
               </div>
             </div>
             <div class="tu-plot">
+              <Show when={notice() && !meta()?.entries}>
+                <div class="tu-notice" role="status">
+                  <span>{notice()}</span>
+                  <Show when={remote() || problem()} fallback={
+                    <button class="btn" onClick={() => openSettings("files")}>{tr("Storage")}</button>
+                  }>
+                    <button class="btn" onClick={(e) => open("info", e.currentTarget)}>{tr("Coverage")}</button>
+                  </Show>
+                </div>
+              </Show>
               <For each={[0, 25, 50, 75, 100]}>
                 {(p) => (
                   <div class="tu-grid" style={{ bottom: p + "%" }}>
@@ -857,8 +880,9 @@ export default function TokenUsage(props: { profile?: Pick<Profile, "id" | "prov
           </table>
         </div>
         <Show when={!result()?.groupCount}>
-          <div class="tu-empty">{busy() ? tr("Loading…") : q().search ? tr("No matches") :
-            meta()?.enabled && meta()?.entries === 0 ? tr("Waiting for token usage") : tr("No observations")}</div>
+          <div class="tu-empty"><Show when={!busy() || result()} fallback={<span class="an-skeleton" aria-hidden="true" />}>
+            {q().search ? tr("No matches") : meta()?.enabled && meta()?.entries === 0 ? tr("Waiting for token usage") : tr("No observations")}
+          </Show></div>
         </Show>
       </section>
       <Show when={panel() === "dates"}>
@@ -872,9 +896,13 @@ export default function TokenUsage(props: { profile?: Pick<Profile, "id" | "prov
               <Icon name="x" size={14} />
             </button>
           </div>
-          <div class="tu-line">
-            <MachineLabel alias={tr("This machine")} />
-            {stamp(meta()?.now || r().now, r().utc)}
+          <Show when={notice()}>{message => <span class="an-warn">{message()}</span>}</Show>
+          <div class="tu-sources">
+            <For each={meta()?.sources}>{s=><div class="tu-line">
+              <MachineLabel alias={s.host} />
+              <span>{s.state==="duplicate"?tr("Already included"):s.state==="unavailable"?tr("Unavailable"):
+                s.state==="limit"?tr("Too many groups"):!s.enabled?tr("Collection off"):!s.entries?tr("No observations"):tr("%n days",s.days||0)}</span>
+            </div>}</For>
           </div>
           <Show when={(meta()?.trimmed || 0) > 0 && meta()?.trimmed}>
             {(at) => <span>{tr("History trimmed through %1", stamp(at(), r().utc))}</span>}
@@ -908,7 +936,7 @@ export default function TokenUsage(props: { profile?: Pick<Profile, "id" | "prov
             {share(full()?.covered, full()?.parts[1] || 0)}
           </div>
           <p>
-            {tr("Local Codex and Claude observations only. Input excludes cache reads and writes. Output includes reasoning. Session and project labels come from the current catalog.",
+            {tr("Reported usage only. Input excludes cache reads and writes. Output includes reasoning. Labels use the current catalog.",
             )}
           </p>
         </AnchoredPanel>
@@ -1017,6 +1045,6 @@ export default function TokenUsage(props: { profile?: Pick<Profile, "id" | "prov
           </div>
         </AnchoredPanel>
       </Show>
-    </CenteredPage>
+    </>
   );
 }

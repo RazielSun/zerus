@@ -482,36 +482,46 @@ fn kimi_capacity(config: &str, model: &str) -> Option<u64> {
     (value > 0 && value <= 9_007_199_254_740_991).then_some(value as u64)
 }
 
+pub(crate) fn native_usage_path(record: &Value) -> Result<PathBuf> {
+    let provider = string(record, "agent");
+    let id = string(record, "conversation_id");
+    let path = if provider == "kimi" {
+        questions::wire_paths(record)?
+            .into_iter()
+            .next()
+            .ok_or("No native usage yet")?
+    } else if provider == "agy" {
+        if uuid::Uuid::parse_str(id).is_err() {
+            return Err("Native usage unavailable".into());
+        }
+        agy_statusline::normalize_transcript_path(string(record, "transcript"), id)
+            .filter(|p| p.is_absolute() && p.is_file())
+            .ok_or("Native transcript unavailable")?
+    } else {
+        if !["codex", "claude", "qwen"].contains(&provider) || uuid::Uuid::parse_str(id).is_err() {
+            return Err("Native usage unavailable".into());
+        }
+        let p = PathBuf::from(string(record, "transcript"));
+        if !p.is_absolute()
+            || !p
+                .file_name()
+                .is_some_and(|f| f.to_string_lossy().contains(id))
+        {
+            return Err("Native transcript unavailable".into());
+        }
+        p
+    };
+    Ok(path)
+}
+
 pub(super) fn read(record: &Value) -> Value {
     let provider = string(record, "agent");
     let id = string(record, "conversation_id");
     let read = || -> Result<Value> {
-        let path = if provider == "kimi" {
-            questions::wire_paths(record)?
-                .into_iter()
-                .next()
-                .ok_or("No native usage yet")?
-        } else if provider == "agy" {
-            if uuid::Uuid::parse_str(id).is_err() {
-                return Err("Native usage unavailable".into());
-            }
-            agy_statusline::normalize_transcript_path(string(record, "transcript"), id)
-                .filter(|p| p.is_absolute() && p.is_file())
-                .ok_or("Native transcript unavailable")?
-        } else {
-            if !["codex", "claude"].contains(&provider) || uuid::Uuid::parse_str(id).is_err() {
-                return Err("Native usage unavailable".into());
-            }
-            let p = PathBuf::from(string(record, "transcript"));
-            if !p.is_absolute()
-                || !p
-                    .file_name()
-                    .is_some_and(|f| f.to_string_lossy().contains(id))
-            {
-                return Err("Native transcript unavailable".into());
-            }
-            p
-        };
+        if !["codex", "claude", "kimi", "agy"].contains(&provider) {
+            return Err("Native usage unavailable".into());
+        }
+        let path = native_usage_path(record)?;
         let key = format!(
             "cache-v2-{:x}",
             Sha256::digest(json!([provider, id, path]).to_string().as_bytes())

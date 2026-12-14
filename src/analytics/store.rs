@@ -16,7 +16,9 @@ const DAY: i64 = 86_400_000;
 pub const EVENT_DAYS: i64 = 14;
 pub const MAX_EVENTS: i64 = 200_000;
 const MAX_SCOPES: i64 = 10_000;
-const MAX_PAGES: i64 = 32_768; // 128 MiB, rollback journal bounded by one transaction.
+// Leave room for daily counters and indexes even at the detail limit.
+// The logical detail quota is enforced at admission, without preallocation.
+const MAX_PAGES: i64 = (128 + detail::MAX_MIB) * 256;
 pub const NIL_EPOCH: &str = "00000000-0000-0000-0000-000000000000";
 
 pub struct Store {
@@ -624,7 +626,7 @@ fn record(
     let rows: i64 = tx.query_row("SELECT event_rows FROM metadata WHERE id=1", [], |r| {
         r.get(0)
     })?;
-    if rows >= MAX_EVENTS {
+    if rows >= MAX_EVENTS && rows >= 2 * detail::admission_rows(tx)? {
         gap(tx, Gap::Quota, now)?;
         return Ok(RecordOutcome::Commit(false));
     }
@@ -968,7 +970,7 @@ fn usage(
         let count: i64 = tx.query_row("SELECT usage_rows FROM metadata WHERE id=1", [], |r| {
             r.get(0)
         })?;
-        if count >= MAX_SCOPES {
+        if count >= MAX_SCOPES && count >= detail::admission_rows(tx)? {
             return gap(tx, Gap::Quota, event.observed_ms);
         }
     }

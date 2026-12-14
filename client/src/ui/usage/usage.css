@@ -40,6 +40,9 @@
   margin-bottom: 14px;
   min-height: 34px;
 }
+.tu-token-title {
+  min-height: calc(var(--control-h) - 6px);
+}
 .tu-period .tu-date {
   width: 218px;
   flex: none;
@@ -427,6 +430,13 @@
   border-radius: 50%;
   font-weight: 600;
 }
+.tu-plot > .tu-notice {
+  position: absolute;
+  inset: 0 0 0 -51px;
+  flex-direction: column;
+  text-align: center;
+}
+.tu-plot > .tu-notice ~ * { display: none; }
 .tu-notice,
 .tu-empty {
   padding: 12px;
@@ -544,7 +554,6 @@
 
 .tu-box[aria-busy="true"] {
   pointer-events: none;
-  opacity: 0.72;
 }
 .tu-series b {
   white-space: nowrap;
@@ -554,3 +563,29 @@
 .tu-options .btn {
   flex: none;
 }
+
+.tu-nav { flex-wrap:wrap; gap:12px; margin-bottom:20px; }
+.tu-nav h2 { margin-right:auto; }
+.tu-nav .tu-scope { width:220px; justify-content:space-between; }
+.tu-sources { display:grid; overflow:auto; max-height:min(340px,45vh); gap:5px; }
+.tu-sources .btn { justify-content:space-between; }
+.tu-sources .mach-label, .tu-scope .mach-label { max-width:170px; overflow:hidden; }
+.tu-sources .btn[aria-pressed=true] { color:var(--z-color-accent); }
+.tu-page .set-group { margin-bottom:16px; }
+.tu-page .an-heading { flex-flow:row wrap; align-items:center; }
+.tu-page .an-heading .tu-period { justify-content:flex-start; }
+/* Let the same columns occupy the same slots before and after the first page arrives. */
+.tu-page .an-table table { min-width: 700px; }
+.tu-page .an-table th, .tu-page .an-table td { width:auto; padding-inline:8px; text-align:left; }
+.tu-page .an-table td { height:42px; }
+.tu-page .an-table th { white-space:normal; height:42px; }
+.tu-page .an-table th:first-child { width: 12%; }
+.tu-page .an-table th:nth-child(2) { width: 15%; }
+.tu-page .an-table th:nth-child(3) { width: 13%; }
+.tu-page .an-table th:nth-child(4) { width: 9%; }
+.tu-page .an-table .mach-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+.tu-page .an-table small { display: block; color: var(--z-color-warn); }
+.tu-page .an-table .num { text-align:right; }
+.tu-page .an-read { margin-top:16px; }
+.tu-page details summary { cursor:pointer; padding:8px 0; }
+.tu-page .an-read .tu-count { display:inline-flex; margin-left:6px; }

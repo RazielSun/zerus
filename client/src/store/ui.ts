@@ -36,12 +36,12 @@ const PAGES: Page[] = ["dashboard", "sessions", "projects", "machines", "account
 export const [page, setPage] = createSignal<Page>(PAGES.find((p) => p === params.get("page")) ?? "sessions");
 // An Accounts shortcut applies to just this visit, even if a lazy import is
 // still loading when the user leaves. Direct rail and keyboard visits start unfiltered.
-type UsageProfile = Pick<Profile, "id" | "provider" | "label" | "machine">;
+export type UsageProfile = Pick<Profile, "id" | "provider" | "label" | "machine"> & { host?: string };
 const [analyticsProfile, setAnalyticsProfile] = createSignal<UsageProfile>();
 export { analyticsProfile };
-export function showProfileUsage({ id, provider, label, machine }: UsageProfile) {
+export function showProfileUsage({ id, provider, label, machine, host }: UsageProfile) {
   batch(() => {
-    setAnalyticsProfile({ id, provider, label, machine });
+    setAnalyticsProfile({ id, provider, label, machine, host });
     setPage("analytics");
   });
 }
@@ -108,7 +108,11 @@ export const STRIP_WIDTH = 98;
 export const [stripMode, setStripMode] = createSignal(params.get("strip") === "1");
 // sessionKey is a transient highlight, independent of conversation selection.
 export type ProjectOptions = { length: number; at: (index: number) => MenuEntry };
-type Menu = { x: number; y: number; items: MenuEntry[]; sessionKey?: string; projects?: ProjectOptions };
+type Menu = {
+  x: number; y: number; items: MenuEntry[]; sessionKey?: string; projects?: ProjectOptions;
+  /** A text menu owns the selection it was opened for, including keyboard Copy. */
+  copySelection?: () => void;
+};
 // Keep the logical snapshot synchronous for guarded asynchronous menu reads.
 // Only its painted layer waits for the native child to acknowledge hiding.
 export const [menu, rememberMenu] = createSignal<Menu | undefined>();

@@ -1,10 +1,10 @@
 # Account token usage
 
 Desktop design, 2026-12-14. See the [shipped desktop scope](../../analytics.md#desktop-token-usage)
-for current controls, privacy and limitations. The first implementation covers
-one computer, recorded profile IDs, a bounded local ledger and worker-side
-grouping. Cross-computer aggregation, login generations, comparisons and
-additional storage owners below remain proposals.
+for current controls, privacy and limitations. The desktop supports
+read-only reporting across configured computers, recorded profile IDs,
+bounded local ledgers and worker-side grouping. Login generations,
+comparisons and additional storage owners below remain proposals.
 
 The [interactive example](../../../design/account-usage/index.html)
 uses fictitious data and runs offline. No collection or protocol change is
@@ -43,9 +43,8 @@ Give **Analytics** a dedicated sidebar entry after **Accounts**. Open on
 enables local collection by default and respects saved opt-outs.
 Keep the existing limit and balance meters in Overview. An account's
 **View usage** and a session inspector's **View in usage** open the same
-page with visible filters. Collection stays in **Settings → Private analytics**.
-Expose the existing local retention and purge actions in **Settings → Storage**
-through the same handlers and confirmations.
+page with visible filters. Manage local collection, retention and purge actions in **Settings → Storage**.
+Daily reports share the Analytics page with Tokens.
 
 The headline answers “How many tokens did Zerus observe in this period?”
 It cannot answer how much an entire subscription consumed outside Zerus.
@@ -273,8 +272,8 @@ Opening Settings must never walk every worktree, provider log or file.
 | Downloaded copies | Existing Never clear default, optional size limit | Use the [download cache owner](../../../client/core/src/download_cache.rs) and its existing least-recently-used policy. Preserve manual, edited, moved, unverified, in-flight and recently used copies. |
 | Preview cache | 256 MiB example cap | Only indexed, regenerable thumbnails after active references release. Never remove the original. |
 | Diagnostic history | 7 days or 64 MiB | Only closed Zerus diagnostic segments. Exclude active logs, native logs, audit and recovery journals. |
-| Hourly usage and session detail | Off until enabled, 14 days initially, at most 64 MiB within the analytics budget | Expire oldest complete partitions and mark the first usable boundary. Clearing detail leaves daily summaries intact. The demo shows the optional 30-day policy. |
-| Private analytics | Existing 1–90 UTC days, default 90. Existing 128 MiB database page cap. | Show daily and shared metadata bytes separately from detail. Full purge includes detail. Never count the same bytes twice. |
+| Hourly usage and session detail | Enabled on first installed desktop startup unless opted out, 14 days initially, 1–1,024 MiB (default 64) | Expire oldest complete partitions and mark the first usable boundary. Clearing detail leaves daily summaries intact. The demo shows the optional 30-day policy. |
+| Private analytics | Existing 1–90 UTC days, default 90. Shared 1,152 MiB database page cap. | Show daily and shared metadata bytes separately from detail. Full purge includes detail. Never count the same bytes twice. |
 
 These are proposed controls. Route existing [Files](../../../client/src/ui/screens/settings/Files.tsx)
 and [Private analytics](../../../client/src/ui/screens/settings/Analytics.tsx)
@@ -316,8 +315,8 @@ to the owning history view and review the exact items separately.
   cross-product of dimensions. Commit increments, deduplication, cursor and
   revision atomically. Keep private detail behind its own consent boundary.
   Count indexes and rollups against the detail allowance. Reserve headroom
-  for existing aggregates and deduplication. The 64 MiB allowance is a
-  ceiling inside the shared budget. Never evict replay guards to make room.
+  for existing aggregates and deduplication. The configured detail allowance sits
+  inside the shared budget. Never evict replay guards to make room.
   Bound transient transaction files separately and test a full disk.
 - Start with one writer and one cancellable query per source. Yield between
   batches, prioritize ingestion over cleanup, coalesce rapid filter changes

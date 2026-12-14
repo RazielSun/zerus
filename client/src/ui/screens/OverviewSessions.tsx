@@ -1,5 +1,6 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { tr } from "../../i18n";
+import { dayTime } from "../lib/usage";
 import { catalog } from "../../store/catalog";
 import { sessionTitle } from "../../store/rename";
 import { setPage, setSelectedKey } from "../../store/ui";
@@ -51,7 +52,7 @@ function SessionLine(p: { id: string; now: number }) {
       </span>
       <StatusBadge kind={kind()} caption={caption()} />
       <MachineBadge alias={row().machine} computer={row().computer} />
-      <span class="ov-age tabular">{age(p.now, row().updatedAt)}</span>
+      <span class="ov-age tabular" title={row().updatedAt ? tr("Updated %1", dayTime(row().updatedAt!, true)) : undefined}>{age(p.now, row().updatedAt)}</span>
     </button>
   </Show>;
 }

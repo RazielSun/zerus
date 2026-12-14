@@ -33,6 +33,14 @@ text in English; conversations may use the user's preferred language.
 
 Product lead and coordinator reviews follow the [product lead operating agreement](docs/superpowers/specs/2026-11-25-product-lead.md).
 
+For GitHub PR triage, follow the [pull request queue](CONTRIBUTING.md#pull-request-queue).
+Keep at most one hold on an open PR. Use `deferred` for parked work,
+`needs-decision` for a product decision, `waiting-on-author` for an author
+response or `blocked` for a dependency. Update holds as decisions change
+and preserve unrelated labels. Only explicit reprioritization lifts
+`deferred`. When closing a contribution integrated separately, record
+[how it was adopted](CONTRIBUTING.md#scope-and-adoption).
+
 ## Work tracking and memory
 
 Use one primary card for each deliverable. Use `hgs task` for direct requests

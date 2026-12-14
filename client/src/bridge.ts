@@ -848,9 +848,11 @@ export async function accountEditClose(handle: string): Promise<void> {
   if (inTauri()) await invoke("account_edit_close", { handle });
 }
 export type AccountSetupKind="add"|"login"|"install"|"start"|"key";
-export interface AccountSetupHost {key:string;machine:string;label:string;online:boolean;providers:string[];saved:{id:string;provider:string;label:string;installed:boolean}[];listed:string[];deepseek_installed:boolean}
+export type AgentPreviewProvider = "qwen" | "agy" | "hermes";
+export interface AgentSetup { installed: boolean; enabled: boolean; installable: boolean }
+export interface AccountSetupHost {agent_setup?:Record<string,AgentSetup>;key:string;machine:string;label:string;online:boolean;providers:string[];saved:{id:string;provider:string;label:string;installed:boolean}[];listed:string[];deepseek_installed:boolean}
 export interface AccountSetupView {handle:string;kind:AccountSetupKind;hosts:AccountSetupHost[];host:string;provider:string;label:string}
-export interface AccountSetupValues {host?:string;provider?:string;saved?:string;label?:string;api_key?:string}
+export interface AccountSetupValues {action?:"install"|"enable_preview";host?:string;provider?:string;saved?:string;label?:string;api_key?:string}
 export interface AccountSetupResult {notices:string[];errors:string[];profile:string|null}
 export async function accountSetupOpen(kind:AccountSetupKind,account="",profile=""):Promise<AccountSetupView> {
   if(!inTauri())throw new Error(DESKTOP_ONLY);
@@ -1201,6 +1203,8 @@ export const onDeskNotice = (listener: (notice: DeskNotice) => void) => onEvent<
 
 /** Qt's global Refresh: nudge this computer and every listed peer, never a new source. */
 export const fleetRefresh = () => inTauri() ? invoke<number>("fleet_refresh").then(() => undefined) : Promise.resolve();
+export const dashboardWatch = (visible: boolean, refresh: boolean) =>
+  inTauri() ? invoke<void>("dashboard_watch", { visible, refresh }) : Promise.resolve();
 
 const UPDATES_DESKTOP_ONLY = "Updates need the desktop app.";
 export const updatesView = () => inTauri() ? invoke<UpdatesView>("updates_view") : Promise.resolve(emptyUpdatesView());
@@ -1381,6 +1385,12 @@ export const sessionFileAct = (id: number, action: "open_file" | "open_folder" |
 export const sessionFileClose = (id: number) => desktop<void>("session_file_close", { id });
 export const onSessionFileChanged = (listener: (view: SessionFileView) => void) => onEvent<SessionFileView>("session-file-changed", listener);
 export const onSessionFileNotice = (listener: (notice: { text: string; warn: boolean }) => void) => onEvent<{ text: string; warn: boolean }>("session-file-notice", listener);
+/** A picture, animation or video an agent names (src-tauri session_files/media.rs). */
+export const sessionMedia = (request: number, computer: string, href: string, key: string, open: boolean) =>
+  desktop<import("./ui/sessions/media").MediaAnswer>("session_media", { request, computer, href, key, open });
+export const sessionMediaExternal = (token: string) => desktop<void>("session_media_external", { token });
+export const onSessionMedia = (listener: (answer: import("./ui/sessions/media").MediaAnswer) => void) =>
+  onEvent<import("./ui/sessions/media").MediaAnswer>("session-media", listener);
 
 // Saved drafts (src-tauri composer/saved.rs). Qt's and the dev app's stores
 // are only read; each page is one bounded read.
@@ -1472,5 +1482,5 @@ export const projectCloneClose = (id: string) => desktop<void>("project_clone_cl
 export const projectCloneStep = (id: string, step: "begin" | "check" | "retire", source: {url: string; parent: string; name: string}) => desktop<import("./ui/screens/ProjectCloneDialog").CloneView>("project_clone_step", {id, step, source});
 export const projectCloneUse = (id: string, project: string | null, name: string) => desktop<{outcome: EditOutcome; project: string; folder: string}>("project_clone_use", {id, project, name});
 
-export const agyPreviewStatus = () => desktop<{ ok: boolean; preview: "on" | "off" }>("agy_preview_status", {});
-export const agyPreviewSet = (on: boolean) => desktop<{ ok: boolean; preview: "on" | "off" }>("agy_preview_set", { on });
+export const agyPreviewStatus = (provider: AgentPreviewProvider = "agy") => desktop<{ ok: boolean; preview: "on" | "off" }>("agy_preview_status", { provider });
+export const agyPreviewSet = (on: boolean, provider: AgentPreviewProvider = "agy") => desktop<{ ok: boolean; preview: "on" | "off" }>("agy_preview_set", { on, provider });

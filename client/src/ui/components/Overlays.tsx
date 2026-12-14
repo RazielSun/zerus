@@ -7,6 +7,19 @@ import { menu, visibleMenu, setMenu, type MenuEntry, type ProjectOptions } from 
 import { bus, dismissNotice, noticeDuration, notices } from "../../store/notices";
 import { tr } from "../../i18n";
 
+/** WebKit can collapse a non-editable selection during focus(). Restore
+ * the original direction synchronously, before Activity releases its rows. */
+function focusMenuItem(item: HTMLElement | null, preventScroll = false) {
+  if (!item) return;
+  const selection = visibleMenu()?.copySelection && document.getSelection();
+  if (!selection || selection.isCollapsed) return item.focus({ preventScroll });
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+  item.focus({ preventScroll });
+  if (selection.isCollapsed && anchorNode?.isConnected && focusNode?.isConnected) {
+    selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+  }
+}
+
 /** Context and dropdown menus share one positioned popover. */
 export function MenuLayer() {
   let el: HTMLDivElement | undefined;
@@ -30,11 +43,18 @@ export function MenuLayer() {
     });
   });
   const onKey = (e: KeyboardEvent) => {
+    const copy = visibleMenu()?.copySelection;
+    if (copy && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key.toLowerCase() === "c" || e.code === "KeyC")) {
+      e.preventDefault();
+      setMenu(undefined);
+      copy();
+      return;
+    }
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
     const items = [...(el?.querySelectorAll<HTMLElement>(".menu-item:not([aria-disabled=true])") ?? [])];
     const i = items.indexOf(document.activeElement as HTMLElement);
-    items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+    focusMenuItem(items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]);
   };
   return (
     <Show when={visibleMenu()}>
@@ -56,9 +76,10 @@ function MenuPopup(props: { menu: () => NonNullable<ReturnType<typeof visibleMen
     el.style.top = `${Math.max(8, Math.min(y(), innerHeight - el.offsetHeight - 8))}px`;
     el.style.visibility = "visible";
   });
-  onMount(() => el.querySelector<HTMLElement>(".menu-item:not([aria-disabled=true])")?.focus({ preventScroll: true }));
+  onMount(() => focusMenuItem(el.querySelector<HTMLElement>(".menu-item:not([aria-disabled=true])"), true));
   return (
-    <div class="menu" classList={{ "project-menu": !!props.menu().projects }} role="menu" data-shortcut-context="none" ref={(node) => { el = node; props.reference(node); }} style={{ visibility: "hidden" }} onKeyDown={props.onKey}>
+    <div class="menu" classList={{ "project-menu": !!props.menu().projects }} role="menu" data-shortcut-context="none" ref={(node) => { el = node; props.reference(node); }} style={{ visibility: "hidden" }} onKeyDown={props.onKey}
+      onMouseDown={e => { if (props.menu().copySelection) e.preventDefault(); }}>
       <Show when={props.menu().projects} fallback={<MenuItems items={props.menu().items} />}>
         {(options) => <ProjectMenu options={options()} items={props.menu().items} />}
       </Show>

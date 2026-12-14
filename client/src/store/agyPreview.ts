@@ -1,5 +1,5 @@
 import { createRoot, createSignal } from "solid-js";
-import { agyPreviewSet, agyPreviewStatus, inTauri } from "../bridge";
+import { agyPreviewSet, agyPreviewStatus, inTauri, type AgentPreviewProvider } from "../bridge";
 import { loadAccounts } from "./accounts";
 import type { PreviewOutcome } from "./teams";
 
@@ -14,15 +14,15 @@ export interface AgyPreviewTransport {
 const errorText = (error: unknown) =>
   typeof error === "string" ? error : error instanceof Error ? error.message : String(error);
 
-function tauriAgyPreview(): AgyPreviewTransport {
+function tauriAgyPreview(provider: AgentPreviewProvider = "agy"): AgyPreviewTransport {
   return {
     async status() {
       if (!inTauri()) return { ok: true, preview: "off" };
-      return agyPreviewStatus();
+      return agyPreviewStatus(provider);
     },
     async set(on: boolean) {
-      if (!inTauri()) throw new Error("Antigravity preview needs the desktop app.");
-      return agyPreviewSet(on);
+      if (!inTauri()) throw new Error("Agent preview needs the desktop app.");
+      return agyPreviewSet(on, provider);
     },
     async refreshAccounts() {
       if (inTauri()) await loadAccounts(true);
@@ -87,3 +87,8 @@ export function createAgyPreview(transport: AgyPreviewTransport = tauriAgyPrevie
 }
 
 export const agyPreview = createAgyPreview();
+export const agentPreviews = {
+  qwen: createAgyPreview(tauriAgyPreview("qwen")),
+  agy: agyPreview,
+  hermes: createAgyPreview(tauriAgyPreview("hermes")),
+};

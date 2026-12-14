@@ -52,7 +52,8 @@ pub fn start(app: &AppHandle, installed: bool) -> Analytics {
         let task = std::thread::Builder::new()
             .name("analytics-defaults".into())
             .spawn(|| {
-                if let Err(message) = usage_call(br#"{"action":"initialize"}"#.to_vec(), true) {
+                if let Err(message) = usage_call(br#"{"action":"initialize"}"#.to_vec(), true, None)
+                {
                     eprintln!("Zerus: analytics startup: {message}");
                 }
             });
@@ -568,8 +569,8 @@ mod tests {
     }
 }
 
-/// Dedicated local-only detail channel. The ordinary analytics schema and
-/// remote transport must never expose linkable session or profile references.
+/// Local detail, policy and clearing. Only the separate token_report route
+/// can request binned data on a peer. Schema-1 summaries stay unlinkable.
 #[tauri::command(async)]
 pub async fn token_usage(
     analytics: State<'_, Analytics>,
@@ -592,13 +593,53 @@ pub async fn token_usage(
         static SLOT: Mutex<()> = Mutex::new(());
         let _slot = SLOT.try_lock().map_err(|_| "Usage busy")?;
         service.wait_for_startup();
-        usage_call(input, false)
+        usage_call(input, false, None)
     })
     .await
     .map_err(|_| "Usage worker unavailable".to_string())?
 }
 
-fn usage_call(input: Vec<u8>, startup: bool) -> Result<String, String> {
+/// The renderer can only read binned facts on a configured route. Recheck
+/// the route on every page, even when it came from an earlier fleet view.
+#[tauri::command(async)]
+pub async fn token_report(
+    app: AppHandle,
+    analytics: State<'_, Analytics>,
+    host: String,
+    request: serde_json::Value,
+) -> Result<String, String> {
+    let input = request.to_string().into_bytes();
+    if analytics.0.blocked
+        || input.len() > 4096
+        || request["action"] != "read"
+        || !request["bins"].is_array()
+    {
+        return Err("Invalid token report request".into());
+    }
+    if !host.is_empty()
+        && (!zerus_client_core::fleet::valid_alias(&host)
+            || host == "*"
+            || !app
+                .state::<AppState>()
+                .peers()
+                .is_some_and(|peers| peers.contains(&host)))
+    {
+        return Err("Computer unavailable".into());
+    }
+    let service = Arc::clone(&analytics.0);
+    tauri::async_runtime::spawn_blocking(move || {
+        static LOCAL: Mutex<()> = Mutex::new(());
+        static PEER: Mutex<()> = Mutex::new(());
+        let slot = if host.is_empty() { &LOCAL } else { &PEER };
+        let _slot = slot.try_lock().map_err(|_| "Usage busy")?;
+        service.wait_for_startup();
+        usage_call(input, false, Some(&host))
+    })
+    .await
+    .map_err(|_| "Usage worker unavailable".to_string())?
+}
+
+fn usage_call(input: Vec<u8>, startup: bool, report: Option<&str>) -> Result<String, String> {
     use std::time::Duration;
     use zerus_client_core::actions::{Exit, Invocation};
     use zerus_client_core::run::run_limited;
@@ -612,11 +653,19 @@ fn usage_call(input: Vec<u8>, startup: bool) -> Result<String, String> {
     };
     let supported = matches!(run_limited(&hgs, &call, &[], 256*1024),
         Ok(Exit::Code{code:0,stdout,..}) if String::from_utf8_lossy(&stdout).lines().any(|line|
-            line.contains("hgs analytics --json --token-usage") && (!startup || line.contains("usage-defaults-v1"))));
+            if report.is_some() {line.contains("token-report-v1")} else {line.contains("hgs analytics --json --token-usage") && (!startup || line.contains("usage-defaults-v1"))}));
     if !supported {
         return Err("Update hgs to view token usage".to_string());
     }
-    call.args = vec!["analytics".into(), "--json".into(), "--token-usage".into()];
+    let mode = if report.is_some() {
+        "--token-report"
+    } else {
+        "--token-usage"
+    };
+    call.args = vec!["analytics".into(), "--json".into(), mode.into()];
+    if let Some(host) = report.filter(|host| !host.is_empty()) {
+        call.args.insert(0, format!("@{host}"));
+    }
     call.stdin = Some(input);
     match run_limited(&hgs, &call, &[], 1024 * 1024) {
         Ok(Exit::Code {

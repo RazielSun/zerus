@@ -1,5 +1,8 @@
 import { Index, Show, createMemo, createSignal } from "solid-js";
 import { tr } from "../../i18n";
+import { refreshDashboard, refreshingDashboard, useDashboardFeed } from "../../store/dashboard";
+import { shortcutTooltip } from "../../store/shortcuts";
+import { steadyTitle } from "../lib/steady-title";
 import { useNow } from "../../store/latest";
 import { Icon } from "../lib/icons";
 import { MachineTile } from "../components/MachineTile";
@@ -13,7 +16,7 @@ import { setMachineFilter, setPage, setProjectFilter, setAccountFilter, setFolde
 import { CenteredPage } from "../components/CenteredPage";
 import { flag, setSetting } from "../../store/settings";
 import { machineKey } from "./machines-ui";
-import { level, loadTip, machineFigures, sampleNote, sampleTip, sessionsLabel } from "./overview-ui";
+import { level, loadTip, machineFigures, sampleNote, sampleTime, sampleTip, sessionsLabel, type Figure } from "./overview-ui";
 import { OverviewDialog } from "./OverviewDialog";
 import { OverviewLimits, overviewLimits } from "./OverviewLimits";
 import { OverviewSessions } from "./OverviewSessions";
@@ -30,16 +33,35 @@ function sessions(filter: StateFilter, machine?: string) {
   setPage("sessions");
 }
 
+function MachineMeter(p: { figure: Figure & { label: string }; stamp: string; stale: boolean }) {
+  const title = steadyTitle(() => [p.figure.detail, p.figure.tip,
+    p.figure.percent === undefined ? "" : loadTip(p.figure.percent, !p.stale), p.stamp].filter(Boolean).join("\n"));
+  return <span class="ov-metric" data-level={level(p.figure.percent, !p.stale)}
+    title={title.title()} onPointerEnter={title.enter} onPointerLeave={title.leave}>
+    {p.figure.label}<b class="tabular ell">{p.figure.value}</b>
+    <Show when={p.figure.percent != null}>
+      <span class="ov-track"><i style={{ transform: `scaleX(${Math.max(0, Math.min(1, p.figure.percent! / 100))})` }} /></span>
+    </Show>
+  </span>;
+}
+
 function MachineCard(p: { m: MachineCardModel; stats: OverviewStats; now: number; open(): void }) {
   const counts = () => p.stats.per[p.m.computer] ?? { sessions: 0, attention: 0 };
   const figures = createMemo(() => machineFigures(p.m.meta));
   const connection = () => p.m.connection;
   const note = () => sampleNote(p.m.meta, connection(), p.now);
-  return <button class="ov-mcard" title={[p.m.name, connection().text, sessionsLabel(counts().sessions, counts().attention), note(), note() ? sampleTip(connection()) : ""].filter(Boolean).join("\n")} onClick={p.open}>
+  const stamp = () => sampleTime(p.m.meta);
+  const stale = () => connection().fresh && !!note();
+  const tip = steadyTitle(() => [p.m.name, connection().text, sessionsLabel(counts().sessions, counts().attention),
+    stamp(), note() ? sampleTip(connection()) : ""].filter(Boolean).join("\n"));
+  return <button class="ov-mcard" classList={{ "ov-stale": stale() }}
+    title={tip.title()} onPointerEnter={tip.enter} onPointerLeave={tip.leave} onClick={p.open}>
     <span class="ov-mtop">
       <MachineTile os={p.m.platform} state={connection().tile} size={26} />
       <MachineBadge alias={p.m.name} computer={p.m.computer} />
-      <span class="ov-local ell">{connection().fresh && note() || (p.m.local ? tr("This machine") : "")}</span>
+      <Show when={stale()} fallback={<span class="ov-local ell">{p.m.local ? tr("This machine") : ""}</span>}>
+        <span class="ov-late"><Icon name="clock" size={14} /><span class="ell">{p.m.meta?.metrics.sampled_at ? tr("Stale") : tr("No sample yet")}</span></span>
+      </Show>
       <span class="grow" />
       <span class="ell" classList={{ "ov-warn": !connection().fresh }}>{connection().fresh ? sessionsLabel(counts().sessions, 0) : connection().text}</span>
       <Icon name="chevron-right" size={13} />
@@ -49,12 +71,7 @@ function MachineCard(p: { m: MachineCardModel; stats: OverviewStats; now: number
     }>
       <span class="ov-meters">
         <Index each={figures()}>{f =>
-          <span class="ov-metric" data-level={level(f().percent, true)} title={[f().detail, f().tip, f().percent === undefined ? "" : loadTip(f().percent, true), note()].filter(Boolean).join("\n")}>
-            {f().label}<b class="tabular ell">{f().value}</b>
-            <Show when={f().percent !== undefined}>
-              <span class="ov-track"><i style={{ transform: `scaleX(${Math.max(0, Math.min(1, f().percent! / 100))})` }} /></span>
-            </Show>
-          </span>
+          <MachineMeter figure={f()} stamp={stamp()} stale={stale()} />
         }</Index>
       </span>
     </Show>
@@ -66,7 +83,7 @@ function MachineDetails(p: { m: MachineCardModel; stats: OverviewStats; now: num
     <div class="dlg-body">
       <div class="ov-mtop"><MachineTile os={p.m.platform} state={p.m.connection.tile} size={26} />
         <MachineBadge alias={p.m.name} computer={p.m.computer} />{p.m.connection.text}
-        <span class="grow" />{sampleNote(p.m.meta, p.m.connection, p.now)}
+        <span class="grow" /><span class="ell" classList={{ "ov-warn": !!sampleNote(p.m.meta, p.m.connection, p.now) }}>{sampleTime(p.m.meta)}</span>
       </div>
       <Show when={p.m.connection.fresh}><Index each={machineFigures(p.m.meta)}>{f =>
         <div class="ov-fact"><b>{f().label}</b><span>{f().value}</span><span class="muted">{f().detail || f().tip}</span></div>
@@ -86,6 +103,8 @@ const withSubSessions = () => flag("client/overviewSubSessions");
 export function OverviewScreen() {
   let scroller!: HTMLDivElement;
   const ov = createOverview(plainRows, plainComputers, () => machineCards);
+  useDashboardFeed();
+  const machineNow = useNow(2000);
   const now = useNow(15_000);
   const limits = overviewLimits(now);
   // Only plain rows participate in grouping. The bounded preview subscribes
@@ -105,6 +124,11 @@ export function OverviewScreen() {
       <div class="ov-layout">
         <header class="su-head ov-top">
           <h1>{tr("Overview")}</h1>
+          <button class="icon-btn ov-refresh" aria-label={tr("Refresh dashboard")}
+            data-tip={shortcutTooltip(tr("Refresh machines, sessions and account limits"), "view.refresh")}
+            disabled={refreshingDashboard()} aria-busy={refreshingDashboard()} onClick={() => void refreshDashboard()}>
+            <Icon name="refresh-cw" size={16} class={refreshingDashboard() ? "su-spin" : undefined} />
+          </button>
           <div class="ov-machines">
             <Show when={ov.cards().length}>
               <button aria-controls="ov-shelf" aria-expanded={!collapsed()} onClick={() => collapse(!collapsed())}>
@@ -126,14 +150,18 @@ export function OverviewScreen() {
         </header>
         <div class="ov-shelf" id="ov-shelf" inert={collapsed() || !visible().length}>
           <div><div class="ov-mgrid" data-count={Math.min(ov.cards().length, size)}>
-            <Index each={visible()}>{m => <MachineCard m={m()} now={now()} stats={ov.stats()} open={() => inspect(m().computer)} />}</Index>
+            <Index each={visible()}>{m =>
+              <Show when={"machine:" + m().computer} keyed>
+                <MachineCard m={m()} now={machineNow()} stats={ov.stats()} open={() => inspect(m().computer)} />
+              </Show>
+            }</Index>
           </div></div>
         </div>
         <OverviewSessions groups={groups()} now={now()} scroller={() => scroller} expanded={withSubSessions()}
           extra={ov.live().length - main().size} scope={value => void setSetting("client/overviewSubSessions", value)} />
         <OverviewLimits model={limits} />
       </div>
-      <Show when={machine()}>{m => <MachineDetails m={m()} stats={ov.stats()} now={now()} close={() => inspect(undefined)} />}</Show>
+      <Show when={machine()}>{m => <MachineDetails m={m()} stats={ov.stats()} now={machineNow()} close={() => inspect(undefined)} />}</Show>
     </CenteredPage>
   );
 }

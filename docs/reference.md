@@ -449,7 +449,9 @@ legacy root-only finalizer.
 Restore uses `claude --resume ID`, `codex resume ID`, `kimi --session ID`,
 `qwen --resume ID`, `hermes --resume NATIVE_ID` or the supported native DeepSeek
 operation. The [Qwen and Hermes previews](local-models.md#qwen-code-and-hermes-agent-previews)
-use `HGS_PROVIDER_PREVIEW` on the owning computer for new tracked launches.
+must be enabled on the owning computer for new tracked launches. Choose
+**Settings → Agents** there. The legacy `HGS_PROVIDER_PREVIEW` setting applies
+until the first saved choice for that agent.
 Hermes requires the matching native ID in the saved transcript header.
 Restore preserves the original folder, account
 and project wrapper. There is no fallback to the latest conversation or a new
@@ -1935,6 +1937,21 @@ online machines, CPU, memory and load, plus account limits. Counts open the matc
 filter, sessions open Activity, and machine settings lead to Machines. Native
 account quotas are grouped by verified identity instead of adding machine usage.
 
+On Overview, the refresh icon beside the title, F5 and Ctrl+R (Command+R on Mac) request new
+machine readings, session listings and account limits and retry unavailable
+connections. The refresh button beside **Account limits** checks accounts
+alone. While Overview or Accounts is visible, Zerus checks the account list
+every 30 seconds and limits every five minutes. Provider limits on requests
+still apply.
+
+While Overview is visible, updated hosts send CPU, RAM, GPU and video memory
+readings about every two seconds. Percentages show the latest reading
+immediately while the bars move smoothly. Hover over a reading to see its sample
+time. A clock marks a delayed or failed update. Fast readings turn grey
+after ten seconds without a new sample. Older hosts keep their usual cadence
+and a one-minute grace period. Account limits get a minute beyond their
+five-minute interval before the clock appears.
+
 **About** is the final Settings section, after **Voice input**.
 
 **Settings → Voice input** selects the speech computer, its recognition profile
@@ -2001,11 +2018,14 @@ Clients recover interrupted requests by the original message UUID without blindl
 uploading or sending again. Hiding the composer stops unsubmitted capture.
 See [persistent voice messages](voice-messages.md) for storage and delivery details.
 Voice settings also show the selected computer's
-90-day counters. Desktop Settings > Private analytics and Android Settings > Computer analytics
+90-day counters. Desktop Analytics and Android Settings > Computer analytics
 show bounded per-computer and fleet summaries with explicit coverage. Installed
 desktop apps enable agent collection by default and respect existing opt-outs.
-**Analytics** (Ctrl+6 or ⌘6) shows local token usage for all accounts. Manage
-detail retention and clearing in **Settings > Storage**.
+**Analytics** (Ctrl+6 or ⌘6) includes Tokens, Activity, Reliability and Voice.
+Tokens starts on this computer for all accounts over the last 24 hours.
+Choose one configured peer or all computers to request read-only reports.
+Manage local collection, retention, the 1–1,024 MiB detail allowance and
+clearing in **Settings > Storage**.
 See [analytics](analytics.md) for the private storage and read contracts.
 
 If microphone access is denied, Voice shows a permission explanation with
@@ -2456,7 +2476,13 @@ This display repair adds no row,
 sends no input and never confirms delivery or native acceptance.
 The copy button at the right of a
 reply's header puts its Markdown source on the clipboard; a text selection still
-copies the visible text. Claude's recorded thinking appears in
+copies the visible text. Right-click a message link to open it, copy its address
+or copy its visible text when that differs. Web links open in the default browser,
+file links use the session's file reference dialog and session links open in Zerus.
+Right-clicking keeps the selected text highlighted. With a selection, the link
+menu offers **Copy selection** first. Ctrl+C (Command+C on Mac) copies that
+selection while the menu is open.
+Claude's recorded thinking appears in
 full as a quieter **Thinking** card: the same Markdown at the same size, without
 the card fill and with dimmer text. Adjacent tool events collapse into groups.
 Reading older history preserves scroll and selection. Sessions and subagents
@@ -3176,6 +3202,14 @@ by older versions without a recorded source are not guessed from their names.
 Fresh downloads preserve existing names with numbered suffixes such as
 `report (1).pdf`; simultaneous requests for the same source in one window share
 one transfer.
+Activity shows pictures and videos linked by the agent and image files named in tool results.
+Visible previews reuse saved copies. **Settings → Storage → Files → Automatic media downloads**
+sets a per-file limit on this computer (10 MiB by default, up to 64 MiB).
+Set it to 0 for manual downloads only. Zerus checks the size over SFTP before
+reading remote content. A larger file or an unverified size offers **Download**.
+That action retrieves the complete file into the same cache and opens the viewer.
+An existing local copy needs no network transfer.
+
 Downloads use that machine's configured SSH profile and SFTP, stream directly to
 disk and publish the destination only after a successful transfer. Errors remain
 in the dialog; a saved copy can be opened with **Open local copy**. Offline or
@@ -7968,17 +8002,30 @@ session without a recorded account binding, or whose profile is not in the loade
 catalog, shows no mark. The session list reads each live computer's account
 catalog once, without profile inspects, to resolve labels.
 
-**Add account** creates a separate profile on the selected host and starts native
-sign-in. Default/native profiles retain existing authorization. Its agents use New
-session's rows: a large colored provider logo, the agent and what adding does.
-A removed profile can be added again with its saved sign-in. Choosing another agent
-never resizes the dialog or moves its fields: **Account** and **Account name** stay
-in place and are disabled when they do not apply, and the hint keeps room for its
-longest text. OpenCode has one native configuration per machine: **Rename…**
-changes only its name in Zerus, **Remove from…** takes it out of Accounts and New
-session there, keeping its configuration, credentials and sessions, and Add
-account brings it back. Its row is unavailable while it is listed or not
-installed. **New session**
+**Accounts → Add agent account** shows the agents supported by the selected
+computer, including missing CLIs and disabled previews. Selecting an agent
+does not install it or change a preview. **Install** opens a terminal on the
+chosen computer. Finish installation there, then refresh Accounts. The
+installer uses a fixed package or vendor script for that platform. For
+OpenCode it selects the supported 2.x line on Unix. An existing executable
+with an unsupported version remains visible for manual correction.
+
+**Settings → Agents** controls Qwen Code, Google Antigravity and Hermes Agent
+on this computer. Each preview starts off by default. **Enable preview** in
+the local Add dialog refreshes the catalog and returns to the selected agent.
+Only the person at the owning computer can change a preview. For a remote
+computer, open Settings there or run its local `hgs preview PROVIDER on` in
+a terminal outside an agent session.
+
+Codex, Claude, Kimi and Qwen Code support separate named profiles with their own
+sign-in. In Qwen Code use `/auth`. DeepSeek uses an API key. OpenCode, Antigravity
+and Hermes use one native configuration per computer. **View account** opens
+the existing entry, where **Set up Hermes** opens `hermes setup` and Antigravity
+offers terminal sign-in. Configure OpenCode providers in OpenCode. A removed
+profile can be added again with its saved sign-in. The dialog keeps the
+selected computer and checks the account catalog again before acting.
+
+**New session**
 shows one list of **Account and agent** pairs for the chosen computer on desktop
 (including macOS) and Android. A large colored provider logo spans two text lines: the
 account email and compact cached limits, or **limits n/a**. Desktop reuses the
@@ -8013,11 +8060,18 @@ hgs @mac codex /path/to/project --new --account work
 hgs account copy native-codex --from @local --to mac --as codex-work --label Work
 ```
 
-`account ls --provider P` (P is `codex`, `claude`, `kimi`, `dsh` or `opencode`)
+`account ls --provider P` (P is `codex`, `claude`, `kimi`, `dsh`, `opencode`,
+`qwen`, `agy` or `hermes`)
 lists only that provider's current and removed accounts, with the whole
 catalog's `revision`. It runs and asks no other provider: Teams' member model
 choices use it so that OpenCode's service is never contacted for them. An older
 `hgs` ignores the option and lists every account.
+
+Only the full `account ls` response includes `agent_setup`, keyed by provider.
+Each entry reports executable presence (`installed`), opt-in state (`enabled`)
+and platform installer support (`installable`). These values can change without
+a catalog revision. The desktop rechecks them before applying the selected
+action. Older peers keep the profile-based setup flow.
 
 `account ls` advertises `setup_revision: true` when terminal setup accepts an
 optional `--revision REV` on `account login`, `account install` and `account start`.
@@ -9055,7 +9109,7 @@ schedules and browser login.
 ## Google Antigravity (preview)
 
 Google Antigravity CLI (`agy`) integration is a per-computer preview that is off by
-default. Enable **Google Antigravity (preview)** in **Settings → Antigravity**, or
+default. Enable **Google Antigravity** in **Settings → Agents**, or
 run `hgs preview agy on` (`off` / `status` also supported) from a terminal outside any
 agent session. The marker is stored at `<state>/agy/preview`. Turning the preview off
 keeps already-live `agy` sessions running while hiding Antigravity launch and account
@@ -9076,8 +9130,10 @@ Zerus keeps any existing custom status line in place. In this case status line
 telemetry may be unavailable. The default permission policy follows the native
 agent unless you explicitly select bypass in the account settings. Interactive
 Activity cards handle folder trust (`agy_trust`) and tool approval
-(`agy_tool_approval`), and surface a read-only notice for first-run theme onboarding
-(`agy_onboarding`).
+(`agy_tool_approval`). The first-run color scheme picker and the sign-in
+method picker each have a distinct read-only notice (`agy_onboarding`).
+Complete the displayed step in Terminal. Zerus never selects a sign-in
+method or sends a message into either picker.
 
 Supported controls cover Terminal attach, Activity send, Pause/Resume (`--resume`),
 Archive/Restore, Interrupt (`Escape`), Clear/Compact context and resume-time model and
@@ -9748,7 +9804,10 @@ is checked before dispatch; large request bodies belong on stdin. POSIX peers
 keep their existing `~/.local/bin/hgs` commands and quoting. `machine check`
 uses the Windows local-session marker instead of requiring tmux; POSIX source
 bootstrap is refused for Windows. Remote downloads also accept absolute drive
-paths such as `C:\work\report.txt` through SFTP.
+paths such as `C:\work\report.txt` through SFTP. On Windows, Zerus reads
+both previews and manual downloads through the SSH SFTP subsystem into an
+open temporary file. The SSH client receives no local destination path.
+Manual downloads allow empty files and keep the two-minute transfer timeout.
 
 **Commands.** Commands for another machine (`hgs @host …`) work as on Linux. Until local sessions
 are enabled, `ls`, `machine`, `project`, `swarm`, `presence` and `session-host`
@@ -11048,7 +11107,7 @@ catalog is complete. While a publication is pending, watch keeps the stream
 open for the complete catalog. Explicit disable uses the legacy watch path.
 Enabled stale or unavailable coverage never falls back to whole-record rescue. The listing's
 other fields arrive as one `catalog.meta` snapshot: at
-once when a lasting field changes, and at most every 10 s when only `metrics` or
+once when a lasting field changes, and by default at most every 10 s when only `metrics` or
 `desktop_presence` changed. Archives stay outside the stream; page them with
 `archives --json`. A row retains its `launch_id` when it has one. For launch
 binding, `catalog.meta` always includes `ended_launches`, including an empty
@@ -11056,6 +11115,16 @@ array when no launch has ended; its newest-first, 32-entry shape is the same as
 `ls --json`. This is additive watch-v1 data. A client treats a missing field on
 an older peer as a reason to retain its bounded `ls --json` binding poll, and an
 explicit empty array as supported with no results.
+
+On the existing watch stream, `{"op":"subscribe","topic":"catalog.meta","interval_ms":2000}`
+requests fast machine readings for 30 seconds. Overview renews every ten
+seconds. The matching `unsubscribe` releases the request immediately.
+Fast samples carry `metrics.dashboard_interval_ms` and leave session probe
+timing unchanged. Adding `"refresh":true` requests an early sample and a
+fresh catalog listing, coalescing manual requests within two seconds.
+Older watch-v1 hosts ignore the subscription. The desktop service forwards
+`fleet_dashboard` with `request_id`, `visible` and `refresh` to existing live
+streams only. Its `sent` count reports controls queued for those streams.
 
 While the local desktop service is connected, Active and Needs attention use
 the last published session state throughout a pending refresh. Activity

@@ -50,7 +50,7 @@
 
   /* The working folder's path and its two-line preview; the clone's destination takes the same height. */
   .ns-src-detail { min-width: 0; display: flex; flex-direction: column; gap: 4px; min-height: calc(var(--fs-xs) * 1.4 * 3 + 4px); }
-  .ns-path { font-size: var(--fs-xs); line-height: 1.4; color: var(--z-color-text-3); user-select: text; }
+  .ns-path { font-size: var(--fs-xs); line-height: 1.4; color: var(--z-color-text-3); }
   .ns-preview { height: calc(2 * 1.4em); overflow: hidden; font-size: var(--fs-xs); color: var(--z-color-muted); white-space: pre-line; line-height: 1.4; }
   .ns-preview.warn { color: var(--z-color-warn); }
 
@@ -58,7 +58,7 @@
   .ns-wt { gap: 4px; }
   .ns-menu-anchor { position: relative; }
   .menu.ns-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 20; }
-  .ns-wt-target { height: calc(2 * 1.4em); overflow: hidden; font-size: var(--fs-xs); line-height: 1.4; color: var(--z-color-text-3); user-select: text; overflow-wrap: anywhere; }
+  .ns-wt-target { height: calc(2 * 1.4em); overflow: hidden; font-size: var(--fs-xs); line-height: 1.4; color: var(--z-color-text-3); overflow-wrap: anywhere; }
 
   /* Account and agent (AccountChoice::Delegate): logo, bold name, meters or summary. */
   .ns-accounts { min-height: 180px; max-height: 250px; overflow: auto; padding: 4px; border: 1px solid var(--z-color-border); border-radius: var(--z-radius-md); background: var(--z-color-field); }
@@ -110,7 +110,7 @@
   /* Create manually… (NewWorktreeDialog.tsx): Qt's 640 x 440 dialog, at least 580 wide. */
   dialog.nw-dlg { width: min(640px, calc(100vw - 48px)); min-width: min(580px, calc(100vw - 48px)); }
   .nw-body .form-row { grid-template-columns: 110px minmax(0, 1fr); }
-  .nw-context { font-size: var(--fs-sm); color: var(--z-color-muted); white-space: pre-line; overflow-wrap: anywhere; user-select: text; }
+  .nw-context { font-size: var(--fs-sm); color: var(--z-color-muted); white-space: pre-line; overflow-wrap: anywhere; }
   .nw-help { margin-top: 8px; font-size: var(--fs-sm); color: var(--z-color-text-2); }
   .nw-error { min-height: 1.4em; margin-top: 6px; font-size: var(--fs-sm); color: var(--z-color-text-2); white-space: pre-line; overflow-wrap: anywhere; }
   .nw-base { position: relative; display: flex; align-items: center; gap: 4px; min-width: 0; }

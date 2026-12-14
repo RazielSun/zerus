@@ -10,6 +10,7 @@
 //! live listing runs every 5 s. See "Event stream" in docs/reference.md.
 mod activity;
 mod catalog;
+mod dashboard;
 mod git;
 mod processes;
 mod stamps;
@@ -58,6 +59,8 @@ const END_DRAIN: Duration = Duration::from_secs(2);
 const FULL: Duration = Duration::from_secs(5);
 /// `catalog.meta` with only fresh metrics or presence goes out this rarely.
 const META_INTERVAL: Duration = Duration::from_secs(10);
+/// Includes slow workers whose subscriptions were dropped or replaced.
+const MAX_INSPECTIONS: usize = 4;
 /// A changed session's summary is re-inspected at most this often.
 const STATE_GAP: Duration = Duration::from_millis(500);
 /// Unchanged summaries are re-inspected after this long: provider messages
@@ -76,6 +79,7 @@ const ERROR_REPEAT: Duration = Duration::from_secs(60);
 const PAGE_LIMIT: usize = protocol::PAGE_BYTES - 4096;
 
 enum Input {
+    Metrics(Option<Value>),
     Listed(Box<anyhow::Result<Listing>>),
     Scanned(Box<anyhow::Result<LegacyScan>>),
     #[cfg(target_os = "linux")]
@@ -94,7 +98,33 @@ enum Input {
     /// An organization read finished on its worker.
     Organization(organization::Done),
     DriveFolders(organization::Done),
+    /// A subscription's summary was inspected again on a thread.
+    Inspected(InspectDone),
     End,
+}
+
+/// What a summary refresh reads: the inspection and, for a journal session,
+/// its timeline (journal name and conversation).
+type Inspection = std::result::Result<(Value, Option<source::Timeline>), String>;
+
+/// How a summary refresh reads a session; tests use a slow fake.
+type InspectFn = fn(name: &str, after: i64, native: bool) -> Inspection;
+
+fn inspect_session(name: &str, after: i64, native: bool) -> Inspection {
+    let inspection = source::inspect(name, after).map_err(|error| error.to_string())?;
+    let timeline = if native { None } else { source::timeline(name).ok().flatten() };
+    Ok((inspection, timeline))
+}
+
+/// A summary refresh that ran on its own thread. It applies only to the
+/// subscription that asked for it (`key` and `token`) under the name it was
+/// read for; a result for an ended, replaced or restarted subscription is
+/// dropped.
+struct InspectDone {
+    key: String,
+    token: u64,
+    name: String,
+    result: Inspection,
 }
 
 /// Control lines read but not yet handled; beyond it lines are dropped, so a
@@ -174,6 +204,8 @@ pub(crate) fn run(config: &Config, args: &[String], dry: bool) -> Result<i32> {
             Ok(Input::Scanned(result)) => watch.finish_scan(*result),
             Ok(Input::Listed(result)) => watch.finish_listing(*result),
             Ok(Input::Refreshed(result)) => watch.finish_refresh(result),
+            Ok(Input::Metrics(result)) => watch.finish_metrics(result),
+            Ok(Input::Inspected(done)) => watch.inspected(done),
             Ok(Input::Git(done)) => watch.git_done(done),
             Ok(Input::Processes(done)) => watch.processes_done(done),
             Ok(Input::Tasks(done)) => watch.tasks_done(done),
@@ -621,6 +653,7 @@ struct Watch<'a> {
     snapshot_page: Option<(usize, u32)>,
     catalog_resync: bool,
     meta_sent: Option<(Digest32, Digest32, Instant)>,
+    dashboard: dashboard::Dashboard,
     // Listing schedule.
     scan: stamps::Scan,
     indexed: bool,
@@ -662,6 +695,12 @@ struct Watch<'a> {
     data_version: Option<i64>,
     journal_max: i64,
     subs: Vec<Subscription>,
+    /// Summary refreshes run on threads through this; each gets a new token
+    /// from `inspect_tokens`.
+    inspect: InspectFn,
+    inspect_tokens: u64,
+    outstanding: BTreeSet<u64>,
+    inspect_cursor: usize,
     // Git.
     git: git::Git,
     /// Started with the first check; its results return as `Input::Git`.
@@ -685,7 +724,10 @@ struct Watch<'a> {
 
 impl<'a> Watch<'a> {
     fn new(config: &'a Config, writer: Writer, git_results: mpsc::Sender<Input>) -> Self {
-        let root = source::state_root();
+        Self::with_root(config, writer, git_results, source::state_root())
+    }
+
+    fn with_root(config: &'a Config, writer: Writer, git_results: mpsc::Sender<Input>, root: PathBuf) -> Self {
         // Stamps are taken before the first listing: a change during it lists again.
         let indexed = crate::state::listing_watch_enabled(&root);
         let scan = if indexed {
@@ -712,6 +754,7 @@ impl<'a> Watch<'a> {
             snapshot_page: None,
             catalog_resync: false,
             meta_sent: None,
+            dashboard: dashboard::Dashboard::default(),
             scan,
             indexed,
             source_revision: 0,
@@ -748,6 +791,10 @@ impl<'a> Watch<'a> {
             data_version: None,
             journal_max: 0,
             subs: Vec::new(),
+            inspect: inspect_session,
+            inspect_tokens: 0,
+            outstanding: BTreeSet::new(),
+            inspect_cursor: 0,
             git: git::Git::new(),
             git_pool: None,
             git_results,
@@ -906,6 +953,11 @@ impl<'a> Watch<'a> {
                 self.slots = slots;
                 self.digests = digests;
                 self.rows = Arc::new(rows);
+                let mut meta = meta;
+                // A slow listing may have started before the latest live sample.
+                if self.meta["metrics"]["sampled_at"].as_f64() > meta["metrics"]["sampled_at"].as_f64() {
+                    meta["metrics"] = self.meta["metrics"].take();
+                }
                 self.meta = meta;
                 self.listed = true;
                 self.pending = true;
@@ -1070,7 +1122,9 @@ impl<'a> Watch<'a> {
         }
         self.schedule_refresh(now);
         // `metrics` and `desktop_presence` as the listing reports them now.
-        self.meta["metrics"] = crate::metrics::snapshot(&self.config.state);
+        if !self.dashboard.active(now) {
+            self.meta["metrics"] = crate::metrics::snapshot(&self.config.state);
+        }
         match crate::presence::listing(&self.config.state, crate::presence::now()) {
             Some(presence) => self.meta["desktop_presence"] = presence,
             None => {
@@ -1083,6 +1137,40 @@ impl<'a> Watch<'a> {
             self.changed_slots = Some(BTreeSet::new());
         }
         self.pending = true;
+    }
+
+    // Sample independently of catalog walks and row probes. Never queue
+    // another sample behind a slow device or a backed-up writer.
+    fn metrics_ready(&self) -> bool {
+        self.listed && self.snapshot_sent && self.snapshot_page.is_none() && !self.catalog_resync
+            && self.out.writer.backlog() <= DEFER_BYTES
+    }
+
+    fn sample_metrics(&mut self, now: Instant) {
+        if !self.dashboard.active(now) || !self.metrics_ready() || !self.dashboard.start(now) {
+            return;
+        }
+        let sender = self.git_results.clone();
+        let root = self.config.state.clone();
+        if std::thread::Builder::new().name("hgs-watch-metrics".into()).spawn(move || {
+            let sample = std::panic::catch_unwind(|| crate::metrics::snapshot(&root)).ok();
+            let _ = sender.send(Input::Metrics(sample));
+        }).is_err() {
+            self.dashboard.finish();
+        }
+    }
+
+    fn finish_metrics(&mut self, result: Option<Value>) {
+        self.dashboard.finish();
+        let Some(mut sample) = result else { return };
+        if !self.dashboard.active(Instant::now()) || !self.metrics_ready() {
+            return;
+        }
+        if sample["sampled_at"].as_f64() >= self.meta["metrics"]["sampled_at"].as_f64() {
+            sample["dashboard_interval_ms"] = json!(protocol::DASHBOARD_INTERVAL_MS);
+            self.meta["metrics"] = sample;
+        }
+        self.send_meta(true);
     }
 
     /// Sends what changed since the client's copy, unless the client is
@@ -1751,6 +1839,7 @@ impl<'a> Watch<'a> {
     }
 
     fn pulse(&mut self, now: Instant) {
+        self.sample_metrics(now);
         // Leave the journal and directory cursors untouched while a worker
         // is reading. The next pulse coalesces all intervening changes.
         if self.catalog_idle() {
@@ -1857,7 +1946,11 @@ impl<'a> Watch<'a> {
 
     fn activity(&mut self, now: Instant) {
         let mut available = !self.subs.iter().any(|s| s.backfill.as_ref().is_some_and(activity::Backfill::running));
-        for index in 0..self.subs.len() {
+        // Start after the last admitted worker so long-running subscriptions
+        // cannot starve the rest. Journal reads continue even at capacity.
+        let start = self.inspect_cursor;
+        for offset in 0..self.subs.len() {
+            let index = (start + offset) % self.subs.len();
             if self.subs[index].pending_start.is_some() {
                 continue;
             }
@@ -1873,6 +1966,11 @@ impl<'a> Watch<'a> {
                 continue;
             }
             let sub = &self.subs[index];
+            // One refresh per subscription at a time. A change seen
+            // meanwhile keeps `dirty`, so one more follows the result.
+            if sub.inspecting.is_some() {
+                continue;
+            }
             let interval = if sub.native {
                 NATIVE_REFRESH
             } else if sub.busy {
@@ -1972,15 +2070,53 @@ impl<'a> Watch<'a> {
         }
     }
 
-    /// Re-inspects one session; sends `state` when its summary changed, and
-    /// for DeepSeek and OpenCode a replacement of their event window.
+    /// Re-inspects one session on a thread: an inspection takes seconds for a
+    /// large transcript, and on the loop every control, pulse and frame of
+    /// the stream waited for it. The result arrives as [`Input::Inspected`].
     fn refresh(&mut self, index: usize) {
+        if self.outstanding.len() >= MAX_INSPECTIONS || self.subs[index].inspecting.is_some() {
+            return;
+        }
+        self.inspect_cursor = index + 1;
         let after = if self.subs[index].native { 0 } else { self.journal_max.max(self.subs[index].cursor) };
+        self.inspect_tokens += 1;
+        let token = self.inspect_tokens;
+        self.outstanding.insert(token);
         let sub = &mut self.subs[index];
         sub.refreshed = Instant::now();
         sub.dirty = false;
-        let inspection = match source::inspect(&sub.name, after) {
-            Ok(inspection) => inspection,
+        sub.inspecting = Some(token);
+        let (key, name, native) = (sub.key.clone(), sub.name.clone(), sub.native);
+        let inspect = self.inspect;
+        let results = self.git_results.clone();
+        let (thread_key, thread_name) = (key.clone(), name.clone());
+        let spawned = std::thread::Builder::new().name("hgs-watch-inspect".into()).spawn(move || {
+            let result = inspect(&thread_name, after, native);
+            let _ = results.send(Input::Inspected(InspectDone { key: thread_key, token, name: thread_name, result }));
+        });
+        if let Err(error) = spawned {
+            self.inspected(InspectDone { key, token, name, result: Err(format!("cannot start the inspection: {error}")) });
+        }
+    }
+
+    /// Applies a refresh: sends `state` when the summary changed, and for
+    /// DeepSeek and OpenCode a replacement of their event window. A result
+    /// whose subscription ended, was replaced or restarted, or was renamed
+    /// meanwhile is dropped; a renamed one is read again.
+    fn inspected(&mut self, done: InspectDone) {
+        if !self.outstanding.remove(&done.token) {
+            return;
+        }
+        let Some(sub) = self.subs.iter_mut().find(|sub| sub.key == done.key && sub.inspecting == Some(done.token)) else {
+            return;
+        };
+        sub.inspecting = None;
+        if sub.name != done.name {
+            sub.dirty = true;
+            return;
+        }
+        let (inspection, timeline) = match done.result {
+            Ok(read) => read,
             Err(error) => {
                 self.out.failure("inspect_failed", &error, Some(topic::ACTIVITY), Some(&sub.key));
                 return;
@@ -1992,7 +2128,13 @@ impl<'a> Watch<'a> {
             return;
         }
         if !sub.native {
-            if let Ok(Some(timeline)) = source::timeline(&sub.name) {
+            if let Some(timeline) = timeline {
+                // Inspect and timeline are separate reads. A name can be
+                // reassigned between them while the worker is off the loop.
+                if sub.run_id.as_deref().is_some_and(|run| run != timeline.run_id()) {
+                    sub.dirty = true;
+                    return;
+                }
                 sub.journal = Some(timeline.journal().to_owned());
                 follow_conversation(sub, &timeline);
             }
@@ -2479,7 +2621,9 @@ impl<'a> Watch<'a> {
             }
             Control::Subscribe(subscription) => self.subscribe(subscription),
             Control::Unsubscribe(subscription) => {
-                if subscription.topic == topic::GIT {
+                if subscription.topic == topic::CATALOG_META && subscription.interval_ms == Some(protocol::DASHBOARD_INTERVAL_MS) {
+                    self.dashboard.release();
+                } else if subscription.topic == topic::GIT {
                     if let Some(path) = &subscription.path {
                         self.git.unsubscribe(path);
                     }
@@ -2503,6 +2647,13 @@ impl<'a> Watch<'a> {
 
     fn subscribe(&mut self, request: protocol::Subscription) {
         match request.topic.as_str() {
+            topic::CATALOG_META if request.interval_ms == Some(protocol::DASHBOARD_INTERVAL_MS) => {
+                let now = Instant::now();
+                if self.dashboard.renew(now, request.refresh == Some(true)) {
+                    self.schedule(now, "dashboard_refresh");
+                }
+                return;
+            }
             topic::CATALOG | topic::CATALOG_META => return,
             topic::GIT => return self.subscribe_git(request.path.as_deref()),
             topic::PROCESSES => return self.subscribe_processes(request.session, request.interval_ms, request.refresh == Some(true)),
@@ -2569,6 +2720,8 @@ impl<'a> Watch<'a> {
     fn start(&mut self, index: usize, after: i64, resumed: bool) -> bool {
         let (minimum, maximum) = self.journal.as_ref().and_then(|db| source::bounds(db).ok()).unwrap_or((0, 0));
         let sub = &mut self.subs[index];
+        // A refresh still running read before these first frames.
+        sub.inspecting = None;
         let gap = if resumed || after == 0 || sub.native {
             None
         } else if after > maximum {
@@ -2790,12 +2943,143 @@ mod tests {
                 Input::Tasks(done) => format!("<tasks {}>", done.key),
                 Input::Organization(_) => "<organization>".into(),
                 Input::DriveFolders(_) => "<drive_folders>".into(),
+                Input::Inspected(done) => format!("<inspected {}>", done.key),
                 #[cfg(target_os = "linux")]
                 Input::Progress(_) => unreachable!(),
-                Input::Listed(_) | Input::Scanned(_) | Input::Refreshed(_) => unreachable!(),
+                Input::Listed(_) | Input::Scanned(_) | Input::Refreshed(_) | Input::Metrics(_) => unreachable!(),
                 Input::End => "<end>".into(),
             })
             .collect()
+    }
+
+    /// The stream's stdout in a test.
+    #[derive(Clone, Default)]
+    struct Sink(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Sink {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Sink {
+        /// Waits up to 5 s for `text` in what was written.
+        fn shows(&self, text: &str) -> bool {
+            let until = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < until {
+                if String::from_utf8_lossy(&self.0.lock().unwrap()).contains(text) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            false
+        }
+    }
+
+    const SLOW_INSPECTION: Duration = Duration::from_millis(800);
+
+    fn slow_inspection(name: &str, _after: i64, _native: bool) -> Inspection {
+        std::thread::sleep(SLOW_INSPECTION);
+        Ok((json!({"name":name,"run_id":"r","status":"idle"}), None))
+    }
+
+    fn test_config(dir: &std::path::Path) -> Config {
+        Config {
+            home: dir.to_string_lossy().into_owned(),
+            dir: dir.to_owned(),
+            state: dir.to_owned(),
+            selves: Vec::new(),
+            peers: Vec::new(),
+            base_peers: Vec::new(),
+            peers_from_environment: false,
+            machines: BTreeMap::new(),
+            tab: false,
+            tab_colors: String::new(),
+        }
+    }
+
+    fn inspected(received: &mpsc::Receiver<Input>) -> InspectDone {
+        match received.recv_timeout(Duration::from_secs(10)) {
+            Ok(Input::Inspected(done)) => done,
+            _ => panic!("the inspection did not return"),
+        }
+    }
+
+    /// A summary refresh runs on a thread. The loop answers a control
+    /// line while a slow inspection runs; the result applies to the
+    /// subscription that asked for it, and one for a replaced or renamed
+    /// subscription is dropped.
+    #[test]
+    fn a_slow_inspection_leaves_the_loop_free_and_a_stale_result_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = test_config(dir.path());
+        let sink = Sink::default();
+        let writer = Writer::spawn(sink.clone(), protocol::QUEUE_BYTES, Duration::from_secs(3600), || {});
+        let (results, received) = mpsc::channel();
+        let mut watch = Watch::with_root(&config, writer, results, dir.path().to_owned());
+        watch.inspect = slow_inspection;
+        let subscription = || Subscription::new("run:r".into(), "claude/p/t".into(), Some("r".into()), false, 10);
+        watch.subs.push(subscription());
+
+        let started = Instant::now();
+        watch.refresh(0);
+        assert!(started.elapsed() < SLOW_INSPECTION / 2, "the refresh is handed off");
+        assert!(watch.subs[0].inspecting.is_some());
+        watch.control(r#"{"op":"ping","id":7}"#);
+        assert!(sink.shows(r#""t":"pong""#), "the ping is answered");
+        assert!(started.elapsed() < SLOW_INSPECTION, "while the inspection still runs");
+        assert!(matches!(received.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        watch.inspected(inspected(&received));
+        assert_eq!((watch.subs[0].rev, watch.subs[0].inspecting), (1, None), "its state was sent");
+        assert!(sink.shows(r#""t":"state""#));
+
+        // The subscription is replaced (subscribed again) while one runs.
+        watch.refresh(0);
+        watch.subs[0] = subscription();
+        watch.inspected(inspected(&received));
+        assert_eq!((watch.subs[0].rev, watch.subs[0].state), (0, None), "a replaced subscription's result is dropped");
+
+        // The session is renamed while one runs: dropped, and read again.
+        watch.refresh(0);
+        watch.subs[0].name = "claude/p/renamed".into();
+        watch.inspected(inspected(&received));
+        assert_eq!(watch.subs[0].rev, 0);
+        assert!(watch.subs[0].dirty && watch.subs[0].inspecting.is_none(), "a renamed session is read again");
+
+        // Its first frames restart it: a refresh still running is dropped.
+        watch.refresh(0);
+        watch.subs[0].inspecting = None;
+        watch.inspected(inspected(&received));
+        assert_eq!(watch.subs[0].rev, 0, "a restarted subscription's result is dropped");
+    }
+
+    #[test]
+    fn replaced_subscriptions_still_count_towards_the_inspection_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = test_config(dir.path());
+        let writer = Writer::spawn(Sink::default(), protocol::QUEUE_BYTES, Duration::from_secs(3600), || {});
+        let (results, received) = mpsc::channel();
+        let mut watch = Watch::with_root(&config, writer, results, dir.path().to_owned());
+        watch.inspect = |_, _, _| Ok((json!({"run_id":"r"}), None));
+        for _ in 0..=MAX_INSPECTIONS {
+            watch.subs.clear();
+            watch.subs.push(Subscription::new("run:r".into(), "claude/p/t".into(), Some("r".into()), false, 10));
+            watch.refresh(0);
+        }
+        assert_eq!(watch.outstanding.len(), MAX_INSPECTIONS);
+        assert!(watch.subs[0].inspecting.is_none());
+        watch.inspected(inspected(&received));
+        watch.refresh(0);
+        assert!(watch.subs[0].inspecting.is_some());
+        for _ in 0..MAX_INSPECTIONS {
+            watch.inspected(inspected(&received));
+        }
+        assert!(watch.outstanding.is_empty());
+        assert_eq!(watch.subs[0].rev, 1);
     }
 
     fn lines(input: &[u8]) -> Vec<String> {

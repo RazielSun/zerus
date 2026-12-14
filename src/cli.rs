@@ -114,6 +114,7 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
        hgs [@host] voice <session> --json  send and inspect persistent voice messages (JSON stdin; voice-video-v1)
        hgs [@host] speech --json      host speech providers and durable jobs (JSON stdin)
        hgs [@host] analytics --json   private bounded computer analytics (JSON stdin)
+       hgs [@host] analytics --json --token-report   read-only token bins (token-report-v1)
        hgs analytics --json --token-usage   local token usage (JSON stdin; usage-defaults-v1)
        hgs [@host] mobile phones|invite|revoke-phone <id> [--workspace ID --server URL] --json   phones paired through this mobile connection
        Speech profile management v1
@@ -221,7 +222,7 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
        hgs [@host] account start native-opencode   start the shared OpenCode service if none runs; inspection never starts it
        hgs [@host] account favorite native-opencode --model PROVIDER/MODEL --favorite on|off --request-id UUID   star an OpenCode model on that computer
        hgs [@host] account models native-opencode [--location DIR]   every OpenCode model of that computer and folder as JSON; never starts OpenCode
-       hgs [@host] account install codex|claude|kimi|dsh   install an agent in this terminal
+       hgs [@host] account install codex|claude|kimi|dsh|qwen|hermes|agy|opencode   install an agent in this terminal
        hgs [@host] account inspect --session SESSION [--refresh]
        hgs [@host] account inspect --usage-key zai [--refresh]   the plan's limits of the saved usage key
        hgs account copy ID --from MACHINE --to MACHINE --as NEW_ID [--label NAME]
@@ -311,6 +312,7 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
        Mobile task edit ABI: task-admitted-edit-v1
        hgs [@host] team preview on|off|status | catalog | template | create | list | waiting | status | inbox | queue | cards | journal | current | admit | route | accept | return | reassign | hold | release | cancel | reply | ask | pause-member | resume-member | stop-member | archive-member   Agent Teams (preview; JSON on stdin)
        hgs preview agy on|off|status [--json]   per-computer Google Antigravity preview switch
+       hgs preview qwen|hermes on|off|status [--json]   per-computer agent preview switches
        hgs clip                       PNG from this box's clipboard to stdout (rc 1: no image)
        hgs paste <session> <pane> [client]   the tmux C-v binding; not for hand use
   cmd      claude | codex | kimi | qwen | hermes (know --resume) | opencode (native API) | sh (login shell) | any command
@@ -860,6 +862,11 @@ pub(crate) fn dispatch_at(args: Vec<String>, entered: Instant) -> Result<i32> {
     #[cfg(not(any(windows, test)))]
     let _ = entered;
     let json = args.iter().any(|arg| arg == "--json");
+    #[cfg(windows)]
+    if std::env::var_os("SSH_CONNECTION").is_some_and(|value| !value.is_empty()) {
+        crate::platform::own_new_files()
+            .map_err(|e| Error::new(1, format!("Cannot set the Windows SSH file owner: {e}")))?;
+    }
     let result = dispatch_normal(args);
     // A read that refused because several sessions share the label it named,
     // with nothing in the request selecting one (zerus-ucck P3c), exits 5 with
@@ -2895,6 +2902,8 @@ fn remote_via(
         platform::remote_sh(&format!("if ~/.local/bin/hgs --help 2>/dev/null | grep -qEx '[[:space:]]*session-keep-warm-v1[[:space:]]*'; then exec ~/.local/bin/hgs {}; else echo 'hgs: update the selected computer to keep the prompt cache warm' >&2; exit 1; fi",platform::join(&remote_args)))
     } else if command == "hooks" {
         platform::remote_sh(&format!("if ~/.local/bin/hgs --help 2>/dev/null | grep -qF 'hooks-health-v1'; then exec ~/.local/bin/hgs {}; else echo 'hgs: update the selected computer to inspect hook health' >&2; exit 1; fi",platform::join(&remote_args)))
+    } else if command == "analytics" && args.iter().any(|arg| arg == "--token-report") {
+        platform::remote_sh(&format!("if ~/.local/bin/hgs --help 2>/dev/null | grep -qF 'token-report-v1'; then exec ~/.local/bin/hgs {} --read-only; else echo 'hgs: update the selected computer to read token reports' >&2; exit 1; fi",platform::join(&remote_args)))
     } else if command == "analytics" {
         platform::remote_sh(&format!("if ~/.local/bin/hgs --help 2>/dev/null | grep -qF 'hgs [@host] analytics --json'; then exec ~/.local/bin/hgs {} --read-only; else echo 'hgs: update the selected computer to read analytics' >&2; exit 1; fi",platform::join(&remote_args)))
     } else if command == "watch" {
@@ -2955,6 +2964,7 @@ fn remote_via(
             "question-routing" => vec![("session-question-routing-v1", true)],
             "parent" => vec![(parent_peer_marker(&args), true)],
             "hooks" => vec![("hooks-health-v1", false)],
+            "analytics" if args.iter().any(|arg| arg == "--token-report") => vec![("token-report-v1", false)],
             "analytics" => vec![("hgs [@host] analytics --json", false)],
             "path-info" => vec![("hgs [@host] path-info --path", false)],
             "watch" => vec![(zerus_watch_protocol::HELP_MARKER, false)],
@@ -4393,7 +4403,7 @@ fn launch(
     }
     let (directory, project) = resolve_project(config, command, &options)?;
     let command_name = basename(command);
-    let provider_enabled = crate::accounts::enabled(&command_name);
+    let provider_enabled = crate::accounts::enabled(&command_name, &config.state);
     if !provider_enabled && (options.new_only || options.fresh || options.account.is_some())
     {
         return Err(Error::new(1, "Enable this provider's preview on the owning computer first."));

@@ -580,6 +580,7 @@ export interface ReadMark {
 
 /** A computer's machine card from its `catalog.meta` (client/core `machine.rs`); an older host leaves fields null. */
 export interface MachineMetrics {
+  dashboard_interval_ms?: number | null;
   gpu_percent?: number | null;
   gpu_shared_memory?: boolean | null;
   vram_total_bytes?: number | null;

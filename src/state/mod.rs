@@ -280,6 +280,8 @@ mod terminal;
 pub(crate) use terminal::acknowledgment as input_acknowledgment;
 mod conversation_history;
 mod usage;
+pub(crate) use usage::native_usage_path;
+pub(crate) use hermes::hermes_totals;
 mod workspace;
 mod git_status;
 pub(crate) mod repositories;
