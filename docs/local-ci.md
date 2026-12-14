@@ -242,6 +242,8 @@ logs and the exact helper source. Remove private build trees when returning the
 slot and retain cited reports/logs separately.
 
 
+Mac checks default to `TZ=UTC` so Rust and Node agree on day boundaries under
+Seatbelt. A step can still select another time zone explicitly.
 Mac fixture runs receive `ZERUS_TEST_SHORT_TMPDIR` pointing at the job's owned,
 short private temporary directory. The test fixtures otherwise keep their
 existing `/tmp` defaults; the native worker's 104-byte socket check is unchanged.

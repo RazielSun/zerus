@@ -559,7 +559,9 @@ class Runner:
         private_tmp.mkdir(mode=0o700, exist_ok=True)
         run_temp = home / 'runner-temp'
         run_temp.mkdir(exist_ok=True)
-        base_env = dict(HOME=str(home), USER='test', LOGNAME='test', LANG='en_US.UTF-8', SHELL=str(self.login_shell),
+        # Seatbelt can give libc and Node different local days. Use a common
+        # default while preserving each workflow step's explicit time zone.
+        base_env = dict(HOME=str(home), USER='test', LOGNAME='test', LANG='en_US.UTF-8', TZ='UTC', SHELL=str(self.login_shell),
                    CFFIXED_USER_HOME=str(home),
                    PATH=str(self.tools) + ':' + str(self.node) + ':/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin',
                    TMPDIR=str(private_tmp), TMUX_TMPDIR=str(private_tmp),

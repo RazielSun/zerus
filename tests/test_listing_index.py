@@ -2146,9 +2146,20 @@ class LiveListingIndex(test_pause.Harness):
         before = {name: self.binding(name) for name in names}
         self.hgs('listing-index', 'enable', '--json')
         self.ready_rows()
-        status = lambda: json.loads(self.hgs('listing-index', 'status', '--json'))
-        cut = status()
-        self.assertEqual(cut['state'], 'ready')
+
+        def ready_generation():
+            # A complete ls can precede the worker publishing ready status.
+            # Only that status carries a generation. Never retry a capture,
+            # an unavailable index or a generation mismatch.
+            deadline = time.monotonic() + 6
+            while True:
+                status = json.loads(self.hgs('listing-index', 'status', '--json'))
+                if status['state'] != 'building' or time.monotonic() >= deadline:
+                    self.assertEqual(status['state'], 'ready', status)
+                    return status['generation']
+                time.sleep(0.05)
+
+        generation = ready_generation()
         args = ('ls', '--json', '--local', '--no-archives')
         serial = json.loads(self.hgs(*args, '--paged', '--page-size', '128'))['sessions']
 
@@ -2196,8 +2207,7 @@ os.execv({str(original)!r}, [{str(original)!r}, *sys.argv[1:]])
                     self.assertEqual(len(pids), 2 if pane == failed else 1)
                     for pid in pids:
                         self.assertFalse(Path(f'/proc/{pid}').exists(), 'capture survived listing return')
-        observed = status()
-        self.assertEqual((observed['state'], observed['generation']), ('ready', cut['generation']))
+        self.assertEqual(ready_generation(), generation)
         self.assertEqual({name: self.binding(name) for name in names}, before)
 
     def test_full_mobile_mixed_private_inventory_keeps_exact_canonical_detail(self):
