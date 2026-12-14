@@ -135,12 +135,18 @@ pub fn download_with_limit(
         if bytes == 0 || bytes > 64 << 20 {
             return Err("Manual download required.".into());
         }
-        invocation.args.extend(["--preview-max-bytes".into(), bytes.to_string()]);
+        invocation
+            .args
+            .extend(["--preview-max-bytes".into(), bytes.to_string()]);
     }
     let exit = run_limited(hgs, &invocation, environment, LIMIT).map_err(|_| INVALID_RESPONSE)?;
     answer(host, remote, destination, exit)?;
     if let Some(limit) = limit {
-        if std::fs::metadata(destination).map_err(|_| UNCONFIRMED)?.len() > limit {
+        if std::fs::metadata(destination)
+            .map_err(|_| UNCONFIRMED)?
+            .len()
+            > limit
+        {
             return Err(UNCONFIRMED.into());
         }
     }
