@@ -1,4 +1,5 @@
 import { batch, createMemo, createSignal, untrack } from "solid-js";
+import { createCatalogParents } from "./catalogParents";
 import { createTaskTargets } from "./taskTargets";
 import { applyMachines } from "./machines";
 import { createStore, produce, reconcile, unwrap } from "solid-js/store";
@@ -285,6 +286,7 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
   // Session references survive renames. Update the index with the catalog,
   // never by walking the session list for a rendered event or a link click.
   const conversations = new Map<string, Set<string>>();
+  const parents = createCatalogParents(() => unwrap(catalog), conversations);
   // The footer counts distinct reply keys, including hidden rows. A second
   // run of a conversation can arrive before the first one disappears.
   const unread = new Map<string, number>();
@@ -471,6 +473,7 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
     const previous = unwrap(catalog.rows[id]);
     updateUnread(unreadKey(previous), unreadKey(next));
     taskTargets.update(previous, next);
+    parents.update(previous, next);
     if (previous && densityListeners.size) {
       const a = previous.compactKeys, b = next.compactKeys;
       if (a?.length !== b?.length || a?.[0] !== b?.[0] || a?.[1] !== b?.[1]) {
@@ -603,6 +606,7 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
         for (const id of gone) {
           updateUnread(unreadKey(unwrap(catalog.rows[id])));
           taskTargets.update(unwrap(catalog.rows[id]), undefined);
+          parents.update(unwrap(catalog.rows[id]), undefined);
           forgetCurrent(id, catalog.rows[id]);
           appearedAfter.delete(id);
         }
@@ -621,6 +625,7 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
           }
         }));
       }
+      parents.publish();
       for (const [from, to] of resumed) {
         const next = catalog.rows[to];
         if (!next || !gone.has(from) || gone.has(to)) continue;
@@ -701,11 +706,11 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
     return index;
   };
 
-  return { catalog, orderChange, sectionDensity, taskTargets, activityTarget, applyBatch, onReplaced, setDraftKeys, hasDraftKey: (key: string) => drafts.has(key), revision, plainRows, plainComputers, sessionRowId, gitInterests: git.interests };
+  return { catalog, orderChange, lookupParent: parents.lookup, sectionDensity, taskTargets, activityTarget, applyBatch, onReplaced, setDraftKeys, hasDraftKey: (key: string) => drafts.has(key), revision, plainRows, plainComputers, sessionRowId, gitInterests: git.interests };
 }
 
 /** The app's catalog. Tests build their own with `createCatalog`. */
-export const { catalog, orderChange, sectionDensity, taskTargets, activityTarget, revision, applyBatch, onReplaced, setDraftKeys, hasDraftKey, plainRows, plainComputers, sessionRowId, gitInterests } = createCatalog(appMarks, applyMachines);
+export const { catalog, orderChange, lookupParent, sectionDensity, taskTargets, activityTarget, revision, applyBatch, onReplaced, setDraftKeys, hasDraftKey, plainRows, plainComputers, sessionRowId, gitInterests } = createCatalog(appMarks, applyMachines);
 
 // Membership changes replace order. Existing rows reconcile in place, so
 // consumers still get reactive rows without a signal per array slot and id.

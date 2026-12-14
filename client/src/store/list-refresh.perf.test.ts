@@ -1,13 +1,14 @@
 import { batch, createMemo, createRoot } from "solid-js";
 import { expect, it, vi } from "vitest";
 import { emptyBatch, type Batch } from "../types";
-import { filterCounts, groupMembers, membersByGroup, hasParents, listParts, listRows, pickerCounts, projectChoices, shownSummary, summarize } from "../ui/sessions/model";
+import { filterCounts, groupMembers, membersByGroup, hasParents, listParts, listRows, pickerCounts, projectChoices, rowsAllOpen, shownSummary, summarize, type Row } from "../ui/sessions/model";
 import { applyBatch, catalog, computerFresh, orderedRows } from "./catalog";
 import { applyGrouping, defaultProject, groups } from "./organization";
 import { projectListFixture } from "./projectListFixture";
 import { counts, setAccountFilter, setCompactRows, setMachineFilter, setProjectFilter, setSelectedKey, setStateFilter } from "./ui";
 import { accountBinding } from "../ui/sessions/scope-filters";
 import { machineMeta } from "./testing";
+import { setTeamCollapsed } from "./teamCollapse";
 import { findTaskSession, projectSessions } from "./taskContext";
 
 vi.hoisted(() => { vi.stubGlobal("location", new URL("http://localhost/")); });
@@ -522,4 +523,67 @@ it("retains a linked project across other pages but rechecks late and replaced p
   expect(card()).toMatchObject({ fromParent: { key: undefined } });
   apply({ upserts: [{ ...identified, row: { ...identified.row, session_id: "future" } }] });
   expect(card()).toMatchObject({ parentKey: "\nrun:0" });
+});
+
+it("keeps a completed tree across pages and falls back when a link crosses the boundary", () => {
+  const { initial, row, rows } = projectListFixture(96, 2);
+  const key = (i: number) => "\nrun:" + i;
+  const named = (i: number) => {
+    const item = row(i);
+    return { ...item, row: { ...item.row, session_id: "s" + i } };
+  };
+  const child = (i: number, parent: number) => {
+    const item = named(i);
+    return { ...item, row: { ...item.row, parent: { machine: "box", name: row(parent).row.name,
+      session_id: "s" + parent, run_id: "run-" + parent, conversation_id: "conv-" + parent, state: "running" } } };
+  };
+  const card = (i: number) => listRows().find(r => r.type === "card" && r.id === key(i));
+  const shape = (rs: Row[]) => rs.map(r => r.type === "header" ? [r.id, r.total, r.working, r.attention, r.unread]
+    : r.type === "card" ? [r.id, r.depth ?? 0, r.parentKey, r.lastChild, r.team, r.compactRow, r.fromParent] : r.id);
+  const check = () => {
+    expect(shape(listRows())).toEqual(shape(rowsAllOpen()));
+    expect(shownSummary()).toEqual(summarize(listRows(), s => computerFresh(s.computer)));
+  };
+  apply({ replaces: [{ computer: "", rows: [] }] });
+  apply({ ...initial, machines: [{ computer: "", machine: machineMeta("host", {}, { machine_id: "box" }) }],
+    replaces: [{ computer: "", rows: rows.slice(0, 32) }], upserts: [named(0), child(4, 0)] });
+  check();
+  apply({ upserts: rows.slice(32, 64), groups: initial.groups.slice(32, 64) });
+  const first = card(0);
+  expect(first).toMatchObject({ team: { total: 1 } });
+  check();
+  apply({ upserts: rows.slice(64), groups: initial.groups.slice(64) });
+  expect(card(0)).toBe(first);
+  check();
+  setCompactRows(key(4), true);
+  setCompactRows(key(70), true);
+  apply({ upserts: [row(70, true)] });
+  check();
+  setTeamCollapsed(key(0), true);
+  expect(card(4)).toBeUndefined();
+  expect(shownSummary().shown).toBe(95);
+  setTeamCollapsed(key(0), false);
+  check();
+  apply({ upserts: [child(4, 70), named(70)] });
+  expect(card(4)).toMatchObject({ parentKey: key(70) });
+  check();
+  apply({ upserts: [child(70, 0)] });
+  expect(card(4)).toMatchObject({ depth: 2 });
+  check();
+  apply({ upserts: [child(4, 0), named(70)] });
+  apply({ groups: [{ ...initial.groups[0], group: "p1" }] });
+  check();
+  apply({ groups: [initial.groups[0]] });
+  apply({ upserts: [child(74, 0)] });
+  expect(card(0)).toMatchObject({ team: { total: 2 } });
+  check();
+  apply({ upserts: [row(74)] });
+  setStateFilter("active");
+  check();
+  setStateFilter("all");
+  setCompactRows(key(4), false);
+  setCompactRows(key(70), false);
+  check();
+  apply({ replaces: [{ computer: "", rows: [] }] });
+  expect(shownSummary().shown).toBe(0);
 });

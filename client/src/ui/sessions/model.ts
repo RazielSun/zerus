@@ -5,7 +5,7 @@ import { agentTeamIndex, agentTeamProjects } from "./agent-teams";
 export { groupRows, withContainers, endedParent, type Row, type ListInput, type Container } from "./group-rows";
 import { mapArray, createMemo, createSignal, untrack } from "solid-js";
 import { archive, archiveRows, fleetComputers } from "../../store/archive";
-import { catalog, computerConnected, computerFresh, hasDraftKey, orderedRows } from "../../store/catalog";
+import { catalog, computerConnected, computerFresh, hasDraftKey, lookupParent, orderedRows } from "../../store/catalog";
 import { machineCards } from "../../store/machines";
 import { archiveMachineChoices, archiveProjectChoices } from "./archive-filters";
 import { createMembershipReader, defaultProject, grouping, groups } from "../../store/organization";
@@ -205,7 +205,7 @@ function projectView(id: string) {
     return total;
   });
   const choices = createMemo(() => blocks().flatMap(block => block.choices));
-  return { id, choices, totals, parents: createMemo(() => totals().parents > 0),
+  return { id, inputs, choices, totals, parents: createMemo(() => totals().parents > 0),
     flat: createMemo(() => !totals().parents && !totals().rosters) };
 }
 const projectIds = createMemo(() => Array.from(projectRows().keys()), undefined, {
@@ -215,9 +215,7 @@ const perProject = createMemo(mapArray(projectIds, projectView));
 const relations = createMemo(() => new Map(perProject().map(view => [view.id, view])));
 export const hasParents = createMemo(() => perProject().some(group => group.parents()));
 /** A listed row's parent key: set only when its parent row is listed too (a child session). */
-export const parentKeyOf = createMemo(() => hasParents()
-  ? parentIndex(orderedRows(), (computer) => machineCards[computer]?.machine_id)
-  : () => undefined);
+export const parentKeyOf = createMemo(() => lookupParent(hasParents(), computer => machineCards[computer]?.machine_id));
 
 export const [hiddenFormerParentKey, setHiddenFormerParentKey] = createSignal<string>();
 
@@ -285,22 +283,29 @@ function listSection(build: () => Row[]) {
   return { parts: () => blocks().map(part => part()), summary };
 }
 
+type ProjectInput = ListInput & ReturnType<typeof listScope>;
+function showAll(input: ProjectInput) {
+  return input.filter === "all" && !input.query && !input.hosts.length && !input.accounts.length
+    && !input.folder && !input.grouping.headers[0].collapsed;
+}
+
 // Flat projects have no cross-block parent or team placement. Apply the
 // normal visibility, collapse and favorite rules to each stable block.
 // Combine the per-block headers into the one project header. Even a block
 // with no visible cards still contributes to its counters.
-function flatSection(view: ReturnType<typeof projectView>, input: ListInput & ReturnType<typeof listScope>) {
-  const { id, totals } = view;
-  const blocks = createMemo(() => projectRows().get(id)?.blocks ?? []);
+function flatSection(view: ReturnType<typeof projectView>, input: ProjectInput,
+                     tree?: { length: number; parts: () => Row[][] }) {
+  const { inputs: blocks, totals } = view;
   const header = input.grouping.headers[0];
   const counts = () => {
     const c = totals();
     return { attention: c.headerAttention, unread: c.unread, working: c.headerWorking };
   };
-  if (input.filter === "all" && !input.query && !input.hosts.length && !input.accounts.length && !input.folder && !header.collapsed) {
+  if (showAll(input)) {
     // All members are shown. The same totals cover the footer and
     // header. A height preference only changes this block's layout.
-    const cards = createMemo(mapArray(blocks, ({ rows }) => createMemo(() => {
+    const tail = tree ? () => blocks().slice(tree.length) : blocks;
+    const cards = createMemo(mapArray(tail, ({ rows }) => createMemo(() => {
       const out: Row[] = [];
       appendFlatCards(out, rows, { compact: compactSection() }, false);
       return out;
@@ -310,7 +315,7 @@ function flatSection(view: ReturnType<typeof projectView>, input: ListInput & Re
       const c = totals();
       return { shown: c.shown, attention: c.shownAttention, working: c.headerWorking };
     });
-    return { parts: () => [heading(), ...cards().map(part => part())], summary: () => summary };
+    return { parts: () => [heading(), ...(tree?.parts() ?? []), ...cards().map(part => part())], summary: () => summary };
   }
   const parts = createMemo(mapArray(blocks, ({ rows }) => {
     const listed = createMemo(() => rows.filter(input.visible));
@@ -338,6 +343,64 @@ function flatSection(view: ReturnType<typeof projectView>, input: ListInput & Re
   return { parts: () => [heading(), ...parts().flatMap(part => part.section.parts())], summary: () => summary };
 }
 
+// Only separate a trailing run of ordinary cards when we can prove that
+// every edge lies in the preceding blocks. Missing or external parents,
+// collapsed teams and deeper trees retain the full placement algorithm
+// (including its depth limit, cycle ordering and synthetic containers).
+function treePrefix(blocks: ProjectBlock[], targets: Map<string, string>, children: number) {
+  if (blocks.length < 2 || !children || children !== targets.size) return;
+  const pending = new Set(targets.keys());
+  for (const key of targets.values()) {
+    if (targets.has(key) || teamCollapsed(key)) return;
+    pending.add(key);
+  }
+  // Row keys are immutable for this membership. Reuse depends on the
+  // ordered blocks and the resolved links, never on a card's status.
+  return untrack(() => {
+    for (let i = 0; i < blocks.length - 1; i++) {
+      for (const row of blocks[i].rows) pending.delete(row.key);
+      if (!pending.size) return blocks.slice(0, i + 1);
+    }
+  });
+}
+
+function linkedSection(view: ReturnType<typeof projectView>, project: ProjectInput) {
+  const { id, inputs } = view;
+  const members = createMemo(() => membersByGroup().get(id));
+  // A new page anywhere can change a parent's identity. Only look up
+  // linked children and keep the tree if their targets still agree.
+  const linkBlocks = createMemo(mapArray(inputs, block => createMemo(() => block.rows.filter(row => row.parent))));
+  const linked = createMemo(() => linkBlocks().flatMap(links => links()));
+  const targets = createMemo(() => {
+    const keys = new Map<string, string>();
+    for (const row of linked()) {
+      const key = parentKeyOf()(row);
+      if (key) keys.set(row.key, key);
+    }
+    return keys;
+  }, undefined, { equals: sameEntries });
+  const build = (rows: Session[], forceHeader: boolean) => groupRows({ ...project, forceHeader,
+    members: new Map([[id, rows]]), parentKey: row => targets().get(row.key) });
+  const eligible = createMemo(() => !project.selected && showAll(project) && !view.totals().rosters);
+  const prefix = createMemo<ProjectBlock[] | undefined>(previous => {
+    if (!eligible()) return;
+    const head = treePrefix(inputs(), targets(), linked().length);
+    return head && previous && head.length === previous.length && head.every((block, i) => previous[i] === block)
+      ? previous : head;
+  });
+  const layout = createMemo(() => {
+    const head = prefix();
+    if (!head) return listSection(() => {
+      const rows = members();
+      return rows ? build(rows, true) : [];
+    });
+    const rows = head.flatMap(block => block.rows);
+    const tree = listSection(() => build(rows, false));
+    return flatSection(view, project, { length: head.length, parts: tree.parts });
+  });
+  return { parts: () => layout().parts(), summary: () => layout().summary() };
+}
+
 // Own one computation per project so changing selection can reuse the
 // ordered cards, including their parent chains and child rows.
 const sections = createMemo(() => {
@@ -350,31 +413,12 @@ const sections = createMemo(() => {
     return groupRows({ ...input, flat });
   }) };
   const groups = scope.grouping.headers.map(header => {
-    const members = createMemo(() => membersByGroup().get(header.id));
-    const flat = createMemo(() => {
-      const view = plain && relations().get(header.id);
-      return view && view.flat() ? view : undefined;
-    });
+    const current = createMemo(() => relations().get(header.id));
     const project = { ...input, grouping: { ...scope.grouping, headers: [header] }, forceHeader: true };
     const section = createMemo(() => {
-      const view = flat();
-      if (view) return flatSection(view, project);
-      // A new catalog page can change parent resolution in any project.
-      // Recheck the links, preserving the tree when their targets agree.
-      const linked = createMemo(() => members()?.filter(row => !!row.parent) ?? []);
-      const targets = createMemo(() => {
-        const keys = new Map<string, string>();
-        for (const row of linked()) {
-          const key = parentKeyOf()(row);
-          if (key) keys.set(row.key, key);
-        }
-        return keys;
-      }, undefined, { equals: sameEntries });
-      return listSection(() => {
-        const rows = members();
-        return rows ? groupRows({ ...project, members: new Map([[header.id, rows]]),
-          parentKey: row => targets().get(row.key) }) : [];
-      });
+      const view = current();
+      if (!view) return listSection(() => []);
+      return plain && view.flat() ? flatSection(view, project) : linkedSection(view, project);
     });
     return { id: header.id, parts: () => section().parts(), summary: () => section().summary() };
   });
