@@ -1235,7 +1235,6 @@ pub async fn untracked_shell_identity(
 #[tauri::command]
 pub async fn run_action(
     app: tauri::AppHandle,
-    source: State<'_, crate::commands::AppState>,
     cleanup: State<'_, crate::termination_cleanup::TerminationCleanup>,
     state: State<'_, Actions>,
     target: Target,
@@ -1253,6 +1252,7 @@ pub async fn run_action(
     let ending = matches!(action, Action::Archive | Action::Terminate);
     let stop_saved = matches!(action, Action::StopSaved);
     let machine = if ending {
+        let source = app.state::<crate::commands::AppState>();
         crate::worktree_cleanup::machine(&source, &target.computer).unwrap_or_default()
     } else {
         String::new()
