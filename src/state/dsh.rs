@@ -50,7 +50,7 @@ pub(crate) use host_identity::recorded::{for_home as recorded_hosts_for_home, Na
 /// session, never another agent's session and never the person. The process
 /// tree and the recorded host files decide, never a marker the caller sets.
 /// See `host_identity/recorded.rs` for the rules and limits.
-// DeepSeek hosts never run on Windows, so there only `Outside` is built.
+// On Windows a hosted caller is refused until a session proof is available.
 #[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum HostCheck {
@@ -97,14 +97,17 @@ pub(crate) fn claims_deepseek() -> bool {
         })
 }
 
-/// The check for this process. DeepSeek hosts never run on Windows, so no
-/// host is recorded there.
+/// The check for this process. Windows recognizes hosted processes only to refuse them.
 pub(crate) fn host_check() -> HostCheck {
     #[cfg(unix)]
     {
         host_identity::unregistered::check()
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        windows_host::caller()
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         HostCheck::Outside
     }
@@ -129,7 +132,7 @@ impl HostCheck {
             #[cfg(unix)]
             HostCheck::Under => Some(host_identity::recorded::UNDER_HOST.to_owned()),
             #[cfg(not(unix))]
-            HostCheck::Under => None,
+            HostCheck::Under => Some(UNREGISTERED_HOST.into()),
             HostCheck::Unregistered => Some(UNREGISTERED_HOST.to_owned()),
             HostCheck::NamespaceBoundary(_) => Some(NAMESPACE_REFUSAL.into()),
             HostCheck::UnverifiedAncestry(sentence) | HostCheck::Unverified(sentence) => {
@@ -147,20 +150,20 @@ pub(crate) fn host_refusal() -> Option<String> {
     host_check().sentence()
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 // Resident bridge identity is independent of the installed harness release.
 const ADAPTER_VERSION: &str = "0.2.1-rc.2";
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const REVIEWED_VERSIONS: &[&str] = &["0.2.1-rc.2", "0.2.1-rc.5", "0.2.2-rc.1", "0.2.2-rc.5", "0.3.0-rc.1"];
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn reviewed_harness_version(version: &str) -> bool {
     REVIEWED_VERSIONS.contains(&version)
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn compatible_adapter(ping: &Value) -> bool {
     ping["version"] == ADAPTER_VERSION && ping["protocol"] == 1
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const BRIDGE: &str = include_str!("../dsh/bridge.mjs");
 fn binding_path(name: &str) -> PathBuf {
     PROVIDER.label_path(name)
@@ -200,10 +203,16 @@ pub(crate) fn account_context(name: &str) -> Result<Value> {
         json!({"provider":"dsh","id":"native-dsh","home":record["agent_home"],"run_id":record["run_id"]}),
     )
 }
+fn startup_log(record: &Value) -> Result<String> {
+    #[cfg(windows)]
+    { windows_host::startup_log(&host_dir(record)) }
+    #[cfg(not(windows))]
+    { fs::read_to_string(host_dir(record).join("host.log")).map_err(|e| e.to_string()) }
+}
 pub(crate) fn account_ui_url(home: &Path) -> Result<String> {
     // Reading Accounts must not start or restart a native agent host.
     let record = json!({"agent_home":home});
-    let log = fs::read_to_string(host_dir(&record).join("host.log"))
+    let log = startup_log(&record)
         .map_err(|_| "Open the native DeepSeek UI to connect this account.".to_owned())?;
     regex::Regex::new(r"http://127\.0\.0\.1:[0-9]+/\?token=[A-Za-z0-9_%.-]+")
         .unwrap()
@@ -492,27 +501,32 @@ pub(super) fn host_peer(stream: &UnixStream) -> Option<u32> {
 fn host_peer(_: &UnixStream) -> Option<u32> {
     None
 }
-/// The native host listens on a Unix socket; DeepSeek is a Phase 2 non-goal on
-/// Windows, so nothing there starts or reaches a host.
-#[cfg(not(unix))]
+/// The native host listens on a Unix socket, or on Windows on a named pipe
+/// (`windows_host`); nothing else starts or reaches a host.
+#[cfg(not(any(unix, windows)))]
 const UNSUPPORTED: &str =
-    "DeepSeek sessions are not supported on Windows yet; run them on a Linux or macOS machine.";
-#[cfg(not(unix))]
+    "This DeepSeek operation needs a Linux or macOS machine.";
+#[cfg(not(any(unix, windows)))]
 fn rpc(_: &Value, _: &str, _: Value) -> Result<Value> {
     Err(UNSUPPORTED.into())
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn search_rpc(_: &Value, _: Value) -> Result<Value> {
     Err(UNSUPPORTED.into())
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn rpc_within(_: &Value, _: &str, _: Value, _: std::time::Duration) -> Result<Value> {
     Err(UNSUPPORTED.into())
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn ensure_host(_: &Value) -> Result<()> {
     Err(UNSUPPORTED.into())
 }
+#[cfg(windows)]
+#[path = "dsh/windows_host.rs"]
+mod windows_host;
+#[cfg(windows)]
+use windows_host::{ensure_host, rpc, rpc_within, search_rpc};
 const HOST_UNAVAILABLE: &str = "DeepSeek host is unavailable; resume the session to reconnect";
 /// A request the host never got whole. Every `bridge.mjs` since the first
 /// runs a request only once a chunk holds its terminating newline and has no
@@ -563,6 +577,12 @@ fn exchange(
         writeln!(socket, "{}", json!({"method":method,"params":params}))
     })()
     .map_err(|e| format!("{INCOMPLETE}: {e}"))?;
+    let mut response = Vec::new();
+    let result = BufReader::new(socket.take(32 * 1024 * 1024)).read_until(b'\n', &mut response);
+    parse_response(method, result.map(|_| response))
+}
+#[cfg(any(unix, windows))]
+fn parse_response(method: &str, response: io::Result<Vec<u8>>) -> Result<Value> {
     // Losing the reply to an upload does not lose the reply to a prompt.
     // This call cannot offer a message, and runs before the pending receipt.
     let unreadable_reply = |detail: String| {
@@ -572,12 +592,12 @@ fn exchange(
             detail
         }
     };
-    let mut response = String::new();
-    BufReader::new(socket.take(32 * 1024 * 1024))
-        .read_line(&mut response)
-        .map_err(|e| unreadable_reply(format!("Native request delivery uncertain: {e}")))?;
-    let response: Value = serde_json::from_str(&response)
+    let response = response.map_err(|e| unreadable_reply(format!("Native request delivery uncertain: {e}")))?;
+    let response: Value = serde_json::from_slice(&response)
         .map_err(|e| unreadable_reply(format!("Invalid native response; delivery uncertain: {e}")))?;
+    if !response["ok"].is_boolean() || (response["ok"] == false && !response["error"].is_string()) {
+        return Err(unreadable_reply("Invalid native response; delivery uncertain".into()));
+    }
     if response["ok"] != true {
         let reason = string(&response, "error");
         if method == PREPARE_FILES_RPC {
@@ -780,7 +800,7 @@ pub(crate) fn native_ui_url(name: &str) -> Result<String> {
     // A new host's adapter can answer before its web server logs the address.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     let url = loop {
-        let log = fs::read_to_string(host_dir(&record).join("host.log")).map_err(|e| e.to_string())?;
+        let log = startup_log(&record)?;
         if let Some(found) = pattern.find(&log) {
             break found.as_str().to_owned();
         }
@@ -831,7 +851,7 @@ pub(crate) fn native_ui_url(name: &str) -> Result<String> {
     Ok(url)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn bridge_config(socket: &Path, hint: Option<&str>) -> Value {
     let mut config = json!({"socket": socket, "recoveryPolicy": recovery::policy_path()});
     if let Some(hint) = hint {
@@ -1246,7 +1266,11 @@ fn listing_rpc(record: &Value, method: &str, params: Value, deadline: Instant) -
         }
     }
 }
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn listing_rpc(record: &Value, method: &str, params: Value, deadline: Instant) -> Result<Value> {
+    windows_host::exchange(&host_dir(record), method, params, deadline, 2 << 20)
+}
+#[cfg(not(any(unix, windows)))]
 fn listing_rpc(_: &Value, _: &str, _: Value, _: Instant) -> Result<Value> {
     Err(UNSUPPORTED.into())
 }
@@ -1294,7 +1318,17 @@ pub(super) fn claim_live(record: &Value, limit: Duration) -> Result<bool> {
         Err(_) => Ok(false),
     }
 }
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub(super) fn claim_live(record: &Value, limit: std::time::Duration) -> Result<bool> {
+    let list = match rpc_within(record, "list", json!({}), limit) {
+        Ok(list) => list,
+        Err(_) if matches!(windows_host::running(&host_dir(record)), Ok(None)) => return Ok(false),
+        Err(_) => return Err(parent_link::CLAIM_BUSY.into()),
+    };
+    let row = snapshot_from(record, &list);
+    Ok(row["state"] == "running" && row["process_state"] == "running")
+}
+#[cfg(not(any(unix, windows)))]
 pub(super) fn claim_live(_: &Value, _: std::time::Duration) -> Result<bool> {
     Ok(false)
 }
@@ -2066,13 +2100,19 @@ fn rpc_by(path: &Path, method: &str, params: Value, deadline: std::time::Instant
     }
     rpc_at(path, method, params, left)
 }
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn rpc_by(dir: &Path, method: &str, params: Value, deadline: Instant) -> Result<Value> {
+    windows_host::exchange(dir, method, params, deadline, 32 << 20)
+}
+#[cfg(not(any(unix, windows)))]
 fn rpc_by(_: &Path, _: &str, _: Value, _: std::time::Instant) -> Result<Value> {
     Err(UNSUPPORTED.into())
 }
 fn inspect_with_processes(name: &str, agent_id: Option<&str>, include_processes: bool, current_read: bool) -> Result<Value> {
     let record = binding(name)?;
-    let socket = host_dir(&record).join("host.sock");
+    let socket = host_dir(&record);
+    #[cfg(unix)]
+    let socket = socket.join("host.sock");
     let deadline = std::time::Instant::now() + CAPTURE_BUDGET;
     inspect_record(name, &record, agent_id, include_processes, current_read,
         &mut |method, params| rpc_by(&socket, method, params, deadline),

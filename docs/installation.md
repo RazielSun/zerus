@@ -510,7 +510,10 @@ Node.js directly; other batch files are refused.
   Windows CI suite yet.
 - **Run PowerShell** in New session (`hgs sh`) opens an untracked PowerShell 7
   (`pwsh`), or Windows PowerShell when PowerShell 7 is missing.
-- DeepSeek and OpenCode are not offered for this computer.
+- **DeepSeek Harness** runs in its own local web host. Install the
+  [reviewed npm package and overrides](#agents) with a compatible Node.js.
+  Choose DeepSeek in New session, or run `hgs dsh FOLDER --new`.
+- OpenCode is unavailable locally.
 
 Start Zerus and `hgs.exe` without elevation: a session host started from an
 elevated terminal refuses every client that is not elevated, Zerus included, with
@@ -537,10 +540,11 @@ stops an idle session host without disabling anything.
 - Until local sessions are enabled, the computer has no local sessions, agent
   accounts or hooks, and `hgs.exe` exits with code 2 for local session commands.
   Commands for another machine (`hgs.exe '@build-01' …`) work as on Linux.
-- No DeepSeek or OpenCode sessions on the Windows computer, and no DeepSeek Native
-  UI from Windows: it needs SSH connection sharing, which Windows OpenSSH lacks, so
-  a DeepSeek session cannot be opened externally either. Its Activity still works;
-  DeepSeek sessions have no Terminal tab on any platform.
+- Windows can open the local DeepSeek Native UI. A remote DeepSeek UI
+  requires SSH connection sharing, which Windows OpenSSH lacks. Use Activity
+  for remote sessions. DeepSeek sessions have no Terminal tab.
+- Windows DeepSeek tool calls cannot prove which session issued a command.
+  Operations that require a verified caller stay unavailable to those tools.
 - Voice messages cannot be sent to sessions on the Windows computer.
 - Mobile connection runs the bundled Rust connector on this PC. Configure its
   HTTPS relay and computer credential, choose Start connector, then refresh
