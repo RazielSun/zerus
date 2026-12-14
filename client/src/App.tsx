@@ -1,5 +1,6 @@
 import { importLocalFavorites } from "./store/importLocalFavorites";
 import { showQtUpgradeNotice } from "./store/qtUpgrade";
+import { ModelServersScreen } from "./ui/screens/ModelServers";
 import { DesktopServiceStatus } from "./ui/components/DesktopServiceStatus";
 import { MachinesStatus } from "./ui/components/MachinesStatus";
 import { BackgroundTasksChip } from "./ui/screens/BackgroundTasks";
@@ -179,6 +180,7 @@ export function App(props: { mode: () => BridgeMode | "starting" }) {
           <Match when={page() === "team-catalog"}><Suspense><CatalogPage /></Suspense></Match>
           <Match when={page() === "teams"}><Suspense><TeamsScreen /></Suspense></Match>
           <Match when={page() === "team"}><Suspense><TeamPage /></Suspense></Match>
+          <Match when={page() === "modelservers"}><ModelServersScreen /></Match>
           <Match when={page() === "settings"}><Suspense><SettingsScreen /></Suspense></Match>
         </Switch>
       </main>

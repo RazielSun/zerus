@@ -195,6 +195,7 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
        hgs swarm preference get --json   shared phone notification timing
        hgs swarm preference set mobile_delivery VALUE --json   immediate|away|away_5|away_10|away_15|away_30
        hgs machine check <alias> | ssh <alias> [--directory PATH] | setup <alias> [--source <checkout>]
+       hgs model-server list [--json] | status SERVER [--json] | up SERVER MODEL [--detach] | up-result REQUEST_ID | down SERVER MODEL [--yes] | logs SERVER [MODEL] [--lines N] | variant SERVER MODEL VARIANT [--restart] [--yes] | save --json | test --json   model servers on this computer (local private configuration)
        hgs [@host] account ls | add ID --provider AGENT --label NAME | rm ID | restore ID | login ID
        hgs [@host] account rename ID --label NAME | inspect ID [--refresh]
        hgs [@host] account default [ID]   show or select the default account for new sessions
@@ -313,6 +314,7 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
   -c ID    resume this exact conversation UUID; --resume=ID is also accepted
   -n tag   separate session <cmd>/<project>/<tag>
   --account ID   use a named native agent profile for this session
+  --model-server NAME   this session runs on a model server's API (Claude Code or Codex; needs --model MODEL; a new session)
   --model PROVIDER/MODEL   OpenCode native model for a new session
   --effort VARIANT   OpenCode effort; needs --model, one of that model's effort_options (omit for the model's default)
   --new    always create a separate session; generate a name unless -n is given
@@ -1229,6 +1231,16 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
         "--version" | "version" => return crate::status::version(&config, &target, args),
         // Read-only on every machine; never routed as an agent launch.
         "status" => return crate::status::run(&config, &target, args, dry),
+        // Model servers are configured on this computer, privately.
+        "model-server" => {
+            if !target.is_empty() && !config.is_self(&target) {
+                return Err(Error::new(2, "model-server is configured on this computer; omit @host"));
+            }
+            if dry {
+                return Err(Error::new(2, "model-server does not support --dry-run"));
+            }
+            return state::model_servers::dispatch(&config, args);
+        }
         // Text compiled into this hgs; a peer answers with its own.
         "guide" => {
             if !target.is_empty() && !config.is_self(&target) {
@@ -2257,6 +2269,7 @@ fn hosted_forwarding_refusal(
 const LAUNCH_VALUE_OPTIONS: &[&str] = &[
     "-n",
     "--model",
+    "--model-server",
     "--effort",
     "--account",
     "--parent-link",
@@ -4061,6 +4074,8 @@ fn absolute_directory(path: &str) -> std::io::Result<PathBuf> {
 struct LaunchOptions {
     account: Option<String>,
     model: Option<String>,
+    /// `--model-server NAME`: this new session runs on a model server's API.
+    model_server: Option<String>,
     effort: Option<String>,
     launch_id: Option<String>,
     project: String,
@@ -4112,6 +4127,10 @@ impl LaunchOptions {
                 }
                 "--parent" => {
                     state::parent_link::accept_claimed(require(args, i + 1, "--parent needs a JSON identity")?).map_err(|e| Error::new(1, e))?;
+                    i += 1;
+                }
+                "--model-server" => {
+                    options.model_server = Some(require(args, i + 1, "--model-server needs a server name")?.into());
                     i += 1;
                 }
                 "--launch-id" => {
@@ -4353,6 +4372,24 @@ fn launch(
     if state::parent_link::claimed_launch() && !matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "dsh" | "opencode") {
         return Err(Error::new(1, "--parent is available for Claude, Codex, Kimi, DeepSeek and OpenCode launches"));
     }
+    if options.model_server.is_some() {
+        if env::var("HGS_MODEL_SERVERS_PREVIEW").as_deref() != Ok("1") {
+            return Err(Error::new(1, "Start with HGS_MODEL_SERVERS_PREVIEW=1 to preview model server sessions"));
+        }
+        if options.model.is_none() { return Err(Error::new(1, "--model-server needs --model MODEL")); }
+        if options.effort.is_some() { return Err(Error::new(1, "--effort is an OpenCode launch option; other agent flags go after --")); }
+        if !matches!(command_name.as_str(), "claude" | "codex") {
+            return Err(Error::new(1, "A model server session runs Claude Code or Codex"));
+        }
+        if options.resume || options.resume_id.is_some() || options.fresh {
+            return Err(Error::new(1, "--model-server starts a new session; resume keeps the conversation's original provider"));
+        }
+        if experimental || !options.extra.is_empty() || options.remote_control || options.account.is_some() || env::var("HGS_TRACKING").as_deref()==Ok("0") {
+            return Err(Error::new(1, "Model servers require a tracked native session without account or agent overrides"));
+        }
+        options.bare = true;
+        options.new_only = true;
+    }
     if command_name=="opencode" {
         if options.account.as_deref().is_some_and(|id|id!="native-opencode") {return Err(Error::new(1,"Choose native-opencode; separate OpenCode profiles are not supported"));}
         if options.resume || !options.extra.is_empty() || options.fresh || options.remote_control {return Err(Error::new(1,"Use saved HGS session names to resume OpenCode; select a model with --model provider/model"));}
@@ -4363,7 +4400,7 @@ fn launch(
         if !options.dry { record_native_launch(options.launch_id.as_deref(), &name); }
         if !options.dry {println!("OpenCode session ready: {name}\nOpen this session in Zerus.");}return Ok(0);
     }
-    if options.model.is_some() || options.effort.is_some() {return Err(Error::new(1,"--model and --effort are OpenCode launch options; other agent flags go after --"));}
+    if options.model_server.is_none() && (options.model.is_some() || options.effort.is_some()) {return Err(Error::new(1,"--model and --effort are OpenCode launch options; other agent flags go after --"));}
     if command_name == "dsh" {
         if options
             .account
@@ -4517,6 +4554,7 @@ fn launch(
     }
     // Attaching/restoring a named session keeps its saved account binding.
     if !experimental
+        && options.model_server.is_none()
         && !explicit_account
         && options.resume_id.is_none()
         && !existing
@@ -4526,6 +4564,13 @@ fn launch(
         if let Some(id) = &options.account {
             account_environment = crate::accounts::select(config, id, &command_name)?;
         }
+    }
+    let mut model_server_args = Vec::new();
+    if let Some(server) = options.model_server.as_deref() {
+        let model = options.model.as_deref().ok_or_else(|| Error::new(1, "--model-server needs --model MODEL"))?;
+        let settings = state::model_servers::launch_settings(config, server, &command_name, model, options.dry)?;
+        account_environment.extend(settings.environment(server, model));
+        model_server_args = settings.args;
     }
     #[cfg(unix)]
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
@@ -4548,6 +4593,7 @@ fn launch(
         ),
         _ => (vec![command.into()], Vec::new()),
     };
+    base.extend(model_server_args);
     let program = if command_name == "sh" && cfg!(windows) { base.len() } else { 1 };
     if let Some(recipe) = gateway_recipe {
         base = recipe;
@@ -4620,6 +4666,7 @@ fn launch(
     // Capture the account defaults in the new conversation's launch recipe.
     // Saved resumes/forks and explicit native choices retain their own settings.
     if !experimental
+        && options.model_server.is_none()
         && !existing
         && !auto
         && options.resume_id.is_none()
@@ -4637,7 +4684,7 @@ fn launch(
     }
     let executable = executable_path()?.to_string_lossy().into_owned();
     let hint_environment = crate::config::agent_hint_environment(&command_name);
-    if experimental {
+    if experimental || options.model_server.is_some() {
         let config_directory = std::path::absolute(&config.dir)?;
         let config_directory = config_directory
             .to_str()

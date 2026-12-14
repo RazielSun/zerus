@@ -8132,6 +8132,150 @@ SSH launches; an `opencode` found earlier on PATH keeps precedence.
 
 `hgs [@host] account models native-opencode [--location DIR] --json` lists every available model of that computer and folder (connected providers only, at most 10,000 models and 4 MiB; `models_truncated` reports a cut). It never starts OpenCode; with the service stopped it reports `not_running` and, for the home folder, the last known short list.
 
+<a id="model-servers"></a>
+
+## Model servers
+
+A model server supplies inference over an OpenAI- or Anthropic-compatible
+API. The native agent and its tools run on the session computer. Add a server
+under Settings > Model servers on that computer. The Model servers tab appears
+when at least one server is configured.
+
+HGS stores up to 64 servers in the owner-only file `model-servers.json` in
+the private configuration folder (normally `~/.config/hgs/`). Keys require HTTPS or a literal
+loopback IP address. Use HTTPS for real credentials.
+The following example uses a local endpoint without a key.
+
+```json
+{
+  "version": 1,
+  "servers": [
+    {
+      "name": "lab",
+      "base_url": "http://127.0.0.1:8000",
+      "kind": "openai",
+      "contexts": {"small": 32768}
+    }
+  ]
+}
+```
+
+`base_url` is the API root. HGS strips a trailing `/v1` and rejects embedded
+credentials, queries and fragments. `kind` is `openai` or `anthropic`.
+Settings can change the name, address, kind and optional `key`. Listing a
+server reports whether a key is set. Changing its address or kind clears
+the saved key unless you provide a replacement. A server may also specify
+`contexts` with up to 500 model windows of 4,096 to 10,000,000 tokens each.
+
+```text
+hgs model-server list [--json]
+hgs model-server status SERVER [--json]
+hgs model-server up SERVER MODEL [--detach]
+hgs model-server up-result REQUEST_ID --json
+hgs model-server sessions SERVER --json
+hgs model-server down SERVER MODEL [--yes]
+hgs model-server logs SERVER [MODEL] [--lines N]
+hgs model-server variant SERVER MODEL VARIANT [--restart] [--yes] [--detach]
+hgs model-server save --json
+hgs model-server test --json
+```
+
+These commands read the current computer's configuration. By default a
+status check reads `GET /v1/models` with bearer authentication for OpenAI
+or `x-api-key` for Anthropic. HGS uses a direct HTTP client with platform
+certificate verification, no redirects and a 256 KiB response limit.
+Test API in Settings uses this path and does not change the configuration.
+
+`save --json` reads an owner request `{"by":"human","servers":[...]}` from
+stdin and atomically replaces the whole list. A row can include `was` with
+the old name to retain a key for the same endpoint. An explicit `"key":null`
+removes it. Settings includes the previous public list as `expected` and asks
+you to reload if that list changed. `test --json` reads one server from stdin.
+Only an exact saved server can test a control command or a catalog.
+
+### Optional controls
+
+Configure trusted commands in the private file or with an owner save. Settings
+displays the commands read-only. Each command is an array of arguments with
+a fixed executable. Keep secrets out of the arguments because the public
+server description includes them. For example, a server with a local
+management program can add the following fields.
+
+```json
+{
+  "status": ["serve", "status"],
+  "up": ["serve", "up", "{model}"],
+  "down": ["serve", "down", "{model}"],
+  "logs": ["serve", "logs", "{model}"],
+  "up_minutes": 30
+}
+```
+
+HGS substitutes `{server}` and `{model}` in arguments and invokes the program
+directly. A configured `ssh` alias runs the quoted arguments on the remote
+host with batch mode and closed stdin. SSH controls require a POSIX client.
+The inference API must still be reachable from the session computer.
+
+Status output may be JSON such as
+`{"models":[{"name":"small","state":"running"}],"memory":{"free":12,"total":64}}`
+or lines of the form `NAME: STATE` and `memory: FREE/TOTAL GB`. Models can
+include a `since` timestamp. The last separator preserves a tag such as
+`coder:q4`. Model names starting with a dash are refused.
+
+`up --detach` returns a request ID for its private background run. Query
+`up-result` for `running`, `ran` (including exit, timeout and output tail)
+or `refused`. The time limit defaults to 30 minutes and accepts 1 to 240.
+Logs show 200 lines by default and at most 2,000 within the output limit.
+`sessions` lists live sessions on this computer that use the server. Other
+computers may also depend on a shared server. `down` returns a confirmation
+request until you pass `--yes`.
+
+### Catalog servers
+
+Set `"protocol":"model-catalog/2"` and provide a `catalog` command or an
+`api` object with its own `base_url` and optional bearer `key`. The management
+API serves `GET /v1/catalog`. Settings retains these fields, and a management
+key follows only its unchanged management endpoint.
+
+Catalog status includes the services, their API model names, state, selected
+variant, context, memory, speeds and available actions. A manual `contexts`
+entry takes precedence over the catalog. HGS privately caches successful
+catalogs. If a refresh fails, status can return the cached rows with
+`"stale":true`, the earlier `fetched_at` and the error. The desktop disables
+controls and session creation for stale data. Controls check the live
+catalog for a managed service and the requested action.
+
+A `variant` command can also use `{variant}`. Choose a listed variant or
+`auto`. A running service needs `--restart` and a separate `--yes` because
+its sessions can be interrupted. Command-based restarts require both Down
+and Up. An error may leave the service stopped. The management API uses
+the corresponding start, stop, logs and engine endpoints.
+
+### Session preview
+
+To try native sessions, launch the desktop with `HGS_MODEL_SERVERS_PREVIEW=1`
+or set it for a new CLI session.
+
+```sh
+HGS_MODEL_SERVERS_PREVIEW=1 hgs codex DIRECTORY --new -n TAG --model-server lab --model small
+```
+
+The preview supports tracked Codex sessions with an OpenAI Responses API
+and Claude Code sessions with an Anthropic API. Use a direct folder in the
+desktop. Account overrides, extra native flags and forks are unavailable.
+A catalog can map a service to an API name for each agent. Its advertised
+gateway must match the configured root. A launch can use a cached catalog
+when live discovery fails. A dry run uses only local model configuration
+and cache data and requires a previous catalog read for a catalog server.
+
+HGS builds session-specific provider flags, reads the current key at agent
+spawn and supplies it to the native child through its environment. Treat
+the agent and programs it starts as trusted with this credential. Claude
+Code may receive a private settings file with model picker options. HGS
+leaves global agent settings unchanged. Resume refreshes the binding and
+refuses a missing server or changed root. Start a new session to change
+the endpoint.
+
 <a id="deepseek"></a>
 
 ## Official DeepSeek Harness

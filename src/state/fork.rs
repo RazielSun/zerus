@@ -34,6 +34,9 @@ fn unavailable(record: &Value, live_pane: bool) -> Option<&'static str> {
     if live_pane && string(record, "agent") == "kimi" {
         return Some("Pause or close this Kimi session before forking its saved context");
     }
+    if record.get("model_server").is_some() {
+        return Some("Start a new session from Model servers instead of forking this preview session");
+    }
     if record.get("claude_gateway").is_some() {
         return Some("Start a new OmniRoute test session from Settings");
     }
