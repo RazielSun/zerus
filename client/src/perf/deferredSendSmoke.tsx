@@ -154,11 +154,20 @@ async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void)
     delete document.documentElement.dataset.animateActivity;
     const resize = q(".cmp-resize"), grip = q(".cmp-grip");
     const hit = resize.getBoundingClientRect(), handle = grip.getBoundingClientRect(), bar = q(".cmp-status-row").getBoundingClientRect();
-    check(getComputedStyle(composer).borderTopWidth === "0px" && getComputedStyle(grip).opacity === "0"
-      && hit.width === 44 && handle.width === 26 && handle.height === 2 && hit.top === bar.top && hit.bottom === bar.bottom
-      && Math.abs(handle.top + handle.height / 2 - bar.top - bar.height / 2) < .5
-      && (width !== 880 || Math.abs(handle.left + handle.width / 2 - bar.left - bar.width / 2) < .5)
-      && getComputedStyle(resize).backgroundColor === "rgba(0, 0, 0, 0)", `thin grip centered in the status row at ${width}`);
+    const navigation = q(".cmp-activity-controls");
+    const group = navigation.getBoundingClientRect();
+    const controls = [...navigation.querySelectorAll("button")];
+    const positions = controls.map(b => b.getBoundingClientRect().x);
+    check(hit.left === bar.left && hit.right === bar.right && hit.height >= 8 && hit.bottom <= bar.top
+      && Math.abs(handle.left + handle.width / 2 - bar.left - bar.width / 2) < .5
+      && [hit.left + 4, hit.right - 4].every(x => document.elementFromPoint(x, hit.top + hit.height / 2) === resize),
+      `independent full-width resize target above status at ${width}`);
+    check(controls.length === 4 && controls[3].disabled && controls.every(button => {
+      const rect = button.getBoundingClientRect();
+      return rect.width >= 24 && rect.height >= 24 && rect.top >= hit.bottom;
+    }) && Math.abs(group.left + group.width / 2 - bar.left - bar.width / 2) < .5
+      && (statusBounds.right <= group.left || statusBounds.top >= group.bottom),
+      `four centered Activity controls clear of the status at ${width}`);
     const updateStatus = (status: string, caption: string) =>
       applyBatch({ ...emptyBatch(), upserts: [{ computer: "", key, row: { ...row, status, caption } }] });
     updateStatus("ready", "Ready");
@@ -174,7 +183,8 @@ async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void)
     const cache = q(".cmp-metrics .cache-chip"), context = q(".cmp-metrics > button");
     const metrics = q(".cmp-metrics").getBoundingClientRect();
     check(cache.textContent === "Cache ~46m" && context.textContent === "65% (165.2k/256k)" && cache !== context
-      && cache.getBoundingClientRect().right <= context.getBoundingClientRect().left && hit.right <= metrics.left, `full usage metrics clear the grip at ${width}`);
+      && cache.getBoundingClientRect().right <= context.getBoundingClientRect().left
+      && (group.right <= metrics.left || group.bottom <= metrics.top), `full usage metrics clear Activity controls at ${width}`);
     apply({ ...draft, rev: rev + 1, ordinary_send_block: "Checking the session…", can_send: false });
     await frame();
     check(!q(".cmp-draft-status") && send.title === "Checking the session…" && send.disabled
@@ -210,6 +220,8 @@ async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void)
       && q(".cmp-work-indicator") === indicatorNode && q(".cmp-metrics").getBoundingClientRect().x === metrics.x
       && composer.getBoundingClientRect().height === composerHeight && editor.getBoundingClientRect().top === field.top
       && send.getBoundingClientRect().top === button.top, `waiting status preserves geometry at ${width}`);
+    check(controls.every((b, i) => b.isConnected && b.getBoundingClientRect().x === positions[i]),
+      `Activity controls stay put across status and draft changes at ${width}`);
     notice.click();
     await frame();
     const details = q(".cmp-notice-pop");
@@ -249,15 +261,15 @@ async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void)
       root.style.width = `${width}px`;
       await frame();
       const bounds = q(".cmp-status-row").getBoundingClientRect();
-      const grip = q(".cmp-resize").getBoundingClientRect();
+      const navigation = q(".cmp-activity-controls").getBoundingClientRect();
       const buttons = [...root.querySelectorAll<HTMLButtonElement>(".cmp-metrics button.tchip")];
       check(buttons.length === 4 && !q('.composer [aria-label="Mark as read"]')
         && buttons[0].textContent === "Details" && buttons[1].getAttribute("aria-label") === "Usage 100%", `provider error and quota beside cache at ${width}`);
       for (const button of buttons) {
         const rect = button.getBoundingClientRect();
         check(rect.left >= bounds.left && rect.right <= bounds.right && rect.top >= bounds.top && rect.bottom <= bounds.bottom
-          && (rect.left >= grip.right || rect.top >= grip.bottom) && button.scrollWidth <= button.clientWidth,
-          `${button.textContent} fits clear of the grip at ${width}`);
+          && (rect.left >= navigation.right || rect.top >= navigation.bottom) && button.scrollWidth <= button.clientWidth,
+          `${button.textContent} fits clear of Activity controls at ${width}`);
       }
       const recovery = q<HTMLButtonElement>('.cmp-metrics button[aria-label^="Provider error"]');
       recovery?.click();
