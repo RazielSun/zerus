@@ -37,6 +37,7 @@ pub enum Status {
 
 /// The identities witnessed in a direct Claude terminal receipt.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ClaudeNativeInput {
     pub uuid: String,
     pub prompt_id: String,

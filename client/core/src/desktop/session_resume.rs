@@ -731,6 +731,7 @@ impl Receipt {
                 o.request_id == self.binding.send_request_id
                     && o.status == deferred_send::SUBMITTED
                     && Some(&o.input_sha256) == self.bound_sha256.as_ref()
+                    && o.valid_attribution(&self.binding.session, &self.binding.conversation_id)
             })
             // The send may start only after a recorded resume: without the
             // resume's own receipt there is no resumed run to bind.
