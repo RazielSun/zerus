@@ -69,9 +69,13 @@ Replica (including `test-without-team`), the parallel `client-core` format/lint/
 job and latest-agent steps call the same scripts as GitHub. The runner substitutes
 only the resolved source commit in that native step; unknown workflow expressions remain not run.
 
-The root Cargo target in a Linux job is a real mounted directory. The CLI
-checkout omits nested target symlinks so its native test receipt sees the
-original clean tree. A private PID namespace can still change process ancestry
+On Linux the namespace mounts the Cargo cache at the root target directory.
+The Arch package builder creates a second source tree inside its container.
+There the Cargo wrapper keeps the target directory real and links only the
+debug and release profiles to the cache. Both arrangements let tests open
+their fixture directories without following links. Only the mobile jobs need
+a package-relative cache link. Historical source fixtures stay unchanged.
+A private PID namespace can still change process ancestry
 and ownership as observed by the program. For failures at that boundary, keep
 the failing report and check the same binary in an isolated VM with its own
 kernel, a disk-backed temporary filesystem and the same fixture tools. Never

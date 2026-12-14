@@ -21,16 +21,27 @@ class Container:
     def docker(self, *args):
         return subprocess.check_output(["docker", *args], env=self.env, text=True, timeout=300).strip()
 
-    def start(self, subnet=None):
-        wrapper = self.metadata / "cargo"
-        wrapper.write_text('''#!/bin/bash
+    @staticmethod
+    def cargo_wrapper():
+        # makepkg extracts a separate tree after the container starts. Keep
+        # target itself real for fixtures that pin their full directory path.
+        return '''#!/bin/bash
 set -euo pipefail
 selected="${CARGO_TARGET_DIR:-$PWD/target}"
 case "$selected" in /mnt/workspace/*/target|/mnt/workspace/target) ;; *) echo 'Cargo target escaped the private checkout' >&2; exit 2 ;; esac
-if [ ! -e "$selected" ] && [ ! -L "$selected" ]; then ln -s /mnt/build "$selected"; fi
-if [ "$(readlink "$selected")" != /mnt/build ]; then echo 'Unrecognized local target' >&2; exit 2; fi
+if [ "$(realpath -m "$selected")" != "$selected" ]; then echo 'Unrecognized local target' >&2; exit 2; fi
+if [ ! -d "$selected" ]; then mkdir "$selected"; fi
+for profile in debug release; do
+    link="$selected/$profile"
+    if [ ! -L "$link" ]; then ln -sT "/mnt/build/$profile" "$link"; fi
+    if [ "$(readlink "$link")" != "/mnt/build/$profile" ]; then echo 'Unrecognized Cargo profile' >&2; exit 2; fi
+done
 exec env CARGO_TARGET_DIR=/mnt/build /usr/bin/cargo "$@"
-''')
+'''
+
+    def start(self, subnet=None):
+        wrapper = self.metadata / "cargo"
+        wrapper.write_text(self.cargo_wrapper())
         wrapper.chmod(0o755)
         objects = Path(self.runner.workspace / ".git/objects/info/alternates").read_text().strip()
         options = ["--subnet", subnet] if subnet else []
