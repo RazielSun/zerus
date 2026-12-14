@@ -25,6 +25,7 @@ it("translates the retained draft, dialog and unrecognized-queue reasons with th
   for (const reason of [
     "Codex is waiting for your sandbox setup choice. Choose an option in Activity or Terminal before sending a message.",
     "terminal has a draft, dialog, or unrecognized prompt; open Terminal and return to an empty agent prompt",
+    "the terminal kept redrawing while its prompt was read; nothing was submitted",
     "agent busy: terminal queue prompt is unrecognized or contains a draft; wait for the agent or open Terminal; nothing was submitted",
     "Claude is waiting for tool or safety approval. Review the request in Activity or Terminal before sending a message.",
   ]) {

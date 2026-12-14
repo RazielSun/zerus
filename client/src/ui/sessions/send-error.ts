@@ -30,6 +30,7 @@ const NATIVE_REFUSALS = [
   trNoop("Codex is waiting for your sandbox setup choice. Choose an option in Activity or Terminal before sending a message."),
   NO_COLOR_SEND,
   trNoop("terminal has a draft, dialog, or unrecognized prompt; open Terminal and return to an empty agent prompt"),
+  trNoop("the terminal kept redrawing while its prompt was read; nothing was submitted"),
   trNoop("agent busy: terminal queue prompt is unrecognized or contains a draft; wait for the agent or open Terminal; nothing was submitted"),
   trNoop("Claude is waiting for tool or safety approval. Review the request in Activity or Terminal before sending a message."),
   trNoop("Claude is waiting for a conversation resume choice. Choose an option in Activity or Terminal before sending a message."),

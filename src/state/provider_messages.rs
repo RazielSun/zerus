@@ -388,6 +388,8 @@ fn claude_thinking(event: &Value) -> Option<Value> {
         || event["message"]["role"] != "assistant"
         || event["isMeta"] == true
         || event["isSidechain"] == true
+        || event["isCompactSummary"] == true
+        || matches!(string(&event["origin"], "kind"), "task-notification" | "peer")
     {
         return None;
     }
@@ -398,17 +400,15 @@ fn claude_thinking(event: &Value) -> Option<Value> {
         .filter_map(|part| part["thinking"].as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    if text.trim().is_empty() {
+    let detail = journal::clipped(&Value::String(text), 32_000);
+    if detail.trim().is_empty() {
         return None;
     }
     let mut message = json!({"type":"AgentThinking","source":"claude_transcript",
         "at":search::timestamp(&event["timestamp"]),
         "message_id":format!("{}:thinking",string(event,"uuid")),"agent_id":"",
-        "detail":journal::clipped(&json!(text),32_000)});
-    // With `thinkingDisplay: "updates"` Claude Code shows these
-    // blocks in the terminal as the agent's own lines (`· summary`), and the
-    // model may answer a mid-turn question there. Activity shows them as the
-    // agent's text; they stay thinking events, so they are never replies.
+        "detail":detail});
+    // Expose only the native display hint. Progress never creates a reply.
     if event["thinkingDisplay"] == "updates" {
         message["display"] = json!("updates");
     }
@@ -576,12 +576,20 @@ mod tests {
         assert_eq!(messages[0]["display"], "updates");
         assert_eq!(messages[1]["type"], "AgentMessage");
         assert!(messages[1].get("display").is_none());
-        fs::write(&path, claude.to_string() + "\n" + &other.to_string() + "\n").unwrap();
-        for flag in ["isMeta", "isSidechain"] {
-            let mut hidden = claude.clone();
+        assert_eq!(messages[0]["detail"], "Read all 24 pages.");
+        assert_eq!(messages[0]["message_id"], "msg-one:thinking");
+        for flag in ["isMeta", "isSidechain", "isCompactSummary"] {
+            let mut hidden = shown.clone();
             hidden[flag] = json!(true);
             assert!(claude_thinking(&hidden).is_none());
         }
+        for kind in ["task-notification", "peer"] {
+            let mut hidden = shown.clone();
+            hidden["origin"] = json!({"kind":kind});
+            assert!(claude_thinking(&hidden).is_none());
+        }
+        shown["message"]["content"][1]["thinking"] = json!(" \n\x1b[0m");
+        assert!(claude_thinking(&shown).is_none());
     }
 
     fn append(path: &Path, text: &str) {

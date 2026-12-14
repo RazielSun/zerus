@@ -6010,6 +6010,7 @@
   "the selected member": "выбранный участник",
   "the team lead": "лид команды",
   "the team takes tasks as they come": "команда берёт задачи по мере поступления",
+  "the terminal kept redrawing while its prompt was read; nothing was submitted": "Терминал продолжал перерисовываться во время проверки поля ввода. Ничего не отправлено.",
   "these models": "этих моделях",
   "this box": "этот компьютер",
   "this computer": "этот компьютер",

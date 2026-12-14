@@ -97,7 +97,8 @@ const DETAIL_EVENTS = new Set([
 ]);
 
 /** Claude's thinking that its terminal shows as the agent's own update (`thinkingDisplay: "updates"`). */
-export const isThinkingUpdate = (e: ActivityEvent) => e.type === "AgentThinking" && e.display === "updates";
+const isThinkingUpdate = (e: ActivityEvent) => e.type === "AgentThinking"
+  && e.source === "claude_transcript" && e.display === "updates" && !childEvent(e) && !!e.detail?.trim();
 
 export const isDetailedActivityEvent = (e: ActivityEvent) =>
   (DETAIL_EVENTS.has(e.type ?? "") && !isThinkingUpdate(e)) || (e.type === "Stop" && !messageRole(e))
@@ -679,7 +680,36 @@ const CLAUDE_TURN_BOUNDARIES = new Set([
 const ordinaryTurn = (e: ActivityEvent) =>
   !e.inherited_from && !e.origin && (!e.turn_origin || e.turn_origin === "user");
 const completeBody = (e: ActivityEvent) =>
-  !!e.detail?.trim() && !e.detail.endsWith("…") && e.message_text_truncated !== true;
+  !!e.detail?.trim() && !e.detail.trimEnd().endsWith("…") && e.message_text_truncated !== true;
+
+// Only suppress progress, never a reply. The two blocks can share a native
+// row, or the final answer can arrive separately as a journal Stop. In the
+// latter case require adjacent, complete copies in one visible ordinary turn.
+function updateRepeatedByReply(update: ActivityEvent, next: ActivityEvent | undefined, prompt?: ActivityEvent): boolean {
+  if (!next || childEvent(next) || !ordinaryTurn(update) || !ordinaryTurn(next)
+    || !completeBody(update) || !completeBody(next) || update.detail?.trim() !== next.detail?.trim()
+    || (next.message_phase !== undefined && next.message_phase !== "final" && next.message_phase !== "final_answer")
+    || (update.run_id && next.run_id && update.run_id !== next.run_id)
+    || (update.conversation_id && next.conversation_id && update.conversation_id !== next.conversation_id)) return false;
+  if (next.type === "AgentMessage" && next.source === "claude_transcript") {
+    if (next.message_id && update.message_id === next.message_id + ":thinking") return true;
+  } else if (next.type !== "Stop" || !next.run_id || (next.source && next.source !== "claude_transcript")) return false;
+  if (typeof prompt?.run_id !== "string" || !prompt.run_id || (next.run_id !== undefined && prompt.run_id !== next.run_id)
+    || (update.run_id !== undefined && prompt.run_id !== update.run_id)) return false;
+  const start = eventAt(prompt), at = eventAt(update), end = eventAt(next);
+  return start > 0 && start < at && at <= end && end - at <= DELAYED_CLAUDE_STOP_SECONDS;
+}
+
+// Check raw turn boundaries before the view hides or groups tool events.
+function withoutRepeatedUpdates(events: readonly ActivityEvent[]): readonly ActivityEvent[] {
+  if (!events.some(isThinkingUpdate)) return events;
+  let prompt: ActivityEvent | undefined;
+  return events.filter((event, index) => {
+    if (event.type === "UserPromptSubmit") prompt = !childEvent(event) && ordinaryTurn(event) ? event : undefined;
+    else if (event.type === "Stop" || event.type === "LocalMessage" || CLAUDE_TURN_BOUNDARIES.has(event.type ?? "")) prompt = undefined;
+    return !isThinkingUpdate(event) || !updateRepeatedByReply(event, events[index + 1], prompt);
+  });
+}
 
 // A Claude Stop is timed on journal arrival. Allow a brief delay only with a
 // visible same-run prompt and a unique, complete final reply in that turn.
@@ -886,6 +916,7 @@ function pingStop(events: readonly ActivityEvent[], from: number): number {
 /** Journal identity stays intact in the store; only rendered rows adopt a send's key. */
 function transcriptItems(events: readonly ActivityEvent[], summary?: Record<string, unknown>, context = false, detailed = true): TranscriptItem[] {
   const items: TranscriptItem[] = context ? recordedContext(summary) : [];
+  events = withoutRepeatedUpdates(events);
   // A fork's history from its sources (zerus-b4qk): each source's rows under
   // its own label, then a marker where this session's own activity begins.
   let source: string | undefined, marked = 0;
@@ -945,8 +976,9 @@ function transcriptItems(events: readonly ActivityEvent[], summary?: Record<stri
       i++; continue;
     }
     if (e.type === "AgentThinking") {
-      // The terminal shows an update as the agent's text; Activity does too.
-      if ((e.detail ?? "").trim()) items.push(isThinkingUpdate(e) ? { id, kind: "agent", at, body: e.detail!.trim() } : { id, kind: "thinking", at, body: e.detail });
+      if (isThinkingUpdate(e)) {
+        items.push({ id, kind: "agent", at, label: tr("Progress"), body: e.detail?.trim() });
+      } else if (e.detail?.trim()) items.push({ id, kind: "thinking", at, body: e.detail });
       i++; continue;
     }
     if (role === "notice") {
