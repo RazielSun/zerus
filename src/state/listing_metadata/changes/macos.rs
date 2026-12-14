@@ -55,8 +55,7 @@ struct StreamContext {
 }
 
 #[link(name = "CoreServices", kind = "framework")]
-#[link(name = "CoreFoundation", kind = "framework")]
-#[allow(non_snake_case, non_upper_case_globals)]
+#[allow(non_snake_case)]
 unsafe extern "C" {
     fn FSEventStreamCreate(
         allocator: *const c_void,
@@ -81,6 +80,11 @@ unsafe extern "C" {
     fn FSEventStreamStop(stream: *mut c_void);
     fn FSEventStreamInvalidate(stream: *mut c_void);
     fn FSEventStreamRelease(stream: *mut c_void);
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+#[allow(non_snake_case, non_upper_case_globals)]
+unsafe extern "C" {
     fn CFStringCreateWithCString(
         allocator: *const c_void,
         value: *const c_char,
@@ -94,6 +98,9 @@ unsafe extern "C" {
     fn CFArrayAppendValue(array: *mut c_void, value: *const c_void);
     fn CFRelease(value: *const c_void);
     static kCFTypeArrayCallBacks: c_void;
+}
+
+unsafe extern "C" {
     fn dispatch_queue_create(label: *const c_char, attributes: *mut c_void) -> *mut c_void;
     fn dispatch_sync_f(queue: *mut c_void, context: *mut c_void, work: extern "C" fn(*mut c_void));
     fn dispatch_release(object: *mut c_void);
