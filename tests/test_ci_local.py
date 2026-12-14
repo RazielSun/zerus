@@ -59,6 +59,11 @@ class WorkflowBodies(unittest.TestCase):
 
     def test_critical_crate_and_native_checks_use_the_workflows_shared_scripts(self):
         workflow = CI.load_workflow((ROOT / '.github/workflows/checks.yml').read_bytes())
+        plan = CI.plan(workflow, (ROOT / 'scripts/ci/cli.sh').read_text(), selected={'cli'}, online=True,
+                       source_commit='a' * 40)
+        cli, = [job for job in plan if job['id'] == 'cli']
+        self.assertEqual([row.get('body') for row in cli['steps'] if 'Codex, Claude Code' in row['name']],
+                         ["bash scripts/ci/native-compatibility.sh '" + 'a' * 40 + "'"])
         expected = {
             'Replica crates (format, lints, tests, golden vectors, the mobile binding surface)':
                 'bash scripts/ci/replica.sh',

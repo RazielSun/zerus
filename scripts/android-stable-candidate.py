@@ -84,7 +84,7 @@ def reviewed_gates(names):
     return matches[0]
 
 
-def validate_ci(run, workflow, jobs, request, gates, *, parallel_cli=False):
+def validate_ci(run, workflow, jobs, request, gates, *, release_checks=()):
     require(type(run.get('id')) is int and run['id'] == request['ci_run_id'], 'Wrong qualification run.')
     callers = {'.github/workflows/ci.yml': ('push', 'Trusted main checks'),
                '.github/workflows/nightly.yml': (('schedule', 'workflow_dispatch'), 'verify'),
@@ -120,8 +120,8 @@ def validate_ci(run, workflow, jobs, request, gates, *, parallel_cli=False):
              'Arch package',
              'Windows client, desktop and portable zip', 'Windows real agents through the session host',
              'Suite results']
-    if parallel_cli and run['path'] == '.github/workflows/release.yml':
-        names.extend(('CLI Rust tests (ubuntu-24.04)', 'CLI Rust tests (macos-15)'))
+    if run['path'] == '.github/workflows/release.yml':
+        names.extend(release_checks)
     required = [prefix + ' / ' + name for name in names]
     if run['path'] == '.github/workflows/ci.yml':
         required.append('CI gate')
@@ -152,7 +152,7 @@ def json_api(endpoint, end):
 
 
 def main_ci(request, end, source_policy):
-    gates, parallel_cli = source_policy
+    gates, release_checks = source_policy
     run = json_api('actions/runs/' + str(request['ci_run_id']), end)
     require(run.get('path') in ('.github/workflows/ci.yml', '.github/workflows/nightly.yml',
                                 '.github/workflows/release.yml'), 'Wrong full qualification workflow.')
@@ -170,7 +170,7 @@ def main_ci(request, end, source_policy):
         jobs += data['jobs']
         if len(jobs) >= data['total_count']:
             require(len(jobs) == data['total_count'], 'Main CI job inventory changed.')
-            return validate_ci(run, workflow, jobs, request, gates, parallel_cli=parallel_cli)
+            return validate_ci(run, workflow, jobs, request, gates, release_checks=release_checks)
         require(len(data['jobs']) == 100, 'Incomplete main CI job inventory.')
     raise ValueError('Main CI inventory exceeded bounds.')
 
@@ -195,6 +195,16 @@ def run_root(env, request):
     parent = Path(env['RUNNER_TEMP'])
     require(parent.is_absolute() and parent.is_dir() and not parent.is_symlink(), 'Canonical runner temporary root required.')
     return parent / f"zerus-stable-android-{request['run_id']}-{request['run_attempt']}"
+
+
+def release_cli_checks(checks):
+    # The first split kept native contracts in the original Linux CLI job.
+    units = ('CLI Rust tests (ubuntu-24.04)', 'CLI Rust tests (macos-15)')
+    if '  cli-parallel:' in checks.splitlines():
+        return (*units, 'CLI native contracts (ubuntu-24.04)')
+    if '  cli-units:' in checks.splitlines():
+        return units
+    return ()
 
 
 def source_check(request):
@@ -223,7 +233,7 @@ def source_check(request):
     # Historical candidates ran these suites inline. Bind the required layout
     # to the selected source, never to the jobs returned by a partial rerun.
     return (reviewed_gates(re.findall(r'^    name: (.+)$', checks, re.M)),
-            '  cli-units:' in checks.splitlines())
+            release_cli_checks(checks))
 
 
 def qualify(env):

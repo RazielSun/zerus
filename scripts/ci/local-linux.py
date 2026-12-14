@@ -173,6 +173,9 @@ def plan(workflow, cli, selected=None, online=False, source_commit=None):
             if key == "cli" and original_body == "bash scripts/ci/cli.sh all ${{ inputs.parallel_cli_tests && 'separate' || 'inline' }}":
                 original_body = "bash scripts/ci/cli.sh"
                 step = dict(step, run=original_body)
+            if (key == "cli" and original_body == "bash scripts/ci/native-compatibility.sh '${{ needs.source.outputs.commit }}'"
+                    and step.get("if") == "${{ !inputs.parallel_cli_tests }}"):
+                step = {**step, "if": ""}
             if source_commit is not None and isinstance(original_body, str):
                 rendered = original_body.replace('${{ needs.source.outputs.commit }}', source_commit)
                 step = dict(step, run=rendered)
