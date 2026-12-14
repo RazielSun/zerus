@@ -176,8 +176,9 @@ hides the Clear session icon and offers
 place. **Restore session** follows the computer's restore decision, as batch
 Restore does; a computer that reports no actions keeps the earlier rule.
 
-Google Antigravity integration has been retired. Existing Zerus sessions and
-archives remain available for reading their saved Activity and identifiers.
+The old Google Antigravity ACP integration has been retired. Its sessions and
+archives remain readable, including saved Activity and identifiers.
+New terminal sessions use the [Antigravity preview](#google-antigravity-preview).
 Zerus leaves existing account files and running programs in place, and retained
 session and archive records still protect their working folders.
 
@@ -8827,6 +8828,44 @@ contract verification; updates never restart live hosts or agents automatically.
 `python3 tests/test_dsh_native.py -v` exercises the official engine with a local
 keyless model, covering history, lifecycle, questions, settings, fork, search,
 schedules and browser login.
+
+<a id="antigravity"></a>
+
+## Google Antigravity (preview)
+
+Google Antigravity CLI (`agy`) integration is a per-computer preview that is off by
+default. Enable **Google Antigravity (preview)** in **Settings → Antigravity**, or
+run `hgs preview agy on` (`off` / `status` also supported) from a terminal outside any
+agent session. The marker is stored at `<state>/agy/preview`. Turning the preview off
+keeps already-live `agy` sessions running while hiding Antigravity launch and account
+controls and refusing new launches, resumes and restores; existing archives remain
+readable. Legacy ACP records (`backend == "agy"`) remain read-only.
+
+The single native account (`native-agy`) inspects quota via `agy usage --json` (Gemini
+and Claude/GPT 5h and 7d windows), loads available models and efforts via `agy models`,
+reads `bypass` (`--dangerously-skip-permissions`) or `provider`
+(`~/.gemini/antigravity-cli/settings.json`) permission modes, and signs in through an
+interactive terminal (`hgs account login native-agy`).
+
+Sessions run `agy` inside the standard PTY supervisor (`conpty` on Windows, `tmux` on
+Unix). Hook tracking installs under `"zerus-session-tracking"` in
+`~/.gemini/config/hooks.json`, while live context-window capacity and turn state flow
+through a session-only `--settings` `statusLine` file and `transcript.jsonl`.
+Zerus keeps any existing custom status line in place. In this case status line
+telemetry may be unavailable. The default permission policy follows the native
+agent unless you explicitly select bypass in the account settings. Interactive
+Activity cards handle folder trust (`agy_trust`) and tool approval
+(`agy_tool_approval`), and surface a read-only notice for first-run theme onboarding
+(`agy_onboarding`).
+
+Supported controls cover Terminal attach, Activity send, Pause/Resume (`--resume`),
+Archive/Restore, Interrupt (`Escape`), Clear/Compact context and resume-time model and
+effort changes (**Save for resume**, applied via `--model` and `--effort`). Current
+limits:
+
+- Live in-TUI `/model` and `/effort` pickers are not driven automatically because `agy 1.5.25` overwrites `~/.gemini/antigravity-cli/settings.json` with no session-only option.
+- CLI session fork is unavailable because `agy 1.5.25` offers no non-interactive fork flag.
+- Mobile connector/relay allowlists, Agent Teams member support and mid-turn busy-queue sending (`--when-native-accepts`) are not yet implemented.
 
 ## Automatic recovery
 
