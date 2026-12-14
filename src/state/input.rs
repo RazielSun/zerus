@@ -2181,7 +2181,15 @@ fn codex_blank_draft(record: &Value, screen: &str, cursor_y: usize) -> Option<St
 /// A zero-width caret marker at the end of the line is not part of the text.
 pub(super) fn qwen_draft(screen: &str, cursor_y: usize) -> Option<String> {
     let rows: Vec<String> = screen.lines()
-        .map(|row| styled_row(row).iter().map(|(ch, _)| ch).collect())
+        .map(|row| {
+            let mut cells = styled_cells(row, &mut TerminalStyle::default());
+            // The decorated space is the caret, including when the cursor
+            // sits on an earlier line. Preserve actual intermediate spaces.
+            if matches!(cells.last(), Some((' ', style)) if style.underline || style.inverse) {
+                cells.pop();
+            }
+            cells.into_iter().map(|(ch, _)| ch).collect()
+        })
         .collect();
     if cursor_y >= rows.len() { return None; }
     let top = (0..cursor_y).rev().find(|&index| qwen_margin(&rows[index]).is_some())?;
