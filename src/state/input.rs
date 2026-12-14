@@ -855,7 +855,7 @@ fn checked_bound_record_gate(
         return Err(Gate::Waiting { reason: "Kimi is waiting for folder trust approval. Choose an option in Activity or Terminal before sending a message.".into(), dialog: Some(Dialog::KimiTrust) });
     }
     if agy_onboarding::current(&record).is_some() {
-        return Err(Gate::Waiting { reason: "Antigravity is waiting for one-time color scheme setup in Terminal before sending a message.".into(), dialog: None });
+        return Err(Gate::Waiting { reason: "Finish Antigravity setup in Terminal before sending a message.".into(), dialog: None });
     }
     if agy_trust::current(&record).is_some() {
         return Err(Gate::Waiting { reason: "Antigravity is waiting for folder trust approval. Choose an option in Activity or Terminal before sending a message.".into(), dialog: Some(Dialog::AgyTrust) });

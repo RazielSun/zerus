@@ -1109,7 +1109,7 @@ pub(super) fn terminal_chooser(record: &Value) -> Option<(Value, &'static str, &
         (codex_goal_resume::current, "input", "Codex is waiting for your paused goal choice"),
         (kimi_trust::current, "approval", "Kimi is waiting for folder trust approval"),
         (kimi_cache_hint::current, "input", "Kimi is waiting for your context choice"),
-        (agy_onboarding::current, "input", "Antigravity is waiting for one-time color scheme setup in Terminal"),
+        (agy_onboarding::current, "input", "Antigravity is waiting for you to finish setup in Terminal"),
         (agy_trust::current, "approval", "Antigravity is waiting for folder trust approval"),
         (agy_approval::current, "approval", "Antigravity is waiting for your tool approval"),
     ];

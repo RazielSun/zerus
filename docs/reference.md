@@ -9110,8 +9110,10 @@ Zerus keeps any existing custom status line in place. In this case status line
 telemetry may be unavailable. The default permission policy follows the native
 agent unless you explicitly select bypass in the account settings. Interactive
 Activity cards handle folder trust (`agy_trust`) and tool approval
-(`agy_tool_approval`), and surface a read-only notice for first-run theme onboarding
-(`agy_onboarding`).
+(`agy_tool_approval`). The first-run color scheme picker and the sign-in
+method picker each have a distinct read-only notice (`agy_onboarding`).
+Complete the displayed step in Terminal. Zerus never selects a sign-in
+method or sends a message into either picker.
 
 Supported controls cover Terminal attach, Activity send, Pause/Resume (`--resume`),
 Archive/Restore, Interrupt (`Escape`), Clear/Compact context and resume-time model and

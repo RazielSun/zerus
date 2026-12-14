@@ -82,6 +82,7 @@ def exercise(root, hgs, version):
         if started.returncode:
             raise RuntimeError("Could not start Antigravity: " + started.stderr[:300])
         name = "agy/project/theme"
+        observed = None
         for width, height in ((96, 32), (140, 50)):
             run(tmux, "-S", socket, "resize-window", "-t", f"={name}:", "-x", str(width), "-y", str(height))
             deadline = time.monotonic() + 25
@@ -89,13 +90,32 @@ def exercise(root, hgs, version):
                 view = json.loads(run(hgs, "inspect", name).stdout)
                 cards = view.get("pending_questions", [])
                 if len(cards) == 1 and cards[0].get("source") == "agy_onboarding":
-                    if (cards[0].get("can_answer") is not False
-                            or not view.get("run_id") or cards[0]["run_id"] != view["run_id"]):
+                    card = cards[0]
+                    item, = card["questions"]
+                    if (card.get("can_answer") is not False or card.get("answer_transport") != ""
+                            or item.get("options") != [] or item.get("allow_other") is not False
+                            or not view.get("run_id") or card["run_id"] != view["run_id"]):
                         raise RuntimeError("Unexpected Antigravity onboarding action or identity")
+                    screen = run(tmux, "-S", socket, "capture-pane", "-p", "-t", f"={name}:").stdout
+                    if "Choose your color scheme:" in screen:
+                        step, title = "theme", "Antigravity setup"
+                    elif all(token in screen for token in ("Select login method:", "1. Continue with Google",
+                                                           "2. Use enterprise SSO")):
+                        step, title = "sign_in", "Antigravity sign-in"
+                    else:
+                        # The resize can repaint between inspect and capture.
+                        # Require both to agree within the same original deadline.
+                        time.sleep(0.25)
+                        continue
+                    identity = (step, view["run_id"], card["question_id"])
+                    if item["header"] != title or not identity[2] or (observed and observed != identity):
+                        raise RuntimeError("Antigravity onboarding card differs from the native screen or prior size")
+                    observed = identity
                     break
                 time.sleep(0.25)
             else:
-                raise RuntimeError(f"No onboarding card at {width}x{height}")
+                raise RuntimeError(f"No Antigravity {version} onboarding card at {width}x{height}")
+        return observed[0]
     finally:
         if socket.exists():
             run(tmux, "-S", socket, "kill-server", check=False)
@@ -109,10 +129,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="agy-", dir="/tmp") as tmp:
         root = Path(tmp)
         release = install(root)
-        exercise(root, args.hgs.resolve(strict=True), release["version"])
+        release["first_run"] = exercise(root, args.hgs.resolve(strict=True), release["version"])
         args.output.parent.mkdir(exist_ok=True, parents=True)
         args.output.write_text(json.dumps(release, indent=2) + "\n")
-        print(f"Antigravity {release['version']} preview gate and first-run onboarding passed")
+        print(f"Antigravity {release['version']} preview gate and first-run {release['first_run']} passed")
 
 
 if __name__ == "__main__":

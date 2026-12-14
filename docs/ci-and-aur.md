@@ -495,9 +495,11 @@ jobs and the platform package jobs for new desktop source qualification.
 The Linux CLI job also runs the latest Antigravity, Qwen Code and Hermes
 Agent in isolated homes without user credentials. `scripts/ci/agy-native.py`
 verifies Google's release SHA-512 before extracting the binary. It checks the
-disabled preview and the read-only first-run Activity card at two window sizes
-without answering it. `scripts/ci/qwen-hermes.py` resolves the official releases
-and exercises native terminals with private tmux sockets. Both scripts accept
+disabled preview and compares the read-only first-run Activity card with
+the actual theme or sign-in picker at two window sizes. It records the
+observed step without answering either picker. `scripts/ci/qwen-hermes.py`
+resolves the official releases and exercises native terminals with private
+tmux sockets. Both scripts accept
 `--hgs` and `--output` to select the built CLI and release receipt. Missing
 releases and integrity failures fail the job.
 
