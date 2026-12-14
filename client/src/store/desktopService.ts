@@ -5,6 +5,13 @@ import { tr } from "../i18n";
 
 const LOCAL_CATALOG_NOTICE_MS = 15_000;
 
+// The service worker can be ready while the native client still holds the
+// frozen queue. Match the native read gate, including a transfer awaiting Retry.
+function pendingReadTransfer(state: DesktopService | undefined) {
+  const transfer = state?.pending_read_import;
+  return transfer?.required && !transfer.complete ? transfer : undefined;
+}
+
 /** Presence of this projection is the startup mode. It never grants writer authority. */
 export function createDesktopService() {
   const [state, setState] = createSignal<DesktopService>();
@@ -43,7 +50,11 @@ export function createDesktopService() {
       notifyLocalReadReady(next);
     },
     enabled: () => state() !== undefined,
-    ready: (component: string) => !!state()?.connected && state()?.background[component]?.ready === true,
+    ready: (component: string) => {
+      const current = state();
+      return !!current?.connected && current.background[component]?.ready === true
+        && (component !== "reads" || !pendingReadTransfer(current));
+    },
     /** One bounded presentation reload after the actual native model is ready. */
     onLocalReadReady: (listener: () => void) => { localReadReady = listener; notifyLocalReadReady(state()); },
   };
@@ -53,8 +64,8 @@ export const retryDesktopService = () => invoke<void>("desktop_service_retry");
 export const checkDesktopServiceStatus = (epoch: string) => invoke<void>("desktop_service_check_status", { epoch });
 
 export function pendingReadNotice(state: DesktopService | undefined): string {
-  const transfer = state?.pending_read_import;
-  if (!transfer?.required || transfer.complete) return "";
+  const transfer = pendingReadTransfer(state);
+  if (!transfer) return "";
   return transfer.running
     ? tr("Transferring saved read marks. Marking sessions as read is paused.")
     : tr("Saved read marks could not be transferred. Marking sessions as read is paused. Retry to continue.");

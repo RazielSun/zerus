@@ -45,8 +45,8 @@ export function AboutSection() {
   return (
     <>
       <SectionHead title={trNoop("About")} />
-      <p class="selectable">{zerus()}</p>
-      <p class="selectable">{cli()}</p>
+      <p>{zerus()}</p>
+      <p>{cli()}</p>
       <LoginEntrySetting />
       <DesktopServiceStatus counts />
       <ServiceModeReview />

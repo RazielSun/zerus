@@ -162,7 +162,7 @@ export function VoiceSection() {
             <button type="button" class="btn" disabled={!v()?.can_check} onClick={() => void input("check")}>{tr("Check operation status")}</button>
           </Show>
         </div>
-        <Show when={documentationFailure()}>{(failure) => <Lines class="selectable dlg-error" text={failure()} />}</Show>
+        <Show when={documentationFailure()}>{(failure) => <Lines class="dlg-error" text={failure()} />}</Show>
       </Group>
       <Group title={trNoop("This device")}>
         <Show when={media()}>
@@ -312,7 +312,7 @@ function ProviderEditor(props: { editor: EditorView }) {
             {documentationLabel()}<Icon name="external-link" size={12} />
           </button>
         </div>
-        <Show when={documentationFailure()}>{(failure) => <Lines class="selectable dlg-error" text={failure()} />}</Show>
+        <Show when={documentationFailure()}>{(failure) => <Lines class="dlg-error" text={failure()} />}</Show>
         <Show when={editor().status}>{(status) => <p class="voice-editor-status">{status()}</p>}</Show>
         <Show when={editor().check_visible}>
           <button type="button" class="btn" disabled={!editor().check_enabled} onClick={() => void input("check")}>{tr("Check operation status")}</button>

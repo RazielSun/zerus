@@ -30,7 +30,7 @@
   .tasks-excerpt { color: var(--z-color-muted); font-size: var(--fs-sm); }
   .tasks-navigation { display: flex; align-items: center; gap: 8px; padding-top: 10px; }
   .tasks-empty { color: var(--z-color-muted); padding: 30px 16px; text-align: center; }
-  .tasks-detail { overflow: auto; min-width: 0; border-left: 1px solid var(--z-color-divider); padding: 0 14px; user-select: text; }
+  .tasks-detail { overflow: auto; min-width: 0; border-left: 1px solid var(--z-color-divider); padding: 0 14px; }
   .tasks-detail h2 { font-size: var(--fs-lg); margin: 16px 0 10px; }
   .tasks-detail h3 { font-size: var(--fs-sm); color: var(--z-color-muted); margin: 20px 0 10px; }
   .tasks-document { line-height: 1.6; overflow-wrap: anywhere; white-space: pre-wrap; }
@@ -204,7 +204,7 @@
   .tk-panel .tasks-navigation { flex-wrap: wrap; font-size: var(--fs-xs); }
   .tv { height: 100%; display: flex; flex-direction: column; min-height: 0; }
   .tv .tasks-detail-head, .tv > h2, .tv > p, .tv .tasks-detail-tabs { margin: 0; padding: 8px 16px; }
-  .tv-scroll { overflow: auto; min-height: 0; flex: 1; padding: 12px 16px; user-select: text; }
+  .tv-scroll { overflow: auto; min-height: 0; flex: 1; padding: 12px 16px; }
 }
 @media (prefers-reduced-motion: reduce) { .tk-panel *, .tk-card, .tk-glyph::after { animation: none !important; transition: none !important; } }
 

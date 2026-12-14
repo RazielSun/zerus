@@ -1,7 +1,6 @@
 /* Machines, Accounts and their status rows, copied from design/webui/src/styles/settings.css (the approved mockup): lines 3-5, 57, 60-61, 76-82, 223-297 and 344-374. Skin tokens only. */
 @import "./account-editor.css";
 @layer components {
-  .selectable { user-select: text; }
   .nowrap { white-space: nowrap; }
   .set-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0; }
   .set-lines { font-size: var(--fs-sm); line-height: 1.5; }

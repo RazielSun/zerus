@@ -95,7 +95,7 @@ function LogsDialog(props: { server: string; model: string; onClose(): void }) {
       <button type="button" class="btn" disabled={busy()} onClick={() => void read()}>{tr("Read again")}</button>
       <button type="button" class="btn" data-initial onClick={props.onClose}>{tr("Close")}</button>
     </>}>
-    <pre ref={text} class="ms-logs mono selectable">{logs() ? logs()!.lines.join("\n") : tr("Reading the logs once…")}</pre>
+    <pre ref={text} class="ms-logs mono">{logs() ? logs()!.lines.join("\n") : tr("Reading the logs once…")}</pre>
     <p class="muted">{state()}</p>
   </Modal>;
 }
@@ -233,7 +233,7 @@ function ServerCard(props: { server: ModelServer; entry: StatusEntry; ask(dialog
       <b class="ms-name">{s().name}</b>
       <span class={`ms-pill tone-${p().tone}`}>{p().text}</span>
       <span class="ms-host"><Icon name={s().ssh ? "terminal" : "monitor"} size={12} />{hostText(s(), machineNames())}</span>
-      <span class="ms-api"><span class="ms-kind mono">{s().kind.toUpperCase()}</span><span class="mono selectable">{s().agent_url}</span>
+      <span class="ms-api"><span class="ms-kind mono">{s().kind.toUpperCase()}</span><span class="mono">{s().agent_url}</span>
         <button type="button" class="icon-btn small" title={tr("Copy the API address")} aria-label={tr("Copy the API address of %1", s().name)} onClick={copy}>
           <Icon name={copied() ? "check" : "copy"} size={13} />{copied() ? tr("Copied") : ""}</button></span>
       <Show when={!failed() && props.entry.known}>
@@ -253,9 +253,9 @@ function ServerCard(props: { server: ModelServer; entry: StatusEntry; ask(dialog
       </Show>
     </header>
     <Show when={!folded()}>
-    <Show when={!failed()} fallback={<p class="ms-problem selectable"><Icon name="triangle-alert" size={14} />{st() ? trText(st()!.problem) : ""}</p>}>
+    <Show when={!failed()} fallback={<p class="ms-problem"><Icon name="triangle-alert" size={14} />{st() ? trText(st()!.problem) : ""}</p>}>
       <Show when={st()?.stale}>
-        <p class="ms-problem selectable"><Icon name="triangle-alert" size={14} />{tr("%1: %2. This is the catalog read %3.", trText(st()!.error_label), st()!.detail, ago((st()!.fetched_at ?? 0) * 1000, Date.now()))}</p>
+        <p class="ms-problem"><Icon name="triangle-alert" size={14} />{tr("%1: %2. This is the catalog read %3.", trText(st()!.error_label), st()!.detail, ago((st()!.fetched_at ?? 0) * 1000, Date.now()))}</p>
       </Show>
       <For each={st()?.models ?? []}>{(m) => (
         <div class="ms-model" data-model={m.name} data-state={m.state} classList={{ unmanaged: m.catalog?.managed === false }}>
@@ -283,7 +283,7 @@ function ServerCard(props: { server: ModelServer; entry: StatusEntry; ask(dialog
           <Show when={m.can_up}><button type="button" class="btn small" disabled={store.upRunning(s().name, m.name)} onClick={() => store.up(s().name, m.name)}><Icon name="power" size={13} />{store.upRunning(s().name, m.name) ? tr("Up running") : tr("Up")}</button></Show>
         </div>
       )}</For>
-      <Show when={st()?.raw.length}><pre class="ms-raw mono selectable">{st()!.raw.join("\n")}</pre></Show>
+      <Show when={st()?.raw.length}><pre class="ms-raw mono">{st()!.raw.join("\n")}</pre></Show>
       <Show when={!s().session_preview}><p class="ms-note">{tr("To preview sessions on a model server, launch Zerus with HGS_MODEL_SERVERS_PREVIEW=1.")}</p></Show>
       <footer class="ms-foot">
         <Icon name={s().read_only ? "eye" : "terminal"} size={12} />

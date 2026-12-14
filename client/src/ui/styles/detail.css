@@ -161,6 +161,17 @@
   :is(.act-msg, .act-notice):hover .act-copy,
   :where(:root:not([data-pointer-focus])) .act-copy:focus-visible { opacity: 1; }
   @media (hover: none) { .act-copy { opacity: 1; } }
+  /* Select the conversation itself, including queued messages, questions and
+     output. Keep card headers, playback controls and delivery UI outside it. */
+  :is(.act-scroll, .act-queue-message, .tv-entry) .act-body,
+  .vm-text, .act-tool-cmd, .act-tool-lines, .act-tool-detail,
+  .qcard-prompt, .qcard-body, .queue-copy, .queue-review-message > .wrap-pre,
+  .act-held-details > .wrap-pre {
+    -webkit-user-select: text; user-select: text;
+  }
+  .act-reply-q, .act-reply-a > b, .act-inbox-hint, .act-error, .act-local-actions, .act-attachments {
+    -webkit-user-select: none; user-select: none;
+  }
   .act-body { line-height: 1.5; color: var(--z-color-text); }
   .act-body code { font-family: var(--z-font-mono); font-size: .9em; padding: 1px 5px; border-radius: 4px; background: var(--z-color-code-bg); }
   .act-body a { color: var(--z-color-accent); text-decoration: none; }
@@ -372,7 +383,7 @@
     font-weight: 600; font-variant-numeric: tabular-nums; font-size: var(--fs-sm);
   }
   .queue-title h2 span { border-radius: 20px; }
-  .queue-scroll { overflow: auto; overscroll-behavior: contain; min-height: 0; padding: 0 20px 4px; user-select: text; }
+  .queue-scroll { overflow: auto; overscroll-behavior: contain; min-height: 0; padding: 0 20px 4px; }
   .queue-notice { display: flex; align-items: flex-start; gap: 10px; padding: 12px; margin: 16px 0 2px;
     border-radius: var(--z-radius-md); color: var(--z-color-warn); background: color-mix(in srgb, currentColor 8%, transparent); }
   .queue-notice svg { flex: none; margin-top: 1px; }
@@ -417,7 +428,7 @@
   .queue-review-icon { flex: none; display: grid; place-items: center; width: 32px; height: 32px;
     border-radius: 50%; color: var(--z-color-danger); background: var(--z-color-danger-bg); }
   .act-outbox-confirm .dlg-body { padding: 0 20px 18px; }
-  .queue-review-message { max-height: min(14em, 32dvh); overflow: auto; padding: 12px 14px; user-select: text;
+  .queue-review-message { max-height: min(14em, 32dvh); overflow: auto; padding: 12px 14px;
     border: 1px solid var(--z-color-divider); border-radius: var(--z-radius-md); background: var(--z-color-pane); }
   .queue-review-message .queue-meta { margin-bottom: 7px; }
   .queue-review-message .wrap-pre { line-height: 1.5; }
@@ -473,7 +484,7 @@
   }
   .act-held-details {
     max-height: min(24vh, 220px); overflow: auto; overscroll-behavior: contain;
-    margin-bottom: 10px; padding: 0 12px 0 35px; user-select: text; line-height: 1.45;
+    margin-bottom: 10px; padding: 0 12px 0 35px; line-height: 1.45;
   }
   .act-held-files { display: flex; flex-wrap: wrap; gap: 4px 12px; }
   .act-held-files li { display: flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; }
@@ -736,7 +747,6 @@
   .irow.doing .irow-ico { color: var(--z-color-warn); }
   .irow.agent.working .irow-label { color: var(--z-color-status-working); }
   .irow.agent.attention .irow-label { color: var(--z-color-status-attention); }
-  .selectable { user-select: text; }
   button.irow { width: 100%; border-radius: var(--z-radius-md); margin: 0 -6px; padding: 0 6px; width: calc(100% + 12px); transition: background var(--z-motion-fast); }
   button.irow:hover { background: var(--z-color-hover); }
   .icard.wt.on { border-color: var(--z-color-card-selected-border); background: var(--z-color-card-selected); }
@@ -921,7 +931,7 @@ dialog.session-file { width: min(520px, calc(100vw - 32px)); max-width: calc(100
 .session-file .dlg-body { display: grid; gap: 10px; padding-top: 6px; padding-bottom: 16px; }
 .session-file .dlg-detail { margin: 0; }
 .session-file-path-row { display: flex; align-items: flex-start; gap: 12px; padding: 10px; border: 1px solid var(--z-color-border); border-radius: var(--z-radius-md); background: var(--z-color-field); }
-.session-file-path { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; font-family: var(--z-font-mono); font-size: var(--fs-sm); color: var(--z-color-text); user-select: text; }
+.session-file-path { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; font-family: var(--z-font-mono); font-size: var(--fs-sm); color: var(--z-color-text); }
 .session-file-path-row > .btn { flex: none; }
 .session-file-actions { justify-content: flex-end; flex-wrap: wrap; }
 .session-file-hint { white-space: pre-wrap; overflow-wrap: anywhere; }

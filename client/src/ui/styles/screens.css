@@ -26,7 +26,6 @@
   .su-link.warn { color: var(--z-color-warn); }
   .su-spin { animation: spin 1s linear infinite; }
   .su-pre { white-space: pre-line; }
-  .su-select { user-select: text; }
   .btn.on { border-color: var(--z-color-accent-muted); color: var(--z-color-accent); background: var(--z-color-segment-on); }
 
   /* ---- Projects ---------------------------------------------------------- */
