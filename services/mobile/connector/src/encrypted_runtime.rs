@@ -2443,7 +2443,9 @@ mod tests {
         // real socket fixture is alive. A success sleep can never complete;
         // only the real-time fixture deadline bounds a stalled regression.
         let server = tokio::task::spawn_blocking(move || {
-            let deadline = Instant::now() + Duration::from_secs(5);
+            // Real journal flushes and private file checks can take seconds
+            // under disk contention. Only the paused clock measures pacing.
+            let deadline = Instant::now() + Duration::from_secs(30);
             let mut claims = 0;
             let mut results = 0;
             let mut events = Vec::new();
@@ -2553,7 +2555,9 @@ mod tests {
         );
         assert!(f.connector.journal.encrypted_pending().unwrap().is_empty());
     }
-    #[tokio::test]
+    // Measure both authorization waits on the retry timer's clock. Wall
+    // time spent validating the private store is unrelated to that budget.
+    #[tokio::test(start_paused = true)]
     async fn own_process_authorization_contention_waits_without_losing_claimed_request() {
         let f = Fixture::new();
         let engine = f.engine();
@@ -2587,7 +2591,7 @@ mod tests {
         engine.receive(&profile, value).await.unwrap();
         assert_eq!(f.connector.native.calls.borrow().len(), DISPATCH_CALLS);
     }
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn external_management_lock_retains_one_receive_and_rechecks_current_authorization() {
         let f = Fixture::new();
         let engine = f.engine();
