@@ -1612,12 +1612,22 @@ jobs:
         run: |
           mkdir -p artifacts/test-results
           cargo +1.100.1 clippy --locked --all-targets -- -D warnings 2>&1 | tee artifacts/test-results/clippy.log
-      - name: Root unit tests (notification module excluded)
+      - name: Root unit tests (isolated modules run separately)
         id: root-tests
         run: |
           mkdir -p artifacts/test-results
-          cargo test --locked -- --skip desktop::notifications::windows::native::tests </dev/null 2>&1 \
+          cargo test --locked -- --skip desktop::notifications::windows::native::tests --skip swarm::fence::tests::legacy_writes:: </dev/null 2>&1 \
             | tee artifacts/test-results/rust.log
+      # Each simulated remote opens a real store. Concurrent ten-store
+      # fixtures can exhaust the last healthy peer's 333 ms share on Windows.
+      # Keep the actual deadlines and run the complete module serially.
+      - name: Legacy write deadlines (isolated process)
+        if: ${{ !cancelled() && steps.root-tests.conclusion != 'skipped' }}
+        run: |
+          mkdir -p artifacts/test-results
+          cargo test --locked --bin hgs swarm::fence::tests::legacy_writes:: -- --test-threads=1 </dev/null 2>&1 \
+            | tee artifacts/test-results/windows-legacy-writes.log
+          grep -Fq 'test swarm::fence::tests::legacy_writes::g1_remaining_preparation_review::g1_source_late_prepares_keep_background_adoption_available ' artifacts/test-results/windows-legacy-writes.log
       - name: Windows notification tests (isolated process)
         if: ${{ !cancelled() && steps.root-tests.conclusion != 'skipped' }}
         run: |
