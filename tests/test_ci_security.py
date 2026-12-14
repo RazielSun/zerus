@@ -1624,6 +1624,8 @@ class WorkflowSecurityTests(unittest.TestCase):
         for event, expected in (("push", True), ("schedule", True), ("pull_request", False), ("workflow_dispatch", False)):
             self.assertEqual(self.selected("cache-trim", event, enabled="true"), expected)
             self.assertFalse(self.selected("cache-trim", event, repository="fork/zerus", enabled="true"))
+            for enabled in ("", "true"):
+                self.assertFalse(self.selected("cache-trim", event, enabled=enabled, cancelled=True))
         self.assertEqual(field(trim, "cache-mode"), "none")
         self.assertEqual(field(trim, "runs-on"), "ubuntu-24.04")
         self.assertLessEqual(int(field(trim, "timeout-minutes")), 10)
