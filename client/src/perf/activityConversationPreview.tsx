@@ -340,11 +340,14 @@ async function run() {
     const latest = controls[3];
     const bounds = controls.map(button => button.getBoundingClientRect());
     const lastRow = scroller.querySelector(".act-virtual-row:last-child")!.getBoundingClientRect();
-    const clearance = bounds[0].top - lastRow.bottom;
-    if (clearance < 16 || clearance > 20) failures.push(`Unexpected gap before Activity controls: ${clearance}px`);
+    const boundary = scroller.getBoundingClientRect().bottom;
+    const grip = root.querySelector(".cmp-grip")!.getBoundingClientRect();
     const bar = root.querySelector(".cmp-status-row")!.getBoundingClientRect();
     const field = root.querySelector(".cmp-editor")!.getBoundingClientRect();
-    if (!near(field.top - bar.bottom, 2)) failures.push("Unexpected gap between status and editor");
+    if (!near(boundary - lastRow.bottom, 18)) failures.push("Missing space after the latest Activity row");
+    if (!near(grip.top + grip.height / 2, boundary) || !near(bar.top - boundary, 2))
+      failures.push("The resize grip must sit on the Activity boundary without adding a row");
+    if (!near(field.top - bar.bottom, 4)) failures.push("Unexpected gap between status and editor");
     const checkNavigation = (disabled: boolean) => {
       const current = buttons();
       if (current.length !== 4 || latest.disabled !== disabled || controls.some((button, i) => {

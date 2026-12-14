@@ -81,8 +81,7 @@
   /* The transcript takes focus when an Activity control becomes disabled. */
   .act-scroll:focus { outline: none; }
   .act-scroll > .act-col { overflow-y: clip; }
-  /* The resize target supplies the last 8px of clearance below Activity. */
-  .act-col { --act-gutter: 12px; position: relative; box-sizing: border-box; min-height: 100%; width: min(var(--col), calc(100% - 32px)); margin: 0 auto; padding: 10px 0; display: flex; flex-direction: column; gap: 10px; font-size: calc(var(--fs-base) * var(--content-scale, 1)); }
+  .act-col { --act-gutter: 12px; position: relative; box-sizing: border-box; min-height: 100%; width: min(var(--col), calc(100% - 32px)); margin: 0 auto; padding: 10px 0 18px; display: flex; flex-direction: column; gap: 10px; font-size: calc(var(--fs-base) * var(--content-scale, 1)); }
   /* Column edges: 10 px handles just outside the column. A 2 px line shows on
      hover and while dragging; nothing else moves. */
   .col-edge { position: absolute; z-index: 1; top: 0; bottom: 0; left: -10px; width: 10px; cursor: ew-resize; touch-action: none; outline: none; }
@@ -455,23 +454,24 @@
   .act-held-details p + .act-held-files { margin-top: 6px; }
   .act-held-note { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--z-color-divider); color: var(--z-color-muted); }
   .composer { position: relative; }
-  .session-composer { container: composer / inline-size; }
+  .session-composer { container: composer / inline-size; padding-top: 2px; }
   .tv-composer { border: 1px solid var(--z-color-border); border-radius: var(--z-radius-xl); background: var(--z-color-field);
     transition: border-color var(--z-motion-fast), box-shadow var(--z-motion-fast); }
   .tv-composer:focus-within { border-color: var(--z-color-accent-muted); box-shadow: var(--z-shadow-focus-ring); }
   .tv-composer.disabled { opacity: .8; }
-  /* Keep the whole edge available without moving the editor on hover. */
-  .cmp-resize { height: 8px; display: grid; place-items: center;
+  /* The hit area straddles the boundary and ends where the status row starts.
+     Center the visible line on the boundary without reserving another row. */
+  .cmp-resize { position: absolute; inset: -6px 0 auto; height: 8px; display: grid; place-items: center;
     cursor: ns-resize; touch-action: none; user-select: none; outline: none;
     opacity: 0; transition: opacity var(--z-motion-fast); }
   .cmp-resize:is(:hover, .dragging),
   :where(:root:not([data-pointer-focus])) .cmp-resize:focus-visible { opacity: 1; }
-  .cmp-resize::before, .cmp-grip { grid-area: 1 / 1; border-radius: 2px; pointer-events: none; }
+  .cmp-resize::before, .cmp-grip { grid-area: 1 / 1; transform: translateY(2px); border-radius: 2px; pointer-events: none; }
   .cmp-resize::before { content: ""; width: 100%; height: 1px; background: var(--z-color-accent-muted); }
   .cmp-grip { width: 32px; height: 3px; background: var(--z-color-accent); }
   /* Equal side columns anchor navigation independently of status and usage. */
   .cmp-status-row { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-    align-items: center; gap: 2px 6px; min-height: 24px; margin-bottom: 2px; }
+    align-items: center; gap: 2px 6px; min-height: 26px; margin-bottom: 4px; }
   .cmp-activity-controls { display: flex; align-items: center; justify-self: center; gap: 2px; }
   .cmp-activity-controls .tchip.icon { width: 26px; border-radius: 6px; background: transparent;
     transition: opacity var(--z-motion-fast), background-color var(--z-motion-fast), color var(--z-motion-fast); }

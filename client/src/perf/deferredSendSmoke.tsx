@@ -158,7 +158,8 @@ async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void)
     const group = navigation.getBoundingClientRect();
     const controls = [...navigation.querySelectorAll("button")];
     const positions = controls.map(b => b.getBoundingClientRect().x);
-    check(hit.left === bar.left && hit.right === bar.right && hit.height >= 8 && hit.bottom <= bar.top
+    check(hit.left === bar.left && hit.right === bar.right && hit.height >= 8 && hit.bottom === bar.top
+      && (width !== 880 || (bar.height === 26 && field.top - composer.getBoundingClientRect().top === 32))
       && Math.abs(handle.left + handle.width / 2 - bar.left - bar.width / 2) < .5
       && [hit.left + 4, hit.right - 4].every(x => document.elementFromPoint(x, hit.top + hit.height / 2) === resize),
       `independent full-width resize target above status at ${width}`);
