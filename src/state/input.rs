@@ -948,6 +948,12 @@ pub(super) struct TerminalStyle {
     pub(super) dim: bool,
     background: bool,
     pub(super) inverse: bool,
+    /// Underlined, as Qwen Code draws its caret.
+    underline: bool,
+    /// A foreground colour other than the default.
+    foreground: bool,
+    /// Italic, as Hermes draws its empty prompt's placeholder.
+    italic: bool,
 }
 
 pub(super) fn styled_cells(row: &str, style: &mut TerminalStyle) -> Vec<(char, TerminalStyle)> {
@@ -968,12 +974,22 @@ pub(super) fn styled_cells(row: &str, style: &mut TerminalStyle) -> Vec<(char, T
                                 "" | "0" => *style = TerminalStyle::default(),
                                 "22" => style.dim = false,
                                 "2" => style.dim = true,
+                                "3" => style.italic = true,
+                                "23" => style.italic = false,
                                 "7" => style.inverse = true,
                                 "27" => style.inverse = false,
                                 "49" => style.background = false,
+                                // tmux prints a styled underline as `4:N`.
+                                "4" => style.underline = true,
+                                "24" | "4:0" => style.underline = false,
+                                code if code.starts_with("4:") => style.underline = true,
+                                "39" => style.foreground = false,
                                 "38" | "48" | "58" => {
                                     if parameters[i] == "48" {
                                         style.background = true;
+                                    }
+                                    if parameters[i] == "38" {
+                                        style.foreground = true;
                                     }
                                     i += if parameters.get(i + 1) == Some(&"2") {
                                         4
@@ -986,6 +1002,12 @@ pub(super) fn styled_cells(row: &str, style: &mut TerminalStyle) -> Vec<(char, T
                                 }) =>
                                 {
                                     style.background = true
+                                }
+                                code if code.parse::<u8>().is_ok_and(|code| {
+                                    (30..=37).contains(&code) || (90..=97).contains(&code)
+                                }) =>
+                                {
+                                    style.foreground = true
                                 }
                                 _ => {}
                             }
@@ -1086,8 +1108,69 @@ fn prompt_empty(agent: &str, row: &str, previous: &str, screen: &str, cursor: us
             // The older Python kimi-cli uses an unboxed panel and mode footer.
             agent_mode && (cursor == 1 && plain.trim().is_empty() && previous.contains(" input "))
         }
+        "qwen" => qwen_prompt_empty(row, &previous, cursor),
+        "hermes" => hermes_prompt_empty(row, &previous, cursor),
         _ => false,
     }
+}
+
+/// A Hermes rule: full width, possibly titled (`──── reply preview ─`).
+fn hermes_rule(row: &str) -> bool {
+    row.starts_with('─') && row.trim_end().ends_with('─') && row.chars().filter(|ch| *ch == '─').count() >= 12
+}
+
+/// Hermes Agent's empty prompt (0.23.2): `❯ ` below its rule with the caret
+/// after it and only an italic placeholder beyond. A busy turn's `☤ ❯` and an
+/// approval's `⚠ ❯` are never ready: Enter would redirect or answer them.
+fn hermes_prompt_empty(row: &str, previous: &str, cursor: usize) -> bool {
+    let cells = styled_cells(row, &mut TerminalStyle::default());
+    cursor == 2
+        && hermes_rule(previous)
+        && matches!(cells.first(), Some(('❯', _)))
+        && cells.get(1).is_some_and(|(ch, _)| *ch == ' ')
+        && cells.iter().skip(2).all(|(ch, style)| ch.is_whitespace() || style.italic)
+}
+
+/// Hermes Agent's draft: the rows between its two rules around the cursor,
+/// the first after `❯ `, the others after their two-column indent. None for
+/// its empty prompt and outside that frame.
+pub(super) fn hermes_draft(screen: &str, cursor_y: usize) -> Option<String> {
+    let rows: Vec<String> = screen.lines().map(|row| styled_row(row).iter().map(|(ch, _)| ch).collect()).collect();
+    let cursor = cursor_y.min(rows.len().checked_sub(1)?);
+    let start = (1..=cursor).rev().take_while(|&index| !hermes_rule(&rows[index])).find(|&index| hermes_rule(&rows[index - 1]) && rows[index].starts_with("❯ "))?;
+    if composer_empty("hermes", screen, 2, start) {
+        return None;
+    }
+    let mut lines = vec![rows[start].strip_prefix("❯ ")?.trim_end().to_owned()];
+    for row in &rows[start + 1..] {
+        if hermes_rule(row) {
+            let text = lines.join("\n").trim_end().to_owned();
+            return (!text.trim().is_empty()).then_some(text);
+        }
+        lines.push(row.strip_prefix("  ").unwrap_or(row).trim_end().to_owned());
+    }
+    None
+}
+
+/// Qwen Code draws its composer at the left edge or, since 0.30,
+/// between two rules with a two-cell margin. Never accept shell mode.
+fn qwen_margin(rule: &str) -> Option<usize> {
+    let line = rule.trim_end();
+    let width = line.len() - line.trim_start_matches(' ').len();
+    let chars = line[width..].chars();
+    (matches!(width, 0 | 2) && chars.clone().count() >= 12 && chars.clone().all(|c| "─━".contains(c)))
+        .then_some(width)
+}
+
+fn qwen_prompt_empty(row: &str, previous: &str, cursor: usize) -> bool {
+    let Some(margin) = qwen_margin(previous) else { return false };
+    let cells = styled_cells(row, &mut TerminalStyle::default());
+    cursor == margin + 2
+        && cells.iter().take(margin).all(|(c, _)| *c == ' ')
+        && matches!(cells.get(margin), Some(('>' | '*', _)))
+        && cells.get(margin + 1).is_some_and(|(ch, _)| *ch == ' ')
+        && cells.get(margin + 2).is_some_and(|(ch, style)| *ch == ' ' && (style.underline || style.inverse))
+        && cells.iter().skip(margin + 3).all(|(ch, style)| ch.is_whitespace() || style.foreground || style.dim)
 }
 
 /// Kimi's startup progress frame: its spinner-led preparation banner is the
@@ -1516,10 +1599,12 @@ fn composer_empty_for_model(agent: &str, screen: &str, cursor_x: usize, cursor_y
         }
         // Claude and Python kimi-cli terminate the input with an unindented
         // full-width separator. Draft continuation lines have an input indent.
-        if matches!(agent, "claude" | "kimi")
+        if (matches!(agent, "claude" | "kimi")
             && !plain.starts_with(char::is_whitespace)
             && plain.chars().count() >= 12
-            && plain.chars().all(|ch| "─━╌".contains(ch))
+            && plain.chars().all(|ch| "─━╌".contains(ch)))
+            || (agent == "qwen" && qwen_margin(&plain).is_some())
+            || (agent == "hermes" && hermes_rule(&plain))
         {
             return true;
         }
@@ -1938,6 +2023,34 @@ fn codex_blank_draft(record: &Value, screen: &str, cursor_y: usize) -> Option<St
     let first = first.strip_prefix(' ').unwrap_or(first);
     let rows = rows.iter().map(|row| row.get(2..).unwrap_or(""));
     Some(std::iter::once(first).chain(rows).collect::<Vec<_>>().join("\n").trim_end().to_owned())
+}
+
+/// Read a Qwen draft only inside the same two rules as its composer.
+/// A zero-width caret marker at the end of the line is not part of the text.
+pub(super) fn qwen_draft(screen: &str, cursor_y: usize) -> Option<String> {
+    let rows: Vec<String> = screen.lines()
+        .map(|row| styled_row(row).iter().map(|(ch, _)| ch).collect())
+        .collect();
+    if cursor_y >= rows.len() { return None; }
+    let top = (0..cursor_y).rev().find(|&index| qwen_margin(&rows[index]).is_some())?;
+    let margin = qwen_margin(&rows[top])?;
+    let start = top + 1;
+    let first = rows[start].strip_prefix(&" ".repeat(margin))?;
+    let draft = first.strip_prefix("> ").or_else(|| first.strip_prefix("* "))?;
+    if composer_empty("qwen", screen, margin + 2, start) {
+        return None;
+    }
+    let indent = " ".repeat(margin + 2);
+    let mut lines = vec![draft];
+    for row in &rows[start + 1..] {
+        if qwen_margin(row) == Some(margin) {
+            let joined = lines.join("\n");
+            let text = joined.trim_end_matches('\u{200b}').trim_end();
+            return (!text.trim().is_empty()).then(|| text.to_owned());
+        }
+        lines.push(if row.trim().is_empty() { "" } else { row.strip_prefix(&indent)? });
+    }
+    None
 }
 
 pub(super) fn safe_filename(name: &str, index: usize) -> String {
@@ -3896,6 +4009,85 @@ mod tests {
         }
         assert!(!composer_empty("claude", screen, 3, 1));
     }
+    #[test]
+    fn qwen_codes_empty_composer_is_its_placeholder_after_the_caret() {
+        // Frames of Qwen Code 0.27.4 in a 100-column pseudoconsole (2026-11-16).
+        let rule = format!("\x1b[38;2;139;58;74m{}\x1b[39m", "─".repeat(100));
+        let frame = |composer: &str| format!("  Tips: run shell commands with !
+
+{rule}
+{composer}
+{rule}
+  ➜ project · qwen3.8-flash-next
+  YOLO mode (Tab to cycle)
+");
+        let empty = "\x1b[38;2;139;58;74m* \x1b[39m\x1b[4m \x1b[24m\x1b[38;2;108;112;134m Введите сообщение или @путь/к/файлу\x1b[39m";
+        assert!(composer_empty("qwen", &frame(empty), 2, 3));
+        // The default mode's glyph, and tmux's styled underline.
+        assert!(composer_empty("qwen", &frame(&empty.replace("* ", "> ").replace("\x1b[4m", "\x1b[4:1m")), 2, 3));
+        let draft = "\x1b[38;2;139;58;74m* \x1b[39mReply with the single word PONG\x1b[4m \x1b[24m";
+        assert!(!composer_empty("qwen", &frame(draft), 33, 3));
+        // The caret on a draft's first letter, and a draft in the default colour.
+        assert!(!composer_empty("qwen", &frame("\x1b[38;2;139;58;74m* \x1b[39m\x1b[4mR\x1b[24meply"), 2, 3));
+        assert!(!composer_empty("qwen", &frame("\x1b[38;2;139;58;74m* \x1b[39m\x1b[4m \x1b[24mtext typed after a space"), 2, 3));
+        // A past prompt in the history is no composer: no rule above it.
+        let history = format!("  > Reply with the single word PONG
+{empty}
+{rule}
+");
+        assert!(!composer_empty("qwen", &history, 2, 1));
+        assert!(!composer_empty("claude", &frame(empty), 2, 3));
+        // The draft itself, over two rows, and none for the empty prompt.
+        assert_eq!(qwen_draft(&frame(draft), 3).as_deref(), Some("Reply with the single word PONG"));
+        let two = format!("{draft}
+  and then stop");
+        assert_eq!(qwen_draft(&frame(&two), 4).as_deref(), Some("Reply with the single word PONG
+and then stop"));
+        assert_eq!(qwen_draft(&frame(empty), 3), None);
+        let record = json!({"agent":"qwen"});
+        assert_eq!(composer::read(&record, &frame(draft), 33, 3), composer::Composer::Text("Reply with the single word PONG".into()));
+        assert_eq!(composer::read(&record, &frame(empty), 2, 3), composer::Composer::Empty);
+    }
+    #[test]
+    fn qwen_padded_composer_requires_the_exact_margin_caret_and_mode() {
+        let rule = format!("  {}", "─".repeat(106));
+        let frame = |row: &str| format!("{rule}\n  {row}\n{rule}\n");
+        let empty = "> \x1b[4m \x1b[0m\x1b[38;2;146;146;155m Type your message or @path/to/file\x1b[39m";
+        assert!(composer_empty("qwen", &frame(empty), 4, 1));
+        assert!(!composer_empty("qwen", &frame(empty), 2, 1));
+        assert!(!composer_empty("qwen", &frame(&empty.replace('>', "!")), 4, 1));
+        let draft = frame("> test-中文\x1b[4m \u{200b}\x1b[0m");
+        assert_eq!(qwen_draft(&draft, 1).as_deref(), Some("test-中文"));
+        assert!(!composer_empty("qwen", &draft, 4, 1));
+        assert_eq!(qwen_draft(&frame("! keep shell draft"), 1), None);
+    }
+
+    #[test]
+    fn hermes_empty_composer_is_its_italic_placeholder_between_rules() {
+        // Frames of Hermes Agent 0.23.2 in a 100-column pseudoconsole (2026-11-18).
+        let rule = "\x1b[38;2;205;127;50m".to_owned() + &"─".repeat(99) + "\x1b[0m";
+        let titled = "\x1b[38;2;205;127;50m".to_owned() + &"─".repeat(84) + " OK from fake ─\x1b[0m";
+        let frame = |above: &str, composer: &str| format!("Welcome to Hermes Agent!\n\n{above}\n{composer}\n{rule}\n \u{2624} fake · 13/256K\n");
+        let empty = "\x1b[0;38;2;255;248;220m❯ \x1b[0;38;2;184;134;11;3mSummarize what's in this folder\x1b[0m";
+        assert!(composer_empty("hermes", &frame(&rule, empty), 2, 3));
+        assert!(composer_empty("hermes", &frame(&titled, empty), 2, 3), "a rule titled with the last reply");
+        assert!(composer_empty("hermes", &frame(&rule, "\x1b[0;38;2;255;248;220m❯ \x1b[0m"), 2, 3));
+        let draft = "\x1b[0;38;2;255;191;0;1m❯\x1b[0m \x1b[0;1mSay hi\x1b[0m";
+        assert!(!composer_empty("hermes", &frame(&rule, draft), 8, 3));
+        assert!(!composer_empty("hermes", &frame(&rule, draft), 2, 3));
+        // A busy turn's redirect prompt and an approval's prompt are never ready.
+        assert!(!composer_empty("hermes", &frame(&rule, "\u{2624} ❯ \x1b[3mtype to redirect this turn\x1b[0m"), 4, 3));
+        assert!(!composer_empty("hermes", &frame(&rule, "⚠ ❯"), 4, 3));
+        assert!(!composer_empty("claude", &frame(&rule, empty), 2, 3));
+        assert_eq!(hermes_draft(&frame(&rule, draft), 3).as_deref(), Some("Say hi"));
+        let two = format!("{draft}\n  and then stop");
+        assert_eq!(hermes_draft(&frame(&rule, &two), 4).as_deref(), Some("Say hi\nand then stop"));
+        assert_eq!(hermes_draft(&frame(&rule, empty), 3), None);
+        let record = json!({"agent":"hermes"});
+        assert_eq!(composer::read(&record, &frame(&rule, draft), 8, 3), composer::Composer::Text("Say hi".into()));
+        assert_eq!(composer::read(&record, &frame(&rule, empty), 2, 3), composer::Composer::Empty);
+    }
+
     #[test]
     fn styled_cells_track_reverse_video_without_reading_color_data() {
         let cells = styled_cells(

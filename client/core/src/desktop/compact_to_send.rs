@@ -260,7 +260,7 @@ fn terminal_agent(value: &str) -> bool {
     value
         .split('/')
         .next()
-        .is_some_and(|agent| super::creation_launch::AGENTS.contains(&agent))
+        .is_some_and(|agent| matches!(agent, "codex" | "claude" | "kimi"))
 }
 fn local_session(value: &str) -> bool {
     local_name(value) && terminal_agent(value)

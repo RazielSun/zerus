@@ -20,7 +20,7 @@ pub(super) fn confirmed_conversation(record: &Value, live_pane: bool) -> bool {
 }
 
 fn unavailable(record: &Value, live_pane: bool) -> Option<&'static str> {
-    if !AGENTS.contains(&string(record, "agent")) {
+    if !AGENTS.contains(&string(record, "agent")) || matches!(string(record, "agent"), "qwen" | "hermes") {
         return Some("This provider does not support session forks");
     }
     if !confirmed_conversation(record, live_pane) || !string(record, "error").is_empty() {
@@ -565,7 +565,7 @@ fn start_in(
             |helper| helper.environment(&allocation),
         )
     });
-    for key in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME"] {
+    for key in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "QWEN_HOME", "HERMES_HOME"] {
         environment.insert(key, String::new());
     }
     environment.insert(home_var(&agent).map_err(kept)?, string(record, "agent_home").into());

@@ -750,6 +750,12 @@ fn signature_for(home: &Path, provider: &str, kimi: Option<&KimiProbe>) -> Strin
     let mut fingerprint = Sha256::new();
     fingerprint.update(home.as_os_str().as_encoded_bytes());
     fingerprint.update(provider.as_bytes());
+    if matches!(provider, "qwen" | "hermes") {
+        // Only a configured/signed-out indication is cached for previews.
+        // Never expose arbitrary values from provider settings to the client.
+        fingerprint.update([u8::from(credential_file(home, provider))]);
+        return format!("{:x}", fingerprint.finalize());
+    }
     if let Some(probe) = kimi {
         fingerprint.update(b"managed-kimi-region-v1");
         fingerprint.update([u8::from(probe.invalid_test_base)]);
@@ -1069,6 +1075,18 @@ fn store_status(config: &Config, path: &Path, signature: &str, data: &Value) -> 
     Ok(())
 }
 
+/// Qwen Code has no quota read: an account is configured when it has Qwen
+/// OAuth credentials or its settings choose a provider.
+fn qwen(home: &Path) -> Value {
+    if qwen_auth_selected(home) || home.join("oauth_creds.json").is_file() {
+        json!({"status":"configured","source":"Qwen Code","identity":{},"windows":[],
+            "reason":"Qwen Code reports no quota"})
+    } else {
+        json!({"status":"signed_out","auth_status":"signed_out","source":"Qwen Code","identity":{},"windows":[],
+            "reason":"Choose a provider in Qwen Code (/auth)"})
+    }
+}
+
 pub(super) fn inspect(config: &Config, args: &[String]) -> Result<Value> {
     if let Some(at) = args.iter().position(|s| s == "--usage-key") {
         // A usage key source's usage: no account, no session.
@@ -1156,6 +1174,9 @@ fn inspect_with(config: &Config, args: &[String], context: Option<Value>) -> Res
             "claude" => claude(config, &home, native, if same { &cached["data"] } else { &Value::Null })?,
             "kimi" => inspect_kimi(&home, kimi.as_ref().expect("selected Kimi inspection")),
             "dsh" => dsh(&home),
+            "qwen" => qwen(&home),
+            "hermes" => json!({"status":if home.join("config.yaml").is_file() {"configured"} else {"unavailable"},
+                "source":"Hermes Agent","identity":{},"windows":[],"reason":"Hermes manages its own model and provider."}),
             "opencode" => opencode(
                 config,
                 plan.as_ref(),

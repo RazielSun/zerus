@@ -279,13 +279,13 @@ fn local_name(value: &str) -> bool {
     super::creation_launch::session_name(value) && !value.contains('@')
 }
 /// Whether the session's agent is a terminal agent
-/// ([`super::creation_launch::AGENTS`]: Codex, Claude, Kimi), whose `hgs send`
+/// (Codex, Claude, Kimi), whose `hgs send`
 /// types into the terminal and writes `input_receipts`.
 fn terminal_agent(value: &str) -> bool {
     value
         .split('/')
         .next()
-        .is_some_and(|agent| super::creation_launch::AGENTS.contains(&agent))
+        .is_some_and(|agent| matches!(agent, "codex" | "claude" | "kimi"))
 }
 /// A local terminal agent's session: the only target of v1.
 fn local_session(value: &str) -> bool {
