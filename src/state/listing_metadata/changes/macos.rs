@@ -1,7 +1,7 @@
 use super::*;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    ffi::{CStr, CString, OsStr, c_char, c_void},
+    ffi::{c_char, c_void, CStr, CString, OsStr},
     fs, io,
     os::unix::ffi::OsStrExt,
     sync::{Arc, Mutex},
@@ -21,6 +21,7 @@ const EVENT_MOUNT: u32 = 0x40;
 const EVENT_UNMOUNT: u32 = 0x80;
 const EVENT_CREATED: u32 = 0x100;
 const EVENT_REMOVED: u32 = 0x200;
+const EVENT_RENAMED: u32 = 0x800;
 
 const EVENT_IS_DIR: u32 = 0x20000;
 const EVENT_LOSS: u32 = EVENT_MUST_SCAN
@@ -59,7 +60,14 @@ struct StreamContext {
 unsafe extern "C" {
     fn FSEventStreamCreate(
         allocator: *const c_void,
-        callback: extern "C" fn(*mut c_void, *mut c_void, usize, *const *const c_char, *const u32, *const u64),
+        callback: extern "C" fn(
+            *mut c_void,
+            *mut c_void,
+            usize,
+            *const *const c_char,
+            *const u32,
+            *const u64,
+        ),
         context: *mut StreamContext,
         paths: *const c_void,
         since: u64,
@@ -73,12 +81,21 @@ unsafe extern "C" {
     fn FSEventStreamStop(stream: *mut c_void);
     fn FSEventStreamInvalidate(stream: *mut c_void);
     fn FSEventStreamRelease(stream: *mut c_void);
-    fn CFStringCreateWithCString(allocator: *const c_void, value: *const c_char, encoding: u32) -> *const c_void;
-    fn CFArrayCreateMutable(allocator: *const c_void, capacity: isize, callbacks: *const c_void) -> *mut c_void;
+    fn CFStringCreateWithCString(
+        allocator: *const c_void,
+        value: *const c_char,
+        encoding: u32,
+    ) -> *const c_void;
+    fn CFArrayCreateMutable(
+        allocator: *const c_void,
+        capacity: isize,
+        callbacks: *const c_void,
+    ) -> *mut c_void;
     fn CFArrayAppendValue(array: *mut c_void, value: *const c_void);
     fn CFRelease(value: *const c_void);
     static kCFTypeArrayCallBacks: c_void;
     fn dispatch_queue_create(label: *const c_char, attributes: *mut c_void) -> *mut c_void;
+    fn dispatch_sync_f(queue: *mut c_void, context: *mut c_void, work: extern "C" fn(*mut c_void));
     fn dispatch_release(object: *mut c_void);
 }
 
@@ -103,23 +120,34 @@ extern "C" fn deliver(
     flags: *const u32,
     ids: *const u64,
 ) {
+    if count == 0 {
+        return;
+    }
+    // SAFETY: Changes holds this allocation until the serial queue drains after invalidation.
     let state = unsafe { &*info.cast::<Mutex<State>>() };
-    let mut state = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if count > QUEUE_EVENTS {
+    let mut state = state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if count > QUEUE_EVENTS - state.events.len()
+        || paths.is_null()
+        || flags.is_null()
+        || ids.is_null()
+    {
         state.restart = true;
         return;
     }
+    // SAFETY: without UseCFTypes the callback borrows three arrays of count elements.
     let paths = unsafe { std::slice::from_raw_parts(paths, count) };
     let flags = unsafe { std::slice::from_raw_parts(flags, count) };
     let ids = unsafe { std::slice::from_raw_parts(ids, count) };
-    for ((path, flags), id) in paths.into_iter().zip(flags).zip(ids) {
+    for ((path, flags), id) in paths.iter().zip(flags).zip(ids) {
+        if path.is_null() {
+            state.restart = true;
+            return;
+        }
         let path = unsafe { CStr::from_ptr(*path) };
         let bytes = path.to_bytes();
         if bytes.len() > PATH_BYTES {
-            state.restart = true;
-            continue;
-        }
-        if state.events.len() == QUEUE_EVENTS {
             state.restart = true;
             continue;
         }
@@ -134,10 +162,11 @@ extern "C" fn deliver(
 pub(in crate::state::listing_metadata) struct Changes {
     stream: *mut c_void,
     queue: *mut c_void,
+    started: bool,
     state: Arc<Mutex<State>>,
     root: PathBuf,
     namespaces: BTreeSet<PathBuf>,
-    existing_namespaces: BTreeSet<PathBuf>,
+    existing_namespaces: BTreeMap<PathBuf, Directory>,
     sentinels: BTreeMap<PathBuf, PathBuf>,
     pending: BTreeSet<PathBuf>,
     after: u64,
@@ -149,16 +178,22 @@ impl Changes {
     pub fn new(root: &Path) -> anyhow::Result<Option<Self>> {
         let mut namespaces = BTreeSet::new();
         namespaces.insert(root.to_path_buf());
-        for folder in storage::BINDING_DIRS.into_iter().chain(["renames", "name_routes", "labels"]) {
+        for folder in storage::BINDING_DIRS
+            .into_iter()
+            .chain(["renames", "name_routes", "labels"])
+        {
             let mut path = root.to_path_buf();
             for part in Path::new(folder).components() {
                 path.push(part);
                 namespaces.insert(path.clone());
             }
         }
-        anyhow::ensure!(namespaces.len() <= 16, "Display watch namespace exceeds its bound");
+        anyhow::ensure!(
+            namespaces.len() <= 16,
+            "Display watch namespace exceeds its bound"
+        );
         let mut existing = Vec::new();
-        let mut existing_namespaces = BTreeSet::new();
+        let mut existing_namespaces = BTreeMap::new();
         for path in &namespaces {
             match fs::symlink_metadata(path) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -168,12 +203,11 @@ impl Changes {
                     "Unverified display watch namespace"
                 ),
             }
-            existing_namespaces.insert(path.clone());
+            existing_namespaces.insert(path.clone(), checked(Directory::open(path))?);
             existing.push(CString::new(path.as_os_str().as_bytes())?);
         }
-        let array = OwnedCF(unsafe {
-            CFArrayCreateMutable(std::ptr::null(), 0, &kCFTypeArrayCallBacks)
-        });
+        let array =
+            OwnedCF(unsafe { CFArrayCreateMutable(std::ptr::null(), 0, &kCFTypeArrayCallBacks) });
         if array.0.is_null() {
             return Err(unavailable("cannot allocate the native path array"));
         }
@@ -208,7 +242,9 @@ impl Changes {
         if stream.is_null() {
             return Err(unavailable("cannot create the native directory stream"));
         }
-        let queue = unsafe { dispatch_queue_create(std::ptr::null(), std::ptr::null_mut()) };
+        let queue = unsafe {
+            dispatch_queue_create(c"zerus.listing.qualify".as_ptr(), std::ptr::null_mut())
+        };
         if queue.is_null() {
             unsafe { FSEventStreamRelease(stream) };
             return Err(unavailable("cannot create the native callback queue"));
@@ -218,9 +254,10 @@ impl Changes {
             .iter()
             .map(|path| (path.clone(), path.join(BARRIER)))
             .collect();
-        let changes = Self {
+        let mut changes = Self {
             stream,
             queue,
+            started: false,
             state,
             root: root.to_path_buf(),
             namespaces,
@@ -232,9 +269,9 @@ impl Changes {
             dirty: true,
         };
         if unsafe { FSEventStreamStart(stream) } == 0 {
-            drop(changes);
             return Err(unavailable("cannot start the native directory stream"));
         }
+        changes.started = true;
         Ok(Some(changes))
     }
 
@@ -246,8 +283,8 @@ impl Changes {
         eprintln!("native listing barrier sampled after={}", self.after);
         let nonce = uuid::Uuid::new_v4().to_string();
         self.pending.clear();
-        for namespace in &self.existing_namespaces {
-            let directory = checked(Directory::open(namespace))?;
+        for (namespace, directory) in &self.existing_namespaces {
+            checked(directory.verify())?;
             checked(directory.replace_file(BARRIER, nonce.as_bytes()))?;
             self.pending.insert(self.sentinels[namespace].clone());
         }
@@ -261,22 +298,36 @@ impl Changes {
             keys: Vec::new(),
             caught_up: false,
             restart: false,
+            rename: false,
         };
         let mut keys = BTreeSet::new();
         while batch.entries < limit {
             let event = {
-                let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 if state.restart {
                     #[cfg(test)]
-                    eprintln!("native listing feed restart with {} queued events", state.events.len());
+                    eprintln!(
+                        "native listing feed restart with {} queued events",
+                        state.events.len()
+                    );
                     batch.restart = true;
                     break;
                 }
-                let Some(event) = state.events.pop_front() else { break };
+                let Some(event) = state.events.pop_front() else {
+                    break;
+                };
                 event
             };
             #[cfg(test)]
-            eprintln!("native listing event: id={} flags={:#x} path={}", event.id, event.flags, event.path.display());
+            eprintln!(
+                "native listing event: id={} flags={:#x} path={}",
+                event.id,
+                event.flags,
+                event.path.display()
+            );
             batch.entries += 1;
             if event.flags & EVENT_LOSS != 0 {
                 batch.restart = true;
@@ -287,21 +338,29 @@ impl Changes {
                     self.pending.remove(&event.path);
                 }
                 #[cfg(test)]
-                eprintln!("native listing barrier sentinel id={} after={} pending={}", event.id, self.after, self.pending.len());
+                eprintln!(
+                    "native listing barrier sentinel id={} after={} pending={}",
+                    event.id,
+                    self.after,
+                    self.pending.len()
+                );
                 continue;
             }
             self.dirty = true;
-            let control = ["renames", "name_routes", "labels"]
-                .iter()
-                .any(|path| event.path.starts_with(self.root.join(path)));
+            let rename = event.path.starts_with(self.root.join("renames"));
+            let control = rename
+                || ["name_routes", "labels"]
+                    .iter()
+                    .any(|path| event.path.starts_with(self.root.join(path)));
             let existing_creation = event.flags & EVENT_CREATED != 0
-                && event.flags & EVENT_REMOVED == 0
-                && self.existing_namespaces.contains(&event.path);
+                && event.flags & (EVENT_REMOVED | EVENT_RENAMED) == 0
+                && self.existing_namespaces.contains_key(&event.path);
             let namespace = event.flags & EVENT_IS_DIR != 0
-                && event.flags & (EVENT_CREATED | EVENT_REMOVED) != 0
+                && event.flags & (EVENT_CREATED | EVENT_REMOVED | EVENT_RENAMED) != 0
                 && self.namespaces.contains(&event.path)
                 && !existing_creation;
             if control || namespace {
+                batch.rename = rename;
                 batch.restart = true;
                 break;
             }
@@ -313,12 +372,17 @@ impl Changes {
         if batch.restart {
             return Ok(batch);
         }
-        let queue_empty = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .events
-            .is_empty();
+        let queue_empty = {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if state.restart {
+                batch.restart = true;
+                return Ok(batch);
+            }
+            state.events.is_empty()
+        };
         if let Some(started) = self.barrier_started {
             if self.pending.is_empty() && queue_empty {
                 self.barrier_started = None;
@@ -357,9 +421,16 @@ impl Changes {
 
 impl Drop for Changes {
     fn drop(&mut self) {
+        extern "C" fn drained(_: *mut c_void) {}
+        // SAFETY: this object is never dropped on its own callback queue. Invalidation
+        // prevents further scheduling. Finish any in-flight delivery before releasing
+        // the stream or the context pointer it borrows, including failed starts.
         unsafe {
-            FSEventStreamStop(self.stream);
+            if self.started {
+                FSEventStreamStop(self.stream);
+            }
             FSEventStreamInvalidate(self.stream);
+            dispatch_sync_f(self.queue, std::ptr::null_mut(), drained);
             FSEventStreamRelease(self.stream);
             dispatch_release(self.queue);
         }

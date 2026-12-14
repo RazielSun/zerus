@@ -1,8 +1,15 @@
 use super::*;
 
+fn scratch() -> tempfile::TempDir {
+    // Darwin may spell TMPDIR through /var, a link to /private/var. The
+    // descriptor walk and FSEvents must use the same canonical spelling.
+    tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
+}
+
 fn collect(feed: &mut Changes, limit: usize, expected: usize) -> BTreeSet<String> {
     let mut keys = BTreeSet::new();
-    for _ in 0..512 {
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until {
         let batch = feed.drain(limit).unwrap();
         assert!(batch.entries <= limit && !batch.restart);
         keys.extend(batch.keys.into_iter().map(|key| key.0));
@@ -12,17 +19,25 @@ fn collect(feed: &mut Changes, limit: usize, expected: usize) -> BTreeSet<String
         std::thread::sleep(Duration::from_millis(1));
     }
     let queued = feed.state.lock().unwrap().events.len();
-    panic!("native feed did not deliver {expected} sources through its barrier; got {}; after={} pending={:?} queued={queued} started={:?}", keys.len(), feed.after, feed.pending, feed.barrier_started);
+    panic!(
+        "native feed did not deliver {expected} sources through its barrier; got {}; after={} pending={:?} queued={queued} started={:?}",
+        keys.len(),
+        feed.after,
+        feed.pending,
+        feed.barrier_started
+    );
 }
 
 #[test]
 fn actual_directory_events_are_bounded_candidates_through_the_delivery_barrier() {
-    let root = tempfile::tempdir().unwrap();
+    let root = scratch();
     fs::create_dir(root.path().join("bindings")).unwrap();
     let mut feed = Changes::new(root.path()).unwrap().unwrap();
     for n in 0..32 {
         fs::write(
-            root.path().join("bindings").join(format!("{:064x}.json", n)),
+            root.path()
+                .join("bindings")
+                .join(format!("{:064x}.json", n)),
             b"the hint never reads this body",
         )
         .unwrap();
@@ -35,7 +50,7 @@ fn actual_directory_events_are_bounded_candidates_through_the_delivery_barrier()
 
 #[test]
 fn a_stale_sentinel_cannot_complete_a_later_barrier() {
-    let root = tempfile::tempdir().unwrap();
+    let root = scratch();
     let mut feed = Changes::new(root.path()).unwrap().unwrap();
     let marker = feed.sentinels[root.path()].clone();
     feed.after = 100;
@@ -53,14 +68,23 @@ fn a_stale_sentinel_cannot_complete_a_later_barrier() {
 
 #[test]
 fn every_native_loss_or_queue_overflow_requires_a_new_census() {
-    for flags in [EVENT_MUST_SCAN, EVENT_USER_DROPPED, EVENT_KERNEL_DROPPED, EVENT_ROOT_CHANGED, EVENT_UNMOUNT] {
-        let root = tempfile::tempdir().unwrap();
+    for flags in [
+        EVENT_MUST_SCAN,
+        EVENT_USER_DROPPED,
+        EVENT_KERNEL_DROPPED,
+        EVENT_ROOT_CHANGED,
+        EVENT_UNMOUNT,
+    ] {
+        let root = scratch();
         let mut feed = Changes::new(root.path()).unwrap().unwrap();
         feed.inject(flags);
         let batch = feed.drain(256).unwrap();
-        assert!(batch.restart && !batch.caught_up, "loss flag {flags} claimed coverage");
+        assert!(
+            batch.restart && !batch.caught_up,
+            "loss flag {flags} claimed coverage"
+        );
     }
-    let root = tempfile::tempdir().unwrap();
+    let root = scratch();
     let mut feed = Changes::new(root.path()).unwrap().unwrap();
     for _ in 0..300 {
         feed.inject(0);
@@ -72,12 +96,13 @@ fn every_native_loss_or_queue_overflow_requires_a_new_census() {
 
 #[test]
 fn the_delivery_barrier_never_creates_absent_namespaces() {
-    let root = tempfile::tempdir().unwrap();
+    let root = scratch();
     fs::create_dir(root.path().join("bindings")).unwrap();
     let mut feed = Changes::new(root.path()).unwrap().unwrap();
     let absent: Vec<_> = feed
         .namespaces
-        .difference(&feed.existing_namespaces)
+        .iter()
+        .filter(|path| !feed.existing_namespaces.contains_key(*path))
         .cloned()
         .collect();
     assert!(!absent.is_empty());
@@ -89,7 +114,7 @@ fn the_delivery_barrier_never_creates_absent_namespaces() {
 
 #[test]
 fn existing_namespace_creation_notifications_do_not_force_a_census() {
-    let root = tempfile::tempdir().unwrap();
+    let root = scratch();
     let bindings = root.path().join("bindings");
     fs::create_dir(&bindings).unwrap();
     let mut feed = Changes::new(root.path()).unwrap().unwrap();
@@ -103,10 +128,11 @@ fn existing_namespace_creation_notifications_do_not_force_a_census() {
 
 #[test]
 fn a_new_namespace_never_continues_the_old_feed_coverage() {
-    let root = tempfile::tempdir().unwrap();
+    let root = scratch();
     let mut feed = Changes::new(root.path()).unwrap().unwrap();
     fs::create_dir(root.path().join("sessions")).unwrap();
-    for _ in 0..512 {
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until {
         let batch = feed.drain(256).unwrap();
         if batch.restart {
             assert!(!batch.caught_up);
@@ -118,23 +144,69 @@ fn a_new_namespace_never_continues_the_old_feed_coverage() {
 }
 
 #[test]
+fn a_replaced_namespace_cannot_receive_an_outstanding_barrier() {
+    let root = scratch();
+    let bindings = root.path().join("bindings");
+    fs::create_dir(&bindings).unwrap();
+    let mut feed = Changes::new(root.path()).unwrap().unwrap();
+    fs::rename(&bindings, root.path().join("saved")).unwrap();
+    fs::create_dir(&bindings).unwrap();
+    assert!(feed.start_barrier().is_err());
+    assert!(!bindings.join(BARRIER).exists());
+}
+
+#[test]
+fn namespace_moves_and_rename_controls_restart_the_feed() {
+    let root = scratch();
+    for (name, flags, rename) in [
+        ("bindings", EVENT_RENAMED | EVENT_IS_DIR, false),
+        ("renames/request.json", EVENT_CREATED, true),
+    ] {
+        let mut feed = Changes::new(root.path()).unwrap().unwrap();
+        feed.inject_at(&root.path().join(name), flags);
+        let batch = feed.drain(256).unwrap();
+        assert!(batch.restart && !batch.caught_up);
+        assert_eq!(batch.rename, rename);
+    }
+}
+
+#[test]
+fn macos_qualification_does_not_activate_the_consumer() {
+    let root = scratch();
+    assert!(!super::super::qualified());
+    assert!(super::super::Changes::new(root.path()).unwrap().is_none());
+}
+
+#[test]
 fn a_legacy_addition_after_a_known_write_is_still_a_candidate() {
-    let root = tempfile::tempdir().unwrap();
+    let root = scratch();
     fs::create_dir(root.path().join("bindings")).unwrap();
-    let first = root.path().join("bindings").join(format!("{:064x}.json", 1));
-    let second = root.path().join("bindings").join(format!("{:064x}.json", 2));
+    let first = root
+        .path()
+        .join("bindings")
+        .join(format!("{:064x}.json", 1));
+    let second = root
+        .path()
+        .join("bindings")
+        .join(format!("{:064x}.json", 2));
     let mut feed = Changes::new(root.path()).unwrap().unwrap();
     fs::write(&first, b"known rewrite").unwrap();
     let initial = collect(&mut feed, 8, 1);
-    assert!(initial.contains(&format!("bindings/{}", first.file_name().unwrap().to_str().unwrap())));
+    assert!(initial.contains(&format!(
+        "bindings/{}",
+        first.file_name().unwrap().to_str().unwrap()
+    )));
     fs::write(&second, b"unpublished legacy addition").unwrap();
     let added = collect(&mut feed, 8, 1);
-    assert!(added.contains(&format!("bindings/{}", second.file_name().unwrap().to_str().unwrap())));
+    assert!(added.contains(&format!(
+        "bindings/{}",
+        second.file_name().unwrap().to_str().unwrap()
+    )));
 }
 
 #[test]
 fn native_stream_and_callback_queue_release_survive_repeated_recreation() {
-    let root = tempfile::tempdir().unwrap();
+    let root = scratch();
     for _ in 0..256 {
         let feed = Changes::new(root.path()).unwrap().unwrap();
         feed.inject(0);

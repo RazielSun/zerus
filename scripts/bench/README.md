@@ -78,9 +78,9 @@ one prompted record update at 20,000 and 50,000 saved bindings. The report
 contains row/page/cursor checks, process and main-thread logical/physical reads,
 read-call counts and peak RSS. On Darwin, the private `proc_pid_rusage` helper
 reports disk bytes read and peak physical footprint; logical reads, read-call
-counts and a thread split are unavailable and remain null. Darwin has no private
-`posix_fadvise(DONTNEED)` equivalent: its cold row is named
-`canonical-files-uncached` and uses per-file `F_NOCACHE`, not proven eviction.
+counts and a thread split are unavailable and remain null. Darwin reports
+`canonical-files-first-pass` without eviction. The point-upsert checks require
+the qualified Linux worker and its logical read counters.
 Build the exact comparison source first, then run
 it with `--scratch-parent`, `--hgs`, `--source` and `--output`; `--small` checks
 the driver at 64/128 records. Each run needs the shared heavy lease. The

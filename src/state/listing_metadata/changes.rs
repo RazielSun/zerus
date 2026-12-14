@@ -16,13 +16,12 @@ pub(super) fn qualified() -> bool {
 
 #[cfg(target_os = "linux")]
 pub(super) use linux::Changes;
-#[cfg(target_os = "macos")]
-pub(super) use macos::Changes;
 
-// Production activation remains off for every unqualified platform.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+// Repair can run with a pre-existing activation marker even on an unqualified
+// computer. Keep the prototype out of that path until it is qualified.
+#[cfg(not(target_os = "linux"))]
 pub(super) struct Changes;
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(target_os = "linux"))]
 impl Changes {
     pub fn new(_: &Path) -> anyhow::Result<Option<Self>> {
         Ok(None)
@@ -237,5 +236,5 @@ mod linux {
     mod tests;
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(test, target_os = "macos"))]
 mod macos;

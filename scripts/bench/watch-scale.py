@@ -140,9 +140,9 @@ def evict(paths):
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
         try:
             os.fsync(descriptor)
-            if sys.platform == "darwin":
-                fcntl.fcntl(descriptor, fcntl.F_NOCACHE, 1)
-            else:
+            # F_NOCACHE on our descriptor cannot bypass the cache in a later
+            # process opening its own descriptor. Darwin has no eviction claim.
+            if sys.platform != "darwin":
                 os.posix_fadvise(descriptor, 0, 0, os.POSIX_FADV_DONTNEED)
         finally:
             os.close(descriptor)
@@ -567,7 +567,7 @@ def measure(hgs, root, count, timeout, idle_seconds, check_point_upsert, qualify
     watch = None
     try:
         evict(records)
-        cold = "canonical-files-uncached" if sys.platform == "darwin" else "canonical-files-evicted"
+        cold = "canonical-files-first-pass" if sys.platform == "darwin" else "canonical-files-evicted"
         for mode in (cold, "warm"):
             watch = Watch(hgs, env, root, timeout)
             started = sample(watch.process)
@@ -624,15 +624,16 @@ def main():
     args = parser.parse_args()
     if not sys.platform.startswith("linux") and sys.platform != "darwin":
         parser.error("watch scale accounting requires Linux or Darwin")
+    if sys.platform == "darwin" and (args.check_point_upsert or args.qualify_point_upserts):
+        parser.error("point-upsert checks require the qualified Linux worker and logical read counters")
     args.scratch_parent.mkdir(parents=True, exist_ok=True)
     counts = (64, 128) if args.small else (20000, 50000)
     required = 100 << 20 if args.small else 18 << 30
     if shutil.disk_usage(args.scratch_parent).free < required:
         parser.error("insufficient space for the private fixture and cleanup margin")
-    compile_darwin_metrics(args.scratch_parent)
     accounting = "Linux /proc process and main-thread rchar/read_bytes/syscr; VmHWM; private per-file fsync/fadvise only"
     if sys.platform == "darwin":
-        accounting = "Darwin proc_pid_rusage ri_diskio_bytesread and interval_max_phys_footprint; per-file F_NOCACHE without eviction; logical reads/read calls unavailable; no thread split"
+        accounting = "Darwin proc_pid_rusage ri_diskio_bytesread and interval_max_phys_footprint; first pass without eviction; logical reads/read calls unavailable; no thread split"
     report = {
         "source": args.source,
         "hgs_sha256": hashlib.sha256(args.hgs.read_bytes()).hexdigest(),
@@ -642,6 +643,7 @@ def main():
     args.output.parent.mkdir(parents=True, exist_ok=True)
     for count in counts:
         with tempfile.TemporaryDirectory(prefix="zerus-watch-scale-", dir=args.scratch_parent) as temporary:
+            compile_darwin_metrics(Path(temporary))
             result = measure(args.hgs.resolve(), Path(temporary), count, args.timeout, args.idle_seconds,
                              args.check_point_upsert, args.qualify_point_upserts)
             report["results"].append(result)
