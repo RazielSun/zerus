@@ -176,8 +176,9 @@ hides the Clear session icon and offers
 place. **Restore session** follows the computer's restore decision, as batch
 Restore does; a computer that reports no actions keeps the earlier rule.
 
-Google Antigravity integration has been retired. Existing Zerus sessions and
-archives remain available for reading their saved Activity and identifiers.
+The old Google Antigravity ACP integration has been retired. Its sessions and
+archives remain readable, including saved Activity and identifiers.
+New terminal sessions use the [Antigravity preview](#google-antigravity-preview).
 Zerus leaves existing account files and running programs in place, and retained
 session and archive records still protect their working folders.
 
@@ -445,8 +446,12 @@ source-bound ownership behind a const-false gate. Its read-only observations
 grant no graceful, signal or cleanup authority; owned-mode records refuse the
 legacy root-only finalizer.
 
-Restore uses `claude --resume ID`, `codex resume ID`, `kimi --session ID` or the
-supported native DeepSeek operation. It preserves the original folder, account
+Restore uses `claude --resume ID`, `codex resume ID`, `kimi --session ID`,
+`qwen --resume ID`, `hermes --resume NATIVE_ID` or the supported native DeepSeek
+operation. The [Qwen and Hermes previews](local-models.md#qwen-code-and-hermes-agent-previews)
+use `HGS_PROVIDER_PREVIEW` on the owning computer for new tracked launches.
+Hermes requires the matching native ID in the saved transcript header.
+Restore preserves the original folder, account
 and project wrapper. There is no fallback to the latest conversation or a new
 conversation when exact restore fails. `resume -d` and `resume --all` run in the
 background; use `hgs a ...` when native startup needs input. A normal launch with a
@@ -843,9 +848,16 @@ operation or client repair UI is advertised. Diagnostic receipts have short
 read-only retention and never authorize replay of a mutation.
 
 
-At launch, `hgs` adds handlers to Claude `settings.json`, Codex `hooks.json` and
-Kimi `config.toml`, preserving other hooks and making a `.pre-hgs` backup before the
-first edit. It respects `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `KIMI_CODE_HOME`.
+At launch, `hgs` adds handlers to Claude `settings.json`, Codex `hooks.json`,
+Kimi `config.toml` and Qwen Code `settings.json`, preserving other hooks and making
+a `.pre-hgs` backup before the first edit. It respects `CLAUDE_CONFIG_DIR`,
+`CODEX_HOME`, `KIMI_CODE_HOME` and `QWEN_HOME`. Qwen Code uses Claude-compatible
+hook payloads. On Windows its handler is
+the PowerShell form with `"shell": "powershell"`: Qwen Code's default hook shell,
+`cmd /d /s /c`, receives the command from Node.js with its quotes escaped, so no
+quoted hgs path runs there.
+Hermes uses a separate managed layer with native hook consent and preserves
+the person's own configuration and allowlist.
 Handlers do nothing outside an `hgs` run. `HGS_TRACKING=0` disables registration for
 new launches. Native hook trust still requires an explicit user choice in Codex.
 Claude Code's `PostModelSwitch` is registered only once `claude --version` reports
@@ -1488,6 +1500,38 @@ computer and recorded `account_id` against that computer's account catalog,
 in the color that computer keeps for the account (the row's `account_mark`),
 else the label's default palette color. See
 `docs/superpowers/specs/2026-11-07-account-labels-child-sessions-design.md`.
+
+### Delegating to another model
+
+`hgs delegate [--agent claude|codex|kimi] [--to SESSION] [--file PATH]...
+[--edit PATH]... [--timeout SECONDS] -- TASK` hands a task to an agent from
+another provider working in the caller's folder; `hgs review [--agent A]
+[--to SESSION] [--focus TEXT] [--timeout SECONDS] PATH...` is its read-only
+variant that asks for findings with severity, location, problem and
+suggested fix. Both run only in the calling session's own computer, reject
+`--dry-run`, and require a live calling session with a conversation.
+
+Without `--to`, the command launches the worker as the caller's child with a
+fixed first prompt; the provider is Codex for a Claude caller and Claude for
+a Codex or Kimi caller, and other callers pass `--agent`. `--to` reuses an
+existing worker instead and cannot be combined with `--agent`. The command
+waits up to `--timeout` (default 600, at most 3600 seconds) for the worker to
+be idle with a conversation, reporting any trust, hook or update screen the
+person must answer; it never answers one. It refuses a worker on another
+computer or in another folder, pins the worker reference to the inspected
+run and conversation, declares an [explicit wait](agent-coordination.md)
+(passing a claimed caller's own reference as `waiter_reference`) and sends a
+self-contained assignment with the reply ticket. Every step runs the public
+`hgs` command of the same build, so each keeps its own checks. A failure
+after the wait is declared leaves it open and says to inspect the worker; it
+never resends.
+
+Name existing files relative to the current folder. Paths outside it are refused. The worker is read-only unless `--edit` names the
+only files it may change; both rules are instructions in the assignment, not
+a sandbox. The command prints one JSON object with `worker`, `wait_id`,
+`send_request_id`, `send_status`, `edit` and `next`. The result arrives as an
+ordinary guarded message; `hgs guide delegate` gives agents the follow-up
+steps.
 
 ### Rename, Saved and Archive
 
@@ -8132,6 +8176,150 @@ SSH launches; an `opencode` found earlier on PATH keeps precedence.
 
 `hgs [@host] account models native-opencode [--location DIR] --json` lists every available model of that computer and folder (connected providers only, at most 10,000 models and 4 MiB; `models_truncated` reports a cut). It never starts OpenCode; with the service stopped it reports `not_running` and, for the home folder, the last known short list.
 
+<a id="model-servers"></a>
+
+## Model servers
+
+A model server supplies inference over an OpenAI- or Anthropic-compatible
+API. The native agent and its tools run on the session computer. Add a server
+under Settings > Model servers on that computer. The Model servers tab appears
+when at least one server is configured.
+
+HGS stores up to 64 servers in the owner-only file `model-servers.json` in
+the private configuration folder (normally `~/.config/hgs/`). Keys require HTTPS or a literal
+loopback IP address. Use HTTPS for real credentials.
+The following example uses a local endpoint without a key.
+
+```json
+{
+  "version": 1,
+  "servers": [
+    {
+      "name": "lab",
+      "base_url": "http://127.0.0.1:8000",
+      "kind": "openai",
+      "contexts": {"small": 32768}
+    }
+  ]
+}
+```
+
+`base_url` is the API root. HGS strips a trailing `/v1` and rejects embedded
+credentials, queries and fragments. `kind` is `openai` or `anthropic`.
+Settings can change the name, address, kind and optional `key`. Listing a
+server reports whether a key is set. Changing its address or kind clears
+the saved key unless you provide a replacement. A server may also specify
+`contexts` with up to 500 model windows of 4,096 to 10,000,000 tokens each.
+
+```text
+hgs model-server list [--json]
+hgs model-server status SERVER [--json]
+hgs model-server up SERVER MODEL [--detach]
+hgs model-server up-result REQUEST_ID --json
+hgs model-server sessions SERVER --json
+hgs model-server down SERVER MODEL [--yes]
+hgs model-server logs SERVER [MODEL] [--lines N]
+hgs model-server variant SERVER MODEL VARIANT [--restart] [--yes] [--detach]
+hgs model-server save --json
+hgs model-server test --json
+```
+
+These commands read the current computer's configuration. By default a
+status check reads `GET /v1/models` with bearer authentication for OpenAI
+or `x-api-key` for Anthropic. HGS uses a direct HTTP client with platform
+certificate verification, no redirects and a 256 KiB response limit.
+Test API in Settings uses this path and does not change the configuration.
+
+`save --json` reads an owner request `{"by":"human","servers":[...]}` from
+stdin and atomically replaces the whole list. A row can include `was` with
+the old name to retain a key for the same endpoint. An explicit `"key":null`
+removes it. Settings includes the previous public list as `expected` and asks
+you to reload if that list changed. `test --json` reads one server from stdin.
+Only an exact saved server can test a control command or a catalog.
+
+### Optional controls
+
+Configure trusted commands in the private file or with an owner save. Settings
+displays the commands read-only. Each command is an array of arguments with
+a fixed executable. Keep secrets out of the arguments because the public
+server description includes them. For example, a server with a local
+management program can add the following fields.
+
+```json
+{
+  "status": ["serve", "status"],
+  "up": ["serve", "up", "{model}"],
+  "down": ["serve", "down", "{model}"],
+  "logs": ["serve", "logs", "{model}"],
+  "up_minutes": 30
+}
+```
+
+HGS substitutes `{server}` and `{model}` in arguments and invokes the program
+directly. A configured `ssh` alias runs the quoted arguments on the remote
+host with batch mode and closed stdin. SSH controls require a POSIX client.
+The inference API must still be reachable from the session computer.
+
+Status output may be JSON such as
+`{"models":[{"name":"small","state":"running"}],"memory":{"free":12,"total":64}}`
+or lines of the form `NAME: STATE` and `memory: FREE/TOTAL GB`. Models can
+include a `since` timestamp. The last separator preserves a tag such as
+`coder:q4`. Model names starting with a dash are refused.
+
+`up --detach` returns a request ID for its private background run. Query
+`up-result` for `running`, `ran` (including exit, timeout and output tail)
+or `refused`. The time limit defaults to 30 minutes and accepts 1 to 240.
+Logs show 200 lines by default and at most 2,000 within the output limit.
+`sessions` lists live sessions on this computer that use the server. Other
+computers may also depend on a shared server. `down` returns a confirmation
+request until you pass `--yes`.
+
+### Catalog servers
+
+Set `"protocol":"model-catalog/2"` and provide a `catalog` command or an
+`api` object with its own `base_url` and optional bearer `key`. The management
+API serves `GET /v1/catalog`. Settings retains these fields, and a management
+key follows only its unchanged management endpoint.
+
+Catalog status includes the services, their API model names, state, selected
+variant, context, memory, speeds and available actions. A manual `contexts`
+entry takes precedence over the catalog. HGS privately caches successful
+catalogs. If a refresh fails, status can return the cached rows with
+`"stale":true`, the earlier `fetched_at` and the error. The desktop disables
+controls and session creation for stale data. Controls check the live
+catalog for a managed service and the requested action.
+
+A `variant` command can also use `{variant}`. Choose a listed variant or
+`auto`. A running service needs `--restart` and a separate `--yes` because
+its sessions can be interrupted. Command-based restarts require both Down
+and Up. An error may leave the service stopped. The management API uses
+the corresponding start, stop, logs and engine endpoints.
+
+### Session preview
+
+To try native sessions, launch the desktop with `HGS_MODEL_SERVERS_PREVIEW=1`
+or set it for a new CLI session.
+
+```sh
+HGS_MODEL_SERVERS_PREVIEW=1 hgs codex DIRECTORY --new -n TAG --model-server lab --model small
+```
+
+The preview supports tracked Codex sessions with an OpenAI Responses API
+and Claude Code sessions with an Anthropic API. Use a direct folder in the
+desktop. Account overrides, extra native flags and forks are unavailable.
+A catalog can map a service to an API name for each agent. Its advertised
+gateway must match the configured root. A launch can use a cached catalog
+when live discovery fails. A dry run uses only local model configuration
+and cache data and requires a previous catalog read for a catalog server.
+
+HGS builds session-specific provider flags, reads the current key at agent
+spawn and supplies it to the native child through its environment. Treat
+the agent and programs it starts as trusted with this credential. Claude
+Code may receive a private settings file with model picker options. HGS
+leaves global agent settings unchanged. Resume refreshes the binding and
+refuses a missing server or changed root. Start a new session to change
+the endpoint.
+
 <a id="deepseek"></a>
 
 ## Official DeepSeek Harness
@@ -8159,7 +8347,14 @@ changing other agents in the npm prefix; a bare global install retains those
 risks. Other dependency advisories remain subject to normal review.
 
 Zerus launches the official native engine and its tools, access rules and history.
-A versioned adapter connects its Session Controller through a private Unix socket.
+A versioned adapter connects its Session Controller through a private Unix socket
+or a local, user-only named pipe on Windows. Windows requires local sessions
+and a private state folder on a local disk. Each RPC uses a new pipe and a
+single deadline for connection, writing and reading. A random challenge
+announced by an empty temporary file identifies the pipe. Zerus verifies
+the user, integrity level, process ID and creation time before sending data.
+The bridge checks the challenge before acting. A lost acknowledgement after a
+possible submission remains uncertain and is never replayed automatically.
 The official web host uses a separate `hgs` profile through `--patch`; sign-in and
 secrets stay in `DSH_HOME`. The web endpoint is loopback-only; remote access uses
 SSH. `~/.npm-global/bin` is discoverable from service and SSH launches.
@@ -8177,8 +8372,13 @@ with `outcome: unknown` and its error; existing desktop and phone readers keep
 that original pending.
 
 If the adapter endpoint disappears while the recorded original host is still
-alive, Zerus refuses another launch and leaves the original running. New
-launches record the kernel boot identity along with the native PID and birth,
+alive, Zerus refuses another launch and leaves the original running. On
+Windows, the host inherits a private log handle that excludes a second writer
+even if the launcher exits before recording the new PID and creation time.
+Windows recognizes hosted tool calls for refusal only. They cannot prove an
+individual session identity.
+
+On Linux and macOS, new launches record the kernel boot identity along with the native PID and birth,
 so an older boot cannot identify a reused PID and birth ticks as its live host.
 A dead original or a verified reused PID permits normal startup. Fresh legacy
 PID-file evidence still protects a live or unverifiable process.
@@ -8795,6 +8995,44 @@ contract verification; updates never restart live hosts or agents automatically.
 `python3 tests/test_dsh_native.py -v` exercises the official engine with a local
 keyless model, covering history, lifecycle, questions, settings, fork, search,
 schedules and browser login.
+
+<a id="antigravity"></a>
+
+## Google Antigravity (preview)
+
+Google Antigravity CLI (`agy`) integration is a per-computer preview that is off by
+default. Enable **Google Antigravity (preview)** in **Settings → Antigravity**, or
+run `hgs preview agy on` (`off` / `status` also supported) from a terminal outside any
+agent session. The marker is stored at `<state>/agy/preview`. Turning the preview off
+keeps already-live `agy` sessions running while hiding Antigravity launch and account
+controls and refusing new launches, resumes and restores; existing archives remain
+readable. Legacy ACP records (`backend == "agy"`) remain read-only.
+
+The single native account (`native-agy`) inspects quota via `agy usage --json` (Gemini
+and Claude/GPT 5h and 7d windows), loads available models and efforts via `agy models`,
+reads `bypass` (`--dangerously-skip-permissions`) or `provider`
+(`~/.gemini/antigravity-cli/settings.json`) permission modes, and signs in through an
+interactive terminal (`hgs account login native-agy`).
+
+Sessions run `agy` inside the standard PTY supervisor (`conpty` on Windows, `tmux` on
+Unix). Hook tracking installs under `"zerus-session-tracking"` in
+`~/.gemini/config/hooks.json`, while live context-window capacity and turn state flow
+through a session-only `--settings` `statusLine` file and `transcript.jsonl`.
+Zerus keeps any existing custom status line in place. In this case status line
+telemetry may be unavailable. The default permission policy follows the native
+agent unless you explicitly select bypass in the account settings. Interactive
+Activity cards handle folder trust (`agy_trust`) and tool approval
+(`agy_tool_approval`), and surface a read-only notice for first-run theme onboarding
+(`agy_onboarding`).
+
+Supported controls cover Terminal attach, Activity send, Pause/Resume (`--resume`),
+Archive/Restore, Interrupt (`Escape`), Clear/Compact context and resume-time model and
+effort changes (**Save for resume**, applied via `--model` and `--effort`). Current
+limits:
+
+- Live in-TUI `/model` and `/effort` pickers are not driven automatically because `agy 1.5.25` overwrites `~/.gemini/antigravity-cli/settings.json` with no session-only option.
+- CLI session fork is unavailable because `agy 1.5.25` offers no non-interactive fork flag.
+- Mobile connector/relay allowlists, Agent Teams member support and mid-turn busy-queue sending (`--when-native-accepts`) are not yet implemented.
 
 ## Automatic recovery
 
@@ -9471,10 +9709,11 @@ hgs: Local sessions are not enabled on this computer; enable them on the Machine
 
 With local sessions enabled, local session commands run this computer's sessions
 in the session host. `paste`, `clip` and `notify` still exit with code 2
-(`hgs: clip is not supported on Windows`), DeepSeek sessions and voice messages are
-refused with their own messages, and OpenCode is not supported there. The DeepSeek
-Native UI commands (`native-ui`, `account login native-dsh`, `a dsh/…`) and the
-mobile-peer commands exit with code 2 in both cases, each with its own message.
+(`hgs: clip is not supported on Windows`). Voice messages and OpenCode are
+unavailable locally. DeepSeek runs in a separate local host. The DeepSeek
+Native UI commands (`native-ui`, `account login native-dsh`, `a dsh/…`) can open
+the local UI. A remote UI requires SSH connection sharing and is unavailable
+from Windows. Mobile-peer commands exit with code 2 in both cases.
 
 **Listing.** Until local sessions are enabled, the local element of `hgs ls --json`
 and `hgs ls --json --local` is a control-only box with `"local_sessions": false`,

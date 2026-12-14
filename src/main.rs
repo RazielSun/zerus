@@ -1,5 +1,6 @@
 mod accounts;
 mod agent_guide;
+mod agy_preview;
 mod analytics;
 mod approval_log;
 mod caller;
@@ -7,6 +8,7 @@ mod claude_gateway;
 mod cli;
 mod config;
 mod desktop;
+mod delegate;
 mod download;
 mod host;
 mod machines;

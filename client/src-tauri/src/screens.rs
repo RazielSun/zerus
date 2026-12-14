@@ -2990,9 +2990,8 @@ mod tests {
         }
     }
 
-    // localWindowsHidesDeepSeekAndOpenCode.
     #[test]
-    fn the_local_windows_computer_offers_neither_deepseek_nor_opencode() {
+    fn the_local_windows_computer_offers_deepseek_but_not_opencode() {
         let h = build(launch_replies(false), true, true);
         let mut windows = local();
         windows.platform = Some("windows".into());
@@ -3002,7 +3001,7 @@ mod tests {
             .launch_accounts(&ComputerId::local(), false, None)
             .unwrap();
         let providers: Vec<&str> = here.groups.iter().map(|g| g.provider.as_str()).collect();
-        assert_eq!(providers, ["codex", "claude"]);
+        assert_eq!(providers, ["codex", "claude", "dsh"]);
         assert_eq!(
             here.profiles.len(),
             4,
@@ -3017,8 +3016,7 @@ mod tests {
             .fake
             .calls()
             .iter()
-            .all(|call| !call.contains("inspect native-opencode")
-                && !call.starts_with("account inspect native-dsh")));
+            .all(|call| !call.contains("inspect native-opencode")));
     }
 
     // emptyComputerCatalogOffersOnlyShell.

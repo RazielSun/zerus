@@ -662,8 +662,60 @@ fn public_user(text: &str) -> bool {
     .any(|prefix| text.starts_with(prefix))
 }
 
+fn extract_agy_user_request(raw: &str) -> String {
+    if let Some(start) = raw.find("<USER_REQUEST>") {
+        let after = &raw[start + "<USER_REQUEST>".len()..];
+        if let Some(end) = after.find("</USER_REQUEST>") {
+            return after[..end].trim().to_owned();
+        }
+    }
+    // Strip trailing metadata tags if present without <USER_REQUEST>.
+    let trimmed = raw
+        .split("<ADDITIONAL_METADATA>")
+        .next()
+        .unwrap_or(raw)
+        .split("<USER_SETTINGS_CHANGE>")
+        .next()
+        .unwrap_or(raw);
+    trimmed.trim().to_owned()
+}
+
 pub(super) fn provider_event(agent: &str, event: &Value) -> Option<(Value, &'static str)> {
+    let agy_step_id = if agent == "agy" {
+        event["step_index"]
+            .as_u64()
+            .map(|n| format!("agy-step-{n}"))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     let (role, text, id, at, source) = match agent {
+        "agy" => {
+            let at = timestamp(&event["created_at"]);
+            match (string(event, "source"), string(event, "type")) {
+                ("USER_EXPLICIT", "USER_INPUT") => (
+                    "user",
+                    extract_agy_user_request(string(event, "content")),
+                    agy_step_id.as_str(),
+                    at,
+                    "agy_transcript",
+                ),
+                ("MODEL", "PLANNER_RESPONSE") => (
+                    "assistant",
+                    string(event, "content").trim().to_owned(),
+                    agy_step_id.as_str(),
+                    // `agy` stamps `created_at` at whole-second turn start; bump
+                    // same-second replies past UserPromptSubmit hooks.
+                    if at > 0.0 && at.fract() == 0.0 {
+                        at + 0.95
+                    } else {
+                        at
+                    },
+                    "agy_transcript",
+                ),
+                _ => return None,
+            }
+        }
         "kimi" => {
             if string(event, "type") != "agent.message.appended"
                 || !["", "main"].contains(&string(event, "agentId"))
@@ -684,7 +736,8 @@ pub(super) fn provider_event(agent: &str, event: &Value) -> Option<(Value, &'sta
                 "kimi_wire",
             )
         }
-        "claude" => {
+        // Hgs writes a Hermes session's turns in Claude's format.
+        "claude" | "hermes" => {
             // A compaction summary is Claude's own context, written as a user turn.
             if event["isMeta"] == true || event["isSidechain"] == true || event["isCompactSummary"] == true {
                 return None;
@@ -782,6 +835,21 @@ pub(super) fn provider_event(agent: &str, event: &Value) -> Option<(Value, &'sta
             } else {
                 return None;
             }
+        }
+        // Qwen Code 0.27.4's chat log: the person's prompt (`real_user`) and
+        // the model's reply, without its thoughts or tool calls.
+        "qwen" => {
+            let role = match (string(event, "type"), string(event, "provenance")) {
+                ("user", "real_user") => "user",
+                ("assistant", _) => "assistant",
+                _ => return None,
+            };
+            let parts = event["message"]["parts"].as_array().cloned().unwrap_or_default();
+            let texts = parts.iter().filter(|part| part["thought"] != true).filter_map(|part| part["text"].as_str());
+            // The person's prompt is its first part: Qwen Code appends the
+            // contents of @-referenced files as further parts.
+            let text = if role == "user" { texts.take(1).collect::<String>() } else { texts.collect::<Vec<_>>().join("") };
+            (role, text, string(event, "uuid"), timestamp(&event["timestamp"]), "qwen_transcript")
         }
         _ => return None,
     };
@@ -965,6 +1033,29 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn qwen_codes_chat_log_gives_the_prompt_and_the_reply_without_thoughts() {
+        // Lines of Qwen Code 0.27.4's `chats/<id>.jsonl` (2026-11-16).
+        let user = json!({"uuid":"u1","sessionId":"s","timestamp":"2026-11-16T17:15:10.693Z","type":"user","provenance":"real_user",
+            "message":{"role":"user","parts":[{"text":"Run echo hi and reply DONE"}]}});
+        let (message, role) = provider_event("qwen", &user).unwrap();
+        assert_eq!((role, message["type"].as_str(), message["source"].as_str()), ("user", Some("UserPromptSubmit"), Some("qwen_transcript")));
+        assert_eq!(message["detail"], "Run echo hi and reply DONE");
+        let reply = json!({"uuid":"a1","sessionId":"s","timestamp":"2026-11-16T17:15:21.150Z","type":"assistant","provenance":"assistant_output",
+            "message":{"role":"model","parts":[{"text":"The user asked for DONE.","thought":true},{"text":"DONE"},
+                {"functionCall":{"name":"run_shell_command","args":{"command":"echo hi"}}}]}});
+        let (message, role) = provider_event("qwen", &reply).unwrap();
+        assert_eq!((role, message["detail"].as_str(), message["message_id"].as_str()), ("assistant", Some("DONE"), Some("a1")));
+        // Only thoughts and tool calls: nothing to show.
+        let thinking = json!({"uuid":"a2","type":"assistant","message":{"role":"model","parts":[{"text":"Thinking.","thought":true},{"functionCall":{"name":"x"}}]}});
+        assert!(provider_event("qwen", &thinking).is_none());
+        // Memory snapshots, tool results and telemetry are not the person's words.
+        for (kind, provenance) in [("system", "system"), ("tool_result", "tool_result"), ("user", "system")] {
+            let other = json!({"type":kind,"provenance":provenance,"message":{"role":"user","parts":[{"text":"context"}]}});
+            assert!(provider_event("qwen", &other).is_none(), "{kind} {provenance}");
+        }
     }
 
     #[test]
@@ -1159,5 +1250,37 @@ mod tests {
         assert_eq!(timestamp(&json!("2026-02-29T00:00:00Z")), 0.0);
         assert_eq!(timestamp(&json!("2024-02-29T00:00:00Z")), 1709164800.0);
         assert_eq!(timestamp(&json!("2026-01-01T00:00:00+99:99")), 0.0);
+    }
+
+    #[test]
+    fn agy_transcript_extracts_user_request_and_planner_response() {
+        let user_row = json!({
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "created_at": "2026-06-01T12:00:00Z",
+            "content": "<USER_REQUEST>\nFix the build\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\ntime\n</ADDITIONAL_METADATA>"
+        });
+        let (msg, role) = provider_event("agy", &user_row).unwrap();
+        assert_eq!(role, "user");
+        assert_eq!(msg["type"], "UserPromptSubmit");
+        assert_eq!(msg["source"], "agy_transcript");
+        assert_eq!(msg["detail"], "Fix the build");
+        assert_eq!(msg["message_id"], "agy-step-0");
+
+        let reply_row = json!({
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "created_at": "2026-06-01T12:00:05Z",
+            "content": "Done!",
+            "thinking": "Checked build"
+        });
+        let (msg, role) = provider_event("agy", &reply_row).unwrap();
+        assert_eq!(role, "assistant");
+        assert_eq!(msg["type"], "AgentMessage");
+        assert_eq!(msg["source"], "agy_transcript");
+        assert_eq!(msg["detail"], "Done!");
+        assert_eq!(msg["message_id"], "agy-step-1");
     }
 }

@@ -66,6 +66,7 @@ export interface ViewRow {
   native_readiness?: NativeReadiness;
   title?: string;
   agent?: string;
+  backend?: string;
   status?: string;
   caption?: string;
   phase?: string | null;
@@ -429,6 +430,7 @@ export interface ActivityEvent {
   codex_terminal_request_id?: string;
   codex_activity_turn?: string;
   codex_client_id?: string;
+  agy_terminal_request_id?: string;
   dsh_outbox?: boolean;
   dsh_request_id?: string;
   dsh_message_id?: string;
@@ -532,6 +534,7 @@ export type Outcome =
 
 /** The inspect fields that enable header actions (client/core `details.rs`). */
 export interface Details {
+  backend?: string;
   run_id: string;
   conversation_id: string;
   auth_required: boolean;
@@ -657,6 +660,7 @@ export const emptyUsage = (provider = ""): Usage => ({
 export type MemberState = "ready" | "offline" | "not-installed" | "apikey" | "signed-out" | "keychain" | "desktop" | "unavailable" | "expired" | "checking" | "unknown";
 export interface OpenCodeInfo { providers: { label: string; connection: string; models: string }[]; truncated: boolean; stale_catalog_at: number | null; stopped: boolean }
 export interface Profile {
+  agy_terminal?: boolean;
   key: string; host: ComputerId; machine: string; id: string; label: string; provider: string;
   native: boolean; installed: boolean; is_default: boolean; home: string; auth_revision: string; online: boolean;
   state: MemberState; detail: Text; signed_in: boolean;

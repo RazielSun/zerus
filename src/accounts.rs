@@ -1,4 +1,5 @@
 //! Named, per-machine native agent profiles. The catalog contains labels, never credentials.
+pub(crate) mod agy_catalog;
 pub(crate) mod budget;
 mod inspection;
 mod claude_usage;
@@ -107,7 +108,7 @@ fn decode(bytes: &[u8]) -> Result<Catalog> {
         if provider == "agy" && id == retired_agy::ACCOUNT {
             continue;
         }
-        if !["codex", "claude", "kimi"].contains(&provider.as_str())
+        if !["codex", "claude", "kimi", "qwen", "hermes"].contains(&provider.as_str())
             || catalog.hidden_profiles.contains(id)
             || (id != &format!("native-{provider}") && catalog.profiles.get(id).is_none_or(|p| &p.provider != provider)) {
             return Err(Error::new(1, "Invalid default account profile."));
@@ -116,11 +117,21 @@ fn decode(bytes: &[u8]) -> Result<Catalog> {
     Ok(catalog)
 }
 pub fn default_account(config: &Config, provider: &str) -> Result<Option<String>> {
-    if !["codex", "claude", "kimi"].contains(&provider) { return Ok(None); }
+    if !["codex", "claude", "kimi", "qwen", "hermes"].contains(&provider) { return Ok(None); }
     Ok(decode(&read(config)?)?.defaults.get(provider).cloned())
 }
 fn native_id(id: &str) -> bool {
-    ["native-codex", "native-claude", "native-kimi", "native-dsh", "native-opencode"].contains(&id)
+    [
+        "native-codex",
+        "native-claude",
+        "native-kimi",
+        "native-qwen",
+        "native-hermes",
+        "native-dsh",
+        "native-opencode",
+        "native-agy",
+    ]
+    .contains(&id)
 }
 fn revision(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -154,11 +165,39 @@ pub fn home_var(provider: &str) -> Result<&'static str> {
         "codex" => Ok("CODEX_HOME"),
         "claude" => Ok("CLAUDE_CONFIG_DIR"),
         "kimi" => Ok("KIMI_CODE_HOME"),
-        _ => Err(Error::new(1, "Accounts support Codex, Claude and Kimi.")),
+        "qwen" => Ok("QWEN_HOME"),
+        "hermes" => Ok("HERMES_HOME"),
+        _ => Err(Error::new(1, "Accounts support Codex, Claude, Kimi, Qwen Code and Hermes.")),
     }
 }
 fn native_home(config: &Config, provider: &str) -> PathBuf {
-    if provider=="opencode" {return env::var_os("OPENCODE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(||env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(||Path::new(&config.home).join(".config")).join("opencode"));}
+    // Hermes keeps its home in %LOCALAPPDATA%\hermes on Windows.
+    if provider == "hermes" {
+        if let Some(home) = env::var_os("HERMES_HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(home);
+        }
+        if cfg!(windows) {
+            if let Some(local) = env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+                return PathBuf::from(local).join("hermes");
+            }
+        }
+        return Path::new(&config.home).join(".hermes");
+    }
+    if provider == "opencode" {
+        return env::var_os("OPENCODE_CONFIG_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                env::var_os("XDG_CONFIG_HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| Path::new(&config.home).join(".config"))
+                    .join("opencode")
+            });
+    }
+    if provider == "agy" {
+        return Path::new(&config.home)
+            .join(".gemini")
+            .join("antigravity-cli");
+    }
     env::var(if provider == "dsh" {
         "DSH_HOME"
     } else {
@@ -174,6 +213,8 @@ fn native_home(config: &Config, provider: &str) -> PathBuf {
             ".codex"
         } else if provider == "dsh" {
             ".dsh"
+        } else if provider == "qwen" {
+            ".qwen"
         } else {
             ".claude"
         })
@@ -183,12 +224,9 @@ fn profile_home(config: &Config, id: &str) -> PathBuf {
     config.dir.join("accounts").join(id)
 }
 fn lookup(config: &Config, id: &str) -> Result<(Profile, PathBuf, bool)> {
-    if id == retired_agy::ACCOUNT {
-        return Err(Error::new(1, retired_agy::RETIRED));
-    }
     let catalog = decode(&read(config)?)?;
     if let Some(provider) = id.strip_prefix("native-") {
-        if !["dsh","opencode"].contains(&provider) {
+        if !["dsh", "opencode", "agy"].contains(&provider) {
             home_var(provider)?;
         }
         return Ok((
@@ -223,7 +261,12 @@ pub(crate) fn hook_profile(config: &Config, id: &str) -> Result<(String, PathBuf
 }
 
 fn default_label(provider: &str) -> &'static str {
-    if provider=="opencode" {return "Native OpenCode configuration";}
+    if provider == "opencode" {
+        return "Native OpenCode configuration";
+    }
+    if provider == "agy" {
+        return "Native Antigravity account";
+    }
     if provider == "dsh" {
         "Native DeepSeek account"
     } else {
@@ -284,8 +327,20 @@ fn credential_file(home: &Path, provider: &str) -> bool {
     match provider {
         "codex" => home.join("auth.json").is_file(),
         "claude" => home.join(".credentials.json").is_file(),
+        // Qwen OAuth's credentials, or a provider chosen in its settings (an
+        // API key in its environment or in the settings' own `env`).
+        "qwen" => home.join("oauth_creds.json").is_file() || qwen_auth_selected(home),
+        // Hermes keeps its provider and model in config.yaml (`hermes setup`).
+        "hermes" => home.join("config.yaml").is_file(),
         _ => false,
     }
+}
+/// Whether Qwen Code's settings in `home` choose an authentication type.
+fn qwen_auth_selected(home: &Path) -> bool {
+    crate::state::hook_health::read_bounded(&home.join("settings.json"), 1024 * 1024)
+        .ok().flatten()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|settings| settings["security"]["auth"]["selectedType"].as_str().is_some_and(|kind| !kind.is_empty()))
 }
 fn row(config: &Config, id: &str, p: &Profile, native: bool) -> Value {
     let home = if native {
@@ -298,17 +353,30 @@ fn row(config: &Config, id: &str, p: &Profile, native: bool) -> Value {
     json!({"id":id,"provider":p.provider,"label":p.label,"home":home,"native":native,
         "account_status":status,"auth_revision":revision,
         "credential_file":found,"auth_status":if found {"credential_file"} else {"unknown"},
-        "portable":p.provider!="claude","installed":platform::available(&p.provider)})
+        "portable":matches!(p.provider.as_str(), "codex" | "kimi"),"installed":platform::available(&p.provider)})
 }
 fn list(config: &Config) -> Result<Value> {
     listing(config, None)
 }
+pub(crate) fn preview(provider: &str) -> bool {
+    matches!(provider, "qwen" | "hermes")
+}
+
+/// Only new launches and account discovery use this gate. A saved session
+/// keeps its exact native provider when the preview is later switched off.
+pub(crate) fn enabled(provider: &str) -> bool {
+    !preview(provider)
+        || env::var("HGS_PROVIDER_PREVIEW").is_ok_and(|value| {
+            value.split(',').any(|name| name.trim() == provider)
+        })
+}
+
 /// Every provider's accounts, or only `only`'s (`account ls --provider P`):
 /// Teams' member model pickers read one agent's accounts and never run or ask
 /// OpenCode or another provider's host for it. The revision is the whole
 /// catalog's either way.
 fn listing(config: &Config, only: Option<&str>) -> Result<Value> {
-    let wanted = |provider: &str| only.is_none_or(|only| only == provider);
+    let wanted = |provider: &str| enabled(provider) && only.is_none_or(|only| only == provider);
     let bytes = read(config)?;
     let catalog = decode(&bytes)?;
     let mut rows = Vec::new();
@@ -329,6 +397,22 @@ fn listing(config: &Config, only: Option<&str>) -> Result<Value> {
             },
             true,
         ));
+    }
+    // Qwen Code's own account wherever it is installed or was removed by hand.
+    if wanted("qwen") && (platform::available("qwen") || catalog.hidden_profiles.contains("native-qwen")) {
+        let id = "native-qwen";
+        rows.push(row(config, id, &Profile {
+            provider: "qwen".into(),
+            label: catalog.native_labels.get(id).cloned().unwrap_or_else(|| default_label("qwen").into()),
+        }, true));
+    }
+    // Hermes Agent's own configuration, wherever it is installed.
+    if wanted("hermes") && (platform::available("hermes") || catalog.hidden_profiles.contains("native-hermes")) {
+        let id = "native-hermes";
+        rows.push(row(config, id, &Profile {
+            provider: "hermes".into(),
+            label: catalog.native_labels.get(id).cloned().unwrap_or_else(|| default_label("hermes").into()),
+        }, true));
     }
     for (id, p) in catalog.profiles.iter().filter(|(_, p)| wanted(&p.provider)) {
         rows.push(row(config, id, p, false));
@@ -361,6 +445,37 @@ fn listing(config: &Config, only: Option<&str>) -> Result<Value> {
         };
         rows.push(row);
     }
+    if wanted("agy") && crate::agy_preview::enabled(&config.state) {
+        let home = native_home(config, "agy");
+        let executable = agy_catalog::executable();
+        let installed = executable.is_some();
+        let (status, revision, _) = inspection::catalog_snapshot(config, "native-agy", "agy", &home);
+        let mut row = json!({
+            "id": "native-agy",
+            "provider": "agy",
+            "agy_terminal": true,
+            "label": catalog
+                .native_labels
+                .get("native-agy")
+                .map(String::as_str)
+                .unwrap_or(default_label("agy")),
+            "home": home,
+            "account_status": status,
+            "auth_revision": revision,
+            "native": true,
+            "credential_file": false,
+            "auth_status": "unknown",
+            "portable": false,
+            "installed": installed,
+            "launch_supported": installed,
+            "permission_mode_supported": true,
+            "native_login_supported": true,
+        });
+        if let Some(path) = executable {
+            row["executable"] = json!(path);
+        }
+        rows.push(row);
+    }
     for row in &mut rows {
         let provider = row["provider"].as_str().unwrap_or("").to_owned();
         row["is_default"] = json!(row["id"].as_str() == Some(catalog.defaults.get(&provider).map(String::as_str).unwrap_or(&format!("native-{provider}"))));
@@ -388,6 +503,7 @@ fn listing(config: &Config, only: Option<&str>) -> Result<Value> {
     });
     let mut defaults = catalog.defaults;
     defaults.remove("agy");
+    defaults.retain(|provider, _| enabled(provider));
     Ok(
         json!({"host":config.host(),"profiles":visible,"removed_profiles":removed,"subscriptions":if only.is_none() { usage_keys::rows(config) } else { Vec::new() },"defaults":defaults,"revision":revision(&bytes),"setup_revision":true,"copy_revision":true,"permission_scope_supported":true,"marks_supported":true}),
     )
@@ -446,6 +562,8 @@ pub fn apply_permissions(provider: &str, mode: &str, argv: &mut Vec<String>) {
         "claude" => &["--permission-mode", "--dangerously-skip-permissions"],
         "codex" => &["--ask-for-approval", "-a", "--sandbox", "-s", "--full-auto", "--yolo", "--dangerously-bypass-approvals-and-sandbox"],
         "kimi" => &["--auto", "--yolo", "-y", "--plan"],
+        "agy" => &["--dangerously-skip-permissions", "--mode"],
+        "qwen" => &["--approval-mode", "--yolo", "-y"],
         _ => &[],
     };
     if argv[..at].iter().any(|v|explicit.contains(&v.split('=').next().unwrap_or(""))) { return; }
@@ -453,6 +571,8 @@ pub fn apply_permissions(provider: &str, mode: &str, argv: &mut Vec<String>) {
         "claude" => &["--permission-mode", "bypassPermissions"],
         "codex" => &["--dangerously-bypass-approvals-and-sandbox"],
         "kimi" => &["--auto"],
+        "agy" => &["--dangerously-skip-permissions"],
+        "qwen" => &["--approval-mode", "yolo"],
         _ => &[],
     };
     argv.splice(at..at,values.iter().map(|v|(*v).to_owned()));
@@ -506,6 +626,9 @@ pub(crate) fn launch_home(config: &Config, id: &str, provider: &str) -> Result<(
     if !native && !home.is_dir() {
         return Err(Error::new(1, "Account profile home is missing; create the profile or log in first."));
     }
+    if provider == "agy" {
+        return Ok((home, String::new()));
+    }
     let unset = env::var(home_var(provider)?).ok().is_none_or(|s| s.is_empty());
     let recorded = if native && unset { String::new() } else { home.to_string_lossy().into_owned() };
     Ok((home, recorded))
@@ -524,6 +647,9 @@ pub fn select(config: &Config, id: &str, provider: &str) -> Result<Vec<String>> 
             1,
             "Account profile home is missing; create the profile or log in first.",
         ));
+    }
+    if provider == "agy" {
+        return Ok(vec![format!("HGS_ACCOUNT_ID={id}")]);
     }
     let key = home_var(provider)?;
     // On macOS Claude distinguishes an unset config dir from an explicitly set
@@ -576,7 +702,7 @@ fn session_profile_variables(
     };
     let home = home(&id);
     let is = |key: &str, path: &Path| var(key).is_some_and(|value| Path::new(&value) == path);
-    let mut found: Vec<&'static str> = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME"]
+    let mut found: Vec<&'static str> = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "QWEN_HOME", "HERMES_HOME"]
         .into_iter()
         .filter(|key| is(key, &home))
         .collect();
@@ -616,7 +742,7 @@ pub(crate) fn model_settings(config: &Config, id: &str) -> Result<Value> {
     model_defaults::inspect(config, id)
 }
 /// The providers `account ls --provider` accepts.
-const PROVIDERS: [&str; 5] = ["codex", "claude", "kimi", "dsh", "opencode"];
+const PROVIDERS: [&str; 8] = ["codex", "claude", "kimi", "qwen", "hermes", "dsh", "opencode", "agy"];
 pub fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i32> {
     let dry = dry || args.iter().any(|arg| arg == "--dry-run");
     let operation = args.first().map(String::as_str).unwrap_or("ls");
@@ -644,7 +770,7 @@ pub fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i32> {
             let only=match args.iter().position(|x|x=="--provider") {
                 None=>None,
                 Some(i)=>Some(args.get(i+1).map(String::as_str).filter(|p|PROVIDERS.contains(p))
-                    .ok_or_else(||Error::new(2,"Choose --provider codex, claude, kimi, dsh or opencode."))?),
+                    .ok_or_else(||Error::new(2,"Choose --provider codex, claude, kimi, qwen, hermes, dsh or opencode."))?),
             };
             println!("{}",listing(config,only)?);
         },
@@ -698,6 +824,7 @@ pub fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i32> {
             if !["provider","bypass","default"].contains(&mode) {return Err(Error::new(1,"Choose provider, bypass or default permission mode."));}
             let _lock=locked(config)?;let bytes=read(config)?;check_revision(&bytes,args)?;let mut catalog=decode(&bytes)?;
             if !native_id(id) && !catalog.profiles.contains_key(id) {return Err(Error::new(1,"Account profile does not exist."));}
+            if id=="native-hermes" && mode=="bypass" {return Err(Error::new(1,"Hermes manages permissions in its native configuration"));}
             if id=="native-opencode" && mode!="provider" {return Err(Error::new(1,"OpenCode permissions are managed in its native configuration"));}
             // A shared change names the scope it saw; a computer that keeps
             // its permissions per computer since then refuses it (zerus-f0uz8).
@@ -714,7 +841,7 @@ pub fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i32> {
         "rename"=>{
             let label=arg(args,"--label").ok_or_else(||Error::new(1,"Account name is required."))?.trim();validate_label(label)?;
             let _lock=locked(config)?;let bytes=read(config)?;check_revision(&bytes,args)?;let mut catalog=decode(&bytes)?;
-            if ["native-codex","native-claude","native-kimi","native-dsh","native-opencode"].contains(&id) {
+            if native_id(id) {
                 catalog.native_labels.insert(id.into(),label.into());
             } else {
                 catalog.profiles.get_mut(id).ok_or_else(||Error::new(1,"Account profile does not exist."))?.label=label.into();
@@ -723,6 +850,8 @@ pub fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i32> {
         },
         "add"=>{
             let p=Profile{provider:arg(args,"--provider").unwrap_or("").into(),label:arg(args,"--label").unwrap_or(id).into()};validate(id,&p)?;
+            if p.provider == "hermes" { return Err(Error::new(1, "Hermes uses its native account only.")); }
+            if !enabled(&p.provider) { return Err(Error::new(1, "Enable the provider preview on this computer first.")); }
             let _lock=locked(config)?;let bytes=read(config)?;check_revision(&bytes,args)?;let mut catalog=decode(&bytes)?;
             if catalog.profiles.contains_key(id) || profile_home(config,id).exists() {return Err(Error::new(1,"Account ID or its profile directory already exists. Choose another ID."));}
             if dry {println!("{}",json!({"dry_run":true,"id":id,"provider":p.provider}));return Ok(0);}
@@ -775,9 +904,36 @@ pub fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i32> {
                 if dry {println!("{GUIDANCE}");return Ok(0);}
                 return Err(Error::new(1,GUIDANCE));
             }
+            if id=="native-agy" {
+                if !crate::agy_preview::enabled(&config.state) {
+                    return Err(Error::new(1, format!("{}: {}", crate::agy_preview::INACTIVE_CODE, crate::agy_preview::INACTIVE_MESSAGE)));
+                }
+                if crate::cli::agent_caller() {
+                    return Err(Error::new(1, "Sign in to Google Antigravity from a terminal outside an agent session."));
+                }
+                let (_, home, _) = lookup(config, id)?;
+                if dry {
+                    println!("{}", json!({"provider": "agy", "home": home, "arguments": []}));
+                    return Ok(0);
+                }
+                let program = agy_catalog::executable().ok_or_else(|| Error::new(1, "Antigravity CLI (agy) is not installed on this computer."))?;
+                let mut command = platform::agent_command(&[program.to_string_lossy().into_owned()])
+                    .unwrap_or_else(|_| Command::new(&program));
+                let code = platform::wait_interactive(&mut command)?;
+                if code == 0 {
+                    let _ = inspection::inspect(config, &["inspect".into(), id.into(), "--refresh".into()]);
+                }
+                return Ok(code);
+            }
             let (p,home,native)=lookup(config,id)?; let key=home_var(&p.provider)?;
+            if !enabled(&p.provider) { return Err(Error::new(1, "Enable the provider preview on this computer first.")); }
             let arguments: Vec<&str> = if p.provider == "claude" && !native { vec!["auth", "login", "--claudeai"] }
-                else if p.provider == "claude" { vec!["auth", "login"] } else { vec!["login"] };
+                else if p.provider == "claude" { vec!["auth", "login"] }
+                // Qwen Code signs in inside its own terminal (`/auth`); its
+                // `auth` command is gone.
+                else if p.provider == "qwen" { vec![] }
+                // Hermes chooses its provider and model in its own wizard.
+                else if p.provider == "hermes" { vec!["setup"] } else { vec!["login"] };
             if dry {println!("{}",json!({"provider":p.provider,"home":home,"arguments":arguments}));return Ok(0);}
             if !native {private_dir(&home)?;}
             let mut command = inspection::native_command(&p.provider, &home, native);
@@ -1283,6 +1439,15 @@ pub(crate) fn kimi_compact_on_expiry(config: &Config, id: &str, home: &Path) -> 
 #[cfg(test)]
 mod permission_tests {
     use super::*;
+
+    #[test]
+    fn agy_does_not_skip_permissions_by_default() {
+        let mut args = vec![String::from("agy")];
+        apply_permissions("agy", default_permission_mode("agy"), &mut args);
+        assert_eq!(args, ["agy"]);
+        apply_permissions("agy", "bypass", &mut args);
+        assert_eq!(args, ["agy", "--dangerously-skip-permissions"]);
+    }
 
     #[test]
     fn retired_native_account_metadata_preserves_other_accounts_and_round_trips() {

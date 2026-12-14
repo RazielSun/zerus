@@ -152,6 +152,8 @@ pub struct Profile {
     pub label: String,
     pub provider: String,
     pub native: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub agy_terminal: bool,
     pub installed: bool,
     pub is_default: bool,
     pub home: String,
@@ -354,10 +356,9 @@ pub fn hosts(fleet: &[FleetEntry]) -> Vec<Host> {
         .collect()
 }
 
-/// The local Windows computer runs neither DeepSeek nor OpenCode
-/// (AccountCatalog::launchable). Its folder style is the computer's
-/// (`paths::of`, MachinePlatform::of): this computer before it reports a
-/// platform is the build's, a peer POSIX.
+/// Windows offers native DeepSeek through the named pipe adapter. OpenCode
+/// still requires POSIX. Until a machine reports its platform, assume the
+/// build platform for this computer and POSIX for a peer.
 pub fn launchable(entry: &FleetEntry, provider: &str) -> bool {
     launchable_for(entry, provider, paths::build())
 }
@@ -369,7 +370,7 @@ fn launchable_for(entry: &FleetEntry, provider: &str, build: Style) -> bool {
         None | Some("") if local => build,
         platform => paths::of(platform, local),
     };
-    provider != "agy" && (style == Style::Posix || !matches!(provider, "dsh" | "opencode"))
+    style == Style::Posix || provider != "opencode"
 }
 
 /// A `profiles` row's ref.
@@ -467,8 +468,7 @@ pub fn refs(fleet: &[FleetEntry], state: &AccountsState) -> Vec<(UsageRef, bool)
         };
         for raw in items(data, "profiles").iter().take(PROFILES_PER_HOST) {
             let r = usage_ref(&entry.computer, raw);
-            if r.id != "native-agy"
-                && flag(raw, "installed")
+            if flag(raw, "installed")
                 && !r.id.is_empty()
                 && launchable(entry, &r.provider)
             {
@@ -492,6 +492,8 @@ pub fn provider_name(provider: &str) -> String {
         "claude" => "Claude",
         "codex" => "Codex",
         "kimi" => "Kimi",
+        "qwen" => "Qwen Code",
+        "hermes" => "Hermes Agent",
         "opencode" => "OpenCode",
         "agy" => "Google Antigravity",
         "dsh" => "DeepSeek",
@@ -879,6 +881,7 @@ fn profile(entry: &FleetEntry, raw: &Value, state: &AccountsState) -> Profile {
         machine,
         label: text(raw, "label"),
         native: flag(raw, "native"),
+        agy_terminal: flag(raw, "agy_terminal"),
         installed,
         is_default: flag(raw, "is_default"),
         online,
@@ -1005,7 +1008,7 @@ pub fn host_profiles(
     for provider in &providers {
         for raw in &rows {
             if text(raw, "provider") != *provider
-                || matches!(text(raw, "id").as_str(), "" | "native-agy")
+                || text(raw, "id").is_empty()
             {
                 continue;
             }
@@ -1019,7 +1022,10 @@ pub fn host_profiles(
 
 /// AccountCatalog::named.
 fn named(label: &str) -> bool {
-    !label.is_empty() && label != "Default account" && label != "Native DeepSeek account"
+    !label.is_empty()
+        && label != "Default account"
+        && label != "Native DeepSeek account"
+        && label != "Native Antigravity account"
 }
 
 /// Whether the account is signed out. A plan-bound reply's `status` describes
@@ -1377,7 +1383,7 @@ pub fn project(
                 .iter()
                 .all(|field| items(data, field).len() <= PROFILES_PER_HOST);
         for raw in items(data, "profiles").iter().take(PROFILES_PER_HOST) {
-            if text(raw, "id") != "native-agy" && launchable(entry, &text(raw, "provider")) {
+            if launchable(entry, &text(raw, "provider")) {
                 let p = profile(entry, raw, state);
                 evidence.push(p.clone());
                 all.push(p);
@@ -1387,7 +1393,7 @@ pub fn project(
             .iter()
             .take(PROFILES_PER_HOST)
         {
-            if text(raw, "id") != "native-agy" && launchable(entry, &text(raw, "provider")) {
+            if launchable(entry, &text(raw, "provider")) {
                 evidence.push(profile(entry, raw, state));
             }
         }
@@ -1965,11 +1971,12 @@ mod tests {
             .map(|h| h.label)
             .collect();
         assert_eq!(labels, ["workstation (this machine)", "studio"]);
-        // The local Windows computer lists neither DeepSeek nor OpenCode.
+        // The local Windows computer lists DeepSeek and never OpenCode.
         let mut windows = entry("", "live", 0);
         windows.platform = Some("windows".into());
         let view = project(&[windows], &loaded(), &mut AccountsDisplay::default());
-        assert!(view.accounts.iter().all(|a| a.provider != "dsh"));
+        assert!(view.accounts.iter().any(|a| a.provider == "dsh"));
+        assert!(view.accounts.iter().all(|a| a.provider != "opencode"));
     }
 
     #[test]
@@ -2968,14 +2975,15 @@ mod tests {
         // Each comes with its raw row, for the OpenCode fields.
         assert_eq!(profiles[5].1["id"], "native-opencode");
         assert_eq!(profiles[0].0.key, "\u{1f}native-codex");
-        // The local Windows computer starts neither DeepSeek nor OpenCode; a peer does.
+        // The local Windows computer does not start OpenCode; a peer does. It
+        // starts DeepSeek through the host's named pipe.
         let mut windows = entry("", "live", 0);
         windows.platform = Some("windows".into());
-        assert!(!launchable(&windows, "dsh") && !launchable(&windows, "opencode"));
+        assert!(launchable(&windows, "dsh") && !launchable(&windows, "opencode"));
         assert!(launchable(&windows, "codex"));
         let shown = ids(&host_profiles(&windows, &catalog, &state, &agents));
         assert!(
-            !shown.contains(&"native-dsh".to_owned())
+            shown.contains(&"native-dsh".to_owned())
                 && !shown.contains(&"native-opencode".to_owned())
         );
         let mut peer = entry("studio", "live", 0);
@@ -2999,13 +3007,11 @@ mod tests {
     fn this_computer_without_a_platform_follows_the_build() {
         let mut bare = entry("", "live", 0);
         bare.platform = None;
+        assert!(!launchable_for(&bare, "opencode", Style::Windows));
         for provider in ["dsh", "opencode"] {
-            assert!(
-                !launchable_for(&bare, provider, Style::Windows),
-                "{provider}"
-            );
             assert!(launchable_for(&bare, provider, Style::Posix), "{provider}");
         }
+        assert!(launchable_for(&bare, "dsh", Style::Windows));
         assert!(launchable_for(&bare, "codex", Style::Windows));
         let mut linux = entry("", "live", 0);
         linux.platform = Some("linux".into());

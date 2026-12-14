@@ -240,6 +240,14 @@ fn binding_reference(directory: &str, path: &Path) -> Result<Option<Reference>> 
     }
     let native_agy = name.starts_with("agy/") || value["agent"] == "agy" || value["backend"] == "agy";
     let valid = match directory {
+        // A terminal launch has the standard supervisor binding. Legacy ACP
+        // records use a different backend and must retain the stricter checks.
+        "" | "bindings" | "sessions" if native_agy && value.get("backend").is_none() => {
+            value["version"] == 1 && value["run_identity_version"] == 1
+                && name.starts_with("agy/") && value["agent"] == "agy"
+                && session_id::canonical(string(&value, "run_id"))
+                && ["cwd", "launch_dir"].iter().all(|key| Path::new(string(&value, key)).is_absolute())
+        }
         "" if native_agy => {
             // The native producer records both absolute folders. A damaged
             // holder must not disappear when reference() projects its paths.
@@ -4144,6 +4152,16 @@ mod binding_census_tests {
             atomic(&path, &missing.to_string()).unwrap();
             assert!(bindings().is_err(), "accepted missing {key}");
         }
+        let mut terminal = record.clone();
+        terminal.as_object_mut().unwrap().remove("backend");
+        atomic(&path, &terminal.to_string()).unwrap();
+        assert!(bindings().is_err(), "accepted damaged legacy binding");
+        terminal["run_identity_version"] = json!(1);
+        atomic(&path, &terminal.to_string()).unwrap();
+        let refs = bindings().unwrap();
+        assert_eq!(refs.len(), 1);
+        assert!(refs[0].folders.contains(&crate::platform::canonical(cwd).unwrap()));
+
         let mut no_folders = record.clone();
         no_folders["cwd"] = json!("relative");
         no_folders["launch_dir"] = Value::Null;

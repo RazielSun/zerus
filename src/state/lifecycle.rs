@@ -27,6 +27,86 @@ fn codex_supports_no_daemon(executable: &str) -> Result<bool> {
     Ok(agent_help(executable)?.split_whitespace().any(|word| word == "--no-daemon"))
 }
 
+/// Qwen Code's default "virtualized history" draws the whole screen on every frame and turns on mouse tracking.
+/// In a Zerus terminal a wheel scroll then moved both views, and a frame that
+/// came out a few rows taller than the pane scrolled it each time: the whole
+/// terminal shook. Its sessions start with Qwen Code's own scrollback
+/// rendering instead, as a default in `QWEN_CODE_SYSTEM_DEFAULTS_PATH`, which
+/// the user's own settings still override. A path the user set is kept.
+///
+/// Qwen Code starts a subagent without asking (its agent
+/// tool is allowed by default). The defaults add a bare `Agent` ask rule, which
+/// matches every launch whatever its description or type; Qwen Code unions ask
+/// rules across settings files, and YOLO still runs without asking.
+fn qwen_defaults() -> Result<()> {
+    // Qwen also derives its defaults path from the system settings path.
+    if nonempty_env("QWEN_CODE_SYSTEM_DEFAULTS_PATH").is_some()
+        || nonempty_env("QWEN_CODE_SYSTEM_SETTINGS_PATH").is_some()
+    {
+        return Ok(());
+    }
+    // Keep administrator defaults in their original location. A malformed
+    // or inaccessible document must never cause a policy override.
+    let system = if cfg!(windows) {
+        PathBuf::from(r"C:\ProgramData\qwen-code\system-defaults.json")
+    } else if cfg!(target_os = "macos") {
+        PathBuf::from("/Library/Application Support/QwenCode/system-defaults.json")
+    } else {
+        PathBuf::from("/etc/qwen-code/system-defaults.json")
+    };
+    if system.try_exists().unwrap_or(true) {
+        return Ok(());
+    }
+    let mut defaults = json!({});
+    qwen_default_settings(&mut defaults);
+    let path = absolute_root()?.join("qwen-defaults.json");
+    let wanted = format!("{defaults}\n");
+    if hook_health::read_bounded(&path, 8192)?.as_deref() != Some(wanted.as_bytes()) {
+        atomic(&path, &wanted)?;
+    }
+    std::env::set_var("QWEN_CODE_SYSTEM_DEFAULTS_PATH", &path);
+    Ok(())
+}
+
+/// The settings Zerus adds to Qwen Code's defaults, keeping the administrator's.
+fn qwen_default_settings(defaults: &mut Value) {
+    if !defaults["ui"].is_object() {
+        defaults["ui"] = json!({});
+    }
+    if defaults["ui"].get("useTerminalBuffer").is_none() {
+        defaults["ui"]["useTerminalBuffer"] = json!(false);
+    }
+    if !defaults["permissions"].is_object() {
+        defaults["permissions"] = json!({});
+    }
+    if !defaults["permissions"]["ask"].is_array() {
+        defaults["permissions"]["ask"] = json!([]);
+    }
+    let ask = defaults["permissions"]["ask"].as_array_mut().expect("ask is an array");
+    if !ask.iter().any(|rule| rule == "Agent") {
+        ask.push(json!("Agent"));
+    }
+}
+
+#[cfg(test)]
+mod qwen_default_tests {
+    use super::*;
+
+    #[test]
+    fn qwen_defaults_ask_before_every_subagent_and_keep_the_administrators_rules() {
+        let mut empty = json!({});
+        qwen_default_settings(&mut empty);
+        assert_eq!(empty, json!({"ui": {"useTerminalBuffer": false}, "permissions": {"ask": ["Agent"]}}));
+        let mut admin = json!({"ui": {"useTerminalBuffer": true}, "permissions": {"ask": ["Bash(rm *)"], "deny": ["WebFetch"]}});
+        qwen_default_settings(&mut admin);
+        assert_eq!(admin["ui"]["useTerminalBuffer"], true);
+        assert_eq!(admin["permissions"]["ask"], json!(["Bash(rm *)", "Agent"]));
+        assert_eq!(admin["permissions"]["deny"], json!(["WebFetch"]));
+        qwen_default_settings(&mut admin);
+        assert_eq!(admin["permissions"]["ask"], json!(["Bash(rm *)", "Agent"]), "added once");
+    }
+}
+
 pub(super) fn agent_help(executable: &str) -> Result<String> {
     use std::process::Stdio;
     // Probe capabilities without starting a conversation or inheriting a hook identity.
@@ -76,6 +156,9 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
     }
     let mut name = required_env("HGS_SESSION")?;
     let agent = required_env("HGS_AGENT")?;
+    if !crate::accounts::enabled(&agent) && nonempty_env("HGS_EXPECTED_ID").is_none() {
+        return Err("Enable the provider preview on this computer first.".into());
+    }
     let allocation=launch_identity::Allocation::take()?;
     let creation_config = if creation.is_some() {
         let config = crate::config::Config::load().map_err(|error| error.message)?;
@@ -104,7 +187,7 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
         None
     };
     let switch_project = crate::swarm::SwitchProject::take(&name).filter(|_| allocation.is_some());
-    home_var(&agent)?;
+    optional_home_var(&agent)?;
     let experimental = crate::claude_gateway::is_recipe(&base);
     let gateway = if experimental {
         if agent != "claude"
@@ -140,7 +223,7 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
         std::env::remove_var(key);
     }
     let codex_no_daemon = agent == "codex" && codex_daemon_flag(&base[0])?;
-    for key in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME"] {
+    for key in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "KIMI_CODE_HOME", "QWEN_HOME", "HERMES_HOME"] {
         if nonempty_env(key).is_none() {
             std::env::remove_var(key);
         }
@@ -185,6 +268,9 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
     }
     if !experimental {
         crate::accounts::prepare_mcp_servers(&agent).map_err(|e| e.message)?;
+    }
+    if agent == "qwen" {
+        qwen_defaults()?;
     }
     // A PowerShell interpreter is not an agent version witness. Keep the
     // project script's unknown-version behavior, as for Unix launchers; it is
@@ -346,11 +432,16 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
             startup_kind,
             launch: nonempty_env("HGS_LAUNCH_ID"),
             account: nonempty_env("HGS_ACCOUNT_ID"),
-            home: nonempty_env(home_var(&agent)?),
+            home: optional_home_var(&agent)?.and_then(nonempty_env),
             session: allocation.as_ref().map(|allocation| allocation.session()),
         });
         if experimental {
             record["claude_gateway"] = json!("omniroute");
+        }
+        // A session on a model server names the server and model it runs on,
+        // so a later resume applies the same provider or refuses.
+        if let Some(model_server) = model_server_record() {
+            record["model_server"] = model_server;
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if agent == "claude" {
@@ -424,11 +515,19 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
             record["expected_id"] = json!(expected);
             record["conversation_id"] = json!(expected);
             record["transcript"] = previous["transcript"].clone();
+            if let Some(binding) = previous.get("model_server") {
+                if ["root", "server", "model"].iter().any(|key| binding[*key] != record["model_server"][*key]) {
+                    return Err("The resumed model server no longer matches the original session".into());
+                }
+            }
             carry_resumed(&previous, &mut record);
             if record["pending_settings"].is_object() {
                 record["pending_settings"]["run_id"] = json!(token);
             }
             effort::restore_pending(&mut record)?;
+            if string(&record, "agent") == "agy" {
+                record.as_object_mut().unwrap().remove("pending_settings");
+            }
             if let Some(anchor) = previous.get("journal_name") {
                 record["journal_name"] = anchor.clone();
             }
@@ -598,12 +697,23 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
             crate::accounts::apply_permissions(&agent, &permission_mode, argv);
         }
     }
+    // A fresh Hermes start names its session for its hooks.
+    if agent == hermes::AGENT {
+        hermes::name_session(&mut base, &session_id, &token);
+    }
     // Claude Code reports its context window only to a status line command.
     // The saved base stays as launched; resume adds the settings again.
     if agent == "claude" && !experimental {
         if let Some(settings) = claude_statusline::launch_settings(&base[0], &cwd, &[&base, &first]) {
             for argv in [&mut base, &mut first] {
                 claude_statusline::add_settings(argv, &settings);
+            }
+        }
+    }
+    if agent == "agy" && !experimental {
+        if let Some(settings) = agy_statusline::launch_settings(&token, &[&base, &first]) {
+            for argv in [&mut base, &mut first] {
+                agy_statusline::add_settings(argv, &settings);
             }
         }
     }
@@ -1223,6 +1333,15 @@ fn session_spec(
     dry: bool,
 ) -> Result<backend::LaunchSpec> {
     let name = string(record, "name");
+    let mut argv = argv;
+    let mut model_server_vars = Vec::new();
+    if let Some(binding) = record.get("model_server") {
+        let config = crate::config::Config::load().map_err(|error| error.message)?;
+        model_server_vars = super::model_servers::resume_settings(&config, binding, string(record,"agent"), &mut argv, dry)
+            .map_err(|error| format!("{name}: {}",error.message))?;
+        let config_dir = std::path::absolute(&config.dir).map_err(|e|e.to_string())?;
+        model_server_vars.push(format!("HGS_CONFIG_DIR={}",config_dir.display()));
+    }
     if !(Path::new(string(record, "launch_dir")).is_dir() || archive_id.is_some() && super::worktree_lifecycle::restorable(record)) {
         return Err(format!(
             "{name}: directory is missing: {}",
@@ -1275,10 +1394,12 @@ fn session_spec(
             nonempty_env("HGS_CLIENT").unwrap_or_else(|| "local".into()),
         ),
     ]);
-    environment.insert(
-        home_var(string(record, "agent"))?,
-        string(record, "agent_home").to_owned(),
-    );
+    if replaces.is_some() && crate::accounts::preview(string(record, "agent")) {
+        environment.insert("HGS_PROVIDER_PREVIEW", string(record, "agent").to_owned());
+    }
+    if let Some(key) = optional_home_var(string(record, "agent"))? {
+        environment.insert(key, string(record, "agent_home").to_owned());
+    }
     Ok(backend::LaunchSpec {
         name: terminal,
         cwd: string(record, "launch_dir").to_owned(),
@@ -1287,6 +1408,7 @@ fn session_spec(
             .map(|(key, value)| format!("{key}={value}"))
             .chain(account_variables(record))
             .chain(hint_environment)
+            .chain(model_server_vars)
             .collect(),
         command: launch,
         detached: true,
@@ -1401,10 +1523,18 @@ pub(super) fn restore_name_busy(name: &str) -> Result<bool> {
     Ok(live()?.contains_key(name) || storage::label_taken(name))
 }
 
+fn check_agy_preview(record: &Value) -> Result<()> {
+    if string(record, "agent") == "agy" && !crate::agy_preview::enabled(&root()) {
+        return Err(crate::agy_preview::INACTIVE_MESSAGE.into());
+    }
+    Ok(())
+}
+
 fn resume_archive(name: &str, id: &str, dry: bool, scope: Option<&session_action::Scope>) -> Result<i32> {
     // A restore never creates the ID layout in P3a: it is written at its
     // label's path and needs a free label, whatever its archive says.
     let mut archived = archive::read_archive(name, id)?;
+    check_agy_preview(&archived)?;
     if archived["backend"] == "dsh" {
         return dsh::retirement::restore(&archived, dry, scope);
     }
@@ -1513,6 +1643,7 @@ pub(super) fn resume_scoped(names: &[String], dry: bool, scope: Option<&session_
         let mut stopped = Vec::new();
         for record in records()? {
             if !retired_agy::identity(&record)
+                && !(string(&record, "agent") == "agy" && !crate::agy_preview::enabled(&root()))
                 && !string(&record, "conversation_id").is_empty()
                 && !archive::equivalent(&record, &archived)
                 && !already_live(&record, &snapshot)?
@@ -1534,6 +1665,7 @@ pub(super) fn resume_scoped(names: &[String], dry: bool, scope: Option<&session_
         let slot = std::path::absolute(storage::record_path(&name)).map_err(|_| changed())?;
         let source = storage::selected_source::Snapshot::capture(&slot, &name).map_err(|_| changed())?;
         let record = source.record();
+        check_agy_preview(record)?;
         terminating::check_mutation(record)?;
         if already_live(record, &snapshot)? {
             if scope.is_some() {return Err("Session is already live; no resume was launched".into());}
@@ -1734,6 +1866,22 @@ fn supervisor_started(
     }
 }
 
+fn model_server_record() -> Option<Value> {
+    nonempty_env("HGS_MODEL_SERVER").map(|server| {
+        let mut binding = json!({"server": server, "root":nonempty_env("HGS_MODEL_SERVER_ROOT"), "model": nonempty_env("HGS_MODEL_SERVER_MODEL").unwrap_or_default()});
+        // model-catalog/2: the service, API name, variant and window at launch.
+        for (field, var) in [("service", "HGS_MODEL_SERVER_SERVICE"), ("api_model", "HGS_MODEL_SERVER_API_MODEL"), ("variant", "HGS_MODEL_SERVER_VARIANT")] {
+            if let Some(value) = nonempty_env(var) {
+                binding[field] = json!(value);
+            }
+        }
+        if let Some(tokens) = nonempty_env("HGS_MODEL_SERVER_CONTEXT").and_then(|tokens| tokens.parse::<u64>().ok()) {
+            binding["context"] = json!(tokens);
+        }
+        binding
+    })
+}
+
 /// `hgs resume <session> --fresh`: the stopped session's own launch recipe,
 /// account and model with a new conversation, like /clear in a live agent.
 /// The earlier conversation stays in native history and above the boundary.
@@ -1754,9 +1902,13 @@ pub(super) fn fresh(args: &[String], dry: bool) -> Result<i32> {
     // Prepare from the exact raw frame that was fingerprinted. Ordinary
     // read() adds native/process projections which are not stored evidence.
     let record = source.record();
+    check_agy_preview(record)?;
     refuse_unsettled_clear(record)?;
     if !AGENTS.contains(&string(record, "agent")) {
         return Err(format!("{name}: only Claude, Codex and Kimi sessions can start fresh"));
+    }
+    if !crate::accounts::enabled(string(record, "agent")) {
+        return Err("Enable the provider preview on this computer before starting fresh.".into());
     }
     let argv = recipes::fresh_argv(string(record, "agent"), &recipes::argv(record)?)?;
     let run_id = uuid::Uuid::new_v4().to_string();

@@ -316,10 +316,11 @@ process.exit(0);
 class ListJobs(unittest.TestCase):
     """zerus-yj7ef: the list rows' bounded `listJobs` summary (docs/reference.md)."""
 
-    def answers(self, registry=True):
+    def answers(self, registry=True, shell="bash"):
         with tempfile.TemporaryDirectory(prefix='hgs-dsh-list-', dir=os.environ.get('ZERUS_TEST_SHORT_TMPDIR', '/tmp')) as root:
             result = subprocess.run(['node', '--input-type=module', '-', BRIDGE.as_uri(), str(Path(root) / 'host.sock'),
-                                     '1' if registry else '0'], input=LIST_HARNESS, text=True, capture_output=True, timeout=20)
+                                     '1' if registry else '0'], input=LIST_HARNESS.replace("kind: 'bash'", f"kind: '{shell}'"),
+                                    text=True, capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
         answers = json.loads(result.stdout)
         for answer in answers.values():
@@ -341,6 +342,13 @@ class ListJobs(unittest.TestCase):
         self.assertEqual(rows['session-many'], {'complete': False, 'count': None, 'jobs': []})
         bare = self.answers(registry=False)
         self.assertEqual({row['listJobs']['complete'] for row in bare['list']['items']}, {False})
+
+    def test_windows_powershell_jobs_count_as_work(self):
+        rows = {row['sessionId']: row['listJobs'] for row in self.answers(shell='pwsh')['list']['items']}
+        self.assertEqual([job['id'] for job in rows['session-busy']['jobs']], ['job-1', 'job-4'])
+        self.assertEqual(rows['session-child']['count'], 1)
+        self.assertEqual(rows['session-idle']['count'], 0)
+        self.assertFalse(rows['session-many']['complete'])
 
     def test_list_answer_matches_the_committed_capture(self):
         answers = self.answers()

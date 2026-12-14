@@ -112,9 +112,17 @@ fn card(
     Ok(card)
 }
 
+/// The tool through which `agent` asks the user: Claude Code's
+/// AskUserQuestion, or Qwen Code's ask_user_question, which takes the same
+/// `questions` (question, header, options with label and description,
+/// multiSelect; Qwen Code 0.27.4).
+pub(super) fn asks(record: &Value, tool: &str) -> bool {
+    tool == "AskUserQuestion" || (string(record, "agent") == "qwen" && tool == "ask_user_question")
+}
+
 pub(super) fn from_hook(record: &Value, event: &Value) -> Option<Value> {
     if string(event, "hook_event_name") != "PreToolUse"
-        || string(event, "tool_name") != "AskUserQuestion"
+        || !asks(record, string(event, "tool_name"))
         || !string(event, "agent_id").is_empty()
     {
         return None;
@@ -140,7 +148,8 @@ pub(super) fn observe(record: &mut Value, event: &Value) {
     if kind=="PermissionRequest" {
         record["pending_approval"]=event.clone();
         record["pending_approval_at"]=json!(now());
-    } else if ["SessionStart","SessionEnd","Interrupt","Stop","StopFailure","PostToolUse","PostToolUseFailure","UserPromptSubmit"].contains(&kind) {
+    } else if (record["agent"] == "hermes" && kind == "PermissionResult")
+        || ["SessionStart","SessionEnd","Interrupt","Stop","StopFailure","PostToolUse","PostToolUseFailure","UserPromptSubmit"].contains(&kind) {
         record.as_object_mut().unwrap().remove("pending_approval");
         record.as_object_mut().unwrap().remove("pending_approval_at");
     }
@@ -161,7 +170,7 @@ pub(super) fn observe(record: &mut Value, event: &Value) {
         let tool = tool_id(event);
         if !tool.is_empty() {
             pending.remove(tool);
-        } else if string(event, "tool_name") == "AskUserQuestion" {
+        } else if asks(record, string(event, "tool_name")) {
             pending.clear();
         }
     }
@@ -331,7 +340,7 @@ fn collect(
                 && card["conversation_id"] == record["conversation_id"]
                 && record["active_tools"]
                     .get(tool)
-                    .is_some_and(|tool| string(tool, "name") == "AskUserQuestion")
+                    .is_some_and(|tool| asks(record, string(tool, "name")))
             {
                 by_tool.insert(tool.to_owned(), card.clone());
             }
@@ -406,6 +415,15 @@ fn collect(
         if let Some(hint) = kimi_cache_hint::current(record) {
             cards.push(hint);
         }
+        if let Some(onboarding) = agy_onboarding::current(record) {
+            cards.push(onboarding);
+        }
+        if let Some(trust) = agy_trust::current(record) {
+            cards.push(trust);
+        }
+        if let Some(approval) = agy_approval::current(record) {
+            cards.push(approval);
+        }
         if let Some(terminal) = claude_approval::terminal_card(record, &cards) {
             cards.push(terminal);
         }
@@ -448,6 +466,9 @@ pub(super) fn observe_current(record: &Value) -> Result<Vec<Value>> {
             codex_rate_limit::current(record),
             kimi_trust::current(record),
             kimi_cache_hint::current(record),
+            agy_onboarding::current(record),
+            agy_trust::current(record),
+            agy_approval::current(record),
         ]
         .into_iter()
         .flatten(),
@@ -768,7 +789,34 @@ fn names_session(record: &Value, run: &str, conversation: &str) -> bool {
 }
 
 fn startup_question_id(id: &str) -> bool {
-    ["codex-sandbox:", "codex-hooks-trust:", "codex-update:", "codex-goal-resume:", "codex-trust:", "kimi-trust:", "claude-trust:", "claude-permissions:", "claude-resume:", "claude-usage-limit:", "native-prompt:"].iter().any(|prefix| id.starts_with(prefix))
+    ["codex-sandbox:", "codex-hooks-trust:", "codex-update:", "codex-goal-resume:", "codex-trust:", "kimi-trust:", "claude-trust:", "claude-permissions:", "claude-resume:", "claude-usage-limit:", "native-prompt:", "agy-trust:", "agy-onboarding:"].iter().any(|prefix| id.starts_with(prefix))
+}
+
+fn has_native_response_identity(record: &Value, question: &Value) -> bool {
+    [
+        "codex_sandbox_setup",
+        "codex_hooks_trust",
+        "codex_update",
+        "codex_goal_resume",
+        "codex_rate_limit",
+        "codex_folder_trust",
+        "codex_async",
+        "kimi_wire",
+        kimi_plan::SOURCE,
+        kimi_approval::SOURCE,
+        "kimi_cache_hint",
+        "kimi_folder_trust",
+        "claude_folder_trust",
+        "claude_permission_mode",
+        "claude_resume",
+        "claude_usage_limit",
+        "claude_tool_approval",
+        native_prompt::SOURCE,
+        agy_trust::SOURCE,
+        agy_approval::SOURCE,
+    ]
+    .contains(&string(question, "source"))
+        || (string(record, "agent") == "claude" && string(question, "source") == "hook")
 }
 
 const ANSWER_TARGET_CHANGED: &str = "session identity changed; refresh before answering";
@@ -976,10 +1024,7 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
         if string(&question, "question_hash") != request.expected_question_hash {
             return Err("question changed; refresh before answering".into());
         }
-        if !(["codex_sandbox_setup", "codex_hooks_trust", "codex_update", "codex_goal_resume", "codex_rate_limit", "codex_folder_trust", "codex_async", "kimi_wire", kimi_plan::SOURCE, kimi_approval::SOURCE, "kimi_cache_hint", "kimi_folder_trust", "claude_folder_trust", "claude_permission_mode", "claude_resume", "claude_usage_limit", "claude_tool_approval", native_prompt::SOURCE]
-            .contains(&string(&question, "source"))
-            || string(&record,"agent")=="claude" && string(&question,"source")=="hook")
-        {
+        if !has_native_response_identity(&record, &question) {
             return Err("this question has no native response identity; open Terminal".into());
         }
         let answers = validated_answers(&question, &request.answers)?;
@@ -1026,6 +1071,10 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
             kimi_approval::available(&record, &question)?;
         } else if string(&question, "source") == native_prompt::SOURCE {
             native_prompt::available(&record, &question)?;
+        } else if string(&question, "source") == agy_trust::SOURCE {
+            agy_trust::available(&record, &question)?;
+        } else if string(&question, "source") == agy_approval::SOURCE {
+            agy_approval::available(&record, &question)?;
         } else {
             super::question_terminal::available(&record, &question)?;
         }
@@ -1046,7 +1095,7 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
         (record, question, answers, receipt)
     };
     let tui_choice =
-        ["codex_sandbox_setup", "codex_hooks_trust", "codex_update", "codex_goal_resume", "codex_rate_limit", "codex_folder_trust", "kimi_cache_hint", "kimi_folder_trust", "claude_folder_trust", "claude_permission_mode", "claude_resume", "claude_usage_limit", "claude_tool_approval", native_prompt::SOURCE].contains(&string(&question, "source"));
+        ["codex_sandbox_setup", "codex_hooks_trust", "codex_update", "codex_goal_resume", "codex_rate_limit", "codex_folder_trust", "kimi_cache_hint", "kimi_folder_trust", "claude_folder_trust", "claude_permission_mode", "claude_resume", "claude_usage_limit", "claude_tool_approval", native_prompt::SOURCE, agy_trust::SOURCE, agy_approval::SOURCE].contains(&string(&question, "source"));
     if string(&question,"source")=="codex_async" {
         let status = match codex_questions::answer(&record,&question,&answers,&request_id) {
             Ok(status) => status,
@@ -1111,6 +1160,10 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
         kimi_approval::answer(&record, &question, &answers)
     } else if string(&question, "source") == native_prompt::SOURCE {
         native_prompt::answer(&record, &question, &answers)
+    } else if string(&question, "source") == agy_trust::SOURCE {
+        agy_trust::answer(&record, &question, &answers)
+    } else if string(&question, "source") == agy_approval::SOURCE {
+        agy_approval::answer(&record, &question, &answers)
     } else {
         super::question_terminal::answer(&record, &question, &answers)
     };
@@ -1203,6 +1256,25 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Qwen Code's ask_user_question (0.27.4) is a question card, as Claude's
+    /// AskUserQuestion; only a Qwen session asks through that name, and its
+    /// result settles the card.
+    #[test]
+    fn qwen_codes_question_tool_makes_a_card_until_its_result() {
+        let mut record = json!({"agent":"qwen","run_id":"r1","conversation_id":"c1","active_tools":{}});
+        let asked = json!({"hook_event_name":"PreToolUse","tool_name":"ask_user_question","tool_use_id":"call_1",
+            "tool_input":{"questions":[{"question":"How do I reach the model?","header":"model","multiSelect":false,
+                "options":[{"label":"Give the address","description":"An OpenAI endpoint"},{"label":"Work without it","description":"Alone"}]}]}});
+        let card = from_hook(&record, &asked).expect("a Qwen question");
+        assert_eq!(card["tool_call_id"], "call_1");
+        assert_eq!(card["questions"][0]["options"][1]["label"], "Work without it");
+        assert!(from_hook(&json!({"agent":"claude","run_id":"r1","conversation_id":"c1"}), &asked).is_none(), "Claude has no such tool");
+        observe(&mut record, &asked);
+        assert!(record["pending_questions"]["call_1"].is_object());
+        observe(&mut record, &json!({"hook_event_name":"PostToolUse","tool_name":"ask_user_question","tool_use_id":"call_1"}));
+        assert!(record["pending_questions"].as_object().is_some_and(|pending| pending.is_empty()));
+    }
 
     /// zerus-63rru.60: one reading of a native identity. A record's or a
     /// card's null conversation is "", a string is itself, and a missing key
@@ -1495,5 +1567,23 @@ mod tests {
             &answers,
             &json!({"type":"interaction.resolved","response":{"answers":{"What should we do?":"Review"}}})
         ));
+    }
+
+    #[test]
+    fn agy_trust_and_tool_approval_have_native_response_identity() {
+        let agy_record = json!({"agent": "agy"});
+        assert!(has_native_response_identity(
+            &agy_record,
+            &json!({"source": agy_trust::SOURCE})
+        ));
+        assert!(has_native_response_identity(
+            &agy_record,
+            &json!({"source": agy_approval::SOURCE})
+        ));
+        assert!(!has_native_response_identity(
+            &agy_record,
+            &json!({"source": agy_onboarding::SOURCE})
+        ));
+        assert!(startup_question_id("agy-trust:abc"));
     }
 }

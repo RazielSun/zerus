@@ -170,7 +170,7 @@ fn driven(record: &Value) -> bool {
 }
 
 pub(super) fn eligible(record: &Value) -> bool {
-    AGENTS.contains(&string(record, "agent"))
+    matches!(string(record, "agent"), "claude" | "codex" | "kimi")
         && record["run_identity_version"] == 1
         && record["supervisor"].is_object()
         && !string(record, "run_id").is_empty()
@@ -365,7 +365,8 @@ mod tests {
         other["run_id"] = json!("other");
         assert_ne!(question["question_hash"], card(&other, &choice).unwrap()["question_hash"]);
         for (field, value) in [("conversation_id", json!("started")), ("last_event_at", json!(1.)),
-            ("supervisor", Value::Null), ("agent", json!("other"))] {
+            ("supervisor", Value::Null), ("agent", json!("other")),
+            ("agent", json!("qwen")), ("agent", json!("hermes"))] {
             let mut changed = record("codex");
             changed[field] = value;
             assert!(card(&changed, &choice).is_none());
