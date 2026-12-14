@@ -848,9 +848,11 @@ export async function accountEditClose(handle: string): Promise<void> {
   if (inTauri()) await invoke("account_edit_close", { handle });
 }
 export type AccountSetupKind="add"|"login"|"install"|"start"|"key";
-export interface AccountSetupHost {key:string;machine:string;label:string;online:boolean;providers:string[];saved:{id:string;provider:string;label:string;installed:boolean}[];listed:string[];deepseek_installed:boolean}
+export type AgentPreviewProvider = "qwen" | "agy" | "hermes";
+export interface AgentSetup { installed: boolean; enabled: boolean; installable: boolean }
+export interface AccountSetupHost {agent_setup?:Record<string,AgentSetup>;key:string;machine:string;label:string;online:boolean;providers:string[];saved:{id:string;provider:string;label:string;installed:boolean}[];listed:string[];deepseek_installed:boolean}
 export interface AccountSetupView {handle:string;kind:AccountSetupKind;hosts:AccountSetupHost[];host:string;provider:string;label:string}
-export interface AccountSetupValues {host?:string;provider?:string;saved?:string;label?:string;api_key?:string}
+export interface AccountSetupValues {action?:"install"|"enable_preview";host?:string;provider?:string;saved?:string;label?:string;api_key?:string}
 export interface AccountSetupResult {notices:string[];errors:string[];profile:string|null}
 export async function accountSetupOpen(kind:AccountSetupKind,account="",profile=""):Promise<AccountSetupView> {
   if(!inTauri())throw new Error(DESKTOP_ONLY);
@@ -1474,5 +1476,5 @@ export const projectCloneClose = (id: string) => desktop<void>("project_clone_cl
 export const projectCloneStep = (id: string, step: "begin" | "check" | "retire", source: {url: string; parent: string; name: string}) => desktop<import("./ui/screens/ProjectCloneDialog").CloneView>("project_clone_step", {id, step, source});
 export const projectCloneUse = (id: string, project: string | null, name: string) => desktop<{outcome: EditOutcome; project: string; folder: string}>("project_clone_use", {id, project, name});
 
-export const agyPreviewStatus = () => desktop<{ ok: boolean; preview: "on" | "off" }>("agy_preview_status", {});
-export const agyPreviewSet = (on: boolean) => desktop<{ ok: boolean; preview: "on" | "off" }>("agy_preview_set", { on });
+export const agyPreviewStatus = (provider: AgentPreviewProvider = "agy") => desktop<{ ok: boolean; preview: "on" | "off" }>("agy_preview_status", { provider });
+export const agyPreviewSet = (on: boolean, provider: AgentPreviewProvider = "agy") => desktop<{ ok: boolean; preview: "on" | "off" }>("agy_preview_set", { on, provider });

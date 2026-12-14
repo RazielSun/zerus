@@ -156,7 +156,7 @@ pub(super) fn run(args: &[String], creation: Option<launch_identity::Layout>) ->
     }
     let mut name = required_env("HGS_SESSION")?;
     let agent = required_env("HGS_AGENT")?;
-    if !crate::accounts::enabled(&agent) && nonempty_env("HGS_EXPECTED_ID").is_none() {
+    if !crate::accounts::enabled(&agent, &root()) && nonempty_env("HGS_EXPECTED_ID").is_none() {
         return Err("Enable the provider preview on this computer first.".into());
     }
     let allocation=launch_identity::Allocation::take()?;
@@ -1907,7 +1907,7 @@ pub(super) fn fresh(args: &[String], dry: bool) -> Result<i32> {
     if !AGENTS.contains(&string(record, "agent")) {
         return Err(format!("{name}: only Claude, Codex and Kimi sessions can start fresh"));
     }
-    if !crate::accounts::enabled(string(record, "agent")) {
+    if !crate::accounts::enabled(string(record, "agent"), &root()) {
         return Err("Enable the provider preview on this computer before starting fresh.".into());
     }
     let argv = recipes::fresh_argv(string(record, "agent"), &recipes::argv(record)?)?;

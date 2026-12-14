@@ -5,10 +5,9 @@ import { Icon } from "../lib/icons";
 import { available, section, setSection, type SectionId } from "./settings/sections";
 import { tr } from "../../i18n";
 import { teams } from "../../store/teams";
-import { agyPreview } from "../../store/agyPreview";
 
 export function SettingsScreen() {
-  onMount(() => { void teams.recheck(); void agyPreview.recheck(); });
+  onMount(() => { void teams.recheck(); });
   let scroller!: HTMLDivElement;
   const open = (id: SectionId) => {
     setSection(id);

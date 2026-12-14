@@ -342,7 +342,7 @@ fn qwen_auth_selected(home: &Path) -> bool {
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .is_some_and(|settings| settings["security"]["auth"]["selectedType"].as_str().is_some_and(|kind| !kind.is_empty()))
 }
-fn row(config: &Config, id: &str, p: &Profile, native: bool) -> Value {
+fn row(config: &Config, id: &str, p: &Profile, native: bool, installed: bool) -> Value {
     let home = if native {
         native_home(config, &p.provider)
     } else {
@@ -353,7 +353,7 @@ fn row(config: &Config, id: &str, p: &Profile, native: bool) -> Value {
     json!({"id":id,"provider":p.provider,"label":p.label,"home":home,"native":native,
         "account_status":status,"auth_revision":revision,
         "credential_file":found,"auth_status":if found {"credential_file"} else {"unknown"},
-        "portable":matches!(p.provider.as_str(), "codex" | "kimi"),"installed":platform::available(&p.provider)})
+        "portable":matches!(p.provider.as_str(), "codex" | "kimi"),"installed":installed})
 }
 fn list(config: &Config) -> Result<Value> {
     listing(config, None)
@@ -364,11 +364,37 @@ pub(crate) fn preview(provider: &str) -> bool {
 
 /// Only new launches and account discovery use this gate. A saved session
 /// keeps its exact native provider when the preview is later switched off.
-pub(crate) fn enabled(provider: &str) -> bool {
-    !preview(provider)
-        || env::var("HGS_PROVIDER_PREVIEW").is_ok_and(|value| {
-            value.split(',').any(|name| name.trim() == provider)
-        })
+pub(crate) fn enabled(provider: &str, state: &Path) -> bool {
+    !preview(provider) || crate::agy_preview::active(state, provider)
+}
+
+/// Discover once per provider, independent of profile count and visibility.
+/// Setup and account rows share the same observation. No probe runs the CLI.
+#[derive(Serialize)]
+struct AgentSetup {
+    enabled: bool,
+    installed: bool,
+    installable: bool,
+    #[serde(skip)]
+    executable: Option<PathBuf>,
+}
+
+fn agent_setup(config: &Config, only: Option<&str>) -> BTreeMap<&'static str, AgentSetup> {
+    let mut agents = BTreeMap::new();
+    for p in PROVIDERS.into_iter().filter(|p| only.is_none_or(|name| name == *p)) {
+        let (executable, enabled) = if p == "agy" {
+            (agy_catalog::executable(), crate::agy_preview::enabled(&config.state))
+        } else {
+            (platform::which(p), enabled(p, &config.state))
+        };
+        agents.insert(p, AgentSetup {
+            enabled,
+            installed: executable.is_some(),
+            installable: install::supported(p),
+            executable,
+        });
+    }
+    agents
 }
 
 /// Every provider's accounts, or only `only`'s (`account ls --provider P`):
@@ -376,57 +402,39 @@ pub(crate) fn enabled(provider: &str) -> bool {
 /// OpenCode or another provider's host for it. The revision is the whole
 /// catalog's either way.
 fn listing(config: &Config, only: Option<&str>) -> Result<Value> {
-    let wanted = |provider: &str| enabled(provider) && only.is_none_or(|only| only == provider);
     let bytes = read(config)?;
     let catalog = decode(&bytes)?;
+    let agents = agent_setup(config, only);
+    let wanted = |p: &str| agents.get(p).is_some_and(|s| s.enabled);
+    let installed = |p: &str| agents.get(p).is_some_and(|s| s.installed);
     let mut rows = Vec::new();
-    for provider in ["codex", "claude", "kimi"]
+    for provider in ["codex", "claude", "kimi", "qwen", "hermes"]
         .into_iter()
         .filter(|p| wanted(p))
     {
-        rows.push(row(
-            config,
-            &format!("native-{provider}"),
-            &Profile {
-                provider: provider.into(),
-                label: catalog
-                    .native_labels
-                    .get(&format!("native-{provider}"))
-                    .cloned()
-                    .unwrap_or_else(|| default_label(provider).into()),
-            },
-            true,
-        ));
-    }
-    // Qwen Code's own account wherever it is installed or was removed by hand.
-    if wanted("qwen") && (platform::available("qwen") || catalog.hidden_profiles.contains("native-qwen")) {
-        let id = "native-qwen";
-        rows.push(row(config, id, &Profile {
-            provider: "qwen".into(),
-            label: catalog.native_labels.get(id).cloned().unwrap_or_else(|| default_label("qwen").into()),
-        }, true));
-    }
-    // Hermes Agent's own configuration, wherever it is installed.
-    if wanted("hermes") && (platform::available("hermes") || catalog.hidden_profiles.contains("native-hermes")) {
-        let id = "native-hermes";
-        rows.push(row(config, id, &Profile {
-            provider: "hermes".into(),
-            label: catalog.native_labels.get(id).cloned().unwrap_or_else(|| default_label("hermes").into()),
-        }, true));
+        let id = format!("native-{provider}");
+        if preview(provider) && !installed(provider) && !catalog.hidden_profiles.contains(&id) {
+            continue;
+        }
+        let profile = Profile {
+            provider: provider.into(),
+            label: catalog.native_labels.get(&id).cloned().unwrap_or_else(|| default_label(provider).into()),
+        };
+        rows.push(row(config, &id, &profile, true, installed(provider)));
     }
     for (id, p) in catalog.profiles.iter().filter(|(_, p)| wanted(&p.provider)) {
-        rows.push(row(config, id, p, false));
+        rows.push(row(config, id, p, false, installed(&p.provider)));
     }
     if wanted("dsh")
-        && (platform::available("dsh") || catalog.hidden_profiles.contains("native-dsh"))
+        && (installed("dsh") || catalog.hidden_profiles.contains("native-dsh"))
     {
         let home = native_home(config, "dsh");
         rows.push(json!({"id":"native-dsh","provider":"dsh","label":catalog.native_labels.get("native-dsh").map(String::as_str).unwrap_or(default_label("dsh")),"home":home,
             "account_status":inspection::catalog_snapshot(config,"native-dsh","dsh",&home).0,
-            "native":true,"credential_file":false,"auth_status":"unknown","portable":false,"installed":platform::available("dsh")}));
+            "native":true,"credential_file":false,"auth_status":"unknown","portable":false,"installed":installed("dsh")}));
     }
     if wanted("opencode")
-        && (platform::available("opencode") || catalog.hidden_profiles.contains("native-opencode"))
+        && (installed("opencode") || catalog.hidden_profiles.contains("native-opencode"))
     {
         let row=json!({"id":"native-opencode","provider":"opencode","label":catalog.native_labels.get("native-opencode").map(String::as_str).unwrap_or(default_label("opencode")),"home":native_home(config,"opencode"),"native":true,"credential_file":false,"auth_status":"native_configuration","portable":false,"installed":false,"permission_mode_supported":false});
         #[cfg(unix)]
@@ -445,9 +453,9 @@ fn listing(config: &Config, only: Option<&str>) -> Result<Value> {
         };
         rows.push(row);
     }
-    if wanted("agy") && crate::agy_preview::enabled(&config.state) {
+    if wanted("agy") {
         let home = native_home(config, "agy");
-        let executable = agy_catalog::executable();
+        let executable = agents["agy"].executable.as_ref();
         let installed = executable.is_some();
         let (status, revision, _) = inspection::catalog_snapshot(config, "native-agy", "agy", &home);
         let mut row = json!({
@@ -503,10 +511,12 @@ fn listing(config: &Config, only: Option<&str>) -> Result<Value> {
     });
     let mut defaults = catalog.defaults;
     defaults.remove("agy");
-    defaults.retain(|provider, _| enabled(provider));
-    Ok(
-        json!({"host":config.host(),"profiles":visible,"removed_profiles":removed,"subscriptions":if only.is_none() { usage_keys::rows(config) } else { Vec::new() },"defaults":defaults,"revision":revision(&bytes),"setup_revision":true,"copy_revision":true,"permission_scope_supported":true,"marks_supported":true}),
-    )
+    defaults.retain(|provider, _| agents.get(provider.as_str()).map_or_else(|| enabled(provider, &config.state), |s| s.enabled));
+    let mut result = json!({"host":config.host(),"profiles":visible,"removed_profiles":removed,"subscriptions":if only.is_none() { usage_keys::rows(config) } else { Vec::new() },"defaults":defaults,"revision":revision(&bytes),"setup_revision":true,"copy_revision":true,"permission_scope_supported":true,"marks_supported":true});
+    if only.is_none() {
+        result["agent_setup"] = json!(agents);
+    }
+    Ok(result)
 }
 pub const AUTH_ENV: &[&str] = &[
     "OPENAI_API_KEY",
@@ -770,7 +780,7 @@ pub fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i32> {
             let only=match args.iter().position(|x|x=="--provider") {
                 None=>None,
                 Some(i)=>Some(args.get(i+1).map(String::as_str).filter(|p|PROVIDERS.contains(p))
-                    .ok_or_else(||Error::new(2,"Choose --provider codex, claude, kimi, qwen, hermes, dsh or opencode."))?),
+                    .ok_or_else(||Error::new(2,"Choose --provider codex, claude, kimi, qwen, hermes, dsh, agy or opencode."))?),
             };
             println!("{}",listing(config,only)?);
         },
@@ -851,7 +861,7 @@ pub fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i32> {
         "add"=>{
             let p=Profile{provider:arg(args,"--provider").unwrap_or("").into(),label:arg(args,"--label").unwrap_or(id).into()};validate(id,&p)?;
             if p.provider == "hermes" { return Err(Error::new(1, "Hermes uses its native account only.")); }
-            if !enabled(&p.provider) { return Err(Error::new(1, "Enable the provider preview on this computer first.")); }
+            if !enabled(&p.provider, &config.state) { return Err(Error::new(1, "Enable the provider preview on this computer first.")); }
             let _lock=locked(config)?;let bytes=read(config)?;check_revision(&bytes,args)?;let mut catalog=decode(&bytes)?;
             if catalog.profiles.contains_key(id) || profile_home(config,id).exists() {return Err(Error::new(1,"Account ID or its profile directory already exists. Choose another ID."));}
             if dry {println!("{}",json!({"dry_run":true,"id":id,"provider":p.provider}));return Ok(0);}
@@ -926,7 +936,7 @@ pub fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i32> {
                 return Ok(code);
             }
             let (p,home,native)=lookup(config,id)?; let key=home_var(&p.provider)?;
-            if !enabled(&p.provider) { return Err(Error::new(1, "Enable the provider preview on this computer first.")); }
+            if !enabled(&p.provider, &config.state) { return Err(Error::new(1, "Enable the provider preview on this computer first.")); }
             let arguments: Vec<&str> = if p.provider == "claude" && !native { vec!["auth", "login", "--claudeai"] }
                 else if p.provider == "claude" { vec!["auth", "login"] }
                 // Qwen Code signs in inside its own terminal (`/auth`); its
@@ -1050,7 +1060,7 @@ fn valid_credential_name(name: &str) -> bool {
 fn check_export_auth(config: &Config, id: &str, args: &[String]) -> Result<()> {
     if let Some(expected)=arg(args,"--auth-revision") {
         let (profile,_,native)=lookup(config,id)?;
-        if expected.is_empty() || row(config,id,&profile,native)["auth_revision"] != expected {
+        if expected.is_empty() || row(config,id,&profile,native,platform::available(&profile.provider))["auth_revision"] != expected {
             return Err(Error::new(1,"The source sign-in changed. Refresh Accounts before copying."));
         }
     }
