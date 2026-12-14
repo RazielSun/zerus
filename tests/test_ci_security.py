@@ -1310,7 +1310,7 @@ class WorkflowSecurityTests(unittest.TestCase):
             self.assertEqual(field(encrypted, name), field(root, name))
         self.assertEqual(field(encrypted, 'needs'), 'source')
         self.assertEqual(field(encrypted, 'timeout-minutes'), '20')
-        self.assertEqual(field(root, 'timeout-minutes'), '90')
+        self.assertEqual(field(root, 'timeout-minutes'), '120')
         self.assertNotIn('--lib encrypted_runtime', root)
         self.assertNotIn('continue-on-error', encrypted)
         self.assertIn('git config --global core.autocrlf false', encrypted)

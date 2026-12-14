@@ -2028,8 +2028,10 @@ when this release's source-recipe job supplies `check()` and the seal consumes
 that job's exact digest receipt. Ordinary PR/manual/Nightly Arch checks still run
 `check()`. Windows unit/lint/connector filesystem contracts run in parallel with
 the release CLI, desktop and portable build; both jobs are required by the suite
-gate. Host, client, package and installer-survival checks still test the release
-binaries in the packaging job.
+gate. The Windows unit job allows 120 minutes for a cold build, the disk-heavy
+root suite and the remaining connector checks. Individual operation deadlines
+stay in force. Host, client, package and installer-survival checks still test
+the release binaries in the packaging job.
 
 Do not start a second full matrix, including candidate verification, while
 another full matrix already tests that exact SHA. Before a manual candidate or

@@ -395,14 +395,21 @@ fn optional_initialization_uses_no_archive_index_and_settles_a_competing_canonic
     let (h, node) = source();
     let selected = timing(&h, node);
     h.create_team(TEAM_B, "Other fixture", "zerus/team/other-fixture");
-    // Every retained archive row is produced by the canonical journal writer.
-    for n in 0..10_010 {
-        h.apply(
-            &person(),
-            Operation::RenameTeam {
-                name: format!("Fixture {n}"),
-            },
-        );
+    // Keep every canonical transaction and revision check. Reuse the seed
+    // connection instead of reopening the store twice per retained row.
+    {
+        let mut seed = h.store();
+        let actor = person();
+        for n in 0..10_010 {
+            let request = h.request_in(
+                &seed,
+                TEAM,
+                Operation::RenameTeam {
+                    name: format!("Fixture {n}"),
+                },
+            );
+            crate::teams::ops::tests::apply_fixture(&mut seed, &actor, &request, NOW).unwrap();
+        }
     }
     let mut store = h.store();
     let db = store.db.as_ref().unwrap();

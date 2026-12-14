@@ -232,13 +232,14 @@ mod tests {
 
     fn discovered_metadata_fixture(count: usize) -> (tempfile::TempDir, Store) {
         let (temp, store) = metadata_fixture(count);
-        store
-            .discover(
-                temp.path(),
-                &DiscoveryBudget::interactive(),
-                &AtomicBool::new(false),
-            )
+        let discovery = DiscoveryBudget {
+            deadline: Instant::now() + Duration::from_secs(2),
+            ..DiscoveryBudget::interactive()
+        };
+        let progress = store
+            .discover(temp.path(), &discovery, &AtomicBool::new(false))
             .unwrap();
+        assert_eq!(progress.staged, count);
         (temp, store)
     }
 
@@ -296,8 +297,11 @@ mod tests {
                 }
             },
         ));
-        let mut budget = Budget::interactive();
-        budget.files = 8;
+        let budget = Budget {
+            files: 8,
+            deadline: Instant::now() + Duration::from_secs(2),
+            ..Budget::interactive()
+        };
         let progress = store
             .prepare_metadata(temp.path(), &budget, &AtomicBool::new(false))
             .unwrap();
@@ -305,7 +309,7 @@ mod tests {
             .index
             .connection()
             .update_hook(None::<fn(rusqlite::hooks::Action, &str, &str, i64)>);
-        assert!(progress.visited_paths > 0);
+        assert!((1..=budget.files).contains(&progress.visited_paths));
         assert!(
             touched.lock().unwrap().len() <= progress.visited_paths,
             "preparation dirtied rows outside its page"
