@@ -5405,16 +5405,32 @@ recreate an automatically removed checkout on explicit **Restore**; a changed
 branch or occupied destination is refused. Browsing and dry runs never recreate
 a folder. Plain Pause never cleans up.
 
-Desktop **Terminate** shows **Remove the working folder after stopping** as
-soon as the dialog opens for a potential worktree. The initial choice comes
-from this desktop's saved preference. You can change it while Zerus checks the
-folder. The check never selects removal. **Stop and remove folder** stays
-disabled until verification succeeds. Expand the program count to see what
-else will be asked to stop. Clear the checkbox to stop and archive without
-requesting removal, even during the check.
-The choice is bound to the checkout ownership recorded at that session's launch.
-A replacement checkout at the same path or branch is kept for manual review;
-older sessions without a launch ownership record also require review.
+Desktop **Terminate** shows **Keep working folder** and **Remove working
+folder** as soon as the dialog opens for a potential worktree. The initial
+choice comes from this desktop's saved preference. You can change it during
+verification. The check never changes your choice or confirms an action.
+The folder shown is the worktree root even when the session started in a
+subdirectory.
+
+**Keep working folder** excludes the launch checkout from automatic cleanup
+after archive and during later sweeps. This protection follows the ownership
+nonce. A new checkout at the same path does not inherit it. Explicit reviewed
+removal stays available. Undo cancels termination before the protection is
+written. If stopping fails after the checkout is protected, protection remains.
+The guarded session action carries the folder choice in the same request as
+Terminate. An older CLI that cannot accept the choice must be updated before
+the action can proceed.
+
+**Stop and remove folder** stays disabled until verification succeeds.
+Expand the program count to see what else will be asked to stop. If the
+program list expires, use **Check again** and confirm the new list.
+A replacement checkout stays for manual review.
+
+When Zerus cannot verify ownership at launch, a registered unowned linked
+worktree can still be selected for removal. **Stop and review removal…**
+archives the session first. A matching archive receipt opens a fresh manual
+review, even when automatic cleanup is disabled. Neither the preview nor
+the stop grants permission to discard files or stop other programs.
 For a retained **Not created by Zerus** linked worktree, **Remove anyway…**
 opens a separate explicit manual confirmation. It shows the native-selected path,
 computer, kept branch, size, changed/untracked counts and local data, and requires

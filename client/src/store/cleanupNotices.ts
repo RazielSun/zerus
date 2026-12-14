@@ -116,7 +116,7 @@ export async function restoreCleanup(source: RestoreSource): Promise<void> {
 }
 
 /** Called once for the original action outcome, including rows beyond the cap. */
-export async function reportCleanup(outcome: Extract<Outcome, { outcome: "done" }>, row: Pick<ActionRow, "computer" | "name">, prompt = true) {
+export async function reportCleanup(outcome: Extract<Outcome, { outcome: "done" }>, row: Pick<ActionRow, "computer" | "name" | "runId" | "conversationId">, prompt = true, reviewRoot?: string) {
   const report = outcome.cleanup;
   if (!report || !["kept", "unconfirmed"].includes(report.status)) return;
   await refreshCleanup();
@@ -124,9 +124,23 @@ export async function reportCleanup(outcome: Extract<Outcome, { outcome: "done" 
   const captured = outcome.cleanup_capture;
   const exact = captured?.id ? cleanup().rows.find((r) => r.id === captured.id) : undefined;
   if (exact) {
+    // A native "review" row requires a matching, unowned archive receipt.
+    // Present only that row and never carry consent across the stop.
+    if (reviewRoot && prompt && report.status === "kept" && exact.status === "review"
+        && exact.can_remove_anyway && !exact.busy && !cleanup().busy
+        && exact.path === reviewRoot && report.path === reviewRoot && exact.source?.computer === row.computer
+        && exact.source.name === row.name && exact.source.run_id === row.runId && exact.source.conversation_id === row.conversationId
+        && !cleanup().rows.some(r => r.status === "unknown" && r.folder_key === exact.folder_key)
+        && !cleanupDialog() && !document.querySelector?.("dialog[open]")) {
+      const key = sessionNoticeKey(row.computer, row.name);
+      bus.clearNotice(key);
+      warnings.delete(key);
+      openFolderRemoval(exact.id);
+      return;
+    }
     // Ask once for the just-archived folder. Restored notices, a batch
     // review and unknown results never trigger a new operation on display.
-    if (prompt && report.status === "kept" && exact.status === "kept" && exact.local_files
+    if (!reviewRoot && prompt && report.status === "kept" && exact.status === "kept" && exact.local_files
         && exact.can_check && !exact.busy && !exact.can_force && !exact.program_stop_check
         && exact.path === report.path && exact.source?.computer === row.computer && exact.source.name === row.name
         && !cleanup().busy && !cleanup().rows.some((r) => r.ready || r.status === "unknown" && r.folder_key === exact.folder_key)

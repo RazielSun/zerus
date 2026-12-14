@@ -284,20 +284,53 @@ export function TerminateDialog(props: { row: ActionRow; close: () => void }) {
   const target = !shell && copy.action === "terminate" && props.row.gitWorktree !== false && props.row.conversationId
     ? targetOf(props.row, "terminate") : undefined;
   const [review, setReview] = createSignal<CleanupOfferState>();
-  const offer = () => review()?.offer?.id;
+  const offer = () => review()?.offer?.id ?? undefined;
+  const manual = () => review()?.offer?.manual;
+  const root = () => review()?.offer?.root || props.row.gitRoot;
   const programs = () => review()?.offer?.programs ?? [];
-  // Snapshot the desktop preference once. A slow offer supplies permission
-  // and a program list, never a new choice on the user's behalf.
   const preferred = !!target && untrack(() => flag(REMOVE_AFTER_STOP));
-  const [selected, setSelected] = createSignal(preferred);
-  const unavailable = () => !!review() && !offer();
-  const remove = () => selected() && !unavailable();
-  const waiting = () => remove() && !offer();
+  const [remove, setRemove] = createSignal(preferred);
+  const [expired, setExpired] = createSignal(false);
+  const waiting = () => remove() && (expired() || !offer() && !manual());
+  const mode = () => !remove() ? "archive" : waiting() ? "waiting" : manual() ? "review" : "remove";
   // The live child sessions as the dialog opened; a verified shell has none.
   const children = shell ? { ending: [], staying: [] } : untrack(() => childOfferFor(props.row, "terminate"));
   const [alsoChildren, setAlsoChildren] = createSignal(false);
   let closed = false, consumed = false, submitting = false;
   let cleanupRead: Promise<string | undefined> | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let deadline = Infinity;
+  const expire = () => {
+    if (!closed && !submitting && performance.now() >= deadline) setExpired(true);
+  };
+  const check = () => {
+    if (!target || closed || submitting) return;
+    const previous = offer();
+    clearTimeout(timer);
+    deadline = Infinity;
+    setReview(undefined);
+    setExpired(false);
+    cleanupRead = (async () => {
+      if (previous) {
+        try { await terminationCleanupCancel(previous); }
+        catch (error) {
+          if (!closed) setReview({ error: String(error) });
+          return String(error);
+        }
+      }
+      if (closed) return;
+      const start = performance.now();
+      return readCleanupOffer(target, { offer: terminationCleanupOffer, cancel: terminationCleanupCancel }, () => !closed, state => {
+        if (state.offer?.id && state.offer.remaining_millis !== undefined) {
+          // Leave time for Undo. The native owner is the final expiry check.
+          deadline = start + state.offer.remaining_millis - 5000;
+          expire();
+          timer = setTimeout(expire, Math.max(0, Math.ceil(deadline - performance.now())));
+        }
+        setReview(state);
+      });
+    })();
+  };
   onMount(() => {
     if (shell) {
       void captureUntrackedShell(props.row).then((action) => { if (!closed) setTerminal(action); })
@@ -305,18 +338,29 @@ export function TerminateDialog(props: { row: ActionRow; close: () => void }) {
       return;
     }
     if (!target?.conversation_id) return;
-    cleanupRead = readCleanupOffer(target, { offer: terminationCleanupOffer, cancel: terminationCleanupCancel }, () => !closed, setReview);
+    window.addEventListener("focus", expire);
+    document.addEventListener("visibilitychange", expire);
+    check();
   });
-  onCleanup(() => { closed = true; const id = offer(); if (id && !consumed) void terminationCleanupCancel(id); });
+  onCleanup(() => {
+    closed = true;
+    clearTimeout(timer);
+    window.removeEventListener("focus", expire);
+    document.removeEventListener("visibilitychange", expire);
+    const id = offer();
+    if (id && !consumed) void terminationCleanupCancel(id).catch(() => {});
+  });
   const submit = async () => {
-    if (shell && !terminal()) return;
-    if (submitting || impact.blocked() || waiting()) return;
+    expire();
+    if (closed || submitting || impact.blocked() || waiting() || shell && !terminal()) return;
     submitting = true;
     const chosen = alsoChildren() ? children.ending : [];
     const id = remove() ? offer() : undefined;
     const released = !id ? offer() : undefined;
     consumed = !!id || !!released;
-    if (!selected() && (offer() || preferred && !review())) void setSetting(REMOVE_AFTER_STOP, false);
+    const folder = !target || id ? undefined : remove() && manual()
+      ? { choice: "review" as const, root: root()! }
+      : { choice: "keep" as const };
     const settle = impact.capture();
     props.close();
     // An unpublished review already owns the native write lane. Its late
@@ -330,17 +374,26 @@ export function TerminateDialog(props: { row: ActionRow; close: () => void }) {
       catch (error) { notify("error", String(error), true); void endAfter("terminate", props.row, undefined, chosen); return; }
     }
     // The children only after this session's own outcome, never with its folder choice.
-    void end(props.row, terminal() ?? copy.action, id).then((out) => { void settle(out); return endAfter("terminate", props.row, out, chosen); });
+    void end(props.row, terminal() ?? copy.action, id ?? folder).then((out) => {
+      // A manual review alone never opts a later session into removal.
+      if (preferred && folder?.choice === "keep" && out.outcome === "done") {
+        void setSetting(REMOVE_AFTER_STOP, false);
+      }
+      void settle(out);
+      return endAfter("terminate", props.row, out, chosen);
+    });
   };
   const reviewFolder = () => {
     // Opening the existing review neither terminates nor removes anything.
-    const { computer, cwdPath } = props.row;
-    if (!cwdPath) return;
+    const { computer } = props.row;
+    const path = root();
+    if (!path) return;
     props.close();
-    void import("../../store/worktreeCleanup").then(({ openWorktreeReview }) => openWorktreeReview(computer, cwdPath, cwdPath))
+    void import("../../store/worktreeCleanup").then(({ openWorktreeReview }) => openWorktreeReview(computer, path, path))
       .catch((error) => notify("error", String(error), true));
   };
   const removeLabel = tr("Stop and remove folder");
+  const reviewLabel = tr("Stop and review removal…");
   return (
     <>
       <div class="dlg-head">
@@ -365,25 +418,52 @@ export function TerminateDialog(props: { row: ActionRow; close: () => void }) {
         </Show>
         <Show when={target}>
           <section class="terminate-folder" aria-label={tr("Working folder")}>
-            <div class="terminate-path"><Icon name="folder" size={15} /><bdi>{props.row.cwdPath || tr("Working folder")}</bdi></div>
-            <label class="check">
-              <input type="checkbox" checked={remove()} disabled={unavailable()} aria-describedby="terminate-folder-status"
-                onChange={(e) => setSelected(e.currentTarget.checked)} />
-              {tr("Remove the working folder after stopping")}
-            </label>
+            <div class="terminate-path"><Icon name="folder" size={15} /><bdi>{root() || tr("Working folder")}</bdi></div>
+            <div class="terminate-choices" role="radiogroup" aria-label={tr("Working folder")} aria-describedby="terminate-folder-status">
+              <label>
+                <input type="radio" name="folder" value="keep" checked={!remove()} onChange={() => setRemove(false)} />
+                {tr("Keep working folder")}
+              </label>
+              <label>
+                <input type="radio" name="folder" value="remove" checked={remove()} onChange={() => setRemove(true)} />
+                {tr("Remove working folder")}
+              </label>
+            </div>
             <div id="terminate-folder-status" aria-live="polite">
+              <Show when={!remove()}><p>{tr("Automatic cleanup will skip this folder.")}</p></Show>
               <Switch fallback={<p>{tr("Folder removal is unavailable for this session.")}</p>}>
                 <Match when={!review()}>
                   <p class="terminate-pending" role="status"><Icon name="loader-circle" class="su-spin" size={15} />{tr("Checking working folder…")}</p>
                 </Match>
-                <Match when={review()?.error}>
-                  {error => <CleanupOfferNotice error={error()} review={props.row.cwdPath ? reviewFolder : undefined} />}
+                <Match when={expired()}>
+                  <p>{tr("This program list expired. Check again before removing the folder.")}</p>
                 </Match>
+                <Match when={review()?.error}>
+                  {error => <CleanupOfferNotice error={error()} review={root() ? reviewFolder : undefined} />}
+                </Match>
+                <Match when={manual()}>{preview => <>
+                  <p>{tr("Zerus couldn’t verify who created this worktree. After stopping, review the files and confirm removal separately.")}</p>
+                  <Show when={preview().changes || preview().untracked}>
+                    <p>{tr("Changed files: %1; untracked files: %2", preview().changes, preview().untracked)}</p>
+                  </Show>
+                  <Show when={preview().ignored_count}>
+                    <details>
+                      <summary>{tr("Local files outside Git: %1 entries, %2", preview().ignored_count, preview().ignored_size)}</summary>
+                      <ul><For each={preview().ignored}>{path => <li><bdi>{path}</bdi></li>}</For></ul>
+                      <Show when={preview().ignored_count > preview().ignored.length}>
+                        <p>{tr("Showing the first %1 entries.", preview().ignored.length)}</p>
+                      </Show>
+                    </details>
+                  </Show>
+                </>}</Match>
                 <Match when={offer()}>
                   <TerminationPrograms programs={programs()} />
-                  <p>{tr("Zerus checks for local changes and keeps your branch.")}</p>
+                  <Show when={remove()}><p>{tr("Zerus checks for local changes and keeps your branch.")}</p></Show>
                 </Match>
               </Switch>
+              <Show when={review() && (!offer() && !manual() || expired())}>
+                <button class="btn" type="button" onClick={check}>{tr("Check again")}</button>
+              </Show>
             </div>
           </section>
         </Show>
@@ -393,9 +473,12 @@ export function TerminateDialog(props: { row: ActionRow; close: () => void }) {
       <div class="dlg-foot">
         <span class="spacer" />
         {/* Enabling removal after discovery requires a fresh press. */}
-        <Show keyed when={waiting() ? "waiting" : remove() ? "remove" : "archive"}>{mode =>
-          <button type="button" class="btn solid-danger" onClick={submit} disabled={mode === "waiting" || impact.blocked() || shell && !terminal()}
-            data-alternate={target ? (mode === "archive" ? removeLabel : copy.confirm) : undefined}><span>{mode === "archive" ? copy.confirm : removeLabel}</span></button>
+        <Show keyed when={mode()}>{action =>
+          <button type="button" class="btn solid-danger" onClick={submit} disabled={action === "waiting" || impact.blocked() || shell && !terminal()}
+            data-alternate={target ? (action === "archive" ? removeLabel : copy.confirm) : undefined}
+            data-review={target ? (action === "review" ? removeLabel : reviewLabel) : undefined}>
+            <span>{action === "archive" ? copy.confirm : action === "review" ? reviewLabel : removeLabel}</span>
+          </button>
         }</Show>
         <button type="button" class="btn primary" data-initial autofocus onClick={props.close}>{tr("Cancel")}</button>
       </div>

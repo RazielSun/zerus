@@ -2,8 +2,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createComponent, ErrorBoundary, Show, Suspense, type Accessor } from "solid-js";
 import { render } from "solid-js/web";
-const native = vi.hoisted(() => ({ clear: vi.fn(), offer: vi.fn(), cancel: vi.fn(), confirm: vi.fn(), sync: vi.fn(), dismiss: vi.fn(), remove: vi.fn(), inspect: vi.fn(), restore: vi.fn(), manual: vi.fn(), manualCancel: vi.fn(), check: vi.fn() }));
-vi.mock("../../bridge", () => ({ inTauri: () => false, terminationCleanupKeep: native.clear, terminationCleanupDismiss: native.dismiss, terminationCleanupRemove: native.remove, terminationCleanupInspect: native.inspect, terminationCleanupManualOffer: native.manual, terminationCleanupManualCancel: native.manualCancel,
+const native = vi.hoisted(() => ({ clear: vi.fn(), offer: vi.fn(), cancel: vi.fn(), confirm: vi.fn(), sync: vi.fn(), dismiss: vi.fn(), remove: vi.fn(), inspect: vi.fn(), restore: vi.fn(), manual: vi.fn(), manualConfirm: vi.fn(), manualCancel: vi.fn(), check: vi.fn() }));
+vi.mock("../../bridge", () => ({ inTauri: () => false, terminationCleanupKeep: native.clear, terminationCleanupDismiss: native.dismiss, terminationCleanupRemove: native.remove, terminationCleanupInspect: native.inspect, terminationCleanupManualOffer: native.manual, terminationCleanupManualConfirm: native.manualConfirm, terminationCleanupManualCancel: native.manualCancel,
   terminationProgramForceOffer: native.offer, terminationProgramForceCancel: native.cancel, terminationProgramForceConfirm: native.confirm, terminationCleanupCheck: native.check }));
 const catalogState = vi.hoisted(() => ({ rows: {} as Record<string, { key: string; computer: string; name: string }> }));
 const navigation = vi.hoisted(() => ({ select: vi.fn(), tab: vi.fn(), page: vi.fn() }));
@@ -264,6 +264,38 @@ it("opens manual removal only through the original native row handle",async()=>{
  const host=mount();review(host).click();button(host,"Remove anyway…").click();await flush();
  expect(native.manual).toHaveBeenCalledExactlyOnceWith("unowned-original");expect(host.textContent).toContain("/srv/example/hand-made");
  expect(button(host,"Remove working folder").disabled).toBe(true);button(host,"Cancel").click();await flush();expect(native.manualCancel).toHaveBeenCalledExactlyOnceWith("native-manual");
+});
+
+it("requires fresh consents after rechecking a detached worktree and never repeats an uncertain manual removal", async () => {
+  const view = { confirmation: "first", launch_owned: false, path: "/srv/example/linked", computer: "fixture",
+    branch: "—", size: "1 KiB", changes: 0, untracked: 0, ignored: ["cache"], ignored_count: 1, ignored_size: "1 KiB",
+    required: { ...emptyCleanup().required, local_files: true, unchecked_processes: true },
+    ready: true, reason: "", sessions: [], processes: [] };
+  native.manual.mockResolvedValueOnce(view).mockResolvedValueOnce({ ...view, confirmation: "second" });
+  native.manualConfirm.mockRejectedValueOnce("Unknown result");
+  applyCleanup({ ...emptyCleanup(), revision: ++revision, rows: [row({ can_force: false, status: "review", can_remove_anyway: true })] });
+  const host = mount();
+  openFolderRemoval("original"); await flush();
+  expect(host.textContent).toContain("Detached HEAD");
+  expect(host.textContent).toContain("recreate the folder");
+  const agree = () => {
+    const boxes = host.querySelectorAll<HTMLInputElement>(".manual-removal input");
+    expect(boxes).toHaveLength(2);
+    expect(button(host, "Remove working folder").disabled).toBe(true);
+    boxes[0].click();
+    expect(button(host, "Remove working folder").disabled).toBe(true);
+    boxes[1].click();
+    expect(button(host, "Remove working folder").disabled).toBe(false);
+  };
+  agree();
+  button(host, "Check again").click(); await flush();
+  expect(native.manualCancel).toHaveBeenCalledExactlyOnceWith("first");
+  agree();
+  button(host, "Remove working folder").click(); await flush();
+  button(host, "Remove working folder").click(); button(host, "Check again").click(); await flush();
+  expect(native.manualConfirm).toHaveBeenCalledExactlyOnceWith("original", "second", view.required);
+  expect(native.manual).toHaveBeenCalledTimes(2);
+  expect(host.textContent).toContain("Unknown result");
 });
 
 it("runs Check again once with no automatic Force or removal", async () => {

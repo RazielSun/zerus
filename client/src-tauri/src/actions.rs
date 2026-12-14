@@ -1241,11 +1241,15 @@ pub async fn run_action(
     target: Target,
     action: Action,
     delay: Option<crate::action_delay::Reference>,
+    folder: Option<zerus_client_core::end_action::FolderChoice>,
 ) -> Result<ActionReply, String> {
     use tauri::Manager;
     // Without a delay reference an Archive, Terminate, Kill or Forget is
     // refused at the dispatcher's entry, before any lane, probe or hgs call
     // (`uncaptured_end`, zerus-sa9qn.25).
+    if folder.is_some() && (action != Action::Terminate || delay.is_none()) {
+        return Err(zerus_client_core::end_action::STATE_CHANGED.into());
+    }
     let ending = matches!(action, Action::Archive | Action::Terminate);
     let stop_saved = matches!(action, Action::StopSaved);
     let machine = if ending {
@@ -1262,7 +1266,13 @@ pub async fn run_action(
             target.clone(),
             action,
             machine.clone(),
-            move |hgs, inv| run_delayed(hgs, inv, stop_saved),
+            move |hgs, inv| match folder.filter(|_| inv.request_id.is_some()) {
+                Some(choice) => match choice.bind(inv) {
+                    Ok(bound) => run_delayed(hgs, &bound, false),
+                    Err(error) => zerus_client_core::Exit::StartFailed(error),
+                },
+                None => run_delayed(hgs, inv, stop_saved),
+            },
             Some(captured),
             None,
         )

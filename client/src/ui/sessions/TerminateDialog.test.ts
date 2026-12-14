@@ -33,7 +33,7 @@ afterEach(() => { dispose?.(); dispose = undefined; document.body.replaceChildre
 
 function mount(gitWorktree: boolean | undefined, confirmed: boolean) {
   const row = snapshotOf(toSession("", "run:original", {
-    name: "codex/example/fresh", agent: "codex", state: "running", tracked: true,
+    name: "codex/example/fresh", git_root: "/repo/tree", cwd: "/repo/tree/src", agent: "codex", state: "running", tracked: true,
     run_id: "original-run", conversation_id: confirmed ? "conversation" : null,
     resumable: confirmed, phase: confirmed ? "interrupted" : "unknown", machine: "fixture", git_worktree: gitWorktree,
   }));
@@ -73,7 +73,8 @@ it.each([undefined, true])("no cleanup request before its required native conver
   expect(document.querySelector('input[type="checkbox"]')).toBeNull();
 });
 
-const folderBox = () => document.querySelector<HTMLInputElement>(".terminate-folder input")!;
+const folderBox = () => document.querySelector<HTMLInputElement>('.terminate-folder input[value=remove]')!;
+const keepBox = () => document.querySelector<HTMLInputElement>('.terminate-folder input[value=keep]')!;
 const stopButton = () => document.querySelector<HTMLButtonElement>(".solid-danger")!;
 
 it.each([true, false])("shows the choice immediately and requires a fresh click after checking (saved removal %s)", async (saved) => {
@@ -111,7 +112,7 @@ it.each([false, true])("never selects removal on a late checked response (saved 
   calls.cancel.mockResolvedValue(undefined);
   const row = mount(true, true);
   const box = folderBox();
-  if (saved) box.click();
+  if (saved) keepBox().click();
   const archive = stopButton();
   await flush();
   expect(folderBox()).toBe(box);
@@ -121,23 +122,58 @@ it.each([false, true])("never selects removal on a late checked response (saved 
   expect(document.querySelector(".termination-programs summary")?.textContent).toContain("1 other program");
   archive.click(); await flush();
   expect(calls.cancel).toHaveBeenCalledExactlyOnceWith("late");
-  expect(calls.end).toHaveBeenCalledExactlyOnceWith(row, "terminate", undefined);
+  expect(calls.end).toHaveBeenCalledExactlyOnceWith(row, "terminate", { choice: "keep" });
 });
 
-it("clears and disables an unavailable choice without changing the saved preference", async () => {
+it("keeps removal intent on failure without silently turning a click into archive", async () => {
   calls.flag.mockReturnValue(true);
-  calls.offer.mockRejectedValue("unavailable");
-  const row = mount(true, true);
+  calls.offer.mockRejectedValueOnce("unavailable").mockResolvedValueOnce({ id: "retry", checked: false });
+  mount(true, true);
   const box = folderBox();
-  expect(box.checked).toBe(true);
   await flush();
   expect(folderBox()).toBe(box);
-  expect(box.disabled).toBe(true);
-  expect(box.checked).toBe(false);
-  expect(stopButton().textContent).toBe("Stop and archive");
-  stopButton().click(); await flush();
+  expect(box.checked).toBe(true);
+  expect(stopButton().disabled).toBe(true);
+  stopButton().click();
+  expect(calls.end).not.toHaveBeenCalled();
+  document.querySelector<HTMLButtonElement>("#terminate-folder-status > button")!.click(); await flush();
   expect(calls.save).not.toHaveBeenCalled();
-  expect(calls.end).toHaveBeenCalledExactlyOnceWith(row, "terminate", undefined);
+  expect(box.checked).toBe(true);
+  expect(stopButton().disabled).toBe(false);
+  expect(calls.end).not.toHaveBeenCalled();
+});
+
+it("uses the native worktree root and hands off unowned removal without any program permit", async () => {
+  calls.offer.mockResolvedValue({ id: null, root: "/native/tree", manual: {
+    changes: 0, untracked: 0, ignored_count: 7, ignored_size: "39 MiB", ignored: ["outside/cache"],
+  } });
+  const row = mount(true, true);
+  expect(document.querySelector(".terminate-path")?.textContent).toBe("/repo/tree");
+  folderBox().click(); await flush();
+  expect(document.querySelector(".terminate-path")?.textContent).toBe("/native/tree");
+  expect(document.body.textContent).toContain("39 MiB");
+  expect(stopButton().textContent).toBe("Stop and review removal…");
+  stopButton().click(); await flush();
+  expect(calls.end).toHaveBeenCalledExactlyOnceWith(row, "terminate", { choice: "review", root: "/native/tree" });
+  expect(calls.save).not.toHaveBeenCalled();
+  expect(calls.cancel).not.toHaveBeenCalled();
+});
+
+it("expires the original permit, releases it before a recheck and requires fresh confirmation", async () => {
+  vi.useFakeTimers();
+  calls.flag.mockReturnValue(true);
+  calls.offer.mockResolvedValueOnce({ id: "expired", remaining_millis: 10_000 })
+    .mockResolvedValueOnce({ id: "new", remaining_millis: 300_000 });
+  calls.cancel.mockResolvedValue(undefined);
+  const row = mount(true, true); await flush();
+  expect(stopButton().disabled).toBe(false);
+  await vi.advanceTimersByTimeAsync(5001);
+  expect(stopButton().disabled).toBe(true);
+  document.querySelector<HTMLButtonElement>("#terminate-folder-status > button")!.click(); await flush();
+  expect(calls.cancel).toHaveBeenCalledExactlyOnceWith("expired");
+  expect(calls.end).not.toHaveBeenCalled();
+  stopButton().click(); await flush();
+  expect(calls.end).toHaveBeenCalledExactlyOnceWith(row, "terminate", "new");
 });
 
 it.each([false, true])("archive waits for pending cleanup cancellation before claiming End (saved removal %s)", async (saved) => {
@@ -147,17 +183,17 @@ it.each([false, true])("archive waits for pending cleanup cancellation before cl
   calls.offer.mockReturnValue(new Promise((resolve) => { offer = resolve; }));
   calls.cancel.mockReturnValue(new Promise<void>((resolve) => { released = resolve; }));
   const row = mount(true, true); await flush();
-  if (saved) folderBox().click();
+  if (saved) keepBox().click();
   const stop = [...document.querySelectorAll("button")].find((button) => button.classList.contains("solid-danger"))!;
   expect(stop.textContent).toBe("Stop and archive");
   stop.click(); await flush();
-  if (saved) expect(calls.save).toHaveBeenCalledExactlyOnceWith("workspace/removeWorktreeAfterTermination", false);
+  expect(calls.save).not.toHaveBeenCalled();
   expect(calls.end).not.toHaveBeenCalled();
   offer({ id: "pending-original-review", checked: saved, programs: [] }); await flush();
   expect(calls.cancel).toHaveBeenCalledExactlyOnceWith("pending-original-review");
   expect(calls.end).not.toHaveBeenCalled();
   released(); await flush();
-  expect(calls.end).toHaveBeenCalledExactlyOnceWith(row, "terminate", undefined);
+  expect(calls.end).toHaveBeenCalledExactlyOnceWith(row, "terminate", { choice: "keep" });
 });
 
 it("failed cancellation of a late cleanup offer never dispatches ordinary End", async () => {
@@ -182,5 +218,5 @@ it("a stalled optional review reaches guarded End admission after a bounded wait
   await vi.advanceTimersByTimeAsync(4999);
   expect(calls.end).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1); await flush();
-  expect(calls.end).toHaveBeenCalledExactlyOnceWith(row, "terminate", undefined);
+  expect(calls.end).toHaveBeenCalledExactlyOnceWith(row, "terminate", { choice: "keep" });
 });

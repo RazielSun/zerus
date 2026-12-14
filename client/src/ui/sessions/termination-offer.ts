@@ -3,7 +3,13 @@ import type { Target } from "../../types";
 export const PROGRAM_LIST_CHANGED = "The program list changed or could not be checked. Review the working folder again.";
 
 export interface CleanupProgram { pid: number; label: string }
-export interface CleanupOffer { id: string; checked: boolean; programs?: readonly CleanupProgram[] }
+export interface FolderPreview {
+  changes: number; untracked: number; ignored_count: number; ignored_size: string; ignored: string[];
+}
+export type CleanupOffer = { checked: boolean; remaining_millis?: number } & (
+  | { id: string; root?: string; programs?: readonly CleanupProgram[]; manual?: never }
+  | { id: null; root: string; manual: FolderPreview; programs?: never }
+);
 /** A partial or malformed list must not become a confirmation of another list. */
 export function completeProgramList(value: readonly CleanupProgram[] | undefined): boolean {
   if (value === undefined) return true; // The existing offer has no program-stop lane.
@@ -33,8 +39,8 @@ export async function readCleanupOffer(
   let cancelling = false;
   try {
     const offer = await ports.offer(target);
-    if (!live()) { if (offer) { cancelling = true; await ports.cancel(offer.id); } return; }
-    if (offer && !completeProgramList(offer.programs)) {
+    if (!live()) { if (offer?.id) { cancelling = true; await ports.cancel(offer.id); } return; }
+    if (offer?.id && !completeProgramList(offer.programs)) {
       cancelling = true;
       await ports.cancel(offer.id);
       throw Error(PROGRAM_LIST_CHANGED);

@@ -50,7 +50,8 @@ export function openCleanup(selected?: string, decide = false) {
 /** The toast opens a new native review for this row. It carries no consent. */
 export function openFolderRemoval(id: string) {
   const row = cleanup().rows.find(row => row.id === id);
-  if (!row?.program_stop_check?.can_review || row.status !== "kept" || row.busy) return;
+  if (!row || row.busy || !(row.status === "kept" && row.program_stop_check?.can_review
+    || row.status === "review" && row.can_remove_anyway)) return;
   setCleanupDialog({ selected: id, manual: id, origin: document.activeElement instanceof HTMLElement ? document.activeElement : undefined });
 }
 export const closeCleanup = () => setCleanupDialog(undefined);
