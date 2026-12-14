@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { connectionOf, fleetCards, overviewStats } from "../../store/overview";
 import { toSession } from "../../store/catalog";
 import { NOW, machineMeta, projected, rowOut, usageOf } from "../../store/testing";
-import { accountIdentity, accountTone, accountsNote, bytes, cpuFigure, level, memoryFigure, sampleNote, sessionsLabel } from "./overview-ui";
+import { accountIdentity, accountTone, accountsNote, bytes, cpuFigure, level, machineFigures, memoryFigure, sampleNote, sessionsLabel } from "./overview-ui";
 import { emptyAccounts, type Account } from "../../types";
 
 const account = (extra: Partial<Account> = {}): Account => ({
@@ -56,4 +56,12 @@ describe("overview cards", () => {
     expect(accountsNote({ ...emptyAccounts(), snapshot: true })).toBe("Open Manage accounts to view or set up accounts.");
     expect(accountsNote({ ...emptyAccounts(), snapshot: true, overview: [account()] })).toBeUndefined();
   });
+});
+
+it("distinguishes idle, absent, shared and invalid graphics samples", () => {
+  expect(machineFigures(undefined).slice(2).map(f => f.value)).toEqual(["—", "—"]);
+  const graphics = { gpu_percent: 0, vram_total_bytes: 4096, vram_used_bytes: 3072 };
+  expect(machineFigures(machineMeta("desktop", graphics)).slice(2).map(f => f.value)).toEqual(["0%", "75%"]);
+  expect(machineFigures(machineMeta("shared", { ...graphics, gpu_shared_memory: true }))[3].value).toBe("Shared");
+  expect(machineFigures(machineMeta("invalid", { ...graphics, gpu_percent: 101, vram_total_bytes: 1 })).slice(2).map(f => f.value)).toEqual(["—", "—"]);
 });

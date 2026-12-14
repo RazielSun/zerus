@@ -11,6 +11,8 @@ export function AnchoredPanel(props: {
   close: () => void;
   children: JSX.Element;
   class?: string;
+  /** A native modal needs its popup in the same top layer. */
+  mount?: HTMLElement;
 }) {
   let panel!: HTMLDivElement;
   const [place, setPlace] = createSignal(
@@ -58,7 +60,7 @@ export function AnchoredPanel(props: {
     });
   });
   return (
-    <Portal>
+    <Portal mount={props.mount}>
       <div
         ref={panel}
         class={`archive-pop ${props.class ?? ""}`}
