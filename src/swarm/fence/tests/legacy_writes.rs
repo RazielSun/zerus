@@ -141,11 +141,6 @@ fn returning_prefloor_writers_adopt_the_original_and_refuse_old_rule_edits() {
     }
 }
 
-// These fixtures each create ten real replicas. Keep their setup and
-// full-deadline network simulations from competing for the last source's
-// ~333 ms turn on a loaded runner. All protocol deadlines stay real.
-static G1_DEADLINE_FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 struct G1LegacyTimeouts<'a> {
     inner: InProcess<'a>,
     optional: BTreeSet<String>,
@@ -163,7 +158,7 @@ impl Net for G1LegacyTimeouts<'_> {
     ) -> Result<Value> {
         if command == "replica-task" && self.optional.contains(route.nodes.last().unwrap()) {
             if self.wait && input.is_some_and(|v| v["cutover"]["action"] == self.wait_action) {
-                std::thread::sleep(left(deadline));
+                wait_for_probe_timeout(deadline);
             }
             return Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
@@ -175,7 +170,6 @@ impl Net for G1LegacyTimeouts<'_> {
     }
 }
 fn g1_legacy_with_optional_readers(wait: bool) {
-    let _fixture = G1_DEADLINE_FIXTURE.lock().unwrap_or_else(|e| e.into_inner());
     let m = members(
         &["a", "b", "c", "d", "e", "f", "g", "h", "i", "z"],
         &[
@@ -275,7 +269,6 @@ fn g1_legacy_existing_admitted_source(
     wait_action: &'static str,
     writer: bool,
 ) {
-    let _fixture = G1_DEADLINE_FIXTURE.lock().unwrap_or_else(|e| e.into_inner());
     let m = members(
         &["a", "b", "c", "d", "e", "f", "g", "h", "i", "z"],
         &[
