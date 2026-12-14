@@ -96,6 +96,14 @@ def cli_units(body, *, phase="all"):
     ]
 
 
+PYTHON_314_SETUP = (
+    "python3 -I -c 'import sys; print(sys.version); sys.exit(sys.version_info[:2] != (3, 14))'\n"
+    'python3 -I -m venv "$RUNNER_TEMP/python-3.14"\n'
+    '"$RUNNER_TEMP/python-3.14/bin/python" -I -m pip --version\n'
+    'echo "$RUNNER_TEMP/python-3.14/bin" >> "$GITHUB_PATH"\n'
+)
+
+
 def infrastructure(step, online=False):
     """Return a local substitution or an unsupported prerequisite, explicitly."""
     action = step.get("uses", "")
@@ -125,6 +133,9 @@ def infrastructure(step, online=False):
         return "local", "Arch tools supplied locally; no host package installation"
     if ("sudo " in body or "install-tmux-deps.sh" in body or "docker " in body or "${{" in body):
         return "not run", "requires service, container, or unsupported workflow expression"
+    if body == PYTHON_314_SETUP:
+        # venv seeds pip from the interpreter's bundled wheel while offline.
+        return None
     if not online and ("scripts/ci/dsh_fixture.py" in body or "scripts/ci/agent-compatibility.py" in body
                        or "curl " in body or "pip" in body or "rollback-connectors.py" in body):
         return "not run", "requires online provisioning, service, or unsupported workflow expression"
@@ -190,8 +201,7 @@ def plan(workflow, cli, selected=None, online=False, source_commit=None):
                             local_provisioning="preinstalled dbus-daemon replaces only the apt installation line")
             if (key == "cli" and re.fullmatch(r"actions/setup-python@[0-9a-f]{40}", step.get("uses", ""))
                     and step.get("with") == {"python-version": "3.14"} and "run" not in step):
-                step = dict(step, name="Verify local Python 3.14", run=(
-                    "python3 -I -c 'import sys; print(sys.version); sys.exit(sys.version_info[:2] != (3, 14))'\n"))
+                step = dict(step, name="Verify local Python 3.14", run=PYTHON_314_SETUP)
                 step.pop("uses")
             if step.get("uses", "").startswith("actions/setup-node@") and online:
                 major = str(step.get("with", {}).get("node-version", ""))
@@ -628,6 +638,7 @@ class Runner:
 def run_job(runner, args, report, job):
     binary_ready = False
     fixture_ready = False
+    python_ready = False
     runner.github_env, runner.github_path = {}, []
     android_ready = job["id"] != "android"
     for step in job["steps"]:
@@ -652,13 +663,21 @@ def run_job(runner, args, report, job):
         if job.get("container_image") and runner.container is None:
             step.update(status="not run", reason="original job container is unavailable; no replacement adopted")
             continue
-        if job["id"] == "cli" and step["name"] in ("CLI shell smoke", "CLI Python integration") and not binary_ready:
+        needs_python = "scripts/ci/qwen-hermes.py" in step["body"]
+        needs_binary = (step["name"] in ("CLI shell smoke", "CLI Python integration")
+                        or "scripts/ci/agy-native.py" in step["body"] or needs_python)
+        if job["id"] == "cli" and needs_binary and not binary_ready:
             step.update(status="not run", reason="exact-SHA CLI rebuild did not pass; stale binary forbidden")
+            continue
+        if job["id"] == "cli" and needs_python and not python_ready:
+            step.update(status="not run", reason="private Python 3.14 setup did not pass")
             continue
         if job["id"] == "cli" and step["name"] == "CLI Python integration" and not fixture_ready:
             step.update(status="not run", reason="exact-SHA fake-agent rebuild did not pass")
             continue
         runner.run(job, step)
+        if job["id"] == "cli" and step["body"] == PYTHON_314_SETUP:
+            python_ready = step["status"] == "pass" and "/home/test/runner-temp/python-3.14/bin" in runner.github_path
         if job["id"] == "android" and step["name"] == "Prepare private JDK 17 and Android tools":
             android_ready = step["status"] == "pass"
         if job["id"] == "cli" and step["name"] == "Rebuild exact-SHA CLI":
