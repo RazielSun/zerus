@@ -65,10 +65,15 @@ class SearchRecovery(unittest.TestCase):
                 self.assertEqual(process.returncode,0,stderr)
             until=time.monotonic()+3;last=None
             while time.monotonic()<until:
-                with closing(sqlite3.connect('file:'+str(path)+'?mode=ro',uri=True,timeout=.1)) as db:
-                    last=db.execute('SELECT paths,pending FROM catalog_totals WHERE id=1').fetchone()
-                    if last==(1,0) and db.execute('SELECT messages FROM totals WHERE id=1').fetchone()[0]==1:
-                        return
+                # Only the read-only observer retries while the worker commits.
+                try:
+                    with closing(sqlite3.connect('file:'+str(path)+'?mode=ro',uri=True,timeout=.1)) as db:
+                        last=db.execute('SELECT paths,pending FROM catalog_totals WHERE id=1').fetchone()
+                        if last==(1,0) and db.execute('SELECT messages FROM totals WHERE id=1').fetchone()[0]==1:
+                            return
+                except sqlite3.OperationalError as error:
+                    if getattr(error, 'sqlite_errorcode', 0) & 0xff not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                        raise
                 time.sleep(.05)
             self.fail(f'temporary contention abandoned the only requested campaign: {last}; {stdout}')
 

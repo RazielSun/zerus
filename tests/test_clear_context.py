@@ -280,6 +280,12 @@ class ClearContext(unittest.TestCase):
    self.tmux('send-keys', '-t', self.pane, '-l', '/clear')
    self.tmux('send-keys', '-t', self.pane, 'Enter')
    self.wait_for(lambda: (self.root/'native-cleared').exists())
+   # The marker precedes show(). Wait for tmux to apply the reset frame
+   # directly so the first hgs operation after /clear is still send.
+   def reset_visible():
+    frame = self.tmux('capture-pane', '-p', '-t', self.pane)
+    return '>_ OpenAI Codex (v0.162.0)' in frame and '/clear' not in frame and '? for shortcuts' in frame
+   self.wait_for(reset_visible)
 
   def submit(conversation, mode):
    body = dict(request_id=str(uuid.uuid4()), expected_run_id=self.run_id,
