@@ -410,9 +410,11 @@ Cancelled runs skip trimming so a superseded push can release its concurrency
 slot without waiting for another runner. The next trusted run applies the
 same retention policy and logs any refused deletions.
 
-The Arch base image is digest-pinned, but `pacman -Syu` intentionally uses current
-Arch packages. This tests rolling-distribution compatibility; it does not promise
-bit-for-bit reproducibility months later. Rust dependencies are locked, fetched
+The Arch base image is digest-pinned. `pacman -Syu` uses current Arch packages
+to test rolling-distribution compatibility. After checkout, packaging jobs
+retry a failed mirror download at most twice when pacman confirms it aborted
+before upgrading any package. Signature failures and other transaction errors
+stop the job immediately. Rust dependencies are locked, fetched
 in `prepare()` and built/tested with `--frozen` inside source packages. The CI
 image, tmux and Windows Qt pins need periodic
 maintainer review.
