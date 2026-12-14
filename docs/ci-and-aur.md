@@ -449,6 +449,15 @@ The retired Qt desktop jobs and their shard/sampler tools are no longer part of
 CI. Historical Qt artifacts stay immutable; use the maintained `client-native-*`
 jobs and the platform package jobs for new desktop source qualification.
 
+The Linux CLI job also runs the latest Antigravity, Qwen Code and Hermes
+Agent in isolated homes without user credentials. `scripts/ci/agy-native.py`
+verifies Google's release SHA-512 before extracting the binary. It checks the
+disabled preview and the read-only first-run Activity card at two window sizes
+without answering it. `scripts/ci/qwen-hermes.py` resolves the official releases
+and exercises native terminals with private tmux sockets. Both scripts accept
+`--hgs` and `--output` to select the built CLI and release receipt. Missing
+releases and integrity failures fail the job.
+
 `tests/test_claude_input_native.py` checks exact message acceptance by the real
 Claude TUI with a private home/socket and a localhost fake API; it never reads a
 user's account. Full Linux and macOS CI run it with the other Claude native

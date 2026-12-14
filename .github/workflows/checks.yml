@@ -1112,6 +1112,17 @@ jobs:
           key: ${{ steps.rust-cache.outputs.cache-primary-key }}
       - name: Keyless latest Codex, Claude Code and OpenCode compatibility
         run: bash scripts/ci/native-compatibility.sh '${{ needs.source.outputs.commit }}'
+      - name: Keyless latest Antigravity terminal compatibility
+        run: python3 scripts/ci/agy-native.py --hgs "$PWD/target/debug/hgs" --output artifacts/test-results/agy.json
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Keyless latest Qwen Code and Hermes Agent compatibility
+        shell: bash
+        run: |
+          echo 'uv==0.13.14 --hash=sha256:85c4e2d5f0523ada5960ac12795462083e0b5a28a32498637563704d7bff4632' \
+            | python -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r /dev/stdin
+          python scripts/ci/qwen-hermes.py --hgs "$PWD/target/debug/hgs" --output artifacts/test-results/qwen-hermes.json
       - name: Retain test logs
         if: always() && (github.event_name != 'schedule' || failure())
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
