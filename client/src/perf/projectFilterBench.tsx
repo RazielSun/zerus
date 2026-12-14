@@ -11,7 +11,7 @@ import { setSetting, settingsReady } from "../store/settings";
 import { findTaskSession, taskProject } from "../store/taskContext";
 import { setCompactRows, setMulti, setProjectFilter, setSelectedKey, setStripMode } from "../store/ui";
 import { emptyBatch, type Batch } from "../types";
-import { filterCounts, listRows, projectChoices, shownSummary } from "../ui/sessions/model";
+import { filterCounts, listRows, machineChoices, projectChoices, shownSummary } from "../ui/sessions/model";
 import { MenuLayer } from "../ui/components/Overlays";
 import { SessionList } from "../ui/sessions/SessionList";
 import "../ui/styles/base.css";
@@ -56,6 +56,8 @@ async function run() {
     if (!Number.isInteger(pageSize) || pageSize < 10 || pageSize > paged) throw new Error("Unsupported page size");
     const live = import.meta.env.VITE_BENCH_LIVE === "1";
     const scattered = import.meta.env.VITE_BENCH_SCATTER === "1";
+    const emptyHost = import.meta.env.VITE_BENCH_EMPTY_HOST === "1";
+    if (emptyHost) initial.computers.push({ computer: "empty", status: "live", attempt: 0 });
     const order = rows.map((_, i) => i);
     if (!scattered) order.sort((a, b) => a % projects - b % projects);
     const panel = document.querySelector<HTMLElement>(".sp-scroll")!;
@@ -89,6 +91,9 @@ async function run() {
       if (filterCounts().all !== from + ids.length || shownSummary().shown !== from + ids.length) {
         throw new Error("Missing rows after append");
       }
+      if (emptyHost && !machineChoices().some(m => m.computer === "empty" && m.id === "empty" && !m.count)) {
+        throw new Error("Missing empty computer or incorrect count");
+      }
     }
     await frame();
     const shownMs = performance.now() - started;
@@ -103,7 +108,7 @@ async function run() {
     await settle();
     check(panel, paged);
     return { harness: "Mounted session list, synthetic upsert pages", platform: {}, size: paged, projects,
-      pageSize, scattered, live, viewport, mixed, shownMs, summary: shownSummary(), samples, starts };
+      pageSize, scattered, live, emptyHost, viewport, mixed, shownMs, summary: shownSummary(), samples, starts };
   }
   const { initial, row } = projectListFixture(size, projects, mixed);
   if (mixed) {

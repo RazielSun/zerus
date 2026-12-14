@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { createComputed, createRoot } from "solid-js";
-import { agentKind, createCatalog, rowId, statusOf, toSession } from "./catalog";
+import { batch, createComputed, createRoot } from "solid-js";
+import { agentKind, createCatalog, firstComputerRows, rowId, statusOf, toSession } from "./catalog";
 import { createRowDensity } from "./rowDensity";
 import { createMarks, marks as appMarks } from "./marks";
 import { emptyBatch, type Batch, type RowOut, type ViewRow } from "../types";
@@ -13,6 +13,33 @@ const view = (name: string, extra: Partial<ViewRow> = {}): ViewRow => ({
 });
 const row = (key: string, name: string, extra: Partial<ViewRow> = {}, computer = ""): RowOut => ({ computer, key, row: view(name, extra) });
 const batchOf = (part: Partial<Batch>): Batch => ({ ...emptyBatch(), ...part });
+
+it("keeps the first machine labels through appends, late hosts and coalesced replacements", () => {
+  createRoot(dispose => {
+    const { catalog, orderChange, applyBatch } = createCatalog();
+    const first = firstComputerRows(catalog, orderChange);
+    const labels: string[][] = [];
+    createComputed(() => { labels.push(Array.from(first().values(), s => s.machine)); });
+    const a = row("run:1", "claude/sample/one", { machine: "one" });
+    const b = row("run:2", "claude/sample/two", { machine: "two" });
+    const c = row("run:1", "claude/sample/peer", { machine: "other" }, "peer");
+    const add = (...upserts: RowOut[]) => applyBatch(batchOf({ upserts }));
+    add(a);
+    const initial = first();
+    add(b);
+    expect(first()).toBe(initial);
+    add(c);
+    add(row(a.key, a.row.name, { machine: "renamed" }));
+    applyBatch(batchOf({ removes: [a] }));
+    batch(() => {
+      applyBatch(batchOf({ replaces: [{ computer: "", rows: [] }] }));
+      add(a);
+    });
+    expect(labels).toEqual([[], ["one"], ["one", "other"], ["renamed", "other"], ["two", "other"], ["other", "one"]]);
+    expect(first().get("")).toBe(catalog.rows["\nrun:1"]);
+    dispose();
+  });
+});
 
 it("keeps sparse rows reactive when optional fields first appear and then disappear", () => {
   const { catalog, applyBatch } = createCatalog();

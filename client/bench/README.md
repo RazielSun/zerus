@@ -129,6 +129,10 @@ time. Set `VITE_BENCH_SCATTER=1` to cycle through the projects in
 round-robin order. `VITE_BENCH_PAGE_SIZE` selects the number of new
 sessions per page (default 1,000). `VITE_BENCH_LIVE=1` also alternates
 the first mounted card between working and idle on each subsequent page.
+Set `VITE_BENCH_EMPTY_HOST=1` to add a second live computer with no rows
+on any page. This exercises the missing-label fallback used by the
+machine menu, search and archive. Use the same row count with the option
+off for the single-computer control.
 The benchmark verifies its key and badge at the first animation callback.
 `samples.visibleStatus` measures from applying that page through the DOM
 check. The next batch is only issued after this check. Compare total
