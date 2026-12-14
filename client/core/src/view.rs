@@ -1370,7 +1370,11 @@ pub fn row(value: &Value) -> ViewRow {
         title: session.title(),
         display_title: session.display_title(),
         agent: if agent == "dsh" { "deepseek" } else { agent }.to_owned(),
-        backend: if retired { "agy".to_owned() } else { String::new() },
+        backend: if retired {
+            "agy".to_owned()
+        } else {
+            String::new()
+        },
         account_provider: cmd.to_owned(),
         account_id: text(value, "account_id").to_owned(),
         account_home: text(value, "account_home").to_owned(),

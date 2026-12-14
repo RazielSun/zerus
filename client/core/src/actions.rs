@@ -1663,9 +1663,7 @@ fn startup_request(question: &Value) -> bool {
         || (source == "codex_hooks_trust"
             && transport == "codex_tui"
             && id == format!("codex-hooks-trust:{hash}"))
-        || (source == "agy_trust"
-            && transport == "kimi_tui"
-            && id == format!("agy-trust:{hash}"))
+        || (source == "agy_trust" && transport == "kimi_tui" && id == format!("agy-trust:{hash}"))
         || (source == "codex_update"
             && transport == "codex_tui"
             && id == format!("codex-update:{hash}"))
