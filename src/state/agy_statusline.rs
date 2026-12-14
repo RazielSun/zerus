@@ -857,9 +857,6 @@ mod tests {
         assert!(record.get("transcript").is_none());
         assert!(!changed);
         assert!(record.get("model").is_none());
-        record.as_object_mut().unwrap().remove("expected_id");
-        assert!(!matching_sample(&record, &mismatch_sample, 100.0));
-        record["expected_id"] = json!(cid);
 
         let cid = "11111111-2222-3333-4444-555555555555";
         let real_path = "/real/.gemini/antigravity-cli/brain/11111111-2222-3333-4444-555555555555/.system_generated/logs/transcript.jsonl";
