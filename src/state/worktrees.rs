@@ -106,6 +106,20 @@ pub(super) fn git_holding(
 pub(super) fn git_holding_cancellable(
     cwd: &Path, args: &[&str], deadline: Instant, lock: Option<&fs::File>, cancelled: &impl Fn() -> bool,
 ) -> std::result::Result<Vec<u8>, GitError> {
+    git_bounded(cwd, args, deadline, lock, cancelled, MAX_OUTPUT)
+}
+
+/// Only the metadata inspector needs all ignored descendants. Its in-memory
+/// input is bounded separately from the much smaller, paged CLI reply.
+pub(super) fn local_file_status(cwd: &Path, deadline: Instant) -> std::result::Result<Vec<u8>, GitError> {
+    git_bounded(cwd, &["status", "--porcelain=v1", "-z", "--ignored", "--untracked-files=all",
+        "--ignore-submodules=none"], deadline, None, &|| false, 16 * MAX_OUTPUT)
+}
+
+fn git_bounded(
+    cwd: &Path, args: &[&str], deadline: Instant, lock: Option<&fs::File>, cancelled: &impl Fn() -> bool,
+    output_limit: usize,
+) -> std::result::Result<Vec<u8>, GitError> {
     if mobile_stopped() || cancelled() || Instant::now() >= deadline {
         return Err(error("timeout", "Git operation cancelled or timed out"));
     }
@@ -154,7 +168,7 @@ pub(super) fn git_holding_cancellable(
     // checkout hook or filter can outlive Git: on timeout the whole operation
     // stops instead of writing on after an error was reported.
     let (status, out, err) =
-        crate::platform::run_bounded(&mut command, [MAX_OUTPUT, 8192], deadline, &|| mobile_stopped() || cancelled())
+        crate::platform::run_bounded(&mut command, [output_limit, 8192], deadline, &|| mobile_stopped() || cancelled())
             .map_err(|failure| match failure {
                 crate::platform::RunError::Spawn(e) => error(
                     if e.kind() == io::ErrorKind::NotFound {

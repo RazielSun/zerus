@@ -4,11 +4,20 @@ export const PROGRAM_LIST_CHANGED = "The program list changed or could not be ch
 
 export interface CleanupProgram { pid: number; label: string }
 export interface FolderPreview {
-  changes: number; untracked: number; ignored_count: number; ignored_size: string; ignored: string[];
+  changes: number; untracked: number; ignored_count: number; ignored_size: string;
+  incomplete: boolean; generated_only: boolean;
+}
+export interface FileQuery {
+  folder: string; search: string; kind: string; sort: string; flat: boolean;
+  offset: number; stamp?: string;
+}
+export interface FilePage {
+  stamp: string; offset: number; limit: number; total: number;
+  items: { path: string; kind: string; folder: boolean; files: number; bytes: number | null }[];
 }
 export type CleanupOffer = { checked: boolean; remaining_millis?: number } & (
   | { id: string; root?: string; programs?: readonly CleanupProgram[]; manual?: never }
-  | { id: null; root: string; manual: FolderPreview; programs?: never }
+  | { id: null; root: string; manual: FolderPreview & { inspection: string }; programs?: never }
 );
 /** A partial or malformed list must not become a confirmation of another list. */
 export function completeProgramList(value: readonly CleanupProgram[] | undefined): boolean {

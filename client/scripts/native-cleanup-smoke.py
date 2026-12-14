@@ -46,6 +46,8 @@ TERMINATE = 'Stop and archive'
 REMOVE_FOLDER = 'Remove working folder'
 ONE_PROGRAM = '1 other program'
 PROGRAM_PID = 'PID '
+VIEW_PROGRAMS = 'View programs'
+CLOSE_PROGRAMS = 'Close'
 STOP_AND_REMOVE = 'Stop and remove folder'
 REVIEW_TITLE = 'Remove working folders'
 ANCHORS = (
@@ -54,6 +56,8 @@ ANCHORS = (
     ('Remove working folder choice', 'client/src/ui/sessions/ActionDialogs.tsx', 'tr("Remove working folder")'),
     ('Stop and remove folder button', 'client/src/ui/sessions/ActionDialogs.tsx', 'tr("Stop and remove folder")'),
     ('one other program summary', 'client/src/ui/sessions/TerminationPrograms.tsx', 'tr("1 other program will be asked to stop if you remove this folder. Save its work first.")'),
+    ('view programs button', 'client/src/ui/sessions/TerminationPrograms.tsx', 'tr("View programs…")'),
+    ('close programs button', 'client/src/ui/sessions/TerminationPrograms.tsx', 'tr("Close")'),
     ('program PID line', 'client/src/ui/sessions/TerminationPrograms.tsx', 'tr("%1 (PID %2)"'),
     ('cleanup review title', 'client/src/ui/screens/WorktreeCleanup.tsx', 'tr("Remove working folders")'),
     ('GUI --sessions', 'client/src-tauri/src/cli.rs', '"--sessions" =>'),
@@ -625,8 +629,10 @@ time.sleep(400)
                 screen.click(REMOVE_FOLDER)
                 screen.wait(tag+'-checked',lambda lines:any(STOP_AND_REMOVE in line['text'] for line in lines))
             occupant=next(value['identity'] for value in occupants if value['tag']==tag)
-            screen.click(ONE_PROGRAM)
+            screen.click(VIEW_PROGRAMS)
             screen.wait(tag+'-expanded',lambda lines:any(PROGRAM_PID+str(occupant['pid']) in line['text'] for line in lines))
+            screen.click(CLOSE_PROGRAMS)
+            screen.wait(tag+'-back',lambda lines:any(STOP_AND_REMOVE in line['text'] for line in lines))
             checkout=root/'worktrees'/tag
             if tag=='kept':
                 (checkout/'notes.local').write_text('Keep this newly introduced local data.\n')

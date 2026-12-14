@@ -17,6 +17,10 @@ window.__TAURI_INTERNALS__ = {
       answer = (value) => typeof value === "string" ? reject(value) : resolve(value);
     });
     if (command === "termination_cleanup_cancel") return;
+    if (command === "termination_cleanup_files") {
+      require(args.id==="preview" && args.query.offset===0,"Unbound file page");
+      return {offset:0,stamp:"fixture",total:1,limit:100,items:[{path:"artifacts",kind:"ignored",folder:true,files:1047,bytes:10240}]};
+    }
     if (command === "worktree_cleanup_open") return {id:"original-review", revision:1, computer:"", machine:"example", repository:"/srv/example/work", focus:"/srv/example/work", rows:[], busy:false, summary:"Review required", unknown:false};
     if (command === "worktree_cleanup_close" || command === "plugin:event|unlisten") return;
     if (command === "plugin:event|listen") return 1;
@@ -69,7 +73,9 @@ try {
     const box = dialog.querySelector("input[value=remove]");
     if (result) {
       require(box?.checked && dialog.querySelector(".solid-danger").textContent === "Stop and remove folder", "Missing checked offer");
-      dialog.querySelector("summary").click();
+      dialog.querySelector(".termination-programs button").click();
+      await until(() => document.querySelector(".ri-programs")?.textContent.includes("Editor (PID 42)"), "Program inspection missing");
+      document.querySelector(".removal-inspector .primary").click();
       stable();
       dialog.querySelector("input[value=keep]").click();
       require(dialog.querySelector(".solid-danger").textContent === "Stop and archive", "Wrong unchecked action");
@@ -80,12 +86,16 @@ try {
   }
   {
     const stable = await open({id:null,root:"/srv/example/work",checked:false,
-      manual:{changes:0,untracked:0,ignored_count:7,ignored_size:"39 MiB",ignored:["cache"]}});
+      manual:{changes:0,untracked:0,ignored_count:1047,ignored_size:"39 MiB",inspection:"preview"}});
     require(dialog.querySelector(".solid-danger").textContent==="Stop and review removal…", "Missing post-archive confirmation");
-    dialog.querySelector("summary").click();
+    const view = dialog.querySelector(".removal-files button");
+    view.click();
+    await until(() => document.querySelector(".ri-folder"), "Folder inspection missing");
+    document.querySelector(".removal-inspector .primary").click();
+    require(document.activeElement === view, "Review lost the button that opened it");
     stable();
     close(dialog.querySelector("[data-initial]"));
-    require(calls.length===1, "Manual preview created a program holder");
+    require(calls.length===2 && calls[1].command==="termination_cleanup_files", "Unexpected effect during manual preview");
   }
   for (const [platform, code] of [["Linux","termination_native_relay_unavailable"],["macOS","termination_native_image_unavailable"]]) {
     const stable = await open(code);

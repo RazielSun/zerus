@@ -1454,6 +1454,63 @@ class Cleanup(Repository,unittest.TestCase):
         (self.repo/'other.txt').write_text('base change');self.commit(self.repo,'unrelated',add=True)
         self.git('-C',str(self.repo),'-c','user.name=Fixture','-c','user.email=fixture@example.test','cherry-pick',commit);self.age(tree)
         row=self.row(tree);self.assertFalse(row['merged']);self.assertEqual(row['integration']['kind'],'equivalent_patches');self.assertEqual(row['verdict'],'ready')
+    def file_page(self, tree, extra=(), **query):
+        params = dict(folder='', search='', kind='all', sort='name', flat=False, offset=0)
+        params.update(query)
+        result = subprocess.run([str(HGS), 'worktrees', 'inspect', '--path', str(tree), '--common-dir',
+            str(self.repo/'.git'), '--local-data', json.dumps(params), *extra, '--json'],
+            env=self.env, text=True, capture_output=True, timeout=30)
+        if extra or 'invalid' in params:
+            self.assertNotEqual(result.returncode, 0)
+            return
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)['local_data']
+
+    def test_local_data_paging_and_folders(self):
+        tree = self.linked('inspect-pages')
+        (tree/'tracked').write_text('before')
+        self.commit(tree, 'tracked file', add=True)
+        (tree/'tracked').write_text('after')
+        (tree/'new.txt').write_text('new')
+        folder = tree/'artifacts'/'cache'
+        folder.mkdir(parents=True)
+        for i in range(1205):
+            (folder/f'{i:04}.dat').write_bytes(b'A' * (i+1))
+        root = self.file_page(tree)
+        self.assertEqual(root['total'], 3)
+        self.assertEqual(root['items'][0], dict(path='artifacts', kind='ignored', folder=True,
+            files=1205, bytes=1205*1206//2))
+        self.assertEqual(self.file_page(tree, folder='artifacts')['items'][0]['path'], 'artifacts/cache')
+        first = self.file_page(tree, folder='artifacts/cache', sort='largest')
+        self.assertEqual((len(first['items']), first['total']), (100, 1205))
+        self.assertEqual(first['items'][0]['bytes'], 1205)
+        last = self.file_page(tree, folder='artifacts/cache', sort='largest', stamp=first['stamp'], offset=1200)
+        self.assertEqual([row['bytes'] for row in last['items']], [5,4,3,2,1])
+        self.assertEqual(self.file_page(tree, flat=True, kind='ignored', sort='smallest')['items'][0]['bytes'], 1)
+        self.assertEqual(self.file_page(tree, kind='changed')['items'][0]['path'], 'tracked')
+        self.assertEqual(self.file_page(tree, kind='untracked')['items'][0]['path'], 'new.txt')
+        self.assertEqual(self.file_page(tree, search='CACHE/1111.DAT')['items'][0]['path'], 'artifacts/cache/1111.dat')
+        self.assertEqual(self.file_page(tree, search='absent')['total'], 0)
+        (folder/'1111.dat').write_bytes(b'changed')
+        self.assertEqual(self.file_page(tree, folder='artifacts/cache', sort='largest', stamp=first['stamp'], offset=100), {'changed':True})
+        self.assertEqual((tree/'tracked').read_text(), 'after')
+
+    def test_local_data_never_accepts_another_checkout_or_file_request(self):
+        tree = self.linked('inspect-bound')
+        self.file_page(tree, extra=['--file','tracked'])
+        self.file_page(tree, extra=['--blockers-only'])
+        self.file_page(tree, invalid='extra')
+        self.assertEqual(self.file_page(tree, folder='../other')['items'], [])
+        (tree/'outside').symlink_to(self.root, target_is_directory=True)
+        self.assertEqual(self.file_page(tree, folder='outside')['items'], [])
+        other = self.root/'other-repo'
+        self.git('init','-q',str(other))
+        result = subprocess.run([str(HGS),'worktrees','inspect','--path',str(other),
+            '--common-dir',str(self.repo/'.git'),'--local-data',
+            json.dumps(dict(folder='',search='',kind='all',sort='name',flat=False,offset=0)), '--json'],
+            env=self.env, text=True, capture_output=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+
     def test_inspection_reads_actual_changes_commits_and_local_files(self):
         tree=self.linked('inspect');(tree/'committed.txt').write_text('useful feature');self.commit(tree,'valuable work',add=True)
         (tree/'committed.txt').write_text('unsaved change');(tree/'new.txt').write_text('untracked notes');(tree/'artifacts').mkdir();(tree/'artifacts'/'notes.txt').write_text('ignored research')

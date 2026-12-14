@@ -1,3 +1,4 @@
+import type { FolderPreview } from "../ui/sessions/termination-offer";
 import { createSignal } from "solid-js";
 import * as bridge from "../bridge";
 import { toast } from "./notices";
@@ -90,4 +91,4 @@ export function groupCleanupRows(rows: CleanupRow[]): CleanupFolder[] {
 }
 export const dismissCleanup = (id: string) => update(bridge.terminationCleanupDismiss(id, cleanup().revision));
 
-export interface ManualCleanupView { confirmation: string; launch_owned: boolean; path: string; computer: string; branch: string; size: string; changes: number; untracked: number; ignored: string[]; ignored_count: number; ignored_size: string; required: Consents; ready: boolean; reason: string; sessions: string[]; processes: {pid: number; label: string}[] }
+export interface ManualCleanupView extends FolderPreview { confirmation: string; launch_owned: boolean; path: string; computer: string; branch: string; size: string; process_count: number; required: Consents; ready: boolean; reason: string; sessions: string[]; processes: {pid: number; label: string}[] }

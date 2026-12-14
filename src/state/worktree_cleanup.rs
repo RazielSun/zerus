@@ -695,6 +695,7 @@ fn occupants(
     reasons: &mut Vec<Value>,
     notes: &mut Vec<Value>,
     manual: bool,
+    display_limit: usize,
 ) {
     // Without the running processes' folders, nothing may count as unused.
     let mut samples: Vec<_> = match processes {
@@ -765,7 +766,7 @@ fn occupants(
     row["process_count"] = json!(samples.len());
     row["processes"] = json!(samples
         .iter()
-        .take(MAX_SAMPLES)
+        .take(display_limit)
         .map(|(pid, name)| json!({"pid":pid,"command":name}))
         .collect::<Vec<_>>());
     if !samples.is_empty() {
@@ -807,7 +808,7 @@ pub(super) fn observe_blockers(path: &Path, until: Instant) -> Value {
     }
     let mut row = json!({});
     let mut notes = Vec::new();
-    occupants(path, &processes, &records.unwrap_or_default(), &mut row, &mut reasons, &mut notes, false);
+    occupants(path, &processes, &records.unwrap_or_default(), &mut row, &mut reasons, &mut notes, false, MAX_SAMPLES);
     let fields = row.as_object_mut().expect("blocker view");
     if let Some(coverage) = fields.remove("process_coverage") {
         if coverage["complete"] != true {
@@ -821,7 +822,7 @@ pub(super) fn observe_blockers(path: &Path, until: Instant) -> Value {
     row
 }
 
-fn assess(tree: &Value, trees: &[Value], context: &Context, total: Instant) -> Value {
+fn assess(tree: &Value, trees: &[Value], context: &Context, total: Instant, display_limit: usize) -> Value {
     let path = PathBuf::from(tree["path"].as_str().unwrap_or(""));
     let head = string(tree, "head").to_owned();
     let branch = string(tree, "branch").to_owned();
@@ -881,7 +882,7 @@ fn assess(tree: &Value, trees: &[Value], context: &Context, total: Instant) -> V
         return finish(row, reasons, notes);
     }
 
-    occupants(&path, &context.processes, &context.bindings, &mut row, &mut reasons, &mut notes, context.manual);
+    occupants(&path, &context.processes, &context.bindings, &mut row, &mut reasons, &mut notes, context.manual, display_limit);
     let archived = uses(&context.archives, &path).len();
     row["archived_sessions"] = json!(archived);
     if !context.archives_complete {
@@ -1379,7 +1380,7 @@ fn leftover(
             "Saved sessions could not be checked. Review again before removal.",
         ));
     }
-    occupants(&path, &context.processes, &context.bindings, &mut row, &mut reasons, &mut notes, false);
+    occupants(&path, &context.processes, &context.bindings, &mut row, &mut reasons, &mut notes, false, MAX_SAMPLES);
     let scan = scan_leftover(&path, step(total, WALK_TIME.as_secs()));
     #[cfg(test)]
     AFTER_LEFTOVER_SCAN.with(|hook| {
@@ -1825,7 +1826,10 @@ fn review_with_processes(
                     continue;
                 }
             }
-            rows.push(assess(tree, &trees, &context, total));
+            // Show up to the native manifest bound for one selected folder.
+            // Keep the catalog sample small and never filter the decision inputs.
+            let display_limit = if only.is_some() { 64 } else { MAX_SAMPLES };
+            rows.push(assess(tree, &trees, &context, total, display_limit));
         }
         let base: Vec<_> = context.bases.iter().map(|(name, _)| name.clone()).collect();
         let mut value = json!({"state":"ok","path":path,"common_dir":common,"base":base,
@@ -3167,7 +3171,7 @@ mod tests {
             let mut row = json!({});
             let mut reasons = vec![];
             let mut notes = vec![];
-            occupants(root, &context.processes, &context.bindings, &mut row, &mut reasons, &mut notes, false);
+            occupants(root, &context.processes, &context.bindings, &mut row, &mut reasons, &mut notes, false, MAX_SAMPLES);
             let projected = finish(row, reasons, vec![]);
             assert_eq!(projected["verdict"], "blocked");
             if observed == root && !expired {
@@ -3221,7 +3225,7 @@ mod tests {
                     cwd:true, executable:false, files:false, invocation_ancestor:false }], membership_complete:true })),
             bindings:vec![], bindings_complete:true, archives:vec![], archives_complete:true, manual: false };
         let mut row = json!({}); let mut reasons = vec![]; let mut notes = vec![];
-        occupants(dir.path(), &context.processes, &context.bindings, &mut row, &mut reasons, &mut notes, false);
+        occupants(dir.path(), &context.processes, &context.bindings, &mut row, &mut reasons, &mut notes, false, MAX_SAMPLES);
         assert_eq!(row["process_count"], 1);
         assert_eq!(row["processes"][0]["pid"], 7);
         assert!(reasons.iter().any(|r| r["code"] == "processes"));
@@ -3257,6 +3261,7 @@ mod tests {
             &mut reasons,
             &mut notes,
             true,
+            MAX_SAMPLES,
         );
         assert!(
             reasons.iter().all(|r| r["code"] != "processes_unavailable"),
@@ -3278,6 +3283,7 @@ mod tests {
             &mut reasons,
             &mut notes,
             false,
+            MAX_SAMPLES,
         );
         assert!(reasons.iter().any(|r| r["code"] == "processes_unavailable"));
         assert!(notes.is_empty());
