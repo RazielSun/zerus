@@ -141,6 +141,11 @@ fn returning_prefloor_writers_adopt_the_original_and_refuse_old_rule_edits() {
     }
 }
 
+// These fixtures each create ten real replicas. Keep their setup and
+// full-deadline network simulations from competing for the last source's
+// ~333 ms turn on a loaded runner. All protocol deadlines stay real.
+static G1_DEADLINE_FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 struct G1LegacyTimeouts<'a> {
     inner: InProcess<'a>,
     optional: BTreeSet<String>,
@@ -170,6 +175,7 @@ impl Net for G1LegacyTimeouts<'_> {
     }
 }
 fn g1_legacy_with_optional_readers(wait: bool) {
+    let _fixture = G1_DEADLINE_FIXTURE.lock().unwrap_or_else(|e| e.into_inner());
     let m = members(
         &["a", "b", "c", "d", "e", "f", "g", "h", "i", "z"],
         &[
@@ -243,7 +249,16 @@ impl Net for G1DeadlineSource<'_> {
             )
             .into());
         }
-        let answer = self.0.call(swarm, route, command, input, deadline)?;
+        let started = Instant::now();
+        let healthy = command == "replica-task"
+            && !self.0.optional.contains(route.nodes.last().unwrap());
+        let answer = self.0.call(swarm, route, command, input, deadline);
+        if healthy {
+            eprintln!("G1 source action={:?} budget={:?} elapsed={:?} ok={}",
+                input.and_then(|v| v["cutover"]["action"].as_str()),
+                deadline.saturating_duration_since(started), started.elapsed(), answer.is_ok());
+        }
+        let answer = answer?;
         if left(deadline).is_zero() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
@@ -260,6 +275,7 @@ fn g1_legacy_existing_admitted_source(
     wait_action: &'static str,
     writer: bool,
 ) {
+    let _fixture = G1_DEADLINE_FIXTURE.lock().unwrap_or_else(|e| e.into_inner());
     let m = members(
         &["a", "b", "c", "d", "e", "f", "g", "h", "i", "z"],
         &[
