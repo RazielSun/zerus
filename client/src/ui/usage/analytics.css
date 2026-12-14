@@ -51,7 +51,8 @@
   justify-content: space-between;
   align-items: baseline;
   padding: 6px 0;
-  overflow-wrap: anywhere;
+  /* Keep each word in the flex minimum, even beside long coverage notes. */
+  overflow-wrap: break-word;
 }
 .an-stats dl > div + div { border-top: 1px solid color-mix(in srgb, var(--z-color-divider) 60%, transparent); }
 .an-stats dt { color: var(--z-color-text-2); }

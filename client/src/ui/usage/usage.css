@@ -40,6 +40,9 @@
   margin-bottom: 14px;
   min-height: 34px;
 }
+.tu-token-title {
+  min-height: calc(var(--control-h) - 6px);
+}
 .tu-period .tu-date {
   width: 218px;
   flex: none;

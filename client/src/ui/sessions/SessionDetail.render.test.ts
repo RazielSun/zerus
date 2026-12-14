@@ -628,6 +628,34 @@ it.each(["en", "ru"] as const)("shows one compact held preview until the service
   expect(host.querySelector<HTMLTextAreaElement>(".cmp-editor")!.value).toBe(text);
 });
 
+it("keeps Activity idle for draft attachments but projects local and queued message changes", async () => {
+  const row = fixtureRow("Attachment handback");
+  const route = { run_id: row.run_id!, conversation_id: row.conversation_id! };
+  const initial: ComposerView = {
+    ...sessionComposer(row), text: "", available: true, attachments_available: true, unavailable_reason: "",
+    local: [{ ...route, id: uuid(98947), text: "Earlier", status: "sending", submitted_at: 99, attachments: [],
+      message_id: null, submitted_text: null, error: "", uncertain: false, source: null, voice: null }],
+    waiting_in_zerus: [{ ...route, request_id: uuid(98948), state: "waiting", queued_at: 100, preview: "Queued", attachments: [] }],
+  };
+  vi.mocked(bridge.composerOpen).mockImplementation(async session => session?.name === row.name ? initial : null);
+  await open(row);
+  const project = vi.spyOn(activity, "transcriptSummary");
+  onTestFinished(() => { project.mockRestore(); });
+  const file = { name: "test.png", reference: "[Image #1]", mime: "image/png", bytes: 42, path: "/example/test.png", excerpt: null };
+  const publish = (next: ComposerView) => receive({ ...emptyBatch(), composer: structuredClone(next) });
+  publish({ ...initial, attaching: true });
+  publish({ ...initial, text_epoch: 2, text: file.reference, attachments: [file] });
+  expect(host.querySelector<HTMLTextAreaElement>(".cmp-editor")!.value).toBe(file.reference);
+  publish({ ...initial, text_epoch: 3, removed: file.name });
+  expect(project).not.toHaveBeenCalled();
+  const sent: ComposerView = { ...initial, text_epoch: 3, local: [{ ...initial.local[0], status: "sent" }] };
+  publish(sent);
+  expect(project).toHaveBeenCalled();
+  project.mockClear();
+  publish({ ...sent, waiting_in_zerus: [{ ...sent.waiting_in_zerus![0], state: "reserved" }] });
+  expect(project).toHaveBeenCalled();
+});
+
 it("keeps Send steady while the earlier queued message has a delivery reservation", async () => {
   const row = fixtureRow("Queue delivery in progress");
   const queued = { request_id: uuid(98950), run_id: row.run_id!, conversation_id: row.conversation_id!,

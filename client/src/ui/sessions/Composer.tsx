@@ -436,11 +436,16 @@ export function Composer() {
         </div>
       </div>
       <VoicePreview voice={voice} />
-      <TextArea ref={editor} historyKey={handedBack()} class="cmp-editor" hidden={!input()} style={{ height: `${editorHeight() * contentScale()}px` }} aria-label={tr("Message to selected agent")}
-        placeholder={suggestion() || tr("Message this agent…")} readOnly={composer.locked()} disabled={!v()} value={composer.text()} title={editorTip()}
-        onInput={editDraft}
-        onSelect={remember} onKeyUp={remember} onMouseUp={remember}
-        onBlur={() => { void composer.flush(); }} onKeyDown={onKey} onBeforeInput={continueList} onPaste={onPaste} />
+      {/* A draft handback replaces the textarea to reset native undo. Keep its
+          slot through the swap or WebKit can expand Activity and clamp its
+          scroll position before the new editor is attached. */}
+      <div hidden={!input()} style={{ height: `${editorHeight() * contentScale()}px` }}>
+        <TextArea ref={editor} historyKey={handedBack()} class="cmp-editor" hidden={!input()} style={{ height: "100%" }} aria-label={tr("Message to selected agent")}
+          placeholder={suggestion() || tr("Message this agent…")} readOnly={composer.locked()} disabled={!v()} value={composer.text()} title={editorTip()}
+          onInput={editDraft}
+          onSelect={remember} onKeyUp={remember} onMouseUp={remember}
+          onBlur={() => { void composer.flush(); }} onKeyDown={onKey} onBeforeInput={continueList} onPaste={onPaste} />
+      </div>
       <Show when={input() && composer.hint()}><div class="cmp-hint" role="status">{composer.hint()}</div></Show>
       <Show when={reference()} keyed>{(bound) => (
         <Suspense><FileReferenceDialog target={bound.target} insert={(sentence) => insertReference(bound, sentence)} close={() => setReference(undefined)} /></Suspense>
