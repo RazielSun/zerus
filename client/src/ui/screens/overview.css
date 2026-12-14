@@ -1,6 +1,5 @@
 @layer components {
-  .ov-page { overflow-anchor: none; }
-  .ov-content { container-name: overview; padding-block: 22px 32px; }
+  .ov-content { container-name: overview; }
   .ov-layout {
     --gap: clamp(18px, 2cqi, 28px);
     display: grid; align-items: start; column-gap: var(--gap);
@@ -187,7 +186,6 @@
     .ov-directory { --column: 40px; --pad: 9px; --gutter: 10px; }
     .ov-directory .ov-sort button { padding-inline: 3px; }
     .ov-dialog.dlg { max-width: calc(100vw - 16px); }
-    .ov-content { padding-inline: 10px; }
   }
   :root:not([data-reduce-motion="1"]) .ov-shelf { transition: grid-template-rows 220ms var(--ease), opacity 180ms var(--ease); }
   :root:not([data-reduce-motion="1"]) :is(.ov-track, .ov-rails) i { transition: transform 220ms var(--ease), background-color var(--z-motion-fast); }

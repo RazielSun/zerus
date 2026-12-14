@@ -10,6 +10,8 @@
   "automaticApprovals/enabled": false,
   "automaticApprovals/error": "",
   "automaticApprovals/qtEnabledAtSwitch": false,
+  "client/analyticsFullWidth": false,
+  "client/analyticsWidth": 1200,
   "client/darkSkin": "zerus-dark",
   "client/lightSkin": "zerus-light",
   "client/overviewFullWidth": false,

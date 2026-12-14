@@ -94,6 +94,11 @@ opens the same report filtered to the selected local profile. That filter
 lasts for one visit. A direct visit only requests the local account catalog
 for missing labels and does not start account quota checks.
 
+Analytics centers the report at 1,200 px by default and fits narrower windows.
+Drag either edge to resize it, or double-click the edge to reset it.
+**Settings > Appearance > Analytics width** controls the saved width (720–2,400 px)
+and full-width mode independently of Overview.
+
 On first installed desktop startup a background task enables daily counters
 and detail together. An existing daily-only installation with collection on
 keeps its retention and gains token detail. An explicit daily opt-out or

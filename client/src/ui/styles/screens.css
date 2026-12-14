@@ -6,13 +6,19 @@
     background: var(--z-color-surface); border: 1px solid var(--z-color-divider); border-radius: 12px;
     scrollbar-gutter: stable;
   }
-  .ov-content { padding: 18px 24px 22px; container-type: inline-size; }
-  /* Centred Overview column (--ovw); the edges sit just outside it. */
-  .ov-content { position: relative; box-sizing: border-box; width: min(var(--ovw, 1200px), calc(100% - 24px)); margin: 0 auto; }
-  .ov-content.full { width: 100%; }
-  .ov-edge { left: -12px; width: 12px; }
-  .ov-edge.right { left: auto; right: -12px; }
-  .ov-edge::before { left: 5px; }
+  .centered-page { overflow-anchor: none; }
+  .page-column {
+    --edge: 12px;
+    position: relative; box-sizing: border-box; margin: 0 auto; padding: 22px 24px 32px;
+    width: min(var(--page-width), calc(100% - 2 * var(--edge))); container-type: inline-size;
+  }
+  .page-column.full { width: 100%; }
+  .page-edge { left: calc(-1 * var(--edge)); width: var(--edge); }
+  .page-edge.right { left: auto; right: calc(-1 * var(--edge)); }
+  .page-edge::before { left: 5px; }
+  @media (max-width: 630px) {
+    .page-column { padding-inline: 10px; }
+  }
   .su-head { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
   .su-head h1 { font-size: var(--fs-xl); font-weight: 600; }
   .su-link { display: inline-flex; align-items: center; gap: 4px; color: var(--z-color-muted); font-size: var(--fs-sm); border-radius: var(--z-radius-sm); padding: 2px 4px; }

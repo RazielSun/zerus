@@ -1,3 +1,4 @@
+import { CenteredPage } from "../components/CenteredPage";
 import { Pager } from "./Pager";
 import {
   batch,
@@ -447,7 +448,7 @@ export default function TokenUsage(props: { profile?: Pick<Profile, "id" | "prov
     select(k, l.id);
   }
   return (
-    <section ref={page} class="tu-page">
+    <CenteredPage page="analytics" scroller={(el) => { page = el; }}>
       <div class="tu-line tu-heading">
         <div class="tu-inline">
           <h2>{tr("Analytics")}</h2>
@@ -1016,6 +1017,6 @@ export default function TokenUsage(props: { profile?: Pick<Profile, "id" | "prov
           </div>
         </AnchoredPanel>
       </Show>
-    </section>
+    </CenteredPage>
   );
 }
