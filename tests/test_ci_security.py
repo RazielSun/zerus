@@ -1233,10 +1233,15 @@ class WorkflowSecurityTests(unittest.TestCase):
         packages = lock["packages"]
         self.assertEqual(packages[""]["dependencies"], manifest["dependencies"])
         self.assertEqual(packages["node_modules/@deepseek-ai/dsh"]["version"], version)
-        self.assertEqual(manifest["overrides"], {'@modelcontextprotocol/client': '2.3.0', 'fflate': '0.8.3'})
-        self.assertEqual(packages["node_modules/@modelcontextprotocol/client"]["version"], '2.3.0')
-        self.assertFalse(any(path.endswith('node_modules/fflate') and entry['version'] == '0.8.2'
-                             for path, entry in packages.items()))
+        expected = {
+            '@modelcontextprotocol/client': '2.3.0', 'fflate': '0.8.3',
+            'undici': '8.12.4', 'zod': '4.6.7',
+        }
+        self.assertEqual(manifest["overrides"], expected)
+        for package, version in expected.items():
+            resolved = {entry['version'] for path, entry in packages.items()
+                        if path.endswith('node_modules/' + package)}
+            self.assertEqual(resolved, {version}, package)
         # Every transitive package is a registry tarball checked by SHA-512.
         for path, entry in packages.items():
             if not path:
@@ -1348,13 +1353,14 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertIn(setup, self.checks_steps("windows-host"))
         steps = self.checks_steps("windows-host")
         build = next(step for step in steps if "cargo build" in step)
-        witness = next(step for step in steps if "name: Build the fixture Send witness\n" in step)
+        witness = next(step for step in steps if "name: Build the isolated Windows tab test host\n" in step)
         fetch = next(step for step in steps if "fetch-conpty.py" in step)
         agents = next(step for step in steps if "agent-compatibility.py" in step)
         upload = next(step for step in steps if "actions/upload-artifact@" in step)
         self.assertEqual(build, "      - run: cargo build --release --locked\n")
-        self.assertEqual(witness, "      - name: Build the fixture Send witness\n"
-                                  "        run: cargo build --release --locked --example windows_send_witness\n")
+        self.assertEqual(witness, "      - name: Build the isolated Windows tab test host\n"
+                                  "        run: cargo rustc --release --locked --example windows_send_witness"
+                                  " -- --cfg zerus_tab_fixture\n")
         self.assertEqual(fetch.splitlines()[:2], next(step for step in self.checks_steps("windows-desktop")
                                                       if "fetch-conpty.py" in step).splitlines()[:2])
         self.assertLess(steps.index(build), steps.index(agents))

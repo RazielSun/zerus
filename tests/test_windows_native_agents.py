@@ -34,9 +34,9 @@ which hgs never writes. Each case covers one area for one agent:
   the listing, `inspect` and the journal; `hgs send` delivers a plain, a non-ASCII, a
   backslash-terminated and a multiline message, each exactly once, and a replayed
   request delivers nothing.
-- literal tab (Claude): a passive ConPTY recording accompanies the decoded screen at
-  Enter, one Paste and one Enter reach the host, and one matching user entry reaches
-  the native transcript.
+- literal tab (Claude): the ordinary hgs sends to a private fixture build of the
+  session host. It records a single bracketed Paste, the decoded ConPTY screen at
+  Enter, and exactly one Enter. Claude records one matching user submission.
 - question: the fake model asks (Claude's AskUserQuestion, Codex's
   request_user_input_async) and `hgs answer` answers from Activity.
 - approval: Claude's Write permission prompt, and Codex's review of the hooks hgs
@@ -86,38 +86,47 @@ KEY = "fixture-key"
 DEAD_PROXY = "http://127.0.0.1:9"
 
 
-def tab_composer_from_stream(cli, tape, size, *, env=None, cwd=None):
-    """Decode the entire pre-Enter snapshot and read the row at its cursor."""
-    capture = subprocess.run(
-        [str(cli), "__screen-capture", "--cols", str(size["cols"]),
-         "--rows", str(size["rows"]), "--json"],
-        env=env, cwd=cwd, input=tape, capture_output=True,
-        timeout=10, check=True, creationflags=host.HIDDEN,
-    )
-    frame = json.loads(capture.stdout)
-    screen = base64.b64decode(frame["plain"]).decode("utf-8")
+def tab_composer(screen, cursor_y):
+    """Only the current prompt between its two rules can prove readiness for Enter."""
     rows = screen.splitlines()
-    cursor_y = int(frame["info"].split()[1])
     if 0 < cursor_y < len(rows) - 1 and all(
         len(line.strip()) >= 8 and set(line.strip()) <= {"─", "━", "╌", "╍", "-"}
         for line in (rows[cursor_y - 1], rows[cursor_y + 1])
     ):
-        for marker in ("❯ ", "> "):
+        # Claude Code 2.1.346 uses a non-breaking space after the prompt.
+        for marker in ("❯ ", "❯\u00a0", "> "):
             if rows[cursor_y].startswith(marker):
                 return rows[cursor_y][len(marker):].rstrip()
     return None
 
 
-@unittest.skipUnless(HGS_SET, "set HGS_TEST_BIN to the built CLI's VT decoder")
 class WindowsSendWitness(unittest.TestCase):
+    @unittest.skipUnless(HGS_SET, "set HGS_TEST_BIN to the built CLI's VT decoder")
     def test_split_paint_is_read_from_the_decoded_composer(self):
+        def shown(tape):
+            result = subprocess.run(
+                [str(host.HGS), "__screen-capture", "--cols", "80", "--rows", "24", "--json"],
+                input=tape, capture_output=True, timeout=10, check=True, creationflags=host.HIDDEN,
+            )
+            frame = json.loads(result.stdout)
+            screen = base64.b64decode(frame["plain"]).decode("utf-8")
+            return tab_composer(screen, int(frame["info"].split()[1]))
+
         tape = (b"\x1b[2;1H--------\x1b[3;1H> zerus-left    zerus-"
                 b"\x1b[3;23H\x1b[32mright\x1b[0m\x1b[4;1H--------\x1b[3;28H")
-        size = {"cols": 80, "rows": 24}
         self.assertNotIn(b"zerus-right", tape)
-        self.assertEqual(tab_composer_from_stream(host.HGS, tape, size),
-                         "zerus-left    zerus-right")
-        self.assertIsNone(tab_composer_from_stream(host.HGS, tape + b"\x1b[3;1H\x1b[2K> ", size))
+        self.assertEqual(shown(tape), "zerus-left    zerus-right")
+        self.assertIsNone(shown(tape + b"\x1b[3;1H\x1b[2K> "))
+
+    def test_only_the_visible_composer_can_prove_the_paste(self):
+        for text in ("zerus-left\tzerus-right", "zerus-left    zerus-right"):
+            frame = f"❯ {text}\n─────────────\n❯ {text}\n─────────────\n"
+            self.assertEqual(tab_composer(frame, 2), text)
+            self.assertEqual(tab_composer(frame.replace("❯ ", "❯\u00a0"), 2), text)
+            self.assertIsNone(tab_composer(frame, 0), "history is not a composer")
+            self.assertIsNone(tab_composer(frame, 3), "the cursor must be inside the composer")
+            self.assertIsNone(tab_composer(frame.splitlines()[0] + "\n─────────\n❯ \n", 2))
+
 
 # Claude 2.1.319's shared permission dialog rejects input for 150 ms after
 # first paint. A complete hook card is an observation, not an input-ready ACK.
@@ -781,96 +790,51 @@ class NativeWindowsClaude(NativeAgent, host.HostCase):
         self.assertEqual(journal.count("UserPromptSubmit"), len(MESSAGES), journal)
 
     def test_a_literal_tab_settles_and_submits_with_one_enter(self):
+        # Only this case replaces the host image in its isolated test state.
+        # The portable CLI, supervisor and hooks remain the production build.
+        witness = host.HGS.parent / "examples" / "windows_send_witness.exe"
+        self.assertTrue(witness.is_file(), "build the Windows tab fixture with --cfg zerus_tab_fixture")
+        fixture = self.root / "tab-host" / "hgs.exe"
+        fixture.parent.mkdir()
+        shutil.copy2(witness, fixture)
+        if CONPTY:
+            for name in ("conpty.dll", "OpenConsole.exe"):
+                shutil.copy2(Path(CONPTY) / name, fixture.parent / name)
+        self.env.update(HGS_HOST_IMAGE=str(fixture), HGS_HOST_ALLOW_UNSTAGED="1")
         name = self.launch("literal-tab")
         self.until("Claude's conversation", lambda: self.row(name).get("conversation_id"))
         row = self.ready(name)
         run_id, conversation = row["run_id"], row["conversation_id"]
         text = "zerus-left\tzerus-right"
         before = len(self.transcript_rows(conversation))
-        target = {"name": name}
-        info = self.ok({"op": "pane_info", "target": target})
-        host_pid = self.status()["host"]["pid"]
+        info = self.ok({"op": "pane_info", "target": {"name": name}})
+        server = self.status()["host"]
+        self.assertTrue(os.path.samefile(server["image"], fixture))
         self.assertEqual((info["server_pid"], info["session_name"], info["run_marker"]),
-                         (host_pid, name, run_id), "Send and the recorder must have the same host and live run")
+                         (server["pid"], name, run_id))
         pane = {"pane": info["pane"]}
-        size = {"cols": info["width"], "rows": info["height"]}
-        request = {"target": pane, "run_id": run_id, "size": size}
-        # The existing scripted attach continuously drains the host's VT output
-        # on a reader thread. It sends no input and leaves the geometry alone.
-        recorder = subprocess.Popen(
-            [str(self.hgs_exe), "__host", "attach", json.dumps(request),
-             json.dumps([{"wait_ms": 40000}, {"detach": True}])],
-            env=self.env, cwd=self.work, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=host.HIDDEN,
-        )
-        trace = self.root / "literal-tab-input.json"
-        snapshot = trace.with_suffix(".pre-enter.json")
-        result = None
-        try:
-            def recording():
-                self.assertIsNone(recorder.poll(), "the output recorder exited before Send")
-                clients = self.ok({"op": "list_clients", "target": pane})["clients"]
-                return any(client["pid"] == recorder.pid and client["session"] == name for client in clients)
-
-            self.until("the continuous ConPTY recorder to attach", recording, timeout=10)
-            built_witness = host.HGS.parent / "examples" / "windows_send_witness.exe"
-            self.assertTrue(built_witness.is_file(),
-                            "build --example windows_send_witness for the native Windows suite")
-            witness = self.hgs_exe.with_name(built_witness.name)
-            shutil.copy2(built_witness, witness)
-            request_body = self.message(row, text)
-            # The witness first proves it can observe a read-only attach to this
-            # host and pane. Only then does it start the original Send.
-            result = subprocess.run(
-                [str(witness), str(trace), json.dumps(request), str(host_pid), str(self.hgs_exe), "send", name, "--json"],
-                env=self.env, cwd=self.work, input=json.dumps(request_body).encode("utf-8"),
-                capture_output=True, timeout=39, creationflags=host.HIDDEN,
-            )
-            self.assertTrue(recording(), "the recorder detached during Send")
-        finally:
-            try:
-                output, errors = recorder.communicate(timeout=45)
-            except subprocess.TimeoutExpired:
-                recorder.kill()
-                recorder.communicate()
-                raise
-            screen = json.loads(output) if recorder.returncode == 0 else {}
-            tape = bytes.fromhex(screen.get("output_hex", ""))
-            self.retain_tab_evidence(tape, trace, snapshot, result)
-
-        self.assertEqual(recorder.returncode, 0, errors.decode("utf-8", "replace"))
-        self.assertEqual(screen["attached"]["pane"], pane["pane"])
-        self.assertTrue(screen["sent"])
-        # A host queue overflow replaces undrained output with a repaint. The
-        # initial repaint is expected, but a second one invalidates the tape.
-        repaint = b"\x1b[?25l\x1b[0m\x1b(B\x1b)0\x0f\x1b[r\x1b[?6l"
-        self.assertTrue(tape.startswith(repaint) and tape.count(repaint) == 1,
-                        "the ConPTY recording missed its initial repaint or lost output")
-        boundary = json.loads(snapshot.read_bytes() or b"{}") if snapshot.is_file() else {}
-        boundary_tape = bytes.fromhex(boundary.get("output_hex", ""))
-        shown = tab_composer_from_stream(self.hgs_exe, boundary_tape, size, env=self.env, cwd=self.work)
-        self.assertEqual(result.returncode, 0, (
-            f"Send fixture exited {result.returncode}; recorded composer {shown!r}:\n"
-            + (result.stdout + result.stderr).decode("utf-8", "replace") + self.describe()
-        ))
-        self.assertEqual(boundary.get("attached", {}).get("pane"), pane["pane"], result.stderr)
-        self.assertTrue(boundary["sent"] and boundary_tape.startswith(repaint)
-                        and boundary_tape.count(repaint) == 1, "missing complete pre-Enter snapshot")
-        self.assertIn(shown, (text, text.replace("\t", "    ")), self.describe())
-        receipt = json.loads(result.stdout)
+        trace = self.state / f"tab-{server['pid']}-{run_id}-{info['pane']}.jsonl"
+        request_body = self.message(row, text)
+        # Arm only this host/run/pane after startup. Every input through the
+        # end of the turn counts, including a retry after the first Enter.
+        trace.touch(exist_ok=False)
+        self.addCleanup(self.retain_tab_evidence, trace)
+        receipt = self.send(name, request_body)
         self.assertEqual(
             (receipt["status"], receipt["submitted_text"], receipt["request_id"], receipt["run_id"]),
             ("submitted", text, request_body["request_id"], run_id),
             receipt,
         )
-        writes = [{key: value for key, value in frame.items() if key != "id"}
-                  for frame in json.loads(trace.read_text(encoding="utf-8"))]
-        self.assertEqual(writes, [
-            {"op": "paste", "target": pane, "text": text, "bracketed": True},
-            {"op": "send_keys", "target": pane, "keys": [{"named": "Enter"}]},
-        ])
         self.until("the tab message's turn to stop", lambda: self.turn_ended(name, receipt["submitted_at"]))
         self.settled(name)
+        frames = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([frame.get("request") for frame in frames], [
+            {"op": "paste", "target": pane, "text": text, "bracketed": True},
+            {"op": "send_keys", "target": pane, "keys": [{"named": "Enter"}]},
+        ], frames)
+        self.assertTrue(frames[0]["bracketed_paste"], "Claude had not enabled bracketed paste")
+        shown = tab_composer(frames[1]["screen"], frames[1]["cursor_y"])
+        self.assertIn(shown, (text, text.replace("\t", "    ")), frames[1]["screen"])
         submitted = []
         for event in self.transcript_rows(conversation)[before:]:
             if event.get("type") != "user" or event.get("isMeta") or event.get("promptSource") not in (None, "typed"):
@@ -886,24 +850,12 @@ class NativeWindowsClaude(NativeAgent, host.HostCase):
         self.assertIn(submitted[0], (text, text.replace("\t", "    ")), submitted)
         self.assertEqual(self.journal(run_id).count("UserPromptSubmit"), 1)
 
-    def retain_tab_evidence(self, tape, trace, snapshot, result):
-        if os.environ.get("GITHUB_ACTIONS") != "true":
-            return
-        folder = TESTS.parent / "artifacts" / "test-results" / "claude-literal-tab"
-        folder.mkdir(parents=True, exist_ok=True)
-        # These sources belong to this case's temporary profile. Never collect
-        # the profile, environment, credentials, or unrelated session captures.
-        (folder / "conpty.vt").write_bytes(tape[:1 << 20])
-        if trace.is_file():
-            shutil.copyfile(trace, folder / "input.json")
-        preflight = trace.with_suffix(".preflight.json")
-        if preflight.is_file():
-            shutil.copyfile(preflight, folder / "preflight.json")
-        if snapshot.is_file():
-            shutil.copyfile(snapshot, folder / "pre-enter.json")
-        if result is not None:
-            (folder / "send-stdout.json").write_bytes(result.stdout)
-            (folder / "send-stderr.txt").write_bytes(result.stderr)
+    def retain_tab_evidence(self, trace):
+        if os.environ.get("GITHUB_ACTIONS") == "true" and trace.is_file():
+            folder = TESTS.parent / "artifacts" / "test-results" / "claude-literal-tab"
+            folder.mkdir(parents=True, exist_ok=True)
+            with trace.open("rb") as source:
+                (folder / "input.jsonl").write_bytes(source.read(192 * 1024))
 
     def test_hgs_answers_ask_user_question(self):
         name = self.launch("question")
