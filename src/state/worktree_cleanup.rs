@@ -917,6 +917,14 @@ fn assess(tree: &Value, trees: &[Value], context: &Context, total: Instant, disp
     if tree["available"] != true {
         row["fingerprint"] = json!(fingerprint(json!({"path":path,"head":head,"branch":branch,"owner":row["ownership_id"],
             "locked":row["locked"],"prunable":row["prunable"],"available":false,"sessions":row["sessions"]})));
+        // A missing folder has no files to lose, so the same narrow manual
+        // exception applies: hidden process paths alone may be accepted.
+        if context.processes.has_permission_denials()
+            && !reasons.is_empty()
+            && reasons.iter().all(|r| string(r, "code") == "processes_unavailable")
+        {
+            row["process_fingerprint"] = json!(process_consent(&row, &context.common, now() as u64));
+        }
         return finish(row, reasons, notes);
     }
 
@@ -3342,6 +3350,32 @@ mod tests {
         assert!(notes.is_empty());
         let projected = finish(row, reasons, notes);
         assert_eq!(projected["verdict"], "blocked");
+    }
+
+    #[test]
+    fn missing_checkout_with_only_hidden_processes_offers_manual_consent() {
+        let dir = tempfile::tempdir().unwrap();
+        let hidden = || crate::platform::UnreadableWorktreeProcess { pid:9, identity:"hidden-birth".into(), command:"hidden".into(),
+            cwd:true, executable:false, files:false, invocation_ancestor:false };
+        let context = Context { common: dir.path().into(), bases: vec![],
+            processes: ProcessReview::Ordinary(Ok(crate::platform::WorktreeProcesses {
+                paths: vec![], unreadable: vec![hidden()], membership_complete:true })),
+            bindings:vec![], bindings_complete:true, archives:vec![], archives_complete:true, manual: false };
+        let gone = dir.path().join("repo-work-gone");
+        let tree = json!({"path":gone, "head":"abc", "branch":"work-gone", "kind":"linked",
+            "available":false, "prunable":true, "locked":false});
+        let row = assess(&tree, std::slice::from_ref(&tree), &context, Instant::now() + Duration::from_secs(30), MAX_SAMPLES);
+        assert_eq!(row["verdict"], "blocked");
+        assert_eq!(row["reasons"].as_array().unwrap().len(), 1);
+        assert!(zerus_client_core::worktree_review::process_reviewable(&row));
+        let proof = string(&row, "process_fingerprint").to_owned();
+        assert!(valid_process_consent(&proof, &row, dir.path(), now() as u64));
+
+        // Any other protection still wins.
+        let mut locked = tree.clone();
+        locked["locked"] = json!(true);
+        let row = assess(&locked, std::slice::from_ref(&locked), &context, Instant::now() + Duration::from_secs(30), MAX_SAMPLES);
+        assert!(row.get("process_fingerprint").is_none_or(Value::is_null));
     }
 
     #[test]
