@@ -1337,11 +1337,10 @@ class ListingIndex(unittest.TestCase):
         index = self.state / 'listing-metadata/certified/index.sqlite3'
 
         def witness():
-            with closing(sqlite3.connect(f'file:{index}?mode=ro', uri=True, timeout=1)) as db:
-                return db.execute(
-                    'SELECT m.epoch,m.generation,m.ready,m.revision,g.high_water,g.dirs '
-                    'FROM meta m JOIN generations g ON g.generation=m.generation WHERE m.id=1'
-                ).fetchone()
+            return db.execute(
+                'SELECT m.epoch,m.generation,m.ready,m.revision,g.high_water,g.dirs '
+                'FROM meta m JOIN generations g ON g.generation=m.generation WHERE m.id=1'
+            ).fetchone()
 
         def root_stamp():
             native = self.state.stat()
@@ -1349,7 +1348,12 @@ class ListingIndex(unittest.TestCase):
             changed = divmod(native.st_ctime_ns, 1_000_000_000)
             return [native.st_dev, native.st_ino, *modified, native.st_size, list(changed)]
 
-        with self.shared_reader(), (self.state / 'listing-coverage-v1/launch.lock').open('rb') as launch:
+        # Keep both WALs open through the probe. Unlike the fixed Shared
+        # fence, each Certified query must see the latest worker commit.
+        with (self.shared_reader(),
+              closing(sqlite3.connect(index.as_uri() + '?mode=ro', uri=True, timeout=1,
+                                      isolation_level=None)) as db,
+              (self.state / 'listing-coverage-v1/launch.lock').open('rb') as launch):
             # Only the already running worker can update the directory witness.
             fcntl.flock(launch, fcntl.LOCK_EX)
             self.assertTrue(worker_leased(self.state))
@@ -1359,11 +1363,10 @@ class ListingIndex(unittest.TestCase):
             # ones. Pin the first *certified* generation, before either page.
             self.assertGreater(certified, 0)
             self.assertEqual(pinned[1:3], (certified, 1), 'worker replaced the initial certified cut')
-            with closing(sqlite3.connect(f'file:{index}?mode=ro', uri=True, timeout=1)) as db:
-                complete = db.execute('SELECT generation FROM generations WHERE complete=1 LIMIT 2').fetchall()
-                self.assertEqual(complete, [(certified,)], 'multiple bootstrap publications')
-                rows = db.execute('SELECT COUNT(*) FROM snapshots WHERE generation=?', (certified,)).fetchone()
-                self.assertEqual(rows, (count,), 'incomplete bootstrap roster')
+            complete = db.execute('SELECT generation FROM generations WHERE complete=1 LIMIT 2').fetchall()
+            self.assertEqual(complete, [(certified,)], 'multiple bootstrap publications')
+            rows = db.execute('SELECT COUNT(*) FROM snapshots WHERE generation=?', (certified,)).fetchone()
+            self.assertEqual(rows, (count,), 'incomplete bootstrap roster')
             initial_root = root_stamp()
             self.assertEqual(json.loads(pinned[-1])[0], initial_root, 'root changed after certification')
             args = ('ls', '--json', '--local', '--no-archives', '--paged', '--page-size', '2')
@@ -1393,6 +1396,7 @@ class ListingIndex(unittest.TestCase):
                 samples.append({'status': reply.returncode, 'ms': round((time.monotonic() - start) * 1000, 1)})
                 if reply.returncode != 0:
                     self.assertEqual(reply.stdout, '')
+                    samples[-1]['reason'] = reply.stderr.strip()[-256:]
                     return False
                 body = json.loads(reply.stdout)
                 self.assertEqual(body['listing_page'], initial['listing_page'])
@@ -1422,7 +1426,7 @@ class ListingIndex(unittest.TestCase):
 
             for attempt in range(3):
                 with self.subTest(attempt=attempt):
-                    self.assertTrue(read_continuation(), 'refreshed cut refused its original continuation')
+                    self.assertTrue(read_continuation(), f'refreshed cut refused its original continuation: {samples[-1]}')
                     self.assertEqual(witness(), current)
                     self.assertTrue(worker_leased(self.state))
             print(json.dumps({'records': count, 'reads_after_refresh': samples[-3:]}), flush=True)
