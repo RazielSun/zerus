@@ -83,7 +83,7 @@ def exercise(root, hgs, version):
             raise RuntimeError("Could not start Antigravity: " + started.stderr[:300])
         name = "agy/project/theme"
         for width, height in ((96, 32), (140, 50)):
-            run("tmux", "resize-window", "-t", f"={name}:", "-x", str(width), "-y", str(height))
+            run(tmux, "-S", socket, "resize-window", "-t", f"={name}:", "-x", str(width), "-y", str(height))
             deadline = time.monotonic() + 25
             while time.monotonic() < deadline:
                 view = json.loads(run(hgs, "inspect", name).stdout)
@@ -98,7 +98,7 @@ def exercise(root, hgs, version):
                 raise RuntimeError(f"No onboarding card at {width}x{height}")
     finally:
         if socket.exists():
-            run("tmux", "kill-server", check=False)
+            run(tmux, "-S", socket, "kill-server", check=False)
 
 
 def main():

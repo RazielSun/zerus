@@ -2824,6 +2824,13 @@ mod tests {
             ),
             ("claude", true, Entry::shell(SHELL.into())),
             ("codex", true, forms::codex_entry(STABLE).unwrap()),
+            ("qwen", false, Entry::shell(UNIX.into())),
+            ("qwen", true, forms::qwen_entry(STABLE).unwrap()),
+            (
+                "qwen",
+                true,
+                forms::qwen_entry(r"C:\Users\example\.local\bin\hgs.exe").unwrap(),
+            ),
         ] {
             let (written, _) =
                 versioned_merge("", agent, windows, entry, Some(CLAUDE_ANSWER_CHANNEL));
