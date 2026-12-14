@@ -862,6 +862,11 @@ pub(crate) fn dispatch_at(args: Vec<String>, entered: Instant) -> Result<i32> {
     #[cfg(not(any(windows, test)))]
     let _ = entered;
     let json = args.iter().any(|arg| arg == "--json");
+    #[cfg(windows)]
+    if std::env::var_os("SSH_CONNECTION").is_some_and(|value| !value.is_empty()) {
+        crate::platform::own_new_files()
+            .map_err(|e| Error::new(1, format!("Cannot set the Windows SSH file owner: {e}")))?;
+    }
     let result = dispatch_normal(args);
     // A read that refused because several sessions share the label it named,
     // with nothing in the request selecting one (zerus-ucck P3c), exits 5 with

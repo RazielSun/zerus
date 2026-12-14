@@ -106,7 +106,10 @@ pub fn dispatch(config: &Config, host: &str, args: &[String], dry: bool) -> Resu
         .arg("--")
         .arg(format!("{host}:{}", sftp_path(path)))
         .arg(temporary.path());
+    #[cfg(not(windows))]
     transfer(command, Duration::from_secs(120))?;
+    #[cfg(windows)]
+    let temporary = windows_transfer(temporary, || transfer(command, Duration::from_secs(120)))?;
     platform::make_private(temporary.as_file())?;
     temporary.as_file().sync_all()?;
     let bytes = fs::metadata(temporary.path())?.len();
@@ -224,5 +227,61 @@ mod tests {
         let error = transfer(command, Duration::from_millis(100)).unwrap_err();
         assert!(error.message.contains("timed out"));
         assert!(started.elapsed() < Duration::from_secs(3));
+    }
+}
+
+/// OpenSSH scp on Windows needs exclusive data access. Keep a metadata-only
+/// handle that denies deletion/rename until the original file is open again.
+#[cfg(windows)]
+fn windows_transfer(
+    temporary: tempfile::NamedTempFile,
+    write: impl FnOnce() -> Result<()>,
+) -> Result<tempfile::NamedTempFile> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+    let (held, path) = temporary.into_parts();
+    let pin = fs::OpenOptions::new()
+        .access_mode(0)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&path)?;
+    let original = platform::FileIdentity::of(&held)?;
+    let check = |file: &fs::File| -> Result<()> {
+        let id = platform::FileIdentity::of(file)?;
+        if (original.device, original.inode) != (id.device, id.inode) {
+            return Err(Error::new(1, "The download destination changed."));
+        }
+        Ok(())
+    };
+    check(&pin)?;
+    drop(held);
+    write()?;
+    let file = fs::OpenOptions::new().read(true).write(true).open(&path)?;
+    check(&file)?;
+    Ok(tempfile::NamedTempFile::from_parts(file, path))
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_scp_can_write_exclusively_but_cannot_replace_the_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::io::Write;
+    for fail in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let temp = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        let path = temp.path().to_owned();
+        let result = windows_transfer(temp, || {
+            assert!(fs::rename(&path, dir.path().join("moved")).is_err());
+            let mut out = fs::OpenOptions::new().write(true).share_mode(0).open(&path)?;
+            out.write_all(b"frame")?;
+            if fail { return Err(Error::new(1, "transfer interrupted")); }
+            Ok(())
+        });
+        if fail {
+            assert!(result.is_err());
+            assert!(!path.exists());
+        } else {
+            let saved = result.unwrap();
+            assert_eq!(fs::read(saved.path()).unwrap(), b"frame");
+        }
     }
 }
