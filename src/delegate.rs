@@ -541,13 +541,13 @@ pub(crate) fn dispatch(command: &str, args: &[String]) -> Result<i32> {
         "" => text(&me, "host"),
         host => host,
     };
-    let text = assignment(&options, &begin["reply_ticket"], host, text(&me, "name"));
+    let message = assignment(&options, &begin["reply_ticket"], host, text(&me, "name"));
     let request_id = new_id();
     let sent = hgs_json(
         &["send", &name, "--json"],
         Some(
             &json!({"request_id": request_id, "expected_run_id": session["run_id"],
-            "expected_conversation_id": session["conversation_id"], "text": text}),
+            "expected_conversation_id": session["conversation_id"], "text": message}),
         ),
     )
     .map_err(|error| {
