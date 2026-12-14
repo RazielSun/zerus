@@ -1,10 +1,11 @@
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, batch, createMemo, createSignal } from "solid-js";
 import { tr } from "../../i18n";
 import { dayTime } from "../lib/usage";
 import { catalog } from "../../store/catalog";
 import { sessionTitle } from "../../store/rename";
-import { setPage, setSelectedKey } from "../../store/ui";
+import { setPage, setSelectedKey, setSubagentOpen } from "../../store/ui";
 import { AgentTile, MachineBadge, StatusBadge, badgeKind, captionText, compactDescription, emphasis } from "../sessions/SessionCard";
+import { showInSessionList } from "../sessions/ShowInList";
 import type { Session } from "../sessions/types";
 import { Pager } from "../usage/Pager";
 import { OverviewDialog } from "./OverviewDialog";
@@ -25,6 +26,15 @@ function SessionLine(p: { id: string; now: number }) {
   // A watch upsert can replace a store row. Keep the button attached to
   // its catalog key and read the current projection for all interactions.
   const row = () => catalog.rows[p.id];
+  const open = () => {
+    if (!row()) return;
+    batch(() => {
+      setSubagentOpen(undefined);
+      setSelectedKey(p.id);
+      setPage("sessions");
+      showInSessionList();
+    });
+  };
   const kind = () => badgeKind(row());
   const caption = () => {
     const s = row();
@@ -42,7 +52,7 @@ function SessionLine(p: { id: string; now: number }) {
   return <Show when={row()}>
     <button class="ov-cell" data-key={p.id} data-emphasis={emphasis(row())}
       title={compactDescription(row()) + "\n" + row().summary}
-      onClick={() => { if (row()) { setSelectedKey(p.id); setPage("sessions"); } }}>
+      onClick={open}>
       <AgentTile agent={row().agent} />
       <span class="ov-copy">
         <span class="ov-title"><b class="ell">{sessionTitle(row())}</b>
