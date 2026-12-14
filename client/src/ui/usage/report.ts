@@ -4,7 +4,7 @@ export type Dimension = (typeof dimensions)[number];
 export type Category = 0 | 1 | 2 | 3 | 4;
 export const categories: Category[] = [0, 1, 2, 3, 4];
 export type Count = number | null;
-export type Fact = [number, string, string, string, string, Count, Count, Count, Count, Count, Count];
+export type Fact = [number, string, string, string, string, Count, Count, Count, Count, Count, Count, Count?, string?];
 export interface Status {
   epoch: string;
   daily: boolean;
@@ -21,7 +21,20 @@ export interface Status {
   trimmed?: number;
   salt?: string;
 }
-export interface Page extends Status {
+export type Outcome = "ok" | "duplicate" | "unavailable" | "limit";
+export interface Source {
+  host: string;
+  state: Outcome;
+  enabled?: boolean;
+  days?: number;
+  trimmed?: number;
+  entries?: number;
+}
+export interface Coverage extends Omit<Status, "daily" | "retention" | "mib" | "bytes"> {
+  machine_id?: string | null;
+  sources?: Source[];
+}
+export interface Page extends Coverage {
   rows: Fact[];
   next?: unknown;
 }
@@ -40,6 +53,7 @@ export interface Names {
   account: Map<string, Label>;
   project: Map<string, Label>;
   machine: string;
+  machines?: Map<string, string>;
 }
 export type Group = Dimension | "component";
 export type Filters = Partial<Record<Group, string[]>>;
@@ -115,7 +129,7 @@ const key = (f: Fact, k: Dimension, names: Names) => {
     case "provider":
       return f[1];
     case "machine":
-      return names.machine;
+      return f[12] ?? names.machine;
   }
 };
 export const tableSize = 20,
@@ -128,17 +142,29 @@ const search = (names: Names, l: Label, term: string) =>
     .toLowerCase()
     .includes(term.trim().toLowerCase());
 
+export const providers: Record<string, string> = {
+  codex: "Codex",
+  claude: "Claude",
+  agy: "Antigravity",
+  kimi: "Kimi",
+  dsh: "DeepSeek",
+  qwen: "Qwen Code",
+  hermes: "Hermes",
+  opencode: "OpenCode",
+};
 function identity(names: Names, q: Query, k: Group, id: string, agent?: string): Label {
   if (k === "component") return { id, name: id };
-  if (k === "provider") return { id, name: id === "codex" ? "Codex" : id === "claude" ? "Claude" : id, agent: id };
+  if (k === "provider") return { id, name: providers[id] || id, agent: id };
+  if (k === "machine") return { id, name: names.machines?.get(id) || id };
   if (k === "account" && !id) return { id, name: q.unassigned };
   const known = k === "account" || k === "session" || k === "project" ? names[k].get(id) : undefined;
   const anonymous = k === "session" || k === "account";
   return (
     known ?? {
       id,
-      name: !id ? q.unknown : anonymous ? q.unknown + " " + id.slice(0, 7) : id,
+      name: !id ? q.unknown : anonymous ? q.unknown + " " + id.slice(id.lastIndexOf(":") + 1).slice(0, 7) : id,
       agent: id ? agent : undefined,
+      machine: anonymous ? names.machines?.get(id.split(":")[0]) : undefined,
     }
   );
 }
@@ -242,10 +268,10 @@ function aggregate(facts: Fact[], names: Names, q: Query) {
     }
     if (include && f[9] != null) {
       full.reason = add(full.reason, f[9]);
-      full.covered = add(full.covered, f[6] ?? 0);
+      full.covered = add(full.covered, f[11] ?? f[6] ?? 0);
       if (sum.parts[1] != null) {
         sum.reason = f[9];
-        sum.covered = f[6] ?? 0;
+        sum.covered = f[11] ?? f[6] ?? 0;
       }
     }
     if (!sum.parts.some((n) => n != null)) continue;

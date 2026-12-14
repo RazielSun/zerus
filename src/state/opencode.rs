@@ -1072,6 +1072,11 @@ fn parent_view(
         (Value::Null, None)
     };
     let mut result = normalize(record, Some(&observed));
+    let session = &observed.session;
+    if session["id"] == record["conversation_id"] && session["tokens"].is_object() {
+        crate::analytics::native::observe(root(), record, &context::tokens(&session["tokens"]),
+            &session["model"]["id"], &session["time"]["updated"]);
+    }
     if service.desktop_outbox() {
         result["guarded_idle_send"] = json!(true);
         result["opencode_busy_outbox_supported"] = json!(true);

@@ -60,6 +60,37 @@ it("keeps the opener or active tab focused, shows counts, and stages only explic
     root.remove();
   }
 });
+it("keeps computer and daily range popovers off the search field", async () => {
+  const root = document.createElement("div");
+  document.body.append(root);
+  const stop = render(() => createComponent(TokenUsage, {}), root);
+  const click = (selector: string) => {
+    const el = root.querySelector<HTMLButtonElement>(selector)!;
+    el.focus();
+    el.click();
+    return el;
+  };
+  try {
+    const button = click(".tu-scope");
+    expect(document.querySelectorAll(".tu-sources button")).toHaveLength(2);
+    expect(document.activeElement).toBe(button);
+    document.querySelectorAll<HTMLButtonElement>(".tu-sources button")[1].click();
+    expect(button.textContent).toContain("All configured computers");
+    click(".tu-nav .tu-segment button:nth-child(2)");
+    expect(root.querySelector(".tu-heading")?.textContent).toContain("Daily agent work");
+    const date = click(".tu-date");
+    expect(document.querySelector("#daily-analytics-from")).toBeTruthy();
+    expect(document.activeElement).toBe(date);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    click(".tu-nav .tu-segment button:nth-child(3)");
+    expect(root.querySelector(".tu-heading")?.textContent).toContain("Reliability");
+    click(".tu-nav .tu-segment button:nth-child(4)");
+    expect(root.querySelector(".tu-heading")?.textContent).toContain("Voice");
+  } finally {
+    stop();
+    root.remove();
+  }
+});
 it("applies a profile for one visit and returns to Accounts", async () => {
   setPage("accounts");
   showProfileUsage({ id: "p", provider: "codex", label: "Example", machine: "local" });
