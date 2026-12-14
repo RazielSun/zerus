@@ -254,11 +254,11 @@ class HostedJavaAdmissionTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/android-project-ui.yml").read_text()
         block = textwrap.dedent(workflow.split("python3 -I -B - <<'PY'\n", 1)[1].split("          PY\n", 1)[0])
         for refused, image in ((None, "20261012.334.1"), (None, "20261018.339.1"), (None, "20261023.334.3"),
-                               (None, "20261111.370.1"), (None, "20261122.23.1"),
-                               ("hosted_image", "20261122.23.2"), ("hosted_image", "20261111.127.1"),
+                               (None, "20261111.370.1"), (None, "20261122.23.1"), (None, "20261129.29.1"),
+                               ("hosted_image", "20261122.23.2"), ("hosted_image", "20261129.29.2"), ("hosted_image", "20261111.127.1"),
                                ("hosted_image", "unknown"), ("java_base_build", "20261012.334.1"),
                                ("java_base_build", "20261111.370.1"),
-                               ("java_base_build", "20261122.23.1")):
+                               ("java_base_build", "20261122.23.1"), ("java_base_build", "20261129.29.1")):
             with self.subTest(refused=refused, image=image), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 java = root / "jdk"
@@ -450,7 +450,7 @@ class NativeToolEnvironmentTests(unittest.TestCase):
 
 class WorkflowBoundaryTests(unittest.TestCase):
     def test_only_reviewed_images_are_allowed_with_the_same_version_guards(self):
-        self.assertEqual(UI.HOSTED_IMAGES, {"20261012.334.1", "20261018.339.1", "20261023.334.3", "20261111.370.1", "20261122.23.1"})
+        self.assertEqual(UI.HOSTED_IMAGES, {"20261012.334.1", "20261018.339.1", "20261023.334.3", "20261111.370.1", "20261122.23.1", "20261129.29.1"})
         for name in ("android-project-ui.yml", "android-approval-ui.yml"):
             workflow = (ROOT / ".github/workflows" / name).read_text()
             block = textwrap.dedent(workflow.split("python3 -I -B - <<'PY'\n", 1)[1].split("          PY\n", 1)[0])
@@ -462,9 +462,9 @@ class WorkflowBoundaryTests(unittest.TestCase):
         self.assertEqual((pins["jdk_release"]["patch"], pins["jdk_release"]["build"]), (1, 1))
         for image in pins["hosted_images"]:
             self.assertEqual(image["jdk"], "17.0.20.1+1")
-            platform_tools = "37.0.3" if image["version"] == "20261122.23.1" else "37.0.1"
+            platform_tools = "37.0.3" if image["version"] in {"20261122.23.1", "20261129.29.1"} else "37.0.1"
             self.assertEqual(image["sdk"], {"command_line_tools": "12.0", "platform_tools": platform_tools, "build_tools": "36.0.0", "platform": "android-36"})
-        for unknown in ("20261019.340.1", "20261018.339.2", "20261111.127.1", "20261111.370.2", "20261122.23.2", "ubuntu-latest", "", None):
+        for unknown in ("20261019.340.1", "20261018.339.2", "20261111.127.1", "20261111.370.2", "20261122.23.2", "20261129.29.2", "ubuntu-latest", "", None):
             with self.subTest(image=unknown):
                 self.assertNotIn(unknown, UI.HOSTED_IMAGES)
 
@@ -500,11 +500,14 @@ class WorkflowBoundaryTests(unittest.TestCase):
             for environment, image, expected in (
                 ("github-hosted", "20261111.370.1", "provision=true\n"),
                 ("github-hosted", "20261122.23.1", "provision=true\n"),
+                ("github-hosted", "20261129.29.1", "provision=true\n"),
                 ("github-hosted", "20261023.334.3", ""),
                 ("github-hosted", "20261111.127.1", ""),
                 ("github-hosted", "20261122.23.2", ""),
+                ("github-hosted", "20261129.29.2", ""),
                 ("github-hosted", "unknown", ""), ("self-hosted", "20261111.370.1", ""),
                 ("self-hosted", "20261122.23.1", ""),
+                ("self-hosted", "20261129.29.1", ""),
             ):
                 with self.subTest(workflow=name, environment=environment, image=image), tempfile.TemporaryDirectory() as directory:
                     output = Path(directory) / "output"
@@ -529,6 +532,12 @@ class WorkflowBoundaryTests(unittest.TestCase):
         self.assertEqual(current["readme_sha256"], "c53c1e6ea2dc1c352669ffbc379834e67adff25e4c957eadf6f1e78a6843c9bb")
         self.assertEqual(current["runner_summary_jdk"], "17.0.21+2")
         self.assertEqual(current["java_provisioning"], image["java_provisioning"])
+        latest = next(row for row in pins["hosted_images"] if row["version"] == "20261129.29.1")
+        self.assertEqual(latest["release_target_commit"], "869a8c5bac4db14fb1aa56a3a3aa28db5b23e253")
+        self.assertEqual(latest["readme_git_blob"], "d8d8a04be2bed68f5856f7dcf4fe59bdb8a174bb")
+        self.assertEqual(latest["readme_sha256"], "90f6fdd4d7d3b635dbcbaa692e44ddb08cf07d73f24ba282af9624b5cbc0cd25")
+        self.assertEqual(latest["runner_summary_jdk"], "17.0.21+2")
+        self.assertEqual(latest["java_provisioning"], image["java_provisioning"])
 
 
 if __name__ == "__main__":
