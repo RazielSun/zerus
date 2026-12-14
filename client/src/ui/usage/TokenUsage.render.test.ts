@@ -41,7 +41,9 @@ it("keeps the opener or active tab focused, shows counts, and stages only explic
     expect(root.querySelector(".tu-box")).toBe(card);
     expect(card?.classList.contains("tu-initial")).toBe(false);
     expect(root.querySelector("h2")?.textContent).toBe("Analytics");
-    expect(button(".tu-heading [aria-label=Back]").disabled).toBe(true);
+    expect(root.querySelector(".tu-back")).toBeNull();
+    click(".tu-period [aria-pressed=true]");
+    expect(root.querySelector(".tu-back")).toBeNull();
     expect(button(".tu-accounts").textContent).toBe("All accounts");
     const date = click(".tu-date");
     expect(document.querySelector('input[type="date"]')).toBeTruthy();
@@ -105,7 +107,16 @@ it("applies a profile for one visit and returns to Accounts", async () => {
   const stop = render(() => createComponent(TokenUsage, { profile: analyticsProfile() }), root);
   try {
     await vi.waitFor(() => expect(root.querySelector(".tu-strip")?.textContent).toContain("Example"));
-    root.querySelector<HTMLButtonElement>(".tu-heading [aria-label=Back]")!.click();
+    const back = () => root.querySelector<HTMLButtonElement>(".tu-back")!;
+    expect(back().textContent).toBe("Back to Accounts");
+    root.querySelector<HTMLButtonElement>(".tu-period .tu-segment button:nth-child(2)")!.click();
+    expect(back().textContent).toBe("Previous view");
+    expect(back().title).toContain("filters");
+    back().click();
+    expect(page()).toBe("analytics");
+    expect(root.querySelector(".tu-period [aria-pressed=true]")?.textContent).toBe("24 hours");
+    expect(back().textContent).toBe("Back to Accounts");
+    back().click();
     expect(page()).toBe("accounts");
     setPage("analytics");
     expect(analyticsProfile()).toBeUndefined();
