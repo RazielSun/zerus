@@ -73,11 +73,17 @@ export function machineFigures(meta?: MachineMeta): Array<Figure & { label: stri
   ];
 }
 
-/** The sample time when it is not current; a live stream with a sample under 60 s old is current. */
+export function sampleTime(meta?: MachineMeta) {
+  const at = meta?.metrics.sampled_at;
+  return at && at > 0 ? tr("Last sample %1", dayTime(at, true)) : tr("No sample yet");
+}
+
+/** Allow five missed fast samples. Older hosts retain their 60 s grace period. */
 export function sampleNote(meta: MachineMeta | undefined, c: Connection, now: number): string {
   const at = meta?.metrics.sampled_at ?? null;
-  if (c.fresh && at !== null && now - at < 60) return "";
-  return at !== null && at > 0 ? tr("Last sample %1", dayTime(at)) : tr("No sample yet");
+  const expiry = meta?.metrics.dashboard_interval_ms === 2000 ? 10 : 60;
+  if (c.fresh && at !== null && at > 0 && now - at < expiry) return "";
+  return sampleTime(meta);
 }
 
 export const sampleTip = (c: Connection) =>

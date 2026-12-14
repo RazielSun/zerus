@@ -7,7 +7,8 @@
     grid-template-areas: "top top" "machines machines" "feed limits";
   }
   .ov-top { grid-area: top; min-height: 34px; margin-bottom: 16px; flex-wrap: wrap; }
-  .ov-top h1 { font-size: var(--fs-2xl); margin-right: 10px; }
+  .ov-top h1 { font-size: var(--fs-2xl); }
+  .ov-top .ov-refresh { flex: none; width: auto; margin-right: 6px; gap: 5px; font-size: var(--fs-sm); }
   .ov-top button { display: inline-flex; align-items: center; gap: 6px; border-radius: 7px; padding: 0 7px; min-height: 30px; white-space: nowrap; }
   .ov-top button:hover, .ov-count:enabled:hover, .ov-more:hover, .ov-sort button:hover { background: var(--z-color-hover); }
   .ov-top button b, .ov-top .su-link, .ov-more, .ov-limits .su-link { color: var(--z-color-accent); }
@@ -36,6 +37,10 @@
   .ov-mtop .mtile { flex: none; --mt-ring: var(--z-color-surface); }
   .ov-mtop .mbadge { max-width: 45%; min-width: 0; }
   .ov-mtop svg { flex: none; }
+  .ov-late { display: inline-flex; align-items: center; gap: 4px; min-width: 0; color: var(--z-color-warn); }
+  .ov-late svg, .ov-hosts .ov-late { flex: none; }
+  .ov-mcard.ov-stale .ov-track { --meter: var(--z-color-muted); }
+  .ov-mcard.ov-stale .ov-metric b { font-size: var(--fs-md); }
   .ov-meters, .ov-offline { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px; height: 50px; margin-top: 12px; }
   .ov-offline { display: flex; justify-content: space-between; gap: 6px; padding-inline: 8px; background: var(--z-color-field); border-radius: 8px; }
   .ov-metric { display: grid; min-width: 0; grid-template-rows: 15px 18px 9px; gap: 3px; font-size: var(--fs-sm); color: var(--z-color-muted); }
@@ -48,7 +53,7 @@
   .ov-metric:is([data-level=critical],[data-level=warning]) b, .ov-value { color: var(--meter, var(--z-color-text)); }
   .ov-fact { display: grid; grid-template-columns: 68px 74px 1fr; gap: 10px; margin-top: 16px; }
   @container machine (max-width: 320px) {
-    .ov-local { display: none; }
+    .ov-local, .ov-late .ell { display: none; }
     .ov-meters { gap: 10px; }
     .ov-mtop { gap: 6px; }
     .ov-offline { font-size: var(--fs-xs); }
@@ -173,6 +178,7 @@
     .ov-preview .ov-sort button:last-child { margin-left: calc(var(--gutter) - 2px); }
   }
   @container overview (max-width: 859px) {
+    .ov-top .ov-refresh span { display: none; }
     .ov-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "top top" "feed feed" "machines limits"; }
     .ov-feed { margin-bottom: 22px; }
     .ov-top .ov-shortcut { display: inline-flex; color: var(--z-color-warn); }
@@ -189,5 +195,7 @@
     .ov-dialog.dlg { max-width: calc(100vw - 16px); }
   }
   :root:not([data-reduce-motion="1"]) .ov-shelf { transition: grid-template-rows 220ms var(--ease), opacity 180ms var(--ease); }
-  :root:not([data-reduce-motion="1"]) :is(.ov-track, .ov-rails) i { transition: transform 220ms var(--ease), background-color var(--z-motion-fast); }
+  :root:not([data-reduce-motion="1"]) :is(.ov-track, .ov-rails) i { transition: background-color var(--z-motion-fast); }
+  :root:not([data-reduce-motion="1"]) .ov-rails > span + span i { transition: transform 220ms var(--ease); }
+  :root:not([data-reduce-motion="1"]) :is(.ov-metric b, .ov-value) { transition: color var(--z-motion-fast); }
 }

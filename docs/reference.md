@@ -1935,6 +1935,20 @@ online machines, CPU, memory and load, plus account limits. Counts open the matc
 filter, sessions open Activity, and machine settings lead to Machines. Native
 account quotas are grouped by verified identity instead of adding machine usage.
 
+On Overview, **Refresh**, F5 and Ctrl+R (Command+R on Mac) request new
+machine readings, session listings and account limits and retry unavailable
+connections. The refresh button beside **Account limits** checks accounts
+alone. While Overview or Accounts is visible, Zerus checks the account list
+every 30 seconds and limits every five minutes. Provider limits on requests
+still apply.
+
+While Overview is visible, updated hosts send CPU, RAM, GPU and video memory
+readings about every two seconds. Hover over a reading to see its sample
+time. A clock marks a delayed or failed update. Fast readings turn grey
+after ten seconds without a new sample. Older hosts keep their usual cadence
+and a one-minute grace period. Account limits get a minute beyond their
+five-minute interval before the clock appears.
+
 **About** is the final Settings section, after **Voice input**.
 
 **Settings → Voice input** selects the speech computer, its recognition profile
@@ -11031,7 +11045,7 @@ catalog is complete. While a publication is pending, watch keeps the stream
 open for the complete catalog. Explicit disable uses the legacy watch path.
 Enabled stale or unavailable coverage never falls back to whole-record rescue. The listing's
 other fields arrive as one `catalog.meta` snapshot: at
-once when a lasting field changes, and at most every 10 s when only `metrics` or
+once when a lasting field changes, and by default at most every 10 s when only `metrics` or
 `desktop_presence` changed. Archives stay outside the stream; page them with
 `archives --json`. A row retains its `launch_id` when it has one. For launch
 binding, `catalog.meta` always includes `ended_launches`, including an empty
@@ -11039,6 +11053,16 @@ array when no launch has ended; its newest-first, 32-entry shape is the same as
 `ls --json`. This is additive watch-v1 data. A client treats a missing field on
 an older peer as a reason to retain its bounded `ls --json` binding poll, and an
 explicit empty array as supported with no results.
+
+On the existing watch stream, `{"op":"subscribe","topic":"catalog.meta","interval_ms":2000}`
+requests fast machine readings for 30 seconds. Overview renews every ten
+seconds. The matching `unsubscribe` releases the request immediately.
+Fast samples carry `metrics.dashboard_interval_ms` and leave session probe
+timing unchanged. Adding `"refresh":true` requests an early sample and a
+fresh catalog listing, coalescing manual requests within two seconds.
+Older watch-v1 hosts ignore the subscription. The desktop service forwards
+`fleet_dashboard` with `request_id`, `visible` and `refresh` to existing live
+streams only. Its `sent` count reports controls queued for those streams.
 
 While the local desktop service is connected, Active and Needs attention use
 the last published session state throughout a pending refresh. Activity

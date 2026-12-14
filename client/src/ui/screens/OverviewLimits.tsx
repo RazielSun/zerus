@@ -7,13 +7,13 @@ import { UsageMeters } from "../components/UsageMeter";
 import { Icon } from "../lib/icons";
 import { steadyTitle } from "../lib/steady-title";
 import { TextInput } from "../lib/TextField";
-import { accountTooltip, balanceTitle, current, pace, summaryText, usageLoading, windowText, type UsageWindow } from "../lib/usage";
+import { accountTooltip, balanceTitle, current, dayTime, pace, summaryText, usageLoading, windowText, type UsageWindow } from "../lib/usage";
 import { AgentTile, MachineBadge } from "../sessions/SessionCard";
 import { Pager } from "../usage/Pager";
 import { OverviewDialog } from "./OverviewDialog";
 import { LimitFilters } from "./OverviewLimitFilters";
 import { emptySelection, filterLimits, limitRow, orderedLimits, sortKeys, type LimitRow, type Sort } from "./overview-limits";
-import { movingRows } from "./overview-motion";
+import { meterValue, movingRows } from "./overview-motion";
 import { accountsNote } from "./overview-ui";
 
 const pageSize = 12;
@@ -58,14 +58,16 @@ function Order(p: { model: Model; reset?: () => void }) {
   </div>;
 }
 
-function WindowValue(p: { w?: UsageWindow; available: boolean }) {
+function WindowValue(p: { w?: UsageWindow; available: boolean; stamp: string }) {
   const reading = () => p.w && p.available && current(p.w) ? pace(p.w) : undefined;
-  return <span class="ov-value" data-tone={reading()?.tone} title={p.w ? windowText(p.w, true, 0) : undefined}>
+  const value = meterValue(() => reading()?.used);
+  const tip = steadyTitle(() => p.w ? [windowText(p.w, true, 0), p.stamp].filter(Boolean).join("\n") : undefined);
+  return <span class="ov-value" data-tone={reading()?.tone} title={tip.title()} onPointerEnter={tip.enter} onPointerLeave={tip.leave}>
     <Show when={p.available && p.w} fallback="—">{w => <>
       <span class="sr-only">{windowText(w(), true, 0)}</span>
-      <span aria-hidden="true">{reading() ? Math.round(reading()!.used) + "%" : tr("Refresh")}</span>
+      <span aria-hidden="true">{value() != null ? Math.round(value()!) + "%" : tr("Refresh")}</span>
       <span class="ov-rails" aria-hidden="true">
-        <span><i style={{ transform: `scaleX(${(reading()?.used ?? 0) / 100})` }} /></span>
+        <span><i style={{ transform: `scaleX(${(value() ?? 0) / 100})` }} /></span>
         <Show when={reading()?.known}><span><i style={{ transform: `scaleX(${reading()!.elapsed})` }} /></span></Show>
       </span>
     </>}</Show>
@@ -75,7 +77,9 @@ function WindowValue(p: { w?: UsageWindow; available: boolean }) {
 function AccountLine(p: { row: LimitRow; now: number; open(): void }) {
   const a = () => p.row.account;
   const usage = () => a().installed ? a().usage : { ...a().usage, status: "unavailable" };
-  const tip = steadyTitle(() => accountTooltip(usage(), p.now));
+  const stamp = () => [p.row.stale ? tr("Account data may be out of date.") : "",
+    usage().checked_at ? tr("Updated %1", dayTime(usage().checked_at!, true)) : ""].filter(Boolean).join("\n");
+  const tip = steadyTitle(() => [p.row.stale && tr("Account data may be out of date."), accountTooltip(usage(), p.now, true)].filter(Boolean).join("\n"));
   const other = () => !p.row.short && !p.row.week && p.row.windows.length > 0;
   return <button class="ov-acard" data-tone={p.row.tone} data-key={a().key}
     title={tip.title()} onPointerEnter={tip.enter} onPointerLeave={tip.leave} onClick={p.open}>
@@ -84,6 +88,9 @@ function AccountLine(p: { row: LimitRow; now: number; open(): void }) {
       <span class="sr-only">{p.row.provider}</span>
       <b class="ell">{a().label}</b>
       <span class="ov-hosts">
+        <Show when={p.row.stale}>
+          <span class="ov-late" title={stamp()}><Icon name="clock" size={14} /><span class="sr-only">{tr("Account data may be out of date.")}</span></span>
+        </Show>
         <For each={p.row.members.slice(0, 3)}>{m => <MachineBadge alias={m.machine} computer={m.host} />}</For>
         <Show when={p.row.members.length > 3}><small>+{p.row.members.length - 3}</small></Show>
       </span>
@@ -95,8 +102,8 @@ function AccountLine(p: { row: LimitRow; now: number; open(): void }) {
         </Show>
       </span>
     }>
-      <WindowValue w={p.row.short} available={p.row.available} />
-      <WindowValue w={p.row.week} available={p.row.available} />
+      <WindowValue w={p.row.short} available={p.row.available} stamp={stamp()} />
+      <WindowValue w={p.row.week} available={p.row.available} stamp={stamp()} />
     </Show>
   </button>;
 }
@@ -175,7 +182,7 @@ export function OverviewLimits(p: { model: Model }) {
         close={() => open(undefined)}>
         <div class="dlg-body">
           <div class="ov-hosts"><For each={row().members}>{member => <MachineBadge alias={member.machine} computer={member.host} />}</For></div>
-          <p class="su-pre">{accountTooltip(row().account.usage, m.now())}</p>
+          <p class="su-pre">{accountTooltip(row().account.usage, m.now(), true)}</p>
         </div>
         <div class="dlg-foot"><button class="btn primary" onClick={() => manage(row().members[0]?.key)}>{tr("Manage accounts")}</button></div>
       </OverviewDialog>

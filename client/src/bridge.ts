@@ -1201,6 +1201,8 @@ export const onDeskNotice = (listener: (notice: DeskNotice) => void) => onEvent<
 
 /** Qt's global Refresh: nudge this computer and every listed peer, never a new source. */
 export const fleetRefresh = () => inTauri() ? invoke<number>("fleet_refresh").then(() => undefined) : Promise.resolve();
+export const dashboardWatch = (visible: boolean, refresh: boolean) =>
+  inTauri() ? invoke<void>("dashboard_watch", { visible, refresh }) : Promise.resolve();
 
 const UPDATES_DESKTOP_ONLY = "Updates need the desktop app.";
 export const updatesView = () => inTauri() ? invoke<UpdatesView>("updates_view") : Promise.resolve(emptyUpdatesView());

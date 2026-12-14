@@ -25,7 +25,16 @@ it("uses the actual period, skips expired readings and preserves a real zero", (
   const row = fixture("Reversed", 0, { windows: [projected({ used: 91, minutes: 10080, resets_at: null }),
     projected({ used: 0 }), projected({ used: 100, minutes: 1440, resets_at: NOW })] });
   expect(row.sort).toMatchObject({ short: 0, week: 91, risk: 3 });
+  expect(row.stale).toBe(false);
   const expired = fixture("Past", 0, { windows: [projected({ used: 100, resets_at: NOW })] });
   expect(expired.status).toBe("none");
+  expect(expired.stale).toBe(true);
   expect(orderedLimits([expired, row], { key: "short", desc: false })).toEqual([row, expired]);
+});
+
+it("flags a failed refresh or a missed poll without changing the last reported limit", () => {
+  expect(fixture("Work", 70, { checked_at: NOW - 359 }).stale).toBe(false);
+  for (const patch of [{ checked_at: NOW - 360 }, { refresh_error: true }, { status: "rate_limited" }]) {
+    expect(fixture("Work", 70, patch)).toMatchObject({ stale: true, sort: { short: 70 } });
+  }
 });
