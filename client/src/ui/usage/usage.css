@@ -427,6 +427,13 @@
   border-radius: 50%;
   font-weight: 600;
 }
+.tu-plot > .tu-notice {
+  position: absolute;
+  inset: 0 0 0 -51px;
+  flex-direction: column;
+  text-align: center;
+}
+.tu-plot > .tu-notice ~ * { display: none; }
 .tu-notice,
 .tu-empty {
   padding: 12px;
@@ -544,7 +551,6 @@
 
 .tu-box[aria-busy="true"] {
   pointer-events: none;
-  opacity: 0.72;
 }
 .tu-series b {
   white-space: nowrap;
@@ -565,10 +571,17 @@
 .tu-page .set-group { margin-bottom:16px; }
 .tu-page .an-heading { flex-flow:row wrap; align-items:center; }
 .tu-page .an-heading .tu-period { justify-content:flex-start; }
-.tu-page .an-table table { table-layout:auto; min-width:0; }
+/* Let the same columns occupy the same slots before and after the first page arrives. */
+.tu-page .an-table table { min-width: 700px; }
 .tu-page .an-table th, .tu-page .an-table td { width:auto; padding-inline:8px; text-align:left; }
 .tu-page .an-table td { height:42px; }
-.tu-page .an-table th { white-space:normal; }
+.tu-page .an-table th { white-space:normal; height:42px; }
+.tu-page .an-table th:first-child { width: 12%; }
+.tu-page .an-table th:nth-child(2) { width: 15%; }
+.tu-page .an-table th:nth-child(3) { width: 13%; }
+.tu-page .an-table th:nth-child(4) { width: 9%; }
+.tu-page .an-table .mach-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+.tu-page .an-table small { display: block; color: var(--z-color-warn); }
 .tu-page .an-table .num { text-align:right; }
 .tu-page .an-read { margin-top:16px; }
 .tu-page details summary { cursor:pointer; padding:8px 0; }

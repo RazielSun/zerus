@@ -98,9 +98,13 @@ the selected catalogs without launching quota checks.
 **Activity**, **Reliability** and **Voice** use the same computer selector
 and daily UTC reports. The date popup supports 7, 30 and 90 days or a custom
 range. The provider selector narrows the daily rows. The headline totals
-remain scoped to the computers and dates. Open Coverage for gaps, sample
-counts and last-known results. Use the document icon to review the aggregate
-diagnostic export before saving.
+remain scoped to the computers and dates. Select a daily row for grouped
+metrics and sampled durations. Voice shows one card per processing computer
+with requests, timing and any reported errors. Cards omit missing counters
+and retain reported zeros. Open **Coverage** (**Agent coverage** on Voice)
+for gaps, sample counts and last-known agent results. The voice and agent
+reads can have different freshness. Use the document icon to review the
+aggregate diagnostic export before saving.
 
 Analytics centers the report at 1,200 px by default and fits narrower windows.
 Drag either edge to resize it, or double-click the edge to reset it.

@@ -387,6 +387,13 @@ function TokenUsage(props:TokenProps) {
   const result = () => response();
   const totalCount = () => result()?.total.total || 0;
   const measured = () => result()?.total.parts.some((v) => v != null);
+  const notice = () => {
+    if (error()) return tr("Token usage unavailable. Check hgs and refresh.");
+    if (!meta()) return;
+    if (overflow()) return tr("Too many groups. Select a shorter period or one computer.");
+    if (problem()) return tr("Some computers are unavailable. Check coverage.");
+    if (!meta()?.enabled) return remote() ? tr("Detailed collection is off.") : tr("Detailed collection is off on this machine.");
+  };
   const full = () => result()?.full;
   const inputs = () => [0, 2, 3].reduce((n, i) => n + (full()?.parts[i] ?? 0), 0);
   const peak = createMemo(() => {
@@ -552,12 +559,12 @@ function TokenUsage(props:TokenProps) {
           </Show>
         </div>
         <div class="tu-inline">
-          <button class="btn tu-coverage" onClick={(e) => open("info", e.currentTarget)}>
+          <button class="btn tu-coverage" title={notice()} onClick={(e) => open("info", e.currentTarget)}>
             <Icon name="info" size={14} />
             {tr("Partial data")}
           </button>
           <button class="icon-btn" title={tr("Refresh")} aria-label={tr("Refresh")} disabled={busy()} onClick={refresh}>
-            <Icon name="refresh-cw" size={16} />
+            <span class="an-refresh" classList={{ "su-spin": busy() }}><Icon name="refresh-cw" size={16} /></span>
           </button>
           <button
             class="icon-btn"
@@ -569,21 +576,7 @@ function TokenUsage(props:TokenProps) {
           </button>
         </div>
       </div>
-      <Show when={error() || (!busy() && (problem() || !meta()?.enabled))}>
-        <div class="tu-notice">
-          <span>
-            {error()
-              ? tr("Token usage unavailable. Check hgs and refresh.")
-              : overflow() ? tr("Too many groups. Select a shorter period or one computer.")
-              : problem() ? tr("Some computers are unavailable. Check coverage.")
-              : remote() ? tr("Detailed collection is off.") : tr("Detailed collection is off on this machine.")}
-          </span>
-          <Show when={!remote()} fallback={<button class="btn" onClick={(e)=>open("info",e.currentTarget)}>{tr("Coverage")}</button>}>
-            <button class="btn" onClick={() => openSettings("files")}>{tr("Storage")}</button>
-          </Show>
-        </div>
-      </Show>
-      <section class="tu-box" aria-busy={busy()}>
+      <section class="tu-box" classList={{ "tu-initial": busy() && !result() }} aria-busy={busy()}>
         <div class="tu-kpis">
           <Metric label={tr("Recorded tokens")} value={number(measured() ? totalCount() : null)}>
             {q().filters.component?.length
@@ -606,7 +599,7 @@ function TokenUsage(props:TokenProps) {
             label={q().focus >= 0 ? tr("Selected hour") : hourly() ? tr("Peak hour") : tr("Peak day")}
             value={totalCount() || q().focus >= 0 ? when(peak()) : "—"}
           >
-            <Show when={result()?.bins[peak()]}>
+            <Show when={measured() && result()?.bins[peak()]}>
               {(bin) => (
                 <button onClick={() => focus(peak())}>
                   {q().focus >= 0 ? tr("Clear hour") : number(total(bin()))}
@@ -630,6 +623,16 @@ function TokenUsage(props:TokenProps) {
               </div>
             </div>
             <div class="tu-plot">
+              <Show when={notice() && !meta()?.entries}>
+                <div class="tu-notice" role="status">
+                  <span>{notice()}</span>
+                  <Show when={remote() || problem()} fallback={
+                    <button class="btn" onClick={() => openSettings("files")}>{tr("Storage")}</button>
+                  }>
+                    <button class="btn" onClick={(e) => open("info", e.currentTarget)}>{tr("Coverage")}</button>
+                  </Show>
+                </div>
+              </Show>
               <For each={[0, 25, 50, 75, 100]}>
                 {(p) => (
                   <div class="tu-grid" style={{ bottom: p + "%" }}>
@@ -864,8 +867,9 @@ function TokenUsage(props:TokenProps) {
           </table>
         </div>
         <Show when={!result()?.groupCount}>
-          <div class="tu-empty">{busy() ? tr("Loading…") : q().search ? tr("No matches") :
-            meta()?.enabled && meta()?.entries === 0 ? tr("Waiting for token usage") : tr("No observations")}</div>
+          <div class="tu-empty"><Show when={!busy() || result()} fallback={<span class="an-skeleton" aria-hidden="true" />}>
+            {q().search ? tr("No matches") : meta()?.enabled && meta()?.entries === 0 ? tr("Waiting for token usage") : tr("No observations")}
+          </Show></div>
         </Show>
       </section>
       <Show when={panel() === "dates"}>
@@ -879,6 +883,7 @@ function TokenUsage(props:TokenProps) {
               <Icon name="x" size={14} />
             </button>
           </div>
+          <Show when={notice()}>{message => <span class="an-warn">{message()}</span>}</Show>
           <div class="tu-sources">
             <For each={meta()?.sources}>{s=><div class="tu-line">
               <MachineLabel alias={s.host} />

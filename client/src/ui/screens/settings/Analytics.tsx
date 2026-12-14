@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
+import { batch, For, Show, createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { inTauri } from "../../../bridge";
@@ -7,23 +7,12 @@ import { UsageStorage, PolicyNumber, validNumber } from "./UsageStorage";
 import { AgentTile } from "../../sessions/SessionCard";
 import { agentKind } from "../../../store/catalog";
 import { MachineLabel } from "../../components/MachineLabel";
-import { providers } from "../../usage/report";
+import { Coverage, DayDetail, machineName, providerName, VoiceCards } from "../../usage/AnalyticsCards";
+import { Pager } from "../../usage/Pager";
 import { Icon } from "../../lib/icons";
-import { Actions, Check, Group, Lines, Row, Select, Status, Table } from "./ui";
+import { Actions, Check, Group, Row, Select, Status, Table } from "./ui";
 import { tr, trNoop } from "../../../i18n";
-import {
-  PROVIDERS,
-  coverageText,
-  defaultRange,
-  detailText,
-  displayRoute,
-  measure,
-  overviewText,
-  pageText,
-  voiceText,
-  type Report,
-  type Row as Bucket,
-} from "./analytics-text";
+import { PROVIDERS, defaultRange, measure, type Report, type Row as Bucket } from "./analytics-text";
 
 // A single core controller owns daily reads, policy epochs and confirmations.
 // Only Storage requests changes. Reports can include configured SSH routes.
@@ -53,7 +42,10 @@ interface Rows {
 const AGE_MS = 60_000;
 const key = (r: Bucket) => `${r.date}|${r.route}|${r.provider}|${r.producer}`;
 
-export function AnalyticsSection(props: { tab?: "tokens" | "activity" | "reliability" | "voice"; selection?: string }) {
+export function AnalyticsSection(props: {
+  tab?: "tokens" | "activity" | "reliability" | "voice";
+  selection?: string;
+}) {
   const storage = !props.tab;
   const selection = () => props.selection ?? "";
   const range = defaultRange(Date.now());
@@ -61,7 +53,6 @@ export function AnalyticsSection(props: { tab?: "tokens" | "activity" | "reliabi
   const [from, setFrom] = createSignal(range.from);
   const [through, setThrough] = createSignal(range.through);
   const [provider, setProvider] = createSignal("");
-  const [offset, setOffset] = createSignal(0);
   const [rows, setRows] = createSignal<Rows | undefined>();
   const [selected, setSelected] = createSignal<string | undefined>();
   const [enabled, setEnabled] = createSignal(false);
@@ -72,51 +63,85 @@ export function AnalyticsSection(props: { tab?: "tokens" | "activity" | "reliabi
   let localReads = 0;
   const [policyEpoch, setPolicyEpoch] = createSignal("loading");
 
-  let seq = 0,
+  // A refresh first invalidates every route in the native controller. Keep the
+  // last complete drawing for this exact query until its replacement arrives.
+  const [settled, setSettled] = createSignal<Report>();
+  const [requested, setRequested] = createSignal(false);
+  const [paging, setPaging] = createSignal(false);
+  let offset = 0,
+    viewSeq = 0,
+    rowSeq = 0,
+    ready = false,
     gone = false,
     queued = false;
   const current = (v: View) => v.selection === selection() && v.from === from() && v.through === through();
   const readRows = () => {
-    const serial = ++seq;
-    if (storage || !report()) return;
-    invoke<Rows>("analytics_rows", { provider: provider(), offset: offset() }).then(
+    const serial = ++rowSeq;
+    if (storage || !settled() || working()) return;
+    setPaging(true);
+    invoke<Rows>("analytics_rows", { provider: provider(), offset }).then(
       (page) => {
-        if (gone || serial !== seq) return;
-        setRows(page);
-        if (page.offset !== offset()) setOffset(page.offset);
-        // Qt clears the detail whenever it draws the rows.
-        setSelected(undefined);
+        if (gone || serial !== rowSeq) return;
+        batch(() => {
+          setPaging(false);
+          setRows(page);
+          offset = page.offset;
+          if (!page.rows.some((r) => key(r) === selected())) setSelected(undefined);
+        });
       },
       (error) => {
-        if (serial === seq) setFailure(String(error));
+        if (!gone && serial === rowSeq) {
+          setPaging(false);
+          setRows(undefined);
+          setFailure(String(error));
+        }
       },
     );
   };
-  const failed = (error: unknown) => setFailure(String(error));
+  const failed = (error: unknown) => {
+    setFailure(String(error));
+    setRequested(false);
+  };
   const apply = (next: View) => {
     if (gone) return;
     setFailure(undefined);
     setView(next);
+    setRequested(false);
     if (queued && !next.busy && !next.mutating) {
       queued = false;
       refresh();
       return;
     }
-    if (!current(next)) {
-      setRows(undefined);
-      ++seq;
-      return;
-    }
-    if (next.local && next.local.reads !== localReads) {
+    if (current(next) && next.local && next.local.reads !== localReads) {
       localReads = next.local.reads;
       setPolicyEpoch(next.local.epoch);
       setEnabled(next.local.enabled);
       setRetention(String(next.local.retention_days));
     }
+    if (storage || next.busy || next.mutating) return;
+    const report = current(next) ? next.report : null;
+    if (!report || report.from !== from() || report.through !== through()) {
+      setPaging(false);
+      setSettled(undefined);
+      setRows(undefined);
+      ++rowSeq;
+      return;
+    }
+    setSettled(report);
     readRows();
   };
-  const fetchView = () => {
-    void invoke<View>("analytics_view").then(apply, failed);
+  const fetchView = (command = "analytics_view", args?: Record<string, unknown>) => {
+    const serial = ++viewSeq;
+    void invoke<View>(command, args).then(
+      (next) => {
+        if (gone || serial !== viewSeq) return;
+        if (!storage && !current(next) && next.busy) queued = true;
+        batch(() => apply(next));
+      },
+      (error) => {
+        if (!gone && serial === viewSeq) failed(error);
+      },
+    );
   };
   // The clicks that may open a question, still on their way.
   let changing: Promise<unknown> = Promise.resolve();
@@ -125,51 +150,57 @@ export function AnalyticsSection(props: { tab?: "tokens" | "activity" | "reliabi
     return call;
   };
   const refresh = () => {
-    if (gone || !inTauri()) return;
-    if (view()?.busy || view()?.mutating) {
+    if (gone || !ready) return;
+    if (requested() || view()?.busy || view()?.mutating) {
       queued = true;
       return;
     }
     queued = false;
+    ++rowSeq;
+    setPaging(false);
+    setRequested(true);
+    setFailure(undefined);
+    fetchView("analytics_refresh", { selection: selection(), from: from(), through: through() });
+  };
+  const reset = () => {
+    ++rowSeq;
     setRows(undefined);
-    ++seq;
-    setOffset(0);
-    void invoke<View>("analytics_refresh", { selection: selection(), from: from(), through: through() }).then(
-      (next) => {
-        if (!current(next) && next.busy) queued = true;
-        apply(next);
-      },
-      failed,
-    );
+    setSettled(undefined);
+    setSelected(undefined);
+    offset = 0;
+    refresh();
   };
 
   onMount(() => {
     if (!inTauri()) return;
     let stop: (() => void) | undefined;
-    // Once listening, the view is read again: an answer that came before
-    // would otherwise wait for the next one.
+    // Subscribe before starting the read, including when a tab is reopened
+    // while the same controller is already reading another selection.
+    const start = () => {
+      if (gone) return;
+      ready = true;
+      if (storage) {
+        void invoke<View>("analytics_configure_answer", { confirm: false })
+          .then(() => invoke<View>("analytics_purge", { confirm: false }))
+          .then(refresh, refresh);
+      } else refresh();
+    };
     listen<{ refresh: boolean }>("analytics-changed", (e) => {
       // The last rendered view can still be mutating. Read the completion
       // before deciding whether a new summary can start.
       if (e.payload.refresh) queued = true;
       fetchView();
-    }).then(
-      (off) => {
-        if (gone) off();
-        else {
-          stop = off;
-          fetchView();
-        }
-      },
-      () => {},
-    );
-    if (storage) {
-      void invoke<View>("analytics_configure_answer", { confirm: false })
-        .then(() => invoke<View>("analytics_purge", { confirm: false }))
-        .then(refresh, refresh);
-    } else refresh();
+    }).then((off) => {
+      if (gone) off();
+      else {
+        stop = off;
+        start();
+      }
+    }, start);
     const timer = setInterval(() => {
-      if (!view()?.busy) void invoke<View>("analytics_age").then(apply, failed);
+      if (requested()) return;
+      if (view()?.busy || view()?.mutating) fetchView();
+      else fetchView("analytics_age");
     }, AGE_MS);
     onCleanup(() => {
       gone = true;
@@ -189,20 +220,15 @@ export function AnalyticsSection(props: { tab?: "tokens" | "activity" | "reliabi
           .catch(() => {});
     });
   });
-  createEffect(
-    on(
-      [provider, offset],
-      () => {
-        if (inTauri() && view()?.report) readRows();
-      },
-      { defer: true },
-    ),
-  );
+  const move = (at: number) => {
+    offset = at;
+    setRows(undefined);
+    setSelected(undefined);
+    readRows();
+  };
 
-  createEffect(on(selection, () => refresh(), { defer: true }));
-  const report = () => (view() && current(view()!) ? (view()?.report ?? undefined) : undefined);
+  createEffect(on(selection, reset, { defer: true }));
   const detail = () => rows()?.rows.find((r) => key(r) === selected());
-  const page = () => rows() ?? { rows: [], offset: 0, total: 0 };
   const metrics = () =>
     props.tab === "reliability"
       ? [
@@ -217,15 +243,6 @@ export function AnalyticsSection(props: { tab?: "tokens" | "activity" | "reliabi
           ["approval_wait_ms", trNoop("Approval wait")],
           ["input_wait_ms", trNoop("Input wait")],
         ];
-  const voice = [
-    ["submitted", trNoop("Submitted")],
-    ["completed", trNoop("Completed")],
-    ["failed", trNoop("Failed")],
-    ["audio_ms", trNoop("Accepted audio")],
-    ["queue_ms", trNoop("Total queue time")],
-    ["processing_ms", trNoop("Total processing time")],
-  ];
-  const providerName = (id: string) => providers[id] || tr("Other");
   // Checked at the click (Qt's fresh(m_local)) and pinned to the epoch of
   // this computer's read; a shorter retention is asked first
   // (shorten_pending), and the status says why a click does nothing.
@@ -247,8 +264,11 @@ export function AnalyticsSection(props: { tab?: "tokens" | "activity" | "reliabi
       if (text) setReview(text);
     }, failed);
   };
-  const metric = (totals: Record<string, number>, key:string) => key in totals ? measure(totals,key) : "—";
-  const working = () => !!view()?.busy || !!view()?.mutating;
+  const metric = (totals: Record<string, number>, key: string) => (key in totals ? measure(totals, key) : "—");
+  const working = () =>
+    requested() || !!view()?.busy || !!view()?.mutating || (!storage && inTauri() && !view() && !failure());
+  const loading = () => !settled() && working();
+  const loadingRows = () => !rows() && (working() || paging());
 
   return (
     <>
@@ -258,7 +278,7 @@ export function AnalyticsSection(props: { tab?: "tokens" | "activity" | "reliabi
             {props.tab === "activity"
               ? tr("Daily agent work")
               : props.tab === "voice"
-                ? tr("Voice on processing computers")
+                ? tr("Voice processing")
                 : tr("Reliability")}
           </h3>
           <div class="tu-inline tu-period">
@@ -266,18 +286,22 @@ export function AnalyticsSection(props: { tab?: "tokens" | "activity" | "reliabi
               from={from()}
               through={through()}
               apply={(a, b) => {
-                setFrom(a);
-                setThrough(b);
-                refresh();
+                batch(() => {
+                  setFrom(a);
+                  setThrough(b);
+                  reset();
+                });
               }}
             />
             <button type="button" class="icon-btn" disabled={working()} onClick={refresh} aria-label={tr("Refresh")}>
-              <Icon name="refresh-cw" size={16} />
+              <span class="an-refresh" classList={{ "su-spin": working() }}>
+                <Icon name="refresh-cw" size={16} />
+              </span>
             </button>
             <button
               type="button"
               class="icon-btn"
-              disabled={!view()?.can_export || !report()}
+              disabled={working() || !view()?.can_export || !settled()}
               onClick={openReview}
               title={tr("Review aggregate diagnostics…")}
               aria-label={tr("Review aggregate diagnostics…")}
@@ -286,187 +310,116 @@ export function AnalyticsSection(props: { tab?: "tokens" | "activity" | "reliabi
             </button>
           </div>
         </div>
-        <Show when={failure() || working() || !report()}>
-          <Status kind={failure() ? "error" : "muted"}>
-            {failure() || (working() ? tr("Reading…") : tr("No current read available."))}
-          </Status>
-        </Show>
-        <Show when={report()}>
-          {(r) => (
-            <>
-              <Show
-                when={props.tab !== "voice"}
-                fallback={
-                  <Group>
-                    <Table
-                      class="an-table"
-                      label={trNoop("Voice")}
-                      rows={r().voice}
-                      rowKey={(v) => v.route}
-                      empty={tr("No observations")}
-                      columns={[
-                        {
-                          key: "machine",
-                          label: trNoop("Computer"),
-                          render: (v) => (
-                            <>
-                              <MachineLabel alias={displayRoute(v.route)} />
-                              {v.read && !v.read.current ? tr(" (last known)") : ""}
-                            </>
-                          ),
-                        },
-                        ...voice.map(([key, label]) => ({
-                          key,
-                          label,
-                          class: "num",
-                          render: (v: Report["voice"][number]) => (v.read ? metric(v.read.totals.counters, key) : "—"),
-                        })),
-                      ]}
-                    />
-                    <For each={r().voice}>
-                      {(v) => (
-                        <details>
-                          <summary>
-                            <MachineLabel alias={displayRoute(v.route)} />
-                          </summary>
-                          <Lines text={voiceText(v)} />
-                        </details>
-                      )}
-                    </For>
-                  </Group>
-                }
-              >
-                <div class="tu-box">
-                  <div class="tu-kpis">
-                    <For each={metrics()}>
-                      {([k, label]) => (
-                        <div class="tu-metric">
-                          <span>{tr(label)}</span>
-                          <b>{metric(r().totals, k)}</b>
-                        </div>
-                      )}
-                    </For>
+        <Show when={failure()}>{(error) => <Status kind="error">{error()}</Status>}</Show>
+        <Show
+          when={settled() || loading()}
+          fallback={
+            <Show when={!failure()}>
+              <div class="an-card an-blank">{tr("No current read available.")}</div>
+            </Show>
+          }
+        >
+          <div class="an-report" aria-busy={working() || paging()}>
+            <Show when={props.tab !== "voice"} fallback={<VoiceCards report={settled()} />}>
+              <div class="tu-box">
+                <div class="tu-kpis">
+                  <For each={metrics()}>
+                    {([k, label]) => (
+                      <div class="tu-metric">
+                        <span>{tr(label)}</span>
+                        <b title={settled() ? measure(settled()!.totals, k) : undefined}>
+                          <Show when={settled()} fallback={<span class="an-skeleton" aria-hidden="true" />}>
+                            {metric(settled()!.totals, k)}
+                          </Show>
+                        </b>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </div>
+              <section class="tu-box an-buckets">
+                <div class="tu-line an-tools">
+                  <h3>{tr("By provider")}</h3>
+                  <Select
+                    value={provider()}
+                    label={trNoop("Provider")}
+                    onChange={(v) => {
+                      setProvider(v);
+                      move(0);
+                    }}
+                    options={[
+                      { value: "", label: tr("All providers") },
+                      ...PROVIDERS.map((p) => ({ value: p, label: providerName(p) })),
+                    ]}
+                  />
+                  <div classList={{ "an-pending": !rows() }}>
+                    <Pager count={rows()?.total ?? 0} at={rows()?.offset ?? 0} size={50} move={move} />
                   </div>
                 </div>
-                <Group
-                  title={trNoop("By provider")}
-                  aside={
-                    <Select
-                      value={provider()}
-                      label={trNoop("Provider")}
-                      onChange={(v) => {
-                        setProvider(v);
-                        setOffset(0);
-                      }}
-                      options={[
-                        { value: "", label: tr("All providers") },
-                        ...PROVIDERS.map((p) => ({ value: p, label: providerName(p) })),
-                      ]}
-                    />
-                  }
-                >
-                  <div class="an-split">
-                    <Table
-                      class="an-table"
-                      label={trNoop("Daily agent work")}
-                      rows={page().rows}
-                      rowKey={key}
-                      selected={selected()}
-                      onSelect={setSelected}
-                      empty={
-                        <span class="muted">{view()?.busy ? tr("Reading…") : tr("No current read available.")}</span>
-                      }
-                      columns={[
-                        { key: "day", label: trNoop("UTC day"), class: "tabular", render: (r) => r.date },
-                        {
-                          key: "computer",
-                          label: trNoop("Computer"),
-                          render: (r) => (
-                            <>
-                              <MachineLabel alias={displayRoute(r.route)} />
-                              {r.current ? "" : tr(" (last known)")}
-                            </>
-                          ),
-                        },
-                        {
-                          key: "provider",
-                          label: trNoop("Provider"),
-                          render: (r) => (
-                            <span class="tu-inline">
-                              <Show when={r.provider !== "other"}>
-                                <AgentTile agent={agentKind(r.provider)} size={18} />
-                              </Show>
-                              {providerName(r.provider)}
-                            </span>
-                          ),
-                        },
-                        { key: "producer", label: trNoop("Producer"), render: (r) => r.producer },
-                        ...metrics().map(([key, label]) => ({
-                          key,
-                          label,
-                          class: "num",
-                          render: (r: Bucket) => metric(r.counters, key),
-                        })),
-                      ]}
-                    />
-                    <Show when={detail()}>
-                      {(r) => (
-                        <aside class="an-detail">
-                          <Lines text={detailText(r())} />
-                        </aside>
-                      )}
-                    </Show>
-                  </div>
-                  <Actions>
-                    <button
-                      type="button"
-                      class="btn small"
-                      disabled={page().offset === 0}
-                      onClick={() => setOffset(Math.max(0, page().offset - 50))}
-                    >
-                      <Icon name="chevron-left" size={12} />
-                      {tr("Previous")}
-                    </button>
-                    <button
-                      type="button"
-                      class="btn small"
-                      disabled={page().offset + page().rows.length >= page().total}
-                      onClick={() => setOffset(page().offset + 50)}
-                    >
-                      {tr("Next")}
-                      <Icon name="chevron-right" size={12} />
-                    </button>
-                    <span class="muted tabular">{pageText(page().offset, page().rows.length, page().total)}</span>
-                  </Actions>
-                </Group>
-              </Show>
-              <details class="an-read">
-                <summary>
-                  {tr("Coverage")}{" "}
-                  <span class="tu-count">
-                    {r().present}/{r().routes}
-                  </span>
-                </summary>
-                <Lines class="an-overview" text={overviewText(r())} />
-                <div class="an-coverage">
-                  <Show when={r().peer_limit}>
-                    <Lines
-                      class="an-cov"
-                      text={tr(
-                        "This view includes at most 32 configured computers. Additional configured routes are omitted.",
-                      )}
-                    />
+                <div class="an-split">
+                  <Table
+                    class="an-table"
+                    label={props.tab === "reliability" ? trNoop("Reliability") : trNoop("Daily agent work")}
+                    rows={rows()?.rows ?? []}
+                    rowKey={key}
+                    selected={selected()}
+                    onSelect={setSelected}
+                    empty={
+                      <Show when={loadingRows()} fallback={<span class="muted">{tr("No observations")}</span>}>
+                        <span class="an-skeleton" aria-hidden="true" />
+                      </Show>
+                    }
+                    columns={[
+                      { key: "day", label: trNoop("UTC day"), class: "tabular", render: (r) => r.date },
+                      {
+                        key: "computer",
+                        label: trNoop("Computer"),
+                        render: (r) => (
+                          <span title={machineName(r.route)}>
+                            <MachineLabel alias={machineName(r.route)} />
+                            <Show when={!r.current}>
+                              <small>{tr(" (last known)")}</small>
+                            </Show>
+                          </span>
+                        ),
+                      },
+                      {
+                        key: "provider",
+                        label: trNoop("Provider"),
+                        render: (r) => (
+                          <span class="tu-inline">
+                            <Show when={r.provider !== "other"}>
+                              <AgentTile agent={agentKind(r.provider)} size={18} />
+                            </Show>
+                            {providerName(r.provider)}
+                          </span>
+                        ),
+                      },
+                      { key: "producer", label: trNoop("Producer"), render: (r) => r.producer },
+                      ...metrics().map(([key, label]) => ({
+                        key,
+                        label,
+                        class: "num",
+                        render: (r: Bucket) => (
+                          <span title={measure(r.counters, key)}>{metric(r.counters, key)}</span>
+                        ),
+                      })),
+                    ]}
+                  />
+                  <Show when={detail()}>
+                    {(r) => (
+                      <DayDetail
+                        row={r()}
+                        reliability={props.tab === "reliability"}
+                        close={() => setSelected(undefined)}
+                      />
+                    )}
                   </Show>
-                  <For each={r().missing}>
-                    {(m) => <Lines class="an-cov stale" text={displayRoute(m.route) + " " + m.error} />}
-                  </For>
-                  <For each={r().computers}>
-                    {(c) => <Lines class={c.current ? "an-cov" : "an-cov stale"} text={coverageText(c)} />}
-                  </For>
                 </div>
-              </details>
-            </>
-          )}
+              </section>
+            </Show>
+            <Show when={settled()}>{(r) => <Coverage report={r()} voice={props.tab === "voice"} />}</Show>
+          </div>
         </Show>
       </Show>
       <Show when={storage}>

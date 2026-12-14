@@ -34,7 +34,12 @@ it("keeps the opener or active tab focused, shows counts, and stages only explic
   };
   const escape = () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
   try {
+    const card = root.querySelector(".tu-initial");
+    expect(card?.getAttribute("aria-busy")).toBe("true");
+    expect(root.textContent).not.toContain("Loading…");
     await vi.waitFor(() => expect(root.querySelectorAll(".tu-bar").length).toBe(24));
+    expect(root.querySelector(".tu-box")).toBe(card);
+    expect(card?.classList.contains("tu-initial")).toBe(false);
     expect(root.querySelector("h2")?.textContent).toBe("Analytics");
     expect(button(".tu-heading [aria-label=Back]").disabled).toBe(true);
     expect(button(".tu-accounts").textContent).toBe("All accounts");
