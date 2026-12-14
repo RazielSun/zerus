@@ -13,7 +13,7 @@ import { Pager } from "../usage/Pager";
 import { OverviewDialog } from "./OverviewDialog";
 import { LimitFilters } from "./OverviewLimitFilters";
 import { emptySelection, filterLimits, limitRow, orderedLimits, sortKeys, type LimitRow, type Sort } from "./overview-limits";
-import { meterValue, movingRows } from "./overview-motion";
+import { movingRows } from "./overview-motion";
 import { accountsNote } from "./overview-ui";
 
 const pageSize = 12;
@@ -59,15 +59,14 @@ function Order(p: { model: Model; reset?: () => void }) {
 }
 
 function WindowValue(p: { w?: UsageWindow; available: boolean; stamp: string }) {
-  const reading = () => p.w && p.available && current(p.w) ? pace(p.w) : undefined;
-  const value = meterValue(() => reading()?.used);
+  const reading = createMemo(() => p.w && p.available && current(p.w) ? pace(p.w) : undefined);
   const tip = steadyTitle(() => p.w ? [windowText(p.w, true, 0), p.stamp].filter(Boolean).join("\n") : undefined);
   return <span class="ov-value" data-tone={reading()?.tone} title={tip.title()} onPointerEnter={tip.enter} onPointerLeave={tip.leave}>
     <Show when={p.available && p.w} fallback="—">{w => <>
       <span class="sr-only">{windowText(w(), true, 0)}</span>
-      <span aria-hidden="true">{value() != null ? Math.round(value()!) + "%" : tr("Refresh")}</span>
+      <span aria-hidden="true">{reading() ? Math.round(reading()!.used) + "%" : tr("Refresh")}</span>
       <span class="ov-rails" aria-hidden="true">
-        <span><i style={{ transform: `scaleX(${(value() ?? 0) / 100})` }} /></span>
+        <span><Show when={reading()}>{r => <i style={{ transform: `scaleX(${r().used / 100})` }} />}</Show></span>
         <Show when={reading()?.known}><span><i style={{ transform: `scaleX(${reading()!.elapsed})` }} /></span></Show>
       </span>
     </>}</Show>

@@ -3,7 +3,6 @@ import { tr } from "../../i18n";
 import { refreshDashboard, refreshingDashboard, useDashboardFeed } from "../../store/dashboard";
 import { shortcutTooltip } from "../../store/shortcuts";
 import { steadyTitle } from "../lib/steady-title";
-import { meterValue } from "./overview-motion";
 import { useNow } from "../../store/latest";
 import { Icon } from "../lib/icons";
 import { MachineTile } from "../components/MachineTile";
@@ -35,14 +34,13 @@ function sessions(filter: StateFilter, machine?: string) {
 }
 
 function MachineMeter(p: { figure: Figure & { label: string }; stamp: string; stale: boolean }) {
-  const value = meterValue(() => p.figure.percent);
   const title = steadyTitle(() => [p.figure.detail, p.figure.tip,
     p.figure.percent === undefined ? "" : loadTip(p.figure.percent, !p.stale), p.stamp].filter(Boolean).join("\n"));
   return <span class="ov-metric" data-level={level(p.figure.percent, !p.stale)}
     title={title.title()} onPointerEnter={title.enter} onPointerLeave={title.leave}>
-    {p.figure.label}<b class="tabular ell">{value() == null ? p.figure.value : Math.round(value()!) + "%"}</b>
-    <Show when={value() != null}>
-      <span class="ov-track"><i style={{ transform: `scaleX(${Math.max(0, Math.min(1, value()! / 100))})` }} /></span>
+    {p.figure.label}<b class="tabular ell">{p.figure.value}</b>
+    <Show when={p.figure.percent != null}>
+      <span class="ov-track"><i style={{ transform: `scaleX(${Math.max(0, Math.min(1, p.figure.percent! / 100))})` }} /></span>
     </Show>
   </span>;
 }
@@ -130,7 +128,6 @@ export function OverviewScreen() {
             data-tip={shortcutTooltip(tr("Refresh machines, sessions and account limits"), "view.refresh")}
             disabled={refreshingDashboard()} aria-busy={refreshingDashboard()} onClick={() => void refreshDashboard()}>
             <Icon name="refresh-cw" size={16} class={refreshingDashboard() ? "su-spin" : undefined} />
-            <span>{tr("Refresh")}</span>
           </button>
           <div class="ov-machines">
             <Show when={ov.cards().length}>

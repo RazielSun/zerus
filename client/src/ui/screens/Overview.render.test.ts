@@ -157,12 +157,30 @@ it("keeps a machine card in place across stale readings, recovery and a dashboar
   sample(12);
   expect(card.querySelector(".ov-late")?.textContent).toBe("Stale");
   expect(meter.dataset.level).toBe("unknown");
-  host.querySelector<HTMLButtonElement>('.ov-top [aria-label="Refresh dashboard"]')!.click();
+  const button = host.querySelector<HTMLButtonElement>('.ov-top [aria-label="Refresh dashboard"]')!;
+  expect(button.textContent?.trim()).toBe("");
+  expect(button.querySelector("svg")).not.toBeNull();
+  expect(button.dataset.tip).toContain("Refresh machines, sessions and account limits");
+  button.click();
   expect(refresh).toHaveBeenCalledOnce();
   sample(0);
   expect(host.querySelector(".ov-mcard")).toBe(card);
   expect(card.querySelector(".ov-late")).toBeNull();
   expect(meter.dataset.level).toBe("normal");
+});
+
+it("shows new percentages synchronously and keeps the same bar for the CSS transition", () => {
+  const host = mount([]);
+  const metric = host.querySelector(".ov-metric")!;
+  const bar = metric.querySelector<HTMLElement>(".ov-track i")!;
+  expect(metric.querySelector("b")?.textContent).toBe("12%");
+  applyBatch({ ...emptyBatch(), machines: [{ computer: "", machine: machineMeta("workstation", { cpu_percent: 91 }) }] });
+  expect(metric.querySelector("b")?.textContent).toBe("91%");
+  expect(metric.querySelector(".ov-track i")).toBe(bar);
+  expect(bar.style.transform).toBe("scaleX(0.91)");
+  applyBatch({ ...emptyBatch(), machines: [{ computer: "", machine: machineMeta("workstation", { cpu_percent: null }) }] });
+  expect(metric.querySelector("b")?.textContent).toBe("—");
+  expect(metric.querySelector(".ov-track")).toBeNull();
 });
 
 it("bounds all three previews and pages through machines without moving the session list", () => {
