@@ -2015,15 +2015,19 @@ fn terminal_gate_with_capture(
     };
     let state = terminal.input_state(&claim)?;
     if empty {
-        // Kimi replaces its progress screen with the session while the launch
-        // prompt waits, so its decision frame must be one read (zerus-vg4mm).
-        let (state, screen) = if string(record, "agent") == "kimi" {
-            stable_frame(terminal, &claim, state, capture)?
-        } else {
-            let screen = capture(pane)?;
-            (state, String::from_utf8_lossy(&screen).into_owned())
+        // A Kimi progress screen can turn into a live session. Claude and
+        // Codex move their composer while redrawing status rows, even at idle.
+        let (state, screen, settled) = match claim.agent {
+            "kimi" | "codex" | "claude" => settled_frame(terminal, &claim, state, capture)?,
+            _ => {
+                let screen = capture(pane)?;
+                (state, String::from_utf8_lossy(&screen).into_owned(), true)
+            }
         };
         let screen = screen.as_str();
+        if !settled && claim.agent == "kimi" {
+            return Err("the terminal redrew while its prompt was read; nothing was submitted".into());
+        }
         let cursor_y: usize = state
             .cursor_y
             .parse()
@@ -2032,6 +2036,14 @@ fn terminal_gate_with_capture(
             .cursor_x
             .parse()
             .map_err(|_| "invalid terminal cursor")?;
+        // Queue and settings preflights also rely on an empty composer.
+        // Never interpret a torn frame, even when this check will not type.
+        if !settled {
+            if sending {
+                diagnostic::save(record, screen, cursor_x, cursor_y, false);
+            }
+            return Err(Gate::Waiting { reason: REDRAWING.into(), dialog: None });
+        }
         let mut empty_composer = composer_empty_for_model(
             string(record, "agent"), screen, cursor_x, cursor_y, codex_footer_model(record),
         );
@@ -2042,16 +2054,10 @@ fn terminal_gate_with_capture(
                 codex_wrapped_empty(record, screen, cursor_x, cursor_y, columns)
             });
         }
-        // A native redraw may move the composer between cursor and screen
-        // reads. Never type using coordinates from a different frame.
-        let stable = if sending && matches!(string(record, "agent"), "codex" | "claude") {
-            let after = terminal.input_state(&claim)?;
-            state.cursor_x == after.cursor_x && state.cursor_y == after.cursor_y
-        } else { true };
-        if !stable || !empty_composer {
+        if !empty_composer {
             if sending {
-                diagnostic::save(record, screen, cursor_x, cursor_y, stable);
-                if stable && string(record, "agent") == "claude"
+                diagnostic::save(record, screen, cursor_x, cursor_y, true);
+                if string(record, "agent") == "claude"
                     && matches!(composer::read(record, screen, cursor_x, cursor_y), composer::Composer::Text(_))
                     && screen.lines().nth(cursor_y).is_some_and(|row| {
                         !styled_cells(row, &mut TerminalStyle::default()).iter().any(|(_, style)| style.dim)
@@ -2106,35 +2112,31 @@ fn terminal_gate_with_capture(
     Ok(())
 }
 
-/// One decision frame for Kimi: its cursor and styled screen from the same
-/// read. The TUI redraws the composer as its progress screen is replaced
-/// (zerus-vg4mm), so the pair is re-read until the cursor stops moving,
-/// bounded: a terminal that keeps moving is refused rather than guessed.
-/// `first` is the cursor read taken before the empty check; each retry takes
-/// only the after-capture read and reuses it as the next attempt's before, so
-/// a stable frame costs one read beyond that first one (zerus-0vjx5).
-fn stable_frame(
+/// Reuse the initial claim check and each post-capture read as the
+/// next cursor sample. The final unsettled screen is for diagnostics only.
+fn settled_frame(
     terminal: &dyn backend::TerminalBackend,
     claim: &backend::InputClaim,
     first: backend::InputState,
     capture: &dyn Fn(&str) -> Result<Vec<u8>>,
-) -> Result<(backend::InputState, String)> {
+) -> Result<(backend::InputState, String, bool)> {
     const ATTEMPTS: usize = 5;
     let mut before = first;
-    for attempt in 0..ATTEMPTS {
+    for attempt in 1..=ATTEMPTS {
         let screen = capture(claim.pane)?;
         let after = terminal.input_state(claim)?;
-        if before.cursor_x == after.cursor_x && before.cursor_y == after.cursor_y {
-            return Ok((before, String::from_utf8_lossy(&screen).into_owned()));
+        let settled = before.cursor_x == after.cursor_x && before.cursor_y == after.cursor_y;
+        if settled || attempt == ATTEMPTS {
+            return Ok((after, String::from_utf8_lossy(&screen).into_owned(), settled));
         }
         before = after;
-        if attempt + 1 < ATTEMPTS {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    Err("the terminal redrew while its prompt was read; nothing was submitted".into())
+    unreachable!("the last attempt returns")
 }
 
+/// The refusal when the agent kept redrawing its screen through every read.
+const REDRAWING: &str = "the terminal kept redrawing while its prompt was read; nothing was submitted";
 pub(crate) const DRAFT: &str = "terminal has a draft, dialog, or unrecognized prompt; open Terminal and return to an empty agent prompt";
 /// The send-block reason while Codex's input holds exactly the follow-ups Stop returned.
 const RETURNED_FOLLOW_UPS: &str =
@@ -4807,26 +4809,22 @@ and then stop"));
         println!("TYPED_GATE_REASON {reason}");
     }
 
-    /// zerus-vg4mm: a Kimi decision read must not pair the cursor of one frame
-    /// with the screen of another. A real draft and a screen that never settles
-    /// are still refused.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[test]
-    fn kimi_decision_frame_is_read_until_the_cursor_settles() {
+    mod decision_frame {
+        use super::*;
         use std::collections::VecDeque;
         use std::sync::Mutex;
         use std::sync::atomic::{AtomicUsize, Ordering};
         struct Frames {
             cursors: Mutex<VecDeque<(&'static str, &'static str)>>,
-            screens: Mutex<VecDeque<&'static str>>,
+            screens: Mutex<VecDeque<String>>,
             reads: AtomicUsize,
             captures: AtomicUsize,
         }
         impl Frames {
-            fn new(cursors: Vec<(&'static str, &'static str)>, screens: Vec<&'static str>) -> Self {
+            fn new(cursors: Vec<(&'static str, &'static str)>, screens: Vec<&str>) -> Self {
                 Self {
                     cursors: Mutex::new(VecDeque::from(cursors)),
-                    screens: Mutex::new(VecDeque::from(screens)),
+                    screens: Mutex::new(screens.into_iter().map(str::to_owned).collect()),
                     reads: AtomicUsize::new(0),
                     captures: AtomicUsize::new(0),
                 }
@@ -4843,38 +4841,76 @@ and then stop"));
             }
             fn capture(&self, _pane: &str, _mode: backend::Capture) -> Result<Vec<u8>> {
                 self.captures.fetch_add(1, Ordering::Relaxed);
-                Ok(self.screens.lock().unwrap().pop_front().expect("extra capture").as_bytes().to_vec())
+                Ok(self.screens.lock().unwrap().pop_front().expect("extra capture").into_bytes())
             }
         }
-        let empty = " ╭────────────╮\n │ >          │\n ╰────────────╯";
-        let draft = " ╭────────────╮\n │ > hello    │\n ╰────────────╯";
-        let record = json!({"name": "kimi/p/initial", "agent": "kimi", "run_id": "run-1", "pane": "%1"});
-        // The progress screen's cursor row (4) then the session's (1): the
-        // first pair is torn, the next agrees, so the launch proceeds.  The
-        // check reads the cursor once before the empty branch (reused as the
-        // first attempt's before) and once after each capture: 3 reads, 2
-        // captures for one retry (zerus-0vjx5).
-        let frames = Frames::new(
-            vec![("5", "4"), ("5", "1"), ("5", "1")],
-            vec![empty, empty],
-        );
-        terminal_check_on(&record, true, false, &frames).unwrap();
-        assert_eq!(frames.counts(), (3, 2), "the first cursor read is reused");
-        // A stable draft still refuses with the draft reason: one cursor read
-        // before and one after the capture.
-        let frames = Frames::new(vec![("5", "1"), ("5", "1")], vec![draft]);
-        assert_eq!(terminal_check_on(&record, true, false, &frames).unwrap_err().to_string(), DRAFT);
-        assert_eq!(frames.counts(), (2, 1));
-        // A screen that never settles is refused after the bounded reads:
-        // one cursor read before and one after each of the five captures.
-        let frames = Frames::new(
-            vec![("5", "1"), ("5", "4"), ("5", "1"), ("5", "4"), ("5", "1"), ("5", "4")],
-            vec![empty; 5],
-        );
-        let refusal = terminal_check_on(&record, true, false, &frames).unwrap_err().to_string();
-        assert!(refusal.contains("redrew"), "{refusal}");
-        assert_eq!(frames.counts(), (6, 5));
+
+        /// zerus-vg4mm: a Kimi decision read must not pair the cursor of one frame
+        /// with the screen of another. A real draft and a screen that never settles
+        /// are still refused.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[test]
+        fn kimi_decision_frame_is_read_until_the_cursor_settles() {
+            let empty = " ╭────────────╮\n │ >          │\n ╰────────────╯";
+            let draft = " ╭────────────╮\n │ > hello    │\n ╰────────────╯";
+            let record = json!({"name": "kimi/p/initial", "agent": "kimi", "run_id": "run-1", "pane": "%1"});
+            // The progress screen's cursor row (4) then the session's (1): the
+            // first pair is torn, the next agrees, so the launch proceeds.  The
+            // check reads the cursor once before the empty branch (reused as the
+            // first attempt's before) and once after each capture: 3 reads, 2
+            // captures for one retry (zerus-0vjx5).
+            let frames = Frames::new(
+                vec![("5", "4"), ("5", "1"), ("5", "1")],
+                vec![empty, empty],
+            );
+            terminal_check_on(&record, true, false, &frames).unwrap();
+            assert_eq!(frames.counts(), (3, 2), "the first cursor read is reused");
+            // A stable draft still refuses with the draft reason: one cursor read
+            // before and one after the capture.
+            let frames = Frames::new(vec![("5", "1"), ("5", "1")], vec![draft]);
+            assert_eq!(terminal_check_on(&record, true, false, &frames).unwrap_err().to_string(), DRAFT);
+            assert_eq!(frames.counts(), (2, 1));
+            // A screen that never settles is refused after the bounded reads:
+            // one cursor read before and one after each of the five captures.
+            let frames = Frames::new(
+                vec![("5", "1"), ("5", "4"), ("5", "1"), ("5", "4"), ("5", "1"), ("5", "4")],
+                vec![empty; 5],
+            );
+            let refusal = terminal_check_on(&record, true, false, &frames).unwrap_err().to_string();
+            assert!(refusal.contains("redrew"), "{refusal}");
+            assert_eq!(frames.counts(), (6, 5));
+        }
+
+        #[test]
+        fn idle_frames_retry_redraws_but_keep_new_drafts_and_require_stable_preflights() {
+            let rule = "─".repeat(40);
+            let claude = format!("done\n\n{rule}\n❯\u{a0}\n{rule}\n  ⏵⏵ bypass permissions on · 3 shells\n");
+            let codex = "done\n\n\n\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m\n\n  GPT-6.1-Sol default · /fixture\n  ? for shortcuts";
+            for (agent, empty, draft) in [
+                ("claude", claude.as_str(), claude.replace("❯\u{a0}", "❯\u{a0}hello")),
+                ("codex", codex, codex.replace("\x1b[2mAsk Codex to do anything", "hello")),
+            ] {
+                let record = json!({"name":format!("{agent}/p/idle"), "agent":agent, "run_id":"run-1",
+                    "pane":"%1", "activity":"idle", "phase":"idle"});
+                for sending in [true, false] {
+                    let moved = Frames::new(vec![("2","5"), ("2","3"), ("2","3")], vec![&draft, empty]);
+                    terminal_gate_on(&record, true, sending, &moved).unwrap();
+                    assert_eq!(moved.counts(), (3, 2));
+                    let typed = Frames::new(vec![("2","3"), ("7","3"), ("7","3")], vec![empty, &draft]);
+                    assert_eq!(terminal_gate_on(&record, true, sending, &typed).unwrap_err().reason(), DRAFT);
+                    let restless = Frames::new(
+                        vec![("2","5"), ("2","3"), ("2","5"), ("2","3"), ("2","5"), ("2","3")],
+                        vec![empty; 5],
+                    );
+                    let refusal = terminal_gate_on(&record, true, sending, &restless).unwrap_err();
+                    assert!(matches!(refusal, Gate::Waiting { dialog: None, .. }));
+                    assert_eq!(refusal.reason(), REDRAWING);
+                    assert_eq!(restless.counts(), (6, 5));
+                }
+            }
+        }
     }
+
 }
 
 #[cfg(test)]

@@ -3134,6 +3134,18 @@ the status and briefly shows that outcome. Other failures retain the diagnostic
 and ask you to refresh status or check Terminal before trying again. The status
 bar's **Dismiss notification** button clears a notice without changing the session.
 
+When a Claude or Codex terminal redraws while Zerus checks for an empty
+prompt, Zerus reads the screen up to five times, with 20 ms between reads.
+Only the check repeats. If the cursor keeps moving, Zerus reports the
+redraw and leaves the input untouched. A visible draft still blocks input.
+
+Claude updates appear under **Progress** in both Activity views. They do
+not trigger unread reply badges or notifications. Ordinary thinking stays
+collapsed in detailed output and hidden in the concise view. An identical
+adjacent answer can replace the progress line when both come from the same
+native row or the same visible turn. Activity also joins a delayed Claude
+Stop with a unique, complete final reply up to 60 seconds later in that turn.
+
 When Claude suggests your next message after a turn, Activity shows it as the
 empty message field's placeholder, as Claude's terminal does; Tab inserts it.
 Sending a message, a new turn or a new conversation removes the suggestion.
@@ -11050,6 +11062,9 @@ SHA-256 of its `detail`) when that is empty. A changed message with the same
 `state` by type and native identity, falling back to matching text within 3 s
 when an ID is missing. Distinct message IDs survive identical text. Replies
 and user body candidates have independent windows of up to 100 messages.
+For Claude transcript rows marked `thinkingDisplay: "updates"`, the
+nonempty `AgentThinking` event carries `display: "updates"`. The event type
+remains unchanged so clients can distinguish progress from a reply.
 
 The private `activity-offsets-v1` cache stores positions and fingerprints
 of eligible native lines. It contains no message text or image data. Inspection
