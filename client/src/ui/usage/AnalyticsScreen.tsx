@@ -2,7 +2,7 @@ import { For, Show, createSignal, onMount, type Component } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { tr } from "../../i18n";
 import { inTauri } from "../../bridge";
-import { machineCards } from "../../store/machines";
+import { machineName } from "./AnalyticsCards";
 import type { UsageProfile } from "../../store/ui";
 import { CenteredPage } from "../components/CenteredPage";
 import { MachineLabel } from "../components/MachineLabel";
@@ -35,7 +35,7 @@ export function AnalyticsScreen(props: { profile?: UsageProfile; tokens: Compone
         tr("All configured computers")
       )
     ) : (
-      <MachineLabel alias={s || machineCards[""]?.host || tr("This machine")} />
+      <MachineLabel alias={machineName(s)} />
     );
   const close = () => setAnchor(undefined);
   const sync = () => {
