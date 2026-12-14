@@ -1,165 +1,82 @@
-import { For, Index, Show, createMemo, createSignal, onCleanup, onMount } from "solid-js";
-import { steadyTitle } from "../lib/steady-title";
+import { Index, Show, createMemo, createSignal, onCleanup } from "solid-js";
+import { tr } from "../../i18n";
 import { useNow } from "../../store/latest";
-import { createVirtualizer } from "@tanstack/solid-virtual";
 import { Icon } from "../lib/icons";
 import { MachineTile } from "../components/MachineTile";
-import { UsageMeters } from "../components/UsageMeter";
-import { AgentBadge, MachineBadge, SessionCard } from "../sessions/SessionCard";
+import { MachineBadge } from "../sessions/SessionCard";
 import { parentKeyOf } from "../sessions/model";
-import type { Session } from "../sessions/types";
-import type { Account } from "../../types";
-import { agentKind, catalog, plainComputers, plainRows } from "../../store/catalog";
+import { plainComputers, plainRows } from "../../store/catalog";
 import { machineCards, requestMachine } from "../../store/machines";
-import { accountsPage, activeAccounts, loadAccounts, setAccountMachine, setRequestedProfile } from "../../store/accounts";
-import { createOverview, mainSessions, overviewStats, type MachineCardModel, type OverviewStats } from "../../store/overview";
+import { createOverview, mainSessions, type MachineCardModel, type OverviewStats } from "../../store/overview";
 import { favorite } from "../../store/favorites";
-import { setMachineFilter, setPage, setProjectFilter, setAccountFilter, setFolderFilter, setSelectedKey, setStateFilter, type StateFilter } from "../../store/ui";
+import { setMachineFilter, setPage, setProjectFilter, setAccountFilter, setFolderFilter, setStateFilter, type StateFilter } from "../../store/ui";
 import { flag, num, setSetting } from "../../store/settings";
-import { accountTooltip, balanceTitle, clock, summaryText, usageLoading, windowsAt } from "../lib/usage";
 import { machineKey } from "./machines-ui";
-import { accountIdentity, accountTone, accountsNote, cpuFigure, level, loadTip, memoryFigure, sampleNote, sampleTip, sessionsLabel } from "./overview-ui";
-import { tr } from "../../i18n";
+import { level, loadTip, machineFigures, sampleNote, sampleTip, sessionsLabel } from "./overview-ui";
+import { OverviewDialog } from "./OverviewDialog";
+import { OverviewLimits, overviewLimits } from "./OverviewLimits";
+import { OverviewSessions } from "./OverviewSessions";
+import { Pager } from "../usage/Pager";
+import "../usage/usage.css";
+import "./overview.css";
 
-// Overview (DashboardPage.cpp), ported from design/webui/src/screens/Dashboard.tsx:
-// summary tiles, a card per machine from the stream's machine cards, account
-// cards from the screens hub, then the sessions that are working, need
-// attention or have drafts. A sleeping peer is a pause, not a death: its last
-// known sessions keep counting and its card says its stream is not live.
-
-const CARD_W = 340;
-const CARD_H = 104;
-const GAP = 8;
-
-function LoadBar(props: { percent?: number; fresh: boolean }) {
-  return (
-    <div class="ov-load" data-level={level(props.percent, props.fresh)} title={loadTip(props.percent, props.fresh)}>
-      <i style={{ width: `${props.percent === undefined ? 0 : Math.max(0, Math.min(100, props.percent))}%` }} />
-    </div>
-  );
+function sessions(filter: StateFilter, machine?: string) {
+  setMachineFilter(machine ? [machine] : []);
+  setProjectFilter([]);
+  setAccountFilter([]);
+  setFolderFilter(undefined);
+  setStateFilter(filter);
+  setPage("sessions");
 }
 
-function MachineCard(props: { m: MachineCardModel; stats: OverviewStats; now: number }) {
-  const c = () => props.m.connection;
-  const cpu = () => cpuFigure(props.m.meta);
-  const memory = () => memoryFigure(props.m.meta);
-  const counts = () => props.stats.per[props.m.computer] ?? { sessions: 0, attention: 0 };
-  const note = () => sampleNote(props.m.meta, c(), props.now);
-  const openSessions = () => { setMachineFilter([props.m.filter]); setProjectFilter([]); setAccountFilter([]); setFolderFilter(undefined); setStateFilter("all"); setPage("sessions"); };
-  return (
-    <article class="ov-mcard box" classList={{ stale: !c().fresh }} aria-label={props.m.local ? tr("This machine") : props.m.name}>
-      <header class="ov-mtop">
-        <MachineTile os={props.m.platform} state={c().tile} size={26} />
-        <MachineBadge alias={props.m.name} computer={props.m.computer} />
-        <span class="ov-mos ell"><Show when={props.m.local}><b>{tr("This machine")}</b></Show></span>
-        <span class="ov-mstatus" classList={{ online: c().fresh }}>{c().text}</span>
-        <button class="icon-btn small" data-tip={tr("Machine settings")} aria-label={tr("Machine settings")} onClick={() => { requestMachine(machineKey(props.m.computer)); setPage("machines"); }}><Icon name="settings" size={14} /></button>
-      </header>
-      <div class="ov-mmeters">
-        <div class="ov-mm" title={cpu().tip}>
-          <span class="ov-mlabel">{tr("CPU")}</span>
-          <span class="ov-mline">
-            <b class="ov-mval tabular" data-level={level(cpu().percent, c().fresh)}>{cpu().value}</b>
-            <LoadBar percent={cpu().percent} fresh={c().fresh} />
+function MachineCard(p: { m: MachineCardModel; stats: OverviewStats; now: number; open(): void }) {
+  const counts = () => p.stats.per[p.m.computer] ?? { sessions: 0, attention: 0 };
+  const figures = createMemo(() => machineFigures(p.m.meta));
+  const connection = () => p.m.connection;
+  const note = () => sampleNote(p.m.meta, connection(), p.now);
+  return <button class="ov-mcard" title={[p.m.name, connection().text, sessionsLabel(counts().sessions, counts().attention), note(), note() ? sampleTip(connection()) : ""].filter(Boolean).join("\n")} onClick={p.open}>
+    <span class="ov-mtop">
+      <MachineTile os={p.m.platform} state={connection().tile} size={26} />
+      <MachineBadge alias={p.m.name} computer={p.m.computer} />
+      <span class="ov-local ell">{connection().fresh && note() || (p.m.local ? tr("This machine") : "")}</span>
+      <span class="grow" />
+      <span class="ell" classList={{ "ov-warn": !connection().fresh }}>{connection().fresh ? sessionsLabel(counts().sessions, 0) : connection().text}</span>
+      <Icon name="chevron-right" size={13} />
+    </span>
+    <Show when={connection().fresh} fallback={
+      <span class="ov-offline"><span class="ell">{note()}</span><span class="ell">{sessionsLabel(counts().sessions, 0)}</span></span>
+    }>
+      <span class="ov-meters">
+        <Index each={figures()}>{f =>
+          <span class="ov-metric" data-level={level(f().percent, true)} title={[f().detail, f().tip, f().percent === undefined ? "" : loadTip(f().percent, true), note()].filter(Boolean).join("\n")}>
+            {f().label}<b class="tabular ell">{f().value}</b>
+            <Show when={f().percent !== undefined}>
+              <span class="ov-track"><i style={{ transform: `scaleX(${Math.max(0, Math.min(1, f().percent! / 100))})` }} /></span>
+            </Show>
           </span>
-          <span class="ov-mdetail">{cpu().detail}</span>
-        </div>
-        <div class="ov-mm" title={memory().tip}>
-          <span class="ov-mlabel">{tr("Memory")}</span>
-          <span class="ov-mline">
-            <b class="ov-mval tabular" data-level={level(memory().percent, c().fresh)}>{memory().value}</b>
-            <LoadBar percent={memory().percent} fresh={c().fresh} />
-          </span>
-          <span class="ov-mdetail">{memory().detail}</span>
-        </div>
+        }</Index>
+      </span>
+    </Show>
+  </button>;
+}
+
+function MachineDetails(p: { m: MachineCardModel; stats: OverviewStats; now: number; close(): void }) {
+  return <OverviewDialog title={p.m.name} close={p.close}>
+    <div class="dlg-body">
+      <div class="ov-mtop"><MachineTile os={p.m.platform} state={p.m.connection.tile} size={26} />
+        <MachineBadge alias={p.m.name} computer={p.m.computer} />{p.m.connection.text}
+        <span class="grow" />{sampleNote(p.m.meta, p.m.connection, p.now)}
       </div>
-      <footer class="ov-mfoot">
-        <button class="su-link" title={c().fresh ? tr("View sessions on %1", props.m.name) : tr("View last known sessions on %1", props.m.name)} onClick={openSessions}>
-          {sessionsLabel(counts().sessions, counts().attention)}
-        </button>
-        <span class="grow" />
-        <Show when={note()}><span class="ov-mdetail" title={sampleTip(c())}>{note()}</span></Show>
-      </footer>
-    </article>
-  );
-}
-
-function AccountCard(props: { a: Account; now: number }) {
-  // An agent that is not installed reads as unavailable (DashboardPage.cpp:262).
-  const usage = () => (props.a.installed ? props.a.usage : { ...props.a.usage, status: "unavailable" });
-  const hosts = () => props.a.members.filter((m, i, all) => all.findIndex((x) => x.host === m.host) === i);
-  // The usage tooltip holds still under the pointer (zerus-5ryrx).
-  const tip = steadyTitle(() => accountTooltip(usage(), props.now));
-  const open = () => {
-    setRequestedProfile(props.a.members[0]?.key);
-    setAccountMachine("*");
-    setPage("accounts");
-  };
-  return (
-    <button class="ov-acard box" data-tone={accountTone(props.a, props.now)} title={tip.title()} onPointerEnter={tip.enter} onPointerLeave={tip.leave} onClick={open}>
-      <span class="ov-al1">
-        <b class="ell">{props.a.label}</b>
-        <span class="grow" />
-        <AgentBadge agent={agentKind(props.a.provider)} />
-        <For each={hosts()}>{(m) => <MachineBadge alias={m.machine} computer={m.host} />}</For>
-      </span>
-      <span class="ov-al2">
-        <span class="ell muted">{accountIdentity(props.a)}</span>
-        <span class="grow" />
-        <span class="ov-ausage tabular">
-          <UsageMeters windows={windowsAt(usage().windows, props.now)} loading={usageLoading(usage())} compact resetFrom={0} summary={summaryText(usage())} summaryTitle={balanceTitle(usage())} />
-          <Show when={usage().seeded && usage().checked_at !== null}><span class="dim">Checked {clock(usage().checked_at!)}</span></Show>
-        </span>
-      </span>
-    </button>
-  );
-}
-
-function LiveSessions(props: { rows: Session[]; scroller: () => HTMLElement | undefined }) {
-  let grid!: HTMLDivElement;
-  const [width, setWidth] = createSignal(1000);
-  const [top, setTop] = createSignal(0);
-  const cols = () => Math.max(1, Math.floor((width() + GAP) / (CARD_W + GAP)));
-  const lines = () => Math.ceil(props.rows.length / cols());
-  // The page scroller is attached only after this grid mounts; reading it
-  // earlier would measure a detached element as 0 px high.
-  let attached = false;
-  const virtualizer = createVirtualizer({
-    get count() { return lines(); },
-    getScrollElement: () => (attached ? props.scroller() ?? null : null),
-    estimateSize: () => CARD_H + GAP,
-    overscan: 4,
-    get scrollMargin() { return top(); },
-  });
-  attached = true;
-  onMount(() => {
-    const measure = () => { setWidth(grid.clientWidth); setTop(grid.offsetTop); };
-    const ro = new ResizeObserver(measure);
-    ro.observe(grid);
-    // Content above the grid (accounts loading, machine cards, the offline notice) moves it without resizing it.
-    if (grid.parentElement) ro.observe(grid.parentElement);
-    measure();
-    onCleanup(() => ro.disconnect());
-  });
-  const open = (s: Session) => { setSelectedKey(s.key); setPage("sessions"); };
-  return (
-    <div class="ov-live" ref={grid} style={{ height: `${virtualizer.getTotalSize()}px` }}>
-      <For each={virtualizer.getVirtualItems()}>
-        {(line) => (
-          <div class="ov-line" style={{ transform: `translateY(${line.start - top()}px)`, "grid-template-columns": `repeat(${cols()}, minmax(0, 1fr))` }}>
-            <For each={props.rows.slice(line.index * cols(), line.index * cols() + cols())}>
-              {(s) => (
-                <div class="ov-cell rowhit" role="button" tabindex="0" aria-label={tr("Open %1", s.name)} onClick={() => open(s)}
-                  onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(s); } }}>
-                  <SessionCard session={s} selected={false} expandable={false} expanded={false} onToggleChildren={() => open(s)} />
-                </div>
-              )}
-            </For>
-          </div>
-        )}
-      </For>
+      <Show when={p.m.connection.fresh}><Index each={machineFigures(p.m.meta)}>{f =>
+        <div class="ov-fact"><b>{f().label}</b><span>{f().value}</span><span class="muted">{f().detail || f().tip}</span></div>
+      }</Index></Show>
     </div>
-  );
+    <div class="dlg-foot">
+      <button class="btn" onClick={() => { requestMachine(machineKey(p.m.computer)); setPage("machines"); }}>{tr("Machine settings")}</button>
+      <button class="btn primary" title={p.m.connection.fresh ? tr("View sessions on %1", p.m.name) : tr("View last known sessions on %1", p.m.name)}
+        onClick={() => sessions("all", p.m.filter)}>{sessionsLabel(p.stats.per[p.m.computer]?.sessions ?? 0, p.stats.per[p.m.computer]?.attention ?? 0)}</button>
+    </div>
+  </OverviewDialog>;
 }
 
 // A centred column like Activity: both edges drag together, double-click
@@ -221,70 +138,60 @@ function OverviewEdge(props: { right?: boolean }) {
   );
 }
 
+
 export function OverviewScreen() {
-  let scroller: HTMLDivElement | undefined;
-  // Plain rows for the tiles and the live order, one dependency per batch;
-  // each live card renders its store row (zerus-5wmh.66.50).
-  const ov = createOverview(plainRows, plainComputers, () => machineCards, overviewStats, (s) => catalog.rows[s.key] ?? s);
-  const live = createMemo(() => (withSubSessions() ? ov.live() : mainSessions(ov.live(), plainRows(), parentKeyOf(), favorite)));
-  // Ages, resets and pace re-render every 15 s while shown (DashboardPage.cpp:322); nothing else runs on a timer.
+  let scroller!: HTMLDivElement;
+  const ov = createOverview(plainRows, plainComputers, () => machineCards);
   const now = useNow(15_000);
-  const view = accountsPage;
-  const accountView = createMemo(() => ({ ...view(), accounts: activeAccounts(view().accounts), overview: activeAccounts(view().overview) }));
-  const online = () => ov.cards().filter((m) => m.connection.fresh).length;
-  const go = (filter: StateFilter) => { setMachineFilter([]); setProjectFilter([]); setAccountFilter([]); setFolderFilter(undefined); setStateFilter(filter); setPage("sessions"); };
+  const limits = overviewLimits(now);
+  // Only plain rows participate in grouping. The bounded preview subscribes
+  // to the reactive catalog rows it actually mounts.
+  const main = createMemo(() => new Set(mainSessions(ov.live(), plainRows(), parentKeyOf(), favorite).map(row => row.key)));
+  const groups = createMemo(() => withSubSessions() ? ov.bands() : ov.bands().map(group => group.filter(s => main().has(s.key))));
+  const online = () => ov.cards().filter(m => m.connection.fresh).length;
+  const [collapsed, collapse] = createSignal(false);
+  const [offset, setOffset] = createSignal(0);
+  const [detail, inspect] = createSignal<string>();
+  const machine = () => ov.cards().find(m => m.computer === detail());
+  const size = 3;
+  const start = () => Math.min(offset(), Math.max(0, Math.ceil(ov.cards().length / size) - 1) * size);
+  const visible = createMemo(() => ov.cards().slice(start(), start() + size));
   return (
     <div class="su-page ov-page" ref={scroller}>
       <div class="ov-content" classList={{ full: overviewFullWidth() }} style={{ "--ovw": `${overviewWidth()}px` }}>
         <Show when={!overviewFullWidth()}><OverviewEdge /><OverviewEdge right /></Show>
-        <header class="su-head">
-          <h1>{tr("Overview")}</h1>
-          <span class="grow" />
-          <button class="icon-btn" data-tip={tr("Refresh overview")} aria-label={tr("Refresh overview")} disabled={view().busy} onClick={() => void loadAccounts(true)}>
-            <Icon name="refresh-cw" size={16} class={view().busy ? "su-spin" : undefined} />
-          </button>
-        </header>
-
-        <div class="ov-tiles">
-          <button class="ov-tile" classList={{ hot: ov.stats().attention > 0 }} onClick={() => go("attention")}>
-            <b class="tabular">{ov.stats().attention}</b><span>{tr("Needs attention")}</span>
-          </button>
-          <button class="ov-tile" onClick={() => go("active")}><b class="tabular">{ov.stats().active}</b><span>{tr("Active")}</span></button>
-          <button class="ov-tile" onClick={() => { setMachineFilter([]); setProjectFilter([]); setPage("machines"); }}><b class="tabular">{`${online()} / ${ov.cards().length}`}</b><span>{tr("Machines online")}</span></button>
-          <button class="ov-tile" onClick={() => go("all")}><b class="tabular">{ov.stats().all}</b><span>{tr("Sessions")}</span></button>
-        </div>
-
-        <h2 class="section-title ov-h">{tr("Machines")}</h2>
-        <div class="ov-mgrid">
-          <Index each={ov.cards()}>{(m) => <MachineCard m={m()} stats={ov.stats()} now={now()} />}</Index>
-        </div>
-
-        <div class="ov-h row">
-          <h2 class="section-title">{tr("Accounts")}</h2>
-          <span class="grow" />
-          <button class="su-link" onClick={() => { setAccountMachine("*"); setPage("accounts"); }}>{tr("Manage accounts")} <Icon name="arrow-right" size={12} /></button>
-        </div>
-        <Show when={accountsNote(accountView())} fallback={<div class="ov-agrid"><Index each={accountView().overview}>{(a) => <AccountCard a={a()} now={now()} />}</Index></div>}>
-          {(note) => <p class="ov-empty">{note()}</p>}
-        </Show>
-
-        <div class="ov-h row">
-          <h2 class="section-title">{tr("Attention & in progress")}</h2>
-          <div class="ov-seg" role="group" aria-label={tr("Sessions to show")}>
-            <button type="button" classList={{ on: !withSubSessions() }} aria-pressed={!withSubSessions()} onClick={() => void setSetting("client/overviewSubSessions", false)}>{tr("Main only")}</button>
-            <button type="button" classList={{ on: withSubSessions() }} aria-pressed={withSubSessions()} onClick={() => void setSetting("client/overviewSubSessions", true)}>{tr("With sub-sessions")}</button>
+        <div class="ov-layout">
+          <header class="su-head ov-top">
+            <h1>{tr("Overview")}</h1>
+            <div class="ov-machines">
+              <Show when={ov.cards().length}>
+                <button aria-controls="ov-shelf" aria-expanded={!collapsed()} onClick={() => collapse(!collapsed())}>
+                  {tr("Machines")} <Icon name={collapsed() ? "chevron-right" : "chevron-down"} size={14} />
+                </button>
+              </Show>
+              <button class="su-link" classList={{ "ov-warn": online() < ov.cards().length }} onClick={() => setPage("machines")}
+                title={tr("Machines online")}>{tr("%1 / %2 online", online(), ov.cards().length)} <Icon name="chevron-right" size={14} /></button>
+              <Show when={ov.cards().length > size && !collapsed()}>
+                <Pager count={ov.cards().length} at={start()} size={size} move={setOffset} />
+              </Show>
+            </div>
+            <span class="grow" />
+            <button class="ov-shortcut" onClick={() => limits.show(limits.risk() ? "risk" : "all")}>
+              <Icon name="accounts" size={15} />{limits.risk() ? tr("%1 at risk", limits.risk()) : tr("Account limits")}
+            </button>
+            <button onClick={() => sessions("active")}><Icon name="zap" size={14} />{tr("Active")} <b>{ov.stats().active}</b></button>
+            <button onClick={() => sessions("all")}>{tr("All sessions")} <b>{ov.stats().all}</b><Icon name="chevron-right" size={14} /></button>
+          </header>
+          <div class="ov-shelf" id="ov-shelf" inert={collapsed() || !visible().length}>
+            <div><div class="ov-mgrid" data-count={Math.min(ov.cards().length, size)}>
+              <Index each={visible()}>{m => <MachineCard m={m()} now={now()} stats={ov.stats()} open={() => inspect(m().computer)} />}</Index>
+            </div></div>
           </div>
-          <span class="grow" />
-          <button class="su-link" onClick={() => go("all")}>{tr("All sessions")} <Icon name="arrow-right" size={12} /></button>
+          <OverviewSessions groups={groups()} now={now()} scroller={() => scroller} expanded={withSubSessions()}
+            extra={ov.live().length - main().size} scope={value => void setSetting("client/overviewSubSessions", value)} />
+          <OverviewLimits model={limits} />
         </div>
-        <Show when={ov.stats().offline > 0}>
-          <div class="notice warn ov-note"><Icon name="wifi-off" size={14} />
-            <span>{ov.stats().offline === 1 ? tr("1 session is on an offline or stale machine. Its last known status is shown on the machine cards.") : tr("%1 sessions are on offline or stale machines. Their last known status is shown on the machine cards.", ov.stats().offline)}</span>
-          </div>
-        </Show>
-        <Show when={live().length} fallback={<p class="ov-empty">{tr("No sessions are working, need attention or have drafts.")}</p>}>
-          <LiveSessions rows={live()} scroller={() => scroller} />
-        </Show>
+        <Show when={machine()}>{m => <MachineDetails m={m()} stats={ov.stats()} now={now()} close={() => inspect(undefined)} />}</Show>
       </div>
     </div>
   );

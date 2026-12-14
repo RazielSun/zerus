@@ -86,6 +86,10 @@ pub struct LocalHost {
 /// The latest metrics sample.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Metrics {
+    pub gpu_percent: Option<f64>,
+    pub gpu_shared_memory: Option<bool>,
+    pub vram_total_bytes: Option<u64>,
+    pub vram_used_bytes: Option<u64>,
     pub cpu_percent: Option<f64>,
     pub cpu_count: Option<u64>,
     /// The sampler's state, which sets the card's load colour and its "no
@@ -168,6 +172,10 @@ impl MachineMeta {
                 .map(crate::creation::ended_launches),
             session_issues: session_issues(meta),
             metrics: Metrics {
+                gpu_percent: number(metrics, "gpu_percent").filter(|p| (0.0..=100.0).contains(p)),
+                gpu_shared_memory: flag(metrics, "gpu_shared_memory"),
+                vram_total_bytes: count(metrics, "vram_total_bytes"),
+                vram_used_bytes: count(metrics, "vram_used_bytes"),
                 cpu_percent: number(metrics, "cpu_percent"),
                 cpu_count: count(metrics, "cpu_count"),
                 cpu_state: text(metrics, "cpu_state"),
@@ -241,7 +249,8 @@ mod tests {
         let meta = json!({
             "host": "workstation", "hgs_version": "1.56.0", "ok": true,
             "peers": ["studio"], "projects": {}, "preferences": {}, "archive_paging": true,
-            "metrics": {"cpu_percent": 12.5, "cpu_count": 16, "cpu_state": "ok", "cpu_interval_seconds": 5.0,
+            "metrics": {"gpu_percent": 0.0, "gpu_shared_memory": false, "vram_total_bytes": 2048, "vram_used_bytes": 507,
+                        "cpu_percent": 12.5, "cpu_count": 16, "cpu_state": "ok", "cpu_interval_seconds": 5.0,
                         "load_1": 1.25, "load_5": 1.5, "load_15": 1.75, "memory_used_bytes": 8_000_000_000_u64,
                         "memory_total_bytes": 32_000_000_000_u64, "memory_available_bytes": 24_000_000_000_u64,
                         "uptime_seconds": 3600.0, "platform": "linux", "sampled_at": 1787840000.5},
@@ -252,6 +261,10 @@ mod tests {
         assert_eq!(machine.platform.as_deref(), Some("linux"));
         assert_eq!(machine.ok, Some(true));
         assert_eq!(machine.metrics.cpu_count, Some(16));
+        assert_eq!(machine.metrics.gpu_percent, Some(0.0));
+        assert_eq!(machine.metrics.gpu_shared_memory, Some(false));
+        assert_eq!(machine.metrics.vram_total_bytes, Some(2048));
+        assert_eq!(machine.metrics.vram_used_bytes, Some(507));
         assert_eq!(machine.metrics.cpu_state.as_deref(), Some("ok"));
         assert_eq!(machine.metrics.sampled_at, Some(1787840000.5));
         assert_eq!(machine.metrics.memory_total_bytes, Some(32_000_000_000));
@@ -266,6 +279,8 @@ mod tests {
         assert_eq!(older.ok, None);
         assert_eq!(older.metrics.cpu_count, Some(8));
         assert_eq!(older.metrics.cpu_percent, None);
+        assert_eq!(older.metrics.gpu_percent, None);
+        assert_eq!(older.metrics.gpu_shared_memory, None);
         assert_eq!(older.metrics.memory_used_bytes, None);
         assert_eq!(older.presence, Presence::default());
         assert_eq!(MachineMeta::project(&Value::Null), MachineMeta::default());

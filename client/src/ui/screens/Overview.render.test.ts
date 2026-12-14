@@ -12,13 +12,6 @@ import { OverviewScreen } from "./Overview";
 vi.mock("../../store/latest", async (original) => ({
   ...await original<object>(), useNow: () => () => 1_793_000_000,
 }));
-// Layout is not under test: keep real Overview/SessionCard rendering while
-// exposing each grid line in happy-dom's zero-sized viewport.
-vi.mock("@tanstack/solid-virtual", () => ({ createVirtualizer: (options: { count: number }) => ({
-  getTotalSize: () => options.count * 112,
-  getVirtualItems: () => Array.from({ length: options.count }, (_, index) => ({ index, start: index * 112 })),
-}) }));
-
 let dispose: (() => void) | undefined;
 afterEach(() => {
   dispose?.(); dispose = undefined; document.body.replaceChildren(); vi.restoreAllMocks();
@@ -48,7 +41,7 @@ describe("Overview Main only catalog parents", () => {
     dispose = render(() => createComponent(OverviewScreen, {}), host);
     expect(host.querySelectorAll(".ov-cell")).toHaveLength(shown ? 1 : 0);
     expect(host.querySelector(".ov-cell")?.textContent ?? "").not.toContain("Weekly usage limit reached");
-    const toggle = [...host.querySelectorAll("button")].find((b) => b.textContent === "With sub-sessions")!;
+    const toggle = [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith("With sub-sessions"))!;
     toggle.click();
     await Promise.resolve();
     expect(toggle.getAttribute("aria-pressed")).toBe("true");
@@ -108,4 +101,82 @@ describe("dashboard DeepSeek API-key balance", () => {
     expect(summary?.getAttribute("title")).toBe("Balance: 6.20 USD\nTopped up: 6.20 USD\nGranted: 0.00 USD");
     expect(summary?.textContent).not.toContain("Total");
   });
+});
+
+function mount(rows: ReturnType<typeof rowOut>[], overview: Account[] = [], hosts = [""]) {
+  const host = document.createElement("div");
+  document.body.append(host);
+  vi.spyOn(accounts, "accountsPage").mockReturnValue({ ...emptyAccounts(), snapshot: true, overview });
+  applyBatch({ ...emptyBatch(), computers: hosts.map(computer => ({ computer, status: "live", attempt: 0 })),
+    machines: hosts.map(computer => ({ computer, machine: machineMeta(computer || "workstation") })),
+    replaces: hosts.map(computer => ({ computer, rows: rows.filter(s => s.computer === computer) })) });
+  dispose = render(() => createComponent(OverviewScreen, {}), host);
+  return host;
+}
+
+it("retains keyed buttons through progress and cross-group moves and animates the very first insertion", async () => {
+  const host = mount([1, 2].map(n => rowOut("", n, { status: "working", title: "Work " + n })));
+  const list = () => [...host.querySelectorAll<HTMLButtonElement>(".ov-live .ov-cell")];
+  const [two, one] = list();
+  const animate = vi.fn(() => ({ cancel: vi.fn() }));
+  const previous = Object.getOwnPropertyDescriptor(Element.prototype, "animate");
+  Object.defineProperty(Element.prototype, "animate", { configurable: true, value: animate });
+  try {
+    one.focus();
+    applyBatch({ ...emptyBatch(), upserts: [rowOut("", 1, { status: "working", title: "Work 1", summary: "New progress", updated_at: NOW + 100 })] });
+    await Promise.resolve();
+    expect(list()[0]).toBe(two);
+    expect(list()[1]).toBe(one);
+    expect(one.textContent).toContain("New progress");
+    expect(animate).not.toHaveBeenCalled();
+    applyBatch({ ...emptyBatch(), upserts: [rowOut("", 3, { status: "working" })] });
+    await Promise.resolve();
+    expect(list()[1]).toBe(one);
+    expect(animate).toHaveBeenCalled();
+    applyBatch({ ...emptyBatch(), upserts: [rowOut("", 1, { status: "attention", phase: "approval", needs_attention: true, needs_action: true })] });
+    await Promise.resolve();
+    expect(list()[0]).toBe(one);
+    expect(document.activeElement).toBe(one);
+    expect(one.textContent).toContain("Approval");
+  } finally {
+    if (previous) Object.defineProperty(Element.prototype, "animate", previous);
+    else Reflect.deleteProperty(Element.prototype, "animate");
+  }
+});
+
+it("bounds all three previews and pages through machines without moving the session list", () => {
+  const rows = Array.from({ length: 500 }, (_, i) => rowOut("", i, i < 10
+    ? { status: "attention", phase: "input", needs_attention: true, needs_action: true }
+    : { status: i < 100 ? "scheduled" : "working" }));
+  const host = mount(rows, [], ["", "alpha", "beta", "gamma", "delta", "omega"]);
+  expect(host.querySelectorAll(".ov-live .ov-cell")).toHaveLength(4 + 6 + 3);
+  const first = host.querySelector(".ov-cell");
+  expect(host.querySelectorAll(".ov-mcard")).toHaveLength(3);
+  host.querySelector<HTMLButtonElement>('.ov-top [aria-label="Next"]')!.click();
+  expect(host.querySelectorAll(".ov-mcard")).toHaveLength(3);
+  expect(host.querySelector(".ov-mgrid")?.textContent).toContain("omega");
+  expect(host.querySelector(".ov-cell")).toBe(first);
+  host.querySelector<HTMLButtonElement>('.ov-top [aria-expanded]')!.click();
+  expect(host.querySelector(".ov-top [aria-expanded]")?.getAttribute("aria-expanded")).toBe("false");
+});
+
+it("shares sorting across both limit views and resets the page on an order change", () => {
+  const overview: Account[] = Array.from({ length: 24 }, (_, i) => ({
+    key: "account-" + i, label: "Work " + i, provider: "codex", installed: true, machines: [], members: [],
+    permission: { source: "" }, identity_lines: [], identity_note: null,
+    usage: usageOf({ windows: [projected({ used: i === 17 ? 100 : 10, resets_at: null })] }),
+  }));
+  const host = mount([], overview);
+  const labels = () => [...host.querySelectorAll(".ov-preview .ov-acard b")].map(b => b.textContent);
+  const first = labels();
+  expect(first).toHaveLength(12);
+  expect(first[0]).toBe("Work 17");
+  host.querySelector<HTMLButtonElement>('.ov-pages [aria-label="Next"]')!.click();
+  expect(new Set(first.concat(labels())).size).toBe(24);
+  host.querySelector<HTMLButtonElement>(".ov-preview .ov-sort button:nth-child(2)")!.click();
+  expect(labels()[0]).toBe("Work 0");
+  host.querySelector<HTMLButtonElement>(".ov-heading .tu-coverage")!.click();
+  expect(host.querySelectorAll(".ov-directory .ov-acard")).toHaveLength(1);
+  expect(host.querySelector(".ov-directory .ov-acard b")?.textContent).toBe("Work 17");
+  expect(host.querySelector(".ov-directory .ov-sort [aria-pressed=true]")?.textContent).toContain("Name");
 });
