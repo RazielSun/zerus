@@ -598,7 +598,7 @@ pub(crate) fn dispatch(args: &[String]) -> Result<i32> {
     if bytes.len() as u64 > limit {
         return Err(format!("Wait request exceeds {} KiB", limit / 1024));
     }
-    let mut input: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let mut input: Value = serde_json::from_slice(crate::state::without_bom(&bytes)).map_err(|e| e.to_string())?;
     if !input.is_object() {
         return Err("A JSON object is required".into());
     }
