@@ -1757,6 +1757,7 @@ jobs:
       - name: Release CLI and connector for host and package checks
         run: |
           mkdir -p artifacts/test-results
+          bash scripts/ci/fetch-package-crates.sh x86_64-pc-windows-msvc
           cargo build --release --locked
           cargo build --locked --example fake_ssh
           cargo build --locked --example fake_agent

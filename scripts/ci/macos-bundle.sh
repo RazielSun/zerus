@@ -34,6 +34,7 @@ export CARGO_TARGET_DIR="$PWD/target"
 command -v tmux > /dev/null || { echo 'Install tmux before bundle self-tests.' >&2; exit 1; }
 export MACOSX_DEPLOYMENT_TARGET=14.0
 mkdir -p artifacts/test-results
+bash scripts/ci/fetch-package-crates.sh aarch64-apple-darwin
 cargo build --locked --release
 cargo build --locked --release --manifest-path services/mobile/connector/Cargo.toml
 rm -rf artifacts/macos-licenses artifacts/macos-client-licenses artifacts/macos-frontend-licenses
