@@ -162,6 +162,18 @@ async function actionBar(root: HTMLElement, apply: (next: ComposerView) => void)
       && Math.abs(handle.left + handle.width / 2 - bar.left - bar.width / 2) < .5
       && [hit.left + 4, hit.right - 4].every(x => document.elementFromPoint(x, hit.top + hit.height / 2) === resize),
       `independent full-width resize target above status at ${width}`);
+    const edgeOpacity = () => {
+      for (const animation of resize.getAnimations()) animation.finish();
+      return getComputedStyle(resize).opacity;
+    };
+    check(edgeOpacity() === "0", `idle edge and grip hidden at ${width}`);
+    if (document.hasFocus()) {
+      resize.focus();
+      check(edgeOpacity() === "1" && editor.getBoundingClientRect().top === field.top,
+        `keyboard focus reveals the resize edge without moving the editor at ${width}`);
+      resize.blur();
+      check(edgeOpacity() === "0", `resize edge disappears on blur at ${width}`);
+    }
     check(controls.length === 4 && controls[3].disabled && controls.every(button => {
       const rect = button.getBoundingClientRect();
       return rect.width >= 24 && rect.height >= 24 && rect.top >= hit.bottom;
