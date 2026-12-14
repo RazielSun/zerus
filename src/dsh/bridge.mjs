@@ -1,5 +1,5 @@
-// HGS adapter for reviewed official @deepseek-ai/dsh 0.2.1 rc.2/rc.5 and
-// 0.2.2-rc.1 hosts. Its ping version identifies the adapter, not the harness.
+// HGS adapter for the reviewed official @deepseek-ai/dsh hosts listed in
+// state/dsh.rs. The ping version identifies the resident adapter.
 // Loaded through its supported Cordis --patch extension mechanism. No fork of
 // the engine, credential copying, HTTP authentication bypass or PTY injection.
 // One method wrapper adds explicit environment entries, the subprocess
@@ -393,6 +393,16 @@ export function requireTopLevelAgent(agents, subagents, agent) {
     throw new Error('Native DeepSeek root verification is unavailable');
   }
   return agent;
+}
+
+// The 0.3 host moved the read-only catalog to its own controller. Preserve
+// the receiver and surface any failure from the selected host unchanged.
+export function readModelCatalog(ctx) {
+  const api = ctx.sessionController;
+  if (typeof api?.modelCatalog === 'function') return api.modelCatalog();
+  const controller = ctx.get('modelController');
+  if (typeof controller?.catalog !== 'function') throw new Error('Native DeepSeek model catalog is unavailable');
+  return controller.catalog();
 }
 
 export function apply(ctx, config) {
@@ -1210,7 +1220,7 @@ export function apply(ctx, config) {
         return receipt;
       }
       case 'workspace': return publishWorkspace(p.sessionId);
-      case 'catalog': return api.modelCatalog();
+      case 'catalog': return readModelCatalog(ctx);
       case 'create': {
         checkPermissions(p.permissionMode);
         if (typeof p.cwd !== 'string' || !p.cwd.startsWith('/') || !(await fs.stat(p.cwd)).isDirectory()) throw new Error('Choose an existing absolute folder');
@@ -1383,7 +1393,7 @@ export function apply(ctx, config) {
         if (p.generation !== undefined && p.generation !== generation) throw new Error('DeepSeek host changed; refresh before changing settings');
         checkPermissions(p.permissionMode);
         const agent = topLevel(await resume(p.sessionId, p.permissionMode));
-        const catalog = await api.modelCatalog();
+        const catalog = await readModelCatalog(ctx);
         const model = catalog.groups.find(g => g.id === p.provider)?.models.find(m => m.id === p.model);
         if (!model) throw new Error('This model is unavailable for the native account');
         if (p.reasoningEffort !== undefined && !model.reasoning?.efforts?.some(e => e.id === p.reasoningEffort)) throw new Error('Unsupported reasoning effort');

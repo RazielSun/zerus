@@ -741,7 +741,7 @@ npm config set prefix "$HOME/.local"
 ```
 
 Keep an existing working npm prefix if you already manage native agents there.
-The current official DeepSeek Harness adapter is pinned to
+The Accounts installer for DeepSeek Harness selects
 `@deepseek-ai/dsh@0.2.2-rc.5`. That release still pins
 `@modelcontextprotocol/client` 2.2.0 and a nested fflate 0.8.2, so apply the
 reviewed security overrides in DSH's own package root:

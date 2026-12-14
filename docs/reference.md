@@ -8099,9 +8099,12 @@ SSH launches; an `opencode` found earlier on PATH keeps precedence.
 ## Official DeepSeek Harness
 
 The native adapter accepts exactly the reviewed `@deepseek-ai/dsh` releases
-`0.2.1-rc.2`, `0.2.1-rc.5`, `0.2.2-rc.1` and `0.2.2-rc.5`. Install a reviewed release on the agent host,
-apply its reviewed security overrides, sign in and choose **DeepSeek Harness**
-in New session:
+`0.2.1-rc.2`, `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.5` and `0.3.0-rc.1`.
+The last of these exposes its model catalog through the model controller.
+Existing session controllers keep their original read path. Neither path
+initializes or saves the account default when listing models.
+The Accounts installer still selects `0.2.2-rc.5`. To install the same release
+on the agent host, apply its reviewed overrides and sign in, run
 
 ```sh
 npm install -g @deepseek-ai/dsh@0.2.2-rc.5
@@ -8112,7 +8115,7 @@ hgs account login native-dsh
 hgs dsh /path/to/project --new -n work
 ```
 
-Current upstream still pins MCP client 2.2.0 and nested fflate 0.8.2. The two
+The installer target pins MCP client 2.2.0 and nested fflate 0.8.2. The two
 overrides fix their cross-origin redirect and malformed-ZIP64 issues without
 changing other agents in the npm prefix; a bare global install retains those
 risks. Other dependency advisories remain subject to normal review.
@@ -8578,9 +8581,13 @@ no receipt is `NotOffered{host_refused}`, and a receipt is `Unknown{pending}`.
 - `NotOffered{host_disposed}`: the queued input was canceled while the adapter
   disposed of the agent itself (Pause or Forget). `NotOffered{canceled}`: it was
   canceled by anyone else, which the log does not name.
-- `NotOffered{dropped_after_claim}`: a turn claimed the input and ended without
-  recording it. A claimed input is never queued again, after a later turn,
-  Forget and resume, or a host restart.
+- `NotOffered{dropped_after_claim}` means the turn ended without recording
+  the claimed input or returning it to the queue. An interrupted claim that
+  could be restored remains unresolved. DeepSeek 0.3 can return a failed
+  claim to the head of the next turn before recording the error. Zerus keeps
+  tracking that original message and request, including in a returned batch.
+  Only a later matching durable user message proves delivery. Zerus never
+  offers the input again.
 - `Unknown{pending}`: still queued, claimed or not yet durable at the caller's
   deadline. `Unknown{changed}`: recorded with other content, for example after
   an edit in the native UI.
@@ -8614,7 +8621,8 @@ reports facts only:
 
 HGS pages forward from `through` and classifies the events. A receipt, a
 changed message or a cancellation is concluded only from a complete slice.
-`dropped_after_claim` may be concluded from any prefix. The deadline is the
+A definitive drop requires the end of the claiming turn without an
+intervening return, a pending queue entry or an interrupted ending. The deadline is the
 caller's: about 20 seconds for a Teams hand-out and about 90 seconds for a
 person's send. A foreground bash step alone can last 60 seconds, so a hand-out
 during a long tool call often ends `Unknown{pending}`. The deadline budgets the

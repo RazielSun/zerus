@@ -18,7 +18,7 @@ class ModelSelection(unittest.TestCase):
     def run_js(self, body):
         script = """
 import assert from 'node:assert/strict';
-const { modelSelectionAdapter: adapt, completedForkCut, matchesForkCut,
+const { modelSelectionAdapter: adapt, readModelCatalog, completedForkCut, matchesForkCut,
         scheduleSession, manageSchedule, blockingQuestion, requireTopLevelAgent } = await import(process.argv[2]);
 const route = { provider: 'fixture', model: 'selected', reasoningEffort: 'off' };
 const control = () => ({
@@ -31,6 +31,21 @@ const control = () => ({
         result = subprocess.run(['node', '--input-type=module', '-', BRIDGE.as_uri()],
                                 input=script, text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_catalog_uses_the_host_controller_without_changing_defaults_or_retrying_errors(self):
+        self.run_js("""
+const catalog = { default: route, groups: [] };
+const legacy = { modelCatalog() { assert.equal(this, legacy); return catalog; } };
+const modern = { catalog() { assert.equal(this, modern); return catalog; },
+  initializeDefaultModel() { assert.fail('default changed'); } };
+const old = { sessionController: legacy, get() { assert.fail('second controller queried'); } };
+const fresh = { sessionController: {}, get(key) { assert.equal(key, 'modelController'); return modern; } };
+assert.equal(await readModelCatalog(old), catalog);
+assert.equal(await readModelCatalog(fresh), catalog);
+legacy.modelCatalog = async () => { throw Error('provider failed'); };
+await assert.rejects(readModelCatalog(old), /provider failed/);
+assert.throws(() => readModelCatalog({ sessionController: {}, get() {} }), /catalog is unavailable/);
+""")
 
     def test_root_membership_uses_exact_native_objects_on_both_apis(self):
         self.run_js("""
