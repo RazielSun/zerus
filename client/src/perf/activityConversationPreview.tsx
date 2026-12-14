@@ -335,9 +335,22 @@ async function run() {
       || Math.abs(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight) > 1)
       failures.push("Reduced motion failed to settle the live append immediately");
     restoreSettings();
+    const buttons = () => [...root.querySelectorAll<HTMLButtonElement>(".cmp-activity-controls button")];
+    const controls = buttons();
+    const latest = controls[3];
+    const bounds = controls.map(button => button.getBoundingClientRect());
+    const checkNavigation = (disabled: boolean) => {
+      const current = buttons();
+      if (current.length !== 4 || latest.disabled !== disabled || controls.some((button, i) => {
+        const rect = button.getBoundingClientRect();
+        return button !== current[i] || rect.x !== bounds[i].x || rect.y !== bounds[i].y || !rect.width;
+      })) failures.push("Scrolling must only change Latest availability, keeping all four Activity buttons in place");
+    };
+    checkNavigation(true);
     scroller.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -180 }));
     scroller.scrollBy({ top: -180, behavior: "instant" });
     await sleep(350);
+    checkNavigation(false);
     const visible = [...scroller.querySelectorAll<HTMLElement>(".act-virtual-row")];
     const edge = scroller.getBoundingClientRect().top;
     const anchor = visible.find(item => item.getBoundingClientRect().bottom > edge);
@@ -361,6 +374,11 @@ async function run() {
         break;
       }
     }
+    checkNavigation(false);
+    latest.click();
+    await paintFrame(); await paintFrame();
+    checkNavigation(true);
+    if (!following()) failures.push("Latest did not resume following Activity");
   }
   if (tools) {
     const header = root.querySelector<HTMLButtonElement>(".act-tools-head")!;

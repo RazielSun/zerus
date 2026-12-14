@@ -38,8 +38,8 @@ import { machineCards } from "../../store/machines";
 import type { ReferenceTarget } from "./FileReferenceDialog";
 import { sameDraft, styleOfPlatform, withReference, type DraftBinding } from "./file-reference";
 
-// The status and usage row sits above the editor. Draft, Activity and send
-// controls are below it; the draft and action admission stay in the store.
+// Activity navigation sits between status and usage above the editor.
+// The lower toolbar holds draft and send controls.
 
 // Editor height at 100% content scale, 76-720 px, remembered per viewer.
 const EDITOR = { initial: 144, min: 76, max: 720 };
@@ -68,7 +68,7 @@ const CANCEL_LOCKED = () => tr("The desktop service is finishing this send; it c
 const STILL_SENDING = "The desktop service is still sending this message. Its result appears here when it finishes.";
 
 /**
- * The center grip shares the status row. Drag up to grow the field,
+ * Drag the upper edge up to grow the field,
  * double-click or Home to reset, Up and Down resize by 20 px. Activity keeps
  * at least 120 px.
  */
@@ -339,9 +339,8 @@ export function Composer() {
     const text = status().text, session = v()?.session_status ?? "";
     return session && session !== text ? `${text}\n${session}` : text;
   };
-  // While a search hit shows, the button stays and goes back to the latest activity (ActivityView.cpp:1631-1636).
-  const jump = () => jumpButton({ following: following(), unseen: unseen(), searchShown: !!shownSearchPreview() });
-  const jumpCaption = () => jump().caption;
+  // Preserve all four slots as following, unread counts and search change.
+  const jump = createMemo(() => jumpButton({ following: following(), unseen: unseen(), searchShown: !!shownSearchPreview() }));
   const editorTip = () => v()?.waiting ?? (v()?.session_blocks_input ? v()!.session_status : undefined);
   // A required question card stands in for the editor, its grip and the action row; the toolbar stays (setInputVisible, 1126-1131).
   // They stay mounted and only hide, as Qt's setVisible: the editor's command, observer and flush need it.
@@ -368,6 +367,7 @@ export function Composer() {
   createEffect(on([() => v()?.key, () => !!draftStatus()], () => setNoticeOpen(false)));
   return (
     <div class="composer session-composer" ref={root} data-shortcut-context="composer" classList={{ blocked: !!v()?.session_blocks_input, compact: compact(), stacked: stacked(), "narrow-status": narrowStatus() }}>
+      <ResizeHandle hidden={!input()} />
       <div class="cmp-status-row">
         <div class="cmp-session-status" classList={{
           attention: draftStatus() ? warning() && !status().error : kind() === "attention",
@@ -413,12 +413,22 @@ export function Composer() {
             </div>
           )}</Show>
         </div>
-        <ResizeHandle hidden={!input()} />
+        <div class="cmp-activity-controls" role="group" aria-label={tr("Activity")}>
+          <button type="button" class="tchip icon" classList={{ accent: activityDetails() }} aria-pressed={activityDetails()}
+            aria-label={tr("Detailed output")} title={tr("Detailed output")} onClick={() => setActivityDetails(!activityDetails())}>
+            <Icon name={activityDetails() ? "eye" : "eye-off"} size={15} />
+          </button>
+          <OwnMessageNavigation />
+          <button type="button" class="tchip icon" title={jump().caption} aria-label={jump().caption} disabled={!jump().enabled}
+            onClick={(e) => { if (document.activeElement === e.currentTarget) moveFocusOff(focusTranscript, editor); jumpToLatest(); }}>
+            <Icon name="chevrons-down" size={15} />
+          </button>
+        </div>
         <div class="cmp-metrics">
           <Show when={!child()}>
             <RecoveryChip session={s()} compact={compact()} statusLabel={draftStatus() ? undefined : liveCaption()} />
             <UsageLimitChip session={s()} compact={compact()} />
-            <Show when={v()}><CacheChip compact={heldSend() && narrowStatus()} /></Show>
+            <Show when={v()}><CacheChip compact={width() < 320 || (heldSend() && narrowStatus())} /></Show>
           </Show>
           <SessionUsageChip />
         </div>
@@ -442,15 +452,6 @@ export function Composer() {
           </span>
           <Show when={!child() && !subagentOpen()}><QueuePanel button={el => { queueButton = el; }} /></Show>
           <VoiceToolbar voice={voice} />
-          <button type="button" class="tchip icon" classList={{ accent: activityDetails() }} aria-pressed={activityDetails()}
-            aria-label={tr("Detailed output")} title={tr("Detailed output")} onClick={() => setActivityDetails(!activityDetails())}>
-            <Icon name={activityDetails() ? "eye" : "eye-off"} size={14} />
-          </button>
-          <OwnMessageNavigation />
-          <Show when={jump().visible}>
-            <button type="button" class="tchip icon" title={jumpCaption()} aria-label={jumpCaption()}
-              onClick={(e) => { if (document.activeElement === e.currentTarget) moveFocusOff(focusTranscript, editor); jumpToLatest(); }}><Icon name="chevrons-down" size={14} /></button>
-          </Show>
           <Show when={!child() && v()?.cancel_send}>
             <button type="button" class="tchip link" classList={{ icon: heldSend() }} aria-label={tr("Cancel send")}
               disabled={v()?.cancel_locked} title={v()?.cancel_locked ? CANCEL_LOCKED() : CANCEL_SEND()}

@@ -78,7 +78,7 @@
   .act-tasks .mono { flex: none; }
   .act-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scroll-behavior: smooth; will-change: transform; }
   .act-scroll[aria-busy="true"] { visibility: hidden; }
-  /* It takes the focus only from code (a toolbar chip that hides), as Qt's browser does; no ring. */
+  /* The transcript takes focus when an Activity control becomes disabled. */
   .act-scroll:focus { outline: none; }
   .act-scroll > .act-col { overflow-y: clip; }
   .act-col { --act-gutter: 12px; position: relative; box-sizing: border-box; min-height: 100%; width: min(var(--col), calc(100% - 32px)); margin: 0 auto; padding: 10px 0 18px; display: flex; flex-direction: column; gap: 10px; font-size: calc(var(--fs-base) * var(--content-scale, 1)); }
@@ -454,18 +454,34 @@
   .act-held-details p + .act-held-files { margin-top: 6px; }
   .act-held-note { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--z-color-divider); color: var(--z-color-muted); }
   .composer { position: relative; }
-  .session-composer { padding-top: 2px; }
+  .session-composer { container: composer / inline-size; }
   .tv-composer { border: 1px solid var(--z-color-border); border-radius: var(--z-radius-xl); background: var(--z-color-field);
     transition: border-color var(--z-motion-fast), box-shadow var(--z-motion-fast); }
   .tv-composer:focus-within { border-color: var(--z-color-accent-muted); box-shadow: var(--z-shadow-focus-ring); }
   .tv-composer.disabled { opacity: .8; }
-  .cmp-resize { grid-column: 2; align-self: stretch; display: grid; place-items: center;
+  .cmp-resize { height: 8px; display: grid; place-items: center;
     cursor: ns-resize; touch-action: none; user-select: none; outline: none; }
-  .cmp-grip { width: 26px; height: 2px; border-radius: 1px; background: var(--z-color-accent); opacity: 0; pointer-events: none; }
-  .cmp-resize:is(:hover, .dragging) .cmp-grip,
-  :where(:root:not([data-pointer-focus])) .cmp-resize:focus-visible .cmp-grip { opacity: 1; }
-  .cmp-status-row { display: grid; grid-template-columns: minmax(0, 1fr) 44px minmax(max-content, 1fr);
-    align-items: center; gap: 6px; min-height: 26px; margin-bottom: 4px; }
+  .cmp-resize::before, .cmp-grip { grid-area: 1 / 1; border-radius: 2px; pointer-events: none;
+    transition: background-color var(--z-motion-fast); }
+  .cmp-resize::before { content: ""; width: 100%; height: 1px; background: var(--edge, var(--z-color-divider)); }
+  .cmp-grip { width: 32px; height: 3px; background: var(--grip, var(--z-color-dim)); }
+  .cmp-resize:is(:hover, .dragging),
+  :where(:root:not([data-pointer-focus])) .cmp-resize:focus-visible {
+    --edge: var(--z-color-accent-muted); --grip: var(--z-color-accent);
+  }
+  /* Equal side columns anchor navigation independently of status and usage. */
+  .cmp-status-row { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center; gap: 2px 6px; min-height: 26px; margin-bottom: 4px; }
+  .cmp-activity-controls { display: flex; align-items: center; justify-self: center; gap: 2px; }
+  .cmp-activity-controls .tchip.icon { width: 26px; border-radius: 6px; background: transparent;
+    transition: opacity var(--z-motion-fast), background-color var(--z-motion-fast), color var(--z-motion-fast); }
+  .cmp-activity-controls .tchip:enabled:hover { background: var(--z-color-hover); }
+  .cmp-activity-controls .tchip.accent { background: var(--z-color-accent-bg); }
+  .cmp-activity-controls .tchip:disabled { color: var(--z-color-muted); }
+  .cmp-activity-controls .cmp-progress { width: 16px; }
+  .cmp-activity-controls button:first-child { position: relative; margin-inline-end: 8px; }
+  .cmp-activity-controls button:first-child::after { content: ""; position: absolute; inset-inline-end: -6px;
+    height: 14px; width: 1px; background: var(--z-color-border); pointer-events: none; }
   .cmp-session-status { min-width: 0; padding-inline-start: var(--z-radius-xl); display: flex; align-items: center; gap: 7px;
     color: var(--z-color-text-2); font-size: var(--fs-xs); line-height: 16px; }
   .cmp-work-indicator { flex: none; width: 14px; height: 14px; display: flex; align-items: center; justify-content: center; }
@@ -479,15 +495,16 @@
   .cmp-live-label { flex: 0 1 auto; min-width: 0; font-weight: 600; }
   .cmp-live-detail { color: var(--z-color-dim); }
   .cmp-elapsed { flex: none; margin-inline-start: 5px; padding-inline-end: 2px; color: var(--z-color-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .cmp-metrics { grid-column: 3; justify-self: end; display: flex; align-items: center; gap: 3px; }
+  .cmp-metrics { grid-column: 3; justify-self: end; display: flex; align-items: center; gap: 3px;
+    min-width: 0; max-width: 100%; justify-content: flex-end; flex-wrap: wrap; }
   .cmp-metrics .tchip { white-space: nowrap; padding-inline: 6px; }
-  /* Center the grip when possible. Let recovery and usage borrow space
-     from the status before wrapping, leaving it at least a quarter. */
-  .cmp-status-row:has(.cmp-alert) { grid-template-columns: minmax(25%, 1fr) 44px minmax(calc(50% - 28px), auto); }
-  .cmp-metrics:has(.cmp-alert) { min-width: 0; max-width: 100%; justify-content: flex-end; flex-wrap: wrap; }
   .cmp-alert > .tchip { max-width: 100%; height: auto; min-height: 24px; white-space: normal; overflow-wrap: anywhere; }
-  .composer.compact .cmp-metrics:has(.cmp-alert) .tchip { padding-inline: 4px; gap: 3px; }
-  .composer.stacked .cmp-metrics:has(.cmp-alert) { grid-column: 1 / -1; grid-row: 2; }
+  .cmp-metrics:has(.cmp-alert) .tchip { padding-inline: 4px; gap: 3px; }
+  @container composer (width < 560px) {
+    .cmp-status-row { grid-template-columns: minmax(96px, 1fr) minmax(0, max-content); }
+    .cmp-activity-controls { grid-column: 1 / -1; grid-row: 1; }
+    .cmp-metrics { grid-column: 2; }
+  }
   .cmp-metrics .cache-chip.ok { background: var(--z-color-accent-bg); }
   .tchip:disabled { opacity: .45; cursor: default; }
   .tchip[hidden] { display: none; }
