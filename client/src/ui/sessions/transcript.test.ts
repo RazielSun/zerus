@@ -13,6 +13,32 @@ const local = (status: "sending" | "error" | "sent", uncertain = false, extra: P
   ...extra,
 });
 
+it.each(["receipt", "history"])("shows one sent card after Resume and send, %s first", first => {
+  const project = createTranscriptProjection();
+  const scope = { run_id: "resumed", conversation_id: "conversation" };
+  const id = "00000000-0000-4000-8000-000000000021";
+  const input = { uuid: "00000000-0000-4000-8000-000000000022", prompt_id: "00000000-0000-4000-8000-000000000023" };
+  const detail = "Sync the repository";
+  const sent = local("sent", false, { ...scope, id, message_id: id, text: detail, submitted_at: 99,
+    claude_native_input: input });
+  const hook = { ...scope, type: "UserPromptSubmit", seq: 2, at: 101, detail, claude_prompt_id: input.prompt_id };
+  const body = { type: "UserMessageBody", source: "claude_transcript", conversation_id: scope.conversation_id,
+    at: 100.9, detail, message_id: input.uuid, claude_prompt_id: input.prompt_id };
+  const history = { ...scope, user_message_bodies: [body], message_events: [hook] };
+  const events = [{ type: "SessionStart", run_id: scope.run_id, seq: 1, at: 100 }, hook];
+  if (first === "receipt") project.build([], scope, [sent]);
+  else project.build(events, history, []);
+  for (const rows of [[sent], [sent], []]) {
+    const cards = project.build(events, history, rows, [], [], { terminalScope: scope })
+      .filter(item => item.kind === "user");
+    expect(cards).toMatchObject([{ id: `local-${id}`, body: detail, receipt: "Sent" }]);
+  }
+  // A separate native submission of identical text is a separate card.
+  const repeated = { ...hook, seq: 3, at: 102, claude_prompt_id: "00000000-0000-4000-8000-000000000024" };
+  expect(project.build([...events, repeated], history, [sent]).filter(item => item.kind === "user"))
+    .toMatchObject([{ id: `local-${id}` }, { id: "s3" }]);
+});
+
 it("keeps a pre-Switch Codex terminal send on its inherited parent row", () => {
   const request = "78456006-9c7c-4ee9-bab7-893489a3a29a";
   const parent = { run_id: "parent-run", conversation_id: "parent-conversation" };

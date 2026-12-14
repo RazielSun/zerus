@@ -121,15 +121,23 @@ fn action_receipt(state: &Path, plan: &wire::Plan, stdin: &[u8], status: &str) -
 /// `stdin`, bound to [`RESUMED`].
 fn sent_receipt(state: &Path, plan: &wire::Plan, stdin: &[u8]) {
     let digest = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(stdin));
+    let mut submitted = json!({"request_id": plan.send_request_id, "name": plan.session, "run_id": RESUMED,
+        "conversation_id": plan.conversation_id, "digest": digest,
+        "status": "submitted", "transport": "terminal"});
+    if plan.session == SESSION {
+        submitted["attachments"] = json!([]);
+        submitted["delivery_binding"] = json!({"provider":"claude"});
+        submitted["native"] = json!("transcript");
+        submitted["native_input"] = json!({
+            "uuid": "00000000-0000-4000-8000-000000000022",
+            "prompt_id": "00000000-0000-4000-8000-000000000023"
+        });
+    }
     write_receipt(
         state,
         receipt::INPUT_FOLDER,
         &plan.send_request_id,
-        json!({"request_id": plan.send_request_id, "name": plan.session, "run_id": RESUMED,
-            "conversation_id": plan.conversation_id, "digest": digest,
-            "status": "submitted", "transport": "terminal"})
-        .to_string()
-        .as_bytes(),
+        submitted.to_string().as_bytes(),
     );
 }
 /// The process start identity the CLI records for `pid`.
@@ -1210,6 +1218,9 @@ mod actor {
         let (_, _, digest) = row.bound().unwrap();
         let sent = row.receipt.send.outcome.clone().unwrap();
         assert_eq!(sent.input_sha256, digest);
+        let native = sent.claude_native_input.as_ref().unwrap();
+        assert_eq!(native.uuid, "00000000-0000-4000-8000-000000000022");
+        assert_eq!(native.prompt_id, "00000000-0000-4000-8000-000000000023");
         assert_eq!(
             row.receipt.result(&original.plan),
             Some(Settled::Sent(sent))

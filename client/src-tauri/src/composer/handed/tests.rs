@@ -41,11 +41,18 @@ fn route(c: &Composers, service: &Arc<Service>) {
 fn answer(service: &Service, answer: impl Fn(&Plan) -> SendAnswer + Send + Sync + 'static) {
     *lock(&service.answer) = Some(Box::new(answer));
 }
+fn claude_input() -> zerus_client_core::local_messages::ClaudeNativeInput {
+    zerus_client_core::local_messages::ClaudeNativeInput {
+        uuid: "00000000-0000-4000-8000-000000000022".into(),
+        prompt_id: "00000000-0000-4000-8000-000000000023".into(),
+    }
+}
 fn recorded(plan: &Plan) -> SendAnswer {
     SendAnswer::Recorded(Settled {
         request_id: plan.request_id.clone(),
         status: "submitted".into(),
         input_sha256: plan.input_sha256.clone(),
+        claude_native_input: Some(claude_input()),
     })
 }
 /// This computer's own session, the only one v1 offers.
@@ -129,6 +136,7 @@ fn an_offered_send_carries_the_exact_direct_stdin_and_a_recorded_answer_clears_t
     );
     assert_eq!(view.local.len(), 1);
     assert_eq!(view.local[0].id, checkpoint.request_id);
+    assert_eq!(view.local[0].claude_native_input, Some(claude_input()));
     assert_eq!(view.local[0].status, Status::Sent);
     assert!(!view.uncertain && !view.delivery_pending);
     assert!(held(&c).is_none(), "a definite end releases the identity");
@@ -385,6 +393,7 @@ fn a_send_the_service_still_holds_is_checked_with_back_off_only_while_shown_and_
         request_id: id.clone(),
         status: "submitted".into(),
         input_sha256: lock(&service.checked)[0].input_sha256.clone(),
+        claude_native_input: None,
     }))]);
     open_local(&c);
     let view = ticks(&c, &fake, 0.0, |v| !v.delivery_pending);
@@ -644,6 +653,7 @@ fn compact_recorded(plan: &CompactPlan) -> CompactAnswer {
         request_id: plan.send_request_id.clone(),
         status: "submitted".into(),
         input_sha256: plan.input_sha256.clone(),
+        claude_native_input: Some(claude_input()),
     }))
 }
 /// A ready session whose cache is cold: Send asks first.
@@ -741,6 +751,7 @@ fn a_compact_and_continue_the_service_takes_is_offered_once_with_the_direct_stdi
     // The row is the message's send.
     assert_eq!(view.local.len(), 1);
     assert_eq!(view.local[0].id, send_id);
+    assert_eq!(view.local[0].claude_native_input, Some(claude_input()));
     assert_eq!(view.local[0].status, Status::Sent);
     assert!(!view.uncertain && !view.delivery_pending && !view.cancel_locked);
     assert!(held(&c).is_none(), "a definite end releases the identity");
@@ -999,6 +1010,7 @@ fn a_handed_compact_and_continue_locks_cancel_send_and_is_checked_until_settled(
             request_id: String::new(),
             status: "submitted".into(),
             input_sha256: String::new(),
+            claude_native_input: None,
         })),
     ]);
     let view = ticks(&c, &fake, LONGEST, |v| !v.delivery_pending);
@@ -1119,6 +1131,7 @@ fn resume_recorded(plan: &ResumePlan) -> ResumeAnswer {
             request_id: plan.send_request_id.clone(),
             status: "submitted".into(),
             input_sha256: String::new(),
+            claude_native_input: None,
         }),
         None,
     )
@@ -1415,6 +1428,7 @@ fn a_handed_resume_and_send_locks_cancel_send_and_is_checked_until_settled() {
             request_id: String::new(),
             status: "submitted".into(),
             input_sha256: String::new(),
+            claude_native_input: None,
         })),
     ]);
     let view = ticks(&c, &fake, LONGEST, |v| !v.delivery_pending);
@@ -1500,6 +1514,7 @@ fn a_handed_resume_keeps_its_sent_row_across_the_resumed_run() {
                         request_id: plan.send_request_id.clone(),
                         status: "submitted".into(),
                         input_sha256: String::new(),
+                        claude_native_input: Some(claude_input()),
                     }),
                     Some("run-2".into()),
                 )
@@ -1526,9 +1541,10 @@ fn a_handed_resume_keeps_its_sent_row_across_the_resumed_run() {
         } else {
             until(&c, |v| v.delivery_pending);
             lock(&service.checks).push_back(Checked::Settled(SendAnswer::Recorded(Settled {
-                request_id: String::new(),
+                request_id: view.local[0].id.clone(),
                 status: "submitted".into(),
                 input_sha256: String::new(),
+                claude_native_input: Some(claude_input()),
             })));
             ticks(&c, &fake, LONGEST, |v| !v.delivery_pending)
         };
@@ -1536,6 +1552,11 @@ fn a_handed_resume_keeps_its_sent_row_across_the_resumed_run() {
         assert_eq!(view.local.len(), 1, "{path}: the message stays shown");
         assert_eq!(view.local[0].status, Status::Sent, "{path}");
         assert_eq!(view.local[0].run_id, "run-2", "{path}: the resumed run's");
+        assert_eq!(
+            view.local[0].claude_native_input,
+            Some(claude_input()),
+            "{path}"
+        );
         // Another inspection of the resumed run, or a stale one of the
         // stopped run, still keeps it until the history shows it.
         observe_run(&c, "run-2");
