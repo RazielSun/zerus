@@ -421,7 +421,7 @@ fn input() -> Result<Value> {
         bytes.len() as u64 <= transport::MAX_BYTES,
         "swarm request is too large"
     );
-    Ok(serde_json::from_slice(&bytes)?)
+    Ok(serde_json::from_slice(crate::state::without_bom(&bytes))?)
 }
 
 fn adoption_input(cap: usize) -> Result<Vec<u8>> {
@@ -430,6 +430,7 @@ fn adoption_input(cap: usize) -> Result<Vec<u8>> {
         .take(cap as u64 + 1)
         .read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= cap, "adoption request is too large");
+    let bytes = crate::state::stdin_json_bytes(bytes);
     adoption::unique_bytes(&bytes, "adoption request")?;
     Ok(bytes)
 }

@@ -237,7 +237,7 @@ fn a_vanished_original_is_never_sealed_without_its_explicit_gap() {
     assert_eq!(state(&migration), (150, false));
     assert!(!gap(&catalog));
     // The next walk records the explicit gap and seals with it.
-    let migration = finish(temp.path());
+    let mut migration = finish(temp.path());
     assert_eq!(state(&migration), (150, true));
     assert!(gap(&catalog));
     let scope = Scope {

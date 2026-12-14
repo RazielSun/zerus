@@ -227,9 +227,9 @@ class Questions(unittest.TestCase):
         result.update(updates)
         return result
 
-    def answer(self,payload=None,remote=False,success=True,timeout=15):
+    def answer(self,payload=None,remote=False,success=True,timeout=15, *, bom=False):
         result=subprocess.run([str(HGS),*(['@remote'] if remote else []),'answer',self.name,'--json'],
-                              input=json.dumps(payload or self.payload()),text=True,capture_output=True,
+                              input=("\ufeff" if bom else "") + json.dumps(payload or self.payload()),text=True,capture_output=True,
                               env=self.env,timeout=timeout)
         if success:
             self.assertEqual(result.returncode,0,result.stderr)
@@ -278,6 +278,7 @@ class Questions(unittest.TestCase):
         self.assertIn('Привет from Zerus',answered[0]['detail'])
         first=self.received()
         self.assertEqual(self.answer(payload),receipt)
+        self.assertEqual(self.answer(payload, bom=True), receipt)
         self.assertEqual(self.received(),first)
         self.assertEqual(sum(event['type']=='QuestionAnswered' for event in self.inspect()['events']),1)
 

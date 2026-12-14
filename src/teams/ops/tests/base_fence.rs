@@ -309,13 +309,13 @@ fn advance_base_cached_writer_cannot_insert_a_report_before_any_later_guard() {
     let inserted = Arc::new(AtomicUsize::new(0));
     let seen = inserted.clone();
     // Observe even inserts rolled back by the later effects UPDATE guard.
-    h.store.db.as_ref().unwrap().update_hook(Some(
+    h.store.db.as_mut().unwrap().update_hook(Some(
         move |action, _db: &str, table: &str, _rowid| {
             if action == rusqlite::hooks::Action::SQLITE_INSERT && table == "reports" {
                 seen.fetch_add(1, Ordering::SeqCst);
             }
         },
-    ));
+    )).unwrap();
     h.store
         .db
         .as_ref()

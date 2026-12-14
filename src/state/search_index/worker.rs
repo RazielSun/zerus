@@ -256,7 +256,7 @@ mod tests {
         let (temp, mut store) = metadata_fixture(3);
         let delay_setup = Arc::new(AtomicBool::new(false));
         let delay = delay_setup.clone();
-        store.index.connection().update_hook(Some(
+        store.index.connection_mut().update_hook(Some(
             move |action: rusqlite::hooks::Action, _: &str, table: &str, _: i64| {
                 if table == "meta"
                     && action == rusqlite::hooks::Action::SQLITE_INSERT
@@ -265,7 +265,7 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(40));
                 }
             },
-        ));
+        )).unwrap();
 
         let cancel = AtomicBool::new(false);
         for _ in 0..8 {
@@ -296,13 +296,13 @@ mod tests {
         let (temp, mut store) = discovered_metadata_fixture(50);
         let touched = Arc::new(Mutex::new(BTreeSet::new()));
         let collect = touched.clone();
-        store.index.connection().update_hook(Some(
+        store.index.connection_mut().update_hook(Some(
             move |_: rusqlite::hooks::Action, _: &str, table: &str, id: i64| {
                 if table == "catalog_queue" {
                     collect.lock().unwrap().insert(id);
                 }
             },
-        ));
+        )).unwrap();
         let budget = Budget {
             files: 8,
             deadline: Instant::now() + Duration::from_secs(2),
@@ -313,8 +313,8 @@ mod tests {
             .unwrap();
         store
             .index
-            .connection()
-            .update_hook(None::<fn(rusqlite::hooks::Action, &str, &str, i64)>);
+            .connection_mut()
+            .update_hook(None::<fn(rusqlite::hooks::Action, &str, &str, i64)>).unwrap();
         assert!((1..=budget.files).contains(&progress.visited_paths));
         assert!(
             touched.lock().unwrap().len() <= progress.visited_paths,
@@ -469,16 +469,16 @@ mod tests {
         assert_eq!(store.discover(state, &discovery, &cancel).unwrap().staged, 30);
         let commits = Arc::new(AtomicUsize::new(0));
         let count = commits.clone();
-        store.index.connection().commit_hook(Some(move || {
+        store.index.connection_mut().commit_hook(Some(move || {
             count.fetch_add(1, Ordering::Relaxed);
             false
-        }));
+        })).unwrap();
         let preparation = Budget {
             deadline: Instant::now() + Duration::from_secs(2),
             ..Budget::interactive()
         };
         let result = store.prepare_metadata(state, &preparation, &cancel);
-        store.index.connection().commit_hook(None::<fn() -> bool>);
+        store.index.connection_mut().commit_hook(None::<fn() -> bool>).unwrap();
         assert_eq!(result.unwrap().visited_paths, 30);
         assert!(
             commits.load(Ordering::Relaxed) <= 8,

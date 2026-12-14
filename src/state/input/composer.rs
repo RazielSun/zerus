@@ -62,7 +62,8 @@ pub(crate) fn read(record: &Value, screen: &str, cursor_x: usize, cursor_y: usiz
                 .map(|row| styled_row(row).iter().map(|(ch, _)| ch).collect::<String>())
                 .collect::<Vec<_>>()
                 .join("\n");
-            codex_draft(record, &plain, cursor_y).or_else(|| codex_bordered_text(record, screen, cursor_y))
+            codex_blank_draft(record, &plain, cursor_y)
+                .or_else(|| codex_bordered_text(record, screen, Some(cursor_x), cursor_y))
         }
         _ => kimi_text(screen, cursor_y),
     };
@@ -72,29 +73,48 @@ pub(crate) fn read(record: &Value, screen: &str, cursor_x: usize, cursor_y: usiz
     }
 }
 
-// The unshaded Codex composer puts a rule, rather than a blank row,
-// between the draft and status. Only accept one complete editable row
-// between matching rules with the cursor in it and the native footer.
-fn codex_bordered_text(record: &Value, screen: &str, y: usize) -> Option<String> {
+// Codex 0.174 encloses its unshaded composer in matching rules. Every
+// continuation stays indented. A rule-shaped continuation is still text.
+pub(super) fn codex_bordered_text(record: &Value, screen: &str, x: Option<usize>, y: usize) -> Option<String> {
+    use unicode_width::UnicodeWidthStr;
     let rows: Vec<_> = screen.lines().collect();
-    let width = codex_rule_width(rows.get(y.checked_sub(1)?)?)?;
-    if width < 12 || codex_rule_width(rows.get(y + 1)?)? != width {
-        return None;
-    }
     let plain = |row: &str| styled_row(row).iter().map(|(ch, _)| ch).collect::<String>();
-    let [footer, rest @ ..] = rows.get(y + 2..)? else { return None };
-    if !codex_status_row(&plain(footer), codex_footer_model(record))
-        || !matches!(rest, [] | [_])
-        || rest.first().is_some_and(|row| !codex_warning_footer(row) && !codex_shortcuts_footer(&plain(row)))
-    {
+    let footer = (rows.len().saturating_sub(2)..rows.len())
+        .find(|&i| codex_status_row(&plain(rows[i]), codex_footer_model(record)))?;
+    if rows.get(footer + 1).is_some_and(|row| {
+        let label = plain(row);
+        !codex_warning_footer(row) && !codex_shortcuts_footer(&label) && label.trim() != "tab to queue message"
+    }) {
         return None;
     }
-    let cells = styled_cells(rows[y], &mut TerminalStyle::default());
+    let bottom = footer.checked_sub(1)?;
+    let width = codex_rule_width(rows[bottom])?;
+    if width < 12 || y >= bottom {
+        return None;
+    }
+    let start = (0..=y).rev().find(|&i| codex_prompt(&plain(rows[i])).is_some())?;
+    if codex_rule_width(rows[start.checked_sub(1)?])? != width {
+        return None;
+    }
+    let mut style = TerminalStyle::default();
+    let cells = styled_cells(rows[start], &mut style);
     let [('›' | '»', marker), (' ', _), text @ ..] = cells.as_slice() else { return None };
     if marker.dim || marker.inverse || text.iter().any(|(_, cell)| cell.dim || cell.inverse || cell.background) {
         return None;
     }
-    Some(text.iter().map(|(ch, _)| ch).collect::<String>().trim_end().to_owned())
+    let mut lines = vec![text.iter().map(|(ch, _)| ch).collect::<String>()];
+    for row in &rows[start + 1..bottom] {
+        let cells = styled_cells(row, &mut style);
+        if cells.iter().any(|(_, cell)| cell.dim || cell.inverse || cell.background) {
+            return None;
+        }
+        let line: String = cells.iter().map(|(ch, _)| ch).collect();
+        lines.push(if line.is_empty() { line } else { line.strip_prefix("  ")?.to_owned() });
+    }
+    if x.is_some_and(|column| column < 2 || column > lines[y - start].width() + 2) {
+        return None;
+    }
+    Some(lines.join("\n").trim_end().to_owned())
 }
 
 /// Claude Code's composer between its two rules (zerus-wkj9l.3): the cursor
@@ -199,6 +219,47 @@ mod tests {
             frame.replace("›", "› hidden\n  continuation"),
         ] {
             assert_eq!(read(&record, &bad, 29, 1), Composer::Unknown, "{bad}");
+        }
+    }
+
+    #[test]
+    fn codex_0174_bordered_drafts_include_indented_rows_and_busy_text() {
+        let codex = record("codex");
+        let startup = include_str!("../../../tests/fixtures/codex-composer-bordered-startup-0174.txt");
+        let queued = include_str!("../../../tests/fixtures/codex-composer-bordered-queued-0174.txt");
+        let draft = include_str!("../../../tests/fixtures/codex-composer-bordered-draft-0174.txt");
+        let two = include_str!("../../../tests/fixtures/codex-composer-bordered-two-line-draft-0174.txt");
+        let plain = |screen: &str| screen.lines().map(settle::plain).collect::<Vec<_>>().join("\n");
+        for (frame, y) in [(startup, 20), (queued, 31)] {
+            assert_eq!(read(&codex, frame, 2, y), Composer::Empty);
+            assert!(codex_public_frame(&codex, &plain(frame)));
+        }
+        assert_eq!(read(&codex, draft, 24, 20), Composer::Text("single line draft 4171".into()));
+        for frame in [
+            include_str!("../../../tests/fixtures/codex-composer-bordered-busy-draft-0174.txt"),
+            include_str!("../../../tests/fixtures/codex-composer-bordered-after-turn-draft-0174.txt"),
+        ] {
+            assert_eq!(read(&codex, frame, 23, 31), Composer::Text("user draft while busy".into()));
+        }
+        let expected = "first pasted line 4172\nsecond pasted line 4173";
+        assert_eq!(codex_draft(&codex, &plain(two), 20).as_deref(), Some(expected));
+        assert!(!codex_public_frame(&codex, &plain(two)));
+        for (x, y) in [(2, 19), (24, 19), (2, 20), (25, 20)] {
+            assert_eq!(read(&codex, two, x, y), Composer::Text(expected.into()));
+        }
+        let rule = "─".repeat(78);
+        let line = two.replace("second pasted line 4173", &rule);
+        assert_eq!(read(&codex, &line, 25, 20), Composer::Text(format!("first pasted line 4172\n{rule}")));
+        assert_eq!(read(&codex, two, 2, 21), Composer::Unknown);
+        for bad in [
+            two.replacen(&"─".repeat(80), &"─".repeat(79), 1),
+            two.replace("  second", "unexpected"),
+            two.replace("  second", "  \x1b[2msecond"),
+            two.replace("  second", "\x1b[7m  second"),
+            two.replace("3 warnings", "0 warnings"),
+            two.replace("GPT-6.1-Sol", "unknown"),
+        ] {
+            assert_eq!(read(&codex, &bad, 2, 19), Composer::Unknown, "{bad}");
         }
     }
 

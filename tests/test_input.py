@@ -286,11 +286,11 @@ class InputTransport(unittest.TestCase):
         value.update(updates)
         return value
 
-    def send(self, payload=None, remote=False, success=True):
+    def send(self, payload=None, remote=False, success=True, *, bom=False):
         payload = payload or self.payload()
         result = subprocess.run([str(HGS), *( ["@remote"] if remote else []), "send", self.name, "--json"],
-                                input=json.dumps(payload), text=True, capture_output=True,
-                                env=self.env, timeout=10)
+                                input=("\ufeff" if bom else "") + json.dumps(payload),
+                                text=True, capture_output=True, env=self.env, timeout=10)
         if success:
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
@@ -1882,6 +1882,7 @@ os.execv('/bin/sh', ['sh', '-c', sys.argv[-1]])
         self.wait_for(lambda: self.received().endswith(b"\r"))
         before = self.received()
         self.assertEqual(self.send(payload), first)
+        self.assertEqual(self.send(payload, bom=True), first)
         self.assertEqual(self.received(), before)
         altered = dict(payload, text="different")
         self.assertIn("already used", self.send(altered, success=False))
@@ -1916,6 +1917,7 @@ os.execv('/bin/sh', ['sh', '-c', sys.argv[-1]])
         self.wait_for(lambda:self.received().endswith(b'\r'))
         before = self.received()
         self.assertEqual(self.send(payload),receipt)
+        self.assertEqual(self.send(payload, bom=True), receipt)
         self.assertEqual(self.received(),before)
         with sqlite3.connect(ledger) as db:
             events=[json.loads(row[0]) for row in db.execute('SELECT payload FROM sends')]

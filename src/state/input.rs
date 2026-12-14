@@ -1908,10 +1908,17 @@ pub(crate) const DRAFT: &str = "terminal has a draft, dialog, or unrecognized pr
 const RETURNED_FOLLOW_UPS: &str =
     "The queued follow-ups are back in Codex's input as an unsent draft. Submit or clear them in Terminal.";
 
+/// Plain captures used for listing and recognizing follow-ups returned by Stop.
+/// The interactive reader separately checks the original terminal styles.
+pub(super) fn codex_draft(record: &Value, screen: &str, cursor_y: usize) -> Option<String> {
+    codex_blank_draft(record, screen, cursor_y)
+        .or_else(|| composer::codex_bordered_text(record, screen, None, cursor_y))
+}
+
 /// The whole draft in Codex's input: its composer and indented continuation rows,
 /// then a blank row before the model/folder status row of its footer in the last
 /// two screen rows. The cursor must be above that blank row; any other layout is unread.
-pub(super) fn codex_draft(record: &Value, screen: &str, cursor_y: usize) -> Option<String> {
+fn codex_blank_draft(record: &Value, screen: &str, cursor_y: usize) -> Option<String> {
     let lines: Vec<&str> = screen.lines().map(str::trim_end).collect();
     let model = codex_footer_model(record);
     let footer = (lines.len().saturating_sub(2)..lines.len())
@@ -2087,12 +2094,14 @@ fn dispatch_send(
     if input.len() > MAX_JSON {
         return Err("message payload exceeds 29 MiB".into());
     }
+    // Normalize the wire prefix once before choosing a route or hashing a receipt.
+    let input = crate::state::without_bom(&input);
     if matches!(mode, SendMode::DesktopOutbox | SendMode::CodexQueue | SendMode::CodexOrderedTurn | SendMode::DesktopNativeAccept) {
-        let request: Request = serde_json::from_slice(&input).map_err(|error| error.to_string())?;
+        let request: Request = serde_json::from_slice(input).map_err(|error| error.to_string())?;
         if !request.only_when_idle || request.expected_conversation_id.is_empty() {
             return Err("Automatic Send requires an exact conversation and the original outbox request".into());
         }
-        let receipt = match submit_core(name, &input, Origin::Person, true, mode, None, process) {
+        let receipt = match submit_core(name, input, Origin::Person, true, mode, None, process) {
             Ok(receipt) => receipt,
             Err(Failure::NotOffered(witness)) => {
                 let status = if witness.waits_for_idle_send() {
@@ -2114,7 +2123,7 @@ fn dispatch_send(
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if matches!(process, ProcessCheck::Legacy) {
-        if let Some(result) = native_send::front(&PublicSend(()), name, &input) {
+        if let Some(result) = native_send::front(&PublicSend(()), name, input) {
             println!("{}", result?);
             return Ok(0);
         }
@@ -2124,7 +2133,7 @@ fn dispatch_send(
     } else {
         Origin::Person
     };
-    match submit_core(name, &input, origin, true, mode, None, process) {
+    match submit_core(name, input, origin, true, mode, None, process) {
         Ok(receipt) => { println!("{receipt}"); Ok(0) }
         Err(Failure::TerminalRefusal(value)) => {
             println!("{value}");
@@ -2177,7 +2186,7 @@ fn observe_dispatch_with(name: &str, process: ProcessCheck) -> Result<i32> {
         return Err("observation payload exceeds 8 KiB".into());
     }
     let request: ObserveRequest =
-        serde_json::from_slice(&input).map_err(|e| format!("invalid observation payload: {e}"))?;
+        serde_json::from_slice(crate::state::without_bom(&input)).map_err(|e| format!("invalid observation payload: {e}"))?;
     if request.expected_run_id.is_empty()
         || request.expected_run_id.len() > 128
         || request.expected_conversation_id.len() > 128

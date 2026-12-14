@@ -224,7 +224,7 @@ mod tests {
                 observed.lock().unwrap().push(value.parse::<u32>().unwrap());
             }
             Authorization::Allow
-        }));
+        })).unwrap();
         super::super::initialize(&mut db).unwrap();
         assert_eq!(*writes.lock().unwrap(), [CORE_LEGACY, CORE_NATIVE_FLOOR]);
         assert_eq!(

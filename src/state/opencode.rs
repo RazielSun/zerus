@@ -29,13 +29,13 @@ pub(super) fn send_when_idle(args: &[String]) -> Result<i32> {
 pub(super) fn outbox_status(name: &str) -> Result<i32> {
     outbox::status(name)
 }
-pub(crate) use terminal::attach;
+pub(crate) use self::terminal::attach;
 #[cfg_attr(not(unix), allow(dead_code))]
 mod shortlist;
 #[cfg(unix)]
 pub(crate) use favorites::set_favorite;
 // Every platform validates a favorite change, so --dry-run answers alike.
-pub(crate) use favorites::validate as validate_favorite;
+pub(crate) use self::favorites::validate as validate_favorite;
 // Accounts reads the catalog, the install state and starts the service only on Unix.
 #[cfg(unix)]
 pub(crate) use catalog::{catalog, install_state, models, start_from_accounts};
@@ -1500,7 +1500,7 @@ fn read_request_bytes() -> Result<Vec<u8>> {
     if bytes.len() > 30 * 1024 * 1024 {
         return Err("Native request exceeds bounds".into());
     }
-    Ok(bytes)
+    Ok(crate::state::stdin_json_bytes(bytes))
 }
 fn parse_request(bytes: &[u8]) -> Result<Value> {
     let request: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;

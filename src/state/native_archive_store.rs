@@ -205,9 +205,9 @@ impl Store {
         let Some(path) = self.existing_path()? else {
             return Ok((0, 0));
         };
-        let db = open(&path, false)?;
+        let mut db = open(&path, false)?;
         sql(db.busy_timeout(until.saturating_duration_since(Instant::now())))?;
-        db.progress_handler(1000, Some(move || Instant::now() >= until));
+        sql(db.progress_handler(1000, Some(move || Instant::now() >= until)))?;
         let mut query = sql(db.prepare(
             "SELECT substr(CAST(id AS BLOB),1,37), substr(CAST(body AS BLOB),1,?1),
          CASE WHEN length(CAST(body AS BLOB)) < ?1 AND json_valid(body)

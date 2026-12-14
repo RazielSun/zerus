@@ -495,7 +495,7 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     if bytes.len() > 8192 {
         return Err("notification request exceeds limits".into());
     }
-    let request = parse(&bytes)?;
+    let request = parse(crate::state::without_bom(&bytes))?;
     // zerus-ucck P3c: the request's run and conversation select among
     // sessions that share the label.
     if !expect_label(name, &request.run_id, &request.conversation_id)? {

@@ -45,7 +45,7 @@ pub(super) fn read() -> Result<Recovery> {
     if bytes.len() > 8192 {
         return Err(fail("Task recovery input too long."));
     }
-    serde_json::from_slice(&bytes).map_err(fail)
+    serde_json::from_slice(crate::state::without_bom(&bytes)).map_err(fail)
 }
 
 impl Recovery {

@@ -183,7 +183,8 @@ fn request_input(provided: Option<&str>) -> Result<String, Problem> {
     if bytes.len() as u64 > MAX_REQUEST {
         return Err(too_large());
     }
-    String::from_utf8(bytes).map_err(|_| input::invalid("The request on stdin is not UTF-8."))
+    String::from_utf8(crate::state::stdin_json_bytes(bytes))
+        .map_err(|_| input::invalid("The request on stdin is not UTF-8."))
 }
 
 fn too_large() -> Problem {
