@@ -820,7 +820,7 @@ class WorkflowSecurityTests(unittest.TestCase):
                 self.assertNotIn("ccache", text)
         self.assertIn("xorg-server-xvfb", job(checks, "arch-package"))
         source_recipe = (ROOT / ".github/workflows/release-source.yml").read_text()
-        self.assertRegex(source_recipe, r"(?m)^ +pacman -Syu [^\n]*\bxorg-server-xvfb\b")
+        self.assertRegex(source_recipe, r"(?m)^ +bash scripts/ci/install-arch-deps\.sh [^\n]*\bxorg-server-xvfb\b")
         self.assertIn("\tcheckdepends = xorg-server-xvfb\n",
                       (ROOT / "packaging/aur/zerus-git/.SRCINFO").read_text())
         # Dev explicitly builds a usable package without the regression check().
@@ -1030,6 +1030,51 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertIn("\n          serde_features\n          serde_features --no-default-features\n", rust)
         self.assertIn("""grep -q 'serde_json feature "preserve_order"'""", rust)
 
+    def test_arch_packaging_uses_the_same_dependency_retry_after_checkout(self):
+        for name in ('checks', 'dev-arch', 'nightly', 'release-source', 'release-assemble'):
+            text = (ROOT / f'.github/workflows/{name}.yml').read_text()
+            helper = 'bash scripts/ci/install-arch-deps.sh base-devel git '
+            with self.subTest(workflow=name):
+                self.assertEqual(text.count(helper), 1)
+                self.assertLess(text.index('uses: actions/checkout@'), text.index(helper))
+                self.assertEqual(text.count('pacman -Syu'), 1)
+                self.assertIn('pacman -Syu --noconfirm --needed git\n', text)
+
+    @unittest.skipIf(os.name == 'nt', 'Arch shell contract')
+    def test_arch_dependency_retry_requires_a_confirmed_download_abort(self):
+        helper = ROOT / 'scripts/ci/install-arch-deps.sh'
+        transfer = "error: failed retrieving file 'example.pkg.tar.zst.sig' from mirror.example : Operation too slow.\n"
+        abort = 'error: failed to commit transaction (failed to retrieve some files)\n'
+        unchanged = 'Errors occurred, no packages were upgraded.\n'
+        log = transfer + abort + unchanged
+        # A shell function replaces pacman even on an Arch development host.
+        fixture = r'''
+            count=0
+            pacman() {
+                count=$((count+1))
+                echo "pacman $*"
+                if [[ $count -gt $FAILURES ]]; then return 0; fi
+                printf '%s' "$LOG" >&2
+                return "$CODE"
+            }
+            sleep() { echo "delay $1"; }
+            source "$1" base-devel git
+        '''
+        for message, failures, code, calls, expected in (
+            (log, 0, 1, 1, 0), (log, 1, 1, 2, 0), (log, 2, 1, 3, 0), (log, 4, 1, 3, 1),
+            (log, 1, 42, 1, 42), (transfer + abort, 1, 1, 1, 1),
+            (abort + unchanged, 1, 1, 1, 1), ('error: invalid signature\n' + log, 1, 1, 1, 1),
+            ('error: failed to commit transaction (conflicting files)\n' + unchanged, 1, 1, 1, 1),
+        ):
+            with self.subTest(message=message, failures=failures, code=code):
+                result = subprocess.run(['bash', '-c', fixture, 'fixture', str(helper)],
+                                        env=dict(PATH=os.defpath, LOG=message, FAILURES=str(failures), CODE=str(code)),
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                log_output = result.stdout + result.stderr
+                self.assertEqual(log_output.count('pacman -Syu --noconfirm --needed base-devel git\n'), calls)
+                self.assertEqual(re.findall(r'delay (\d+)', result.stdout), ['3', '10'][:calls-1])
+
     def test_arch_package_job_alone_produces_the_candidate_artifact(self):
         checks = (ROOT / ".github/workflows/checks.yml").read_text()
         package = job(checks, "arch-package")
@@ -1121,9 +1166,8 @@ class WorkflowSecurityTests(unittest.TestCase):
                 self.assertIn(f"          key: {family}${{{{ github.run_id }}}}\n          restore-keys: {family}\n", restore)
                 self.assertRegex(text, r"(?m)^      CCACHE_MAXSIZE: \d+M$")
                 self.assertIn("ccache -z", self.checks_step(name, "ccache-start"))
-                # Statistics always print; a save needs a successful build that
-                # compiled something and keeps only the entries that build used.
-                self.assertIn("        if: ${{ !cancelled() }}\n", stats)
+                # Print statistics even if the build fails, once ccache is ready.
+                self.assertIn("        if: ${{ !cancelled() && steps.ccache-start.outcome == 'success' }}\n", stats)
                 self.assertIn("SAVE: ${{ inputs.save_caches && steps.build.outcome == 'success' }}", stats)
                 self.assertIn("--print-stats | awk -F'\\t' '$1 == \"cache_miss\" { print $2 + 0 }'", stats)
                 self.assertIn('if [ "$SAVE" = true ] && [ "${misses:-0}" -gt 0 ]; then', stats)
