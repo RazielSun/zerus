@@ -109,7 +109,7 @@ class OverlapTests(unittest.TestCase):
         results = {name: {'result': 'success' if name in enabled else 'skipped'}
                    for name in FULL_CHECKS if name != 'gate'}
         with patch.dict(os.environ, RESULTS=json.dumps(results), RUN_LINUX='true', RUN_ARCH='true',
-                        RUN_QUICK='true', RUN_CLIENT_CORE='true', RUN_CLIENT_FRONTEND='true',
+                        PR_DESKTOP='false', RUN_QUICK='true', RUN_CLIENT_CORE='true', RUN_CLIENT_FRONTEND='true',
                         RUN_RELAY='true', RUN_CONNECTOR='true', RUN_ANDROID='true',
                         RUN_MACOS='true', RUN_WINDOWS='false', RUN_IOS='false'), contextlib.redirect_stdout(io.StringIO()):
             exec(gate, {})

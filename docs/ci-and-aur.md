@@ -24,6 +24,11 @@ change inventories retain full coverage, including Windows and iOS. The
 resolver's job summary lists every selected job family. Nightly and Stable
 always require all platforms.
 
+A UI change that includes either Russian catalog or a recognized Tauri mock
+runs the frontend and client core suites plus native desktop checks on Linux,
+macOS and Windows. This selection also allows documentation. Real Tauri
+bindings, shared fixtures and unrecognized bridge use keep the full matrix.
+
 Manual CI defaults to all platforms, with independent `run_ios` and `run_macos`
 flags. `ci.yml` selects the cache trust boundary and `checks.yml` respects the
 explicit coverage. The resolver records the exact test commit and selected

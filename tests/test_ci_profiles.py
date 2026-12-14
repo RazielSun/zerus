@@ -40,7 +40,11 @@ class Coverage(unittest.TestCase):
 
     def test_small_prs_select_affected_suites_and_mixed_changes_take_the_union(self):
         for paths, expected in [
-            (['docs/reference.md', 'README.md'], set()),
+            (['docs/reference.md', 'README.md', 'client/README.md'], set()),
+            (['client/src/i18n.ru.json', 'client/src/main.css', 'client/README.md'], coverage.DESKTOP),
+            (['client/src/i18n.next-ru.json'], coverage.DESKTOP),
+            (['client/src/i18n.ru.json', 'mobile/android/app/a.kt'], coverage.FULL),
+            (['client/src/i18n.next-ru.json', 'client/src/bridge.ts'], coverage.FULL),
             (['client/src/ui/Activity.tsx', 'client/src/main.css'], {'client_frontend'}),
             (['mobile/android/app/a.kt'], {'android'}),
             (['mobile/ios/ZerusKit/a.swift'], {'ios'}),
@@ -54,14 +58,15 @@ class Coverage(unittest.TestCase):
             (['tray/src/A.cpp', 'mobile/ios/A.swift'], coverage.FULL),
         ]:
             with self.subTest(paths=paths), patch.object(coverage, 'changed_paths', return_value=paths), \
-                    patch.object(coverage, 'native_bridge_changed', return_value=False):
+                    patch.object(coverage, 'bridge_coverage', return_value=set()):
                 flags = coverage.select(self.pr)
+                self.assertEqual(flags.pop('pr_desktop'), expected in (coverage.DESKTOP, coverage.FULL))
                 self.assertEqual({name.removeprefix('run_') for name, run in flags.items() if run}, expected)
 
     def test_shared_contracts_and_unknown_paths_require_the_entire_matrix(self):
         for path in [
             'src/state/input.rs', 'src/agent_guide/index.md', 'Cargo.lock', 'client/package-lock.json',
-            'client/core/src/lib.rs', 'client/src-tauri/src/lib.rs', 'client/src/i18n.ru.json',
+            'client/core/src/lib.rs', 'client/src-tauri/src/lib.rs', 'client/src/i18n.english.json',
             'client/src/bridge.ts', 'client/src/types.ts', 'client/src/main.tsx', 'client/src/ui/teams/NewTeam.tsx',
             'client/src/ui/teams/fixtures/lanes-view.json', 'tests/fixtures/mobile-v1.json',
             'mobile/android/app/src/test/resources/session-tag-contract.json', 'mobile/android/new.rs',
@@ -98,8 +103,11 @@ class Coverage(unittest.TestCase):
                     continue
                 if target.startswith(prefixes):
                     checked.add(target)
-                    self.assertEqual(coverage.affected(target), coverage.FULL, (source, target))
+                    desktop = source == 'client/src-tauri/src/native_text.rs' and target == 'client/src/i18n.ru.json'
+                    self.assertEqual(coverage.affected(target), coverage.DESKTOP if desktop else coverage.FULL,
+                                     (source, target))
         self.assertIn('client/src/ui/teams/NewTeam.tsx', checked)
+        self.assertIn('client/src/i18n.ru.json', checked)
 
     def test_direct_tauri_bindings_and_their_deletion_get_full_coverage(self):
         with tempfile.TemporaryDirectory() as root:
@@ -122,9 +130,49 @@ class Coverage(unittest.TestCase):
                     result = coverage.select(dict(self.pr, PR_BASE=commits[before], PR_HEAD=commits[after]))
                     self.assertTrue(result['run_client_frontend'])
                     self.assertEqual(all(result.values()), full)
-                with patch.object(coverage, 'native_bridge_changed', side_effect=OSError):
+                with patch.object(coverage, 'bridge_coverage', side_effect=OSError):
                     result = coverage.select(dict(self.pr, PR_BASE=commits[0], PR_HEAD=commits[1]))
                     self.assertTrue(all(result.values()))
+
+    def test_only_known_perf_and_vitest_mocks_are_desktop_only(self):
+        mock = 'Object.assign(window, { __TAURI_INTERNALS__: { invoke: () => null } });'
+        binding = 'import { invoke } from "@tauri-apps/api/core";'
+        with tempfile.TemporaryDirectory() as root:
+            def git(*args):
+                return subprocess.check_output(['git', '-C', root, *args], stderr=subprocess.DEVNULL).decode().strip()
+
+            git('init', '-q')
+            git('config', 'user.name', 'fixture')
+            git('config', 'user.email', 'fixture@example.invalid')
+            git('commit', '--allow-empty', '-qm', 'base')
+            for name, source, full in [
+                ('perf/preview.tsx', mock, False),
+                ('ui/render.test.ts', 'vi.mock("@tauri-apps/api/core", () => ({}));', False),
+                ('ui/production.tsx', mock, True),
+                ('perf/live.ts', mock + '\n' + binding, True),
+                ('perf/inline.ts', mock + 'window.__TAURI_INTERNALS__.invoke("send")', True),
+                ('ui/live.test.ts', binding, True),
+                ('ui/other.test.ts', 'const api = window.__TAURI_INTERNALS__', True),
+                ('perf/binary.ts', mock + '\0', True),
+            ]:
+                path = Path(root) / 'client/src' / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(source)
+                git('add', '.')
+                git('commit', '-qm', 'case')
+                env = dict(self.pr, PR_BASE=git('rev-parse', 'HEAD^'), PR_HEAD=git('rev-parse', 'HEAD'))
+                with self.subTest(path=name), contextlib.chdir(root):
+                    result = coverage.select(env)
+                    self.assertTrue(result.pop('pr_desktop'))
+                    self.assertEqual({key[4:] for key, enabled in result.items() if enabled},
+                                     coverage.FULL if full else coverage.DESKTOP)
+
+            with contextlib.chdir(root):
+                with self.assertRaisesRegex(ValueError, 'Malformed'):
+                    coverage.bridge_coverage(['client/src/perf/binary.ts'], env['PR_BASE'], env['PR_HEAD'])
+                # A single matching line alone can exceed the inventory cap.
+                with patch.object(coverage, 'INVENTORY_LIMIT', 32), self.assertRaisesRegex(ValueError, 'bounds'):
+                    coverage.bridge_coverage(['client/src/perf/binary.ts'], env['PR_BASE'], env['PR_HEAD'])
 
     def test_pr_diff_uses_ancestry_and_both_sides_of_renames(self):
         with tempfile.TemporaryDirectory() as root:
@@ -151,12 +199,16 @@ class Coverage(unittest.TestCase):
 
     def test_incomplete_or_ambiguous_git_diff_is_never_a_small_pr(self):
         env = dict(self.pr, PR_BASE='a' * 40, PR_HEAD='b' * 40)
-        base = 'a' * 40
+        base = b'a' * 40
         for responses in [
-            [base + '\n' + 'b' * 40], [base, b'docs/file.md'], [base, b'docs/\xff.md\0'],
-            [base, b'docs/a.md\0' * 10001], [base, b'docs/' + b'a' * (2 * 1024**2) + b'.md\0'],
+            [base + b'\n' + b'b' * 40], [base, b'docs/file.md'], [base, b'docs/\xff.md\0'],
+            [base, b'docs/a.md\0' * 10001], [base, b'docs/' + b'a' * coverage.INVENTORY_LIMIT + b'.md\0'],
         ]:
-            with patch.object(coverage.subprocess, 'check_output', side_effect=responses):
+            def git(args, *, stdout, timeout):
+                self.assertEqual(timeout, 30)
+                stdout.write(responses.pop(0))
+                return subprocess.CompletedProcess(args, 0)
+            with patch.object(coverage.subprocess, 'run', side_effect=git):
                 self.assertTrue(all(coverage.select(env).values()))
         for error in (ValueError('missing revisions'), OSError('unavailable'), subprocess.TimeoutExpired('git', 30)):
             with self.subTest(error=error), patch.object(coverage, 'changed_paths', side_effect=error):
@@ -232,9 +284,20 @@ class Coverage(unittest.TestCase):
         for component in coverage.COMPONENTS:
             self.assertEqual(field(job(checks, component.replace('_', '-')), 'if'),
                              f"needs.source.outputs.run_{component} == 'true'")
-        for components in ((), ('client_frontend',), ('relay', 'android'), coverage.COMPONENTS):
+        self.assertIn("pr_desktop: ${{ !inputs.filter_pr_platforms && 'false' || steps.revision.outputs.pr_desktop }}",
+                      source)
+        self.assertIn("PR_DESKTOP: ${{ needs.source.outputs.pr_desktop }}", gate)
+        native = {'client-native-linux': 'linux', 'client-native-macos-core': 'macos',
+                  'client-native-macos-tauri': 'macos', 'client-native-windows': 'windows'}
+        for name, platform in native.items():
+            self.assertEqual(field(job(checks, name), 'if'),
+                             f"needs.source.outputs.run_{platform} == 'true' || needs.source.outputs.pr_desktop == 'true'")
+        for components in ((), ('client_frontend',), ('relay', 'android'), coverage.DESKTOP, coverage.COMPONENTS):
             flags = {'RUN_' + name.upper(): str(name in components).lower() for name in coverage.FULL}
+            flags['PR_DESKTOP'] = str(components == coverage.DESKTOP).lower()
             expected = {'source', 'fast'} | {name.replace('_', '-') for name in components}
+            if components == coverage.DESKTOP:
+                expected.update(native)
             rows = {name: {'result': 'success' if name in expected else 'skipped'} for name in names}
             with patch.dict(os.environ, flags, RESULTS=json.dumps(rows)), contextlib.redirect_stdout(io.StringIO()):
                 exec(code, {})
@@ -244,8 +307,9 @@ class Coverage(unittest.TestCase):
                         with self.assertRaises(SystemExit):
                             exec(code, {})
                 for invalid in ('', '0', 'null', 'False'):
-                    with patch.dict(os.environ, RUN_QUICK=invalid), self.assertRaises(SystemExit):
-                        exec(code, {})
+                    for flag in ('RUN_QUICK', 'PR_DESKTOP'):
+                        with patch.dict(os.environ, {flag: invalid}), self.assertRaises(SystemExit):
+                            exec(code, {})
                 with patch.dict(os.environ, RESULTS=json.dumps(dict(rows, unaccounted={'result': 'failure'}))):
                     with self.assertRaises(SystemExit):
                         exec(code, {})
