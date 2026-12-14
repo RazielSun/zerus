@@ -109,6 +109,8 @@ class OverlapTests(unittest.TestCase):
         results = {name: {'result': 'success' if name in enabled else 'skipped'}
                    for name in FULL_CHECKS if name != 'gate'}
         with patch.dict(os.environ, RESULTS=json.dumps(results), RUN_LINUX='true', RUN_ARCH='true',
+                        RUN_QUICK='true', RUN_CLIENT_CORE='true', RUN_CLIENT_FRONTEND='true',
+                        RUN_RELAY='true', RUN_CONNECTOR='true', RUN_ANDROID='true',
                         RUN_MACOS='true', RUN_WINDOWS='false', RUN_IOS='false'), contextlib.redirect_stdout(io.StringIO()):
             exec(gate, {})
         names = [FULL_CHECKS[key]['name'] for key in enabled | {'gate'}]
@@ -129,15 +131,17 @@ class OverlapTests(unittest.TestCase):
     def test_quick_policy_includes_every_contract_section(self):
         setup = {'Reclaim unused hosted Ubuntu tools', 'Linux tmux build dependencies',
                  'Pinned tmux with verified input-mode support', 'Rust cache identity'}
-        declared = {s['name'] for s in FULL_CHECKS['quick']['steps'] if 'run' in s
-                    and not s['run'].startswith('rustup toolchain install')
-                    and not s['name'].startswith('Disk usage after') and s['name'] not in setup}
-        self.assertEqual(declared, set(overlap.QUICK_STEPS))
+        for name, markers in [('fast', overlap.FAST_STEPS), ('quick', overlap.QUICK_STEPS)]:
+            declared = {s['name'] for s in FULL_CHECKS[name]['steps'] if 'run' in s
+                        and not s['run'].startswith('rustup toolchain install')
+                        and not s['name'].startswith('Disk usage after') and s['name'] not in setup}
+            self.assertEqual(declared, set(markers))
 
     def test_quick_early_failure_with_skipped_sections_is_incomplete(self):
         jobs = [pin(), *suite()]
         quick = next(j for j in jobs if '/ Quick checks' in j['name'])
-        mutable = {s['name']: s for s in quick['steps']}
+        fast = next(j for j in jobs if '/ Fast checks' in j['name'])
+        mutable = {s['name']: s for s in quick['steps'] + fast['steps']}
         quick['conclusion'] = jobs[-1]['conclusion'] = 'failure'
         mutable['Workflow trust boundary checks']['conclusion'] = 'skipped'
         mutable['Root Rust tests']['conclusion'] = 'skipped'

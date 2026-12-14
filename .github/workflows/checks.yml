@@ -38,6 +38,10 @@ on:
         description: Opt-in loaded native Windows sample rounds; no retry after refusal or unknown
         type: number
         default: 0
+      fast_only:
+        description: Check an upstream main push immediately while the regression workflow runs the matrix
+        type: boolean
+        default: false
       filter_pr_platforms:
         type: boolean
         default: false
@@ -59,11 +63,19 @@ jobs:
     timeout-minutes: 5
     outputs:
       commit: ${{ steps.revision.outputs.commit }}
-      run_linux: ${{ steps.revision.outputs.run_linux }}
-      run_arch: ${{ steps.revision.outputs.run_arch }}
-      run_macos: ${{ steps.revision.outputs.run_macos }}
-      run_windows: ${{ steps.revision.outputs.run_windows }}
-      run_ios: ${{ steps.revision.outputs.run_ios }}
+      # A selected historical ref can report only the original five flags.
+      # Full calls still require every component and every requested platform.
+      run_quick: ${{ (!inputs.filter_pr_platforms && !inputs.fast_only) && 'true' || steps.revision.outputs.run_quick }}
+      run_client_core: ${{ (!inputs.filter_pr_platforms && !inputs.fast_only) && 'true' || steps.revision.outputs.run_client_core }}
+      run_client_frontend: ${{ (!inputs.filter_pr_platforms && !inputs.fast_only) && 'true' || steps.revision.outputs.run_client_frontend }}
+      run_relay: ${{ (!inputs.filter_pr_platforms && !inputs.fast_only) && 'true' || steps.revision.outputs.run_relay }}
+      run_connector: ${{ (!inputs.filter_pr_platforms && !inputs.fast_only) && 'true' || steps.revision.outputs.run_connector }}
+      run_android: ${{ (!inputs.filter_pr_platforms && !inputs.fast_only) && 'true' || steps.revision.outputs.run_android }}
+      run_linux: ${{ inputs.run_linux && 'true' || steps.revision.outputs.run_linux }}
+      run_arch: ${{ inputs.run_arch && 'true' || steps.revision.outputs.run_arch }}
+      run_macos: ${{ inputs.run_macos && 'true' || steps.revision.outputs.run_macos }}
+      run_windows: ${{ inputs.run_windows && 'true' || steps.revision.outputs.run_windows }}
+      run_ios: ${{ inputs.run_ios && 'true' || steps.revision.outputs.run_ios }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,6 +90,7 @@ jobs:
           RUN_MACOS: ${{ inputs.run_macos }}
           RUN_WINDOWS: ${{ inputs.run_windows }}
           RUN_IOS: ${{ inputs.run_ios }}
+          FAST_ONLY: ${{ inputs.fast_only }}
           FILTER_PR_PLATFORMS: ${{ inputs.filter_pr_platforms }}
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -86,48 +99,18 @@ jobs:
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           python3 scripts/ci/select-coverage.py
 
-  client-frontend:
-    name: Desktop frontend tests and build
+  fast:
+    name: Fast checks
     needs: source
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.source.outputs.commit }}
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '24'
-          package-manager-cache: false
-      - run: npm ci
-        working-directory: client
-      - run: npm run check
-        working-directory: client
-      - run: npm test
-        working-directory: client
-      - run: npm run build
-        working-directory: client
-      - name: Main JavaScript chunk budget
-        run: python3 client/scripts/check-bundle-size.py
-
-  quick:
-    name: Quick checks (source and Rust 1.100.1)
-    needs: source
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
+    timeout-minutes: 15
+    cache-mode: none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.source.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Reclaim unused hosted Ubuntu tools
-        run: python3 scripts/ci/ubuntu-disk.py prepare
       - name: Source and privacy contracts
         run: python3 scripts/ci/check-source.py
       - name: No dot separators in the web UI
@@ -143,7 +126,7 @@ jobs:
         run: python3 -m unittest discover -s tests -p 'test_*publication.py'
       - name: Credential-free release scheduling and archive controls
         working-directory: tests
-        run: python3 -m unittest test_release_source test_regression_overlap test_release_test_scheduling
+        run: python3 -m unittest test_release_source test_regression_overlap test_release_test_scheduling test_ci_health
       - name: Windows installer and runtime prerequisite contracts
         working-directory: tests
         run: python3 -m unittest test_windows_installer test_webview2_ci
@@ -153,6 +136,13 @@ jobs:
         run: python3 -m unittest discover -s tests -p test_linux_desktop_service.py
       - name: Hosted Ubuntu disk cleanup contracts
         run: python3 -m unittest discover -s tests -p test_ci_disk.py
+      - name: PR coverage and source documentation contracts
+        working-directory: tests
+        run: |
+          python3 -m unittest test_ci_profiles.Coverage test_teams_native.TeamsWaitingList \
+            test_tray_update_switch.Switch.test_the_refusal_says_what_the_reference_says \
+            test_native_replica_dependencies_source test_question_availability_probe_source \
+            test_question_ui_probe_source test_android_notices test_approval_ui_harness test_read_visibility_ui_harness
       - name: Workflow trust boundary checks
         run: python3 -m unittest discover -s tests -p test_ci_security.py
       - name: Scan the tree and all history for secrets
@@ -193,11 +183,55 @@ jobs:
           sha256sum --check --ignore-missing actionlint_1.7.12_checksums.txt
           tar xzf actionlint_1.7.12_linux_amd64.tar.gz actionlint
           cd "$GITHUB_WORKSPACE"
-          "$lint_dir/actionlint" -color -ignore 'unexpected key "cache-mode" for "(workflow|job)" section'
+          "$lint_dir/actionlint" -color -ignore 'unexpected key "cache-mode" for "(workflow|job)" section' -ignore 'unexpected key "queue" for "concurrency" section'
 
+  client-frontend:
+    name: Desktop frontend tests and build
+    needs: source
+    if: needs.source.outputs.run_client_frontend == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci
+        working-directory: client
+      - run: npm run check
+        working-directory: client
+      - run: npm test
+        working-directory: client
+      - run: npm run build
+        working-directory: client
+      - name: Main JavaScript chunk budget
+        run: python3 client/scripts/check-bundle-size.py
+
+  quick:
+    name: Quick checks (Rust 1.100.1)
+    needs: source
+    if: needs.source.outputs.run_quick == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Reclaim unused hosted Ubuntu tools
+        run: python3 scripts/ci/ubuntu-disk.py prepare
       - name: Linux tmux build dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libevent-dev libncurses-dev bison pkg-config
+        run: bash scripts/ci/install-tmux-deps.sh
       - name: Pinned tmux with verified input-mode support
         if: runner.os == 'Linux'
         shell: bash
@@ -321,6 +355,7 @@ jobs:
   client-core:
     name: Desktop client core checks (format, lints, tests)
     needs: source
+    if: needs.source.outputs.run_client_core == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     cache-mode: read
@@ -382,6 +417,7 @@ jobs:
   relay:
     name: Rust relay (v1, PostgreSQL and connector contracts)
     needs: source
+    if: needs.source.outputs.run_relay == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -462,11 +498,11 @@ jobs:
       - name: Disk usage after crypto contracts
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/ubuntu-disk.py report after-crypto-contracts
+      - name: Relay tmux build dependencies
+        run: bash scripts/ci/install-tmux-deps.sh
       - name: Private tmux for the native archive paging fixture
         shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libevent-dev libncurses-dev bison pkg-config
           bash scripts/ci/install-tmux.sh "$RUNNER_TEMP/tmux"
           echo "$RUNNER_TEMP/tmux/bin" >> "$GITHUB_PATH"
       - name: Released HTTP and outbound connector compatibility
@@ -509,6 +545,7 @@ jobs:
   connector:
     name: Rust mobile connector (Rust 1.100.1 and black-box suites)
     needs: source
+    if: needs.source.outputs.run_connector == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -710,6 +747,7 @@ jobs:
   android:
     name: Android unit tests and lint
     needs: source
+    if: needs.source.outputs.run_android == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -1063,7 +1101,7 @@ jobs:
           persist-credentials: false
       - name: Linux test dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libevent-dev libncurses-dev bison pkg-config fish
+        run: bash scripts/ci/install-tmux-deps.sh fish
       - name: Pinned tmux with verified input-mode support
         if: runner.os == 'Linux'
         shell: bash
@@ -2021,51 +2059,65 @@ jobs:
     name: Suite results
     if: >-
       !cancelled() && (github.event.repository.private == false || github.event_name == 'workflow_dispatch')
-    needs: [source, quick, client-core, client-frontend, relay, connector, connector-macos, ios, android, client-native-linux, client-native-macos-core, client-native-macos-tauri, client-native-windows, cli, cli-macos-debug, cli-macos-core, cli-macos-native, cli-macos, clippy-macos, arch-package, windows-tests, windows-encrypted-runtime, windows-desktop, windows-host]
+    needs: [source, fast, quick, client-core, client-frontend, relay, connector, connector-macos, ios, android, client-native-linux, client-native-macos-core, client-native-macos-tauri, client-native-windows, cli, cli-macos-debug, cli-macos-core, cli-macos-native, cli-macos, clippy-macos, arch-package, windows-tests, windows-encrypted-runtime, windows-desktop, windows-host]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
       RESULTS: ${{ toJSON(needs) }}
-      RUN_LINUX: ${{ needs.source.outputs.run_linux == 'true' }}
-      RUN_ARCH: ${{ needs.source.outputs.run_arch == 'true' }}
-      RUN_MACOS: ${{ needs.source.outputs.run_macos == 'true' }}
-      RUN_WINDOWS: ${{ needs.source.outputs.run_windows == 'true' }}
-      RUN_IOS: ${{ needs.source.outputs.run_ios == 'true' }}
+      RUN_QUICK: ${{ needs.source.outputs.run_quick }}
+      RUN_CLIENT_CORE: ${{ needs.source.outputs.run_client_core }}
+      RUN_CLIENT_FRONTEND: ${{ needs.source.outputs.run_client_frontend }}
+      RUN_RELAY: ${{ needs.source.outputs.run_relay }}
+      RUN_CONNECTOR: ${{ needs.source.outputs.run_connector }}
+      RUN_ANDROID: ${{ needs.source.outputs.run_android }}
+      RUN_LINUX: ${{ needs.source.outputs.run_linux }}
+      RUN_ARCH: ${{ needs.source.outputs.run_arch }}
+      RUN_MACOS: ${{ needs.source.outputs.run_macos }}
+      RUN_WINDOWS: ${{ needs.source.outputs.run_windows }}
+      RUN_IOS: ${{ needs.source.outputs.run_ios }}
     steps:
       - run: |
           python3 - <<'PY'
           import json, os
           results = json.loads(os.environ['RESULTS'])
+          def selected_suite(name):
+              value = os.environ.get(name)
+              if value not in ('true', 'false'):
+                  raise SystemExit(f"Missing or invalid coverage decision for {name}")
+              return value == 'true'
           selected = {
               'source': True,
-              'quick': True,
-              'client-core': True,
-              'client-frontend': True,
-              'relay': True,
-              'connector': True,
-              'android': True,
-              'client-native-linux': json.loads(os.environ['RUN_LINUX']),
-              'client-native-macos-core': json.loads(os.environ['RUN_MACOS']),
-              'client-native-macos-tauri': json.loads(os.environ['RUN_MACOS']),
-              'client-native-windows': json.loads(os.environ['RUN_WINDOWS']),
-              'cli': json.loads(os.environ['RUN_LINUX']),
-              'cli-macos-debug': json.loads(os.environ['RUN_MACOS']),
-              'cli-macos-core': json.loads(os.environ['RUN_MACOS']),
-              'cli-macos-native': json.loads(os.environ['RUN_MACOS']),
-              'cli-macos': json.loads(os.environ['RUN_MACOS']),
-              'clippy-macos': json.loads(os.environ['RUN_MACOS']),
-              'arch-package': json.loads(os.environ['RUN_ARCH']),
-              'connector-macos': json.loads(os.environ['RUN_MACOS']),
-              'ios': json.loads(os.environ['RUN_IOS']),
-              'windows-tests': json.loads(os.environ['RUN_WINDOWS']),
-              'windows-encrypted-runtime': json.loads(os.environ['RUN_WINDOWS']),
-              'windows-desktop': json.loads(os.environ['RUN_WINDOWS']),
-              'windows-host': json.loads(os.environ['RUN_WINDOWS']),
+              'fast': True,
+              'quick': selected_suite('RUN_QUICK'),
+              'client-core': selected_suite('RUN_CLIENT_CORE'),
+              'client-frontend': selected_suite('RUN_CLIENT_FRONTEND'),
+              'relay': selected_suite('RUN_RELAY'),
+              'connector': selected_suite('RUN_CONNECTOR'),
+              'android': selected_suite('RUN_ANDROID'),
+              'client-native-linux': selected_suite('RUN_LINUX'),
+              'client-native-macos-core': selected_suite('RUN_MACOS'),
+              'client-native-macos-tauri': selected_suite('RUN_MACOS'),
+              'client-native-windows': selected_suite('RUN_WINDOWS'),
+              'cli': selected_suite('RUN_LINUX'),
+              'cli-macos-debug': selected_suite('RUN_MACOS'),
+              'cli-macos-core': selected_suite('RUN_MACOS'),
+              'cli-macos-native': selected_suite('RUN_MACOS'),
+              'cli-macos': selected_suite('RUN_MACOS'),
+              'clippy-macos': selected_suite('RUN_MACOS'),
+              'arch-package': selected_suite('RUN_ARCH'),
+              'connector-macos': selected_suite('RUN_MACOS'),
+              'ios': selected_suite('RUN_IOS'),
+              'windows-tests': selected_suite('RUN_WINDOWS'),
+              'windows-encrypted-runtime': selected_suite('RUN_WINDOWS'),
+              'windows-desktop': selected_suite('RUN_WINDOWS'),
+              'windows-host': selected_suite('RUN_WINDOWS'),
           }
           for name, enabled in selected.items():
               expected = 'success' if enabled else 'skipped'
               actual = results[name]['result']
               if actual != expected:
                   raise SystemExit(f"{name}: {actual}, expected {expected}")
+          if results.keys() != selected.keys():
+              raise SystemExit("Unaccounted CI dependencies")
           print('All selected CI suites passed; unselected suites were skipped.')
           PY

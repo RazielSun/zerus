@@ -18,7 +18,7 @@ ACTIVE = {'requested', 'queued', 'pending', 'waiting', 'in_progress'}
 RESULTS = {'success', 'failure'}
 # Quick can be red before it reaches the root and crate suites. Every
 # required test section must have a result before the whole lane is reusable.
-QUICK_STEPS = (
+FAST_STEPS = (
     'Source and privacy contracts',
     'No dot separators in the web UI',
     'Desktop client measurement page',
@@ -32,6 +32,9 @@ QUICK_STEPS = (
     'Workflow trust boundary checks',
     'Scan the tree and all history for secrets',
     'Validate GitHub Actions',
+    'PR coverage and source documentation contracts',
+)
+QUICK_STEPS = (
     'Root Rust tests',
     'Client readiness fixture matches root service status',
     'Replica crates (format, lints, tests, golden vectors, the mobile binding surface)',
@@ -48,7 +51,8 @@ QUICK_STEPS = (
 # without changing the scheduling policy.
 MAIN_JOBS = {
     r'Resolve commit': ('Record exact test commit and selected coverage',),
-    r'Quick checks \(source and Rust [^)]+\)': QUICK_STEPS,
+    r'Fast checks': FAST_STEPS,
+    r'Quick checks \(Rust [^)]+\)': QUICK_STEPS,
     r'Desktop frontend tests and build': ('Run npm test',),
     r'Desktop client core checks \(format, lints, tests\)': ('Desktop client core crate (format, lints, tests)',),
     r'Rust relay \(v1, PostgreSQL and connector contracts\)': ('Rust format, lint and PostgreSQL storage contracts',),

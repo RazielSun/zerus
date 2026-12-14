@@ -47,6 +47,16 @@ class WorkflowBodies(unittest.TestCase):
                         self.assertIn(['+1.100.1', 'test', '--locked', '--manifest-path',
                                        'crates/replica/Cargo.toml', '--target-dir', 'target'], commands)
 
+    def test_fast_job_keeps_the_hosted_source_steps_in_the_local_plan(self):
+        workflow = CI.load_workflow((ROOT / '.github/workflows/checks.yml').read_bytes())
+        plan = CI.plan(workflow, '', selected={'fast'}, online=True)
+        fast, = [job for job in plan if job['id'] == 'fast']
+        expected = {step['name']: step['run'] for step in workflow['jobs']['fast']['steps'] if 'run' in step}
+        self.assertIn('Source and privacy contracts', expected)
+        self.assertIn('Validate GitHub Actions', expected)
+        self.assertEqual({step['name']: step.get('body') for step in fast['steps'] if step['name'] in expected},
+                         expected)
+
     def test_critical_crate_and_native_checks_use_the_workflows_shared_scripts(self):
         workflow = CI.load_workflow((ROOT / '.github/workflows/checks.yml').read_bytes())
         expected = {
@@ -149,6 +159,12 @@ class WorkflowBodies(unittest.TestCase):
         step = {"run": 'bash scripts/ci/install-tmux.sh "$RUNNER_TEMP/tmux"\n'}
         self.assertIsNone(CI.infrastructure(step, online=True))
         self.assertEqual(CI.infrastructure(step, online=False)[0], "not run")
+
+    def test_hosted_tmux_dependency_setup_never_installs_packages_locally(self):
+        for suffix in ('', ' fish'):
+            body = 'bash scripts/ci/install-tmux-deps.sh' + suffix
+            self.assertEqual(CI.infrastructure({'run': body}, online=True)[0], 'local')
+            self.assertEqual(CI.infrastructure({'run': body + ' unknown'}, online=True)[0], 'not run')
 
     def test_only_complete_known_infrastructure_bodies_are_substituted(self):
         known = [

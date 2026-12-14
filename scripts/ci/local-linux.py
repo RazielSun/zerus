@@ -25,12 +25,12 @@ from local_container import Container
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ".github/workflows/checks.yml"
 RUST = "1.100.1"
-SUPPORTED = {"quick", "client-core", "client-frontend", "cli", "client-native-linux", "connector", "relay", "arch-package", "android"}
+SUPPORTED = {"fast", "quick", "client-core", "client-frontend", "cli", "client-native-linux", "connector", "relay", "arch-package", "android"}
 RUST_CACHE = ('echo "rustc=$(rustc{toolchain} -Vv | git hash-object --stdin | cut -c1-16)" >> "$GITHUB_OUTPUT"\n'
               'echo "epoch=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"')
 APT_PREREQUISITES = {
-    'sudo apt-get update && sudo apt-get install -y libevent-dev libncurses-dev bison pkg-config',
-    'sudo apt-get update && sudo apt-get install -y libevent-dev libncurses-dev bison pkg-config fish',
+    'bash scripts/ci/install-tmux-deps.sh',
+    'bash scripts/ci/install-tmux-deps.sh fish',
     'sudo apt-get update && sudo apt-get install --no-install-recommends -y libasound2-dev libgstreamer1.0-dev '
     'libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good '
     'gstreamer1.0-plugins-bad gstreamer1.0-libav libgtk-3-dev libwebkit2gtk-4.1-dev '
@@ -118,7 +118,7 @@ def infrastructure(step, online=False):
         return None if online else ("not run", "pinned CI tmux build requires online provisioning")
     if exact in APT_PREREQUISITES:
         return "local", "Arch tools supplied locally; no host package installation"
-    if ("sudo " in body or "docker " in body or "${{" in body):
+    if ("sudo " in body or "install-tmux-deps.sh" in body or "docker " in body or "${{" in body):
         return "not run", "requires service, container, or unsupported workflow expression"
     if not online and ("scripts/ci/dsh_fixture.py" in body or "scripts/ci/agent-compatibility.py" in body
                        or "curl " in body or "pip" in body or "rollback-connectors.py" in body):
