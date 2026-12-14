@@ -468,10 +468,7 @@ pub fn refs(fleet: &[FleetEntry], state: &AccountsState) -> Vec<(UsageRef, bool)
         };
         for raw in items(data, "profiles").iter().take(PROFILES_PER_HOST) {
             let r = usage_ref(&entry.computer, raw);
-            if flag(raw, "installed")
-                && !r.id.is_empty()
-                && launchable(entry, &r.provider)
-            {
+            if flag(raw, "installed") && !r.id.is_empty() && launchable(entry, &r.provider) {
                 out.push((r, reachable(entry)));
             }
         }
@@ -1007,9 +1004,7 @@ pub fn host_profiles(
     let mut out = Vec::new();
     for provider in &providers {
         for raw in &rows {
-            if text(raw, "provider") != *provider
-                || text(raw, "id").is_empty()
-            {
+            if text(raw, "provider") != *provider || text(raw, "id").is_empty() {
                 continue;
             }
             let mut p = profile(entry, raw, state);

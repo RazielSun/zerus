@@ -600,16 +600,23 @@ pub fn decode(read: &Read, exit: Exit) -> Result<Value, ReadError> {
     if *read == Read::Accounts {
         // Only a preview-enabled terminal host can advertise a launchable
         // account. Older ACP peers used the same provider and account ID.
-        let terminal = |row: &Value| row["provider"] == "agy"
-            && row["id"] == "native-agy" && row["agy_terminal"] == true;
-        let advertised = value["profiles"].as_array().is_some_and(|rows| rows.iter().any(terminal));
+        let terminal = |row: &Value| {
+            row["provider"] == "agy" && row["id"] == "native-agy" && row["agy_terminal"] == true
+        };
+        let advertised = value["profiles"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(terminal));
         for key in ["profiles", "removed_profiles"] {
             if let Some(rows) = value.get_mut(key).and_then(Value::as_array_mut) {
-                rows.retain(|row| terminal(row) || (row["provider"] != "agy" && row["id"] != "native-agy"));
+                rows.retain(|row| {
+                    terminal(row) || (row["provider"] != "agy" && row["id"] != "native-agy")
+                });
             }
         }
         if let Some(defaults) = value.get_mut("defaults").and_then(Value::as_object_mut) {
-            if !advertised { defaults.remove("agy"); }
+            if !advertised {
+                defaults.remove("agy");
+            }
         }
     }
     Ok(value)
