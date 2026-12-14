@@ -21,6 +21,7 @@ import { DIFF, MESSAGE } from "./unfenced-diff.fixture";
 let dispose: (() => void) | undefined;
 beforeAll(async () => { await loadMarkdown(); });
 afterEach(() => {
+  document.getSelection()?.removeAllRanges();
   dispose?.(); dispose = undefined; document.body.replaceChildren(); opened.external.length = 0;
   opened.file.mockClear(); setMenu(undefined); vi.restoreAllMocks();
 });
@@ -96,6 +97,28 @@ describe("message link menus", () => {
     expect(copy.mock.calls).toEqual([[url], ["Play level 9"]]);
     items[0].action!();
     expect(opened.external).toEqual([url]);
+  });
+
+  it("allows a drag inside an address without opening it and keeps explicit activation available", async () => {
+    const url = "https://example.com/demo";
+    const link = mount(url).querySelector("a")!;
+    const node = link.firstChild!;
+    link.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+    expect(link.hasAttribute("href")).toBe(false);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(link.getAttribute("href")).toBe(url);
+    link.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+    link.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+    expect(link.getAttribute("href")).toBe(url);
+    document.getSelection()!.setBaseAndExtent(node, 8, node, 15);
+    link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+    expect(opened.external).toEqual([]);
+    expect(document.getSelection()?.toString()).toBe("example");
+    link.click();
+    expect(opened.external).toEqual([url]);
+    document.getSelection()?.removeAllRanges();
+    link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+    expect(opened.external).toEqual([url, url]);
   });
 
   it("avoids a second copy command for a bare URL and leaves rejected schemes inert", () => {

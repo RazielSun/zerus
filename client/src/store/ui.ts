@@ -108,7 +108,11 @@ export const STRIP_WIDTH = 98;
 export const [stripMode, setStripMode] = createSignal(params.get("strip") === "1");
 // sessionKey is a transient highlight, independent of conversation selection.
 export type ProjectOptions = { length: number; at: (index: number) => MenuEntry };
-type Menu = { x: number; y: number; items: MenuEntry[]; sessionKey?: string; projects?: ProjectOptions };
+type Menu = {
+  x: number; y: number; items: MenuEntry[]; sessionKey?: string; projects?: ProjectOptions;
+  /** A text menu owns the selection it was opened for, including keyboard Copy. */
+  copySelection?: () => void;
+};
 // Keep the logical snapshot synchronous for guarded asynchronous menu reads.
 // Only its painted layer waits for the native child to acknowledge hiding.
 export const [menu, rememberMenu] = createSignal<Menu | undefined>();

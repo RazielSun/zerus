@@ -1,6 +1,6 @@
 import { TaskSession, ActivityTaskLink, ActivityTasks } from "./ActivityTasks";
 import { MentionText, ActivityLink } from "./ActivityLink";
-import { copyText } from "./activity-menu";
+import { copyText, holdContextSelection, textMenu } from "./activity-menu";
 import { createQueuedOriginalNavigation } from "./queued-original-navigation";
 import { DeliveryHeader, OutboxActions, OutboxScope } from "./OutboxMessage";
 import { earlierInputRefusal, EARLIER_INPUT_PENDING, sendErrorText } from "./send-error";
@@ -169,20 +169,12 @@ function ColumnEdge(props: { right?: boolean }) {
 }
 
 /** The text browser's menu and Activity preferences. */
-function activityMenu(e: MouseEvent) {
+function activityMenu(e: MouseEvent & { currentTarget: HTMLDivElement }) {
   if ((e.target as HTMLElement).closest("button, a, input, textarea, .col-edge")) return;
-  e.preventDefault();
-  const scroller = e.currentTarget as HTMLDivElement;
-  const text = activitySelectionText(scroller);
-  setMenu({
-    x: e.clientX, y: e.clientY, items: [
-      { label: tr("Copy"), icon: "copy", kbd: "Ctrl+C", disabled: !text, action: text ? () => copyText(text, tr("The selected text is on the clipboard")) : undefined },
-      { label: tr("Select All"), kbd: "Ctrl+A", action: () => selectActivityAll(scroller) },
-      { separator: true },
-      { label: tr("Detailed output"), checked: activityDetails(), action: () => setActivityDetails(!activityDetails()) },
-      ...columnMenuItems(),
-    ],
-  });
+  textMenu(e, [
+    { label: tr("Detailed output"), checked: activityDetails(), action: () => setActivityDetails(!activityDetails()) },
+    ...columnMenuItems(),
+  ]);
 }
 
 // ---------------------------------------------------------------------------
@@ -1602,7 +1594,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
       <LazyBoundary floating><SessionFileDialog /></LazyBoundary>
       <ActivityTasks />
       <div class="act-scroll" ref={scroller} tabindex="-1" aria-busy={!placed()} onContextMenu={activityMenu} onScroll={onScroll} style={{ "overflow-anchor": "none" }}
-        onWheel={scrollIntent}
+        onMouseDown={holdContextSelection} onWheel={scrollIntent}
         onKeyDown={(e) => {
           if (e.defaultPrevented || (e.target as HTMLElement).closest("input,textarea,select,[contenteditable=true]")) return;
           const key = e.key.toLowerCase(), command = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey;
@@ -1616,7 +1608,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
           if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(e.key)
             && !(e.key === " " && (e.target as HTMLElement).closest("button,a"))) scrollIntent();
         }}
-        onPointerDown={(e) => { if (e.button === 0 && !(e.target as HTMLElement).closest("button,a,input,textarea,.col-edge")) {
+        onPointerDown={(e) => { if (e.button === 0 && !(e.target as HTMLElement).closest("button:not(.act-session-link),input,textarea,.col-edge")) {
           // The scrollbar releases follow. Selecting text merely pauses it;
           // the persistent range keeps ownership after pointerup.
           if (e.target === scroller) scrollIntent();
