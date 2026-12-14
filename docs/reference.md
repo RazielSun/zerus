@@ -8325,10 +8325,15 @@ the endpoint.
 ## Official DeepSeek Harness
 
 The native adapter accepts exactly the reviewed `@deepseek-ai/dsh` releases
-`0.2.1-rc.2`, `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.5` and `0.3.0-rc.1`.
-The last of these exposes its model catalog through the model controller.
+`0.2.1-rc.2`, `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.5`, `0.3.0-rc.1` and
+`0.3.0-rc.2`. Both 0.3 releases expose the model catalog through the model controller.
 Existing session controllers keep their original read path. Neither path
 initializes or saves the account default when listing models.
+Version `0.3.0-rc.2` migrates the retired computer-use bundle in profiles
+that reference it and ignores the deprecated agent-loop startup list.
+Both reviewed 0.3 releases can return a failed input claim to the native
+queue. Zerus keeps tracking the original message without resending it.
+
 The Accounts installer still selects `0.2.2-rc.5`. To install the same release
 on the agent host, apply its reviewed overrides and sign in, run
 
