@@ -2239,7 +2239,14 @@ mod tests {
         let handle = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0u8; 1024];
-            stream.read(&mut request).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut size = 0;
+            while !request[..size].ends_with(b"\r\n\r\n") {
+                let read = stream.read(&mut request[size..]).unwrap();
+                assert!(read > 0, "missing or oversized HTTP request headers");
+                size += read;
+            }
+            assert!(request[..size].starts_with(b"GET /v1/models "));
             write!(stream, "HTTP/1.1 302 Found\r\nLocation: http://{location}/next\r\nConnection: close\r\n\r\nsk-test").unwrap();
         });
         let error = status(&config, &server).unwrap_err();
