@@ -1908,10 +1908,17 @@ pub(crate) const DRAFT: &str = "terminal has a draft, dialog, or unrecognized pr
 const RETURNED_FOLLOW_UPS: &str =
     "The queued follow-ups are back in Codex's input as an unsent draft. Submit or clear them in Terminal.";
 
+/// Plain captures used for listing and recognizing follow-ups returned by Stop.
+/// The interactive reader separately checks the original terminal styles.
+pub(super) fn codex_draft(record: &Value, screen: &str, cursor_y: usize) -> Option<String> {
+    codex_blank_draft(record, screen, cursor_y)
+        .or_else(|| composer::codex_bordered_text(record, screen, None, cursor_y))
+}
+
 /// The whole draft in Codex's input: its composer and indented continuation rows,
 /// then a blank row before the model/folder status row of its footer in the last
 /// two screen rows. The cursor must be above that blank row; any other layout is unread.
-pub(super) fn codex_draft(record: &Value, screen: &str, cursor_y: usize) -> Option<String> {
+fn codex_blank_draft(record: &Value, screen: &str, cursor_y: usize) -> Option<String> {
     let lines: Vec<&str> = screen.lines().map(str::trim_end).collect();
     let model = codex_footer_model(record);
     let footer = (lines.len().saturating_sub(2)..lines.len())
