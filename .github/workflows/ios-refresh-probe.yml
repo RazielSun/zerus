@@ -38,8 +38,14 @@ jobs:
         with:
           ref: ${{ env.EXPECTED_SOURCE }}
           persist-credentials: false
-      - name: Xcode
-        run: xcodebuild -version
+      - name: Verify the hosted checkout and Xcode
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE"
+          test -z "$(git status --porcelain)"
+          xcodebuild -version
       - name: Rust for the project task replica
         timeout-minutes: 3
         run: rustup toolchain install 1.100.1 --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin

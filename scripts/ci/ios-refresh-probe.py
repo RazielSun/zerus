@@ -50,9 +50,18 @@ def main() -> int:
     try:
         run("boot", ["xcrun", "simctl", "boot", identifier])
         run("bootstatus", ["xcrun", "simctl", "bootstatus", identifier, "-b"], 300)
-        run("install", ["xcrun", "simctl", "install", identifier, app], 120)
+        install = ["xcrun", "simctl", "install", identifier, app]
+        try:
+            run("install", install, 120)
+        except SystemExit:
+            # A newly booted simulator can lose its install promise during first-boot setup.
+            if "domain=IXErrorDomain, code=3" not in (evidence / "install.stderr").read_text():
+                raise
+            time.sleep(3)
+            run("install-retry", install, 120)
         video = subprocess.Popen(["xcrun", "simctl", "io", identifier, "recordVideo", "--codec=h264", "--force",
                                   str(evidence / "probe.mp4")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        launcher = None
         try:
             # `simctl launch` can stay attached well past the app's start on a cold runner; the probe's own result
             # file is the readiness signal, so the launcher only writes to files and is reaped afterwards.
@@ -72,20 +81,25 @@ def main() -> int:
             run("screenshot-final", ["xcrun", "simctl", "io", identifier, "screenshot", evidence / "screen-final.png"], 60, False)
             if target.exists():
                 result = json.loads(target.read_text())
-            try:
-                print(f"launch: exit {launcher.wait(5)}", flush=True)
-            except subprocess.TimeoutExpired:
-                launcher.kill()
-                print("launch: still attached, stopped", flush=True)
         finally:
+            if launcher is not None:
+                try:
+                    print(f"launch: exit {launcher.wait(5)}", flush=True)
+                except subprocess.TimeoutExpired:
+                    launcher.kill()
+                    launcher.wait()
+                    print("launch: still attached, stopped", flush=True)
             video.send_signal(signal.SIGINT)
             try:
                 video.wait(30)
             except subprocess.TimeoutExpired:
                 video.kill()
+                video.wait()
     finally:
-        run("shutdown", ["xcrun", "simctl", "shutdown", identifier], 60, False)
-        run("delete", ["xcrun", "simctl", "delete", identifier], 60, False)
+        try:
+            run("shutdown", ["xcrun", "simctl", "shutdown", identifier], 60, False)
+        finally:
+            run("delete", ["xcrun", "simctl", "delete", identifier], 60)
 
     (evidence / "result.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
     print(json.dumps(result, indent=2, sort_keys=True))
@@ -93,13 +107,18 @@ def main() -> int:
     if summary and result is not None:
         with open(summary, "a") as stream:
             stream.write("### iOS conversation refresh probe\n\n| Measure | Value |\n| --- | --- |\n")
-            for key in ("stable", "reading_away_from_end", "replays", "verified_drops", "content_passes", "drift_points"):
+            for key in ("stable", "reading_away_from_end", "replays", "verified_drops", "content_passes", "drift_points",
+                        "stale_actions", "changed_blocked", "question_installed", "cached_blocked"):
                 stream.write(f"| {key} | {result.get(key)} |\n")
     if result is None:
         print("::error::The probe wrote no result within 300 seconds.")
         return 1
     if not result.get("valid"):
         print("::error::The probe could not place a reader away from the end of the preview conversation.")
+        return 1
+    if (result.get("stale_actions") != 0
+            or not all(result.get(field) is True for field in ("changed_blocked", "question_installed", "cached_blocked"))):
+        print("::error::The conversation retained stale controls or failed to publish the revised question.")
         return 1
     if not result.get("stable"):
         print("::error::Unchanged refreshes disturbed the open conversation "

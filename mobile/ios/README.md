@@ -211,13 +211,15 @@ Debug builds accept `-zerus-demo` (open the read-only preview) and
 `-zerus-tab NAME` launch arguments for screenshots, for example
 `dev-install.sh --simulator -- -zerus-demo -zerus-tab machines`.
 
-`-zerus-demo -zerus-open 0 -zerus-refresh-probe` scrolls the preview conversation
-away from the end, replays unchanged verified refreshes and writes
-`zerus-refresh-probe.json` to the app's Documents folder: whether the verified
-state dropped, how many content passes ran and how far the reading position
-moved. The `iOS conversation refresh probe` workflow
-(`scripts/ci/ios-refresh-probe.py`) runs it on a disposable simulator for pull
-requests that touch the conversation and fails unless all three stay at zero.
+`-zerus-demo -zerus-open 0 -zerus-refresh-probe` scrolls away from the end of
+the preview conversation and replays the same rows while action permissions
+change. The app writes `zerus-refresh-probe.json` to its Documents folder.
+The `iOS conversation refresh probe` workflow
+(`scripts/ci/ios-refresh-probe.py`) runs on a disposable simulator. It requires
+the conversation to stay verified, the reading position to drift by at most
+one point, and the follow logic to stay idle. It also checks that permissions
+update immediately, a changed question disables the old controls until the
+new question appears, and cached data cannot enable those controls.
 
 ## TestFlight and the App Store
 

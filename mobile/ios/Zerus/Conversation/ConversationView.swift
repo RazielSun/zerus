@@ -483,10 +483,10 @@ struct ConversationView: View {
     /// See `ConversationRefreshProbe`. Runs only in the read-only preview with its launch argument.
     private func runRefreshProbe(target: Target) async {
         guard app.demo, ConversationRefreshProbe.requested else { return }
-        func replay() -> Bool {
-            model.installFrame(ConversationFrame(target: target, raw: [:], events: DemoCatalog.events, questions: [], observedAt: 0,
-                                                 bytes: 0, truncated: false), verified: true)
-            return model.activityVerified
+        func replay(_ sample: Int, questions: [Question] = [], verified: Bool = true) {
+            let raw: JSONObject = ["goal_observed_at": .int(Int64(sample)), "can_send": .bool(sample.isMultiple(of: 2))]
+            model.installFrame(ConversationFrame(target: target, raw: raw, events: DemoCatalog.events, questions: questions,
+                                                 observedAt: 0, bytes: 0, truncated: false), verified: verified)
         }
         func pause(_ milliseconds: Int) async -> Bool {
             try? await Task.sleep(for: .milliseconds(milliseconds))
@@ -494,7 +494,7 @@ struct ConversationView: View {
         }
         guard await pause(2500) else { return }
         // The first verified frame makes the replayed conversation the one already shown, as after the opening read.
-        _ = replay()
+        replay(0)
         guard await pause(1500) else { return }
         let events = displayedEvents(target)
         guard let reply = events.max(by: { $0.text.count < $1.text.count }) else {
@@ -509,16 +509,31 @@ struct ConversationView: View {
         guard await pause(600) else { return }
         refreshProbe.begin()
         var verifiedDrops = 0
-        for _ in 0..<ConversationRefreshProbe.replays {
-            if !replay() { verifiedDrops += 1 }
+        var staleActions = 0
+        for sample in 1...ConversationRefreshProbe.replays {
+            replay(sample)
+            if !model.activityVerified { verifiedDrops += 1 }
+            if model.activity?["can_send"] != .bool(sample.isMultiple(of: 2)) { staleActions += 1 }
             guard await pause(800) else { return }
         }
         let drift = refreshProbe.finish()
         let passes = refreshProbe.contentPasses
+        // A newly arrived question must retire the old controls before the asynchronous projection.
+        let changed = Question(id: "probe", hash: "changed", prompts: [], canAnswer: false, canSkip: false,
+                               optional: false, delivery: "")
+        replay(7, questions: [changed])
+        let changedBlocked = !model.activityVerified
+        guard await pause(800) else { return }
+        let questionInstalled = model.activityVerified && model.questions == [changed]
+        replay(8, questions: [changed], verified: false)
+        let cachedBlocked = !model.activityVerified
+        let safe = staleActions == 0 && changedBlocked && questionInstalled && cachedBlocked
         ConversationRefreshProbe.write(["valid": readingAway, "replays": ConversationRefreshProbe.replays,
                                         "verified_drops": verifiedDrops, "content_passes": passes, "drift_points": Double(drift),
                                         "reading_away_from_end": readingAway, "rows": events.count, "anchor": reply.id,
-                                        "stable": readingAway && verifiedDrops == 0 && passes == 0 && drift <= 1])
+                                        "stale_actions": staleActions, "changed_blocked": changedBlocked,
+                                        "question_installed": questionInstalled, "cached_blocked": cachedBlocked,
+                                        "stable": readingAway && verifiedDrops == 0 && passes == 0 && drift <= 1 && safe])
     }
     #endif
 

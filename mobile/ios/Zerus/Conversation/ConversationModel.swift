@@ -617,7 +617,6 @@ final class ConversationModel {
         let priorInspection = activeFrame.flatMap { $0.target == incoming.target ? $0.inspectedEvents : nil } ?? []
         let changed = window.map { incoming.window != $0 && HistoryInspection.changed($0, incoming.inspectedEvents, priorInspection) } ?? false
         if changed { currentHistoryHeads.remove(ConversationReadPolicies.key(incoming.target)) }
-        let shown = activeFrame?.target
         let guarded = window.map { HistoryInspection.retain($0, incoming.window, incoming.inspectedEvents, priorInspection, scope: incoming.target) }
         var frame = incoming
         if let guarded, incoming.window != guarded || incoming.events != guarded.events {
@@ -625,11 +624,19 @@ final class ConversationModel {
                                   indexComplete: historyComplete && !changed, indexing: historyIndexing)
         }
         if let guarded { historyWindows[key] = guarded }
+        // A poll can change action permissions or timestamps without changing a row. Reuse only
+        // the matching presentation and publish the incoming inspection's authority immediately.
+        // A changed question or history still waits for its own merge before controls are enabled.
+        if frame.presentation == nil, verified, activityVerified, let previous = activeFrame,
+           previous.target == frame.target, let shown = previous.presentation,
+           previous.questions == frame.questions, previous.events == frame.events,
+           shown.messages == normalizedOutgoing.filter({ $0.belongs(to: frame.target) }),
+           shown.questions == QuestionTracking.restore(messageState, frame.target, frame.questions) {
+            frame.presentation = shown
+        }
         activeFrame = frame
         activeFrameVerified = verified
-        if frame.presentation == nil && !(verified && activityVerified && shown == frame.target) {
-            // A verified refresh of the conversation already shown keeps its verified rows until the new
-            // presentation is prepared; dropping the flag here flashed the composer, status and questions on every poll.
+        if frame.presentation == nil {
             activityVerified = false
             historyCached = activity != nil
         }
