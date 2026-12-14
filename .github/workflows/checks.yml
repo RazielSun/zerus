@@ -1519,7 +1519,8 @@ jobs:
     needs: source
     if: needs.source.outputs.run_windows == 'true'
     runs-on: windows-2025
-    timeout-minutes: 90
+    # Keep time for the connector suite after a cold build and disk-heavy tests.
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash
