@@ -5,9 +5,11 @@ implemented in source. Independent acceptance and maintained rollout remain
 outstanding. A source build does not establish that an installed computer or
 gateway supports analytics; clients check capabilities before sending requests.
 
-Each computer owns its statistics. **Agent analytics collection is off by
-default**, including on first read. Desktop and Android request summaries over
-existing authorized connections. The relay transports bounded requests and
+Each computer owns its statistics. **Installed Zerus desktop apps enable local
+agent analytics and token detail by default** during startup. Explicit choices
+on that computer survive upgrades and restarts. CLI-only computers still
+require configuration. A read never starts collection. Desktop and Android
+request summaries over existing authorized connections. The relay transports bounded requests and
 results through its request journal; it has no independent analytics collector.
 Speech statistics use their existing, separate store and collection setting.
 
@@ -86,12 +88,23 @@ not reorder an already displayed page; refreshing replaces the snapshot.
 
 ## Desktop token usage
 
-Open **Accounts > Token usage** for the last 24 hours across all observed
-profiles on **this computer**. To start recording, enable **Settings >
-Private analytics > Collect content-free agent analytics**, apply locally,
-then enable **Settings > Storage > Collect token usage by profile and
-session** and confirm. Both choices default to off. Reads never turn either
-one on. There is no import from old transcripts or daily totals.
+Open **Analytics** in the sidebar (Ctrl+6 or ⌘6) for the last 24 hours
+across all observed profiles on **this computer**. **Accounts > Token usage**
+opens the same report filtered to the selected local profile. That filter
+lasts for one visit. A direct visit only requests the local account catalog
+for missing labels and does not start account quota checks.
+
+On first installed desktop startup a background task enables daily counters
+and detail together. An existing daily-only installation with collection on
+keeps its retention and gains token detail. An explicit daily opt-out or
+any saved detail policy takes precedence. Development bundles, replays,
+remote requests and mobile clients never set these defaults. Collection
+starts at the new boundary. Old transcripts and daily totals are not imported.
+
+Use **Settings > Storage > Collect token usage by profile and session** for
+detail and **Settings > Private analytics > Collect content-free agent
+analytics** for the master switch. Turning the master switch off disables
+both. To resume detail after that, enable the master switch first.
 
 The detailed view includes main Codex and Claude observations only. It
 measures recorded usage, so it can differ from provider billing. A Codex
@@ -136,8 +149,11 @@ collection off stops detail and preserves retained history until expiry.
 The separate downloaded-files policy in Storage keeps its existing protections.
 
 Only the desktop's local CLI channel uses `hgs analytics --json --token-usage`.
-Check for that exact help marker first. Actions are `status`, `read`,
-`configure` and `clear`. Writes need the reviewed epoch and confirmation.
+Check for that exact help marker first. The UI can request `status`, `read`,
+`configure` and `clear`. Changes need the reviewed epoch and confirmation.
+The native startup task additionally requires the `usage-defaults-v1`
+marker for its idempotent `initialize` action. A single write transaction
+checks for prior choices and sets defaults only when eligible.
 Read windows use inclusive `from` and exclusive `until` Unix milliseconds.
 The CLI reads the time index in pages of 1,024 observations under 1 MiB.
 A cursor pins an insertion ceiling, policy epoch, retention floor and

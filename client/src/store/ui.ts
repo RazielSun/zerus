@@ -1,5 +1,5 @@
 import { stableBlocks, countRow } from "./countBlocks";
-import { batch, mapArray, createMemo, createSignal, untrack } from "solid-js";
+import { batch, mapArray, createEffect, createMemo, createSignal, untrack } from "solid-js";
 import { createStore } from "solid-js/store";
 import { catalog, computerConnected, orderedRows, sectionDensity } from "./catalog";
 import { documentVisibility } from "./visibility";
@@ -7,6 +7,7 @@ import { countedAttention, filterActive, filterAttention, isActive, isWorking, n
 import { settings, settingsReady, setSetting, num } from "./settings";
 import { createRowDensity, ROW_DENSITY_KEY } from "./rowDensity";
 import { createTeamPlanPreferences } from "./teamPlan";
+import type { Profile } from "../types";
 import type { Session, Status } from "../ui/sessions/types";
 import type { FolderScope } from "../ui/sessions/scope-filters";
 import { trNoop } from "../i18n";
@@ -23,16 +24,28 @@ export type MenuEntry =
   | { separator: true }
   | { heading: string };
 
-export type Page = "dashboard" | "sessions" | "projects" | "machines" | "accounts" | "teams" | "team" | "team-catalog" | "waiting" | "modelservers" | "settings";
+export type Page = "dashboard" | "sessions" | "projects" | "machines" | "accounts" | "analytics" | "teams" | "team" | "team-catalog" | "waiting" | "modelservers" | "settings";
 export type StateFilter = "all" | "attention" | "active" | "paused" | "archived";
 /** The Zerus mark's motion; the owner chose the two-turn spin-up (2026-10-27). */
 export type LogoMotion = "spin";
 
 const params = new URLSearchParams(location.search);
 
-const PAGES: Page[] = ["dashboard", "sessions", "projects", "machines", "accounts", "teams", "team", "team-catalog", "waiting", "settings"];
+const PAGES: Page[] = ["dashboard", "sessions", "projects", "machines", "accounts", "analytics", "teams", "team", "team-catalog", "waiting", "settings"];
 // `?page=settings` opens a screen (headless screenshots), as in the mockup.
 export const [page, setPage] = createSignal<Page>(PAGES.find((p) => p === params.get("page")) ?? "sessions");
+// An Accounts shortcut applies to just this visit, even if a lazy import is
+// still loading when the user leaves. Direct rail and keyboard visits start unfiltered.
+type UsageProfile = Pick<Profile, "id" | "provider" | "label" | "machine">;
+const [analyticsProfile, setAnalyticsProfile] = createSignal<UsageProfile>();
+export { analyticsProfile };
+export function showProfileUsage({ id, provider, label, machine }: UsageProfile) {
+  batch(() => {
+    setAnalyticsProfile({ id, provider, label, machine });
+    setPage("analytics");
+  });
+}
+createEffect(() => { if (page() !== "analytics") setAnalyticsProfile(undefined); });
 const [selectedKey, setSelectedKeyRaw] = createSignal<string | undefined>();
 export { selectedKey };
 /** Task View belongs to an explicit task navigation, not the next session. */

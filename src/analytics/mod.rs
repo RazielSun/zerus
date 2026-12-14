@@ -1,4 +1,4 @@
-//! Opt-in, computer-owned analytics. Reads do not collect, create or enable it.
+//! Computer-owned analytics. Reads do not collect, create or enable it.
 pub(crate) mod adapters;
 pub(crate) mod model;
 pub(crate) mod native;

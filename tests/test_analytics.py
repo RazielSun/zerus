@@ -40,8 +40,8 @@ class AnalyticsCli(unittest.TestCase):
         (self.config / "swarm").mkdir()
         (self.config / "swarm/catalog.json").write_text(json.dumps(dict(node_id=MACHINE)))
 
-    def call(self, payload, ok=True):
-        result = subprocess.run([str(HGS), "analytics", "--json"], input=json.dumps(payload),
+    def call(self, payload, ok=True, flags=()):
+        result = subprocess.run([str(HGS), "analytics", "--json", *flags], input=json.dumps(payload),
                                 env=self.env, text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode == 0, ok, result.stderr)
         return json.loads(result.stdout) if ok else result.stderr
@@ -67,6 +67,29 @@ class AnalyticsCli(unittest.TestCase):
         for invalid in [dict(READ, prompt="PRIVATE_MARKER"), dict(READ, through="2027-10-18")]:
             self.call(invalid, ok=False)
         self.assertEqual(self.files(), before)
+
+    def test_only_local_desktop_initialization_sets_defaults_and_honors_opt_out(self):
+        help_text = subprocess.check_output([str(HGS), "--help"], env=self.env, text=True, timeout=10)
+        self.assertTrue(any("hgs analytics --json --token-usage" in line and "usage-defaults-v1" in line
+                            for line in help_text.splitlines()))
+        detail = ("--token-usage",)
+        before = self.files()
+        self.assertFalse(self.call(dict(action="status"), flags=detail)["enabled"])
+        init = dict(action="initialize")
+        self.call(init, ok=False)
+        self.call(init, ok=False, flags=("--read-only",))
+        self.call(init, ok=False, flags=("--read-only", *detail))
+        self.assertEqual(self.files(), before)
+        initial = self.call(init, flags=detail)
+        self.assertTrue(initial["daily"] and initial["enabled"])
+        self.assertEqual((initial["days"], initial["mib"], initial["entries"]), (14, 64, 0))
+        self.assertEqual(self.call(init, flags=detail)["epoch"], initial["epoch"])
+        off = self.call(dict(action="configure", epoch=initial["epoch"], enabled=False,
+                             days=7, mib=16, confirm=True), flags=detail)
+        after = self.call(init, flags=detail)
+        self.assertFalse(after["enabled"])
+        self.assertTrue(after["daily"])
+        self.assertEqual((after["epoch"], after["days"], after["mib"]), (off["epoch"], 7, 16))
 
     def test_local_configuration_and_purge_have_exact_epoch_guards_and_preserve_receipts(self):
         self.identity()

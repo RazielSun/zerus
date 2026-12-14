@@ -49,6 +49,7 @@ import {
 } from "./time";
 import { loader } from "./data";
 import { reference } from "./reference";
+import { setPage } from "../../store/ui";
 import type { Profile } from "../../types";
 import "./usage.css";
 
@@ -216,7 +217,7 @@ function Metric(p: { label: string; value: string; children: JSX.Element }) {
   );
 }
 
-export default function TokenUsage(props: { profile?: Profile; close: () => void }) {
+export default function TokenUsage(props: { profile?: Pick<Profile, "id" | "provider" | "label" | "machine"> }) {
   let initial = props.profile;
   const [r, setRange] = createSignal(range("24h", Date.now()));
   const [q, setQ] = createSignal(empty());
@@ -469,15 +470,12 @@ export default function TokenUsage(props: { profile?: Profile; close: () => void
     select(k, l.id);
   }
   return (
-    <main ref={page} class="tu-page">
+    <section ref={page} class="tu-page">
       <div class="tu-line tu-heading">
         <div class="tu-inline">
-          <button class="btn" onClick={props.close}>
-            <Icon name="chevron-left" size={14} />
-            {tr("Accounts")}
-          </button>
-          <h2>{tr("Token usage")}</h2>
-          <button class="icon-btn" disabled={!canBack()} aria-label={tr("Back")} onClick={back}>
+          <h2>{tr("Analytics")}</h2>
+          <button class="icon-btn" disabled={!canBack() && !props.profile} aria-label={tr("Back")}
+            onClick={() => canBack() ? back() : setPage("accounts")}>
             <Icon name="chevron-left" size={16} />
           </button>
         </div>
@@ -881,7 +879,8 @@ export default function TokenUsage(props: { profile?: Profile; close: () => void
           </table>
         </div>
         <Show when={!result()?.groupCount}>
-          <div class="tu-empty">{busy() ? tr("Loading…") : q().search ? tr("No matches") : tr("No observations")}</div>
+          <div class="tu-empty">{busy() ? tr("Loading…") : q().search ? tr("No matches") :
+            meta()?.enabled && meta()?.entries === 0 ? tr("Waiting for token usage") : tr("No observations")}</div>
         </Show>
       </section>
       <Show when={panel() === "dates"}>
@@ -1040,6 +1039,6 @@ export default function TokenUsage(props: { profile?: Profile; close: () => void
           </div>
         </AnchoredPanel>
       </Show>
-    </main>
+    </section>
   );
 }

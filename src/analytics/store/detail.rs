@@ -1,4 +1,4 @@
-//! Opt-in detail is an extension of the existing private ledger, never part
+//! Local token detail is an extension of the existing private ledger, never part
 //! of the schema-1 remote summary. Keep event admission and cursors atomic.
 use super::*;
 use serde::Deserialize;
@@ -27,6 +27,7 @@ CREATE INDEX IF NOT EXISTS detail_age ON detail_context(observed);";
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    Initialize,
     Status,
     Configure {
         epoch: String,
@@ -136,8 +137,9 @@ fn status(tx: &Connection, now: i64) -> Result<Value> {
 
 pub(crate) fn handle(root: &Path, value: Value, now: i64) -> Result<Value> {
     let req: Request = serde_json::from_value(value)?;
-    let write = matches!(req, Request::Configure { .. } | Request::Clear { .. });
-    let Some(mut db) = Store::open(&root.join("analytics"), false, write)? else {
+    let initialize = matches!(req, Request::Initialize);
+    let write = initialize || matches!(req, Request::Configure { .. } | Request::Clear { .. });
+    let Some(mut db) = Store::open(&root.join("analytics"), initialize, write)? else {
         ensure!(!write, "Enable private analytics first");
         return Ok(
             json!({"epoch":NIL_EPOCH,"daily":false,"enabled":false,"days":14,"retention":90,"mib":64,"bytes":0,"entries":0,"now":now,"rows":[]}),
@@ -150,6 +152,32 @@ pub(crate) fn handle(root: &Path, value: Value, now: i64) -> Result<Value> {
     })?;
     let before = status(&tx, now)?;
     match req {
+        Request::Initialize => {
+            // Installed desktop startup only. Every explicit setting, even
+            // saving the legacy OFF value, increments metadata.revision.
+            // Check both decisions under the same writer lock as their edits.
+            let (enabled, revision, retention): (bool, i64, i64) = tx.query_row(
+                "SELECT enabled,revision,retention FROM metadata WHERE id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            if exists(&tx)? || (!enabled && revision != 0) {
+                return Ok(before);
+            }
+            ensure!((1..=90).contains(&retention), "Invalid analytics retention");
+            if !enabled {
+                tx.execute(
+                    "UPDATE metadata SET enabled=1,boundary=max(boundary,?) WHERE id=1",
+                    [now],
+                )?;
+                gap(&tx, Gap::Observation, now)?;
+            }
+            tx.execute_batch(CREATE)?;
+            tx.execute(
+                "INSERT INTO detail_policy(id,enabled,since,days,mib,salt) VALUES(1,1,?,?,64,?)",
+                params![now, retention.min(14), uuid()],
+            )?;
+        }
         Request::Status => return Ok(before),
         Request::Configure {
             epoch,
@@ -483,6 +511,68 @@ impl Detail {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn desktop_defaults_are_once_only_and_respect_both_switches() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let now = 100 * DAY;
+        let initialize = |t| handle(root, json!({"action":"initialize"}), t).unwrap();
+        let empty = handle(root, json!({"action":"status"}), now).unwrap();
+        assert_eq!(empty["daily"], false);
+        assert!(!root.join("analytics").exists());
+
+        let first = initialize(now);
+        assert_eq!(first["daily"], true);
+        assert_eq!(first["enabled"], true);
+        assert_eq!(first["since"], now);
+        assert_eq!(first["days"], 14);
+        assert_eq!(first["mib"], 64);
+        let again = initialize(now + 123);
+        for k in ["epoch", "salt", "since"] {
+            assert_eq!(first[k], again[k]);
+        }
+        let off = handle(
+            root,
+            json!({"action":"configure","epoch":first["epoch"],"days":3,
+            "mib":16,"enabled":false,"confirm":true}),
+            now + 222,
+        )
+        .unwrap();
+        let after = initialize(now + 333);
+        for k in ["epoch", "salt", "since", "days", "mib", "enabled"] {
+            assert_eq!(off[k], after[k]);
+        }
+        assert_eq!(after["enabled"], false);
+        assert_eq!(after["daily"], true);
+        let mut store = Store::open(&root.join("analytics"), false, true)
+            .unwrap()
+            .unwrap();
+        store
+            .configure(after["epoch"].as_str().unwrap(), false, 30, now + 444)
+            .unwrap();
+        let disabled = initialize(now + 555);
+        assert_eq!(disabled["daily"], false);
+        assert_eq!(disabled["enabled"], false);
+    }
+
+    #[test]
+    fn legacy_desktop_keeps_an_explicit_refusal_or_a_shorter_retention() {
+        for enabled in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let mut store = Store::open(&root.join("analytics"), true, true)
+                .unwrap()
+                .unwrap();
+            store.configure(NIL_EPOCH, enabled, 3, 100 * DAY).unwrap();
+            let first = handle(root, json!({"action":"initialize"}), 101 * DAY).unwrap();
+            assert_eq!(first["daily"], enabled);
+            assert_eq!(first["enabled"], enabled);
+            assert_eq!(first["retention"], 3);
+            assert_eq!(first["days"], 3);
+            assert_eq!(first.get("salt").is_some(), enabled);
+        }
+    }
+
     #[test]
     fn stable_pages_exclude_concurrent_rows_and_reject_evicted_history() {
         let temp = tempfile::tempdir().unwrap();

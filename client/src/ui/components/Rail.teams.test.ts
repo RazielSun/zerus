@@ -48,7 +48,7 @@ it("puts Teams and Waiting after the main screens, with bottom controls last", (
   const host = setup();
   f.setAvailable(true);
   expect([...host.querySelectorAll("button")].map((button) => button.getAttribute("aria-label") ?? button.textContent)).toEqual([
-    "Overview", "New session", "Sessions", "Projects", "Machines", "Accounts", "Teams", "Waiting for you",
+    "Overview", "New session", "Sessions", "Projects", "Machines", "Accounts", "Analytics", "Teams", "Waiting for you",
     "Keep Zerus above other windows", "Settings", "About",
   ]);
   expect(entry(host, "New team")).toBeUndefined();
