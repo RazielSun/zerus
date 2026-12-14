@@ -25,6 +25,7 @@ describe("screens wiring", () => {
     expect(screenOf("dashboard", false)).toBe("overview");
     expect(screenOf("machines", false)).toBe("machines");
     expect(screenOf("sessions", false)).toBeUndefined();
+    expect(screenOf("analytics", false)).toBeUndefined();
     expect(screenOf("accounts", true)).toBeUndefined();
   });
 

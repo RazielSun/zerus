@@ -3,11 +3,12 @@ import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 import { expect, it, vi } from "vitest";
 import { project, type Query, type Result } from "./report";
+import { analyticsProfile, page, setPage, showProfileUsage } from "../../store/ui";
 import TokenUsage from "./TokenUsage";
 
 vi.mock("./data", () => ({
   loader: (callback: (result: Result, q: Query) => void) => ({
-    load: async () => ({ enabled: true, days: 14, now: Date.now(), trimmed: 0 }),
+    load: async () => ({ enabled: true, salt: "test", days: 14, now: Date.now(), trimmed: 0 }),
     query: (q: Query) =>
       callback(
         project(
@@ -23,7 +24,7 @@ vi.mock("./data", () => ({
 it("keeps the opener or active tab focused, shows counts, and stages only explicit filter picks", async () => {
   const root = document.createElement("div");
   document.body.append(root);
-  const stop = render(() => createComponent(TokenUsage, { close: () => {} }), root);
+  const stop = render(() => createComponent(TokenUsage, {}), root);
   const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!;
   const click = (selector: string) => {
     const el = button(selector);
@@ -34,6 +35,9 @@ it("keeps the opener or active tab focused, shows counts, and stages only explic
   const escape = () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
   try {
     await vi.waitFor(() => expect(root.querySelectorAll(".tu-bar").length).toBe(24));
+    expect(root.querySelector("h2")?.textContent).toBe("Analytics");
+    expect(button(".tu-heading [aria-label=Back]").disabled).toBe(true);
+    expect(button(".tu-accounts").textContent).toBe("All accounts");
     const date = click(".tu-date");
     expect(document.querySelector('input[type="date"]')).toBeTruthy();
     expect(document.activeElement).toBe(date);
@@ -54,5 +58,24 @@ it("keeps the opener or active tab focused, shows counts, and stages only explic
   } finally {
     stop();
     root.remove();
+  }
+});
+it("applies a profile for one visit and returns to Accounts", async () => {
+  setPage("accounts");
+  showProfileUsage({ id: "p", provider: "codex", label: "Example", machine: "local" });
+  expect(page()).toBe("analytics");
+  const root = document.createElement("div");
+  document.body.append(root);
+  const stop = render(() => createComponent(TokenUsage, { profile: analyticsProfile() }), root);
+  try {
+    await vi.waitFor(() => expect(root.querySelector(".tu-strip")?.textContent).toContain("Example"));
+    root.querySelector<HTMLButtonElement>(".tu-heading [aria-label=Back]")!.click();
+    expect(page()).toBe("accounts");
+    setPage("analytics");
+    expect(analyticsProfile()).toBeUndefined();
+  } finally {
+    stop();
+    root.remove();
+    setPage("sessions");
   }
 });

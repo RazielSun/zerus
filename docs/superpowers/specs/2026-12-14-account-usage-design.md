@@ -38,8 +38,9 @@ disk inventory and real deletion are outside this prototype.
 
 ## Product decision
 
-Put **Token usage** beside the account overview in **Accounts**. Open on
-**All accounts**, **24 hours**, with all accessible computers selected.
+Give **Analytics** a dedicated sidebar entry after **Accounts**. Open on
+**All accounts**, **24 hours**, on this computer. The installed desktop
+enables local collection by default and respects saved opt-outs.
 Keep the existing limit and balance meters in Overview. An account's
 **View usage** and a session inspector's **View in usage** open the same
 page with visible filters. Collection stays in **Settings → Private analytics**.
@@ -225,19 +226,18 @@ Reviewed against main `9b4cd8f31`. See [Private analytics](../../analytics.md).
 
 | Existing source | Safe use and missing evidence |
 | --- | --- |
-| [Private analytics producer](../../../src/analytics/native.rs) and [store](../../../src/analytics/store.rs) | Opt-in per computer. Partial Codex and Claude usage, with baselines and request handling. Schema 1 groups by UTC day, provider and producer, combines cache values and omits account and session identities. No historical hourly or account split can be recovered from it. |
+| [Private analytics producer](../../../src/analytics/native.rs) and [store](../../../src/analytics/store.rs) | Per computer. Partial Codex and Claude usage, with baselines and request handling. Schema 1 groups by UTC day, provider and producer, combines cache values and omits account and session identities. No historical hourly or account split can be recovered from it. |
 | [Session inspector](../../../src/state/usage.rs) | Native counters for several providers are useful for spot checks. Lifetime snapshots cannot locate usage inside a range. Never walk every session inspector to build this page. |
 | [DeepSeek local usage](../../../src/accounts/deepseek_usage.rs) and [balance journal](../../../src/accounts/deepseek_spend.rs) | The existing 31-day local model/day projection and balance changes have different scopes. Retain them in Overview. Do not add them to hourly observations or infer tokens from spending. |
 | [Accounts catalog](../../../client/core/src/views/accounts.rs) | Reuse authorized display labels and marks. Current profile grouping can fall back to email and chooses one quota snapshot. Historical attribution needs its own proof. |
 
 ### Coverage and privacy
 
-Keep the existing daily contract and its privacy promises intact. Propose a
-**separate, explicit per-computer opt-in** for linkable usage detail, off
-by default even for existing daily users. Require private analytics enabled
-and explain data, retention and sharing before activation. Collection starts
-at that boundary. No automatic history import, hidden opt-in, or new side
-effects on page open. No changes to mobile, the relay or schema 1 exports.
+Keep the existing daily contract and its privacy promises intact. The
+installed desktop initializes local detail and daily counters at startup
+when no opt-out or saved detail policy exists. Collection starts at that
+boundary. No automatic history import or new side effects on page open.
+No changes to mobile, the relay or schema 1 exports.
 
 Use local, keyed, domain-separated opaque references scoped to the source
 epoch. Resolve labels against already authorized catalogs on the viewer.
@@ -335,7 +335,7 @@ to the owning history view and review the exact items separately.
 
 ### Delivery and acceptance
 
-1. **Prove the counters locally.** Opt-in Codex and Claude adapters, fixed
+1. **Prove the counters locally.** Local Codex and Claude adapters, fixed
    fixtures and replay tests before drawing a graph. Start with detail for
    up to 14 days or the shorter configured retention. Use sparse minute
    aggregates and indexed time, account and session queries updated with

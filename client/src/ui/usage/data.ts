@@ -3,11 +3,32 @@ import { untrack } from "solid-js";
 import { catalog } from "../../store/catalog";
 import { machineCards } from "../../store/machines";
 import { groupOf, grouping } from "../../store/organization";
+import { accountFiltersView } from "../../bridge";
 import { accountsPage } from "../../store/accounts";
 import { accountMark } from "../../store/accountMarks";
 import { settings } from "../../store/settings";
 import type { Label, Query, Result, Page } from "./report";
 import UsageWorker from "./usage.worker?worker";
+
+// A direct visit need not have mounted Accounts. Ask for the local catalog
+// only, without starting quota checks or subscribing to the Accounts screen.
+async function localAccounts(stopped: () => boolean) {
+  const cached = accountsPage().accounts;
+  if (cached.some((a) => a.members.some((m) => m.host === ""))) return cached;
+  try {
+    let view = await accountFiltersView(true, [""]);
+    for (let i = 0; i < 8 && view.catalog_loading; i++) {
+      if (stopped() || view.accounts.some((a) => a.members.some((m) => m.host === ""))) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      if (stopped()) break;
+      view = await accountFiltersView(false, [""]);
+    }
+    return view.accounts;
+  } catch {
+    // Missing labels must not hide recorded totals.
+    return cached;
+  }
+}
 
 // No catalog subscriptions and no per-session IPC. Resolve only the IDs
 // needed for a user-requested snapshot, yielding between bounded chunks.
@@ -87,7 +108,7 @@ export function loader(onResult: (r: Result, q: Query) => void, failed: () => vo
     if (cursor) throw Error();
     if (!remaining) return meta;
     const accounts: Label[] = [];
-    for (const a of accountsPage().accounts)
+    for (const a of await localAccounts(() => stopped))
       for (const m of a.members) {
         if (m.host !== "" || !m.id) continue;
         const mark = accountMark(a, settings, m.machine);

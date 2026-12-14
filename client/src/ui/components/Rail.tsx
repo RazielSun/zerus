@@ -18,7 +18,7 @@ import { modelServers } from "../../store/modelServers";
 
 // The side screen switcher stays on the side (owner decision 2026-10-27).
 // Order follows SessionsWindow: brand -> Overview, New session, Sessions,
-// Projects, Machines, Accounts, then the preview Teams entries; window pin,
+// Projects, Machines, Accounts, Analytics, then the preview Teams entries; window pin,
 // Settings and the version stay at the bottom.
 // Glyphs and the 24px icon size follow tray/src/SessionsWindow.cpp:328-351.
 
@@ -27,6 +27,7 @@ const ITEMS: { id: Page; icon: string; label: string; tip: string; command: stri
   { id: "projects", icon: "projects", label: "Projects", tip: "Projects", command: "go.projects" },
   { id: "machines", icon: "machines", label: "Machines", tip: trNoop("Machines and connection status"), command: "go.machines" },
   { id: "accounts", icon: "accounts", label: "Accounts", tip: trNoop("Agent accounts"), command: "go.accounts" },
+  { id: "analytics", icon: "analytics", label: trNoop("Analytics"), tip: trNoop("Analytics"), command: "go.analytics" },
   // Model servers, shown while this computer has one.
   { id: "modelservers", icon: "hard-drive", label: trNoop("Model servers"), tip: trNoop("Model servers"), command: "go.modelservers" },
 ];

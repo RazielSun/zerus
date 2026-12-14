@@ -13,7 +13,7 @@ import { GoToKind, recentSessionIds, type GoToItem } from "../ui/sessions/goTo";
 
 const SECTIONS: readonly [string, string][] = [
   ["go.overview", trNoop("Overview")], ["go.sessions", trNoop("Sessions")], ["go.projects", trNoop("Projects")],
-  ["go.machines", trNoop("Machines")], ["go.accounts", trNoop("Accounts")], ["go.settings", trNoop("Settings")],
+  ["go.machines", trNoop("Machines")], ["go.accounts", trNoop("Accounts")], ["go.analytics", trNoop("Analytics")], ["go.settings", trNoop("Settings")],
 ];
 
 export function goToItems(): GoToItem[] {

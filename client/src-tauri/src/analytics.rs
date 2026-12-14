@@ -29,6 +29,8 @@ type Notify = Box<dyn Fn(bool) + Send + Sync>;
 
 struct Inner {
     page: Mutex<Page>,
+    // Only analytics reads need to wait for the local policy decision.
+    startup: Mutex<Option<std::thread::JoinHandle<()>>>,
     review: Mutex<Option<String>>,
     /// A replay without an explicit CLI: nothing is read or changed.
     blocked: bool,
@@ -36,14 +38,29 @@ struct Inner {
     notify: Notify,
 }
 
-pub fn start(app: &AppHandle) -> Analytics {
+pub fn start(app: &AppHandle, installed: bool) -> Analytics {
     let handle = app.clone();
-    Analytics(Arc::new(Inner::new(
+    let service = Inner::new(
         crate::actions::blocked(),
         Box::new(move |refresh| {
             let _ = handle.emit("analytics-changed", json!({ "refresh": refresh }));
         }),
-    )))
+    );
+    // No disk or CLI work on setup, and no policy changes in development
+    // bundles or replays (including replays with an explicit CLI).
+    if installed && !service.blocked {
+        let task = std::thread::Builder::new()
+            .name("analytics-defaults".into())
+            .spawn(|| {
+                if let Err(message) = usage_call(br#"{"action":"initialize"}"#.to_vec(), true) {
+                    eprintln!("Zerus: analytics startup: {message}");
+                }
+            });
+        if let Ok(task) = task {
+            *service.startup.lock().unwrap() = Some(task);
+        }
+    }
+    Analytics(Arc::new(service))
 }
 
 fn now_ms() -> i64 {
@@ -78,9 +95,17 @@ impl Inner {
     fn new(blocked: bool, notify: Notify) -> Inner {
         Inner {
             page: Mutex::new(Page::new()),
+            startup: Mutex::new(None),
             review: Mutex::new(None),
             blocked,
             notify,
+        }
+    }
+
+    fn wait_for_startup(&self) {
+        let mut startup = self.startup.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(task) = startup.take() {
+            let _ = task.join();
         }
     }
 
@@ -147,6 +172,7 @@ impl Inner {
 
     /// Reads the queued routes, each its summary then its speech statistics.
     fn read(&self) {
+        self.wait_for_startup();
         let hgs = default_hgs();
         loop {
             let next = self.page().next_route();
@@ -545,38 +571,57 @@ mod tests {
 /// Dedicated local-only detail channel. The ordinary analytics schema and
 /// remote transport must never expose linkable session or profile references.
 #[tauri::command(async)]
-pub async fn token_usage(request: serde_json::Value) -> Result<String, String> {
+pub async fn token_usage(
+    analytics: State<'_, Analytics>,
+    request: serde_json::Value,
+) -> Result<String, String> {
+    if analytics.0.blocked {
+        return Err(REPLAY.into());
+    }
+    let input = request.to_string().into_bytes();
+    if input.len() > 4096
+        || !matches!(
+            request["action"].as_str(),
+            Some("read" | "status" | "configure" | "clear")
+        )
+    {
+        return Err("Invalid usage request".into());
+    }
+    let service = Arc::clone(&analytics.0);
+    tauri::async_runtime::spawn_blocking(move || {
+        static SLOT: Mutex<()> = Mutex::new(());
+        let _slot = SLOT.try_lock().map_err(|_| "Usage busy")?;
+        service.wait_for_startup();
+        usage_call(input, false)
+    })
+    .await
+    .map_err(|_| "Usage worker unavailable".to_string())?
+}
+
+fn usage_call(input: Vec<u8>, startup: bool) -> Result<String, String> {
     use std::time::Duration;
     use zerus_client_core::actions::{Exit, Invocation};
     use zerus_client_core::run::run_limited;
 
-    if crate::actions::blocked() {
-        return Err(REPLAY.into());
+    let hgs = default_hgs();
+    let mut call = Invocation {
+        args: vec!["--help".into()],
+        stdin: None,
+        timeout: Duration::from_secs(8),
+        request_id: None,
+    };
+    let supported = matches!(run_limited(&hgs, &call, &[], 256*1024),
+        Ok(Exit::Code{code:0,stdout,..}) if String::from_utf8_lossy(&stdout).lines().any(|line|
+            line.contains("hgs analytics --json --token-usage") && (!startup || line.contains("usage-defaults-v1"))));
+    if !supported {
+        return Err("Update hgs to view token usage".to_string());
     }
-    let input = request.to_string().into_bytes();
-    if input.len() > 4096 {
-        return Err("Invalid usage request".into());
+    call.args = vec!["analytics".into(), "--json".into(), "--token-usage".into()];
+    call.stdin = Some(input);
+    match run_limited(&hgs, &call, &[], 1024 * 1024) {
+        Ok(Exit::Code {
+            code: 0, stdout, ..
+        }) => String::from_utf8(stdout).map_err(|_| "Invalid usage response".to_string()),
+        _ => Err("Usage unavailable. Refresh before making changes.".to_string()),
     }
-    tauri::async_runtime::spawn_blocking(move || {
-        static SLOT: Mutex<()> = Mutex::new(());
-        let _slot = SLOT.try_lock().map_err(|_| "Usage busy")?;
-        let hgs = default_hgs();
-        let mut call = Invocation {
-            args: vec!["--help".into()],
-            stdin: None,
-            timeout: Duration::from_secs(8),
-            request_id: None,
-        };
-        let supported = matches!(run_limited(&hgs, &call, &[], 256*1024),
-            Ok(Exit::Code{code:0,stdout,..}) if String::from_utf8_lossy(&stdout).contains("hgs analytics --json --token-usage"));
-        if !supported {
-            return Err("Update hgs to view token usage".to_string());
-        }
-        call.args = vec!["analytics".into(), "--json".into(), "--token-usage".into()];
-        call.stdin = Some(input);
-        match run_limited(&hgs, &call, &[], 1024*1024) {
-            Ok(Exit::Code{code:0,stdout,..})=>String::from_utf8(stdout).map_err(|_| "Invalid usage response".to_string()),
-            _=>Err("Usage unavailable. Refresh before making changes.".to_string()),
-        }
-    }).await.map_err(|_| "Usage worker unavailable".to_string())?
 }

@@ -2002,8 +2002,10 @@ uploading or sending again. Hiding the composer stops unsubmitted capture.
 See [persistent voice messages](voice-messages.md) for storage and delivery details.
 Voice settings also show the selected computer's
 90-day counters. Desktop Settings > Private analytics and Android Settings > Computer analytics
-show bounded per-computer and fleet summaries with explicit coverage. Agent collection
-starts disabled; local desktop controls distinguish enablement, retention and purge.
+show bounded per-computer and fleet summaries with explicit coverage. Installed
+desktop apps enable agent collection by default and respect existing opt-outs.
+**Analytics** (Ctrl+6 or ⌘6) shows local token usage for all accounts. Manage
+detail retention and clearing in **Settings > Storage**.
 See [analytics](analytics.md) for the private storage and read contracts.
 
 If microphone access is denied, Voice shows a permission explanation with
