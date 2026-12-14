@@ -5110,6 +5110,13 @@ the folder, changed files or ownership, and all other protections. An incomplete
 inventory remains blocked. Automatic cleanup never uses this exception. Process
 names, PIDs and access details remain available under **Details**.
 
+If Git marks a linked worktree as prunable and Zerus verifies that the folder
+is gone, the same manual check is available when hidden process paths are
+the only blocker. Select the unchecked row and confirm that the worktree
+is no longer in use. **Forget Git record** keeps the branch. Zerus checks
+the path again before removing the registration. A folder that reappears,
+a locked record or a session using the path prevents the operation.
+
 The original native **Terminate** with **Remove working folder** also ignores
 actual permission-denied cwd or open-file reads after that exact termination
 succeeds, for its verified generated checkout and unchanged launch ownership.

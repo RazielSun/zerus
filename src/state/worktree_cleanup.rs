@@ -108,8 +108,10 @@ fn valid_process_consent(proof: &str, row: &Value, common: &Path, at: u64) -> bo
     // including ordinary unrelated process churn. A fresh complete inventory is
     // still required. Any known use or other protection removes this authority.
     let reviewable = row["process_fingerprint"].as_str().is_some_and(|s| !s.is_empty());
-    let clear = matches!(row["verdict"].as_str(), Some("ready" | "review"))
-        && row["reasons"].as_array().is_some_and(Vec::is_empty);
+    let clear = row["reasons"].as_array().is_some_and(Vec::is_empty)
+        && (matches!(row["verdict"].as_str(), Some("ready" | "review"))
+            || (row["verdict"] == "missing" && row["prunable"] == true
+                && zerus_client_core::worktree_review::permission_denials_complete(row)));
     (reviewable || clear) && proof == process_consent(row, common, issued)
 }
 
@@ -667,6 +669,10 @@ fn discard_proof(tree: &Path, status: &Status, deadline: Instant) -> Option<Stri
     })
 }
 
+fn confirmed_absent(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
 fn finish(mut row: Value, reasons: Vec<Value>, notes: Vec<Value>) -> Value {
     row["verdict"] = json!(if !reasons.is_empty() {
         "blocked"
@@ -917,11 +923,14 @@ fn assess(tree: &Value, trees: &[Value], context: &Context, total: Instant, disp
     if tree["available"] != true {
         row["fingerprint"] = json!(fingerprint(json!({"path":path,"head":head,"branch":branch,"owner":row["ownership_id"],
             "locked":row["locked"],"prunable":row["prunable"],"available":false,"sessions":row["sessions"]})));
-        // A missing folder has no files to lose, so the same narrow manual
-        // exception applies: hidden process paths alone may be accepted.
-        if context.processes.has_permission_denials()
-            && !reasons.is_empty()
-            && reasons.iter().all(|r| string(r, "code") == "processes_unavailable")
+        // is_dir() also returns false for access errors, files and broken
+        // symlinks. Only a verified absence can be a metadata-only review.
+        if !confirmed_absent(&path) {
+            reasons.push(reason("status_unavailable", "Cannot verify that the working folder is gone."));
+        } else if row["kind"] == "linked" && row["prunable"] == true
+            && reasons.len() == 1 && reasons[0]["code"] == "processes_unavailable"
+            && context.processes.has_permission_denials()
+            && zerus_client_core::worktree_review::permission_denials_complete(&row)
         {
             row["process_fingerprint"] = json!(process_consent(&row, &context.common, now() as u64));
         }
@@ -2997,6 +3006,9 @@ fn remove_inner(
             ));
         }
     }
+    // A consented row retains its blocked verdict. Availability describes
+    // what Git is removing independently of that decision.
+    let missing = row["available"] == false;
     if automatic {
         let policy = super::worktree_maintenance::policy()?;
         if !policy.enabled || (!periodic && !policy.after_session) {
@@ -3011,10 +3023,8 @@ fn remove_inner(
         if super::worktree_lifecycle::owned(&common, &path).is_none() {
             return Err("Not a verified Zerus-created worktree; review it manually".into());
         }
-        let missing = row["available"] == false;
         if missing {
-            if !periodic || !policy.missing || fs::symlink_metadata(&path).is_ok()
-                || fs::symlink_metadata(&path).is_err_and(|e| e.kind()!=std::io::ErrorKind::NotFound) {
+            if !periodic || !policy.missing || !confirmed_absent(&path) {
                 return Err("Missing worktree cleanup is disabled or the path cannot be verified absent".into());
             }
         } else {
@@ -3046,7 +3056,6 @@ fn remove_inner(
     {
         return Err("Review the local files outside Git and explicitly confirm their deletion before removing this worktree.".into());
     }
-    let missing = row["verdict"] == "missing";
     // Reserve the private removal record before anything else can change, and
     // before Git: its deregistration can succeed while file deletion fails.
     let removal = super::worktree_maintenance::Removal {
@@ -3081,6 +3090,10 @@ fn remove_inner(
         command.push("--force");
     }
     command.extend(["--", &spelling]);
+    if missing && !confirmed_absent(&path) {
+        let _ = super::worktree_maintenance::settle_removal(&removal, None);
+        return Err("The working folder is no longer confirmed missing. Review it again.".into());
+    }
     if let Some(adapter) = native {
         if let Err(error) = adapter.final_check(&row) {
             // This exact phase has not invoked deletion. Keep the automatic
@@ -3357,25 +3370,49 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let hidden = || crate::platform::UnreadableWorktreeProcess { pid:9, identity:"hidden-birth".into(), command:"hidden".into(),
             cwd:true, executable:false, files:false, invocation_ancestor:false };
-        let context = Context { common: dir.path().into(), bases: vec![],
+        let mut context = Context { common: dir.path().into(), bases: vec![],
             processes: ProcessReview::Ordinary(Ok(crate::platform::WorktreeProcesses {
                 paths: vec![], unreadable: vec![hidden()], membership_complete:true })),
             bindings:vec![], bindings_complete:true, archives:vec![], archives_complete:true, manual: false };
         let gone = dir.path().join("repo-work-gone");
         let tree = json!({"path":gone, "head":"abc", "branch":"work-gone", "kind":"linked",
             "available":false, "prunable":true, "locked":false});
-        let row = assess(&tree, std::slice::from_ref(&tree), &context, Instant::now() + Duration::from_secs(30), MAX_SAMPLES);
+        let review = |tree: &Value, context: &Context| {
+            assess(tree, std::slice::from_ref(tree), context, Instant::now() + Duration::from_secs(30), MAX_SAMPLES)
+        };
+        let row = review(&tree, &context);
         assert_eq!(row["verdict"], "blocked");
         assert_eq!(row["reasons"].as_array().unwrap().len(), 1);
         assert!(zerus_client_core::worktree_review::process_reviewable(&row));
         let proof = string(&row, "process_fingerprint").to_owned();
         assert!(valid_process_consent(&proof, &row, dir.path(), now() as u64));
 
-        // Any other protection still wins.
-        let mut locked = tree.clone();
-        locked["locked"] = json!(true);
-        let row = assess(&locked, std::slice::from_ref(&locked), &context, Instant::now() + Duration::from_secs(30), MAX_SAMPLES);
-        assert!(row.get("process_fingerprint").is_none_or(Value::is_null));
+        let protected = |row: Value| {
+            assert_eq!(row["verdict"], "blocked");
+            assert!(row["process_fingerprint"].is_null());
+            assert!(!valid_process_consent(&proof, &row, dir.path(), now() as u64));
+        };
+        for (key, value) in [("locked", true), ("prunable", false)] {
+            let mut other = tree.clone();
+            other[key] = json!(value);
+            protected(review(&other, &context));
+        }
+        context.bindings_complete = false;
+        protected(review(&tree, &context));
+        context.bindings_complete = true;
+        let roster = |complete, unreadable| ProcessReview::Ordinary(Ok(crate::platform::WorktreeProcesses {
+            paths: vec![], unreadable, membership_complete:complete,
+        }));
+        context.processes = roster(false, vec![hidden()]);
+        protected(review(&tree, &context));
+        // A protected process may exit between confirmation and removal.
+        context.processes = roster(true, vec![]);
+        let clear = review(&tree, &context);
+        assert_eq!(clear["verdict"], "missing");
+        assert!(valid_process_consent(&proof, &clear, dir.path(), now() as u64));
+        // A file at the path also fails is_dir(), but cannot be forgotten.
+        fs::write(&gone, "keep").unwrap();
+        protected(review(&tree, &context));
     }
 
     #[test]
