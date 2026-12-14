@@ -3068,7 +3068,7 @@ dependencies = [
  "hyper-util",
  "ipnet",
  "libc",
- "rand 0.10.3",
+ "rand 0.8.8",
  "reqwest",
  "ring",
  "rustls-pemfile",
