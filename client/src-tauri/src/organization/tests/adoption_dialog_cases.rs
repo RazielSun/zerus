@@ -265,21 +265,35 @@ fn configuration_drift_and_wrong_endpoint_retain_the_original_ticket() {
 #[test]
 fn actual_output_pipe_drain_precedes_native_settlement() {
     let mut settings = config();
-    settings["adopt"] =
-        json!([{"complete_adoption_receipt": "settled", "hold_output": "release-pipes"}]);
+    settings["adopt"] = json!([{
+        "complete_adoption_receipt": "settled",
+        "hold_output": "release-pipes",
+        "independent_holder": true,
+    }]);
     let (fake, org, _) = fixture(settings, true);
     let id = open(&org);
     preview(&org, &id);
     org.adoption_request(Some(&id), Some(Action::Adopt), false)
         .unwrap();
-    wait_until("the live output pipes", || calls(&fake, "adopt").len() == 1);
-    assert!(org.lock().sync.busy());
-    std::fs::write(fake.dir.join("release-pipes"), b"release").unwrap();
-    wait_until("the drained original settlement", || {
-        !org.lock().sync.busy()
+    // Logging the command precedes creation of the pipe holder. Wait for
+    // the actual runner to return with the original's readers still live.
+    wait_until("the retained original output pipes", || {
+        org.lock()
+            .adoption
+            .as_ref()
+            .unwrap()
+            .mutation_draining_for_tests()
     });
+    assert!(org.lock().sync.busy());
     assert_eq!(calls(&fake, "adopt").len(), 1);
-    assert_eq!(view(&org, &id)["error"], false);
+    let reads = calls(&fake, "get").len();
+    std::fs::write(fake.dir.join("release-pipes"), b"release").unwrap();
+    wait_until("the drained original settlement", || idle(&org));
+    let done = view(&org, &id);
+    assert!(!org.lock().sync.busy(), "original was not settled: {done}");
+    assert_eq!(calls(&fake, "get").len(), reads + 1);
+    assert_eq!(calls(&fake, "adopt").len(), 1);
+    assert_eq!(done["error"], false);
     fake.finish(org);
 }
 
