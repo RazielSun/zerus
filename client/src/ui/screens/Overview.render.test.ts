@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 import * as accounts from "../../store/accounts";
+import * as dashboard from "../../store/dashboard";
 import { NOW, machineMeta, projected, rowOut, usageOf } from "../../store/testing";
 import { applyBatch } from "../../store/catalog";
 import { restoreSettings, setSetting } from "../../store/settings";
@@ -142,6 +143,26 @@ it("retains keyed buttons through progress and cross-group moves and animates th
     if (previous) Object.defineProperty(Element.prototype, "animate", previous);
     else Reflect.deleteProperty(Element.prototype, "animate");
   }
+});
+
+it("keeps a machine card in place across stale readings, recovery and a dashboard refresh", () => {
+  const refresh = vi.spyOn(dashboard, "refreshDashboard").mockResolvedValue();
+  const host = mount([]);
+  const card = host.querySelector<HTMLButtonElement>(".ov-mcard")!;
+  const sample = (age: number) => applyBatch({ ...emptyBatch(), machines: [{
+    computer: "", machine: machineMeta("workstation", { dashboard_interval_ms: 2000, sampled_at: NOW - age }),
+  }] });
+  const meter = card.querySelector<HTMLElement>(".ov-metric")!;
+  expect(meter.title).toMatch(/Last sample .*\d\d:\d\d:\d\d/);
+  sample(12);
+  expect(card.querySelector(".ov-late")?.textContent).toBe("Stale");
+  expect(meter.dataset.level).toBe("unknown");
+  host.querySelector<HTMLButtonElement>('.ov-top [aria-label="Refresh dashboard"]')!.click();
+  expect(refresh).toHaveBeenCalledOnce();
+  sample(0);
+  expect(host.querySelector(".ov-mcard")).toBe(card);
+  expect(card.querySelector(".ov-late")).toBeNull();
+  expect(meter.dataset.level).toBe("normal");
 });
 
 it("bounds all three previews and pages through machines without moving the session list", () => {

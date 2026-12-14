@@ -1678,6 +1678,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         commands::start,
         commands::fleet_refresh,
+        commands::dashboard_watch,
         commands::next_batch,
         commands::session_list_preview,
         commands::git_rows,
@@ -2155,6 +2156,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         commands::start,
         commands::fleet_refresh,
+        commands::dashboard_watch,
         commands::next_batch,
         commands::git_rows,
         commands::follow,

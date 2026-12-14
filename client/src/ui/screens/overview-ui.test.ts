@@ -40,6 +40,9 @@ describe("overview cards", () => {
     expect(memoryFigure(machineMeta("w", { memory_total_bytes: null })).detail).toBe("Memory unavailable");
     expect(sampleNote(meta, live, NOW + 59)).toBe("");
     expect(sampleNote(meta, live, NOW + 60)).toMatch(/^Last sample /);
+    const fast = machineMeta("workstation", { dashboard_interval_ms: 2000, sampled_at: NOW });
+    expect(sampleNote(fast, live, NOW + 9)).toBe("");
+    expect(sampleNote(fast, live, NOW + 10)).toMatch(/^Last sample .*\d\d:\d\d:\d\d$/);
     expect(sampleNote(undefined, connectionOf("unsupported"), NOW)).toBe("No sample yet");
     expect(sessionsLabel(1, 0)).toBe("1 session");
     expect(sessionsLabel(3, 2)).toBe("3 sessions, 2 need attention");

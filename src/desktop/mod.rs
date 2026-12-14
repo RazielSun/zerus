@@ -1441,11 +1441,11 @@ fn serve(config: &Config, location: Location, background_mode: bool) -> Result<(
                         } else if hello.request.as_ref().is_some_and(|v| {
                             matches!(
                                 v["op"].as_str(),
-                                Some("fleet_reconnect" | "fleet_retry_delays_reload")
+                                Some("fleet_reconnect" | "fleet_retry_delays_reload" | "fleet_dashboard")
                             )
                         }) {
-                            // Connection observation only: the existing
-                            // supervisors' waits and saved timings, never
+                            // Observation only: the existing supervisors'
+                            // waits, saved timings and sampling rate, never
                             // activation, ownership or a restart.
                             match &mut background {
                                 Some(runtime) => {

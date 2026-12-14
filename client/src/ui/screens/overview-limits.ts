@@ -25,8 +25,13 @@ export function limitRow(account: Account, now: number) {
   // rank and draw the same primary window, regardless of provider order.
   const short = windows.find(w => w.minutes === 300);
   const week = windows.find(w => w.minutes === 10080);
+  // Give the five-minute poll a minute to drain its two-slot queue.
+  const u = account.usage;
+  const stale = u.refresh_error || u.offline || u.status === "rate_limited"
+    || (u.checked_at != null && now - u.checked_at >= 360)
+    || [short, week].some(w => w && !current(w));
   const used = (w: typeof short) => w && available && current(w) ? w.used : undefined;
-  return { account, members, short, week, windows, available, tone, status, search, provider,
+  return { account, members, short, week, windows, available, tone, status, stale, search, provider,
     sort: { name: account.label, provider, risk: risk || undefined, short: used(short), week: used(week) } };
 }
 export type LimitRow = ReturnType<typeof limitRow>;

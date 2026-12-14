@@ -1,7 +1,30 @@
-import { createComputed, createMemo, on, onCleanup, type Accessor } from "solid-js";
+import { createComputed, createMemo, createSignal, on, onCleanup, untrack, type Accessor } from "solid-js";
 import { pageHidden } from "../../store/visibility";
 import { motionReduced } from "../motion";
 import { hold, MORPH } from "../sessions/row-motion";
+
+// One eased value drives both the meter and its tabular digits. A new
+// reading interrupts at the displayed value. Never tween to or from a dash.
+export function meterValue(read: Accessor<number | undefined>) {
+  const target = createMemo(read);
+  const [shown, show] = createSignal(target());
+  createComputed(() => {
+    const to = target(), from = untrack(shown);
+    if (to == null || from == null || to === from || motionReduced() || pageHidden()) {
+      show(to);
+      return;
+    }
+    const start = performance.now();
+    const tick = (now: number) => {
+      const t = Math.max(0, Math.min(1, (now - start) / 280));
+      show(t === 1 ? to : from + (to - from) * (1 - (1 - t) ** 3));
+      if (t < 1) frame = requestAnimationFrame(tick);
+    };
+    let frame = requestAnimationFrame(tick);
+    onCleanup(() => cancelAnimationFrame(frame));
+  });
+  return shown;
+}
 
 // The bounded preview has one direct child for each key. Capture old positions
 // before Solid reconciles <For>, and measure the final layout before paint.

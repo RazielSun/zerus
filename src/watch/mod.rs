@@ -10,6 +10,7 @@
 //! live listing runs every 5 s. See "Event stream" in docs/reference.md.
 mod activity;
 mod catalog;
+mod dashboard;
 mod git;
 mod processes;
 mod stamps;
@@ -76,6 +77,7 @@ const ERROR_REPEAT: Duration = Duration::from_secs(60);
 const PAGE_LIMIT: usize = protocol::PAGE_BYTES - 4096;
 
 enum Input {
+    Metrics(Option<Value>),
     Listed(Box<anyhow::Result<Listing>>),
     Scanned(Box<anyhow::Result<LegacyScan>>),
     #[cfg(target_os = "linux")]
@@ -174,6 +176,7 @@ pub(crate) fn run(config: &Config, args: &[String], dry: bool) -> Result<i32> {
             Ok(Input::Scanned(result)) => watch.finish_scan(*result),
             Ok(Input::Listed(result)) => watch.finish_listing(*result),
             Ok(Input::Refreshed(result)) => watch.finish_refresh(result),
+            Ok(Input::Metrics(result)) => watch.finish_metrics(result),
             Ok(Input::Git(done)) => watch.git_done(done),
             Ok(Input::Processes(done)) => watch.processes_done(done),
             Ok(Input::Tasks(done)) => watch.tasks_done(done),
@@ -621,6 +624,7 @@ struct Watch<'a> {
     snapshot_page: Option<(usize, u32)>,
     catalog_resync: bool,
     meta_sent: Option<(Digest32, Digest32, Instant)>,
+    dashboard: dashboard::Dashboard,
     // Listing schedule.
     scan: stamps::Scan,
     indexed: bool,
@@ -712,6 +716,7 @@ impl<'a> Watch<'a> {
             snapshot_page: None,
             catalog_resync: false,
             meta_sent: None,
+            dashboard: dashboard::Dashboard::default(),
             scan,
             indexed,
             source_revision: 0,
@@ -906,6 +911,11 @@ impl<'a> Watch<'a> {
                 self.slots = slots;
                 self.digests = digests;
                 self.rows = Arc::new(rows);
+                let mut meta = meta;
+                // A slow listing may have started before the latest live sample.
+                if self.meta["metrics"]["sampled_at"].as_f64() > meta["metrics"]["sampled_at"].as_f64() {
+                    meta["metrics"] = self.meta["metrics"].take();
+                }
                 self.meta = meta;
                 self.listed = true;
                 self.pending = true;
@@ -1070,7 +1080,9 @@ impl<'a> Watch<'a> {
         }
         self.schedule_refresh(now);
         // `metrics` and `desktop_presence` as the listing reports them now.
-        self.meta["metrics"] = crate::metrics::snapshot(&self.config.state);
+        if !self.dashboard.active(now) {
+            self.meta["metrics"] = crate::metrics::snapshot(&self.config.state);
+        }
         match crate::presence::listing(&self.config.state, crate::presence::now()) {
             Some(presence) => self.meta["desktop_presence"] = presence,
             None => {
@@ -1083,6 +1095,40 @@ impl<'a> Watch<'a> {
             self.changed_slots = Some(BTreeSet::new());
         }
         self.pending = true;
+    }
+
+    // Sample independently of catalog walks and row probes. Never queue
+    // another sample behind a slow device or a backed-up writer.
+    fn metrics_ready(&self) -> bool {
+        self.listed && self.snapshot_sent && self.snapshot_page.is_none() && !self.catalog_resync
+            && self.out.writer.backlog() <= DEFER_BYTES
+    }
+
+    fn sample_metrics(&mut self, now: Instant) {
+        if !self.dashboard.active(now) || !self.metrics_ready() || !self.dashboard.start(now) {
+            return;
+        }
+        let sender = self.git_results.clone();
+        let root = self.config.state.clone();
+        if std::thread::Builder::new().name("hgs-watch-metrics".into()).spawn(move || {
+            let sample = std::panic::catch_unwind(|| crate::metrics::snapshot(&root)).ok();
+            let _ = sender.send(Input::Metrics(sample));
+        }).is_err() {
+            self.dashboard.finish();
+        }
+    }
+
+    fn finish_metrics(&mut self, result: Option<Value>) {
+        self.dashboard.finish();
+        let Some(mut sample) = result else { return };
+        if !self.dashboard.active(Instant::now()) || !self.metrics_ready() {
+            return;
+        }
+        if sample["sampled_at"].as_f64() >= self.meta["metrics"]["sampled_at"].as_f64() {
+            sample["dashboard_interval_ms"] = json!(protocol::DASHBOARD_INTERVAL_MS);
+            self.meta["metrics"] = sample;
+        }
+        self.send_meta(true);
     }
 
     /// Sends what changed since the client's copy, unless the client is
@@ -1751,6 +1797,7 @@ impl<'a> Watch<'a> {
     }
 
     fn pulse(&mut self, now: Instant) {
+        self.sample_metrics(now);
         // Leave the journal and directory cursors untouched while a worker
         // is reading. The next pulse coalesces all intervening changes.
         if self.catalog_idle() {
@@ -2479,7 +2526,9 @@ impl<'a> Watch<'a> {
             }
             Control::Subscribe(subscription) => self.subscribe(subscription),
             Control::Unsubscribe(subscription) => {
-                if subscription.topic == topic::GIT {
+                if subscription.topic == topic::CATALOG_META && subscription.interval_ms == Some(protocol::DASHBOARD_INTERVAL_MS) {
+                    self.dashboard.release();
+                } else if subscription.topic == topic::GIT {
                     if let Some(path) = &subscription.path {
                         self.git.unsubscribe(path);
                     }
@@ -2503,6 +2552,13 @@ impl<'a> Watch<'a> {
 
     fn subscribe(&mut self, request: protocol::Subscription) {
         match request.topic.as_str() {
+            topic::CATALOG_META if request.interval_ms == Some(protocol::DASHBOARD_INTERVAL_MS) => {
+                let now = Instant::now();
+                if self.dashboard.renew(now, request.refresh == Some(true)) {
+                    self.schedule(now, "dashboard_refresh");
+                }
+                return;
+            }
             topic::CATALOG | topic::CATALOG_META => return,
             topic::GIT => return self.subscribe_git(request.path.as_deref()),
             topic::PROCESSES => return self.subscribe_processes(request.session, request.interval_ms, request.refresh == Some(true)),
@@ -2792,7 +2848,7 @@ mod tests {
                 Input::DriveFolders(_) => "<drive_folders>".into(),
                 #[cfg(target_os = "linux")]
                 Input::Progress(_) => unreachable!(),
-                Input::Listed(_) | Input::Scanned(_) | Input::Refreshed(_) => unreachable!(),
+                Input::Listed(_) | Input::Scanned(_) | Input::Refreshed(_) | Input::Metrics(_) => unreachable!(),
                 Input::End => "<end>".into(),
             })
             .collect()
