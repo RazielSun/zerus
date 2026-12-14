@@ -228,6 +228,37 @@ impl Directory {
     /// Absence is observed relative to this SAME pinned directory. The caller
     /// decides whether absence has any meaning; it never establishes history.
     pub(crate) fn read_private_optional(&self, name: &str) -> Result<Option<File>> {
+        let Some(file) = self.open_existing_optional(name)? else {
+            return Ok(None);
+        };
+        if !crate::platform::verify_private_file(&file).map_err(|e| e.to_string())? {
+            return Err("The existing file must be private and regular".into());
+        }
+        Ok(Some(file))
+    }
+
+    /// A coverage witness is atomically republished. Losing its name
+    /// between openat and fstat means the cut still needs certification.
+    pub(in crate::state) fn read_publication(&self, name: &str) -> Result<Option<File>> {
+        #[cfg(windows)]
+        return self.read_private_optional(name);
+        #[cfg(unix)]
+        Self::linked_publication(|| self.open_existing_optional(name))
+    }
+
+    #[cfg(unix)]
+    fn linked_publication(mut open: impl FnMut() -> Result<Option<File>>) -> Result<Option<File>> {
+        for _ in 0..2 {
+            let Some(file) = open()? else { return Ok(None) };
+            if crate::platform::published_file_linked(&file).map_err(|e| e.to_string())? {
+                return Ok(Some(file));
+            }
+        }
+        Ok(None)
+    }
+
+    // The calling reader must check the descriptor before returning it.
+    fn open_existing_optional(&self, name: &str) -> Result<Option<File>> {
         if name.is_empty() || name.contains(['/', '\\', ':']) || name == "." || name == ".." {
             return Err("Invalid existing file name".into());
         }
@@ -265,9 +296,6 @@ impl Directory {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.to_string()),
         };
-        if !crate::platform::verify_private_file(&file).map_err(|e| e.to_string())? {
-            return Err("The existing file must be private and regular".into());
-        }
         Ok(Some(file))
     }
 
@@ -755,6 +783,62 @@ impl Directory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn retired_witness_requires_a_new_private_descriptor_or_fresh_certification() {
+        use std::io::Read;
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = Directory::open(&crate::platform::canonical(temp.path()).unwrap()).unwrap();
+        let name = "cut";
+        let path = dir.path.join(name);
+        dir.write_new_file(name, b"old").unwrap();
+        let mut calls = 0;
+        let mut result = Directory::linked_publication(|| {
+            calls += 1;
+            let file = dir.open_existing_optional(name)?;
+            if calls == 1 {
+                dir.replace_file(name, b"new")?;
+            }
+            Ok(file)
+        })
+        .unwrap()
+        .unwrap();
+        let mut value = String::new();
+        result.read_to_string(&mut value).unwrap();
+        assert_eq!(value, "new");
+        assert_eq!(calls, 2);
+
+        let mut calls = 0;
+        let lost = Directory::linked_publication(|| {
+            calls += 1;
+            assert!(calls <= 2);
+            let file = dir.open_existing_optional(name)?;
+            dir.replace_file(name, b"later")?;
+            Ok(file)
+        })
+        .unwrap();
+        assert!(lost.is_none());
+        assert_eq!(calls, 2);
+
+        let second = dir.path.join("second");
+        std::fs::hard_link(&path, &second).unwrap();
+        assert!(dir.read_publication(name).is_err());
+        std::fs::remove_file(second).unwrap();
+        assert!(
+            Directory::linked_publication(|| {
+                let file = dir.open_existing_optional(name)?;
+                dir.replace_file(name, b"unsafe")?;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+                Ok(file)
+            })
+            .is_err()
+        );
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink("missing", path).unwrap();
+        assert!(dir.read_publication(name).is_err());
+    }
 
     #[cfg(unix)]
     #[test]
