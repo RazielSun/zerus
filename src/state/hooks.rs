@@ -4021,10 +4021,10 @@ mod tests {
         );
         // A plain path runs unquoted in cmd; one with a space gets PowerShell.
         assert_eq!(
-            forms::qwen_entry(r"C:\Users\a\.local\bin\hgs.exe").unwrap(),
-            Entry::shell("C:/Users/a/.local/bin/hgs.exe __state hook".into())
+            forms::qwen_entry(r"C:\Users\example\.local\bin\hgs.exe").unwrap(),
+            Entry::shell("C:/Users/example/.local/bin/hgs.exe __state hook".into())
         );
-        let spaced = r"C:\Users\a b\.local\bin\hgs.exe";
+        let spaced = r"C:\Users\Test User\.local\bin\hgs.exe";
         assert_eq!(
             forms::qwen_entry(spaced).unwrap(),
             Entry { shell: Some("powershell".into()), ..Entry::shell(forms::powershell_command(spaced).unwrap()) }
