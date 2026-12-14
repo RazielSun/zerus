@@ -2,7 +2,9 @@
 
 On Arch, run the command from the checkout containing the runner, choosing an
 exact commit hash. The checked commit does not itself need to contain the runner.
-Nothing from the caller's uncommitted tree is added to the tested source.
+The runner fetches the commit and its full ancestry into a private bare
+repository. Job checkouts share that object store read-only. This keeps local
+branches, unrelated tags and uncommitted files out of the history scan.
 
 ```sh
 python3 scripts/ci/local-linux.py --sha COMMIT \
@@ -22,6 +24,12 @@ PostgreSQL checks use Docker, the workflow's pinned official image, a unique
 private network and an original labelled container, without published host ports.
 They never connect to a pre-existing database. Package installation on the host
 is not part of this command.
+
+When Docker's default address pools are exhausted, choose an unused RFC 1918
+IPv4 subnet (/24 through /29) after checking host and VPN routes and existing
+Docker networks. Pass it as `--docker-subnet CIDR`. The two container jobs use
+separate labelled networks in sequence. A conflict fails the job. The runner
+never prunes networks or changes daemon settings.
 
 The default and maximum worker limit is four. CPU affinity, Cargo/libtest and Python worker
 counts are capped. Before starting each check, the runner waits if the one-minute
@@ -60,6 +68,14 @@ script layout refuses rather than guessing how to split it.
 Replica (including `test-without-team`), the parallel `client-core` format/lint/test
 job and latest-agent steps call the same scripts as GitHub. The runner substitutes
 only the resolved source commit in that native step; unknown workflow expressions remain not run.
+
+The root Cargo target in a Linux job is a real mounted directory. The CLI
+checkout omits nested target symlinks so its native test receipt sees the
+original clean tree. A private PID namespace can still change process ancestry
+and ownership as observed by the program. For failures at that boundary, keep
+the failing report and check the same binary in an isolated VM with its own
+kernel, a disk-backed temporary filesystem and the same fixture tools. Never
+disable caller checks or expose live sessions to make these tests pass.
 
 `report.json` is saved after checks, with the commit, workflow/runner hashes,
 step bodies and hashes, tool versions, exit codes and raw-log SHA256 values.
@@ -158,6 +174,12 @@ This does not establish trust in an unreviewed runner: review is a prerequisite.
 Compare affected target results with the original run rather than replacing its
 failures. For CLI targets, include `cli-macos-debug` as their required exact-source
 binary producer.
+
+Self-contained Git snapshots require no external object directory grant.
+Mac CLI jobs link the debug and release profiles inside the ignored root
+target directory. The debug script's known allocation under `/tmp` uses
+the existing private short directory instead. The runner records that
+command's hash separately and retains the executed script with the report.
 
 Independent exact-source CLI and fake-agent builds precede integration and
 real-agent tests. Their executable hashes bind that local handoff; a failed

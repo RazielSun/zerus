@@ -20,6 +20,57 @@ with patch.object(sys, "path", [str(ROOT / "scripts/ci"), *sys.path]):
 
 
 class WorkflowBodies(unittest.TestCase):
+    def test_explicit_docker_subnet_only_applies_to_new_labelled_networks(self):
+        subnet = CI.docker_subnet("192.168.77.0/28")
+        for invalid in ("192.168.1.1/28", "fd00::/64", "10.0.0.0/8", "192.168.0.0/31",
+                        "127.0.0.0/24", "169.254.0.0/24", "192.0.2.0/24", "host"):
+            with self.subTest(invalid=invalid), self.assertRaises((ValueError, CI.argparse.ArgumentTypeError)):
+                CI.docker_subnet(invalid)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            info = root / ".git/objects/info"
+            info.mkdir(parents=True)
+            (info / "alternates").write_text(str(root / "objects"))
+            runner = SimpleNamespace(output=root, workspace=root)
+            for service in (CI.Postgres(root, "postgres:17@sha256:fixture"),
+                            CI.Container(runner, "archlinux@sha256:fixture")):
+                for value in (None, subnet):
+                    with patch.object(service, "docker", side_effect=RuntimeError("network refused")) as docker:
+                        with self.assertRaisesRegex(RuntimeError, "network refused"):
+                            service.start(value)
+                        args = ["--subnet", value] if value else []
+                        docker.assert_called_once_with("network", "create", *args, "--label",
+                                                       "dev.zerus.local-ci=" + service.token, service.network)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux checkout preparation")
+    def test_candidate_history_excludes_unrelated_local_refs_and_unreachable_objects(self):
+        with tempfile.TemporaryDirectory(prefix="local-ci-history-") as tmp:
+            root = Path(tmp).resolve()
+            source, checkout = root / "source", root / "checkout"
+            source.mkdir()
+
+            def commit(text):
+                (source / "file").write_text(text)
+                CI.git(source, "add", "file")
+                CI.git(source, "-c", "user.name=fixture", "-c", "user.email=ci@example.invalid",
+                       "-c", "commit.gpgSign=false", "commit", "-m", text)
+                return CI.git(source, "rev-parse", "HEAD")
+
+            CI.git(source, "init", "-b", "main")
+            base = commit("base")
+            selected = commit("selected")
+            CI.git(source, "checkout", "-b", "other", base)
+            other = commit("unrelated")
+            CI.git(source, "tag", "local-only")
+            (source / "file").write_text("uncommitted")
+            CI.checkout_candidate(source, selected, checkout, root)
+            self.assertEqual(CI.git(checkout, "rev-parse", "HEAD"), selected)
+            self.assertEqual(set(CI.git(checkout, "rev-list", "--all").splitlines()), {base, selected})
+            self.assertEqual((checkout / "file").read_text(), "selected")
+            objects = (checkout / ".git/objects/info/alternates").read_text().splitlines()
+            self.assertEqual(objects, [str(root / "history.git/objects")])
+            self.assertNotEqual(subprocess.run(["git", "-C", checkout, "cat-file", "-e", other]).returncode, 0)
+
     @unittest.skipUnless(sys.platform == 'linux', 'Arch shared scripts require Linux executables')
     def test_shared_scripts_propagate_client_format_and_replica_feature_off_failures(self):
         with tempfile.TemporaryDirectory(prefix='local-ci-shared-') as temporary:
@@ -134,6 +185,17 @@ class WorkflowBodies(unittest.TestCase):
         with self.assertRaises(ValueError):
             CI.cli_units(changed)
 
+    def test_cli_checks_the_requested_interpreter_inside_the_job(self):
+        setup = {'uses': 'actions/setup-python@' + 'a' * 40, 'with': {'python-version': '3.14'}}
+        steps = [setup, {**setup, 'uses': 'actions/setup-python@main'},
+                 {**setup, 'with': {'python-version': '3.14', 'cache': 'pip'}},
+                 {**setup, 'with': {'python-version': '3.15'}}]
+        rows = CI.plan({'jobs': {'cli': {'runs-on': 'ubuntu-24.04', 'steps': steps}}}, '')[0]['steps']
+        self.assertIn('sys.exit(sys.version_info[:2] != (3, 14))', rows[0]['body'])
+        for row in rows[1:]:
+            self.assertNotIn('body', row)
+            self.assertEqual(row['status'], 'not run')
+
     def test_unknown_jobs_and_partial_coverage_cannot_be_green(self):
         workflow = {"jobs": {
             "quick": {"runs-on": "ubuntu-24.04", "steps": [
@@ -240,6 +302,29 @@ class RealIsolation(unittest.TestCase):
         self.runner.rustup = self.base / "rustup"
         self.runner.rustup.mkdir()
         self.runner.rustup_source = self.runner.rustup
+
+    def test_root_cargo_target_is_a_real_directory_for_no_follow_fixtures(self):
+        self.runner.pristine.mkdir()
+        nested = self.runner.pristine / "crate"
+        nested.mkdir()
+        (nested / "Cargo.toml").write_text("")
+        job = dict(id="quick", steps=[])
+        self.runner.new_checkout(job)
+        self.assertEqual(os.readlink(self.runner.workspace / 'crate/target'), '/mnt/build')
+        body = """test -d target && test ! -L target
+test "$(realpath "$CARGO_TARGET_DIR")" = "$PWD/target"
+echo mounted > target/receipt
+"""
+        row = dict(name="target identity", index=0, body=body, directory=".", env={}, timeout=10)
+        job["steps"].append(row)
+        self.runner.run(job, row)
+        self.assertEqual(row["status"], "pass", row)
+        self.assertEqual((self.runner.target / "receipt").read_text(), "mounted\n")
+        self.runner.new_checkout(dict(id="cli"))
+        self.assertFalse((self.runner.workspace / "crate/target").is_symlink())
+        self.assertFalse((self.runner.workspace / "target").is_symlink())
+        self.runner.new_checkout(dict(id="arch-package", container_image="archlinux"))
+        self.assertEqual(os.readlink(self.runner.workspace / "target"), "/mnt/build")
 
     def test_each_check_holds_the_shared_wrapper_until_its_body_settles(self):
         job = dict(id='quick', steps=[])

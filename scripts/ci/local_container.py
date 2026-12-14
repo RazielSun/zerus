@@ -21,8 +21,7 @@ class Container:
     def docker(self, *args):
         return subprocess.check_output(["docker", *args], env=self.env, text=True, timeout=300).strip()
 
-    def start(self):
-        self.docker("network", "create", "--label", "dev.zerus.local-ci=" + self.token, self.network)
+    def start(self, subnet=None):
         wrapper = self.metadata / "cargo"
         wrapper.write_text('''#!/bin/bash
 set -euo pipefail
@@ -34,6 +33,8 @@ exec env CARGO_TARGET_DIR=/mnt/build /usr/bin/cargo "$@"
 ''')
         wrapper.chmod(0o755)
         objects = Path(self.runner.workspace / ".git/objects/info/alternates").read_text().strip()
+        options = ["--subnet", subnet] if subnet else []
+        self.docker("network", "create", *options, "--label", "dev.zerus.local-ci=" + self.token, self.network)
         try:
             self.identity = self.docker(
                 "run", "--detach", "--rm", "--init", "--network", self.network,
