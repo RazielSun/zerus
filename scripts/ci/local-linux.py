@@ -376,13 +376,14 @@ class Runner:
         # Independent files, preserving source mtimes for the shared build cache.
         # No hard links: a mutating test cannot change another job's source.
         subprocess.run(["cp", "-a", "--reflink=auto", str(self.pristine) + "/.", str(destination)], check=True)
-        # The native CLI receipt verifies a clean tree. Directory-only Git
-        # ignores do not cover the links needed by other package jobs.
-        if job["id"] != "cli":
-            for manifest in list(destination.rglob("Cargo.toml")):
-                target = manifest.parent / "target"
-                if manifest.parent != destination and not target.exists() and not target.is_symlink():
-                    target.symlink_to("/mnt/build")
+        # Only the mobile jobs consume binaries via a package-relative path.
+        # A manifest can also be part of a byte-for-byte historical fixture.
+        if job["id"] in {"relay", "connector"}:
+            package = destination / "services/mobile" / job["id"]
+            if package.resolve() != destination.resolve() / "services/mobile" / job["id"]:
+                raise ValueError("Unexpected mobile package path")
+            if (package / "Cargo.toml").is_file():
+                (package / "target").symlink_to("/mnt/build")
         if job.get("container_image"):
             # The disposable Arch builder verifies the link in its Cargo wrapper.
             (destination / "target").symlink_to("/mnt/build")

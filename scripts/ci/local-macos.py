@@ -371,10 +371,9 @@ def prepare_targets(workspace, target, job):
         for profile in ('debug', 'release'):
             (root / profile).symlink_to(target / profile)
         return
-    for manifest in list(workspace.rglob('Cargo.toml')):
-        path = manifest.parent / 'target'
-        if not path.exists() and not path.is_symlink():
-            path.symlink_to(target)
+    # Cargo already uses CARGO_TARGET_DIR. Never add cache links to nested
+    # manifests, which include immutable copies of earlier source trees.
+    (workspace / 'target').symlink_to(target)
 
 
 def alternate_object_stores(snapshot):

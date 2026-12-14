@@ -310,7 +310,8 @@ class RealIsolation(unittest.TestCase):
         (nested / "Cargo.toml").write_text("")
         job = dict(id="quick", steps=[])
         self.runner.new_checkout(job)
-        self.assertEqual(os.readlink(self.runner.workspace / 'crate/target'), '/mnt/build')
+        self.assertEqual(list((self.runner.workspace / 'crate').iterdir()),
+                         [self.runner.workspace / 'crate/Cargo.toml'])
         body = """test -d target && test ! -L target
 test "$(realpath "$CARGO_TARGET_DIR")" = "$PWD/target"
 echo mounted > target/receipt
@@ -325,6 +326,21 @@ echo mounted > target/receipt
         self.assertFalse((self.runner.workspace / "target").is_symlink())
         self.runner.new_checkout(dict(id="arch-package", container_image="archlinux"))
         self.assertEqual(os.readlink(self.runner.workspace / "target"), "/mnt/build")
+
+    def test_only_the_requested_mobile_package_has_a_local_target_link(self):
+        packages = ("services/mobile/connector", "services/mobile/relay", "archive/client/core")
+        for path in packages:
+            package = self.runner.pristine / path
+            package.mkdir(parents=True)
+            (package / "Cargo.toml").touch()
+        for job in ("connector", "relay", "client-native-linux"):
+            self.runner.new_checkout(dict(id=job))
+            for path in packages:
+                target = self.runner.workspace / path / "target"
+                if path == f"services/mobile/{job}":
+                    self.assertEqual(os.readlink(target), "/mnt/build")
+                else:
+                    self.assertFalse(os.path.lexists(target))
 
     def test_each_check_holds_the_shared_wrapper_until_its_body_settles(self):
         job = dict(id='quick', steps=[])
