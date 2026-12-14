@@ -227,6 +227,17 @@ print('three exact fixture directories/sockets; six adjacent lengths refused')
 
 
 class CanaryIdentity(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'posix', 'Unix process fixture')
+    def test_signal_target_is_live_until_probed_and_reaped_afterward(self):
+        with MAC.outside_signal_target() as child:
+            self.assertIsNone(child.poll())
+            self.assertIsNotNone(child.stdin)
+        self.assertEqual(child.returncode, 0)
+        with self.assertRaisesRegex(RuntimeError, 'signal target exited'):
+            with MAC.outside_signal_target() as child:
+                child.terminate()
+                child.wait(timeout=5)
+
     def test_exclusive_private_canary_and_original_cleanup(self):
         with tempfile.TemporaryDirectory() as parent:
             canary = MAC.Canary(parent)

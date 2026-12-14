@@ -388,11 +388,7 @@ class Runner:
                 raise ValueError("Unexpected mobile package path")
             if (package / "Cargo.toml").is_file():
                 (package / "target").symlink_to("/mnt/build")
-        if job.get("container_image"):
-            # The disposable Arch builder verifies the link in its Cargo wrapper.
-            (destination / "target").symlink_to("/mnt/build")
-        else:
-            (destination / "target").mkdir()
+        (destination / "target").mkdir()
         self.workspace = destination
         job["checkout"] = str(destination.relative_to(self.output))
 

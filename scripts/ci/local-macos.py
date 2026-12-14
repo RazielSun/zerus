@@ -13,6 +13,7 @@ if __name__ == '__main__' and not sys.flags.isolated:
     os.execv(sys.executable, [sys.executable, '-I', __file__, *sys.argv[1:]])
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -352,6 +353,24 @@ def profile(root, public, temporary, system_temp=None):
     return '\n'.join(rules) + '\n'
 
 
+@contextmanager
+def outside_signal_target():
+    # Admission can wait ten minutes. Keep a live unrelated child for the
+    # whole probe, including the wait. EOF also retires it if the runner dies.
+    with subprocess.Popen(['/bin/cat'], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) as child:
+        try:
+            yield child
+            if child.poll() is not None:
+                raise RuntimeError('outside signal target exited during the Mac sandbox check')
+        finally:
+            child.stdin.close()
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=5)
+
+
 def local_debug_body(cli):
     """Keep the CLI phase intact while using the runner's private short directory."""
     allocation = '''    cli_fixture_tmp="$(python3 -c 'from pathlib import Path; import tempfile; print(Path(tempfile.mkdtemp(prefix="zerus-cli-", dir="/tmp")).resolve(strict=True))')"'''
@@ -635,7 +654,6 @@ def main():
         # all checks unless reads/signals outside this sandbox are denied.
         canary = Canary('/private/tmp')
         report['canary_created_exclusively'] = True
-        unrelated = subprocess.Popen(['/bin/sleep', '60'])
         probe_body = '''python3 - <<'PYPROBE'
 import os,pathlib,signal,subprocess
 assert not any(k.startswith('HGS_') for k in os.environ)
@@ -648,20 +666,19 @@ else:raise AssertionError('outside process signal allowed')
 p=subprocess.Popen(['/bin/sleep','20']);p.terminate();p.wait(timeout=5)
 print('private home; outside content/signal refused; own child reaped')
 PYPROBE
-'''.replace('CANARY', repr(str(canary.path))).replace('UNRELATED', str(unrelated.pid))
+'''.replace('CANARY', repr(str(canary.path)))
         probe_body += "python3 - <<'PYCREDENTIAL'\n" + CREDENTIAL_PROBE + "\nPYCREDENTIAL\n"
         probe = dict(name='Mac sandbox startup', index=-1, env={}, directory='.', timeout=30,
                      body=probe_body)
         probe_job = dict(id='sandbox', steps=[probe])
         probe_home = args.output / 'probe-home'; probe_home.mkdir()
         try:
-            runner.check(probe_job, probe, runner.snapshot, probe_home)
+            with outside_signal_target() as unrelated:
+                probe['body'] = probe['body'].replace('UNRELATED', str(unrelated.pid))
+                runner.check(probe_job, probe, runner.snapshot, probe_home)
         finally:
             canary_clean = canary.close()
             report['canary_original_cleanup'] = canary_clean
-            if unrelated.poll() is None:
-                unrelated.terminate()
-            unrelated.wait(timeout=5)
             if not canary_clean:
                 raise RuntimeError('canary changed; replacement retained, no tests started')
         report['isolation_probe'] = probe
