@@ -201,8 +201,11 @@ fn every_timer_read_searches_an_index() {
             // json_each walks only the notes of one already indexed inbox
             // row. SQLite calls this a virtual-table SCAN even with its JSON
             // argument bound (index 1); it is not a scan of stored Team rows.
-            let bound_notes = line == "SCAN n VIRTUAL TABLE INDEX 1:"
-                && sql.contains("json_each(i.notes) n");
+            // Newer SQLite also labels the correlated EXISTS in the plan.
+            let bound_notes = matches!(
+                line.as_str(),
+                "SCAN n VIRTUAL TABLE INDEX 1:" | "SCAN n EXISTS VIRTUAL TABLE INDEX 1:"
+            ) && sql.contains("EXISTS(SELECT 1 FROM json_each(i.notes) n");
             assert!(!access || line.contains("USING") || bound_notes, "{name}: {line}");
             assert!(!line.contains("TEMP B-TREE"), "{name}: {line}");
         }
