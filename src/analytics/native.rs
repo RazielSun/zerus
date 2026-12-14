@@ -18,6 +18,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod counters;
+pub(crate) use counters::observe;
+
 const BYTES: u64 = 64 * 1024;
 const HEADER: u64 = 64 * 1024;
 const RECORDS: usize = 64;
@@ -26,8 +29,25 @@ fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
         .as_str()
         .filter(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
 }
-fn at(row: &Value) -> Option<i64> {
-    DateTime::parse_from_rfc3339(text(row, "timestamp")?)
+fn at(provider: &str, row: &Value) -> Option<i64> {
+    if provider == "kimi" {
+        return row["time"].as_i64();
+    }
+    let key = if provider == "agy" {
+        "created_at"
+    } else {
+        "timestamp"
+    };
+    if provider == "agy" {
+        if let Some(t) = row[key].as_f64().filter(|n| (0.0..1.0e13).contains(n)) {
+            return Some(if t >= 1e12 {
+                t as i64
+            } else {
+                (t * 1000.0) as i64
+            });
+        }
+    }
+    DateTime::parse_from_rfc3339(text(row, key)?)
         .ok()
         .map(|t| t.timestamp_millis())
 }
@@ -56,11 +76,12 @@ fn event(
     correlation: Option<&str>,
     _hook: &str,
 ) -> Option<Event> {
-    let provider = Provider::parse(text(record, "agent")?);
+    let agent = text(record, "agent")?;
+    let provider = Provider::parse(agent);
     let conversation = text(record, "conversation_id")?;
     Some(Event {
-        id: Identity::new(&["native", provider.name(), conversation, id]),
-        scope: Identity::new(&[provider.name(), conversation, ""]),
+        id: Identity::new(&["native", agent, conversation, id]),
+        scope: Identity::new(&[agent, conversation, ""]),
         provider,
         producer: Producer::Main,
         correlation: correlation.map(|id| Identity::new(&[provider.name(), conversation, "", id])),
@@ -97,8 +118,13 @@ fn live_clock(record: &Value, hook: &Value, event: &Event, now: i64) -> Option<C
 }
 
 fn rows(record: &Value, row: &Value, hook: &str) -> Vec<Event> {
-    let Some(at) = at(row) else { return vec![] };
     let provider = text(record, "agent").unwrap_or("");
+    let Some(at) = at(provider, row) else {
+        return vec![];
+    };
+    if matches!(provider, "kimi" | "agy" | "qwen") {
+        return counters::request(record, row, at).into_iter().collect();
+    }
     let mut events = Vec::new();
     if provider == "codex" && row["type"] == "event_msg" {
         let p = &row["payload"];
@@ -226,26 +252,35 @@ fn read_with_budget(
         return Ok(());
     }
     let provider = text(record, "agent").context("Unknown native provider")?;
-    if !matches!(provider, "codex" | "claude") {
+    if provider == "hermes" {
+        if matches!(
+            text(hook, "hook_event_name"),
+            Some("SessionStart" | "UserPromptSubmit" | "Stop" | "StopFailure" | "PostToolUse")
+        ) {
+            if let Some(totals) = crate::state::hermes_totals(record, hook) {
+                let now = Utc::now().timestamp_millis();
+                counters::save(db, record, &totals, &totals["model"], now, now)?;
+            }
+        }
+        return Ok(());
+    }
+    if !matches!(provider, "codex" | "claude" | "kimi" | "agy" | "qwen") {
         return Ok(());
     }
     let conversation = text(record, "conversation_id").context("Missing native conversation")?;
-    let id = uuid::Uuid::parse_str(conversation)?;
-    ensure!(!id.is_nil(), "Invalid native conversation");
-    let path = Path::new(
-        record["transcript"]
-            .as_str()
-            .context("Native metadata unavailable")?,
-    );
-    ensure!(
-        path.is_absolute()
-            && path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| s.contains(conversation)),
-        "Native metadata identity mismatch"
-    );
-    let mut file = crate::platform::refuse_link(OpenOptions::new().read(true)).open(path)?;
+    if provider != "kimi" {
+        ensure!(
+            !uuid::Uuid::parse_str(conversation)?.is_nil(),
+            "Invalid native conversation"
+        );
+    } else if !matches!(
+        text(hook, "hook_event_name"),
+        Some("Stop" | "StopFailure" | "Interrupt" | "UserPromptSubmit" | "TurnStarted")
+    ) {
+        return Ok(());
+    }
+    let path = crate::state::native_usage_path(record).map_err(anyhow::Error::msg)?;
+    let mut file = crate::platform::no_follow(OpenOptions::new().read(true)).open(path)?;
     let (identity, meta) = crate::platform::FileIdentity::with_metadata(&file)?;
     ensure!(meta.is_file(), "Native metadata must be a file");
     let mut inherited_before = 0;

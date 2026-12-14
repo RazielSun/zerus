@@ -7,7 +7,6 @@ import { KeyboardSection } from "./Keyboard";
 import { VoiceSection, refreshVoice } from "./Voice";
 import { RecoverySection, refreshRecovery } from "./Recovery";
 import { FilesSection } from "./Files";
-import { AnalyticsSection } from "./Analytics";
 import { ApprovalsSection } from "./Approvals";
 import { TeamsSection } from "./Teams";
 import { AntigravitySection } from "./Antigravity";
@@ -27,7 +26,7 @@ import { trNoop } from "../../../i18n";
 
 export type SectionId =
   | "appearance" | "sessions" | "claude-gateway" | "recovery" | "processes" | "updates" | "mobile" | "files"
-  | "worktrees" | "approvals" | "teams" | "antigravity" | "modelservers" | "voice" | "keyboard" | "analytics" | "about";
+  | "worktrees" | "approvals" | "teams" | "antigravity" | "modelservers" | "voice" | "keyboard" | "about";
 
 export interface Section {
   id: SectionId;
@@ -53,7 +52,6 @@ export const SECTIONS: readonly Section[] = [
   { id: "modelservers", label: trNoop("Model servers"), icon: "hard-drive", component: ModelServersSection },
   { id: "voice", label: trNoop("Voice input"), icon: "mic", component: VoiceSection, refresh: refreshVoice },
   { id: "keyboard", label: "Keyboard", icon: "keyboard", component: KeyboardSection },
-  { id: "analytics", label: trNoop("Private analytics"), icon: "gauge", component: AnalyticsSection },
   { id: "about", label: "About", icon: "info", component: AboutSection, refresh: refreshAbout },
 ];
 
@@ -61,7 +59,7 @@ export const SECTIONS: readonly Section[] = [
 export const available = (): Section[] => SECTIONS.filter((s) => s.component);
 
 const params = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
-const initial = available().find((s) => s.id === params.get("section"))?.id ?? "appearance";
+const initial = params.get("section")==="analytics" ? "files" : available().find((s) => s.id === params.get("section"))?.id ?? "appearance";
 export const [section, setSection] = createSignal<SectionId>(initial);
 
 /** Opens Settings at `id` (Qt's openUpdates, openKeyboard, openRecovery, openAbout). */

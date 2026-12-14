@@ -114,6 +114,7 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
        hgs [@host] voice <session> --json  send and inspect persistent voice messages (JSON stdin; voice-video-v1)
        hgs [@host] speech --json      host speech providers and durable jobs (JSON stdin)
        hgs [@host] analytics --json   private bounded computer analytics (JSON stdin)
+       hgs [@host] analytics --json --token-report   read-only token bins (token-report-v1)
        hgs analytics --json --token-usage   local token usage (JSON stdin; usage-defaults-v1)
        hgs [@host] mobile phones|invite|revoke-phone <id> [--workspace ID --server URL] --json   phones paired through this mobile connection
        Speech profile management v1
@@ -2895,6 +2896,8 @@ fn remote_via(
         platform::remote_sh(&format!("if ~/.local/bin/hgs --help 2>/dev/null | grep -qEx '[[:space:]]*session-keep-warm-v1[[:space:]]*'; then exec ~/.local/bin/hgs {}; else echo 'hgs: update the selected computer to keep the prompt cache warm' >&2; exit 1; fi",platform::join(&remote_args)))
     } else if command == "hooks" {
         platform::remote_sh(&format!("if ~/.local/bin/hgs --help 2>/dev/null | grep -qF 'hooks-health-v1'; then exec ~/.local/bin/hgs {}; else echo 'hgs: update the selected computer to inspect hook health' >&2; exit 1; fi",platform::join(&remote_args)))
+    } else if command == "analytics" && args.iter().any(|arg| arg == "--token-report") {
+        platform::remote_sh(&format!("if ~/.local/bin/hgs --help 2>/dev/null | grep -qF 'token-report-v1'; then exec ~/.local/bin/hgs {} --read-only; else echo 'hgs: update the selected computer to read token reports' >&2; exit 1; fi",platform::join(&remote_args)))
     } else if command == "analytics" {
         platform::remote_sh(&format!("if ~/.local/bin/hgs --help 2>/dev/null | grep -qF 'hgs [@host] analytics --json'; then exec ~/.local/bin/hgs {} --read-only; else echo 'hgs: update the selected computer to read analytics' >&2; exit 1; fi",platform::join(&remote_args)))
     } else if command == "watch" {
@@ -2955,6 +2958,7 @@ fn remote_via(
             "question-routing" => vec![("session-question-routing-v1", true)],
             "parent" => vec![(parent_peer_marker(&args), true)],
             "hooks" => vec![("hooks-health-v1", false)],
+            "analytics" if args.iter().any(|arg| arg == "--token-report") => vec![("token-report-v1", false)],
             "analytics" => vec![("hgs [@host] analytics --json", false)],
             "path-info" => vec![("hgs [@host] path-info --path", false)],
             "watch" => vec![(zerus_watch_protocol::HELP_MARKER, false)],

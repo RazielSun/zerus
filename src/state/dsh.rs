@@ -1357,6 +1357,7 @@ fn snapshot_with(record: &Value, list: &Value, rpc: &mut dyn FnMut(&str, Value) 
             .find(|v| v["sessionId"] == record["conversation_id"])
     });
     let row = row.unwrap_or(&Value::Null);
+    observe_usage(record, row, &row["projections"]["values"]);
     let (failure, outline) = idle_failure(record, row, &list["generation"], rpc);
     let mut outlined;
     let row = match outline {
@@ -1380,6 +1381,15 @@ fn snapshot_with(record: &Value, list: &Value, rpc: &mut dyn FnMut(&str, Value) 
         value["host_generation"] = list["generation"].clone();
     }
     value
+}
+
+// Some host versions only include tokenUsage in the complete projection.
+// Reuse that already-fetched response. Never request it for analytics alone.
+fn observe_usage(record: &Value, row: &Value, values: &Value) {
+    if row["sessionId"] == record["conversation_id"] && values["tokenUsage"].is_object() {
+        crate::analytics::native::observe(root(), record, &usage::dsh(values)["totals"],
+            &values["modelSelection"]["lastUsed"]["model"], &row["updatedAt"]);
+    }
 }
 
 // A native turn can end unsuccessfully while the agent stays alive. Cache only
@@ -1433,6 +1443,7 @@ fn idle_failure(
     let Ok(inspected) = rpc("inspect", json!({"sessionId":record["conversation_id"]})) else {
         return (Value::Null, None);
     };
+    observe_usage(record, row, &inspected["baseline"]["values"]);
     let error = latest_failure(&inspected["page"]["records"]);
     let outline = inspected["baseline"]["values"]["turnOutline"].clone();
     if private_dir(path.parent().unwrap()).is_ok() {
@@ -2271,6 +2282,9 @@ fn inspect_record(name: &str, record: &Value, agent_id: Option<&str>, include_pr
     result["native_questions"] = inspected["pendingQuestions"].clone();
     result["native_projections"] = inspected["baseline"]["values"].clone();
     result["session_usage"] = usage::dsh(&inspected["baseline"]["values"]);
+    if agent_id.is_none() {
+        observe_usage(&record, row, &inspected["baseline"]["values"]);
+    }
     if include_processes { result["processes"] = process_snapshot; }
     result["compact_context_supported"] = json!(agent_id.is_none() && inspected["compactSupported"] == true && result["phase"] == "idle");
     result["compact_context_request"] = inspected["compactRequest"].clone();
