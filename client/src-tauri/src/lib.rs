@@ -746,7 +746,10 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
                 if let Some(responder) = &startup.desktop_responder {
                     app.state::<commands::AppState>().set_desktop_responder(responder.clone());
                 }
-                std::fs::create_dir_all(&dir)?;
+                // Settings and drafts use this directory immediately. A refused
+                // owner, link or ACL must stop setup before any store opens.
+                zerus_client_core::fsx::ensure_private_dir(&dir)
+                    .map_err(|error| format!("Cannot prepare the Zerus data directory: {error}"))?;
                 let replay = std::env::var_os("ZERUS_CLIENT_REPLAY").is_some_and(|list| !list.is_empty());
                 app.manage(settings::open(app.handle(), &dir, replay));
                 if desktop_service::mode() {
