@@ -3202,6 +3202,14 @@ by older versions without a recorded source are not guessed from their names.
 Fresh downloads preserve existing names with numbered suffixes such as
 `report (1).pdf`; simultaneous requests for the same source in one window share
 one transfer.
+Activity shows pictures and videos linked by the agent and image files named in tool results.
+Visible previews reuse saved copies. **Settings → Storage → Files → Automatic media downloads**
+sets a per-file limit on this computer (10 MiB by default, up to 64 MiB).
+Set it to 0 for manual downloads only. Zerus checks the size over SFTP before
+reading remote content. A larger file or an unverified size offers **Download**.
+That action retrieves the complete file into the same cache and opens the viewer.
+An existing local copy needs no network transfer.
+
 Downloads use that machine's configured SSH profile and SFTP, stream directly to
 disk and publish the destination only after a successful transfer. Errors remain
 in the dialog; a saved copy can be opened with **Open local copy**. Offline or

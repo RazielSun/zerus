@@ -1,6 +1,7 @@
 import { AnalyticsSection } from "./Analytics";
 import { Show, createSignal, onCleanup, onMount } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
+import { num, setSetting } from "../../../store/settings";
 import { inTauri } from "../../../bridge";
 import { Icon } from "../../lib/icons";
 import { Group, NumberField, Row, SectionHead, Select, Status } from "./ui";
@@ -80,6 +81,11 @@ export function FilesSection() {
             <Icon name="folder" size={15} />
           </button>
         </Row>
+        <Row label={trNoop("Automatic media downloads")} for="set-preview-limit">
+          <NumberField id="set-preview-limit" label={trNoop("Automatic media downloads")} value={num("downloads/previewMiB")}
+            min={0} max={64} step={1} suffix="MiB" onChange={(size) => void setSetting("downloads/previewMiB", size)} />
+        </Row>
+        <p class="set-group-hint">{tr("Activity downloads pictures and videos from other computers up to this size per file. Set 0 to download only on click.")}</p>
         <Row label={trNoop("Keep copies")} for="set-dl-mode">
           <Select id="set-dl-mode" value={mode()} onChange={setMode}
             options={[{ value: "never", label: trNoop("Never clear") }, { value: "limit", label: trNoop("Limit size") }]} />
