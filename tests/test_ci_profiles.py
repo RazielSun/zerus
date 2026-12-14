@@ -294,6 +294,7 @@ class Coverage(unittest.TestCase):
                              f"needs.source.outputs.run_{platform} == 'true' || needs.source.outputs.pr_desktop == 'true'")
         for components in ((), ('client_frontend',), ('relay', 'android'), coverage.DESKTOP, coverage.COMPONENTS):
             flags = {'RUN_' + name.upper(): str(name in components).lower() for name in coverage.FULL}
+            flags['PARALLEL_CLI_TESTS'] = 'false'
             flags['PR_DESKTOP'] = str(components == coverage.DESKTOP).lower()
             expected = {'source', 'fast'} | {name.replace('_', '-') for name in components}
             if components == coverage.DESKTOP:

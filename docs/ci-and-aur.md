@@ -112,12 +112,12 @@ number zero, package `app.zerus.mobile`). The google-services and Crashlytics
 plugins only turn that file into resources; tests and lint never contact
 Firebase, and the mapping upload follows R8, which these tasks do not run.
 
-The macOS CLI unit/debug job finishes before two independent consumers start.
+The macOS CLI debug producer finishes before two independent consumers start.
 Its 90-minute budget includes the same-source native Effort test image. In
 [run 49082203978](https://github.com/ufna/zerus/actions/runs/49082203978/job/150981009158),
 unit tests and debug builds consumed 52 minutes and the one-hour timeout
 interrupted the image build before the debug handoff.
-One continues the original smoke, Python integration and release build; the other
+One consumer continues the original smoke, Python integration and release build. The other
 runs the unchanged latest-agent contracts from that exact debug CLI. A three-file
 handoff contains only `hgs`, `fake_agent` and a manifest bound to the selected
 source, run, producer attempt, actual OS/architecture, producing Rust toolchain
@@ -2075,9 +2075,18 @@ validates and uploads the immutable candidate. Optional casks may be skipped onl
 when disabled for this run. Source/package jobs and sealing receive no credentials
 or cache access.
 
-Each required test suite runs once per candidate. Stable unsigned Mac packaging
+Each required test suite runs once per candidate. Stable and its manual rehearsal
+run the ordinary CLI Rust tests on separate Linux and macOS runners with
+fail-fast disabled. Both runners check out the resolved source and restore
+read-only caches. The CLI jobs retain the isolated real-binary tests and the
+macOS handoff. The ordinary suite can finish independently of integration
+and native compatibility checks. Suite results requires both Rust runners
+and all selected CLI jobs. Other callers keep the inline suite.
+
+Stable unsigned Mac packaging
 keeps bundle/self-tests but delegates core/Tauri/frontend regressions to its
-same-SHA verification gate. The verification Arch package uses `--nocheck` only
+same-SHA verification gate. Signing requires successful verification, the
+source recipe and the unsigned bundle. The verification Arch package uses `--nocheck` only
 when this release's source-recipe job supplies `check()` and the seal consumes
 that job's exact digest receipt. Ordinary PR/manual/Nightly Arch checks still run
 `check()`. Windows unit/lint/connector filesystem contracts run in parallel with

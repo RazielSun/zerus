@@ -41,7 +41,7 @@ class StablePolicy(unittest.TestCase):
         self.jobs.append(dict(self.jobs[0], id=120153349999, name='Trusted main checks / Fast checks'))
 
     def test_one_preflight_read_binds_the_successful_attempt_without_waiting(self):
-        with patch.object(C, 'source_check', return_value=self.gates) as source, \
+        with patch.object(C, 'source_check', return_value=(self.gates, True)) as source, \
                 patch.object(C, 'json_api', side_effect=[
                     self.run, self.workflow, dict(total_count=len(self.jobs), jobs=self.jobs)]) as api, \
                 patch.object(C.time, 'sleep', side_effect=AssertionError):
@@ -53,19 +53,19 @@ class StablePolicy(unittest.TestCase):
     def test_pending_or_failed_qualification_refuses_without_requesting_release(self):
         for status in ('pending', 'queued', 'requested', 'in_progress', 'waiting', 'unknown', 'completed'):
             run = dict(self.run, status=status, conclusion='failure' if status == 'completed' else None)
-            with self.subTest(status=status), patch.object(C, 'source_check', return_value=self.gates), \
+            with self.subTest(status=status), patch.object(C, 'source_check', return_value=(self.gates, True)), \
                     patch.object(C, 'json_api', return_value=run) as api, \
                     patch.object(C.time, 'sleep', side_effect=AssertionError), self.assertRaises(ValueError):
                 C.qualify(self.env)
             api.assert_called_once()
-        with patch.object(C, 'source_check', return_value=self.gates), patch.object(C, 'json_api', side_effect=[
+        with patch.object(C, 'source_check', return_value=(self.gates, True)), patch.object(C, 'json_api', side_effect=[
                 self.run, self.workflow, dict(total_count=len(self.jobs)-1, jobs=self.jobs[:-1])]):
             with self.assertRaises(ValueError):
                 C.qualify(self.env)
 
     def test_admission_rejects_replaced_or_missing_attempt_before_any_generation(self):
         for attempt in (None, True, 2):
-            with self.subTest(attempt=attempt), patch.object(C, 'source_check', return_value=self.gates), \
+            with self.subTest(attempt=attempt), patch.object(C, 'source_check', return_value=(self.gates, True)), \
                     patch.object(C, 'json_api', return_value=dict(self.run, run_attempt=attempt)) as api, \
                     patch.object(C, 'run_root') as root, self.assertRaisesRegex(ValueError, 'attempt changed'):
                 C.admit(self.env)
@@ -78,7 +78,7 @@ class StablePolicy(unittest.TestCase):
         run = dict(self.run, run_attempt=2)
         with patch.object(C, 'json_api', side_effect=[
                 run, self.workflow, dict(total_count=len(jobs), jobs=jobs)]) as api:
-            ci = C.main_ci(request, float('inf'), self.gates)
+            ci = C.main_ci(request, float('inf'), (self.gates, True))
         self.assertEqual(ci['run_attempt'], 2)
         self.assertEqual(api.call_args.args[0], 'actions/runs/123/attempts/2/jobs?per_page=100&page=1')
         next(job for job in jobs if job['name'].endswith(' / Fast checks'))['run_attempt'] = 1
@@ -108,14 +108,14 @@ class StablePolicy(unittest.TestCase):
             side = git('commit-tree', git('write-tree'), '-p', source, '-m', 'untrusted branch')
             (root / 'mobile/android/VERSION_CODE').write_text('15001\n')
             (root / '.github/workflows/checks.yml').write_text(
-                ''.join('    name: ' + text + '\n' for text in self.gates))
+                '  cli-units:\n' + ''.join('    name: ' + text + '\n' for text in self.gates))
             git('add', '.')
             head = git('commit-tree', git('write-tree'), '-p', source, '-p', side, '-m', 'new main')
             git('update-ref', 'HEAD', head)
             request = C.context({**self.env, 'GITHUB_SHA': head, 'REQUESTED_SOURCE_COMMIT': source})
             with patch.object(C, 'ROOT', root):
-                self.assertEqual(C.source_check(request), C.RUST_GATES[1])
-                self.assertEqual(C.source_check(dict(request, source_commit=head, version_code=15001)), self.gates)
+                self.assertEqual(C.source_check(request), (C.RUST_GATES[1], False))
+                self.assertEqual(C.source_check(dict(request, source_commit=head, version_code=15001)), (self.gates, True))
                 with self.assertRaisesRegex(ValueError, 'first-parent'):
                     C.source_check(dict(request, source_commit=side))
                 with self.assertRaisesRegex(ValueError, 'trusted main dispatch'):
@@ -210,6 +210,20 @@ class StablePolicy(unittest.TestCase):
             with self.assertRaises(ValueError):
                 C.validate_ci(run, workflow, jobs[:-1], self.request, self.gates)
 
+    def test_stable_split_cli_requires_both_platforms_on_the_qualified_attempt(self):
+        run = dict(self.run, path='.github/workflows/release.yml', event='workflow_dispatch')
+        workflow = dict(self.workflow, path=run['path'])
+        jobs = [dict(j, name=j['name'].replace('Trusted main checks / ', 'verify / '))
+                for j in self.jobs if j['name'] != 'CI gate']
+        for platform in ('ubuntu-24.04', 'macos-15'):
+            unit = dict(jobs[0], name=f'verify / CLI Rust tests ({platform})')
+            for invalid in ([], [dict(unit, conclusion='skipped')], [dict(unit, run_attempt=2)], [unit, unit]):
+                with self.assertRaises(ValueError):
+                    C.validate_ci(run, workflow, jobs + invalid, self.request, self.gates, parallel_cli=True)
+            jobs.append(unit)
+        with patch.object(C, 'json_api', side_effect=[run, workflow, dict(total_count=len(jobs), jobs=jobs)]):
+            self.assertEqual(C.main_ci(self.request, float('inf'), (self.gates, True))['run_id'], 123)
+
     def test_full_ci_refusal_precedes_any_generation_or_signing_allocation(self):
         with patch.object(C, 'source_check'), patch.object(C, 'main_ci', side_effect=ValueError('CI refused')), \
                 patch.object(C, 'run_root') as root, patch.object(C, 'signing_inputs') as secrets:
@@ -221,7 +235,7 @@ class StablePolicy(unittest.TestCase):
     def test_incomplete_pagination_never_admits_ci(self):
         responses = [self.run, self.workflow, {'total_count': 101, 'jobs': self.jobs}]
         with patch.object(C, 'json_api', side_effect=responses), self.assertRaisesRegex(ValueError, 'Incomplete'):
-            C.main_ci(self.request, float('inf'), self.gates)
+            C.main_ci(self.request, float('inf'), (self.gates, True))
 
     def test_sealed_apk_requires_same_package_stable_version_code_and_reviewed_signer(self):
         info = dict(package_name='app.zerus.mobile', version_name='0.3.0', version_code=15000,

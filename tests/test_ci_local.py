@@ -113,6 +113,11 @@ class WorkflowBodies(unittest.TestCase):
     def test_cli_continues_after_smoke_and_keeps_exact_python_preparation(self):
         body = (ROOT / "scripts/ci/cli.sh").read_text()
         units = dict(CI.cli_units(body))
+        command = "bash scripts/ci/cli.sh all ${{ inputs.parallel_cli_tests && 'separate' || 'inline' }}"
+        workflow = {"jobs": {"cli": {"runs-on": "ubuntu-24.04", "steps": [{"run": command}]}}}
+        steps = CI.plan(workflow, body)[0]["steps"]
+        self.assertIn("bash scripts/ci/cli.sh debug\n", [row.get("body") for row in steps])
+        self.assertFalse(any("parallel_cli_tests" in row.get("body", "") for row in steps))
         self.assertIn("bash tests/test_hgs.sh", units["CLI shell smoke"])
         self.assertNotIn("tests/test_hgs.sh", units["CLI Python integration"])
         self.assertIn('export HGS_TEST_BIN="$PWD/target/debug/hgs"', units["CLI Python integration"])

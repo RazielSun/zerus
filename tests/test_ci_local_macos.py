@@ -64,10 +64,11 @@ class MacPlan(unittest.TestCase):
         self.assertIn('voice_recovery_fixture', rows[1]['body'])
 
     def test_exact_binary_builds_do_not_depend_on_a_passing_unit_suite(self):
-        rows = MAC.plan(self.workflow([dict(run='bash scripts/ci/cli.sh debug')]),
-                        (ROOT / 'scripts/ci/cli.sh').read_text())[0]['steps']
-        self.assertEqual([row['body'] for row in rows], ['cargo build --locked\n',
-                         'cargo build --locked --example fake_agent\n', 'bash scripts/ci/cli.sh debug'])
+        for suffix in ('', " ${{ inputs.parallel_cli_tests && 'separate' || 'inline' }}"):
+            rows = MAC.plan(self.workflow([dict(run='bash scripts/ci/cli.sh debug' + suffix)]),
+                            (ROOT / 'scripts/ci/cli.sh').read_text())[0]['steps']
+            self.assertEqual([row['body'] for row in rows], ['cargo build --locked\n',
+                             'cargo build --locked --example fake_agent\n', 'bash scripts/ci/cli.sh debug'])
 
     def test_unknown_node_major_leaves_a_gap(self):
         step = {'uses': 'actions/setup-node@123', 'with': {'node-version': '26'}}
