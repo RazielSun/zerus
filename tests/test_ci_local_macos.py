@@ -66,6 +66,18 @@ class MacPlan(unittest.TestCase):
             (workspace / 'drift').touch()
             self.assertIn('?? drift', MAC.CI.git(workspace, 'status', '--porcelain'))
 
+    def test_desktop_build_keeps_the_historical_source_fixture_intact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workspace, target = root / 'src', root / 'cache'
+            fixture = workspace / 'archive/client/core'
+            fixture.mkdir(parents=True)
+            (fixture / 'Cargo.toml').touch()
+            target.mkdir()
+            MAC.prepare_targets(workspace, target, 'client-native-macos')
+            self.assertTrue((workspace / 'target').samefile(target))
+            self.assertEqual(list(fixture.iterdir()), [fixture / 'Cargo.toml'])
+
     def test_self_contained_snapshot_needs_no_additional_object_access(self):
         with tempfile.TemporaryDirectory() as tmp:
             snapshot = Path(tmp)
