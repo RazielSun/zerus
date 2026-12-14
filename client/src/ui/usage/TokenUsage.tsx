@@ -228,11 +228,17 @@ function TokenUsage(props:TokenProps) {
   };
   const patch = (change: Partial<Query>) => setQ((old) => ({ ...old, ...change }));
   const narrow = (change: Partial<Query>) => {
-    remember();
-    patch({ page: 0, ...change });
+    const old = q();
+    const next = { ...old, page: 0, ...change };
+    // Only changes to the report belong in history. Picker state can change on its own.
+    const fields = ["page", "group", "focus", "filters", "color", "search", "sort", "desc"] as const;
+    if (fields.some((key) => old[key] !== next[key])) remember();
+    setQ(next);
   };
   function period(next: Range) {
-    remember();
+    const old = r();
+    const changed = next.period !== old.period || next.utc !== old.utc || next.from !== old.from || next.until !== old.until;
+    if (changed || q().focus >= 0 || q().page !== 0) remember();
     patch({ focus: -1, page: 0 });
     setRange(next);
   }
@@ -462,12 +468,19 @@ function TokenUsage(props:TokenProps) {
   return (
     <>
       <div class="tu-line tu-heading">
-        <div class="tu-inline">
+        <div class="tu-inline tu-token-title">
           <h3>{tr("Token usage")}</h3>
-          <button class="icon-btn" disabled={!canBack() && !props.profile} aria-label={tr("Back")}
-            onClick={() => canBack() ? back() : setPage("accounts")}>
-            <Icon name="chevron-left" size={16} />
-          </button>
+          <Show when={canBack() || props.profile}>
+            <button
+              type="button"
+              class="btn small tu-back"
+              title={canBack() ? tr("Restore the previous date range, filters and grouping") : undefined}
+              onClick={() => canBack() ? back() : setPage("accounts")}
+            >
+              <Icon name="chevron-left" size={13} />
+              {canBack() ? tr("Previous view") : tr("Back to Accounts")}
+            </button>
+          </Show>
         </div>
         <div class="tu-inline tu-period">
           <div class="tu-segment">
