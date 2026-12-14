@@ -1,6 +1,7 @@
 """Offline result/admission controls; no SDK, device or network is used."""
 import copy
 import ast
+import hashlib
 import importlib.util
 import json
 import os
@@ -434,6 +435,22 @@ class NativeToolEnvironmentTests(unittest.TestCase):
             for forbidden in ("secrets.", "actions/cache", "pull_request_target", "self-hosted", "continue-on-error"):
                 self.assertNotIn(forbidden, workflow)
         self.assertEqual(blocks[0], blocks[1])
+
+    def test_only_disposable_builds_use_the_reviewed_central_mirror(self):
+        relative = "scripts/ci/android-project-ui-maven.gradle"
+        script = (ROOT / relative).read_bytes()
+        self.assertEqual(hashlib.sha256(script).hexdigest(),
+                         "4ecc01f0f56cd15803caef94e2230c63a3760b711350352c7c5ebb99c0820792")
+        for name in ("android-project-ui.yml", "android-approval-ui.yml"):
+            workflow = (ROOT / ".github/workflows" / name).read_text()
+            native = workflow.split("mobile/android/gradlew -p mobile/android", 1)[1].split("-PzerusSigningProperties=", 1)[0]
+            self.assertEqual(native.count(f'--init-script "$GITHUB_WORKSPACE/{relative}"'), 1)
+            self.assertEqual(workflow.count("--init-script"), 1)
+        driver = (ROOT / "scripts/ci/android-project-ui.py").read_text()
+        apk = driver.split('run("apk-build"', 1)[1].split('stores =', 1)[0]
+        self.assertEqual(apk.count(f'"--init-script", project / "{relative}"'), 1)
+        self.assertEqual(driver.count("--init-script"), 1)
+        self.assertNotIn(relative, (ROOT / ".github/workflows/android-release.yml").read_text())
 
     def test_clean_fixture_uses_prepared_tools_before_its_original_build_and_end(self):
         source = (ROOT / "scripts/ci/android-project-ui.py").read_text()

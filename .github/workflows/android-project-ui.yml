@@ -216,6 +216,7 @@ jobs:
           sha256sum "$hosted_rustup" "$CARGO_HOME/bin/rustup" "$CARGO_HOME/bin/cargo-ndk" > "$RUNNER_TEMP/android-project-ui-admission/native-tools.sha256"
           # Prepare JNI and host/bindgen outputs before the unchanged finite UI fixture.
           mobile/android/gradlew -p mobile/android --no-daemon --max-workers=2 \
+            --init-script "$GITHUB_WORKSPACE/scripts/ci/android-project-ui-maven.gradle" \
             -PzerusSigningProperties="$native/absent-signing.properties" :app:rustAndroidLibraries :app:uniffiBindings
       - name: Enable KVM only on this disposable hosted VM
         shell: bash

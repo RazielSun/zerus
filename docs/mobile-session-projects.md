@@ -143,6 +143,14 @@ has no available matching official release metadata and remains refused.
 Other images or JDKs require review. Manual package inputs must equal the
 checked-in pins; there is no latest-version fallback.
 
+Only the two disposable UI jobs pass `scripts/ci/android-project-ui-maven.gradle`
+to Gradle for both native preparation and the debug APK build. It points each
+Maven Central entry at [Google Cloud's Central mirror](https://docs.cloud.google.com/docs/buildpacks/java#google_cloud_hosted_maven_central_mirror)
+to avoid rate limits on shared runners. Each settings scope must contain
+exactly one Central entry. The Android and plugin repositories keep their order.
+Both builds start with separate empty Gradle homes. Local and release builds
+keep their existing repositories.
+
 Admission retains the bounded actual JDK `release` file and names the failing
 guard before checkout. The exact Temurin Java 17.0.20.1 build 1 must be proved by the
 version fields; only the explicit `-LTS` spelling is normalized. Missing build

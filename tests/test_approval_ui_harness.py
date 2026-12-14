@@ -52,12 +52,14 @@ TOOL_PROVISIONING_PATCH_SHA = "37bbdada4bfe5d61e0013db4c9ac6c36f92b621048fe101e8
 
 
 def without_reviewed_20261129_runner(source):
-    """Reverse only the exact hosted image and two Noble runtime changes."""
+    """Reverse the exact hosted image, Noble runtime changes and CI-only Maven mirror argument."""
     for line, current, previous in (
         ('HOSTED_IMAGES = frozenset({"20261012.334.1", "20261018.339.1", "20261023.334.3", "20261111.370.1", "20261122.23.1", "20261129.29.1"})\n',
          ', "20261129.29.1"', ''),
         ('    "libexpat1": "2.6.1-2ubuntu0.9",\n', '2.6.1-2ubuntu0.9', '2.6.1-2ubuntu0.7'),
         ('    "libxi6": "2:1.8.1-1ubuntu0.2",\n', '2:1.8.1-1ubuntu0.2', '2:1.8.1-1ubuntu0.1'),
+        ('            "--init-script", project / "scripts/ci/android-project-ui-maven.gradle",\n',
+         '            "--init-script", project / "scripts/ci/android-project-ui-maven.gradle",\n', ''),
     ):
         assert source.count(line) == 1
         source = source.replace(line, line.replace(current, previous), 1)
@@ -1390,7 +1392,7 @@ class ApprovalHarnessTests(unittest.TestCase):
     def test_runner_projection_requires_one_exact_image_and_each_runtime_update(self):
         source = (ROOT / "scripts/ci/android-project-ui.py").read_text()
         original = without_reviewed_20261129_runner(source)
-        for version in ("20261129.29.1", "2.6.1-2ubuntu0.9", "2:1.8.1-1ubuntu0.2"):
+        for version in ("20261129.29.1", "2.6.1-2ubuntu0.9", "2:1.8.1-1ubuntu0.2", "android-project-ui-maven.gradle"):
             line = next(row for row in source.splitlines(keepends=True) if version in row)
             self.assertNotIn(version, original)
             for changed in ("", line + line, line.replace(version, version + "0")):

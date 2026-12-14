@@ -596,6 +596,7 @@ def main():
         assert not missing.exists()
         gradle = project / "mobile/android/gradlew"
         run("apk-build", [gradle, "-p", project / "mobile/android", "--no-daemon", "--max-workers=2",
+            "--init-script", project / "scripts/ci/android-project-ui-maven.gradle",
             "-PzerusSigningProperties=" + str(missing), "-PzerusInstrumentationRunner=" + RUNNER,
             "assembleDebug", "assembleDebugAndroidTest"], 600)
         stores = [Path(env["ANDROID_USER_HOME"]) / "debug.keystore", Path(env["HOME"]) / ".android/debug.keystore"]
