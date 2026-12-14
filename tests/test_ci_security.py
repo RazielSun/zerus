@@ -1088,6 +1088,8 @@ class WorkflowSecurityTests(unittest.TestCase):
     @unittest.skipIf(os.name == 'nt', 'Arch shell contract')
     def test_arch_dependency_retry_requires_a_confirmed_download_abort(self):
         helper = ROOT / 'scripts/ci/install-arch-deps.sh'
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
         transfer = "error: failed retrieving file 'example.pkg.tar.zst.sig' from mirror.example : Operation too slow.\n"
         abort = 'error: failed to commit transaction (failed to retrieve some files)\n'
         unchanged = 'Errors occurred, no packages were upgraded.\n'
@@ -1103,6 +1105,8 @@ class WorkflowSecurityTests(unittest.TestCase):
                 return "$CODE"
             }
             sleep() { echo "delay $1"; }
+            # BSD mktemp may choose a system cache outside the test sandbox.
+            mktemp() { command mktemp -p "$TMPDIR" "$@"; }
             source "$1" base-devel git
         '''
         for message, failures, code, calls, expected in (
@@ -1113,7 +1117,8 @@ class WorkflowSecurityTests(unittest.TestCase):
         ):
             with self.subTest(message=message, failures=failures, code=code):
                 result = subprocess.run(['bash', '-c', fixture, 'fixture', str(helper)],
-                                        env=dict(PATH=os.defpath, LOG=message, FAILURES=str(failures), CODE=str(code)),
+                                        env=dict(PATH=os.defpath, TMPDIR=scratch.name, LOG=message,
+                                                 FAILURES=str(failures), CODE=str(code)),
                                         capture_output=True, text=True, timeout=5)
                 self.assertEqual(result.returncode, expected, result.stderr)
                 log_output = result.stdout + result.stderr

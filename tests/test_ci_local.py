@@ -185,6 +185,24 @@ class WorkflowBodies(unittest.TestCase):
         with self.assertRaises(ValueError):
             CI.cli_units(changed)
 
+    def test_release_slice_keeps_the_callers_phase_in_a_new_shell(self):
+        body = (ROOT / "scripts/ci/cli.sh").read_text()
+        # Exercise the actual shell guard, with no build or live fixture.
+        commands = """cargo() { echo "cargo $*"; }
+python3() { echo "verify $*"; }
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'artifacts/test-results').mkdir(parents=True)
+            for phase in ("all", "remaining"):
+                release = dict(CI.cli_units(body, phase=phase))["CLI release build"]
+                output = subprocess.check_output(
+                    ["bash", "-euo", "pipefail", "-c", commands + release],
+                    cwd=tmp, env={"PATH": os.environ["PATH"]}, text=True)
+                self.assertIn("cargo build --release --locked", output)
+                self.assertEqual("verify scripts/ci/check-no-person-fixture.py" in output, phase == "all")
+        with self.assertRaises(ValueError):
+            CI.cli_units(body, phase="unknown")
+
     def test_cli_checks_the_requested_interpreter_inside_the_job(self):
         setup = {'uses': 'actions/setup-python@' + 'a' * 40, 'with': {'python-version': '3.14'}}
         steps = [setup, {**setup, 'uses': 'actions/setup-python@main'},

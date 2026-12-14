@@ -66,13 +66,15 @@ def load_workflow(data):
     return yaml.safe_load(data)
 
 
-def cli_units(body):
+def cli_units(body, *, phase="all"):
     """Keep exact source slices; refuse an unfamiliar script rather than guess.
 
     The debug half performs the real build/tests. Separating smoke, Python and
     release build stops the first failing suite concealing independent failures.
     Python retains its original fixture-build preparation and exports.
     """
+    if phase not in ("all", "remaining"):
+        raise ValueError("unrecognized cli.sh local suite phase")
     marker = 'if [ "$phase" != debug ]; then\n'
     if body.count(marker) != 1 or not body.rstrip().endswith("fi"):
         raise ValueError("unrecognized cli.sh phase structure")
@@ -83,7 +85,9 @@ def cli_units(body):
     if len(smoke) != 1 or len(python) != 1 or smoke[0] >= python[0]:
         raise ValueError("unrecognized cli.sh suite boundaries")
     a, b = smoke[0], python[0]
-    prefix = "".join(lines[:a])
+    # Each slice starts a new shell. Preserve the source invocation's phase
+    # for the Linux-only positive/negative fixture check after the release build.
+    prefix = f"phase={phase}\n" + "".join(lines[:a])
     return [
         ("CLI build and Rust tests", "bash scripts/ci/cli.sh debug\n"),
         ("CLI shell smoke", prefix + lines[a]),

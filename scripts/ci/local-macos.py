@@ -117,7 +117,7 @@ def plan(workflow, cli, selected=None):
                 units = [*builds, (name, body)]
                 row['steps'].pop()
             if body.strip() == 'bash scripts/ci/cli.sh remaining':
-                units = CI.cli_units(cli)[1:]
+                units = CI.cli_units(cli, phase='remaining')[1:]
                 row['steps'].pop()
             for part, (title, script) in enumerate(units):
                 current = item if len(units) == 1 else dict(item, name=title, part=part)
