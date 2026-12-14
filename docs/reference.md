@@ -8159,7 +8159,14 @@ changing other agents in the npm prefix; a bare global install retains those
 risks. Other dependency advisories remain subject to normal review.
 
 Zerus launches the official native engine and its tools, access rules and history.
-A versioned adapter connects its Session Controller through a private Unix socket.
+A versioned adapter connects its Session Controller through a private Unix socket
+or a local, user-only named pipe on Windows. Windows requires local sessions
+and a private state folder on a local disk. Each RPC uses a new pipe and a
+single deadline for connection, writing and reading. A random challenge
+announced by an empty temporary file identifies the pipe. Zerus verifies
+the user, integrity level, process ID and creation time before sending data.
+The bridge checks the challenge before acting. A lost acknowledgement after a
+possible submission remains uncertain and is never replayed automatically.
 The official web host uses a separate `hgs` profile through `--patch`; sign-in and
 secrets stay in `DSH_HOME`. The web endpoint is loopback-only; remote access uses
 SSH. `~/.npm-global/bin` is discoverable from service and SSH launches.
@@ -8177,8 +8184,13 @@ with `outcome: unknown` and its error; existing desktop and phone readers keep
 that original pending.
 
 If the adapter endpoint disappears while the recorded original host is still
-alive, Zerus refuses another launch and leaves the original running. New
-launches record the kernel boot identity along with the native PID and birth,
+alive, Zerus refuses another launch and leaves the original running. On
+Windows, the host inherits a private log handle that excludes a second writer
+even if the launcher exits before recording the new PID and creation time.
+Windows recognizes hosted tool calls for refusal only. They cannot prove an
+individual session identity.
+
+On Linux and macOS, new launches record the kernel boot identity along with the native PID and birth,
 so an older boot cannot identify a reused PID and birth ticks as its live host.
 A dead original or a verified reused PID permits normal startup. Fresh legacy
 PID-file evidence still protects a live or unverifiable process.
@@ -9471,10 +9483,11 @@ hgs: Local sessions are not enabled on this computer; enable them on the Machine
 
 With local sessions enabled, local session commands run this computer's sessions
 in the session host. `paste`, `clip` and `notify` still exit with code 2
-(`hgs: clip is not supported on Windows`), DeepSeek sessions and voice messages are
-refused with their own messages, and OpenCode is not supported there. The DeepSeek
-Native UI commands (`native-ui`, `account login native-dsh`, `a dsh/…`) and the
-mobile-peer commands exit with code 2 in both cases, each with its own message.
+(`hgs: clip is not supported on Windows`). Voice messages and OpenCode are
+unavailable locally. DeepSeek runs in a separate local host. The DeepSeek
+Native UI commands (`native-ui`, `account login native-dsh`, `a dsh/…`) can open
+the local UI. A remote UI requires SSH connection sharing and is unavailable
+from Windows. Mobile-peer commands exit with code 2 in both cases.
 
 **Listing.** Until local sessions are enabled, the local element of `hgs ls --json`
 and `hgs ls --json --local` is a control-only box with `"local_sessions": false`,

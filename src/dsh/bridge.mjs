@@ -6,8 +6,8 @@
 // service's documented caller entries, to processes a tool call starts.
 import net from 'node:net';
 import fs from 'node:fs/promises';
-import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, constants, fstatSync, openSync, readSync, watch } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual } from 'node:util';
@@ -466,6 +466,8 @@ export function apply(ctx, config) {
     while (endedAgents.size > 4096) endedAgents.delete(endedAgents.keys().next().value);
   });
   const shellContext = new AsyncLocalStorage(), shellCalls = new Map(), jobCalls = new Map();
+  // Windows composes the official pwsh tools instead of bash; both run shell jobs.
+  const shellTools = new Set(['bash', 'pwsh']);
   const callContext = new AsyncLocalStorage(), tokens = callTokens();
   const identities = typeof config.shellIdentities === 'string' && config.shellIdentities ? config.shellIdentities : null;
   let spawns;
@@ -487,7 +489,7 @@ export function apply(ctx, config) {
     if (event.type === 'registered' && token) tokens.job(token, event.job.id);
     if (event.type === 'settled' || event.type === 'removed') tokens.settled(event.job.id);
     const call = shellContext.getStore();
-    if (event.type === 'registered' && event.job.kind === 'bash' && call?.owner === event.job.owner) {
+    if (event.type === 'registered' && shellTools.has(event.job.kind) && call?.owner === event.job.owner) {
       call.jobId=event.job.id;jobCalls.set(event.job.id,call);
     }
     if (event.type === 'removed') jobCalls.delete(event.job.id);
@@ -503,7 +505,7 @@ export function apply(ctx, config) {
     finally { if (token) tokens.close(token); }
   });
   function observeShell(exec, next) {
-    if (exec.name !== 'bash' || !exec.agent?.session?.id) return next();
+    if (!shellTools.has(exec.name) || !exec.agent?.session?.id) return next();
     const call={callId:exec.callId,owner:exec.agent.session.id,command:String(exec.arguments?.command ?? '').slice(0,16000),
       cwd:exec.arguments?.workdir?.slice(0,4096),startedAt:Date.now(),status:'running'};
     const key=JSON.stringify([call.owner,call.callId]);shellCalls.set(key,call);
@@ -816,7 +818,7 @@ export function apply(ctx, config) {
       outboxReady: !agentId && !needsSignIn(selection, status) && outboxReady(parentLive, sessionId),
       outboxQueueReady: !agentId && !needsSignIn(selection, status) && outboxReady(parentLive, sessionId, true),
       lifecycleActions: agentId ? [] : ["rename", ...(!parentLive ? ["resume", "forget"] : owned.get(sessionId)?.agent === parentLive ? [...(lifecycleIdle ? ["pause"] : []), "forget"] : [])],
-      jobs: jobs && request.includeProcesses !== false ? jobOwners.flatMap(owner => jobs.list(owner).filter(job => job.kind === 'bash' && job.owner === owner)
+      jobs: jobs && request.includeProcesses !== false ? jobOwners.flatMap(owner => jobs.list(owner).filter(job => shellTools.has(job.kind) && job.owner === owner)
         .map(job => ({ ...job, callId:jobCalls.get(job.id)?.callId, controllable: owned.has(sessionId) && Boolean(ctx.agents.get(owner)) }))) : undefined,
       shellCalls:request.includeProcesses !== false ? [...shellCalls.values()].filter(call=>jobOwners.includes(call.owner)) : undefined,
       childMode: child?.mode, childSendSupported: !unstarted && child?.mode === 'continuable' && Boolean(parentLive), goal,
@@ -1089,7 +1091,7 @@ export function apply(ctx, config) {
   // ping advertises listJobs: true. A host without both is unknown, never idle.
   // Kept apart from the rest of the list builder.
   const LIST_JOB_LIMIT = 32;
-  const runningJob = job => job.kind === 'bash' && ['starting', 'running', 'stopping'].includes(job.status);
+  const runningJob = job => shellTools.has(job.kind) && ['starting', 'running', 'stopping'].includes(job.status);
   function listJobs(items) {
     const registry = ctx.get('jobs');
     const owners = new Map(items.map(row => [row.sessionId, [row.sessionId]]));
@@ -1223,7 +1225,7 @@ export function apply(ctx, config) {
       case 'catalog': return readModelCatalog(ctx);
       case 'create': {
         checkPermissions(p.permissionMode);
-        if (typeof p.cwd !== 'string' || !p.cwd.startsWith('/') || !(await fs.stat(p.cwd)).isDirectory()) throw new Error('Choose an existing absolute folder');
+        if (typeof p.cwd !== 'string' || !isAbsolute(p.cwd) || !(await fs.stat(p.cwd)).isDirectory()) throw new Error('Choose an existing absolute folder');
         const sessionId = p.sessionId;
         if (typeof sessionId !== 'string' || !/^session-[0-9a-f-]{36}$/.test(sessionId)) throw new Error('Invalid native session ID');
         if (ctx.agents.get(sessionId)) {
@@ -1439,9 +1441,10 @@ export function apply(ctx, config) {
     }
   }
 
-  // A private Unix socket is a local plugin transport, never an HTTP endpoint.
-  // The native web application's own authentication remains untouched.
-  const server = net.createServer(socket => {
+  // A private Unix socket (a named pipe on Windows) is a local plugin
+  // transport, never an HTTP endpoint. The native web application's own
+  // authentication remains untouched.
+  function serve(socket, nonce) {
     let bytes = 0, chunks = [], handled = false;
     socket.setTimeout(45000, () => socket.destroy());
     socket.on('error', () => {});
@@ -1455,22 +1458,48 @@ export function apply(ctx, config) {
       (async () => {
         try {
           const request = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          if (nonce !== undefined && request.nonce !== nonce) { socket.destroy(); return; }
           socket.end(tokens.redact(JSON.stringify({ ok: true, value: await execute(request) })) + '\n');
         } catch (error) {
           socket.end(tokens.redact(JSON.stringify({ ok: false, error: String(error?.message ?? error), code: error?.code })) + '\n');
         }
       })();
     });
-  });
+  }
   ctx.effect(async () => {
-    await new Promise((resolve, reject) => {
-      server.once('error', reject); server.listen(config.socket, resolve);
-    });
-    await fs.chmod(config.socket, 0o600);
+    let shutdown;
+    if (process.platform === 'win32') {
+      // Only hgs creates pipe servers, with the current user's protected
+      // DACL. The private directory announces a nonce, never a path or a
+      // payload. A late connection to a reused pipe requires the same nonce.
+      const recent = new Set();
+      const watcher = watch(config.socket, (event, name) => {
+        if (closing || event !== 'rename' || typeof name !== 'string'
+            || !/^call-[a-f0-9]{32}$/.test(name) || recent.has(name)) return;
+        recent.add(name);
+        if (recent.size > 1024) recent.delete(recent.values().next().value);
+        const nonce = name.slice(5);
+        const digest = createHash('sha256').update(nonce).digest('hex');
+        const socket = net.createConnection('\\\\.\\pipe\\hgs-dsh-' + digest);
+        serve(socket, nonce);
+        socket.once('connect', () => socket.write(Buffer.from([1])));
+      });
+      // Losing the watcher must never dispose a host that owns live agents.
+      watcher.on('error', () => watcher.close());
+      shutdown = () => watcher.close();
+    } else {
+      const server = net.createServer(socket => serve(socket));
+      await new Promise((resolve, reject) => {
+        server.once('error', reject); server.listen(config.socket, resolve);
+      });
+      await fs.chmod(config.socket, 0o600);
+      shutdown = () => server.close();
+    }
     return async () => {
-      closing = true; server.close();
+      closing = true; shutdown();
       for (const handle of owned.values()) await handle.dispose();
-      owned.clear(); await fs.unlink(config.socket).catch(() => {});
+      owned.clear();
+      if (process.platform !== 'win32') await fs.unlink(config.socket).catch(() => {});
     };
   }, 'hgs.native-dsh');
 }

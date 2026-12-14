@@ -191,8 +191,25 @@ impl Directory {
             unsafe { File::from_raw_fd(fd) }
         };
         #[cfg(windows)]
-        let file = crate::platform::no_follow(OpenOptions::new().read(true).write(true).create(true).truncate(false))
-            .open(self.path.join(name)).map_err(|e|e.to_string())?;
+        let file = {
+            let open = || crate::platform::no_follow(OpenOptions::new().read(true).write(true))
+                .open(self.path.join(name));
+            match open() {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    // A Windows token can default ownership to Administrators.
+                    // Create privately under the original pinned directory.
+                    // Reopen for concurrent lock holders after the exclusive
+                    // create handle closes. A racing creator is checked too.
+                    match crate::platform::create_private_file_at(&self.file, name.as_ref()) {
+                        Ok(created) => drop(created),
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                        Err(e) => return Err(e.to_string()),
+                    }
+                    open()
+                }
+                result => result,
+            }.map_err(|e| e.to_string())?
+        };
         if !crate::platform::verify_private_file(&file).map_err(|e|e.to_string())? {
             return Err("The exclusion file must be private, regular and singly linked".into());
         }
