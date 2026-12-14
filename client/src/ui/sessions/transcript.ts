@@ -664,7 +664,10 @@ const eventAt = (e: ActivityEvent) => {
 };
 
 const NEARBY_STOP_SECONDS = 2;
-const DELAYED_CLAUDE_STOP_SECONDS = 10;
+// Claude Code can run its Stop hook tens of seconds after it writes the final
+// reply (13 s seen while a background job ran), which showed the answer twice.
+// The turn checks below keep the match exact.
+const DELAYED_CLAUDE_STOP_SECONDS = 60;
 type ClaudeReply = { event: ActivityEvent; insertedAt?: number };
 const CLAUDE_TURN_BOUNDARIES = new Set([
   "SessionStart", "SessionEnd", "SessionCleared", "UserPromptQueued", "UserMessage", "TurnStarted",
