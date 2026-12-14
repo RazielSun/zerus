@@ -41,6 +41,8 @@ class NativeClaudeInput(unittest.TestCase):
     native_env = ('DISABLE_AUTOUPDATER=1',)
     def native_settings(self, work):
         if self._testMethodName == 'test_advisor_setting_in_the_native_model_request':
+            import uuid
+            self.advisor_session_id = str(uuid.uuid4())
             command = shlex.join([str(fixtures.HGS), '__state', 'hook'])
             return {'hooks': {event: [{'hooks': [{'type': 'command', 'command': command, 'timeout': 15}]}]
                               for event in ('UserPromptSubmit', 'Stop')}}
@@ -81,7 +83,14 @@ class NativeClaudeInput(unittest.TestCase):
         self.wait_for(ready)
     script = fixtures.InputTransport.script
     tmux = fixtures.InputTransport.tmux
-    write_record = fixtures.InputTransport.write_record
+    def write_record(self):
+        # The startup turn can still be writing Stop when the composer appears.
+        # Publish the Advisor requester's ID in the very first record, so both
+        # the hook and this fixture always refer to the same session.
+        if hasattr(self, 'advisor_session_id'):
+            self.record['session_id'] = self.advisor_session_id
+        fixtures.InputTransport.write_record(self)
+
     wait_for = native.NativeClaudeQuestions.wait_for
     screen = native.NativeClaudeQuestions.screen
     send = fixtures.InputTransport.send
@@ -115,11 +124,8 @@ class NativeClaudeInput(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'Advisor hook platforms')
     def test_advisor_setting_in_the_native_model_request(self):
-        import uuid
         from advisor_fixture import setting
 
-        self.record['session_id'] = str(uuid.uuid4())
-        self.write_record()
         candidate = 'codex/fixture/claude-advisor'
         binding = setting(self.state, self.record, candidate)
 
@@ -140,6 +146,7 @@ class NativeClaudeInput(unittest.TestCase):
                         return body
 
             request = self.wait_for(composer_request)
+            self.assertEqual(json.loads(self.record_path.read_text())['session_id'], self.advisor_session_id)
             self.wait_for(lambda: re.search(r'^❯\s*$', self.screen(), re.M))
             return json.dumps(request)
 
