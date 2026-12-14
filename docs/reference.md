@@ -1935,7 +1935,7 @@ online machines, CPU, memory and load, plus account limits. Counts open the matc
 filter, sessions open Activity, and machine settings lead to Machines. Native
 account quotas are grouped by verified identity instead of adding machine usage.
 
-On Overview, **Refresh**, F5 and Ctrl+R (Command+R on Mac) request new
+On Overview, the refresh icon beside the title, F5 and Ctrl+R (Command+R on Mac) request new
 machine readings, session listings and account limits and retry unavailable
 connections. The refresh button beside **Account limits** checks accounts
 alone. While Overview or Accounts is visible, Zerus checks the account list
@@ -1943,7 +1943,8 @@ every 30 seconds and limits every five minutes. Provider limits on requests
 still apply.
 
 While Overview is visible, updated hosts send CPU, RAM, GPU and video memory
-readings about every two seconds. Hover over a reading to see its sample
+readings about every two seconds. Percentages show the latest reading
+immediately while the bars move smoothly. Hover over a reading to see its sample
 time. A clock marks a delayed or failed update. Fast readings turn grey
 after ten seconds without a new sample. Older hosts keep their usual cadence
 and a one-minute grace period. Account limits get a minute beyond their
@@ -2473,7 +2474,10 @@ This display repair adds no row,
 sends no input and never confirms delivery or native acceptance.
 The copy button at the right of a
 reply's header puts its Markdown source on the clipboard; a text selection still
-copies the visible text. Claude's recorded thinking appears in
+copies the visible text. Right-click a message link to open it, copy its address
+or copy its visible text when that differs. Web links open in the default browser,
+file links use the session's file reference dialog and session links open in Zerus.
+Claude's recorded thinking appears in
 full as a quieter **Thinking** card: the same Markdown at the same size, without
 the card fill and with dimmer text. Adjacent tool events collapse into groups.
 Reading older history preserves scroll and selection. Sessions and subagents

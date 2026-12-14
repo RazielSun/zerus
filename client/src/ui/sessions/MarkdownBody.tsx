@@ -1,5 +1,6 @@
 import { For, Show, createContext, createMemo, useContext, type JSX } from "solid-js";
 import { ActivityLink, referenceText } from "./ActivityLink";
+import { linkMenu } from "./activity-menu";
 import { parseActivityReference } from "./activity-reference";
 import { Dynamic } from "solid-js/web";
 import { tr } from "../../i18n";
@@ -33,14 +34,17 @@ function inlines(parts: Inline[], session?: () => Session | undefined, query = "
             ? <ActivityLink target={{ name: ref.name, reference: link.href }}>{inlines(link.children, session, query, true)}</ActivityLink>
             : marked(link.href, query);
         }
-        return <a href={link.href} title={link.href} draggable={false} onAuxClick={(event) => event.preventDefault()} onDragStart={(event) => event.preventDefault()} onClick={(event) => {
-          event.preventDefault();
-          if (link.kind === "external") openExternal(link.href);
-          else {
-            const current = session?.();
-            if (current) openSessionFile(current, link.href);
-          }
-        }}>{inlines(link.children, session, query, true)}</a>;
+        const opener = () => {
+          if (link.kind === "external") return () => openExternal(link.href);
+          const current = session?.();
+          return current ? () => openSessionFile(current, link.href) : undefined;
+        };
+        return <a href={link.href} title={link.href} draggable={false}
+          onAuxClick={event => event.preventDefault()} onDragStart={event => event.preventDefault()}
+          onClick={event => { event.preventDefault(); opener()?.(); }}
+          onContextMenu={event => linkMenu(event, { kind: link.kind, address: link.href, open: opener() })}>
+          {inlines(link.children, session, query, true)}
+        </a>;
       }
     }
   });

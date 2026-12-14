@@ -8,7 +8,7 @@
   }
   .ov-top { grid-area: top; min-height: 34px; margin-bottom: 16px; flex-wrap: wrap; }
   .ov-top h1 { font-size: var(--fs-2xl); }
-  .ov-top .ov-refresh { flex: none; width: auto; margin-right: 6px; gap: 5px; font-size: var(--fs-sm); }
+  .ov-top .ov-refresh { flex: none; margin-right: 6px; padding: 0; justify-content: center; }
   .ov-top button { display: inline-flex; align-items: center; gap: 6px; border-radius: 7px; padding: 0 7px; min-height: 30px; white-space: nowrap; }
   .ov-top button:hover, .ov-count:enabled:hover, .ov-more:hover, .ov-sort button:hover { background: var(--z-color-hover); }
   .ov-top button b, .ov-top .su-link, .ov-more, .ov-limits .su-link { color: var(--z-color-accent); }
@@ -178,7 +178,6 @@
     .ov-preview .ov-sort button:last-child { margin-left: calc(var(--gutter) - 2px); }
   }
   @container overview (max-width: 859px) {
-    .ov-top .ov-refresh span { display: none; }
     .ov-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "top top" "feed feed" "machines limits"; }
     .ov-feed { margin-bottom: 22px; }
     .ov-top .ov-shortcut { display: inline-flex; color: var(--z-color-warn); }
@@ -195,7 +194,8 @@
     .ov-dialog.dlg { max-width: calc(100vw - 16px); }
   }
   :root:not([data-reduce-motion="1"]) .ov-shelf { transition: grid-template-rows 220ms var(--ease), opacity 180ms var(--ease); }
-  :root:not([data-reduce-motion="1"]) :is(.ov-track, .ov-rails) i { transition: background-color var(--z-motion-fast); }
-  :root:not([data-reduce-motion="1"]) .ov-rails > span + span i { transition: transform 220ms var(--ease); }
+  :root:not([data-reduce-motion="1"], [data-page-hidden="1"]) :is(.ov-track, .ov-rails) i {
+    transition: transform 280ms cubic-bezier(.33, 1, .67, 1), background-color var(--z-motion-fast);
+  }
   :root:not([data-reduce-motion="1"]) :is(.ov-metric b, .ov-value) { transition: color var(--z-motion-fast); }
 }

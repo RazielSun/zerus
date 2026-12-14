@@ -1,5 +1,6 @@
 import { TaskSession, ActivityTaskLink, ActivityTasks } from "./ActivityTasks";
 import { MentionText, ActivityLink } from "./ActivityLink";
+import { copyText } from "./activity-menu";
 import { createQueuedOriginalNavigation } from "./queued-original-navigation";
 import { DeliveryHeader, OutboxActions, OutboxScope } from "./OutboxMessage";
 import { earlierInputRefusal, EARLIER_INPUT_PENDING, sendErrorText } from "./send-error";
@@ -19,7 +20,7 @@ import { For, Show, batch, createContext, createEffect, createMemo, createSignal
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { createImageHandoff } from "./attachment-image";
 import { ImageFrame } from "./ImageFrame";
-import { attachmentFetch, attachmentMedia, attachmentOpen, attachmentPin, attachmentUnpin, copyVerbatim, inTauri } from "../../bridge";
+import { attachmentFetch, attachmentMedia, attachmentOpen, attachmentPin, attachmentUnpin, inTauri } from "../../bridge";
 import { posterUrl, visiblePoster } from "./video-poster";
 import { createVirtualizer, elementScroll, type Range } from "@tanstack/solid-virtual";
 import { notify } from "../../store/actions";
@@ -32,7 +33,7 @@ import { createStore, reconcile } from "solid-js/store";
 import { Icon } from "../lib/icons";
 import { ToolRow, TOOL_OUTPUT, outputKey, type ProcessLinks } from "./ToolEvents";
 import { processes, processViewKey, recordedProcess } from "../../store/processes";
-import { selected, toast, contentScale, subagentOpen, setSubagentOpen, setMenu, setDetailTab, takeLatestRequest, type MenuEntry } from "../../store/ui";
+import { selected, contentScale, subagentOpen, setSubagentOpen, setMenu, setDetailTab, takeLatestRequest, type MenuEntry } from "../../store/ui";
 import { activity, processesTarget } from "../../store/session";
 import { orderedRows } from "../../store/catalog";
 import { desktopService } from "../../store/desktopService";
@@ -186,10 +187,6 @@ function activityMenu(e: MouseEvent) {
 
 // ---------------------------------------------------------------------------
 // Transcript
-
-const copyText = (text: string, what: string) => {
-  void copyVerbatim(text).then(() => toast(tr("Copied"), what), () => toast(tr("Not copied"), tr("The clipboard is unavailable"), "error"));
-};
 
 const ActivityLayoutHeld = createContext<() => boolean>(() => false);
 
