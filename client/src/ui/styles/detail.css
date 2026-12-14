@@ -459,16 +459,15 @@
     transition: border-color var(--z-motion-fast), box-shadow var(--z-motion-fast); }
   .tv-composer:focus-within { border-color: var(--z-color-accent-muted); box-shadow: var(--z-shadow-focus-ring); }
   .tv-composer.disabled { opacity: .8; }
+  /* Keep the whole edge available without moving the editor on hover. */
   .cmp-resize { height: 8px; display: grid; place-items: center;
-    cursor: ns-resize; touch-action: none; user-select: none; outline: none; }
-  .cmp-resize::before, .cmp-grip { grid-area: 1 / 1; border-radius: 2px; pointer-events: none;
-    transition: background-color var(--z-motion-fast); }
-  .cmp-resize::before { content: ""; width: 100%; height: 1px; background: var(--edge, var(--z-color-divider)); }
-  .cmp-grip { width: 32px; height: 3px; background: var(--grip, var(--z-color-dim)); }
+    cursor: ns-resize; touch-action: none; user-select: none; outline: none;
+    opacity: 0; transition: opacity var(--z-motion-fast); }
   .cmp-resize:is(:hover, .dragging),
-  :where(:root:not([data-pointer-focus])) .cmp-resize:focus-visible {
-    --edge: var(--z-color-accent-muted); --grip: var(--z-color-accent);
-  }
+  :where(:root:not([data-pointer-focus])) .cmp-resize:focus-visible { opacity: 1; }
+  .cmp-resize::before, .cmp-grip { grid-area: 1 / 1; border-radius: 2px; pointer-events: none; }
+  .cmp-resize::before { content: ""; width: 100%; height: 1px; background: var(--z-color-accent-muted); }
+  .cmp-grip { width: 32px; height: 3px; background: var(--z-color-accent); }
   /* Equal side columns anchor navigation independently of status and usage. */
   .cmp-status-row { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
     align-items: center; gap: 2px 6px; min-height: 26px; margin-bottom: 4px; }
