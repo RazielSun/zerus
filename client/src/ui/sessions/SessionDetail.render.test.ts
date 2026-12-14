@@ -1076,9 +1076,15 @@ it("keeps live Activity concise until detailed output is enabled", async () => {
   ]);
   const scroller = host.querySelector<HTMLDivElement>(".act-scroll")!;
   const copied = () => activityTexts.get(scroller)?.();
-  const details = host.querySelector<HTMLButtonElement>('.cmp-toolbar button[aria-label="Detailed output"]')!;
-  expect(details.previousElementSibling?.getAttribute("aria-label")).toBe("Switch to video recording");
-  expect(details.nextElementSibling?.getAttribute("aria-label")).toBe("Previous message from you");
+  const controls = host.querySelector(".cmp-status-row .cmp-activity-controls")!;
+  const buttons = [...controls.querySelectorAll("button")];
+  const [details, , , latest] = buttons;
+  expect(buttons.map(b => b.getAttribute("aria-label"))).toEqual([
+    "Detailed output", "Previous message from you", "Next message from you", "Jump to latest activity",
+  ]);
+  expect(latest.disabled).toBe(true);
+  expect(host.querySelector(".cmp-toolbar .cmp-activity-controls")).toBeNull();
+  expect(host.querySelector(".cmp-status-row")?.previousElementSibling).toBe(host.querySelector(".cmp-resize"));
   expect(details.getAttribute("aria-pressed")).toBe("false");
   await vi.waitFor(() => {
     expect(scroller.textContent).toContain("Operator prompt");
@@ -1551,6 +1557,27 @@ describe("a shown tool search hit (zerus-tso9j, zerus-2r73y)", () => {
     return () => host.querySelector(".search-preview .act-tool-detail");
   };
   afterEach(() => clearSearchPreview());
+
+  it("keeps all four Activity buttons mounted when returning from search to the live end", async () => {
+    const row = fixtureRow();
+    const key = await open(row);
+    const buttons = () => [...host.querySelectorAll<HTMLButtonElement>(".cmp-activity-controls button")];
+    const initial = buttons();
+    expect(initial).toHaveLength(4);
+    const latest = initial[3];
+    expect(latest.disabled).toBe(true);
+    setSearchPreview({ key, run: row.run_id!, conversation: row.conversation_id!, query: "needle", hit: toolHit(row, "needle") });
+    await flush();
+    expect(latest.disabled).toBe(false);
+    expect(latest.title).toBe("Back to latest activity");
+    latest.click();
+    await flush();
+    expect(searchPreview()).toBeFalsy();
+    expect(latest.disabled).toBe(true);
+    expect(latest.title).toBe("Jump to latest activity");
+    expect(buttons()).toHaveLength(4);
+    buttons().forEach((button, i) => expect(button).toBe(initial[i]));
+  });
 
   it("keeps a search hit while the selected session hydrates a saved queue", async () => {
     const row = fixtureRow();
