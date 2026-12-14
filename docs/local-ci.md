@@ -17,9 +17,12 @@ The host needs Python with PyYAML, bubblewrap with unprivileged user namespaces,
 D-Bus, Fish, the Rust 1.100.1 toolchain including rustfmt/clippy, and
 the native build dependencies documented in installation.md. Online mode also
 needs slirp4netns (a private executable can be selected with `--slirp`). The
-CLI job builds its workflow's exact tmux in its private home. Additional private
-fixture executables, including Fish, can be supplied with `--tool-bin`; a missing
-Fish leaves the CLI job not run rather than silently skipping shell coverage.
+CLI job builds its workflow's exact tmux in its private home. For the pinned
+Python 3.14 setup step, it checks the host interpreter version, creates a
+private environment with venv and checks its bundled pip before adding it
+to the job's PATH. The system Python does not need a global pip installation.
+Use `--tool-bin` for additional private fixture executables, including Fish.
+Without Fish, the report marks the CLI job as not run.
 PostgreSQL checks use Docker, the workflow's pinned official image, a unique
 private network and an original labelled container, without published host ports.
 They never connect to a pre-existing database. Package installation on the host
@@ -72,7 +75,9 @@ only the resolved source commit in that native step; unknown workflow expression
 On Linux the namespace mounts the Cargo cache at the root target directory.
 The Arch package builder creates a second source tree inside its container.
 There the Cargo wrapper keeps the target directory real and links only the
-debug and release profiles to the cache. Both arrangements let tests open
+debug and release profiles to the cache. The previous-version verifier
+uses the builder's own temporary target inside the container so it cannot
+reuse objects from the current source. Both arrangements let tests open
 their fixture directories without following links. Only the mobile jobs need
 a package-relative cache link. Historical source fixtures stay unchanged.
 A private PID namespace can still change process ancestry

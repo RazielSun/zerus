@@ -28,8 +28,13 @@ class Container:
         return '''#!/bin/bash
 set -euo pipefail
 selected="${CARGO_TARGET_DIR:-$PWD/target}"
-case "$selected" in /mnt/workspace/*/target|/mnt/workspace/target) ;; *) echo 'Cargo target escaped the private checkout' >&2; exit 2 ;; esac
 if [ "$(realpath -m "$selected")" != "$selected" ]; then echo 'Unrecognized local target' >&2; exit 2; fi
+# The previous-version verifier builds its own frozen sources. Keep its fresh
+# target inside the container's temporary directory, outside the shared cache.
+if [[ "$selected" =~ ^/tmp/[^/]+/target$ && -d "${selected%/*}" && -O "${selected%/*}" ]]; then
+    exec /usr/bin/cargo "$@"
+fi
+case "$selected" in /mnt/workspace/*/target|/mnt/workspace/target) ;; *) echo 'Cargo target escaped the private checkout' >&2; exit 2 ;; esac
 if [ ! -d "$selected" ]; then mkdir "$selected"; fi
 for profile in debug release; do
     link="$selected/$profile"

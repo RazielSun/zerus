@@ -213,7 +213,12 @@ wire_api="responses"
 
     def launch(self, project, *arguments):
         width, height = map(str, self.geometry)
-        self.tmux('new-session', '-d', '-s', self.name, '-x', width, '-y', height,
+        # Codex suppresses mouse events when it detects tmux's default mouse=off.
+        # Set the private server's default before the wheel fixture probes it.
+        options = ()
+        if self._testMethodName == 'test_scrolled_working_composer_wheel_accepts_send_and_preserves_a_real_draft':
+            options = ('start-server', ';', 'set-option', '-g', 'mouse', 'on', ';')
+        self.tmux(*options, 'new-session', '-d', '-s', self.name, '-x', width, '-y', height,
             'env', 'CODEX_HOME=' + str(self.native_home), os.environ['HGS_CODEX_TEST_BIN'], '--no-daemon',
             '-c', 'tui.animations=' + self.animations,
             '--dangerously-bypass-approvals-and-sandbox', '--dangerously-bypass-hook-trust',

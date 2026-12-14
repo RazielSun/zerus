@@ -210,9 +210,49 @@ python3() { echo "verify $*"; }
                  {**setup, 'with': {'python-version': '3.15'}}]
         rows = CI.plan({'jobs': {'cli': {'runs-on': 'ubuntu-24.04', 'steps': steps}}}, '')[0]['steps']
         self.assertIn('sys.exit(sys.version_info[:2] != (3, 14))', rows[0]['body'])
+        self.assertIn('python3 -I -m venv "$RUNNER_TEMP/python-3.14"', rows[0]['body'])
+        self.assertIn('"$RUNNER_TEMP/python-3.14/bin/python" -I -m pip --version', rows[0]['body'])
+        self.assertTrue(rows[0]['body'].endswith('echo "$RUNNER_TEMP/python-3.14/bin" >> "$GITHUB_PATH"\n'))
+        install = {'run': rows[0]['body'] + "python -m pip install example\n"}
+        self.assertEqual(CI.infrastructure(install, online=False)[0], "not run")
         for row in rows[1:]:
             self.assertNotIn('body', row)
             self.assertEqual(row['status'], 'not run')
+
+    def test_native_checks_require_private_python_and_the_current_cli(self):
+        for build, setup, path, expected in (
+            ("fail", "pass", True, []),
+            ("pass", "fail", True, ["agy"]),
+            ("pass", "pass", False, ["agy"]),
+            ("pass", "pass", True, ["agy", "qwen"]),
+        ):
+            with self.subTest(build=build, setup=setup, path=path), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                (root / "debug").mkdir()
+                (root / "debug/hgs").write_bytes(b"fixture")
+                runner = SimpleNamespace(target=root, output=root)
+                called = []
+
+                def execute(job, step):
+                    if step["name"] == "Rebuild exact-SHA CLI":
+                        step["status"] = build
+                    elif step["body"] == CI.PYTHON_314_SETUP:
+                        step["status"] = setup
+                        if path:
+                            runner.github_path.append("/home/test/runner-temp/python-3.14/bin")
+                    else:
+                        called.append(step["name"])
+                        step["status"] = "pass"
+
+                runner.run = execute
+                steps = [("Rebuild exact-SHA CLI", "cargo build --locked"),
+                         ("agy", "python3 scripts/ci/agy-native.py"),
+                         ("setup", CI.PYTHON_314_SETUP),
+                         ("qwen", "python scripts/ci/qwen-hermes.py")]
+                job = dict(id="cli", steps=[dict(name=n, body=b, status="not run") for n, b in steps])
+                CI.run_job(runner, SimpleNamespace(plan=False, match=None), {}, job)
+                self.assertEqual(called, expected)
+                self.assertEqual(job["status"] == "pass", "qwen" in expected)
 
     def test_unknown_jobs_and_partial_coverage_cannot_be_green(self):
         workflow = {"jobs": {
@@ -303,6 +343,16 @@ python3() { echo "verify $*"; }
             target.rename(source / 'saved')
             target.symlink_to(cache)
             self.assertNotEqual(invoke(target).returncode, 0)
+            with tempfile.TemporaryDirectory(dir='/tmp') as frozen:
+                private = Path(frozen) / 'target'
+                result = invoke(private)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), str(private))
+                self.assertFalse(private.exists())
+                private.symlink_to(cache)
+                self.assertNotEqual(invoke(private).returncode, 0)
+                self.assertNotEqual(invoke(Path(frozen) / 'missing/target').returncode, 0)
+            self.assertNotEqual(invoke(root / 'outside/target').returncode, 0)
 
     def test_container_does_not_inherit_the_namespace_only_home_paths(self):
         with tempfile.TemporaryDirectory(prefix='container-ci-') as temporary:
