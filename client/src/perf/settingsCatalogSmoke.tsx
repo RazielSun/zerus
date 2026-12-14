@@ -95,7 +95,13 @@ async function run() {
         entry.id + " heading");
       const edge = panel.getBoundingClientRect().right;
       const outside = [...panel.querySelectorAll<HTMLElement>("button, input, .set-row-control, .ms-form")]
-        .filter(el => el.getBoundingClientRect().right > edge + 1 && !el.closest(".set-table-wrap, dialog"));
+        .filter(el => {
+          if (el.closest(".set-table-wrap, dialog")) return false;
+          if (el.getBoundingClientRect().right > edge + 1) return true;
+          if (!el.matches(".set-actions > .btn")) return false;
+          return el.getBoundingClientRect().right > el.parentElement!.getBoundingClientRect().right + 1
+            || el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1;
+        });
       check(panel.scrollWidth <= panel.clientWidth + 1 && nav.scrollWidth <= nav.clientWidth + 1 && !outside.length,
         entry.id + " overflow at " + width + " " + outside.slice(0, 3).map(el => el.className + el.textContent?.slice(0, 16)).join(", "));
       for (const t of entry.topics) if (t.anchor) check(!!panel.querySelector('[data-setting="' + t.anchor + '"]'), entry.id + " missing " + t.anchor);
