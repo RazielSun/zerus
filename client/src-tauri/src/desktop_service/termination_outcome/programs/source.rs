@@ -7,7 +7,6 @@ use zerus_client_core::worktree_programs::{
     custody::{self, Control, NativeChild, Owner, Reply},
     Discovery, Manifest,
 };
-use zerus_client_core::Target;
 
 pub(crate) struct Source {
     context: Arc<Origin>,
@@ -145,18 +144,11 @@ impl Selected {
     }
 }
 impl Source {
-    pub(crate) fn inspect_native(
-        source: crate::desktop_ownership::NativeSource,
-        target: &Target,
-        machine: &str,
-        hold: Arc<dyn Send + Sync>,
-    ) -> Result<Option<(Capture, Arc<Self>)>, String> {
-        let context = super::native::NativeContext::selected(source, hold)?;
-        let Some(capture) = context.inspect(target, machine)? else {
-            return Ok(None);
-        };
-        let original = Self::open(Arc::new(Origin::Native(context)), &capture)?;
-        Ok(Some((capture, original)))
+    pub(super) fn from_inspection(
+        context: Arc<super::native::NativeContext>,
+        capture: &Capture,
+    ) -> Result<Arc<Self>, String> {
+        Self::open(Arc::new(Origin::Native(context)), capture)
     }
     /// Only the actual guarded Native startup/takeover result constructs this
     /// origin. Mode/status/receipt JSON cannot reconstruct it after restart.

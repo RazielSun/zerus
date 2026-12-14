@@ -43,8 +43,7 @@ if sys.flags.optimize:
 # breaking this manual walk.
 # The fixture has a tracked conversation and another program using its folder.
 TERMINATE = 'Stop and archive'
-# OCR sometimes lowercases the initial R next to the checked box.
-REMOVE_FOLDER = 'working folder after stopping'
+REMOVE_FOLDER = 'Remove working folder'
 ONE_PROGRAM = '1 other program'
 PROGRAM_PID = 'PID '
 STOP_AND_REMOVE = 'Stop and remove folder'
@@ -52,7 +51,7 @@ REVIEW_TITLE = 'Remove working folders'
 ANCHORS = (
     # (what the walk relies on, repository file, literal text that must appear there)
     ('menu Terminate', 'client/src/ui/sessions/actions-ui.ts', 'label: archives ? trNoop("Stop and archive…")'),
-    ('Remove working folder choice', 'client/src/ui/sessions/ActionDialogs.tsx', 'tr("Remove the working folder after stopping")'),
+    ('Remove working folder choice', 'client/src/ui/sessions/ActionDialogs.tsx', 'tr("Remove working folder")'),
     ('Stop and remove folder button', 'client/src/ui/sessions/ActionDialogs.tsx', 'tr("Stop and remove folder")'),
     ('one other program summary', 'client/src/ui/sessions/TerminationPrograms.tsx', 'tr("1 other program will be asked to stop if you remove this folder. Save its work first.")'),
     ('program PID line', 'client/src/ui/sessions/TerminationPrograms.tsx', 'tr("%1 (PID %2)"'),

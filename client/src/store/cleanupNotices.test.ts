@@ -36,6 +36,22 @@ beforeEach(async () => {
 afterEach(() => { clearCleanupNotices(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe("archive cleanup recovery notices", () => {
+  it("opens only the exact requested unowned archive for a fresh review, with no deletion or retry", async () => {
+    const saved: CleanupRow = { ...row(), status: "review", can_check: false, can_remove_anyway: true };
+    const outcome = { outcome: "done" as const, receipt: null, cleanup: { path: saved.path, common_dir: "/srv/example/.git", status: "kept" },
+      cleanup_capture: { id: saved.id, notice: "Review", restore: null } };
+    const session = { ...target, runId: target.run_id, conversationId: target.conversation_id };
+    calls.view.mockImplementation(async () => ({ ...emptyCleanup(), revision: ++revision, rows: [saved] }));
+    await reportCleanup(outcome, session, true, "/other");
+    await reportCleanup(outcome, { ...session, runId: "replacement" }, true, saved.path);
+    await reportCleanup({ ...outcome, cleanup: { ...outcome.cleanup, status: "unconfirmed" } }, session, true, saved.path);
+    expect(cleanupDialog()).toBeUndefined();
+    await reportCleanup(outcome, session, true, saved.path);
+    expect(cleanupDialog()?.manual).toBe(saved.id);
+    expect(calls.check).not.toHaveBeenCalled();
+    expect(calls.remove).not.toHaveBeenCalled();
+  });
+
   it("shows only native counts, selects the recorded row and performs no new check or restore", async () => {
     const warning = show(); await flush();
     expect(warning).toMatchObject({ title: "Session archived", tone: "warn", sticky: false, text: "Working folder kept for review: 2 changed files." });

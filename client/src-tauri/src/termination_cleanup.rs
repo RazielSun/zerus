@@ -256,12 +256,81 @@ impl Inner {
 
 #[derive(Serialize)]
 pub struct OfferView {
-    id: String,
+    id: Option<String>,
+    root: String,
+    remaining_millis: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    manual: Option<FolderPreview>,
     checked: bool,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[serde(skip_serializing_if = "Option::is_none")]
     programs: Option<Vec<programs::ProgramView>>,
 }
+#[derive(Serialize)]
+struct FolderPreview {
+    changes: u64,
+    untracked: u64,
+    ignored_count: u64,
+    ignored_size: String,
+    ignored: Vec<String>,
+}
+impl FolderPreview {
+    fn from_review(capture: &Capture, data: &Value) -> Result<Self, String> {
+        let rows = data["worktrees"].as_array().ok_or(STATE_CHANGED)?;
+        let mut matches = rows.iter().filter(|row| row["path"] == capture.root);
+        let row = matches.next().ok_or(STATE_CHANGED)?;
+        if !capture.owner_id.is_empty()
+            || matches.next().is_some()
+            || data["state"] != "ok"
+            || data["common_dir"] != capture.common_dir
+            || row["kind"] != "linked"
+            || row["available"] != true
+            || !row["ownership_id"].is_null()
+        {
+            return Err(STATE_CHANGED.into());
+        }
+        Ok(Self {
+            changes: row["changes"].as_u64().ok_or(STATE_CHANGED)?,
+            untracked: row["untracked"].as_u64().ok_or(STATE_CHANGED)?,
+            ignored_count: row["ignored_count"].as_u64().ok_or(STATE_CHANGED)?,
+            ignored_size: review::data_size(row["ignored_bytes"].as_f64().unwrap_or_default()),
+            ignored: row["ignored"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(20)
+                .filter_map(|v| v["path"].as_str().map(|p| p.chars().take(4096).collect()))
+                .collect(),
+        })
+    }
+}
+
+/// Display only. The post-archive dialog needs its own native receipt,
+/// fresh checks, one-use confirmation and explicit discard consents.
+async fn manual_preview(capture: Capture, read: Arc<ReadGuard>) -> Result<Option<OfferView>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _read = read;
+        let data = crate::worktree_cleanup::read(
+            &capture.target.computer,
+            &capture.machine,
+            &capture.common_dir,
+            &capture.root,
+        )?;
+        let manual = FolderPreview::from_review(&capture, &data)?;
+        Ok(Some(OfferView {
+            id: None,
+            root: capture.root,
+            checked: false,
+            manual: Some(manual),
+            remaining_millis: 0,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            programs: None,
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[derive(Clone, Serialize)]
 pub(crate) struct ProgramView {
     pub pid: u32,
@@ -1163,6 +1232,9 @@ pub async fn termination_cleanup_offer(
         return Ok(None);
     }
     let read = Arc::new(state.0.read()?);
+    // Keep the original bounded read slot through an unowned file preview,
+    // even after the program inspection drops its own native context.
+    let preview_read = read.clone();
     let machine = app
         .pump()
         .machine(&ComputerId(target.computer.clone()))
@@ -1220,7 +1292,13 @@ pub async fn termination_cleanup_offer(
         let Some(offer) = offer else {
             return Ok(None);
         };
+        let offer = match offer {
+            programs::Review::Manual(capture) => return manual_preview(capture, preview_read).await,
+            programs::Review::Programs(offer) => offer,
+        };
         let program_list = offer.programs();
+        let root = offer.capture().root.clone();
+        let remaining_millis = offer.remaining_millis();
         let capture = offer.capture().clone();
         let id = uuid::Uuid::new_v4().to_string();
         let mut m = lock(&state.0.model);
@@ -1241,7 +1319,10 @@ pub async fn termination_cleanup_offer(
         drop(m);
         program_pipeline::expire_offer(&state.0, &id);
         return Ok(Some(OfferView {
-            id,
+            id: Some(id),
+            root,
+            remaining_millis,
+            manual: None,
             checked: settings.0.get(PREF).as_bool().unwrap_or(false),
             programs: Some(program_list),
         }));
@@ -1275,6 +1356,10 @@ pub async fn termination_cleanup_offer(
     let Some(capture) = capture else {
         return Ok(None);
     };
+    if capture.owner_id.is_empty() {
+        return manual_preview(capture, preview_read).await;
+    }
+    let root = capture.root.clone();
     let mut m = lock(&state.0.model);
     m.offers.retain(|o| o.at.elapsed() < OFFER_AGE);
     m.prune_dismissed();
@@ -1291,7 +1376,10 @@ pub async fn termination_cleanup_offer(
         programs: None,
     });
     Ok(Some(OfferView {
-        id,
+        id: Some(id),
+        root,
+        manual: None,
+        remaining_millis: OFFER_AGE.as_millis() as u64,
         checked: settings.0.get(PREF).as_bool().unwrap_or(false),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         programs: None,
@@ -3035,6 +3123,35 @@ fn check_blocking<A: Send + 'static>(
     .await
     .map_err(|error| error.to_string())?
 }"#;
+    #[test]
+    fn manual_preview_requires_one_registered_unowned_link_at_the_inspected_root() {
+        let capture = Capture {
+            target: source(),
+            machine: "fixture".into(),
+            root: "/repo/tree".into(),
+            common_dir: "/repo/.git".into(),
+            owner_id: String::new(),
+        };
+        let row = json!({"path":capture.root,"kind":"linked","available":true,
+            "changes":2,"untracked":3,"ignored_count":1,"ignored_bytes":512,"ignored":[{"path":"cache"}]});
+        let data =
+            |rows: Value| json!({"state":"ok","common_dir":capture.common_dir,"worktrees":rows});
+        let preview = FolderPreview::from_review(&capture, &data(json!([row]))).unwrap();
+        assert_eq!(preview.ignored, ["cache"]);
+        assert_eq!((preview.changes, preview.untracked), (2, 3));
+        assert!(FolderPreview::from_review(&capture, &data(json!([row, row]))).is_err());
+        for (key, value) in [
+            ("path", json!("/repo/tree/src")),
+            ("kind", json!("main")),
+            ("ownership_id", json!("replacement")),
+            ("available", json!(false)),
+        ] {
+            let mut other = row.clone();
+            other[key] = value;
+            assert!(FolderPreview::from_review(&capture, &data(json!([other]))).is_err());
+        }
+    }
+
     #[test]
     fn raw_unavailable_git_metadata_cannot_hide_the_confirmed_cleanup_offer() {
         let target = source();

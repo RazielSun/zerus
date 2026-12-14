@@ -273,9 +273,9 @@ export async function metrics(windowMs?: number): Promise<Record<string, unknown
 }
 
 /** One guarded session action; an Err (a rejected promise) is an unknown outcome. */
-export async function runAction(target: Target, action: Action, delay?: import("./store/endActionBusy").EndReference): Promise<Outcome> {
+export async function runAction(target: Target, action: Action, delay?: import("./store/endActionBusy").EndReference, folder?: "keep" | "review"): Promise<Outcome> {
   if (!inTauri()) return { outcome: "failed", detail: "Actions need the desktop app." };
-  return actionInvoke<Outcome>("run_action", { target, action, delay });
+  return actionInvoke<Outcome>("run_action", { target, action, delay, folder });
 }
 
 /**

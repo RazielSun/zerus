@@ -16,7 +16,7 @@ export type ActionRow = Pick<Session,
   | "restorePending" | "startupRetryAvailable" | "nativeReadiness"
   | "launchId" | "runId" | "conversationId" | "replyId" | "attentionSignature" | "created" | "fingerprint" | "sessionId"
   | "cwdPath" | "terminalSupported" | "terminalReported" | "terminalAttachSupported" | "terminalAttachReported"
-  | "muted" | "sharedNotifications" | "notificationRevision" | "notificationConflict" | "gitWorktree">;
+  | "muted" | "sharedNotifications" | "notificationRevision" | "notificationConflict" | "gitWorktree"> & Partial<Pick<Session, "gitRoot">>;
 
 /** A plain copy of the action fields, as they were when a menu or dialog opened. */
 export function snapshotOf(s: ActionRow): ActionRow {
@@ -32,7 +32,7 @@ export function snapshotOf(s: ActionRow): ActionRow {
     terminalAttachSupported: s.terminalAttachSupported, terminalAttachReported: s.terminalAttachReported,
     muted: s.muted, sharedNotifications: s.sharedNotifications, notificationRevision: s.notificationRevision,
     notificationConflict: s.notificationConflict,
-    gitWorktree: s.gitWorktree,
+    gitWorktree: s.gitWorktree, gitRoot: s.gitRoot,
   };
 }
 

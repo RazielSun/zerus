@@ -30,6 +30,8 @@ struct Request {
     expected_run_id: String,
     expected_conversation_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    folder_choice: Option<zerus_client_core::end_action::FolderChoice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     terminal_identity: Option<zerus_client_core::untracked_shell::Identity>,
     #[serde(skip_serializing_if = "Option::is_none")]
     archive_id: Option<String>,
@@ -263,6 +265,15 @@ fn validate(request: &Request, name: &str) -> Result<()> {
             return Err("Invalid session identity".into());
         }
     }
+    if request.folder_choice.is_some()
+        && (request.action != "terminate"
+            || request.expected_conversation_id.is_empty()
+            || !guarded())
+    {
+        return Err(
+            "A folder choice requires a guarded termination of an identified conversation".into(),
+        );
+    }
     if request.action == "terminate_shell" {
         if !request.expected_run_id.is_empty()
             || !request.expected_conversation_id.is_empty()
@@ -350,6 +361,9 @@ fn perform(request: &Request, name: &str, scope: &Scope) -> Result<()> {
         );
     }
     if request.archive_id.is_none() && opencode::exists(name) {
+        if request.folder_choice.is_some() {
+            return Err("This session does not support a working folder choice".into());
+        }
         scope.opencode_error();
         if request.action == "archive" {
             return opencode::archives::archive(name, false, Some(scope)).map(|_| ());
@@ -360,6 +374,9 @@ fn perform(request: &Request, name: &str, scope: &Scope) -> Result<()> {
         return Err("Only OpenCode sessions have removable queued messages".into());
     }
     if request.archive_id.is_none() && dsh::exists(name) {
+        if request.folder_choice.is_some() {
+            return Err("This session does not support a working folder choice".into());
+        }
         if request.action == "fork" {
             return dsh::fork(name, request.tag.as_deref(), Some(&request.expected_run_id),
                 Some(&request.expected_conversation_id), false, Some(scope)).map(|_| ());
@@ -406,7 +423,13 @@ fn perform(request: &Request, name: &str, scope: &Scope) -> Result<()> {
             )?;
         }
         "terminate" => {
-            terminate::dispatch_scoped(&[name.into()], false, Some(scope), false)?;
+            terminate::dispatch_with_folder(
+                &[name.into()],
+                false,
+                Some(scope),
+                false,
+                request.folder_choice,
+            )?;
         }
         terminate::saved::ACTION => {
             terminate::saved::dispatch(&[name.into()], Some(scope))?;
@@ -604,6 +627,24 @@ mod tests {
         "action":"pause","expected_run_id":"run","expected_conversation_id":"conversation"}))
         .unwrap()
     }
+    #[test]
+    fn only_a_guarded_termination_accepts_a_folder_choice_and_binds_it_to_the_receipt() {
+        use zerus_client_core::end_action::FolderChoice;
+        let mut r = request();
+        r.action = "terminate".into();
+        let original = request_hash(&r, "session");
+        r.folder_choice = Some(FolderChoice::Keep);
+        assert!(validate(&r, "session").is_err());
+        let _guard = super::super::GuardedScope::enter();
+        validate(&r, "session").unwrap();
+        let keep = request_hash(&r, "session");
+        assert_ne!(original, keep);
+        r.folder_choice = Some(FolderChoice::Review);
+        assert_ne!(keep, request_hash(&r, "session"));
+        r.action = "archive".into();
+        assert!(validate(&r, "session").is_err());
+    }
+
     #[test]
     fn action_scope_and_arguments_reject_replacements() {
         let r = request();
