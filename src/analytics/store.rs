@@ -1,4 +1,5 @@
 //! Bounded private ledger. No native receipts or agent state live in this DB.
+pub(crate) mod detail;
 use super::model::*;
 use anyhow::{ensure, Context, Result};
 use chrono::DateTime;
@@ -231,6 +232,7 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        detail::prune_detail(&tx, now)?;
         prune(&tx, now)?;
         tx.commit()?;
         Ok(())
@@ -276,6 +278,16 @@ impl Store {
         }
         tx.execute("UPDATE metadata SET epoch=?,revision=revision+1,enabled=?,retention=?,boundary=max(boundary,?) WHERE id=1",
             params![uuid::Uuid::new_v4().to_string(),enabled,retention,if before!=enabled {now} else {0}])?;
+        if before != enabled {
+            detail::boundary(&tx, now, false)?;
+        }
+        if detail::exists(&tx)? {
+            tx.execute("UPDATE detail_policy SET days=min(days,?)", [retention])?;
+            tx.execute(
+                "DELETE FROM detail WHERE at<?",
+                [now - retention as i64 * DAY],
+            )?;
+        }
         prune(&tx, now)?;
         tx.commit()?;
         Ok(())
@@ -293,6 +305,7 @@ impl Store {
         );
         tx.execute_batch("DELETE FROM events; DELETE FROM daily; DELETE FROM intervals; DELETE FROM usage; DELETE FROM cursors; DELETE FROM supported; DELETE FROM gaps;")?;
         tx.execute("UPDATE metadata SET epoch=?,revision=revision+1,boundary=?,first_at=NULL,last_at=NULL WHERE id=1",params![uuid::Uuid::new_v4().to_string(),now])?;
+        detail::boundary(&tx, now, true)?;
         gap(&tx, Gap::Purged, now)?;
         tx.commit()?;
         Ok(())
@@ -315,7 +328,7 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        match record(&tx, event, now)? {
+        match record(&tx, event, now, None)? {
             RecordOutcome::Skip => Ok(false),
             RecordOutcome::Commit(accepted) => {
                 tx.commit()?;
@@ -441,7 +454,16 @@ impl NativeBatch<'_> {
     pub(crate) fn cursor(&self, key: &Identity) -> Result<Option<(Identity, u64)>> {
         cursor(&self.tx, key)
     }
+    #[cfg(test)]
     pub(crate) fn record(&mut self, event: &Event, now: i64) -> Result<bool> {
+        self.record_native(event, now, None)
+    }
+    pub(crate) fn record_native(
+        &mut self,
+        event: &Event,
+        now: i64,
+        detail: Option<&mut detail::Detail>,
+    ) -> Result<bool> {
         ensure!(
             self.usable,
             "Analytics batch cannot continue after a storage failure"
@@ -451,7 +473,7 @@ impl NativeBatch<'_> {
         // only an explicit metadata rejection may continue this same batch.
         self.usable = false;
         let savepoint = self.tx.savepoint()?;
-        let result = record(&savepoint, event, now);
+        let result = record(&savepoint, event, now, detail);
         if matches!(&result, Ok(RecordOutcome::Commit(_))) {
             savepoint.commit()?;
         } else {
@@ -550,7 +572,12 @@ enum RecordOutcome {
     Skip,
     Commit(bool),
 }
-fn record(tx: &Connection, event: &Event, now: i64) -> Result<RecordOutcome> {
+fn record(
+    tx: &Connection,
+    event: &Event,
+    now: i64,
+    detail: Option<&mut detail::Detail>,
+) -> Result<RecordOutcome> {
     let (enabled, boundary): (bool, i64) = tx.query_row(
         "SELECT enabled,boundary FROM metadata WHERE id=1",
         [],
@@ -684,13 +711,14 @@ fn record(tx: &Connection, event: &Event, now: i64) -> Result<RecordOutcome> {
                 gap(tx, Gap::Observation, event.observed_ms)?;
             }
         }
-        Kind::Usage { epoch, counters } => usage(tx, event, epoch, counters, true)?,
+        Kind::Usage { epoch, counters } => usage(tx, event, epoch, counters, true, detail)?,
         Kind::RequestUsage { counters } => usage(
             tx,
             event,
             &Identity::new(&["native-request-v1"]),
             counters,
             false,
+            detail,
         )?,
     }
     tx.execute("UPDATE metadata SET revision=revision+1,first_at=min(coalesce(first_at,?),?),last_at=max(coalesce(last_at,?),?) WHERE id=1",
@@ -900,6 +928,7 @@ fn usage(
     epoch: &Identity,
     counters: &Tokens,
     baseline_first: bool,
+    detail: Option<&mut detail::Detail>,
 ) -> Result<()> {
     ensure!(
         counters
@@ -945,7 +974,7 @@ fn usage(
     }
     let mut saved = counters.clone();
     match previous {
-        Some((old_epoch, _, raw)) if old_epoch == epoch.0 => {
+        Some((old_epoch, old_at, raw)) if old_epoch == epoch.0 => {
             let old: Tokens = serde_json::from_str(&raw)?;
             if counters.values().iter().zip(old.values()).any(|((_,value),(_,before))|matches!((value,before),(Some(value),Some(before)) if *value<before)) {
                 return gap(tx,Gap::Observation,event.observed_ms);
@@ -967,6 +996,9 @@ fn usage(
                     }
                 }
             }
+            if let Some(detail) = detail {
+                detail.append(tx, event, counters, Some((&old, old_at)), baseline_first)?;
+            }
             saved.input_tokens = saved.input_tokens.or(old.input_tokens);
             saved.output_tokens = saved.output_tokens.or(old.output_tokens);
             saved.cache_tokens = saved.cache_tokens.or(old.cache_tokens);
@@ -977,6 +1009,9 @@ fn usage(
         }
         Some(_) => gap(tx, Gap::Observation, event.observed_ms)?,
         None => {
+            if let Some(detail) = detail {
+                detail.append(tx, event, counters, None, baseline_first)?;
+            }
             if baseline_first {
                 gap(tx, Gap::Observation, event.observed_ms)?;
             } else {

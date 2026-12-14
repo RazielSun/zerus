@@ -1,5 +1,5 @@
 //! Incremental metadata extraction at native hook time, never on dashboard reads.
-//! Reads at most 68 KiB + one boundary byte / 64 records per invocation, with a
+//! Reads at most 128 KiB + one boundary byte / 64 records per invocation, with a
 //! 50 ms processing deadline and nonblocking database writes. OS I/O operations
 //! can exceed that deadline. Native text is not
 //! an identity, classification signal, stored field or exported diagnostic.
@@ -13,13 +13,13 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::{
     fs::OpenOptions,
-    io::{Read, Seek, SeekFrom},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::Path,
     time::{Duration, Instant},
 };
 
 const BYTES: u64 = 64 * 1024;
-const HEADER: u64 = 4 * 1024;
+const HEADER: u64 = 64 * 1024;
 const RECORDS: usize = 64;
 fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v[key]
@@ -248,15 +248,36 @@ fn read_with_budget(
     let mut file = crate::platform::refuse_link(OpenOptions::new().read(true)).open(path)?;
     let (identity, meta) = crate::platform::FileIdentity::with_metadata(&file)?;
     ensure!(meta.is_file(), "Native metadata must be a file");
-    let mut prefix = Vec::new();
-    (&mut file)
-        .take(HEADER.min(meta.len()))
-        .read_to_end(&mut prefix)?;
-    let line = prefix.split(|b| *b == b'\n').next().unwrap_or(&[]);
+    let mut inherited_before = 0;
     if provider == "codex" {
-        let header: Value = serde_json::from_slice(line)?;
+        // session_meta includes instructions and can be tens of KiB. Check
+        // the complete first record without materializing its other fields.
+        #[derive(serde::Deserialize)]
+        struct Header {
+            #[serde(rename = "type")]
+            kind: String,
+            payload: Payload,
+        }
+        #[derive(serde::Deserialize)]
+        struct Payload {
+            id: String,
+            forked_from_id: Option<String>,
+            timestamp: Option<String>,
+        }
+        let mut line = Vec::new();
+        BufReader::new((&mut file).take(HEADER.min(meta.len()))).read_until(b'\n', &mut line)?;
+        ensure!(line.ends_with(b"\n"), "Incomplete native metadata");
+        let header: Header = serde_json::from_slice(&line)?;
+        if header.payload.forked_from_id.is_some() {
+            inherited_before = header
+                .payload
+                .timestamp
+                .as_deref()
+                .and_then(|v| DateTime::parse_from_rfc3339(v).ok())
+                .map_or(i64::MAX, |v| v.timestamp_millis());
+        }
         ensure!(
-            header["type"] == "session_meta" && header["payload"]["id"] == conversation,
+            header.kind == "session_meta" && header.payload.id == conversation,
             "Native metadata identity mismatch"
         );
     }
@@ -266,10 +287,12 @@ fn read_with_budget(
     let Some(mut db) = db.native_batch(&key, now)? else {
         return Ok(());
     };
+    let mut continuous = true;
     let mut offset = match db.cursor(&key)? {
         Some((old, offset)) if old.0 == fingerprint.0 && offset <= meta.len() => offset,
         _ => {
             db.note_gap(Gap::Observation, now)?;
+            continuous = false;
             meta.len().saturating_sub(BYTES)
         }
     };
@@ -278,6 +301,18 @@ fn read_with_budget(
     }
     // If a previous bounded pass stopped inside an oversized line, skip its
     // remainder. No unbounded allocation or repeated scan from its start.
+    let mut detail =
+        super::store::detail::Detail::begin(&db, record, &key, &fingerprint, continuous)?;
+    if let Some(d) = &mut detail {
+        d.start_after(inherited_before);
+        // Large inline attachments can otherwise strand the observer many
+        // hooks behind live work. Restart at the tail with a fresh baseline.
+        if meta.len().saturating_sub(offset) > 4 * BYTES {
+            offset = meta.len() - BYTES;
+            d.interrupt();
+            db.note_gap(Gap::Observation, now)?;
+        }
+    }
     let mut boundary = true;
     if offset > 0 {
         file.seek(SeekFrom::Start(offset - 1))?;
@@ -296,6 +331,9 @@ fn read_with_budget(
         if !line.ends_with(b"\n") {
             if offset + (line.len() as u64) < meta.len() {
                 offset += line.len() as u64;
+                if let Some(d) = &mut detail {
+                    d.interrupt()
+                }
                 db.note_gap(Gap::Observation, now)?;
             }
             break;
@@ -308,9 +346,15 @@ fn read_with_budget(
         }
         let Ok(row) = serde_json::from_slice::<Value>(line) else {
             offset += line.len() as u64;
+            if let Some(d) = &mut detail {
+                d.interrupt()
+            }
             db.note_gap(Gap::Observation, now)?;
             continue;
         };
+        if let Some(d) = &mut detail {
+            d.row(&row);
+        }
         for mut e in rows(record, &row, text(hook, "hook_event_name").unwrap_or("")) {
             e.clock = live_clock(record, hook, &e, now);
             if exhausted() {
@@ -322,13 +366,16 @@ fn read_with_budget(
             // Only a typed metadata rejection is skippable. Storage and unknown
             // failures roll back the pass, including already accepted events, so
             // a later independent pass can replay from its original cursor.
-            match db.record(&e, now) {
+            match db.record_native(&e, now, detail.as_mut()) {
                 Ok(_) => (),
                 Err(error) if is_rejected_metadata(&error) => db.note_gap(Gap::Observation, now)?,
                 Err(error) => return Err(error),
             }
         }
         offset += line.len() as u64;
+    }
+    if let Some(d) = detail {
+        d.save(&db, now)?;
     }
     db.save_cursor(&key, &fingerprint, offset, now)?;
     db.commit()
@@ -752,5 +799,152 @@ mod tests {
         )
         .unwrap();
         assert!(read(&mut db, &record, &json!({"hook_event_name":"Stop"})).is_err());
+    }
+
+    #[test]
+    fn large_codex_header_is_verified_before_reading_any_usage() {
+        let (_dir, mut db, record, at) = fixture();
+        for n in [28 * 1024, HEADER as usize] {
+            let header =
+                json!({"type":"session_meta","payload":{"id":ID,"instructions":"x".repeat(n)}});
+            std::fs::write(
+                record["transcript"].as_str().unwrap(),
+                format!("{header}\n"),
+            )
+            .unwrap();
+            append(&record, &usage(at, 2));
+            append(&record, &usage(at + 1, 7));
+            assert_eq!(
+                read(&mut db, &record, &json!({})).is_ok(),
+                n < HEADER as usize
+            );
+            assert_eq!(total(&db, "input_tokens"), 5);
+        }
+    }
+
+    #[test]
+    fn local_detail_conserves_input_and_preserves_version_and_privacy() {
+        use super::super::store::detail::handle;
+        let (dir, mut db, mut record, at) = fixture();
+        record["account_id"] = json!("PRIVATE_PROFILE");
+        let run = |q| handle(dir.path(), q, at - 1).unwrap();
+        let before = run(json!({"action":"status"}));
+        assert_eq!(before["enabled"], false);
+        let q = json!({"action":"configure","epoch":before["epoch"],"days":14,"mib":16,"enabled":true,"confirm":true});
+        let on = run(q.clone());
+        assert!(handle(dir.path(), q, at).is_err());
+        let read_page = || {
+            handle(
+                dir.path(),
+                json!({"action":"read","from":at-200,"until":at+500}),
+                at + 500,
+            )
+            .unwrap()
+        };
+        append(
+            &record,
+            &json!({"type":"turn_context","payload":{"model":"gpt-6.3-astra","text":"HIDDEN"}}),
+        );
+        for (i, n) in [10, 1010, 1040].into_iter().enumerate() {
+            let mut row = usage(at + i as i64, n);
+            let tokens = &mut row["payload"]["info"]["total_token_usage"];
+            tokens["cached_input_tokens"] = json!(if i == 0 { 0 } else { 800 });
+            tokens["output_tokens"] = json!(if i == 0 { 1 } else { 201 });
+            tokens["reasoning_output_tokens"] = json!(if i == 0 { 0 } else { 60 });
+            if i == 2 {
+                record["account_id"] = json!("CHANGED");
+            }
+            append(&record, &row);
+            drain(&mut db, &record);
+        }
+        let res = read_page();
+        assert_eq!(res["rows"].as_array().unwrap().len(), 2);
+        let row = res["rows"][0].as_array().unwrap();
+        assert_eq!(row[4], "gpt-6.3-astra");
+        assert_eq!(
+            row[5..10],
+            [json!(200), json!(200), json!(800), Value::Null, json!(60)]
+        );
+        assert_ne!(row[3], "");
+        assert_eq!(res["rows"][1][3], "");
+        for secret in [ID, "PRIVATE_PROFILE", "HIDDEN"] {
+            assert!(!res.to_string().contains(secret));
+        }
+        let cleared = handle(
+            dir.path(),
+            json!({"action":"clear","epoch":on["epoch"],"confirm":true}),
+            at + 5,
+        )
+        .unwrap();
+        assert_ne!(on["salt"], cleared["salt"]);
+        assert_eq!(read_page()["rows"], json!([]));
+        assert_eq!(total(&db, "input_tokens"), 1030);
+    }
+
+    #[test]
+    fn missing_cache_and_large_attachments_do_not_relabel_prior_usage() {
+        use super::super::store::detail::handle;
+        let (dir, mut db, record, at) = fixture();
+        let run = |q| handle(dir.path(), q, at - 1).unwrap();
+        let before = run(json!({"action":"status"}));
+        run(
+            json!({"action":"configure","epoch":before["epoch"],"days":14,"mib":16,"enabled":true,"confirm":true}),
+        );
+        for i in 0..5 {
+            let mut row = usage(at + i, 10 * (1 + i as u64));
+            row["payload"]["info"]["total_token_usage"]["cached_input_tokens"] =
+                if i == 1 { Value::Null } else { json!(i) };
+            if i == 3 {
+                append(
+                    &record,
+                    &json!({"type":"response_item","text":"x".repeat(512*1024)}),
+                );
+            }
+            append(&record, &row);
+            drain(&mut db, &record);
+        }
+        let res = run(json!({"action":"read","from":at-200,"until":at+500}));
+        let rows = res["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0][10], 10);
+        assert_eq!(rows[1][10], 10);
+        assert_eq!(rows[2][5], 9);
+        assert_eq!(rows[2][7], 1);
+    }
+
+    #[test]
+    fn claude_detail_keeps_distinct_cache_components_and_deduplicates() {
+        use super::super::store::detail::handle;
+        let (dir, mut db, mut record, at) = fixture();
+        record["agent"] = json!("claude");
+        let before = handle(dir.path(), json!({"action":"status"}), at - 1).unwrap();
+        let on=handle(dir.path(),json!({"action":"configure","epoch":before["epoch"],"days":14,"mib":16,"enabled":true,"confirm":true}),at-1).unwrap();
+        let row = json!({"type":"assistant","timestamp":DateTime::from_timestamp_millis(at).unwrap().to_rfc3339(),"sessionId":ID,
+            "uuid":"one","message":{"id":"exact","model":"claude-opus-5-5","usage":{"input_tokens":120,"cache_read_input_tokens":600,"cache_creation_input_tokens":80,"output_tokens":200}}});
+        for _ in 0..2 {
+            append(&record, &row);
+            read(&mut db, &record, &json!({"hook_event_name":"Stop"})).unwrap();
+        }
+        let page = handle(
+            dir.path(),
+            json!({"action":"read","from":at,"until":at+1}),
+            at + 1,
+        )
+        .unwrap();
+        assert_eq!(page["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            page["rows"][0].as_array().unwrap()[4..9],
+            [
+                json!("claude-opus-5-5"),
+                json!(120),
+                json!(200),
+                json!(600),
+                json!(80)
+            ]
+        );
+        db.purge(on["epoch"].as_str().unwrap(), at + 3).unwrap();
+        let after = handle(dir.path(), json!({"action":"status"}), at + 4).unwrap();
+        assert_eq!(after["entries"], 0);
+        assert_ne!(after["salt"], on["salt"]);
     }
 }

@@ -11,7 +11,7 @@ import { Actions, Spinner, Status } from "../components/Status";
 import { AccountGlyph, AgentBadge, AgentTile, ProviderGlyph } from "../sessions/SessionCard";
 import { accountAppearance, accountMark } from "../../store/accountMarks";
 import { settings } from "../../store/settings";
-import type { Account, AccountHost, LocalUsage, ModelUsage, Spend, Subscription, SubscriptionState } from "../../types";
+import type { Account, Profile, AccountHost, LocalUsage, ModelUsage, Spend, Subscription, SubscriptionState } from "../../types";
 import type { UsageKeyAction } from "../../bridge";
 import { agentKind, catalog } from "../../store/catalog";
 import { machineCards } from "../../store/machines";
@@ -219,7 +219,7 @@ function MetadataValue(props: { kind: string; label: string; value: string }) {
   return <span class="acct-meta-value ell" classList={{ muted: !props.value }} data-meta={props.kind} title={props.value || tr("Unavailable")} aria-label={`${props.label}: ${props.value || tr("Unavailable")}`}>{props.value || "—"}</span>;
 }
 
-function Detail(props: { a: Account }) {
+function Detail(props: { a: Account; openUsage:(p:Profile)=>void }) {
   const m = () => memberOf(props.a, selectedProfile(), accountMachine())!;
   const fields = createMemo(() => identityFields(props.a));
   const identityNote = createMemo(() => {
@@ -435,6 +435,9 @@ function Detail(props: { a: Account }) {
           </div>
         </Show>
       </section>
+      <Show when={m().host==="" && ["codex","claude"].includes(m().provider)}>
+        <button type="button" class="btn" onClick={()=>props.openUsage(m())}><Icon name="gauge" size={16}/>{tr("Token usage")}</button>
+      </Show>
       <UsagePanel a={props.a} />
     </div>
   );
@@ -550,7 +553,14 @@ function AccountConnection(props: { offline: readonly AccountHost[]; allOffline:
   </details>;
 }
 
+const TokenUsage = lazy(() => import("../usage/TokenUsage"));
 export function AccountsScreen() {
+  const [usage, setUsage] = createSignal<{profile?:Profile}>();
+  return <Show when={usage()} fallback={<AccountList openUsage={profile=>setUsage({profile})}/>}>
+    <Suspense fallback={<Spinner/>}><TokenUsage profile={usage()?.profile} close={()=>setUsage(undefined)}/></Suspense>
+  </Show>;
+}
+function AccountList(props:{openUsage:(p?:Profile)=>void}) {
   onCleanup(() => { closeManagement(); clearManagementNotice(); });
   // An edit can remove the selected row or change its identity. Never render
   // its result inside the next account or let it alter the list geometry.
@@ -750,6 +760,7 @@ export function AccountsScreen() {
               <Dropdown class="acct-sort" aria-label={tr("Sort accounts")} title={sortLabel()} value={sort()} disabled={controlsDisabled()}
                 onChange={(value) => { changed(); setSort(value === "name" ? "name" : "agent"); }} options={sortOptions()} />
             </div>
+            <button type="button" class="btn acct-usage-open" onClick={()=>props.openUsage()}><Icon name="gauge" size={16}/>{tr("Token usage")}</button>
             <div class="acct-count">
               <span class="muted ell grow tabular" title={view().snapshot ? summaryLine(view(), visible().length) : undefined}>
                 <Show when={view().snapshot && !controlsDisabled() && !missingAccounts()}>
@@ -817,7 +828,7 @@ export function AccountsScreen() {
                   <button type="button" class="btn" onClick={() => setPage("machines")}>{tr("Open Machines")}</button>
                 </div>
               </Show>}>
-                {(a) => <Show when={a().key} keyed><Detail a={a()} /></Show>}
+                {(a) => <Show when={a().key} keyed><Detail a={a()} openUsage={props.openUsage} /></Show>}
               </Show>
             }>
               {(s) => <SubscriptionDetail s={s()} />}

@@ -61,7 +61,7 @@ outside analytics.
 | Pending intervals, usage epochs and native cursors | At most 10,000 rows in each table |
 | Pending interval lifetime | At most 24 hours before expiry |
 | SQLite database pages | 32,768 pages of 4 KiB, or 128 MiB; rollback journal space is additional and bounded by the transaction |
-| Native extraction per invocation | At most 68 KiB plus one boundary byte, 64 records, and a 50 ms processing deadline |
+| Native extraction per invocation | Up to 64 KiB for the Codex header, 64 KiB of observations plus one boundary byte, 64 records and a 50 ms processing deadline |
 | Summary request | 4 KiB JSON, inclusive range of 1–90 UTC days |
 | Summary response | Fewer than 1 MiB, at most 1,080 daily buckets |
 
@@ -83,6 +83,68 @@ Daily queries use the `(day, provider, producer)` primary key and a hard row
 limit. A single read transaction pins metadata and buckets to one source
 revision. UI pagination is over that bounded snapshot, so incoming events do
 not reorder an already displayed page; refreshing replaces the snapshot.
+
+## Desktop token usage
+
+Open **Accounts > Token usage** for the last 24 hours across all observed
+profiles on **this computer**. To start recording, enable **Settings >
+Private analytics > Collect content-free agent analytics**, apply locally,
+then enable **Settings > Storage > Collect token usage by profile and
+session** and confirm. Both choices default to off. Reads never turn either
+one on. There is no import from old transcripts or daily totals.
+
+The detailed view includes main Codex and Claude observations only. It
+measures recorded usage, so it can differ from provider billing. A Codex
+cumulative counter starts with a baseline. Each valid increase belongs to
+the later timestamp. Missing or inconsistent cache splits go to Unclassified.
+Claude message updates contribute only increments for their request. Input
+excludes cache reads and writes. Reasoning is included in Output. A dash
+means unavailable. Partial coverage is always visible. The info panel shows
+the first and last retained observations, known reasoning coverage and the
+unassigned amount. A skipped line, large attachment, interrupted baseline,
+unsupported provider or missed hook can leave gaps.
+
+Use local time (the system zone) or UTC. Interface captions follow the Zerus
+language. Native date inputs use the web view's locale. Select a day for
+its hours, or an hour to filter totals. Select an account for its sessions
+and a session for its account split. The category ring keeps the unfiltered
+denominator for category percentages. A filter includes any checked value
+within one dimension and must match all constrained dimensions. Table search
+and paging affect only the visible rows. Back restores the previous scope.
+
+Attribution identifies a recorded local profile ID. It cannot verify a
+billing identity. A delta across a detected profile switch is unassigned.
+Reusing one profile for another login does not separate those logins. Current
+profile, session and project labels come from the already loaded catalogs.
+Unresolved references keep distinct pseudonyms. Model IDs retain the reported
+version when an eligible native record supplies it. Unknown versions stay
+unknown. Detail uses per-installation salted hashes with separate domains for
+profiles and conversations. Clearing detail rotates the salt. Schema 1,
+mobile, SSH summaries and exported diagnostics never include these links.
+
+The optional extension shares the local ledger's transaction and hard page
+limit. It uses no additional session watcher. Native hooks record incremental
+facts and their cursor together. A backlog over 256 KiB with detail enabled
+restarts at the tail with a coverage gap and a new detail baseline. The
+storage budget of 16, 32 or 64 MiB charges 1 KiB per observation including
+index allowance (16,384 through 65,536 rows). It is a logical budget.
+Database size includes daily data, indexes, metadata and reusable SQLite
+pages. Expiry is 1–30 days, initially 14 or the shorter daily retention.
+A shortened policy discards older detail on confirmation. Clearing detail
+preserves daily counters. Purging private analytics removes both. Turning
+collection off stops detail and preserves retained history until expiry.
+The separate downloaded-files policy in Storage keeps its existing protections.
+
+Only the desktop's local CLI channel uses `hgs analytics --json --token-usage`.
+Check for that exact help marker first. Actions are `status`, `read`,
+`configure` and `clear`. Writes need the reviewed epoch and confirmation.
+Read windows use inclusive `from` and exclusive `until` Unix milliseconds.
+The CLI reads the time index in pages of 1,024 observations under 1 MiB.
+A cursor pins an insertion ceiling, policy epoch, retention floor and
+eviction counter for up to one minute. New observations wait for refresh.
+An eviction or a policy change invalidates the cursor. Only the open report
+retains a bounded snapshot in a Web Worker. It returns 20 table rows and
+eight picker options at a time and releases the snapshot on close.
 
 ## CLI and mobile read contracts
 
