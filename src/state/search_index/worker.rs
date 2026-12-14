@@ -121,6 +121,12 @@ fn workload(
         })();
         let status = match attempt {
             Ok(status) => status,
+            Err(error) if error == catalog::DISCOVERY_BUSY => {
+                // A foreground slice still owns its iterator. No worker
+                // cursor advanced. Keep this connection and the same deadline.
+                std::thread::sleep(Duration::from_millis(25));
+                continue;
+            }
             Err(error) if contention(&error) => {
                 // A failed census commit may have advanced its native iterator.
                 // Drop it and reopen from incomplete coverage; never skip paths
@@ -374,11 +380,49 @@ mod tests {
         });
         std::thread::sleep(Duration::from_millis(200));
         store.index.connection().execute_batch("ROLLBACK").unwrap();
+        // A slow foreground slice may also own the discovery iterator.
+        // Release both resources before waiting for background completion.
+        drop(store);
         assert_eq!(
             received.recv_timeout(Duration::from_secs(5)).unwrap(),
             Ok(true)
         );
         child.join().unwrap();
+    }
+
+    #[test]
+    fn an_unfinished_foreground_census_yields_to_the_worker_on_close() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path();
+        let foreground = Store::open(&state.join("content-search-v1")).unwrap();
+        // Stop after a single entry even on a fast local filesystem.
+        let slice = DiscoveryBudget {
+            entries: 1,
+            deadline: Instant::now() + Duration::from_secs(2),
+            ..DiscoveryBudget::interactive()
+        };
+        let progress = foreground
+            .discover(state, &slice, &AtomicBool::new(false))
+            .unwrap();
+        assert_eq!(progress.entries, 1);
+        assert!(!progress.complete);
+        assert!(guard(state, "discovery.lock").unwrap().is_none());
+
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let original =
+                    super::super::super::repositories::directory::Directory::open(state).unwrap();
+                sent.send(workload(state, &original, || {})).unwrap();
+            });
+            let early = received.recv_timeout(Duration::from_millis(200));
+            drop(foreground);
+            assert_eq!(early, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+            assert_eq!(
+                received.recv_timeout(Duration::from_secs(5)).unwrap(),
+                Ok(true)
+            );
+        });
     }
 
     #[test]
