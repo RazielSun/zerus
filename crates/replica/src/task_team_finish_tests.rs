@@ -107,6 +107,42 @@ mod writer {
         assert_eq!(doc.queued_team_review().unwrap().0, assignment);
         doc.set_review_assignment(None, &Actor::Person, 6).unwrap();
     }
+    #[test]
+    fn linked_and_released_reviews_allow_rank_rebalancing() {
+        let root = tempfile::tempdir().unwrap();
+        let store = crate::ProjectStore::open(root.path(), "example-project").unwrap();
+        let mut doc = task();
+        let team = doc.team().unwrap();
+        doc.clear_team_silent().unwrap();
+        let assignment =
+            ReviewAssignment::new(crate::ReviewOwner::Person, "Check the result".into()).unwrap();
+        doc.set_review_assignment(Some(&assignment), &Actor::Person, 3)
+            .unwrap();
+        doc.set_team_named(team.as_ref(), "Example team", &actor("lead"), 4)
+            .unwrap();
+        let link = uuid::Uuid::new_v4().to_string();
+        doc.link_team_review(&link).unwrap();
+        for released in [false, true] {
+            if released {
+                doc.set_team_named(None, "Example team", &Actor::Person, 5)
+                    .unwrap();
+            }
+            doc.set_rank(&format!("{}1", "0".repeat(63))).unwrap();
+            store.save(&mut doc).unwrap();
+            let top = store
+                .rank_for(Stage::Todo, &crate::Position::Top, None)
+                .unwrap();
+            doc = store.ordered(Stage::Todo).unwrap().pop().unwrap();
+            assert!(top.len() <= 5 && top < doc.rank());
+            assert_eq!(doc.stored_schema(), TEAM_REVIEW_SCHEMA);
+            assert_eq!(
+                doc.team_review_link().unwrap().as_ref(),
+                (!released).then_some(&link)
+            );
+            assert_eq!(doc.queued_team_review().unwrap().0, assignment);
+        }
+    }
+
     fn sent(doc: &mut TaskDoc, submitted: bool) -> String {
         let id = uuid::Uuid::new_v4().to_string();
         let Actor::Agent(holder) = actor("holder") else {

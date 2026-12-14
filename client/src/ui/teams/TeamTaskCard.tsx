@@ -39,6 +39,11 @@ export function TeamTaskCard(props: { task: TaskView; members: readonly MemberVi
       <span class="team-task-title" title={props.task.title}>{props.task.title || tr("Task %1", props.task.node)}</span>
     </span>
     <span class="team-task-meta">
+      <Show when={props.task.kind === "stage" && orphanStage(props.task).target}>{target =>
+        <span class="team-parent-refs" data-pending-parent={target()} title={tr("Parent task #%1 pending verification", target())}>
+          <Icon name="git-fork" size={11} />#{target()} ?
+        </span>
+      }</Show>
       <Show when={props.task.deps?.length && ["pending", "waiting", "draft"].includes(props.task.state)}>
         <span class="team-parent-refs" title={tr("Depends on") + " " + props.task.deps!.map((d) => "#" + d.node).join(", ")}>
           <Icon name="git-fork" size={11} />{props.task.deps!.slice(0, 2).map((d) => "#" + d.node).join(" ")}

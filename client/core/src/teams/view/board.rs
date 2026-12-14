@@ -5,7 +5,11 @@ use super::*;
 /// The member counts of `counts.members`.
 pub(super) fn team_counts(value: &Value) -> TeamCounts {
     let members = &value["members"];
-    let nodes = &value["nodes"];
+    // Older homes, and teams without generated stages, only send nodes.
+    let nodes = value
+        .get("tasks")
+        .filter(|v| v.is_object())
+        .unwrap_or(&value["nodes"]);
     TeamCounts {
         members: MemberCounts {
             total: count(members, "total"),

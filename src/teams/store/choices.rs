@@ -56,17 +56,29 @@ pub(crate) fn by_card(db: &Connection, team: &str, card: u64) -> Result<Option<S
     .map_err(storage)
 }
 
-/// One indexed lookup for a structured owner card. A card can settle between
-/// a page read and this lookup, so never attach a different or closed choice.
 pub(crate) fn pending_card(db: &Connection, team: &str, card: &Card) -> Result<Option<View>> {
-    if card.kind != "implementation_choice" || card.state != "open" {
+    if card.state != "open" {
+        return Ok(None);
+    }
+    card_choice(db, team, card)
+}
+
+/// One indexed lookup. A card can settle between a page read and this
+/// lookup. Keep its exact state and decision, including for history rows.
+pub(crate) fn card_choice(db: &Connection, team: &str, card: &Card) -> Result<Option<View>> {
+    if card.kind != "implementation_choice" {
         return Ok(None);
     }
     Ok(by_card(db, team, card.seq)?
         .map(|row| row.view)
         .filter(|view| {
             view.consistent()
-                && matches!(view.state.as_str(), "waiting" | "manual")
+                && match (card.state.as_str(), view.state.as_str()) {
+                    ("open", "waiting" | "manual") => card.decision.is_none(),
+                    ("closed", "answered") => card.decision == view.chosen_id,
+                    ("closed", "superseded") => card.decision.as_deref() == Some("stale"),
+                    _ => false,
+                }
                 && card.node == Some(view.node)
                 && card.created_ms == view.opened_ms
                 && card

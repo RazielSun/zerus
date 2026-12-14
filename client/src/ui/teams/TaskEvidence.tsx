@@ -14,7 +14,14 @@ import "../styles/team-evidence.css";
 // again when the task or the team's revision changes; an earlier task's
 // answer never shows. A stage card shows its own facts and reads nothing.
 
+function reportMismatch(evidence: TaskEvidenceView) {
+  if (!evidence.report) return;
+  if (evidence.generation === undefined) return tr("Report attempt unconfirmed");
+  if (evidence.generation !== evidence.report.generation) return tr("Report from a previous attempt");
+}
+
 function acceptReason(evidence?: TaskEvidenceView) {
+  if (evidence && reportMismatch(evidence)) return tr("Waiting for a ready report");
   switch (evidence?.report?.outcome) {
     case "blocked": return tr("Work is blocked. Return or reassign this task.");
     case "review_required": return tr("The original task still requires review.");
@@ -140,9 +147,11 @@ export function TaskEvidence(props: { team: string; card: TaskView; revision: nu
                           <b data-evidence-report-by>{report().member ? tr("Report by %1", report().member!) : tr("Report")}</b>
                           <span class="mono dim" data-evidence-commit title={report().commit}>{report().commit.slice(0, 12)}</span>
                         </header>
-                        <Show when={report().outcome}>{status =>
-                          <span data-report-outcome={status()}>{status() === "ready" ? tr("Ready") : acceptReason(evidence())}</span>
-                        }</Show>
+                        <Show when={!reportMismatch(evidence())} fallback={<span class="dim" data-report-history>{reportMismatch(evidence())}</span>}>
+                          <Show when={report().outcome}>{status =>
+                            <span data-report-outcome={status()}>{status() === "ready" ? tr("Ready") : acceptReason(evidence())}</span>
+                          }</Show>
+                        </Show>
                         <pre class="team-drawer-text" data-evidence-report>{report().text}</pre>
                         <Show when={report().text_truncated}><p class="dim" data-evidence-cut>{tr("Only the beginning of this text is shown.")}</p></Show>
                         <For each={report().notes}>{(note) => <p class="dim">{waitingNote(note)}</p>}</For>

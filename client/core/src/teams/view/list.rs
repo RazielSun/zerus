@@ -47,8 +47,14 @@ pub(in crate::teams) fn card_item(row: &Value) -> Option<WaitingItem> {
         .and_then(|v| serde_json::from_value::<zerus_team_plan::choice::View>(v.clone()).ok())
         .filter(|c| {
             row["kind"] == "implementation_choice"
-                && row["state"] == "open"
-                && matches!(c.state.as_str(), "waiting" | "manual")
+                && match (row["state"].as_str(), c.state.as_str()) {
+                    (Some("open"), "waiting" | "manual") => row["decision"].is_null(),
+                    (Some("closed"), "answered") => {
+                        row["decision"].as_str() == c.chosen_id.as_deref()
+                    }
+                    (Some("closed"), "superseded") => row["decision"] == "stale",
+                    _ => false,
+                }
                 && c.consistent()
                 && c.card == card
                 && row["node"] == c.node

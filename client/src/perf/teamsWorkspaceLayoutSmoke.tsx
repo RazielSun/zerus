@@ -146,11 +146,15 @@ async function run() {
     const refuse = bridge.invoke;
     bridge.invoke = async (cmd, args) => {
       if (cmd !== "teams_task_evidence" || args.team !== expected.bar.id || args.node !== 1) return refuse(cmd, args);
-      return { team: args.team, node: args.node, revision: expected.revision, stages: [], more_stages: false,
+      return { team: args.team, node: args.node, revision: view().revision, generation: 2, stages: [], more_stages: false,
         report: { outcome: "ready", attempt: "00000000-0000-4000-8000-000000000022", text: "Synthetic result",
-          commit: "a".repeat(40), generation: 1, member: "m1", notes: [], text_truncated: false } };
+          commit: "a".repeat(40), generation: view().revision === expected.revision ? 1 : 2, member: "m1", notes: [], text_truncated: false } };
     };
-    try { pick<HTMLButtonElement>("[data-evidence-retry]").click(); await pause(); }
+    try {
+      pick<HTMLButtonElement>("[data-evidence-retry]").click(); await pause();
+      check("a previous ready report stays readable but blocks acceptance", accept().disabled && !!host.querySelector("[data-report-history]") && !!host.querySelector("[data-evidence-report]"));
+      setView({ ...expected, revision: expected.revision + 1 }); await pause();
+    }
     finally { bridge.invoke = refuse; }
     check("fresh matching evidence allows acceptance", !accept().disabled);
     accept().click();

@@ -132,6 +132,19 @@ describe("contradictory stage facts (finding 17)", () => {
 });
 
 describe("an orphan stage (finding 15)", () => {
+  it("keeps the unverified parent visible on a stage-only page and reachable from the inspector", () => {
+    const orphan: TaskView = { ...base, node: 7, kind: "stage", state: "in_progress",
+      stages: [{ node: 7, index: 0, role: "quality", kind: "review", target: 999, state: "in_progress", assignee: "m3", implementer: "m1" }] };
+    const view: TeamView = { ...teamView, groups: [{ state: "in_progress", cards: [orphan] }] };
+    const element = host();
+    dispose = render(() => createComponent(TeamWorkspace, { view, busy: false, failure: null,
+      onAction() {}, onPage() {}, onAddTask() {} }), element);
+    const card = element.querySelector<HTMLButtonElement>('.team-task-card[data-node="7"]')!;
+    expect(card.querySelector("[data-pending-parent]")?.textContent).toContain("#999");
+    card.click();
+    expect(element.querySelector("[data-task-dependencies] .team-related")?.textContent).toContain("#999");
+  });
+
   it("keeps the kind, target and round the core sent for it", () => {
     const orphan: TaskView = { ...base, node: 7, kind: "stage", state: "in_progress", role: "quality", assignee: "m3", implementer: "m1", rounds: 3,
       stages: [{ node: 7, index: 0, role: "quality", kind: "review", target: 999, round: 2, state: "in_progress", assignee: "m3", implementer: "m1" }] };

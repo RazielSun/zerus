@@ -197,7 +197,7 @@ fn owner_card(
 ) -> Result<Value, Problem> {
     let mut row = serde_json::to_value(card).map_err(storage)?;
     if let Some(db) = store.db.as_ref() {
-        if let Some(choice) = crate::teams::store::choices::pending_card(db, team, card)? {
+        if let Some(choice) = crate::teams::store::choices::card_choice(db, team, card)? {
             row["choice"] = json!(choice);
         }
     }
@@ -472,6 +472,10 @@ fn counts(store: &Store, team: &str) -> Result<Value, Problem> {
     let Some(db) = store.db.as_ref() else {
         return Ok(empty_counts());
     };
+    // Stage completion can move a node between state buckets. Take all
+    // counters from one snapshot so subtraction never crosses revisions.
+    let tx = db.unchecked_transaction().map_err(storage)?;
+    let db = &tx;
     let member_counts = by_state(
         db,
         "SELECT state,count(*) FROM members WHERE team=?1 GROUP BY state",
@@ -516,10 +520,25 @@ fn counts(store: &Store, team: &str) -> Result<Value, Problem> {
         "inbox": {"open": inbox},
         "cards": {"open": cards},
     });
+    // A generated check is a node for scheduling but not another
+    // deliverable. Leave the legacy counts untouched for CLI consumers.
+    let stages = by_state(
+        db,
+        "SELECT n.node_state,count(*) FROM stage_tasks s JOIN nodes n ON n.team=s.team AND n.id=s.node WHERE s.team=?1 GROUP BY n.node_state",
+        team,
+    )?;
+    if !stages.is_empty() {
+        let mut tasks = value["nodes"].clone();
+        for (state, n) in stages {
+            tasks[&state] = json!(count(&node_counts, &state).saturating_sub(n));
+        }
+        value["tasks"] = tasks;
+    }
     let notices = crate::teams::store::person_contact::unread(db, team)?;
     if notices > 0 {
         value["cards"]["lead_notices"] = json!(notices);
     }
+    tx.commit().map_err(storage)?;
     Ok(value)
 }
 
@@ -622,6 +641,7 @@ pub(super) fn evidence(
         "actor": actor::view(&identity.actor),
         "team": team,
         "revision": evidence.revision,
+        "generation": evidence.generation,
         "node": node,
         "report": evidence.report.map(|report| json!({
             "generation": report.generation,

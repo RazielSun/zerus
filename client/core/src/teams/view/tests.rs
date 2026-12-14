@@ -22,6 +22,19 @@ fn fixture(name: &str) -> Value {
 
 const TEAM: &str = "00000000-0000-4000-8000-00000000beef";
 
+#[test]
+fn team_progress_counts_the_reported_parent_once_during_review() {
+    let status: Value = serde_json::from_str(include_str!(
+        "../../../../../crates/team-plan/fixtures/cli-status.json"
+    ))
+    .unwrap();
+    let mut counts = status["counts"].clone();
+    assert_eq!(board::team_counts(&counts).nodes.reported, 1);
+    assert_eq!(board::team_counts(&counts).nodes.in_progress, 0);
+    counts.as_object_mut().unwrap().remove("tasks");
+    assert_eq!(board::team_counts(&counts).nodes.in_progress, 1);
+}
+
 fn group<'a>(view: &'a TeamView, state: &str) -> &'a BoardGroup {
     view.groups
         .iter()

@@ -6079,8 +6079,12 @@ the normal technical review route after the agent's report.
 The shared **In review** stage contains results awaiting a decision.
 Choose **In review** on the desktop board to filter by outcome or reviewer. Counts cover the whole selected project, or the current session and
 search when those filters are on. Use **In review** for the combined queue.
-An explicit personal or technical reviewer prevents transfer to a team.
-A review assignment arriving later also prevents team completion.
+An explicit personal or technical reviewer blocks ordinary transfer to a
+team. For an eligible queued task, the verified lead can instead
+[retain the original review](team-task-contract.md) with
+`hgs task target REF team TEAM --retain-review REV` and, for technical
+review, `--team-reviewer MEMBER`. A later review assignment still blocks
+team completion.
 Older entries without
 an assignment and cancelled, conflicting or unconfirmed results remain in
 coordinator triage.
@@ -6993,7 +6997,7 @@ hgs team settings|pause|resume|stop|archive|decide < request.json
 hgs team admit|route|accept|return|reassign|hold|release|cancel|reply < request.json
 hgs team pause-member|resume-member|stop-member|archive-member < request.json
 hgs team add-member|swap-member|rename-team|set-goal < request.json
-hgs team ask|ask-owner|ask-routine|verdict < request.json
+hgs team ask|ask-owner|ask-routine|review-verdict|verdict < request.json
 hgs team record-land|land-verdict < request.json
 ```
 
@@ -7152,6 +7156,7 @@ its operation: `op`, `actor` and any other foreign field are refused.
 | `ask` | | | the attempt's holder | `node`, `generation`, `text` |
 | `ask-owner` | | yes | | `node`, `generation`, `attempt`, `question` |
 | `ask-routine` | | | current non-lead task holder | `node`, `generation`, `attempt`, `recommended` |
+| `review-verdict` | | | the pinned technical reviewer | `node`, `generation`, `attempt`, `commit`, `digest`, `pass`, `findings` |
 | `verdict` | | | the stage's holder | `node`, `generation`, `pass`, `text` |
 | `record-land` | | | original qualified Land holder | `qualification` |
 | `land-verdict` | | | original receipt's Land holder | `node`, `generation`, `receipt_id`, `text` |

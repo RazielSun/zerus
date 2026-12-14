@@ -59,7 +59,7 @@ it("shows a stage's own worker apart from the task's implementer", () => {
 
 it("a selected card shows its facts and decisions, sending by node", async () => {
   const evidence = vi.spyOn(await import("../../store/teamEvidence"), "readTaskEvidence")
-    .mockImplementation(async (team, node) => ({ team, node, revision: teamView.revision, stages: [], more_stages: false,
+    .mockImplementation(async (team, node) => ({ team, node, revision: teamView.revision, generation: 1, stages: [], more_stages: false,
       report: { outcome: "ready", attempt: "00000000-0000-4000-8000-000000000022", text: "Ready", commit: "a".repeat(40),
         generation: 1, member: "m1", notes: [], text_truncated: false } }));
   const { host, actions } = setup();

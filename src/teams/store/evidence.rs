@@ -55,6 +55,7 @@ pub struct StageEvidence {
 pub struct TaskEvidence {
     /// The team's revision in the same snapshot as the evidence.
     pub revision: u64,
+    pub generation: u32,
     pub active_attempt: Option<ActiveAttempt>,
     pub recent: choices::Recent,
     pub report: Option<ReportEvidence>,
@@ -275,6 +276,7 @@ impl Store {
         Ok(TaskEvidence {
             task_review,
             revision: pinned.revision,
+            generation: task.generation,
             recent,
             active_attempt,
             report,

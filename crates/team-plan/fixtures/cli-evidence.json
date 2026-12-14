@@ -5,6 +5,7 @@
     "person": "local",
     "team": "00000000-0000-4000-8000-00000000beef"
   },
+  "generation": 1,
   "more_stages": false,
   "node": 1,
   "ok": true,

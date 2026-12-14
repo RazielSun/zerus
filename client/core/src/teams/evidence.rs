@@ -19,6 +19,9 @@ pub struct TaskEvidence {
     pub team: String,
     pub node: u64,
     pub revision: u64,
+    /// The node can be on a newer generation than the latest recorded report.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_attempt: Option<ActiveAttempt>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -311,6 +314,10 @@ pub fn project(reply: &Value, team: &str, node: u64) -> Result<TaskEvidence, Tea
         team: team.to_owned(),
         node,
         revision,
+        generation: reply
+            .get("generation")
+            .map(|v| count(v, "generation"))
+            .transpose()?,
         active_attempt,
         choices,
         more_choices,

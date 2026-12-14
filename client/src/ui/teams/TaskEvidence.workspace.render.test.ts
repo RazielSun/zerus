@@ -81,6 +81,20 @@ it("shows translated evidence in the real inspector above unchanged Accept and R
   expect(actions).toHaveBeenCalledTimes(1);
 });
 
+it.each([2, undefined])("keeps historical evidence readable without accepting it for generation %s", async generation => {
+  port.mockResolvedValue({ ...product, generation });
+  const { host, actions } = setup();
+  await settle();
+  expect(host.querySelector("[data-evidence-report]")?.textContent).toBe(product.report!.text);
+  expect(host.querySelector("[data-report-history]")).not.toBeNull();
+  expect(host.querySelector("[data-report-outcome]")).toBeNull();
+  const accept = host.querySelector<HTMLButtonElement>('[data-task-action="accept"]')!;
+  expect(accept.disabled).toBe(true);
+  accept.click();
+  expect(actions).not.toHaveBeenCalled();
+  expect(host.querySelector<HTMLButtonElement>('[data-task-action="return"]')!.disabled).toBe(false);
+});
+
 function pendingRefresh() {
   let release!: (value: TaskEvidenceView) => void;
   port.mockResolvedValueOnce(product);
@@ -89,7 +103,7 @@ function pendingRefresh() {
   const refresh = () => instance.setView({ ...instance.view(), revision: instance.view().revision + 1 });
   return { ...instance, refresh, finish() { release({
     ...product,
-    revision: instance.view().revision,
+    revision: instance.view().revision, generation: 2,
     report: { ...product.report!, generation: 2, text: "New report" },
     stages: [{ ...product.stages[0], round: 2, verdict: { ...product.stages[0].verdict!, text: "New findings" } }],
   }); } };

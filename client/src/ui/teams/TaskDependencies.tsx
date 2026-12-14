@@ -2,6 +2,7 @@ import { For, Show, createEffect, createSignal, on } from "solid-js";
 import { tr } from "../../i18n";
 import { TextInput } from "../lib/TextField";
 import type { TeamCard, TeamDependency } from "../../store/teams";
+import { orphanStage } from "./pipeline-view";
 import { canSetDeps, dependencyEditCause } from "./planTasks";
 
 /** The complete edge list, including endpoints outside the graph's page. */
@@ -21,6 +22,9 @@ export function TaskDependencies(props: { cards?: TeamCard[]; onOpen?: (node: nu
     </Show>;
   };
   return <section data-task-dependencies>
+    <Show when={props.task.kind === "stage" && orphanStage(props.task).target}>{target =>
+      <p data-pending-parent={target()}>{tr("Parent task pending verification")} {related(target())}</p>
+    }</Show>
     <h4>{tr("Dependencies")}</h4>
     <Show when={dependencyEditCause(props.task, props.status)}>{(cause) => <p role="note" data-dependency-edit-cause>{cause()}</p>}</Show>
     <For each={props.task.deps ?? []}>{(dep) => <p>

@@ -4,7 +4,7 @@ import { For, Show } from "solid-js";
 import { tr } from "../../i18n";
 import type { DrawerRow } from "../../store/teamDrawers";
 import type { DrawerAction } from "./TeamReports";
-import { ChoicePrompt } from "./ChoicePrompt";
+import { ChoicePrompt, choiceStatus } from "./ChoicePrompt";
 import { PHASE_CARD_HIDE, isLeadNotice, waitingDecisions, waitingKindLabel, waitingKindSentence, waitingNote, waitingText } from "./decisions";
 import { openPhase } from "../../store/team-phases";
 import { actorLabel, itemState } from "./feed";
@@ -29,7 +29,7 @@ export function ProposalCards(props: { rows: DrawerRow[]; busy: boolean; onActio
     <For each={props.rows} fallback={<p class="dim">{tr("No cards on this page.")}</p>}>{(row) =>
       <Show when={row.card}>{(card) => <article tabIndex={-1} class="team-proposal" classList={{ "team-proposal-focus": props.focusCard === card().card }} data-proposal={card().card}>
         <header><b>{waitingKindLabel(card())}</b><span class="dim">{actorLabel(row)}</span><span class="dim">{card().decision === "acknowledged" && card().kind === "person_note_to_lead" ? tr("Acknowledged by the lead") : itemState(card().state)}</span></header>
-        <Show when={!isLeadNotice(card().kind) && card().kind !== "person_note_to_lead"}><p class="dim">{waitingKindSentence(card())}</p></Show>
+        <Show when={!isLeadNotice(card().kind) && card().kind !== "person_note_to_lead" && !(card().kind === "implementation_choice" && card().state !== "open")}><p class="dim">{waitingKindSentence(card())}</p></Show>
         <Show when={!isLeadNotice(card().kind) || card().state !== "open"} fallback={
           <button type="button" class="btn small" disabled={props.busy} data-open-lead-notice
             onClick={() => props.onAction("read_lead_notice", { card: card().card })}>
@@ -37,7 +37,16 @@ export function ProposalCards(props: { rows: DrawerRow[]; busy: boolean; onActio
           </button>
         }>
           <Show when={card().kind === "implementation_choice"} fallback={<CardText text={waitingText(card())} team={props.team} onOpenNode={props.onOpenNode} />}>
-            <ChoicePrompt item={card()} />
+            <Show when={card().state === "open"} fallback={
+              <Show when={card().choice} fallback={<p class="dim">{tr("No longer active")}</p>}>
+                {choice => <>
+                  <p class="waiting-text">{choice().prompt}</p>
+                  <p class="dim" data-choice-history>{choiceStatus(choice())}</p>
+                </>}
+              </Show>
+            }>
+              <ChoicePrompt item={card()} />
+            </Show>
           </Show>
         </Show>
         <Show when={row.text_truncated}><p class="dim">{tr("Only the beginning of this text is shown.")}</p></Show>

@@ -145,6 +145,19 @@ fn lead_cli_saved_cards_restarts_service_and_advances_through_acceptance() {
     assert_eq!(chosen["chosen_id"], "above_form");
     assert_eq!(chosen["source"], "team_policy");
     assert_eq!(chosen["settled_ms"], deadline);
+    let history = cli(&f, "team-lead", &["cards", "--team", TEAM], "");
+    let mut settled = history["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["seq"] == card)
+        .unwrap()
+        .clone();
+    settled["team"] = json!(TEAM);
+    assert_eq!(settled["state"], "closed");
+    assert_eq!(json!(waiting(&settled).choice.unwrap()), *chosen);
+    settled["decision"] = json!("tab");
+    assert!(waiting(&settled).choice.is_none());
     assert_eq!(chosen["deadline_ms"], Value::Null);
     let evidence = cli(
         &f,
@@ -221,6 +234,27 @@ fn lead_cli_saved_cards_restarts_service_and_advances_through_acceptance() {
     .unwrap();
     assert_eq!(call(&f, "team-done")["reply"]["state"], "done");
     assert_eq!(f.document().stage().unwrap(), Stage::Done);
+}
+
+#[test]
+fn verified_terminal_can_set_policy_and_choose_an_exact_option() {
+    let mut f = running();
+    let team = f.h.store.team(TEAM).unwrap().unwrap();
+    let mut settings = team.settings;
+    settings.delegations.autonomy = Some(Autonomy::NEW_TEAM);
+    let change = json!({"request_id":uuid::Uuid::new_v4().to_string(), "team":TEAM,
+        "expected_revision":team.revision, "settings":settings});
+    let (reply, exit) = crate::teams::fixture_terminal(&f.config, "settings", &change);
+    assert_eq!(exit, 0, "{reply}");
+    assert_eq!(reply["actor"]["origin"], "cli_interim");
+    let card = open(&mut f);
+    let answer = json!({"request_id":uuid::Uuid::new_v4().to_string(), "team":TEAM,
+        "expected_revision":f.h.store.team(TEAM).unwrap().unwrap().revision, "card":card, "decision":"tab"});
+    let (reply, exit) = crate::teams::fixture_terminal(&f.config, "decide", &answer);
+    assert_eq!(exit, 0, "{reply}");
+    assert_eq!(reply["actor"]["origin"], "cli_interim");
+    assert_eq!(read(&f)["chosen_id"], "tab");
+    assert_eq!(read(&f)["source"], "person");
 }
 
 #[test]

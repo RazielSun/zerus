@@ -137,6 +137,12 @@ fn t44_lead_checkout_copy_requires_an_exact_person_verdict() {
         .finish_team_accepted(&Actor::Agent(f.lead.clone()), now())
         .is_err());
     let evidence = read(&f, "team-lead");
+    let answer = json!({"request_id":uuid::Uuid::new_v4().to_string(), "team":TEAM,
+        "expected_revision":evidence["revision"], "card":c, "decision":"approve"});
+    let (reply, exit) = crate::teams::fixture_terminal(&f.config, "decide", &answer);
+    assert_ne!(exit, 0, "{reply}");
+    assert_eq!(reply["error"]["code"], "not_allowed", "{reply}");
+    assert_eq!(card(&f), c);
     let v = &evidence["task_review"];
     assert_eq!(v["task"]["uuid"], f.task.uuid);
     assert_eq!(v["attempt"], f.body.id);

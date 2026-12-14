@@ -124,6 +124,19 @@ fn run_admitted(
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn fixture_terminal(config: &Config, command: &str, input: &Value) -> (Value, i32) {
+    let caller = actor::Caller::Person;
+    let proof = CliPerson::prove(&caller).unwrap();
+    run_admitted(
+        config,
+        &caller,
+        &[command.to_owned()],
+        Some(&input.to_string()),
+        Some(&proof),
+    )
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn fixture_lead_cards(
     config: &Config,
     team: &str,

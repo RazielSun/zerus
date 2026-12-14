@@ -30,7 +30,7 @@ export interface TaskReview {
   actor: { kind: string; member: string | null } | null; findings: string | null; decided_ms: number | null;
 }
 export interface TaskEvidenceView {
-  choices?: TeamChoice[]; more_choices?: boolean; task_review?: TaskReview | null;
+  generation?: number; choices?: TeamChoice[]; more_choices?: boolean; task_review?: TaskReview | null;
   team: string; node: number; revision: number; report: EvidenceReport | null; stages: EvidenceStage[]; more_stages: boolean }
 export type EvidencePort = (team: string, node: number) => Promise<TaskEvidenceView>;
 

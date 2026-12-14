@@ -46,6 +46,7 @@ the parent. The CLI and Rust client expose these fields.
 | `revision` | Team snapshot for this read |
 | `task_review` | Optional retained Tasks assignment and current generation decision, described below |
 | `choices`, `more_choices` | Up to eight recent design choices and whether earlier choices exist |
+| `generation` | Current node generation. If absent or different from the latest report, show that report for context only and disable acceptance. |
 | `report.generation`, `report.attempt` | Generation and exact attempt UUID, nullable for an old report |
 | `report.outcome` | `ready`, `blocked`, `review_required` or `unresolved` when recorded |
 | `report.member`, `text`, `notes`, `commit` | Historical implementer, bounded report, service notes and commit if available |
@@ -126,8 +127,11 @@ The desktop rejects incomplete permissions, null policies, null delays
 and unknown fields. The original request binds the policy. Native
 confirmation displays both flags, the fixed formatting delay and the
 selected design delay or manual scope. A service that cannot provide the
-required confirmation data cannot confirm a policy. A bare settings
-command returns `person_gesture_required`.
+required confirmation data cannot confirm a policy. The CLI also accepts
+settings from a verified local person terminal or a live, rechecked
+[`PersonRequest`](person-requests.md#s3-as-built-teams). Claiming a person
+origin alone gives no authority. The writer returns `person_gesture_required`
+when called without any proof.
 
 ### Lead assignments
 
@@ -330,8 +334,10 @@ becomes null.
 
 For a person choosing the first alternative, send the existing verified
 native owner-card decision with the latest team revision, original card
-ID, a fresh request ID and `decision="tab"`. The ordinary CLI cannot supply
-the native gesture. A correct answer records `chosen_id="tab"` and
+ID, a fresh request ID and `decision="tab"`. For design questions the same
+verified CLI person paths as settings may submit `hgs team decide` with
+these fields. The CLI cannot approve a retained personal Tasks review,
+which requires the separate desktop gesture. A correct answer records `chosen_id="tab"` and
 `source="person"`. Native confirmation reads the current question from
 the service and shows the selected label and exact option ID. The
 confirmation binds the card and structured choice, including the attempt
