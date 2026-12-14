@@ -5016,11 +5016,13 @@ mod tests {
             &["agy", "/example"][..],
             &["account", "inspect", "native-agy"],
             &["send", "agy/project/tag", "--json"],
-            &["--expect-machine", "host", "--client", "resume", "agy/project/tag"],
+            &["--expect-machine", "host", "--client", "desktop", "resume", "agy/project/tag"],
+            &["--expect-machine", "host", "resume", "agy/project/tag"],
             &["preview", "agy", "status"],
         ] {
             let args = words[1..].iter().map(|s| s.to_string()).collect::<Vec<_>>();
-            let markers = super::selector_markers(words[0], &args).unwrap().unwrap();
+            let markers = super::selector_markers(words[0], &args).unwrap()
+                .unwrap_or_else(|| panic!("missing negotiation for {words:?}"));
             assert!(markers.iter().any(|m| matches!(m, super::Marker::Line("agy-terminal-v1"))));
         }
         assert!(!super::needs_agy_terminal("inspect", &["agy/project/tag".into()]));

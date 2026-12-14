@@ -429,6 +429,7 @@
   "Anthropic API name %1 for this session": "Anthropic-имя %1 для этой сессии",
   "Anthropic base URL for this session": "Базовый URL Anthropic для этой сессии",
   "Antigravity": "Antigravity",
+  "Antigravity integration has been retired from Zerus.": "Интеграция Antigravity удалена из Zerus.",
   "AppleDouble cleanup can remove unreviewed files. Open this folder in Finder on %1 to review and clean it up manually, or keep it.": "При очистке AppleDouble могут быть удалены непроверенные файлы. Откройте эту папку в Finder на компьютере %1, чтобы проверить её содержимое и очистить вручную, или сохраните папку.",
   "Applies to this computer. Nothing runs until a team is created.": "Действует для этого компьютера. Ничего не запускается, пока не создана команда.",
   "Applies to this computer. Nothing runs until an Antigravity session is started.": "Применяется к этому компьютеру. Ничего не запускается, пока не начата сессия Antigravity.",
