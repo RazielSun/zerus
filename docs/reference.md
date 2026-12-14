@@ -5119,6 +5119,14 @@ is no longer in use. **Forget Git record** keeps the branch. Zerus checks
 the path again before removing the registration. A folder that reappears,
 a locked record or a session using the path prevents the operation.
 
+On macOS, a program can keep running after an update removes its executable.
+If macOS reports that the executable is missing, Zerus checks the kernel's
+memory mappings. Two bounded scans must agree on the executable files and
+show an unlinked executable at the start of the map. All reported executable
+paths still protect their worktrees, as do working directories and open files.
+If the scans disagree or a path cannot be verified, cleanup remains blocked.
+A missing executable never counts as a permission denial.
+
 The original native **Terminate** with **Remove working folder** also ignores
 actual permission-denied cwd or open-file reads after that exact termination
 succeeds, for its verified generated checkout and unchanged launch ownership.
