@@ -289,7 +289,7 @@ enum CatalogValue {
     },
     Finish {
         through: Option<Revision>,
-        keys: Option<BTreeSet<String>>,
+        keys: Option<BTreeMap<String, Option<Revision>>>,
         done: oneshot::Sender<()>,
     },
 }
@@ -379,7 +379,7 @@ impl CatalogDelivery {
                 }
                 let computer = ComputerId(self.computer);
                 if let (Some(keys), Some(_)) = (keys, through) {
-                    pump.service_catalog_finish(&computer, &keys);
+                    pump.service_catalog_finish(&computer, |key| keys.contains_key(key));
                 }
                 if computer.is_local() && through.is_some() {
                     pump.local_catalog_current();
