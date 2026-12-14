@@ -60,6 +60,12 @@ jobs:
   verify:
     needs: version
     cache-mode: read
+    # Close the race between source observation and a new candidate. Keep
+    # every admitted release gate, even when three callers arrive together.
+    concurrency:
+      group: verify-source-${{ github.sha }}
+      cancel-in-progress: false
+      queue: max
     uses: ./.github/workflows/checks.yml
     with:
       ref: ${{ github.sha }}

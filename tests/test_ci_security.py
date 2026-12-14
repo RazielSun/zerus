@@ -19,6 +19,8 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+FULL_COMPONENTS = dict.fromkeys(('RUN_QUICK', 'RUN_CLIENT_CORE', 'RUN_CLIENT_FRONTEND',
+                                 'RUN_RELAY', 'RUN_CONNECTOR', 'RUN_ANDROID'), 'true')
 
 
 def job(text, name):
@@ -394,7 +396,7 @@ class WorkflowSecurityTests(unittest.TestCase):
         source = job(checks, 'source')
         for platform in ('windows', 'ios'):
             self.assertIn(f"RUN_{platform.upper()}: ${{{{ inputs.run_{platform} }}}}", source)
-            self.assertIn(f"run_{platform}: ${{{{ steps.revision.outputs.run_{platform} }}}}", source)
+            self.assertIn(f"run_{platform}: ${{{{ inputs.run_{platform} && 'true' || steps.revision.outputs.run_{platform} }}}}", source)
             self.assertRegex(self.ci, rf"(?m)^      run_{platform}:\n        description: .+\n        type: boolean\n        default: true$")
         for name in ('nightly.yml', 'release.yml'):
             workflow = (ROOT / '.github/workflows' / name).read_text()
@@ -441,7 +443,7 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertIn("cargo +1.100.1 clippy --locked --all-targets -- -D warnings", unit)
         self.assertNotRegex(unit, r"(?m)^\s*cargo clippy")
         self.assertNotIn('cargo test --locked', windows)
-        self.assertIn("'windows-tests': json.loads(os.environ['RUN_WINDOWS'])", job((ROOT / '.github/workflows/checks.yml').read_text(), 'gate'))
+        self.assertIn("'windows-tests': selected_suite('RUN_WINDOWS')", job((ROOT / '.github/workflows/checks.yml').read_text(), 'gate'))
         self.assertIn("rustup toolchain install 1.100.1 --profile minimal --component clippy", windows)
         # The runner's stdin is a synchronous pipe that Windows OpenSSH never exits on.
         legacy = "swarm::fence::tests::legacy_writes::"
@@ -467,15 +469,14 @@ class WorkflowSecurityTests(unittest.TestCase):
                      "check-windows-portable.py artifacts/zerus-windows-x86_64.zip --run"):
             self.assertIn(line, windows)
 
-    def test_android_check_runs_in_every_call_without_credentials(self):
+    def test_selected_android_check_runs_without_credentials(self):
         checks = (ROOT / ".github/workflows/checks.yml").read_text()
         android = job(checks, "android")
         self.assertEqual(field(android, "name"), "Android unit tests and lint")
         self.assertEqual(field(android, "runs-on"), "ubuntu-24.04")
         self.assertRegex(field(android, "timeout-minutes"), r"^\d+$")
-        # PR, main, nightly and release verification calls all run it, and the gate requires it.
-        self.assertNotRegex(android, r"(?m)^    if:")
-        self.assertIn("'android': True,", job(checks, "gate"))
+        self.assertEqual(field(android, "if"), "needs.source.outputs.run_android == 'true'")
+        self.assertIn("'android': selected_suite('RUN_ANDROID'),", job(checks, "gate"))
         # No signer, Firebase project, protected environment or broader token.
         # continue-on-error would report a failed check to the gate as success.
         self.assertRegex(checks, r"(?m)^permissions:\n  contents: read\n\njobs:\n")
@@ -571,16 +572,16 @@ class WorkflowSecurityTests(unittest.TestCase):
 
     def test_checks_gate_requires_exactly_the_selected_suites(self):
         gate = job((ROOT / ".github/workflows/checks.yml").read_text(), "gate")
-        self.assertIn("needs: [source, quick, client-core, client-frontend, relay, connector, connector-macos, ios, android, client-native-linux, client-native-macos-core, client-native-macos-tauri, client-native-windows, cli, "
+        self.assertIn("needs: [source, fast, quick, client-core, client-frontend, relay, connector, connector-macos, ios, android, client-native-linux, client-native-macos-core, client-native-macos-tauri, client-native-windows, cli, "
                       "cli-macos-debug, cli-macos-core, cli-macos-native, cli-macos, clippy-macos, arch-package, windows-tests, windows-encrypted-runtime, windows-desktop, windows-host]", gate)
-        self.assertIn("RUN_WINDOWS: ${{ needs.source.outputs.run_windows == 'true' }}", gate)
+        self.assertIn("RUN_WINDOWS: ${{ needs.source.outputs.run_windows }}", gate)
         script = re.search(r"(?s)python3 - <<'PY'\n(.*?)\n          PY", gate)[1]
         code = compile(textwrap.dedent(script), "workflow-checks-gate", "exec")
-        base = {"source": "success", "quick": "success", "client-core": "success", "client-frontend": "success", "relay": "success", "connector": "success",
+        base = {"source": "success", "fast": "success", "quick": "success", "client-core": "success", "client-frontend": "success", "relay": "success", "connector": "success",
                 "android": "success", "client-native-linux": "success", "client-native-macos-core": "success",
                 "client-native-macos-tauri": "success", "cli": "success", "cli-macos-debug": "success", "cli-macos-core": "success",
-                "cli-macos-native": "success", "cli-macos": "success", "clippy-macos": "success", "arch": "success", "arch-package": "success",
-                "mac-desktop": "success", "connector-macos": "success", "ios": "success"}
+                "cli-macos-native": "success", "cli-macos": "success", "clippy-macos": "success", "arch-package": "success",
+                "connector-macos": "success", "ios": "success"}
         # All Windows jobs are selected together, and each must pass on its own.
         windows = ("client-native-windows", "windows-tests", "windows-encrypted-runtime", "windows-desktop", "windows-host")
         for name in windows:
@@ -590,7 +591,7 @@ class WorkflowSecurityTests(unittest.TestCase):
                 other = "success" if selected == "true" else "skipped"
                 results = {key: {"result": value}
                            for key, value in {**base, **dict.fromkeys(windows, other), name: result}.items()}
-                environment = {"RESULTS": json.dumps(results), "RUN_LINUX": "true", "RUN_ARCH": "true",
+                environment = {**FULL_COMPONENTS, "RESULTS": json.dumps(results), "RUN_LINUX": "true", "RUN_ARCH": "true",
                                "RUN_MACOS": "true", "RUN_IOS": "true", "RUN_WINDOWS": selected}
                 with self.subTest(job=name, selected=selected, result=result), patch.dict(os.environ, environment):
                     if success:
@@ -598,10 +599,10 @@ class WorkflowSecurityTests(unittest.TestCase):
                     else:
                         with self.assertRaises(SystemExit):
                             exec(code, {})
-        # Quick checks, the connector and the Android check always run; the Arch
-        # package is selected exactly with Arch desktop.
+        # In a full matrix, every selected component must succeed.
+        # The Arch package is selected only when Arch was requested.
         base.update(dict.fromkeys(windows, "success"))
-        arch_skipped = {**base, "arch": "skipped", "arch-package": "skipped"}
+        arch_skipped = {**base, "arch-package": "skipped"}
         for results, run_arch, success in [
             ({**base, "client-frontend": "failure"}, "true", False),
             ({**base, "client-frontend": "skipped"}, "true", False),
@@ -621,7 +622,7 @@ class WorkflowSecurityTests(unittest.TestCase):
             ({**base, "arch-package": "cancelled"}, "true", False), (arch_skipped, "false", True),
             ({**arch_skipped, "arch-package": "success"}, "false", False),
         ]:
-            environment = {"RESULTS": json.dumps({name: {"result": value} for name, value in results.items()}),
+            environment = {**FULL_COMPONENTS, "RESULTS": json.dumps({name: {"result": value} for name, value in results.items()}),
                            "RUN_LINUX": "true", "RUN_ARCH": run_arch, "RUN_MACOS": "true", "RUN_IOS": "true", "RUN_WINDOWS": "true"}
             with self.subTest(results=results, run_arch=run_arch), patch.dict(os.environ, environment):
                 if success:
@@ -772,12 +773,18 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertIn("uses: actions/checkout@", steps[0])
         self.assertIn("\n        id: revision\n", steps[1])
         quick = job(checks, "quick")
-        self.assertEqual(field(quick, "name"), "Quick checks (source and Rust 1.100.1)")
+        self.assertEqual(field(quick, "name"), "Quick checks (Rust 1.100.1)")
         self.assertIn('run: bash scripts/ci/replica.sh\n', quick)
         quick += '\n' + (ROOT / 'scripts/ci/replica.sh').read_text()
+        fast = job(checks, "fast")
+        self.assertEqual(field(fast, "name"), "Fast checks")
+        self.assertEqual(field(fast, "cache-mode"), "none")
+        self.assertNotRegex(fast, r"(?m)^    if:|continue-on-error|actions/cache|run: (cargo|rustup) ")
         for line in ("run: python3 scripts/ci/check-source.py", "-p 'test_*publication.py'", "-p test_ci_security.py",
-                     "sha256sum --check --ignore-missing actionlint_1.7.12_checksums.txt",
-                     "run: cargo +1.100.1 test --locked",
+                     "test_ci_profiles.Coverage", "sha256sum --check --ignore-missing actionlint_1.7.12_checksums.txt"):
+            self.assertIn(line, fast)
+            self.assertNotIn(line, quick)
+        for line in ("run: cargo +1.100.1 test --locked",
                      "cargo +1.100.1 test --locked --manifest-path crates/replica/Cargo.toml --target-dir target",
                      "cargo +1.100.1 fmt --check --manifest-path crates/replica-ffi/Cargo.toml",
                      "cargo +1.100.1 clippy --locked --manifest-path crates/replica-ffi/Cargo.toml --target-dir target --all-targets -- -D warnings",
@@ -787,7 +794,7 @@ class WorkflowSecurityTests(unittest.TestCase):
                      "cargo +1.100.1 test --locked --manifest-path crates/watch-protocol/Cargo.toml --target-dir target",
                      'run: python3 scripts/collect-licenses.py "$RUNNER_TEMP/rust-licenses"'):
             self.assertIn(line, quick)
-        for name in ("quick", "client-core", "relay", "connector", "connector-macos", "android", "client-native-linux", "client-native-macos-core",
+        for name in ("fast", "quick", "client-core", "client-frontend", "relay", "connector", "connector-macos", "android", "client-native-linux", "client-native-macos-core",
                      "client-native-macos-tauri", "client-native-windows", "cli", "cli-macos-debug", "arch-package", "windows-desktop", "windows-host"):
             with self.subTest(job=name):
                 self.assertEqual(field(job(checks, name), "needs"), "source")
@@ -874,8 +881,8 @@ class WorkflowSecurityTests(unittest.TestCase):
     def test_connector_job_runs_the_black_box_suites_against_both_connectors(self):
         connector = job((ROOT / ".github/workflows/checks.yml").read_text(), "connector")
         self.assertEqual(field(connector, "runs-on"), "ubuntu-24.04")
-        self.assertNotRegex(connector, r"(?m)^    if:")
-        self.assertIn("'connector': True,", job((ROOT / ".github/workflows/checks.yml").read_text(), "gate"))
+        self.assertEqual(field(connector, "if"), "needs.source.outputs.run_connector == 'true'")
+        self.assertIn("'connector': selected_suite('RUN_CONNECTOR'),", job((ROOT / ".github/workflows/checks.yml").read_text(), "gate"))
         for text in ("secrets", "vars.", "environment:", "permissions", "github.token", "continue-on-error"):
             with self.subTest(forbidden=text):
                 self.assertNotIn(text, connector)
@@ -943,12 +950,12 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertIn("cargo +1.100.1 test --locked --lib ", smoke)
         self.assertIn("(cd ../connector && cargo +1.100.1 build --locked --features test-hooks)", smoke)
         self.assertIn("test_bb_handoff", smoke)
-        self.assertIn("'connector-macos': json.loads(os.environ['RUN_MACOS']),", job(checks, "gate"))
+        self.assertIn("'connector-macos': selected_suite('RUN_MACOS'),", job(checks, "gate"))
         # Selected with the other macOS jobs: a failure or a skip fails the gate.
         gate = job(checks, "gate")
         script = re.search(r"(?s)python3 - <<'PY'\n(.*?)\n          PY", gate)[1]
         code = compile(textwrap.dedent(script), "workflow-checks-gate", "exec")
-        names = ("source", "quick", "client-core", "client-frontend", "relay", "connector", "connector-macos", "ios", "android", "client-native-linux", "client-native-macos-core", "client-native-macos-tauri", "client-native-windows",
+        names = ("source", "fast", "quick", "client-core", "client-frontend", "relay", "connector", "connector-macos", "ios", "android", "client-native-linux", "client-native-macos-core", "client-native-macos-tauri", "client-native-windows",
                  "cli", "cli-macos-debug", "cli-macos-core", "cli-macos-native", "cli-macos", "clippy-macos", "arch-package",
                  "windows-tests", "windows-encrypted-runtime", "windows-desktop", "windows-host")
         for run_macos, smoke_result, success in [("true", "success", True), ("true", "failure", False),
@@ -958,12 +965,11 @@ class WorkflowSecurityTests(unittest.TestCase):
             if run_macos == "false":
                 results["client-native-macos-core"] = "skipped"
                 results["client-native-macos-tauri"] = "skipped"
-                results["mac-desktop"] = "skipped"
                 results["ios"] = "skipped"
                 for name in ("cli-macos-debug", "cli-macos-core", "cli-macos-native", "cli-macos", "clippy-macos"):
                     results[name] = "skipped"
             results["connector-macos"] = smoke_result
-            environment = {"RESULTS": json.dumps({name: {"result": value} for name, value in results.items()}),
+            environment = {**FULL_COMPONENTS, "RESULTS": json.dumps({name: {"result": value} for name, value in results.items()}),
                            "RUN_LINUX": "true", "RUN_ARCH": "true", "RUN_MACOS": run_macos, "RUN_IOS": run_macos, "RUN_WINDOWS": "true"}
             with self.subTest(run_macos=run_macos, result=smoke_result), patch.dict(os.environ, environment):
                 if success:
@@ -988,11 +994,11 @@ class WorkflowSecurityTests(unittest.TestCase):
         # ZerusKit links the project task replica, built before its tests.
         self.assertLess(ios.index("bash mobile/ios/scripts/build-replica.sh"), ios.index("swift test"))
         self.assertIn("CODE_SIGNING_ALLOWED=NO", ios)
-        self.assertIn("'ios': json.loads(os.environ['RUN_IOS']),", job(checks, "gate"))
+        self.assertIn("'ios': selected_suite('RUN_IOS'),", job(checks, "gate"))
         gate = job(checks, "gate")
         script = re.search(r"(?s)python3 - <<'PY'\n(.*?)\n          PY", gate)[1]
         code = compile(textwrap.dedent(script), "workflow-checks-gate", "exec")
-        names = ("source", "quick", "client-core", "client-frontend", "relay", "connector", "connector-macos", "ios", "android", "client-native-linux", "client-native-macos-core", "client-native-macos-tauri", "client-native-windows",
+        names = ("source", "fast", "quick", "client-core", "client-frontend", "relay", "connector", "connector-macos", "ios", "android", "client-native-linux", "client-native-macos-core", "client-native-macos-tauri", "client-native-windows",
                  "cli", "cli-macos-debug", "cli-macos-core", "cli-macos-native", "cli-macos", "clippy-macos", "arch-package",
                  "windows-tests", "windows-encrypted-runtime", "windows-desktop", "windows-host")
         for run_ios, ios_result, success in [("true", "success", True), ("true", "failure", False),
@@ -1000,7 +1006,7 @@ class WorkflowSecurityTests(unittest.TestCase):
                                                ("false", "skipped", True), ("false", "success", False)]:
             results = dict.fromkeys(names, "success")
             results["ios"] = ios_result
-            environment = {"RESULTS": json.dumps({name: {"result": value} for name, value in results.items()}),
+            environment = {**FULL_COMPONENTS, "RESULTS": json.dumps({name: {"result": value} for name, value in results.items()}),
                            "RUN_LINUX": "true", "RUN_ARCH": "true", "RUN_MACOS": "true", "RUN_IOS": run_ios, "RUN_WINDOWS": "true"}
             with self.subTest(run_ios=run_ios, result=ios_result), patch.dict(os.environ, environment):
                 if success:
@@ -1400,7 +1406,7 @@ class WorkflowSecurityTests(unittest.TestCase):
                      "name: windows-host-results\n          path: artifacts/test-results\n",
                      "retention-days: ${{ github.event_name == 'schedule' && 3 || 7 }}"):
             self.assertIn(line, upload)
-        self.assertIn("'windows-host': json.loads(os.environ['RUN_WINDOWS']),", job(checks, "gate"))
+        self.assertIn("'windows-host': selected_suite('RUN_WINDOWS'),", job(checks, "gate"))
 
     def test_windows_next_build_does_not_download_qt_or_ccache(self):
         windows = job((ROOT / ".github/workflows/checks.yml").read_text(), "windows-desktop")
@@ -1413,8 +1419,8 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertIn("python client/scripts/collect-notices.py artifacts/windows-frontend-licenses </dev/null", windows)
         self.assertIn("--frontend-licenses artifacts/windows-frontend-licenses", windows)
         self.assertLess(windows.index("ensure-webview2.py"), windows.index("check-windows-portable.py"))
-        quick = job((ROOT / ".github/workflows/checks.yml").read_text(), "quick")
-        self.assertIn("python3 -m unittest test_windows_installer test_webview2_ci", quick)
+        fast = job((ROOT / ".github/workflows/checks.yml").read_text(), "fast")
+        self.assertIn("python3 -m unittest test_windows_installer test_webview2_ci", fast)
 
     def test_quick_uses_the_cli_verified_tmux_before_root_tests(self):
         quick = self.checks_steps("quick")
@@ -1424,21 +1430,29 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertEqual(len(pinned), 1, "Quick root tests require verified tmux input-mode support")
         self.assertEqual(pinned[0].strip(), cli.strip())
         self.assertIn('echo "$RUNNER_TEMP/tmux/bin" >> "$GITHUB_PATH"', pinned[0])
-        dependencies = next(step for step in quick if "sudo apt-get install" in step)
+        script = "scripts/ci/install-tmux-deps.sh"
+        dependencies = next(step for step in quick if f"run: bash {script}\n" in step)
+        cli_steps = self.checks_steps("cli")
+        cli_dependencies = next(step for step in cli_steps if f"run: bash {script} fish\n" in step)
+        self.assertLess(cli_steps.index(cli_dependencies), cli_steps.index(cli))
+        relay = self.checks_steps("relay")
+        relay_dependencies = next(step for step in relay if f"run: bash {script}\n" in step)
+        self.assertLess(relay.index(relay_dependencies), relay.index(next(step for step in relay if install in step)))
+        installer = (ROOT / script).read_text()
         for package in ("libevent-dev", "libncurses-dev", "bison", "pkg-config"):
-            self.assertIn(package, dependencies)
+            self.assertIn(package, installer)
         root_tests = next(step for step in quick if "run: cargo +1.100.1 test --locked\n" in step)
         self.assertLess(quick.index(dependencies), quick.index(pinned[0]))
         self.assertLess(quick.index(pinned[0]), quick.index(root_tests))
 
-    def test_quick_checks_scan_all_history_for_secrets_with_a_verified_gitleaks(self):
+    def test_fast_checks_scan_all_history_for_secrets_with_a_verified_gitleaks(self):
         checks = (ROOT / ".github/workflows/checks.yml").read_text()
-        quick = job(checks, "quick")
-        self.assertEqual(quick.count("gitleaks/releases/download"), 1)
+        fast = job(checks, "fast")
+        self.assertEqual(fast.count("gitleaks/releases/download"), 1)
         self.assertNotIn("gitleaks-action", checks)
         # Every branch and tag, not only the tested commit.
-        self.assertIn("          ref: ${{ needs.source.outputs.commit }}\n          fetch-depth: 0\n", quick)
-        scan = next(step for step in self.checks_steps("quick") if "gitleaks/releases/download" in step)
+        self.assertIn("          ref: ${{ needs.source.outputs.commit }}\n          fetch-depth: 0\n", fast)
+        scan = next(step for step in self.checks_steps("fast") if "gitleaks/releases/download" in step)
         version = re.search(r"\n          curl -fsSLO https://github\.com/gitleaks/gitleaks/releases/download/"
                             r"v(\d+\.\d+\.\d+)/gitleaks_\1_linux_x64\.tar\.gz\n", scan)[1]
         archive = re.escape(f"gitleaks_{version}_linux_x64.tar.gz")
@@ -1529,7 +1543,8 @@ class WorkflowSecurityTests(unittest.TestCase):
     def test_dev_candidates_require_arch_mac_android_builds(self):
         automatic = job(self.ci, 'automatic')
         for name in ('linux', 'arch', 'macos'):
-            self.assertIn("run_" + name + ": ${{ github.event_name == 'push' || github.event_name == 'pull_request' || inputs.run_" + name + " }}", automatic)
+            self.assertIn("run_" + name + ": ${{ github.event_name != 'push' || github.event.repository.private != false }}", automatic)
+        self.assertIn("fast_only: ${{ github.event_name == 'push' && github.event.repository.private == false }}", automatic)
         self.assertIn('      run_windows: false\n      run_ios: false', automatic)
         checks = job(self.qualification, 'checks')
         self.assertEqual(field(checks, 'uses'), './.github/workflows/dev-arch.yml')
@@ -1598,7 +1613,7 @@ class WorkflowSecurityTests(unittest.TestCase):
         checks = (ROOT / ".github/workflows/checks.yml").read_text()
         suites = job(checks, "gate")
         self.assertIn("android", field(suites, "needs").strip("[]").split(", "))
-        self.assertIn("'android': True,", suites)
+        self.assertIn("'android': selected_suite('RUN_ANDROID'),", suites)
         self.assertIn("testDebugUnitTest lintRelease checkReplicaPackaging -PzerusFirebase=true", job(checks, "android"))
 
     def test_cache_trim_is_main_only_housekeeping_without_checked_out_code(self):
@@ -2266,6 +2281,11 @@ class PullRequestRunCancellationTests(unittest.TestCase):
 
     def test_teams_native_workflow_has_no_cache_identical_paths_and_a_public_guard(self):
         text = (self.WORKFLOWS / "teams-native.yml").read_text()
+        group, cancel = self.concurrency(text)
+        for run_id in (1, 2):
+            push = self.event("push", run_id=run_id)
+            self.assertEqual(rendered(group, push), "teams-native-main")
+            self.assertIs(rendered(cancel, push), False)
         # A standalone workflow that uses no cache says so, directly after its permissions.
         self.assertRegex(text, r"(?m)^permissions:\n  contents: read\ncache-mode: none$")
         self.assertNotRegex(text, r"actions/cache[@/]")

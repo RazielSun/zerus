@@ -45,6 +45,12 @@ jobs:
     needs: version
     if: github.event_name == 'schedule' && github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event.repository.private == false
     cache-mode: write
+    # Close the race between source observation and a new candidate. Keep
+    # every admitted release gate, even when three callers arrive together.
+    concurrency:
+      group: verify-source-${{ github.sha }}
+      cancel-in-progress: false
+      queue: max
     uses: ./.github/workflows/checks.yml
     with:
       ref: ${{ github.sha }}
@@ -59,6 +65,12 @@ jobs:
     needs: version
     if: github.event_name == 'workflow_dispatch' && github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event.repository.private == false
     cache-mode: read
+    # Close the race between source observation and a new candidate. Keep
+    # every admitted release gate, even when three callers arrive together.
+    concurrency:
+      group: verify-source-${{ github.sha }}
+      cancel-in-progress: false
+      queue: max
     uses: ./.github/workflows/checks.yml
     with:
       ref: ${{ github.sha }}

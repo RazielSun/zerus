@@ -13,20 +13,36 @@ to GitHub/AUR, dispatch hosted CI, or install anything on a client.
 
 ## Stable Android candidate
 
-The manual `android-release.yml` workflow creates a candidate only, using the
+The manual `android-release.yml` workflow creates a candidate using the
 existing release-environment Android signer and private Firebase configuration.
-It neither publishes a release nor updates a catalog. Select upstream `main` and
-provide the exact selected SHA, committed stable version and `VERSION_CODE`, a
-full Nightly/Release candidate (or historical full main CI) run for that SHA,
-and the reviewed existing signing-certificate SHA-256. Dispatch both workflows
-while main still points to the selected commit. A read-only job outside the
-release environment waits up to three hours for the selected run and verifies
-its full suite inventory. Failure, timeout or a different commit prevents the
-signing job from starting. That job independently repeats the complete check
-on a fresh runner within the original candidate deadline. Ordinary
-PR/manual CI cannot authorize signing. Every named platform suite and its
-aggregate gate must succeed in the selected attempt; a reduced Dev main gate or
-an absent earlier-attempt gate cannot qualify Stable.
+Publication and catalog changes remain separate owner actions.
+
+1. Select the reviewed commit on upstream `main`. Run full Nightly or Release
+   qualification for that commit, or locate an existing full qualification
+   for it. A historical full main CI push also qualifies. PR runs, ordinary
+   manual CI and reduced Dev checks cannot authorize signing.
+2. After qualification succeeds, confirm the exact source and latest successful
+   full attempt. For example, run
+   `gh run view RUN_ID --repo ufna/zerus --json databaseId,attempt,headSha,headBranch,status,conclusion`.
+   Check that `headBranch` is `main`, `status` is `completed` and `conclusion`
+   is `success`. Every required suite and its aggregate must have succeeded
+   in that same attempt. Rerunning only failed jobs is insufficient.
+3. After the distribution review below, open **Stable Android candidate** and
+   select **Run workflow** on `main`. Enter `headSha` as `source_commit`,
+   `databaseId` as `ci_run_id`, `attempt` as `ci_run_attempt`, the selected
+   source's committed stable version and `VERSION_CODE`, and the reviewed
+   existing signing certificate SHA-256. A pending run or changed attempt
+   fails immediately. After a rerun, review its result and dispatch again.
+
+Main can advance before dispatch. Both jobs run the controls from the trusted
+main dispatch commit and verify the selected commit on its first-parent
+history. They read the version, code and gate layout from that exact source.
+Current full qualification requires both Fast checks and Rust Quick checks.
+A historical combined gate applies only to a source that defined it.
+A read-only check precedes the request for the `release` environment. A fresh
+runner repeats the complete check before signing and builds from an archive
+of the qualified SHA. Candidate provenance records the source, workflow
+commit, qualification run and attempt.
 
 Before dispatch, pause and drain Dev publication and check every public channel
 and distributed private preview code. The workflow checks committed identity;
