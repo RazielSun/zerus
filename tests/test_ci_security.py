@@ -444,7 +444,9 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertIn("'windows-tests': json.loads(os.environ['RUN_WINDOWS'])", job((ROOT / '.github/workflows/checks.yml').read_text(), 'gate'))
         self.assertIn("rustup toolchain install 1.100.1 --profile minimal --component clippy", windows)
         # The runner's stdin is a synchronous pipe that Windows OpenSSH never exits on.
-        for line in ("cargo test --locked -- --skip desktop::notifications::windows::native::tests </dev/null",
+        legacy = "swarm::fence::tests::legacy_writes::"
+        for line in (f"cargo test --locked -- --skip desktop::notifications::windows::native::tests --skip {legacy} </dev/null",
+                     f"cargo test --locked --bin hgs {legacy} -- --test-threads=1 </dev/null",
                      "test_windows_client.py -v </dev/null",
                      "test_windows_lifecycle test_windows_hooks test_backend_contract </dev/null",
                      "test_windows_mobile_gateway.py -v </dev/null",
@@ -455,7 +457,8 @@ class WorkflowSecurityTests(unittest.TestCase):
         # crash cannot drop the other ~4,700 results. The skip and the separate
         # step stay paired: removing one without the other fails this guard.
         self.assertIn("cargo test --locked --bin hgs desktop::notifications::windows::native::tests -- --nocapture </dev/null", unit)
-        self.assertIn("!cancelled() && steps.root-tests.conclusion != 'skipped'", unit)
+        self.assertEqual(unit.count("!cancelled() && steps.root-tests.conclusion != 'skipped'"), 2)
+        self.assertIn(f"grep -Fq 'test {legacy}g1_remaining_preparation_review::g1_source_late_prepares_keep_background_adoption_available '", unit)
         self.assertIn('status=("${PIPESTATUS[@]}")', unit)
         self.assertIn("NOTIFICATION_TESTS exit_code=$code tee_exit=$tee_code last_reported=", unit)
         self.assertIn("desktop::notifications::windows::native::tests", unit)
