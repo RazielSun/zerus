@@ -94,6 +94,12 @@ pub const SHORTCUTS: &str = "shortcuts/";
 /// from it: the opt-in stays explicit (zerus-5wmh.54).
 pub const QT_AUTOMATIC_APPROVALS: &str = "automaticApprovals/qtEnabledAtSwitch";
 
+const PAGE_WIDTH: Kind = Kind::Whole {
+    default: 1200,
+    min: 720,
+    max: 2400,
+};
+
 /// Every local setting the client has. Sources are in the plan's table.
 pub const KEYS: &[Key] = &[
     // Dangerous Next opt-in: never seed Qt's enabled value or transient error.
@@ -294,17 +300,12 @@ pub const KEYS: &[Key] = &[
     // Automatic approvals: Qt's choice, for the notice only.
     key(QT_AUTOMATIC_APPROVALS, Kind::Flag(false)),
     // The client's own: the skin for each appearance (the theme picks one)
-    // and the Overview column (design round 7).
+    // and the independently sized Overview and Analytics columns.
     client("client/darkSkin", Kind::Text("zerus-dark")),
     client("client/lightSkin", Kind::Text("zerus-light")),
-    client(
-        "client/overviewWidth",
-        Kind::Whole {
-            default: 1200,
-            min: 720,
-            max: 2400,
-        },
-    ),
+    client("client/analyticsWidth", PAGE_WIDTH),
+    client("client/analyticsFullWidth", Kind::Flag(false)),
+    client("client/overviewWidth", PAGE_WIDTH),
     client("client/overviewFullWidth", Kind::Flag(false)),
     client("client/overviewSubSessions", Kind::Flag(false)),
     client("workspace/inspectorOpen", Kind::AutoFlag),

@@ -1,5 +1,6 @@
 import { For, Show, createMemo, createSignal, onCleanup, lazy, Suspense } from "solid-js";
 import { windowLayer, setWindowLayer } from "../../../store/windowLayer";
+import { columnSize, pageWidths } from "../../components/CenteredPage";
 import { Icon } from "../../lib/icons";
 import { setContentScale, toast } from "../../../store/ui";
 import { activityDetails, previewColumn, setActivityDetails } from "../../sessions/Activity";
@@ -128,6 +129,21 @@ function liveSetting(key: string, preview?: (value: number | undefined) => void)
   };
 }
 
+function PageWidth(props: { page: keyof typeof pageWidths; slider: string; full: string; hint?: string }) {
+  const keys = pageWidths[props.page];
+  const width = liveSetting(keys.width);
+  return (
+    <Row label={keys.label} wide hint={props.hint}>
+      <div class="col" style={{ gap: "8px", "align-items": "stretch" }}>
+        <Slider label={props.slider} resetLabel={trNoop("Reset to 1200 px")} value={width.value()}
+          min={columnSize.min} max={columnSize.max} step={20} defaultValue={columnSize.fallback} format={(v) => `${v} px`}
+          disabled={flag(keys.full)} onInput={width.input} onCommit={width.commit} onEnd={width.end} />
+        <Check label={props.full} checked={flag(keys.full)} onChange={(v) => void setSetting(keys.full, v)} />
+      </div>
+    </Row>
+  );
+}
+
 const SkinImportDialog=lazy(()=>import("./SkinImportDialog"));
 
 export function AppearanceSection() {
@@ -136,7 +152,6 @@ export function AppearanceSection() {
   const dark = createMemo(() => skinList().filter((s) => s.appearance === "dark"));
   const light = createMemo(() => skinList().filter((s) => s.appearance === "light"));
   const scale = liveSetting("workspace/contentScale", (v) => setContentScale(v ?? num("workspace/contentScale")));
-  const overview = liveSetting("client/overviewWidth");
   const activity = liveSetting("workspace/activityWidth", previewColumn);
   const appearanceHint = (a: "dark" | "light") =>
     theme() === "system" ? (systemLight() === (a === "light") ? tr("In use with your system appearance") : a === "dark" ? tr("Used when your system appearance is dark") : tr("Used when your system appearance is light"))
@@ -195,13 +210,9 @@ export function AppearanceSection() {
         <Row label={trNoop("Activity display")} hint={trNoop("Show tool activity and collapsed reasoning alongside messages.")}>
           <Check label={trNoop("Detailed output")} checked={activityDetails()} onChange={setActivityDetails} />
         </Row>
-        <Row label={trNoop("Overview width")} wide hint={trNoop("In a wide window, Overview stays centered at this width. Drag its edges to adjust it; double-click an edge to return to this width. Full-width Overview fills the whole page.")}>
-          <div class="col" style={{ gap: "8px", "align-items": "stretch" }}>
-            <Slider label={trNoop("Default Overview width")} resetLabel={trNoop("Reset to 1200 px")} value={overview.value()} min={720} max={2400} step={20} defaultValue={1200} format={(v) => `${v} px`}
-              disabled={flag("client/overviewFullWidth")} onInput={overview.input} onCommit={overview.commit} onEnd={overview.end} />
-            <Check label={trNoop("Full-width Overview")} checked={flag("client/overviewFullWidth")} onChange={(v) => void setSetting("client/overviewFullWidth", v)} />
-          </div>
-        </Row>
+        <PageWidth page="overview" slider={trNoop("Default Overview width")} full={trNoop("Full-width Overview")}
+          hint={trNoop("In a wide window, Overview stays centered at this width. Drag its edges to adjust it; double-click an edge to return to this width. Full-width Overview fills the whole page.")} />
+        <PageWidth page="analytics" slider={trNoop("Default Analytics width")} full={trNoop("Full-width Analytics")} />
         <Row label={trNoop("Window")} hint={windowLayer().hint}>
           <Check label={trNoop("Keep Zerus above other windows")} checked={windowLayer().on} disabled={!windowLayer().supported}
             onChange={(v) => void setWindowLayer(v)} />

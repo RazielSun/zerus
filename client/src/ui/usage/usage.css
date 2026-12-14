@@ -5,16 +5,6 @@
   font-variant-numeric: tabular-nums;
   color: var(--z-color-text);
 }
-.tu-page {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  overflow: auto;
-  scrollbar-gutter: stable;
-  overflow-anchor: none;
-  padding: 18px 22px 32px;
-  container-type: inline-size;
-}
 .tu-page h2,
 .tu-page h3 {
   margin: 0;
@@ -54,6 +44,10 @@
   width: 218px;
   flex: none;
   justify-content: space-between;
+}
+/* Reserve both full month names and UTC without moving the preset buttons. */
+.tu-period .tu-date:lang(ru) {
+  width: 300px;
 }
 .tu-segment {
   gap: 2px;
