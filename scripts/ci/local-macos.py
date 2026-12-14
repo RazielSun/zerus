@@ -534,7 +534,10 @@ class Runner:
             step['local_body_sha256'] = CI.digest(body.encode())
         script.write_text('set -euo pipefail\nmkdir -p artifacts/test-results\n' + body)
         log = self.output / (name + '.log')
-        private_tmp = self.temporary / ('d' if job['id'] == 'cli-macos-debug' else job['id'])
+        # Leave space for the fixture root, private state and host socket in
+        # Darwin's 104-byte sockaddr_un.sun_path.
+        short = {'cli-macos-debug': 'd', 'cli-macos-core': 'c', 'cli-macos-native': 'n'}
+        private_tmp = self.temporary / short.get(job['id'], job['id'])
         private_tmp.mkdir(mode=0o700, exist_ok=True)
         run_temp = home / 'runner-temp'
         run_temp.mkdir(exist_ok=True)
