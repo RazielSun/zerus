@@ -1,6 +1,6 @@
 //! Explicit remote file downloads. SFTP preserves path bytes; local publication
 //! is atomic and never exposes a partial transfer as the requested file.
-mod preview;
+mod sftp;
 use crate::{
     cli::{Error, Result},
     config::Config,
@@ -11,11 +11,13 @@ use std::{
     fs,
     io::{self, Read},
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::mpsc,
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
+#[cfg(not(windows))]
+use std::{process::Command, time::Instant};
 
 pub fn dispatch(config: &Config, host: &str, args: &[String], dry: bool) -> Result<i32> {
     if dry {
@@ -73,15 +75,20 @@ pub fn dispatch(config: &Config, host: &str, args: &[String], dry: bool) -> Resu
         .unwrap_or(Path::new("."));
     let temporary = tempfile::NamedTempFile::new_in(parent)
         .map_err(|e| Error::new(1, format!("Cannot prepare the local download: {e}")))?;
-    let temporary = if let Some(limit) = preview_limit {
-        preview::transfer(config, host, path, limit, temporary.as_file().try_clone()?)?;
+    #[cfg(windows)]
+    let temporary = windows_transfer(temporary, |file| {
+        sftp::transfer(config, host, path, preview_limit, file)
+    })?;
+    #[cfg(not(windows))]
+    let temporary = if preview_limit.is_some() {
+        sftp::transfer(config, host, path, preview_limit, temporary.as_file().try_clone()?)?;
         temporary
     } else {
         download(config, host, path, temporary)?
     };
     platform::make_private(temporary.as_file())?;
     temporary.as_file().sync_all()?;
-    let bytes = fs::metadata(temporary.path())?.len();
+    let bytes = temporary.as_file().metadata()?.len();
     platform::persist(temporary, destination)
         .map_err(|e| Error::new(1, format!("Cannot save the downloaded file: {}", e.error)))?;
     println!(
@@ -91,10 +98,10 @@ pub fn dispatch(config: &Config, host: &str, args: &[String], dry: bool) -> Resu
     Ok(0)
 }
 
+#[cfg(not(windows))]
 fn download(config: &Config, host: &str, path: &str, temporary: tempfile::NamedTempFile) -> Result<tempfile::NamedTempFile> {
     let ssh = platform::ssh_program();
-    // Keep Windows on the same OpenSSH distribution as its selected ssh.exe.
-    let sibling = Path::new(&ssh).with_file_name(if cfg!(windows) { "scp.exe" } else { "scp" });
+    let sibling = Path::new(&ssh).with_file_name("scp");
     let mut command = Command::new(if sibling.is_file() {
         sibling
     } else {
@@ -132,10 +139,7 @@ fn download(config: &Config, host: &str, path: &str, temporary: tempfile::NamedT
         .arg("--")
         .arg(format!("{host}:{}", sftp_path(path)))
         .arg(temporary.path());
-    #[cfg(not(windows))]
     transfer(command, Duration::from_secs(120))?;
-    #[cfg(windows)]
-    let temporary = windows_transfer(temporary, || transfer(command, Duration::from_secs(120)))?;
     Ok(temporary)
 }
 
@@ -151,6 +155,7 @@ fn windows_absolute(path: &str) -> bool {
     bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'/' | b'\\')
 }
 
+#[cfg(not(windows))]
 fn sftp_path(path: &str) -> String {
     let windows;
     let path = if windows_absolute(path) {
@@ -167,6 +172,7 @@ fn sftp_path(path: &str) -> String {
     literal
 }
 
+#[cfg(not(windows))]
 fn transfer(mut command: Command, timeout: Duration) -> Result<()> {
     command.stdin(Stdio::null()).stdout(Stdio::null());
     platform::own_process_group(&mut command);
@@ -247,58 +253,82 @@ mod tests {
     }
 }
 
-/// OpenSSH scp on Windows needs exclusive data access. Keep a metadata-only
-/// handle that denies deletion/rename until the original file is open again.
+/// Windows scp needs exclusive access to the data stream. A metadata-only
+/// handle lets it in, but can also let a rename through. Keep the original
+/// writer, exclude deletion with a data handle and use the SSH subsystem
+/// directly. The child never needs a local destination path.
 #[cfg(windows)]
 fn windows_transfer(
-    temporary: tempfile::NamedTempFile,
-    write: impl FnOnce() -> Result<()>,
+    mut temporary: tempfile::NamedTempFile,
+    write: impl FnOnce(fs::File) -> Result<()>,
 ) -> Result<tempfile::NamedTempFile> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
-    let (held, path) = temporary.into_parts();
-    let pin = fs::OpenOptions::new()
-        .access_mode(0)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .open(&path)?;
-    let original = platform::FileIdentity::of(&held)?;
-    let check = |file: &fs::File| -> Result<()> {
-        let id = platform::FileIdentity::of(file)?;
-        if (original.device, original.inode) != (id.device, id.inode) {
+
+    let original = platform::FileIdentity::of(temporary.as_file())?;
+    let pin = |temporary: &mut tempfile::NamedTempFile| -> Result<fs::File> {
+        let handle = platform::refuse_link(&mut fs::OpenOptions::new())
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(temporary.path())?;
+        let observed = platform::FileIdentity::of(&handle)?;
+        if (original.device, original.inode) != (observed.device, observed.inode) {
+            // The name no longer belongs to this transfer.
+            temporary.disable_cleanup(true);
             return Err(Error::new(1, "The download destination changed."));
         }
-        Ok(())
+        Ok(handle)
     };
-    check(&pin)?;
-    drop(held);
-    write()?;
-    let file = fs::OpenOptions::new().read(true).write(true).open(&path)?;
-    check(&file)?;
-    Ok(tempfile::NamedTempFile::from_parts(file, path))
+    let guard = pin(&mut temporary)?;
+    let result = write(temporary.as_file().try_clone()?);
+    // Recheck the resolved path while the original is still held, even on failure.
+    pin(&mut temporary)?;
+    result?;
+    drop(guard);
+    Ok(temporary)
 }
 
 #[cfg(all(test, windows))]
 #[test]
-fn windows_scp_can_write_exclusively_but_cannot_replace_the_file() {
-    use std::os::windows::fs::OpenOptionsExt;
+fn windows_sftp_writes_the_held_file_and_blocks_replacement_during_transfer() {
     use std::io::Write;
     for fail in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let temp = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
         let path = temp.path().to_owned();
-        let result = windows_transfer(temp, || {
+        let destination = dir.path().join("download");
+        fs::write(&destination, b"previous").unwrap();
+        let result = windows_transfer(temp, |mut out| {
             assert!(fs::rename(&path, dir.path().join("moved")).is_err());
-            let mut out = fs::OpenOptions::new().write(true).share_mode(0).open(&path)?;
+            assert!(fs::remove_file(&path).is_err());
             out.write_all(b"frame")?;
+            assert_eq!(fs::read(&path)?, b"frame");
             if fail { return Err(Error::new(1, "transfer interrupted")); }
             Ok(())
         });
+        assert_eq!(fs::read(&destination).unwrap(), b"previous");
         if fail {
-            assert!(result.is_err());
-            assert!(!path.exists());
+            assert_eq!(result.unwrap_err().message, "transfer interrupted");
         } else {
-            let saved = result.unwrap();
-            assert_eq!(fs::read(saved.path()).unwrap(), b"frame");
+            platform::persist(result.unwrap(), &destination).unwrap();
+            assert_eq!(fs::read(&destination).unwrap(), b"frame");
         }
+        assert!(!path.exists());
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_sftp_refuses_a_replaced_temporary_name_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+    let replacement = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+    let (other, path) = replacement.into_parts();
+    let name = path.to_owned();
+    drop(other);
+    fs::write(&name, b"other").unwrap();
+    let mismatched = tempfile::NamedTempFile::from_parts(original.as_file().try_clone().unwrap(), path);
+    let error = windows_transfer(mismatched, |_| panic!("unexpected write")).unwrap_err();
+    assert_eq!(error.message, "The download destination changed.");
+    assert_eq!(fs::read(&name).unwrap(), b"other");
 }

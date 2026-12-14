@@ -1,13 +1,13 @@
 //! Read a single regular file through the configured OpenSSH SFTP subsystem.
 //! The v3 subset below checks size before OPEN, again on the handle and at
-//! completion. There is no shell, directory traversal by glob or scp fallback.
-//! A peer without the required metadata needs a manual download.
+//! completion. Previews have a size limit and reject empty files. Windows
+//! manual downloads use the same literal path and the original file handle.
 use super::*;
 use std::io::Write;
 
 const BLOCK: u32 = 64 * 1024;
 const MAX_PACKET: usize = 256 * 1024;
-const INVALID: &str = "Invalid SFTP preview response.";
+const INVALID: &str = "Invalid SFTP file response.";
 const MANUAL: &str = "This file needs a manual download.";
 
 fn invalid() -> io::Error {
@@ -55,7 +55,7 @@ impl<R: Read, W: Write> Sftp<R, W> {
         Ok(payload)
     }
 
-    fn size(&mut self, kind: u8, target: &[u8], limit: u64) -> io::Result<u64> {
+    fn size(&mut self, kind: u8, target: &[u8], limit: Option<u64>) -> io::Result<u64> {
         let attrs = self.request(kind, target, 105)?; // ATTRS
         let mut attrs = attrs.as_slice();
         let flags = number(&mut attrs)?;
@@ -70,13 +70,20 @@ impl<R: Read, W: Write> Sftp<R, W> {
             let _gid = number(&mut attrs)?;
         }
         let mode = number(&mut attrs)?;
-        if mode & 0o170000 != 0o100000 || bytes == 0 || bytes > limit {
+        if mode & 0o170000 != 0o100000 {
+            return Err(io::Error::other(if limit.is_some() {
+                MANUAL
+            } else {
+                "The download source must be a regular file."
+            }));
+        }
+        if limit.is_some_and(|max| bytes == 0 || bytes > max) {
             return Err(io::Error::other(MANUAL));
         }
         Ok(bytes)
     }
 
-    fn copy(&mut self, path: &str, limit: u64, mut out: impl Write) -> io::Result<()> {
+    fn copy(&mut self, path: &str, limit: Option<u64>, mut out: impl Write) -> io::Result<()> {
         self.request(1, &[], 2)?;
         let path = if windows_absolute(path) {
             format!("/{}", path.replace('\\', "/"))
@@ -125,7 +132,7 @@ pub(super) fn transfer(
     config: &Config,
     host: &str,
     path: &str,
-    limit: u64,
+    limit: Option<u64>,
     file: fs::File,
 ) -> Result<()> {
     let mut command = platform::ssh();
@@ -156,14 +163,22 @@ pub(super) fn transfer(
         drop(stream);
         let _ = send.send(result);
     });
-    let result = receive.recv_timeout(Duration::from_secs(45));
+    let (timeout, failure) = if limit.is_some() {
+        (45, MANUAL)
+    } else {
+        (
+            120,
+            "Download interrupted or timed out. The local destination was not changed.",
+        )
+    };
+    let result = receive.recv_timeout(Duration::from_secs(timeout));
     // The subsystem is scoped to this request. All data and the CLOSE
     // acknowledgement arrive before success. Never wait for a hung SSH exit.
     if !matches!(ssh.child.try_wait(), Ok(Some(_))) {
         platform::kill_process_group(&mut ssh.child);
         let _ = ssh.child.wait();
     }
-    result.map_err(|_| Error::new(1, MANUAL))??;
+    result.map_err(|_| Error::new(1, failure))??;
     Ok(())
 }
 
@@ -206,10 +221,71 @@ mod tests {
                 output: Vec::new(),
                 id: 0,
             };
-            assert!(s.copy("/x.mp4", 4, Vec::new()).is_err());
+            assert!(s.copy("/x.mp4", Some(4), Vec::new()).is_err());
             assert_eq!(s.id, if size == 4 { 4 } else { 2 });
         }
     }
+    #[test]
+    fn manual_download_allows_empty_files_and_requires_a_complete_close() {
+        let input = [
+            packet(2, 3, &[]),
+            attrs(2, 0),
+            packet(102, 3, &string(b"x")),
+            attrs(4, 0),
+            attrs(5, 0),
+            packet(101, 6, &0u32.to_be_bytes()),
+        ]
+        .concat();
+        for (limit, complete, expected) in [
+            (Some(4), true, false),
+            (None, false, false),
+            (None, true, true),
+        ] {
+            let mut s = Sftp {
+                input: &input[..input.len() - usize::from(!complete)],
+                output: Vec::new(),
+                id: 0,
+            };
+            let mut out = Vec::new();
+            assert_eq!(s.copy("/empty", limit, &mut out).is_ok(), expected);
+            assert!(out.is_empty());
+        }
+    }
+
+    #[test]
+    fn manual_download_checks_each_block_and_final_size_with_literal_drive_paths() {
+        let first = vec![0x81; BLOCK as usize];
+        let tail = b"\n\0\xff";
+        let bytes = first.len() as u64 + tail.len() as u64;
+        for final_size in [bytes, bytes + 1] {
+            let input = [
+                packet(2, 3, &[]),
+                attrs(2, bytes),
+                packet(102, 3, &string(b"x")),
+                attrs(4, bytes),
+                packet(103, 5, &string(&first)),
+                packet(103, 6, &string(tail)),
+                attrs(7, final_size),
+                packet(101, 8, &0u32.to_be_bytes()),
+            ]
+            .concat();
+            let mut s = Sftp {
+                input: input.as_slice(),
+                output: Vec::new(),
+                id: 0,
+            };
+            let mut out = Vec::new();
+            assert_eq!(
+                s.copy(r"C:\dir\f [1]", None, &mut out).is_ok(),
+                final_size == bytes
+            );
+            let name = b"/C:/dir/f [1]";
+            assert!(s.output.windows(name.len()).any(|s| s == name));
+            assert_eq!(&out[..first.len()], first.as_slice());
+            assert_eq!(&out[first.len()..], tail);
+        }
+    }
+
     #[test]
     fn bounded_preview_is_literal_and_refuses_growth_or_excess_data() {
         for (body, final_size, success) in
@@ -231,7 +307,7 @@ mod tests {
                 id: 0,
             };
             let mut out = Vec::new();
-            assert_eq!(s.copy("~/x [a].png", 4, &mut out).is_ok(), success);
+            assert_eq!(s.copy("~/x [a].png", Some(4), &mut out).is_ok(), success);
             assert!(s.output.windows(9).any(|s| s == b"x [a].png"));
             assert!(out.len() <= 4);
             if success {
