@@ -2126,7 +2126,6 @@ mod windows {
     /// 0.162: `build_hooks_config`, `default_user_shell`). `cmd.exe` runs it
     /// only for a session without one local environment, which hgs never
     /// starts, or on a computer without PowerShell.
-
     pub(super) fn codex_entry(stable: &str) -> Result<Entry> {
         Ok(Entry {
             command_windows: Some(powershell_command(stable)?),
