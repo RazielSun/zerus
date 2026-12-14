@@ -180,4 +180,4 @@
 
 /* Mobile connection: the pinned pair and revoke commands, copyable whole. */
 .mobile-commands { display: grid; gap: 4px; }
-.mobile-commands code { overflow-wrap: break-word; user-select: all; }
+.mobile-commands code { overflow-wrap: break-word; }

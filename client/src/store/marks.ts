@@ -1,6 +1,6 @@
 import { bus } from "./notices";
 import { tr } from "../i18n";
-import { desktopService } from "./desktopService";
+import { desktopService, pendingReadNotice } from "./desktopService";
 import { batch, createSignal } from "solid-js";
 import * as bridge from "../bridge";
 import type { AttentionSnapshot, Mark } from "../bridge";
@@ -773,7 +773,12 @@ export function createMarks(port: MarksPort = bridgePort, storage: MigratedStora
     serviceReadKeys.add(identity);
     serviceReadQueue.push(async () => {
       try {
-        if (!service.ready("reads")) throw Error(tr("Background service unavailable. Retry to reconnect."));
+        if (!service.ready("reads")) {
+          // A transfer that began while this mark was queued already has a
+          // status and Retry action. Leave the reply unread for the next dwell.
+          if (pendingReadNotice(service.state())) return;
+          throw Error(tr("Background service unavailable. Retry to reconnect."));
+        }
         const committed = await port.queueReadMarks([mark]);
         if (!committed?.some(m => sameMark(m, mark))) return;
         const current = matching(s);
@@ -806,7 +811,7 @@ export function createMarks(port: MarksPort = bridgePort, storage: MigratedStora
     const s = matching(row);
     if (!s || s.replyId !== row.replyId || s.fingerprint !== row.fingerprint || s.attentionSignature !== row.attentionSignature || !sharedReadNeeded(s)) return;
     if (!s.runId || !s.conversationId) return tr("This host has no shared read state for this session.");
-    if (!service.ready("reads")) return tr("Read marks are unavailable until the background service is ready.");
+    if (!service.ready("reads")) return pendingReadNotice(service.state()) || tr("Read marks are unavailable until the background service is ready.");
   }
 
   function markRead(row: ActionRow): boolean {

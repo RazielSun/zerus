@@ -6,6 +6,15 @@
 
 @layer reset {
   *, *::before, *::after { box-sizing: border-box; }
+  /* Keep a drag across desktop controls from selecting their labels. Inherit
+     explicitly so nested spans and Markdown follow the same rule in every engine. */
+  * { -webkit-user-select: inherit; user-select: inherit; }
+  body, dialog, button:not([role="link"]), [role="button"], select {
+    -webkit-user-select: none; user-select: none;
+  }
+  input, textarea, [contenteditable]:not([contenteditable="false"]) {
+    -webkit-user-select: text; user-select: text;
+  }
   html, body { height: 100%; margin: 0; }
   button, input, select, textarea { font: inherit; color: inherit; }
   button { cursor: pointer; background: none; border: 0; padding: 0; }
@@ -249,14 +258,23 @@
   /* Tooltip (pure CSS, delayed) */
   [data-tip] { position: relative; }
   [data-tip]:hover::after {
-    content: attr(data-tip); position: absolute; z-index: 60; left: 50%; top: calc(100% + 6px); translate: -50% 0;
+    content: attr(data-tip); position: absolute; z-index: 60; left: 50%; top: calc(100% + 6px);
+    translate: var(--tip-offset, -50%) 0;
     padding: 4px 8px; border-radius: var(--z-radius-sm); white-space: nowrap; pointer-events: none;
     background: var(--z-color-raised); color: var(--z-color-text); border: 1px solid var(--z-color-border);
     font-size: var(--fs-xs); font-weight: 400; box-shadow: var(--z-shadow-popover);
     animation: fadeIn var(--z-motion-fast) 450ms both;
   }
-  [data-tip-pos="right"]:hover::after { left: calc(100% + 8px); top: 50%; translate: 0 -50%; }
-  [data-tip-pos="left"]:hover::after { left: auto; right: calc(100% + 8px); top: 50%; translate: 0 -50%; }
+  [data-tip-pos="right"]:hover::after { left: calc(100% + 8px); }
+  [data-tip-pos="left"]:hover::after { left: auto; right: calc(100% + 8px); }
+  [data-tip-pos="left"]:hover::after, [data-tip-pos="right"]:hover::after {
+    top: 50%; translate: 0 var(--tip-offset, -50%);
+  }
+  /* Half-pixel translations blur the whole tooltip in WebKit. Snap the
+     centering axis without changing the gap between the tip and its button. */
+  @supports (translate: round(nearest, -50%, 1px)) {
+    [data-tip]:hover::after { --tip-offset: round(nearest, -50%, 1px); }
+  }
 
   /* Toast */
   /* A lazily loaded view still loading, or one that failed with Retry (lazy-boundary.tsx, zerus-ycycu). */

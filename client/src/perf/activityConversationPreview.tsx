@@ -1,5 +1,6 @@
 // Real Activity and Composer components with a local synthetic conversation.
-// Use ?skin=zerus-light for light mode, ?stress for wide Markdown and ?tools for disclosure.
+// Use ?skin=zerus-light for light mode, ?stress for wide Markdown, ?working for
+// the live status and timer, and ?tools for disclosure.
 import { render } from "solid-js/web";
 import { batch, createSignal } from "solid-js";
 import { applyBatch, toSession } from "../store/catalog";
@@ -16,6 +17,7 @@ import "../ui/styles/motion.css";
 const params = new URLSearchParams(location.search);
 const cards = params.has("cards");
 const stress = params.has("stress");
+const working = params.has("working");
 const tools = params.has("tools");
 const touchTools = params.get("tools") === "touch";
 const sendTransition = params.has("send-transition");
@@ -23,6 +25,7 @@ const attachments = params.has("attachments");
 let projections = 0;
 const row: ViewRow = {
   name: "claude/example/release-review", agent: "claude", state: "running", status: "ready", caption: "Ready",
+  ...(working ? { status: "working", caption: "Working", turn_started: Math.floor(Date.now() / 1000) - 65 } : {}),
   run_id: "preview-run", conversation_id: "preview-conversation", cwd: "/example/release-review",
 };
 const key = "run:preview-run";
@@ -138,6 +141,24 @@ async function run() {
   const users = [...scroller.querySelectorAll(".act-msg.k-user")];
   const user = users[0], agent = root.querySelector(".act-msg.k-agent")!;
   const failures: string[] = [];
+  // Synthetic pointer events cannot start a native selection. Check the actual
+  // text nodes' parents, including controls embedded in a message.
+  const checkSelection = (selector: string, expected: "none" | "text") => {
+    const node = root.querySelector(selector);
+    const style = node && getComputedStyle(node);
+    if (!style || (style.userSelect || style.getPropertyValue("-webkit-user-select")) !== expected)
+      failures.push(`Expected user-select: ${expected} on ${selector}`);
+  };
+  for (const selector of [".preview-tabs strong", ".act-message-head b", ".act-time", ".act-copy",
+    ".cmp-live-label", ".cmp-attachments", ".cmp-queue b", ".rec-label", ".cmp-send span"])
+    checkSelection(selector, "none");
+  for (const selector of [".k-user .act-body p", ".k-agent .act-body b", ".cmp-editor"])
+    checkSelection(selector, "text");
+  if (working) {
+    checkSelection(".cmp-working-flower", "none");
+    checkSelection(".cmp-elapsed", "none");
+  }
+  if (stress) checkSelection(".act-body .act-code", "text");
   const near = (a: number, b: number) => Math.abs(a - b) <= 1;
   const paintFrame = () => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
   const timeRight = column.right - 12;
@@ -421,6 +442,8 @@ async function run() {
     if (header.getAttribute("aria-expanded") !== "true" || !output || output.top < after.bottom || Math.abs(after.top - before.top) > 1 || following())
       failures.push(`Tools did not expand below a stable heading (${before.top} → ${after.top})`);
     if (otherTimes().some(el => !timeFollowsLabel(el))) failures.push("Expanded tools keep time beside the label");
+    checkSelection(".act-tools-head", "none");
+    checkSelection(".act-tool-detail", "text");
     header.scrollIntoView({ block: "start", behavior: "instant" });
     await sleep(100);
   }
