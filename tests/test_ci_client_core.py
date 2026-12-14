@@ -70,7 +70,7 @@ class ParallelClientCore(unittest.TestCase):
         for choices in product((False, True), repeat=len(platforms)):
             selected = dict(zip(platforms, choices))
             base = {name: {"result": "success"} for name in names}
-            base["cli-units"] = {"result": "skipped"}
+            base["cli-parallel"] = {"result": "skipped"}
             for flag, enabled in selected.items():
                 if not enabled:
                     for name in platforms[flag]:

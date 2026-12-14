@@ -17,7 +17,7 @@ on:
         type: boolean
         default: false
       parallel_cli_tests:
-        description: Run required Linux and macOS CLI Rust tests alongside full release qualification
+        description: Run required CLI Rust and Linux native suites alongside release integration tests
         type: boolean
         default: false
       arch_check_in_source:
@@ -1087,16 +1087,22 @@ jobs:
             ~/.cargo/git
           key: ${{ steps.rust-cache.outputs.cache-primary-key }}
 
-  # Stable and its rehearsal run the ordinary Rust suites independently.
-  # Do not delay the macOS binary handoff or the Linux native contracts.
-  cli-units:
-    name: CLI Rust tests (${{ matrix.os }})
+  # Independent checks for Stable and its rehearsal. The native script
+  # builds and verifies the CLI and Effort test image at this exact source.
+  cli-parallel:
+    name: ${{ matrix.suite }} (${{ matrix.os }})
     needs: source
     if: inputs.parallel_cli_tests
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        include:
+          - os: ubuntu-24.04
+            suite: CLI Rust tests
+          - os: macos-15
+            suite: CLI Rust tests
+          - os: ubuntu-24.04
+            suite: CLI native contracts
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
@@ -1139,12 +1145,16 @@ jobs:
           key: cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.rustc }}-${{ steps.rust.outputs.epoch }}-
       - name: Run CLI Rust tests
+        if: matrix.suite == 'CLI Rust tests'
         run: bash scripts/ci/cli.sh units
-      - name: Retain unit test logs
+      - name: Keyless latest Codex, Claude Code and OpenCode compatibility
+        if: matrix.suite == 'CLI native contracts'
+        run: bash scripts/ci/native-compatibility.sh '${{ needs.source.outputs.commit }}'
+      - name: Retain CLI test logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cli-unit-results-${{ runner.os }}-${{ runner.arch }}
+          name: cli-parallel-results-${{ strategy.job-index }}-${{ runner.os }}-${{ runner.arch }}
           path: artifacts/test-results
           retention-days: 7
 
@@ -1216,6 +1226,7 @@ jobs:
             target
           key: ${{ steps.rust-cache.outputs.cache-primary-key }}
       - name: Keyless latest Codex, Claude Code and OpenCode compatibility
+        if: ${{ !inputs.parallel_cli_tests }}
         run: bash scripts/ci/native-compatibility.sh '${{ needs.source.outputs.commit }}'
       - name: Keyless latest Antigravity terminal compatibility
         run: python3 scripts/ci/agy-native.py --hgs "$PWD/target/debug/hgs" --output artifacts/test-results/agy.json
@@ -2126,7 +2137,7 @@ jobs:
     name: Suite results
     if: >-
       !cancelled() && (github.event.repository.private == false || github.event_name == 'workflow_dispatch')
-    needs: [source, fast, quick, client-core, client-frontend, relay, connector, connector-macos, ios, android, client-native-linux, client-native-macos-core, client-native-macos-tauri, client-native-windows, cli-units, cli, cli-macos-debug, cli-macos-core, cli-macos-native, cli-macos, clippy-macos, arch-package, windows-tests, windows-encrypted-runtime, windows-desktop, windows-host]
+    needs: [source, fast, quick, client-core, client-frontend, relay, connector, connector-macos, ios, android, client-native-linux, client-native-macos-core, client-native-macos-tauri, client-native-windows, cli-parallel, cli, cli-macos-debug, cli-macos-core, cli-macos-native, cli-macos, clippy-macos, arch-package, windows-tests, windows-encrypted-runtime, windows-desktop, windows-host]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -2168,7 +2179,7 @@ jobs:
               'client-native-macos-core': selected_suite('RUN_MACOS') or desktop,
               'client-native-macos-tauri': selected_suite('RUN_MACOS') or desktop,
               'client-native-windows': selected_suite('RUN_WINDOWS') or desktop,
-              'cli-units': selected_suite('PARALLEL_CLI_TESTS'),
+              'cli-parallel': selected_suite('PARALLEL_CLI_TESTS'),
               'cli': selected_suite('RUN_LINUX'),
               'cli-macos-debug': selected_suite('RUN_MACOS'),
               'cli-macos-core': selected_suite('RUN_MACOS'),
@@ -2183,7 +2194,7 @@ jobs:
               'windows-desktop': selected_suite('RUN_WINDOWS'),
               'windows-host': selected_suite('RUN_WINDOWS'),
           }
-          if selected['cli-units'] and not (selected['cli'] and selected['cli-macos']):
+          if selected['cli-parallel'] and not (selected['cli'] and selected['cli-macos']):
               raise SystemExit("Parallel CLI tests require Linux and macOS")
           if desktop and not (selected['client-core'] and selected['client-frontend']):
               raise SystemExit("Incomplete desktop selection")

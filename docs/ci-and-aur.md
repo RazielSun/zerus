@@ -2076,12 +2076,14 @@ when disabled for this run. Source/package jobs and sealing receive no credentia
 or cache access.
 
 Each required test suite runs once per candidate. Stable and its manual rehearsal
-run the ordinary CLI Rust tests on separate Linux and macOS runners with
-fail-fast disabled. Both runners check out the resolved source and restore
-read-only caches. The CLI jobs retain the isolated real-binary tests and the
-macOS handoff. The ordinary suite can finish independently of integration
-and native compatibility checks. Suite results requires both Rust runners
-and all selected CLI jobs. Other callers keep the inline suite.
+run the ordinary CLI Rust tests on separate Linux and macOS runners.
+A third Linux runner runs the Codex, Claude Code and OpenCode contracts.
+Its existing native script builds the CLI and the Effort test image and
+verifies the source before running the native suites. All three runners use
+the resolved source, read-only caches and disabled fail-fast. The CLI jobs
+retain the isolated real-binary tests and the macOS handoff. Suite results
+requires all three runners and all selected CLI jobs. Other callers keep the
+inline suites.
 
 Stable unsigned Mac packaging
 keeps bundle/self-tests but delegates core/Tauri/frontend regressions to its
@@ -2187,10 +2189,10 @@ the application or AUR repositories.
 
 Once the repository variable `MACOS_CASKS_ENABLED` is `true`, the candidate run
 also builds the unsigned Apple Silicon Zerus Next bundle, without Qt (`--gui tauri`),
-in parallel with full verification. Only after verification and that same run's
-bundle both succeed does it sign and notarize in the main-only `macos-signing` environment and installs the result
-through a local tap alongside final assembly (`macos-cask-install.yml`); sealing
-waits for both. The candidate then uses
+in parallel with full verification. After verification, the source recipe and
+the unsigned bundle all succeed, the main-only `macos-signing` environment
+signs and notarizes the bundle. Installation through a local tap
+(`macos-cask-install.yml`) runs alongside final assembly. Sealing waits for both. The candidate then uses
 release-info schema 2 and contains the `zerus-VERSION-macos-arm64.zip` asset and
 `homebrew/zerus.rb`. Until then, and with `-f macos_cask=false`, the candidate has
 no macOS asset. Details, secrets and retry rules are in
