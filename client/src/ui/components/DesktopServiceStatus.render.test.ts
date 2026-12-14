@@ -33,7 +33,7 @@ it("hides healthy online status in the footer and restores the original Retry on
   expect(native.invoke).toHaveBeenCalledTimes(1);
 });
 
-it("keeps healthy service details visible in Settings About", () => {
+it("keeps healthy service details visible in Background service settings", () => {
   const host = mount(true);
   expect(host.textContent).toBe("Background service");
   expect(host.querySelector(".service-summary")?.getAttribute("aria-label")).toContain("Shared host attention");

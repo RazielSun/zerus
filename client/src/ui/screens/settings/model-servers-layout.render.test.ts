@@ -2,12 +2,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
 import solid from "vite-plugin-solid";
 
-// Task Settings > Model servers keeps the list at its 260 px and gives
-// the editor the remaining width, as Qt's ModelServerSettings does; every
-// field row spans the editor and the server root's long model list wraps in
-// the form instead of running one character per line. The section is rendered
-// as the client renders it, and the stylesheet rules that hold at 1570 px and
-// at 900 px are read from disk (no layout engine in the node test run).
+// The server list gets 260 px where it fits and stacks above the editor in
+// narrow panes. Check the real form and stylesheet here. The catalog WebKit
+// smoke exercises layout across pane widths.
 const entry = "\0model-servers-layout";
 const translations = "\0model-servers-i18n";
 const store = "\0model-servers-store";
@@ -125,7 +122,8 @@ describe("Settings > Model servers' layout (task #350)", () => {
     expect(rule(".ms-control")).toMatch(/flex-wrap: wrap;/);
     expect(rule(".ms-control > .field")).toMatch(/flex: 1 1 220px;/);
     expect(rule(".ms-control > .field")).toMatch(/min-width: 0;/);
-    // Below 900 px the same column holds; a very narrow window stacks it.
-    expect(css).toContain("@media (max-width: 720px)");
+    expect(rule(".set-content:has(> .ms-settings)")).toContain("width: 100%");
+    expect(css).toMatch(/@container catalog \(width < 620px\)\s*\{\s*\.ms-settings-body \{ grid-template-columns: minmax\(0, 1fr\);/);
+    expect(css).toMatch(/@container catalog \(width < 740px\)\s*\{\s*\.ms-field \{ grid-template-columns: minmax\(0, 1fr\);/);
   });
 });

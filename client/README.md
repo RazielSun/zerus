@@ -293,6 +293,24 @@ this source is not a complete UI-only cutover.
 A build without the `live` feature (`--no-default-features`) has no data source;
 the frontend then uses its built-in replay.
 
+### Desktop settings catalog
+
+With the Vite server above on port 1437, run the real Settings screen in
+WebKitGTK against synthetic data. The check covers both languages, six widths,
+keyboard navigation, search, section headings and control overflow.
+
+```sh
+for suffix in '' '?ru'; do
+  dbus-run-session -- /usr/bin/python3 client/scripts/menu-smoke.py \
+    --title 'Zerus Settings catalog regression (synthetic)' \
+    --url "http://127.0.0.1:1437/scripts/settings-catalog-smoke.html$suffix" || exit 1
+done
+```
+
+Open the same page in a browser with `?preview&section=appearance` to inspect
+a single section. Append `&ru` for Russian. The automated navigation and draft
+tests live in `src/ui/screens/Settings.render.test.ts`.
+
 ## Headless runs
 
 Development windows never open on a desktop someone is using. On Linux run the

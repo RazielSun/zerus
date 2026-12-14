@@ -55,7 +55,7 @@ describe("passive service", () => {
     expect(detail).toMatch(/class="btn primary" disabled=\{resumeBlocked\(\)\} onClick=\{resume\}>\{tr\("Resume background work"\)\}/);
     expect(detail).toContain("<p>{pausedSettingsBody(desktopService.state())}</p>");
     expect(detail).toMatch(/class="btn primary" onClick=\{openServiceSettings\}>\{tr\("Open background service settings"\)\}/);
-    expect(component).toContain('const openServiceSettings = () => void import("../screens/settings/sections").then(({ openSettings }) => openSettings("about"));');
+    expect(component).toContain('const openServiceSettings = () => void import("../screens/settings/sections").then(({ openSettings }) => openSettings("service"));');
     expect(component).toContain("const resume = () => void ownershipActions.rearm()");
     expect(component).toContain("ownershipActions.busy() || !!desktopService.state()?.notification_ownership?.running");
     expect(read("../sessions/SessionDetail.tsx")).toMatch(/function EmptyDetail\(\) \{\s*return \(\s*<Show when=\{!servicePausedEmpty\(\)\} fallback=\{<PausedServiceDetail \/>\}>/);
@@ -138,8 +138,8 @@ describe("Windows first background choice (zerus-yfbd.1)", () => {
     expect(group).toContain('tr("Turn on background mode to let Zerus run your sessions through the background service on this computer.")');
     expect(group).toMatch(/<Show when=\{offer\(\) && !pending\(\)\}>\s*<button type="button" class="btn" disabled=\{busy\(\)\} onClick=\{choose\}>\{tr\("Use background mode…"\)\}/);
     expect(group).toContain("ownershipActions.check()");
-    const about = read("../screens/settings/About.tsx");
-    expect(about.indexOf("<ServiceModeReview />")).toBeLessThan(about.indexOf("<ServiceFirstChoice />"));
+    const service = read("../screens/settings/Service.tsx");
+    expect(service.indexOf("<ServiceModeReview />")).toBeLessThan(service.indexOf("<ServiceFirstChoice />"));
     expect(read("../../store/desktopService.ts")).toContain('invoke("desktop_service_first_choice", { display })');
   });
 });
@@ -179,7 +179,7 @@ describe("Windows first background choice in flight", () => {
 });
 
 describe("service status in the footer", () => {
-  it("keeps healthy details available to About and offers no Retry", () => {
+  it("keeps healthy details available in service settings and offers no Retry", () => {
     expect(serviceStatus(undefined)).toBeUndefined();
     expect(serviceStatus(healthy())).toMatchObject({ healthy: true, retry: false, review: false, ownership: undefined, label: "Background service", details: "Background service connected" });
   });
@@ -203,7 +203,7 @@ describe("service status in the footer", () => {
       executable_upgrade: { state: "manual_refresh_required" }, notification_ownership: rearm });
     expect(serviceStatus(manual)).toMatchObject({ healthy: false, manualRefresh: true,
       label: "Service refresh required", retry: false, ownership: undefined });
-    expect(serviceStatus(manual)?.details).toContain("Settings > About");
+    expect(serviceStatus(manual)?.details).toContain("Settings > Background service");
     expect(serviceStatus(manual)?.details).not.toContain("Resume");
     expect(serviceStatus({ ...manual, notification_ownership: { ...rearm, pending: true } })).toMatchObject({ ownership: "check", retry: false });
     expect(serviceStatus(healthy({ executable_upgrade: { state: "draining" } }))?.manualRefresh).toBe(false);

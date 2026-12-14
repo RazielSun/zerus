@@ -573,7 +573,7 @@ stops an idle session host without disabling anything.
   `--background` at the end of its **Target** field, so Zerus starts in the
   notification area without opening its window.
   Zerus Next also has an explicit per-user login registration: turn on
-  **Settings → About → Start Zerus at login**, or use
+  **Settings → Background service → Start Zerus at login**, or use
   `hgs-tray.exe --install-login-item` and `hgs-tray.exe --remove-login-item`
   (pass the same `--hgs` selector when registering a custom CLI). It is never
   enabled automatically. The setting reads and writes only its own value under

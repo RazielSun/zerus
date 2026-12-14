@@ -38,9 +38,15 @@ export function ModelServersSection(): JSX.Element {
   const add = () => { load(undefined); queueMicrotask(() => nameField?.focus()); };
   const show = (name: string) => {
     const server = name === NEW_SERVER ? undefined : name ? store.server(name) : store.servers()[0];
-    if (server) load(server); else add();
+    if (name === NEW_SERVER) add(); else load(server);
   };
-  onMount(() => { void store.refreshList().then(() => show(requestedServer().name)); });
+  onMount(() => {
+    const opening = form();
+    void store.refreshList().then(() => {
+      // The response can arrive after a selection, Add or the first keystroke.
+      if (form() === opening) show(requestedServer().name);
+    });
+  });
   createEffect(on(requestedServer, (r) => show(r.name), { defer: true }));
 
   const shown = (result: ModelServerTest): Result => ({ tone: result.tone, text: trText(result.text) });

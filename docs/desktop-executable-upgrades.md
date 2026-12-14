@@ -35,7 +35,7 @@ there stops admission, drains existing work and reports
 `manual_refresh_required`, but keeps the original
 service alive for the maintained explicit registration/instance transition. It
 does not adopt another task, call RunEx or replay manager operations.
-The Service consumer shows this state in the footer and Settings > About,
+The Service consumer shows this state in the footer and Settings > Background service,
 including after a watch refusal or revoked background access. Its bounded
 projection stays attached to the original checked service epoch. Its checked
 epoch and configuration are stored independently of display snapshots; failed
