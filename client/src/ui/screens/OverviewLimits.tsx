@@ -8,7 +8,7 @@ import { Icon } from "../lib/icons";
 import { steadyTitle } from "../lib/steady-title";
 import { TextInput } from "../lib/TextField";
 import { accountTooltip, balanceTitle, current, pace, summaryText, usageLoading, windowText, type UsageWindow } from "../lib/usage";
-import { AgentBadge, MachineBadge } from "../sessions/SessionCard";
+import { AgentTile, MachineBadge } from "../sessions/SessionCard";
 import { Pager } from "../usage/Pager";
 import { OverviewDialog } from "./OverviewDialog";
 import { LimitFilters } from "./OverviewLimitFilters";
@@ -80,7 +80,9 @@ function AccountLine(p: { row: LimitRow; now: number; open(): void }) {
   return <button class="ov-acard" data-tone={p.row.tone} data-key={a().key}
     title={tip.title()} onPointerEnter={tip.enter} onPointerLeave={tip.leave} onClick={p.open}>
     <span class="ov-identity">
-      <span class="ov-account-name"><b class="ell">{a().label}</b><AgentBadge agent={agentKind(a().provider)} /></span>
+      <AgentTile agent={agentKind(a().provider)} size={40} />
+      <span class="sr-only">{p.row.provider}</span>
+      <b class="ell">{a().label}</b>
       <span class="ov-hosts">
         <For each={p.row.members.slice(0, 3)}>{m => <MachineBadge alias={m.machine} computer={m.host} />}</For>
         <Show when={p.row.members.length > 3}><small>+{p.row.members.length - 3}</small></Show>
@@ -169,7 +171,8 @@ export function OverviewLimits(p: { model: Model }) {
     <Show when={m.view().truncated}><button class="su-link" onClick={() => manage()}>{tr("Manage accounts")}</button></Show>
     <Show when={m.directory()}><Directory model={m} open={open} /></Show>
     <Show when={detail() !== undefined && m.byId().get(detail()!)}>{row =>
-      <OverviewDialog title={row().account.label} close={() => open(undefined)}>
+      <OverviewDialog title={row().account.label} icon={<AgentTile agent={agentKind(row().account.provider)} size={40} />}
+        close={() => open(undefined)}>
         <div class="dlg-body">
           <div class="ov-hosts"><For each={row().members}>{member => <MachineBadge alias={member.machine} computer={member.host} />}</For></div>
           <p class="su-pre">{accountTooltip(row().account.usage, m.now())}</p>
