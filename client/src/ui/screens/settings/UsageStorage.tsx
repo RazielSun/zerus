@@ -79,7 +79,7 @@ export function UsageStorage(props: { changed: () => void }) {
   };
   return (
     <Group
-      title={trNoop("Token usage")}
+      anchor="token-usage" title={trNoop("Token usage")}
       aside={
         <button
           type="button"

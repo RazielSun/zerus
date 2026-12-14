@@ -424,7 +424,7 @@ export function AnalyticsSection(props: {
       </Show>
       <Show when={storage}>
         <Group
-          title={trNoop("Analytics")}
+          anchor="analytics" title={trNoop("Analytics")}
           aside={
             <button type="button" class="icon-btn" disabled={working()} onClick={refresh} aria-label={tr("Refresh")}>
               <Icon name="refresh-cw" size={14} />

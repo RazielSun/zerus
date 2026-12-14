@@ -545,9 +545,9 @@ export function ownershipNotice(view: NotificationOwnership | undefined): string
   if (view.pending) return tr("Background access is unconfirmed. Check the result before making another change.");
   if (view.activation?.review) {
     if (view.activation.review.disposition !== "reviewed_unknown")
-      return tr("An earlier change of the background service mode needs review in Settings > About.");
+      return tr("An earlier change of the background service mode needs review in Settings > Background service.");
     if (!view.activation.business_ready || !view.activation.active || view.activation.pending || view.status?.state !== "service" || !view.status.identity_current || view.status.rearm_required)
-      return tr("The earlier mode change was reviewed. Choose how the service should work in Settings > About.");
+      return tr("The earlier mode change was reviewed. Choose how the service should work in Settings > Background service.");
   }
   if (view.activation?.pending) return tr("Background activation is unconfirmed. Check the original result before making another change.");
   if (view.activation?.needs_resume) {
@@ -628,7 +628,7 @@ export function serviceStatus(state: DesktopService | undefined) {
   let notice = "", label = tr("Background service");
   if (manualRefresh) {
     label = tr("Service refresh required");
-    notice = tr("The CLI was updated. The Windows background service needs a manual refresh. See Settings > About.");
+    notice = tr("The CLI was updated. The Windows background service needs a manual refresh. See Settings > Background service.");
   } else if (!state.connected) {
     label = tr("Background service unavailable");
     notice = state.reconnecting

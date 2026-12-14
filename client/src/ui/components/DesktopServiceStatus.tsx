@@ -16,8 +16,8 @@ export const servicePausedEmpty = () => (!!servicePaused(desktopService.state())
 
 const resume = () => void ownershipActions.rearm().catch(error => toast(tr("Background service"), String(error), "error", true));
 const resumeBlocked = () => ownershipActions.busy() || !!desktopService.state()?.notification_ownership?.running;
-/** Settings > About shows the service state (and, after an interrupted change, its review). */
-const openServiceSettings = () => void import("../screens/settings/sections").then(({ openSettings }) => openSettings("about"));
+/** Settings > Background service shows the service state (and, after an interrupted change, its review). */
+const openServiceSettings = () => void import("../screens/settings/sections").then(({ openSettings }) => openSettings("service"));
 
 /**
  * The empty main area while background work is paused. Its one action is
@@ -67,9 +67,7 @@ export function DesktopServiceStatus(props: { counts?: boolean }) {
         <button type="button" class="btn small ghost" onClick={openServiceSettings}>{tr("Review service update")}</button>
       </Show>
       <Show when={view().modeReview && !props.counts}>
-        <button type="button" class="btn small ghost" onClick={() => {
-          void import("../screens/settings/sections").then(({ openSettings }) => openSettings("about"));
-        }}>{tr("Review interrupted mode change")}</button>
+        <button type="button" class="btn small ghost" onClick={openServiceSettings}>{tr("Review interrupted mode change")}</button>
       </Show>
       <Show when={view().retry}><button type="button" class="btn small ghost" onClick={() => void retryDesktopService().catch(error => toast(tr("Background service"), String(error), "error", true))}>{tr("Retry now")}</button></Show>
       <Show when={view().ownership === "check"} fallback={
