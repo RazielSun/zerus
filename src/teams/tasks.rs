@@ -62,10 +62,10 @@ pub(crate) fn abandon_admission(
 
 pub(crate) mod context;
 mod report;
-#[cfg(all(test, unix))]
-pub(crate) use report::report;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use report::preview;
+#[cfg(all(test, unix))]
+pub(crate) use report::report;
 pub(crate) use report::{report_text, ReportPreview};
 
 fn replica_storage(error: zerus_replica::Error) -> Problem {

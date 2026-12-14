@@ -84,7 +84,10 @@ pub(super) fn open_card(ctx: &mut Context<'_>) -> Result<()> {
     if kind == choices::KIND {
         return Err(invalid("Use ask-owner to open a design choice."));
     }
-    if matches!(kind.as_str(), "integration" | "pipeline_acceptance" | linked::KIND) {
+    if matches!(
+        kind.as_str(),
+        "integration" | "pipeline_acceptance" | linked::KIND
+    ) {
         return Err(invalid(
             "Acceptance cards are opened by their pipeline or decision.",
         ));

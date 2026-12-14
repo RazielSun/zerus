@@ -566,7 +566,7 @@ impl Fixture {
         .env("HGS_TEAM_DELIVER_REPLY", &reply)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-        if matches!(mode,"agent" | "team-lead") {
+        if matches!(mode, "agent" | "team-lead") {
             cmd.env("HGS_SESSION", &self.lead.session)
                 .env("HGS_RUN_ID", "run-lead");
         }

@@ -2,10 +2,17 @@ use super::*;
 
 pub(super) fn add(ctx: &mut Context<'_>) -> Result<()> {
     let (task, role, pipeline, binding) = match ctx.op {
-        Operation::AddTask { task, role, pipeline } => (task, role, pipeline, None),
-        Operation::AddReviewedTask { task, role, pipeline, binding } => {
-            (task, role, pipeline, Some(binding.as_ref()))
-        }
+        Operation::AddTask {
+            task,
+            role,
+            pipeline,
+        } => (task, role, pipeline, None),
+        Operation::AddReviewedTask {
+            task,
+            role,
+            pipeline,
+            binding,
+        } => (task, role, pipeline, Some(binding.as_ref())),
         _ => unreachable!(),
     };
     ctx.active()?;
