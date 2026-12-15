@@ -542,7 +542,11 @@ impl<N: Native + 'static> Connector<N> {
 
     /// `archive_preflight`: an archive no page, read or snapshot admits is
     /// checked natively before anything runs for it.
-    async fn archive_preflight(&self, session: &str, payload: &Value) -> Result<(), Failure> {
+    pub(crate) async fn archive_preflight(
+        &self,
+        session: &str,
+        payload: &Value,
+    ) -> Result<(), Failure> {
         let archive = payload["archive_id"].as_str().unwrap_or_default();
         let windows = self.flags.get().windows_gateway;
         if !windows && self.context().admits(session, archive) {
@@ -569,7 +573,7 @@ impl<N: Native + 'static> Connector<N> {
 
     /// Snapshot admission never substitutes for an authoritative provider and
     /// identity check just before dispatch. Duplicate receipts bypass this gate.
-    async fn windows_target(&self, validated: &Validated) -> Result<(), Failure> {
+    pub(crate) async fn windows_target(&self, validated: &Validated) -> Result<(), Failure> {
         let detail = self
             .call(Call::new([
                 "inspect",
