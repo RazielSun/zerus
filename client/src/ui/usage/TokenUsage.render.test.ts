@@ -77,7 +77,8 @@ it("keeps projections out of totals, toggles locally and drills into a historica
   const bars = (count: number) => vi.waitFor(() => expect(root.querySelectorAll(".tu-bar")).toHaveLength(count));
   try {
     await bars(24);
-    expect(root.querySelector(".tu-outlook")?.textContent).toContain("Next 24 hours");
+    expect(root.querySelector(".tu-chart-head .tu-estimate")?.textContent).toContain("Next 24 hours");
+    expect(root.querySelector(".tu-box + .tu-limits + .tu-box .tu-tabletop")?.textContent).toContain("Breakdown");
     click(".tu-period .tu-segment button:last-child");
     await bars(30);
     expect(root.querySelectorAll(".tu-bar.missing")).toHaveLength(1);
@@ -87,7 +88,9 @@ it("keeps projections out of totals, toggles locally and drills into a historica
     expect(root.querySelectorAll(".tu-week").length).toBeGreaterThanOrEqual(5);
     expect(root.querySelectorAll(".tu-future")).toHaveLength(7);
     expect(root.querySelector(".tu-reset")).toBeTruthy();
-    expect(root.querySelector(".tu-outlook")?.textContent).toContain("10%Pace 20%");
+    expect(root.querySelector(".tu-limits .tu-budget")?.textContent).toContain("10%");
+    expect(root.querySelector(".tu-limits .tu-rate")?.textContent).toContain("Pace 20%");
+    expect(root.querySelector(".tu-limits .tu-pager")).toBeNull();
     click(".tu-projection-toggle");
     expect(root.querySelectorAll(".tu-future")).toHaveLength(0);
     expect(root.querySelector(".tu-reset")).toBeNull();
@@ -96,7 +99,8 @@ it("keeps projections out of totals, toggles locally and drills into a historica
     expect(loads.mock.calls).toHaveLength(loaded);
     root.querySelectorAll<HTMLButtonElement>(".tu-week button")[1].click();
     await bars(7);
-    expect(root.querySelector(".tu-outlook")).toBeNull();
+    expect(root.querySelector(".tu-limits")).toBeNull();
+    expect(root.querySelector(".tu-estimate")).toBeNull();
     expect(root.querySelector(".tu-future")).toBeNull();
     click(".tu-back");
     await bars(30);
@@ -106,7 +110,8 @@ it("keeps projections out of totals, toggles locally and drills into a historica
     click('[aria-label="Refresh all account limits"]');
     await vi.waitFor(() => expect(root.querySelector(".tu-reset")).toBeNull());
     expect(inspect).toHaveBeenCalledExactlyOnceWith(true);
-    expect(root.querySelector(".tu-outlook")?.textContent).toContain("No recent limits");
+    expect(root.querySelector(".tu-limits")?.textContent).toContain("No recent limits");
+    expect(root.querySelector(".tu-estimate")).toBeTruthy();
     expect(root.querySelector(".tu-metric")?.textContent).toBe(summary);
     expect(loads.mock.calls).toHaveLength(jobs);
   } finally {

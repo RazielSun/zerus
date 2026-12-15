@@ -248,13 +248,21 @@ otherwise the overall mean. Covered days with zero recorded tokens count.
 The weekly forecast needs three complete days and some measured usage.
 The calculation excludes days cut by collection, eviction or retention
 and skips projections for disabled or unavailable sources and incomplete
-fleet reads. Dashed future bars are optional and never enter recorded totals.
+fleet reads. The estimate sits beside the chart interval. Select the seven-day
+estimate to toggle dashed future bars. They never enter recorded totals.
+
+**Account limits** sits between the chart and **Breakdown**. Each account
+has one row. An exhausted window comes first, then the earliest predicted
+exhaustion. A healthy account shows its weekly budget when available.
+Expand the account to see its other windows. **At risk** and the account
+or provider search only filter this panel. Search covers all matching
+accounts, with up to 40 rendered per page. The header counts accounts
+without recent readings separately. The chart shows a reset marker only
+for one eligible account with an unambiguous weekly reset timestamp.
 
 The allowance uses the provider's full account limit. Project, model and
 session filters select relevant profiles but cannot divide the subscription.
-Each subscription window stands alone. The most urgent weekly window appears
-first. Its reset marker follows the provider's timestamp independently of
-calendar weeks. The marker on the pace bar is the remaining quota percentage
+The marker on the pace bar is the remaining quota percentage
 divided by the days to reset, capped at the entire remainder for the last
 day. Short windows only show the remaining allowance. Average usage since
 the window began estimates demand at reset, which can exceed 100%, and

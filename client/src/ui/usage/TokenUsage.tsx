@@ -1,7 +1,7 @@
 import { AnalyticsScreen, type TokenProps } from "./AnalyticsScreen";
 import { Pager } from "./Pager";
-import { Outlook } from "./Outlook";
-import { historyFloor, limitOutlook, tokenOutlook, weekBands, updateLimits, WEEK_MINUTES } from "./forecast";
+import { ChartForecast, AccountLimits } from "./Outlook";
+import { historyFloor, limitOutlook, tokenOutlook, weekBands, updateLimits, weeklyReset } from "./forecast";
 import { accountsView } from "../../bridge";
 import {
   batch,
@@ -222,7 +222,6 @@ function TokenUsage(props:TokenProps) {
   const [hover, setHover] = createSignal(-1);
   const [now, setNow] = createSignal(Date.now());
   const [showFuture, setShowFuture] = createSignal(true);
-  const [limitPage, setLimitPage] = createSignal(0);
   const [refreshing, setRefreshing] = createSignal(false);
   const [limitError, setLimitError] = createSignal(false);
   const [predictedDay, setPredictedDay] = createSignal(-1);
@@ -286,14 +285,12 @@ function TokenUsage(props:TokenProps) {
     // Only changes to the report belong in history. Picker state can change on its own.
     const fields = ["page", "group", "focus", "filters", "color", "search", "sort", "desc", "interval"] as const;
     if (fields.some((key) => old[key] !== next[key])) remember();
-    if (old.filters !== next.filters) setLimitPage(0);
     setQ(next);
   };
   function period(next: Range) {
     const old = r();
     const changed = next.period !== old.period || next.utc !== old.utc || next.from !== old.from || next.until !== old.until;
     if (changed || q().focus >= 0 || q().page !== 0) remember();
-    if (changed) setLimitPage(0);
     patch({ focus: -1, page: 0, interval: changed ? defaultInterval(next) : q().interval });
     setRange(next);
   }
@@ -310,7 +307,6 @@ function TokenUsage(props:TokenProps) {
     const prev = history.pop();
     if (!prev) return;
     restore = prev.scroll;
-    setLimitPage(0);
     setHover(-1);
     setQ(prev.q);
     setRange(prev.r);
@@ -504,17 +500,18 @@ function TokenUsage(props:TokenProps) {
     return Number(first.slice(-2)) + span + "–" + Number(last.slice(-2)) + " " + month(last);
   };
   const limits = createMemo(() => limitOutlook(meta()?.limits ?? [], result()?.limitSlots ?? [], now() / 1000));
-  const canRefresh = () =>
-    !!result()?.limitSlots?.some((i) => {
+  const accountCount = createMemo(() => {
+    const groups = new Set<string>();
+    for (const i of result()?.limitSlots ?? []) {
       const p = meta()?.limits?.[i];
-      return p && (p.windows.length || ["codex", "claude", "kimi", "agy"].includes(p.agent));
-    });
-  const at = () => Math.min(limitPage(), Math.max(0, limits().length - 1));
-  const currentLimit = () => limits()[at()];
+      if (p && (p.windows.length || ["codex", "claude", "kimi", "agy"].includes(p.agent))) groups.add(p.group);
+    }
+    return groups.size;
+  });
   const resetPosition = createMemo(() => {
-    const limit = currentLimit();
-    if (!limit || limit.w.minutes !== WEEK_MINUTES || !future().length) return;
-    const reset = limit.reset * 1000;
+    const seconds = accountCount() === 1 && weeklyReset(limits());
+    if (!livePeriod() || !seconds || !future().length) return;
+    const reset = seconds * 1000;
     const edges = [...time(), ...future().map((d) => d.end)];
     const i = edges.findIndex((t) => t > reset);
     return i > 0 ? ((i - 1 + (reset - edges[i - 1]) / (edges[i] - edges[i - 1])) / columns()) * 100 : undefined;
@@ -677,7 +674,6 @@ function TokenUsage(props:TokenProps) {
               aria-label={tr("Reset filters")}
               onClick={() => {
                 remember();
-                setLimitPage(0);
                 setQ(empty(q().interval));
               }}
             >
@@ -735,44 +731,38 @@ function TokenUsage(props:TokenProps) {
             </Show>
           </Metric>
         </div>
-        <Show when={livePeriod() && (prediction() || canRefresh())}>
-          <Outlook
-            prediction={prediction()}
-            now={now() / 1000}
-            utc={shown().utc}
-            row={currentLimit()}
-            count={limits().length}
-            at={at()}
-            move={setLimitPage}
-            canRefresh={canRefresh()}
-            refreshing={refreshing()}
-            refresh={refreshLimits}
-            failed={limitError()}
-            showFuture={showFuture()}
-            toggle={() => {
-              setPredictedDay(-1);
-              setShowFuture((v) => !v);
-            }}
-          />
-        </Show>
         <div class="tu-chart">
           <div class="tu-main">
-            <div class="tu-line">
-              <Show when={canSwitch()} fallback={<h3>{hourly() ? tr("By hour") : tr("By day")}</h3>}>
-                <div class="tu-segment tu-interval" role="group" aria-label={tr("Chart interval")}>
-                  <For each={["hour", "day"] as const}>
-                    {(interval) => (
-                      <button
-                        aria-pressed={q().interval === interval}
-                        disabled={busy()}
-                        onClick={() => switchInterval(interval)}
-                      >
-                        {interval === "hour" ? tr("By hour") : tr("By day")}
-                      </button>
-                    )}
-                  </For>
-                </div>
-              </Show>
+            <div class="tu-line tu-chart-head">
+              <div class="tu-chart-caption">
+                <Show when={canSwitch()} fallback={<h3>{hourly() ? tr("By hour") : tr("By day")}</h3>}>
+                  <div class="tu-segment tu-interval" role="group" aria-label={tr("Chart interval")}>
+                    <For each={["hour", "day"] as const}>
+                      {(interval) => (
+                        <button
+                          aria-pressed={q().interval === interval}
+                          disabled={busy()}
+                          onClick={() => switchInterval(interval)}
+                        >
+                          {interval === "hour" ? tr("By hour") : tr("By day")}
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+                <Show when={prediction()}>
+                  {(value) => (
+                    <ChartForecast
+                      prediction={value()}
+                      showFuture={showFuture()}
+                      toggle={() => {
+                        setPredictedDay(-1);
+                        setShowFuture((v) => !v);
+                      }}
+                    />
+                  )}
+                </Show>
+              </div>
               <div class="tu-segment">
                 <For each={["component", "account", "session"] as const}>
                   {(k) => (
@@ -1017,6 +1007,17 @@ function TokenUsage(props:TokenProps) {
           </aside>
         </div>
       </section>
+      <Show when={livePeriod() && accountCount() > 0}>
+        <AccountLimits
+          accounts={limits()}
+          count={accountCount()}
+          now={now() / 1000}
+          utc={shown().utc}
+          refreshing={refreshing()}
+          refresh={refreshLimits}
+          failed={limitError()}
+        />
+      </Show>
       <section class="tu-box" aria-busy={busy()}>
         <div class="tu-line tu-tabletop">
           <div class="tu-inline">

@@ -675,6 +675,7 @@
   "Allow retry": "Разрешить повторную попытку",
   "Allow tools": "Разрешать инструменты",
   "Allow unencrypted HTTP for a local or private server": "Разрешить незашифрованный HTTP для локального или частного сервера",
+  "Allowance": "Доступно",
   "Allows agents to run commands and change files without waiting for you, including destructive actions and paid usage. Resuming after an expired cache may process the full conversation again. Applies to all reachable sessions while this Zerus is running, including with its window hidden. Ordinary questions, folder trust and permanent permission changes still need you.": "Позволяет агентам выполнять команды и изменять файлы, не дожидаясь вас, включая разрушительные действия и расход платной квоты. Возобновление после истечения кэша может заново обработать весь разговор. Действует для всех доступных сессий, пока работает этот Zerus, в том числе со скрытым окном. Обычные вопросы, доверие к папкам и постоянные изменения разрешений по-прежнему требуют вашего участия.",
   "Already included": "Уже учтена",
   "Already used by %1. Reassign?": "Уже используется: %1. Переназначить?",
