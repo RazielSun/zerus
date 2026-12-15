@@ -118,6 +118,7 @@ android {
         targetSdk = 36
         versionCode = updateVersionCode ?: stableVersionCode
         versionName = previewVersionName ?: (devBuildNumber?.let { "$devBaseVersion-dev.$it" } ?: stableVersionName)
+        buildConfigField("boolean", "DEV_UPDATE_CHANNEL", (devBuildNumber != null).toString())
         buildConfigField("boolean", "FIREBASE_ENABLED", firebaseEnabled.toString())
         buildConfigField("boolean", "READ_TIMING_ENABLED", readTimingEnabled.toString())
         testInstrumentationRunner = providers.gradleProperty("zerusInstrumentationRunner").orNull ?: "androidx.test.runner.AndroidJUnitRunner"
