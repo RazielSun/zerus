@@ -334,6 +334,14 @@ launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.hgdev.hgs-swarm.pl
 
 Use `com.hgdev.hgs-recovery` the same way.
 
+If the session list stays on **Background service unavailable** after switching
+Homebrew channels, choose **Restore service** when offered. You can also run
+`zerus-setup` again from Terminal as the same user, without sudo. Zerus checks
+the existing desktop registration, process and local connection before starting
+a stopped service. It keeps the selected background mode and leaves running
+agents and tmux alone. **Retry now** only checks the connection. If background
+work was paused, choose **Resume background work** separately.
+
 To uninstall, remove the per-user integration first:
 
 ```sh

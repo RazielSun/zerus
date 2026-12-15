@@ -18,7 +18,7 @@ import { parentBadgeText,
   emphasis, childStatus, captionText, openCodeAvailabilityCaption, refusalCaption, gitTooltip, paletteIndex, folderOf, ProviderGlyph,
 } from "./SessionCard";
 import { agentKind, catalog, computerConnected, computerFresh, computerOffline, sessionRowId } from "../../store/catalog";
-import { desktopService } from "../../store/desktopService";
+import { desktopService, serviceRepairAvailable } from "../../store/desktopService";
 import { servicePausedEmpty } from "../components/DesktopServiceStatus";
 import { CleanupReviewButton } from "../screens/CleanupChip";
 import { visibleUnreadReply } from "../../store/attention";
@@ -1118,7 +1118,7 @@ function ListPlaceholder() {
     <Show when={!servicePausedEmpty()} fallback={
       <div class="empty sp-empty sp-paused">
         <Icon name="pause" size={30} />
-        <p>{tr("Sessions appear here after background work resumes.")}</p>
+        <p>{serviceRepairAvailable(desktopService.state()) ? tr("Background service unavailable") : tr("Sessions appear here after background work resumes.")}</p>
       </div>
     }>
     <Show when={!waiting()} fallback={
