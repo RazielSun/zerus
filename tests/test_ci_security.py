@@ -78,6 +78,17 @@ class StablePreflight(unittest.TestCase):
                               [["cargo", pin, "fmt", "--check", "--manifest-path", path]
                                for pin, path in expected])
 
+    def test_preflight_prints_the_checked_commit_without_dispatching(self):
+        commit = "b" * 40
+        version = (ROOT / "VERSION").read_text().strip()
+        with patch.object(self.module, "source", return_value=commit), \
+                patch.object(self.module, "run", return_value=None), \
+                patch.object(subprocess, "run") as dispatch, patch("sys.stdout", io.StringIO()) as out:
+            self.assertEqual(self.module.main(), 0)
+        dispatch.assert_not_called()
+        self.assertIn(f"gh workflow run release.yml --ref main -f version={version} -f expected_commit={commit}",
+                      out.getvalue())
+
     def test_preflight_reports_every_failure_and_never_uses_a_build_command(self):
         def fake(command, **kwargs):
             self.assertEqual(kwargs["env"]["CARGO_NET_OFFLINE"], "true")
@@ -86,8 +97,9 @@ class StablePreflight(unittest.TestCase):
             }), stdout=b"")
         with patch.object(self.module, "source", return_value="a" * 40), \
                 patch.object(subprocess, "run", side_effect=fake) as run, \
-                patch("sys.stderr", new_callable=io.StringIO) as errors, patch("sys.stdout", io.StringIO()):
+                patch("sys.stderr", new_callable=io.StringIO) as errors, patch("sys.stdout", io.StringIO()) as out:
             self.assertEqual(self.module.main(), 1)
+            self.assertNotIn("gh workflow run", out.getvalue())
             self.assertEqual(run.call_count, len(list(self.module.checks())))
             self.assertIn("scripts/ci/check-source.py", errors.getvalue())
             self.assertIn("fmt --check --manifest-path client/core/Cargo.toml", errors.getvalue())
