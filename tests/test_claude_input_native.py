@@ -415,7 +415,13 @@ if json.loads(Path(RECORD).read_bytes()).get('input_pending_request') == REQUEST
             log.write(args[0] + '\\n')
 os.execv(TERMINAL[0], TERMINAL + args)
 ''')
-        self.script('tmux', '#!/bin/sh\nexec ' + shlex.join([sys.executable, str(probe)]) + ' "$@"\n')
+        # Skip Python on picker reads before the input marker appears.
+        # The fresh UUID is literal ASCII in the saved JSON. A match or
+        # a read error still goes through the exact field check above.
+        self.script('tmux', '#!/bin/sh\n'
+                    + 'LC_ALL=C grep -Fq -- ' + shlex.join([request['request_id'], str(path)]) + '\n'
+                    + 'if [ "$?" = 1 ]; then exec ' + shlex.join(terminal) + ' "$@"; fi\n'
+                    + 'exec ' + shlex.join([sys.executable, '-S', str(probe)]) + ' "$@"\n')
         before = len(self.native_requests)
         result = subprocess.run(command, env=self.env, input=raw, text=True, capture_output=True, timeout=30)
         self.assertTrue(injected.exists(), result.stdout + result.stderr)
