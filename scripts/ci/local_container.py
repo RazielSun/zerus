@@ -1,6 +1,9 @@
 """Execute the Arch package job in its pinned, disposable CI container."""
 import json
+import os
 from pathlib import Path
+import re
+import stat
 import subprocess
 import uuid
 
@@ -68,6 +71,21 @@ exec env CARGO_TARGET_DIR=/mnt/build /usr/bin/cargo "$@"
         except BaseException:
             self.finish()
             raise
+
+    def ccache_start(self):
+        # The container writes this file. Never follow it into the host or wait on a pipe.
+        try:
+            with open(self.metadata / "output", "rb", opener=lambda path, flags:
+                      os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    return None
+                data = stream.read(4097)
+        except OSError:
+            return None
+        times = [line[8:] for line in data.splitlines() if line.startswith(b"started=")]
+        if len(data) <= 4096 and len(times) == 1 and re.fullmatch(rb"[0-9]{1,12}", times[0]):
+            return times[0].decode("ascii")
+        return None
 
     def command(self, script, directory, environment):
         destination = self.metadata / script.name

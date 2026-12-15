@@ -254,6 +254,52 @@ python3() { echo "verify $*"; }
                 self.assertEqual(called, expected)
                 self.assertEqual(job["status"] == "pass", "qwen" in expected)
 
+    @unittest.skipUnless(sys.platform == "linux", "Arch container output")
+    def test_arch_ccache_start_requires_one_bounded_regular_output(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            job = CI.Container(SimpleNamespace(output=root), "archlinux@sha256:fixture")
+            output = job.metadata / "output"
+            self.assertIsNone(job.ccache_start())
+            output.write_bytes(b"month=2026-12\nstarted=1234567890\n")
+            self.assertEqual(job.ccache_start(), "1234567890")
+            for data in (b"started=1\nstarted=2\n", b"started=1+1\n", b"started=1\n" + b"x" * 4096):
+                output.write_bytes(data)
+                self.assertIsNone(job.ccache_start())
+            output.unlink()
+            (root / "other").write_bytes(b"started=1\n")
+            output.symlink_to(root / "other")
+            self.assertIsNone(job.ccache_start())
+            output.unlink()
+            os.mkfifo(output)
+            self.assertIsNone(job.ccache_start())
+
+    def test_arch_ccache_statistics_require_the_original_reset(self):
+        source = CI.load_workflow((ROOT / CI.WORKFLOW).read_bytes())["jobs"]["arch-package"]
+        reset, stats = [s for s in source["steps"] if s.get("id") in ("ccache-start", "ccache")]
+
+        def plan(steps):
+            return CI.plan({"jobs": {"arch-package": dict(source, steps=steps)}}, "", online=True)[0]
+
+        for outcome, match, expected in [
+                ("pass", None, "pass"), ("fail", None, "fail"),
+                ("pass", "^ccache statistics$", "not run")]:
+            with self.subTest(outcome=outcome, match=match), tempfile.TemporaryDirectory() as temp:
+                calls = []
+
+                def execute(job, step):
+                    calls.append(step["body"])
+                    step["status"] = outcome if len(calls) == 1 else "pass"
+
+                job = plan([reset, stats])
+                runner = SimpleNamespace(output=Path(temp), container=object(), run=execute)
+                CI.run_job(runner, SimpleNamespace(plan=False, match=match), {}, job)
+                self.assertEqual(job["status"], expected)
+                self.assertEqual(calls, [] if match else
+                                 [reset["run"]] + ([stats["run"]] if outcome == "pass" else []))
+        for changed in [dict(stats, **{"if": stats["if"] + " || true"}), dict(stats, id="other")]:
+            self.assertNotIn("body", plan([reset, changed])["steps"][-1])
+
     def test_unknown_jobs_and_partial_coverage_cannot_be_green(self):
         workflow = {"jobs": {
             "quick": {"runs-on": "ubuntu-24.04", "steps": [

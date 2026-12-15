@@ -26,6 +26,7 @@ from local_container import Container
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ".github/workflows/checks.yml"
 RUST = "1.100.1"
+ARCH_CCACHE_CONDITION = "${{ !cancelled() && steps.ccache-start.outcome == 'success' }}"
 SUPPORTED = {"fast", "quick", "client-core", "client-frontend", "cli", "client-native-linux", "connector", "relay", "arch-package", "android"}
 RUST_CACHE = ('echo "rustc=$(rustc{toolchain} -Vv | git hash-object --stdin | cut -c1-16)" >> "$GITHUB_OUTPUT"\n'
               'echo "epoch=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"')
@@ -213,6 +214,8 @@ def plan(workflow, cli, selected=None, online=False, source_commit=None):
                     step.pop("uses")
             name = step.get("name", step.get("run", step.get("uses", "step")))
             row = {"name": name.splitlines()[0], "index": index, "status": "not run"}
+            if key == "arch-package" and step.get("id") == "ccache-start":
+                row["id"] = "ccache-start"
             item["steps"].append(row)
             decision = infrastructure(step, online)
             if key == "relay" and ("docker build" in step.get("run", "") or "relay/tests/load.py" in step.get("run", "")):
@@ -220,7 +223,10 @@ def plan(workflow, cli, selected=None, online=False, source_commit=None):
             if key == "arch-package" and "run" in step:
                 decision = None
             condition = step.get("if", "")
-            if condition and condition not in ("runner.os == 'Linux'", "${{ !cancelled() }}", "always()", "failure()") and not decision:
+            arch_stats = (key == "arch-package" and step.get("id") == "ccache"
+                          and condition == ARCH_CCACHE_CONDITION)
+            if (condition and not decision and not arch_stats
+                    and condition not in ("runner.os == 'Linux'", "${{ !cancelled() }}", "always()", "failure()")):
                 decision = ("not run", "unsupported step condition: " + condition)
             if decision:
                 row["status"], row["reason"] = decision
@@ -512,8 +518,11 @@ class Runner:
                 if str(value) in replacements:
                     variables[key] = replacements[value]
                 if value in ("${{ steps.ccache.outputs.started }}", "${{ steps.ccache-start.outputs.started }}"):
-                    lines = (self.container.metadata / "output").read_text().splitlines()
-                    variables[key] = next(line.split("=", 1)[1] for line in reversed(lines) if line.startswith("started="))
+                    started = self.container.ccache_start()
+                    if started is None:
+                        step.update(status="not run", reason="missing or invalid ccache start time")
+                        return
+                    variables[key] = started
         if self.postgres and variables.get("ZERUS_RELAY_TEST_DATABASE_URL") == (
                 "postgresql://postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres"):
             variables["ZERUS_RELAY_TEST_DATABASE_URL"] = self.postgres.url
@@ -641,11 +650,15 @@ def run_job(runner, args, report, job):
     python_ready = False
     runner.github_env, runner.github_path = {}, []
     android_ready = job["id"] != "android"
+    ccache_ready = False
     for step in job["steps"]:
         if "body" not in step:
             continue
         if job.get("prerequisite_error"):
             step.update(status="not run", reason=job["prerequisite_error"])
+            continue
+        if step.get("condition") == ARCH_CCACHE_CONDITION and not ccache_ready:
+            step.update(status="not run", reason="ccache reset did not pass")
             continue
         if job["id"] == "arch-package" and step["name"] == "Verify installed system bundle in disposable home":
             if not any(row["name"] == "Build and check package" and row["status"] == "pass" for row in job["steps"]):
@@ -676,6 +689,8 @@ def run_job(runner, args, report, job):
             step.update(status="not run", reason="exact-SHA fake-agent rebuild did not pass")
             continue
         runner.run(job, step)
+        if job["id"] == "arch-package" and step.get("id") == "ccache-start":
+            ccache_ready = step["status"] == "pass"
         if job["id"] == "cli" and step["body"] == PYTHON_314_SETUP:
             python_ready = step["status"] == "pass" and "/home/test/runner-temp/python-3.14/bin" in runner.github_path
         if job["id"] == "android" and step["name"] == "Prepare private JDK 17 and Android tools":
