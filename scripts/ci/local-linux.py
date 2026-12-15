@@ -193,6 +193,11 @@ def plan(workflow, cli, selected=None, online=False, source_commit=None):
             if (key == "cli" and original_body == "bash scripts/ci/native-compatibility.sh '${{ needs.source.outputs.commit }}'"
                     and step.get("if") == "${{ !inputs.parallel_cli_tests }}"):
                 step = {**step, "if": ""}
+            # Local runs have neither an Actions token nor step outputs.
+            # The keyless runner resolves the same official release inline.
+            if (key == "cli" and step.get("env") == {"ZERUS_CI_HERMES_RELEASE": "${{ steps.hermes.outputs.release }}"}
+                    and isinstance(original_body, str) and "scripts/ci/qwen-hermes.py --hgs " in original_body):
+                step = dict(step, env={}, local_provisioning="resolve latest Hermes inline without a GitHub token")
             if source_commit is not None and isinstance(original_body, str):
                 rendered = original_body.replace('${{ needs.source.outputs.commit }}', source_commit)
                 step = dict(step, run=rendered)
@@ -218,6 +223,10 @@ def plan(workflow, cli, selected=None, online=False, source_commit=None):
                 row["id"] = "ccache-start"
             item["steps"].append(row)
             decision = infrastructure(step, online)
+            if (key == "cli" and step.get("id") == "hermes" and
+                    original_body == 'python3 -I -B scripts/ci/qwen-hermes.py --resolve-hermes >> "$GITHUB_OUTPUT"'
+                    and step.get("env") == {"GITHUB_TOKEN": "${{ github.token }}"}):
+                decision = ("local", "the keyless Qwen and Hermes contract resolves the same release inline")
             if key == "relay" and ("docker build" in step.get("run", "") or "relay/tests/load.py" in step.get("run", "")):
                 decision = ("not run", "owner decision: dedicated-daemon/cgroup memory qualification is GitHub-only")
             if key == "arch-package" and "run" in step:

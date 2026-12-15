@@ -113,6 +113,13 @@ class WorkflowBodies(unittest.TestCase):
         plan = CI.plan(workflow, (ROOT / 'scripts/ci/cli.sh').read_text(), selected={'cli'}, online=True,
                        source_commit='a' * 40)
         cli, = [job for job in plan if job['id'] == 'cli']
+        resolver, = [step for step in cli['steps'] if step['name'] == 'Resolve the latest official Hermes release']
+        self.assertEqual(resolver['status'], 'local')
+        self.assertNotIn('body', resolver)
+        hermes, = [step for step in cli['steps'] if 'qwen-hermes.py --hgs' in step.get('body', '')]
+        self.assertNotIn('ZERUS_CI_HERMES_RELEASE', hermes['env'])
+        self.assertNotIn('GITHUB_TOKEN', hermes['env'])
+        self.assertIn('resolve latest Hermes inline', hermes['local_provisioning'])
         self.assertEqual([row.get('body') for row in cli['steps'] if 'Codex, Claude Code' in row['name']],
                          ["bash scripts/ci/native-compatibility.sh '" + 'a' * 40 + "'"])
         expected = {
