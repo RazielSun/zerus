@@ -146,6 +146,22 @@ def windows_file_users(path):
         dll.RmEndSession(session)
 
 
+def remove_fixture_images(*images):
+    """Unlink only this fixture's copies after child and service cleanup."""
+    deadline = time.monotonic() + 10
+    for image in images:
+        while True:
+            try:
+                image.unlink(missing_ok=True)
+                break
+            except PermissionError as error:
+                # Windows can still deny deletion of an exited image. Retry
+                # only that unlink on a sharing violation, never the command.
+                if getattr(error, 'winerror', None) != 32 or time.monotonic() >= deadline:
+                    raise
+                time.sleep(.1)
+
+
 class WindowsFrontend(unittest.TestCase):
     cli = kernel.Desktop.cli
     serve = kernel.Desktop.serve
@@ -173,9 +189,8 @@ class WindowsFrontend(unittest.TestCase):
     def settle_image(self):
         """Wait out a copied hgs.exe image still mapped by a child service.
 
-        Registered right after Desktop.setUp so, with LIFO cleanups, it runs
-        after every fixture stop and just before the TemporaryDirectory
-        cleanup. Observation only: a real leak fails the test and an
+        Runs after every fixture stop and before removing the copies.
+        Observation only: a real leak fails the test and an
         unavailable observation is diagnostic; nothing is killed or retried.
         """
         selected = getattr(self, 'image', None)
@@ -205,14 +220,15 @@ class WindowsFrontend(unittest.TestCase):
         fixture = Path(os.environ['HGS_WINDOWS_FRONTEND_FIXTURE']).resolve(strict=True)
         original_cli = kernel.HGS
         kernel.Desktop.setUp(self)
-        # Runs after every later stop cleanup and immediately before the temp
-        # root's own cleanup (addCleanup is LIFO); the image is set below.
-        self.addCleanup(self.settle_image)
         stage = self.root / 'native'
         stage.mkdir()
         selected = stage / 'hgs.exe'
         self.image = selected
         self.frontend = stage / 'hgs-tray.exe'
+        # LIFO order: join original children, observe the service, remove
+        # private copies, then let TemporaryDirectory remove the root.
+        self.addCleanup(remove_fixture_images, selected, self.frontend, stage / 'codex.exe')
+        self.addCleanup(self.settle_image)
         shutil.copy2(original_cli, selected)
         shutil.copy2(fixture, self.frontend)
         kernel.HGS = selected

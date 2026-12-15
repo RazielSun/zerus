@@ -1485,12 +1485,27 @@ class ListingIndex(unittest.TestCase):
             record['session_end']=dict(run_id=record['run_id'],conversation_id=record['conversation_id'],reason='prompt_input_exit',at=1)
             if n==1:record['terminating']=dict(request_id='original-termination',unknown=True)
             path.unlink();path=self.state/(hashlib.sha256(record['name'].encode()).hexdigest()+'.json');path.write_text(json.dumps(record));paths.append(path)
-        self.call('listing-index','enable','--json')
+        # Bootstrap the display index while the canonical writer is held.
+        # No retirement is allowed until it is released. Measure the resident
+        # worker's independent reconciliation from that point, without ls.
+        original = [path.read_bytes() for path in paths]
+        lock = self.state / '.lock'
+        lock.touch(mode=0o600)
+        with lock.open('rb') as guard:
+            fcntl.flock(guard, fcntl.LOCK_EX)
+            self.ready()
+            self.assertEqual([path.read_bytes() for path in paths], original)
+            self.assertFalse(list((self.state / 'archives').glob('*.json')))
         deadline=time.monotonic()+8
         while paths[0].exists() and time.monotonic()<deadline:time.sleep(.05)
         self.assertFalse(paths[0].exists(),'canonical clean exit never reconciled outside ls/recovery policy')
         self.assertTrue(paths[1].exists(),'display worker retired a pending termination')
-        self.assertEqual(len(list((self.state/'archives').glob('*.json'))),1)
+        self.assertEqual(paths[1].read_bytes(), original[1])
+        archives = list((self.state / 'archives').glob('*.json'))
+        self.assertEqual(len(archives), 1)
+        archived, expected = json.loads(archives[0].read_bytes()), json.loads(original[0])
+        for key in ('session_id', 'run_id', 'conversation_id'):
+            self.assertEqual(archived[key], expected[key])
 
     def test_explicit_pages_have_a_coverage_contract(self):
         for n in range(12):
