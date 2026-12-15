@@ -37,6 +37,7 @@ export interface Coverage extends Omit<Status, "daily" | "retention" | "mib" | "
 export interface Page extends Coverage {
   rows: Fact[];
   next?: unknown;
+  evicted?: number;
 }
 export interface Label {
   id: string;
@@ -59,6 +60,7 @@ export type Group = Dimension | "component";
 export type Filters = Partial<Record<Group, string[]>>;
 export interface Query {
   time: number[];
+  interval: import("./time").Interval;
   focus: number;
   group: Dimension;
   color: "component" | "session" | "account";

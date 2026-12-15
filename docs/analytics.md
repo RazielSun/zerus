@@ -154,7 +154,10 @@ The daily schema retains its existing provider vocabulary. Antigravity,
 Qwen Code and Hermes report under `other` there and separately in Tokens.
 
 Use local time (the system zone) or UTC. Interface captions follow the Zerus
-language. Native date inputs use the web view's locale. Select a day for
+language. Native date inputs use the web view's locale. One to three calendar
+days open **By hour**. Switch to **By day** above the chart to compare daily
+totals for the same dates and filters. Longer ranges open by day. The rolling
+**24 hours** preset always shows 24 one-hour intervals. Select a day for
 its hours, or an hour to filter totals. Select an account for its sessions
 and a session for its account split. The category ring keeps the unfiltered
 denominator for category percentages. A filter includes any checked value
@@ -202,7 +205,9 @@ The desktop reads token charts via `hgs [@host] analytics --json --token-report`
 after probing for `token-report-v1`. Remote forwarding enforces `--read-only`
 and requires the owner's stable machine UUID. Only `action: read` is allowed.
 Supply 2–33 increasing Unix millisecond boundaries in `bins` including both
-endpoints. Each owner scans at most 8,192 facts per page plus lookahead and
+endpoints. For longer hourly charts, the client requests adjacent half-open
+windows and admits a computer only after all windows succeed. Switching to
+daily totals reuses the loaded hours. Each owner scans at most 8,192 facts per page plus lookahead and
 returns at most 1,024 groups under 1 MiB. The cursor expires after five
 minutes. Group keys are bin start, provider, hashed session and profile, and
 model. Counts are Input, Output, Cache read, Cache write, reasoning,

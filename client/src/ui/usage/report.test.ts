@@ -11,6 +11,7 @@ const names: Names = {
 };
 const request = (changes: Partial<Query> = {}): Query => ({
   time: [10, 20, 30],
+  interval: "hour",
   focus: -1,
   group: "account",
   color: "component",
@@ -104,6 +105,20 @@ describe("Usage periods", () => {
     expect(b[0]).toBe(now - 24 * HOUR);
     expect(b[24]).toBe(now);
   });
+  it("uses calendar hours through three inclusive days, including across a year boundary", () => {
+    const r = { ...range("custom", now, true), from: "2025-12-31", until: "2026-01-02" };
+    const hours = bounds(r);
+    expect(hours).toHaveLength(73);
+    expect(hours[24]).toBe(Date.parse("2026-01-01T00:00:00Z"));
+    const days = bounds(r, "day");
+    expect(days).toEqual([hours[0], hours[24], hours[48], hours[72]]);
+    expect(bounds({ ...r, until: "2026-01-03" })).toHaveLength(5);
+    const facts: Fact[] = hours.map(t => [t, "codex", "s", "a", "", 100, 2, null, null, null, null]);
+    const hourly = project(facts, names, request({ time: hours }));
+    const daily = project(facts, names, request({ time: days, interval: "day" }));
+    expect(hourly.total).toEqual(daily.total);
+    expect(daily.bins.map(bin => bin[0])).toEqual([2400, 2400, 2400]);
+  });
   it("includes the final day and rejects invalid intervals", () => {
     const r = range("week", now, true);
     expect(r.from).toBe("2025-12-28");
@@ -111,6 +126,23 @@ describe("Usage periods", () => {
     expect(valid({ ...r, from: "2025-12-01" })).toBe(false);
     expect(valid({ ...r, from: "2026-01-04" })).toBe(false);
     expect(valid({ ...r, from: "2025-12-32" })).toBe(false);
+  });
+  it("uses the actual local calendar boundaries around timezone transitions", () => {
+    for (const [from, until] of [
+      ["2025-03-08", "2025-03-10"],
+      ["2025-11-01", "2025-11-03"],
+      ["2025-10-04", "2025-10-06"],
+    ]) {
+      const r = { ...range("custom", now), from, until };
+      const hours = bounds(r);
+      const days = bounds(r, "day");
+      expect(days).toHaveLength(4);
+      // Some zones skip or repeat 00:00 when the offset changes.
+      expect(hours.filter((t, i) => !i || new Date(t).toDateString() !== new Date(hours[i - 1]).toDateString())).toEqual(days);
+      for (let d = 0; d < 3; d++) {
+        expect(hours.indexOf(days[d + 1]) - hours.indexOf(days[d])).toBe(Math.ceil((days[d + 1] - days[d]) / HOUR));
+      }
+    }
   });
 });
 
@@ -130,6 +162,24 @@ describe("Computer reports", () => {
       ...extra,
     });
   const bins = [10, 20, 30];
+  it("admits a machine only after every adjacent window succeeds", () => {
+    const f = new Fleet();
+    const later = [30, 40, 50];
+    const rows = [[30, "codex", "c".repeat(64), "", "", 7, 1, null, null, null, null, null]];
+    f.accept(page(a), bins, "one", a, true);
+    expect(f.machines.size).toBe(0);
+    expect(f.facts).toHaveLength(0);
+    expect(f.accept(page(a, { rows, epoch: b }), later, "one", a).state).toBe("unavailable");
+    f.accept(page(a, { evicted: 1 }), bins, "one", a, true);
+    expect(f.accept(page(a, { rows, evicted: 2 }), later, "one", a).state).toBe("unavailable");
+    f.accept(page(a), bins, "one", a, true);
+    expect(f.accept(page(a), later, "one", a).state).toBe("unavailable");
+    expect(f.facts).toHaveLength(0);
+    f.accept(page(a), bins, "one", a, true);
+    f.accept(page(a, { rows }), later, "one", a);
+    expect(f.facts.map(fact => fact[0])).toEqual([10, 30]);
+    expect(f.accept(page(a), bins, "alias", a, true).state).toBe("duplicate");
+  });
   it("isolates aliases, accounts, provider names and partial reasoning coverage", () => {
     const f = new Fleet();
     expect(f.accept(page(a), bins, "one", a).state).toBe("ok");

@@ -42,10 +42,12 @@ import {
   caption,
   clock,
   dateLabel,
+  defaultInterval,
   presets,
   range,
   stamp,
   valid,
+  type Interval,
   type Period,
   type Range,
 } from "./time";
@@ -73,8 +75,9 @@ const share = (n: Count | undefined, d: number) =>
   d && n != null ? (n / d).toLocaleString(uiLanguage(), { style: "percent", maximumFractionDigits: 1 }) : "—";
 const groups: Group[] = [...dimensions, "component"];
 const total = (v: Count[]) => v.reduce<number>((s, n) => s + (n ?? 0), 0);
-const empty = (): Query => ({
+const empty = (interval: Interval): Query => ({
   time: [],
+  interval,
   focus: -1,
   group: "account",
   color: "component",
@@ -201,7 +204,7 @@ export default function Analytics(props:{profile?:UsageProfile}) {
 function TokenUsage(props:TokenProps) {
   let initial = props.profile;
   const [r, setRange] = createSignal(range("24h", Date.now()));
-  const [q, setQ] = createSignal(empty());
+  const [q, setQ] = createSignal(empty(defaultInterval(r())));
   const [response, setResponse] = createSignal<Result>();
   const [meta, setMeta] = createSignal<Coverage>();
   const [busy, setBusy] = createSignal(true),
@@ -219,8 +222,23 @@ function TokenUsage(props:TokenProps) {
   let restore: number | undefined;
   const [canBack, setBack] = createSignal(false);
   const [source, setSource] = createSignal<ReturnType<typeof loader>>();
-  const time = createMemo(() => bounds(shown()));
-  const hourly = () => shown().period === "24h" || shown().from === shown().until;
+  const time = () => appliedQuery()?.time ?? [];
+  const hourly = () => (appliedQuery()?.interval ?? defaultInterval(shown())) === "hour";
+  const canSwitch = () => shown().period !== "24h" && defaultInterval(shown()) === "hour";
+  const multipleDays = () => hourly() && shown().period !== "24h" && shown().from !== shown().until;
+  const dayBands = createMemo(() => {
+    const bands: { day: string; first: number; hours: number }[] = [];
+    if (multipleDays()) {
+      const edges = time();
+      for (let i = 0; i < edges.length - 1; i++) {
+        const day = bucketDay(edges[i], shown().utc);
+        const last = bands.at(-1);
+        if (last?.day === day) last.hours++;
+        else bands.push({ day, first: i, hours: 1 });
+      }
+    }
+    return bands;
+  });
   const remember = () => {
     history.push({ r: r(), q: q(), scroll: props.page().scrollTop });
     if (history.length > 32) history.shift();
@@ -231,7 +249,7 @@ function TokenUsage(props:TokenProps) {
     const old = q();
     const next = { ...old, page: 0, ...change };
     // Only changes to the report belong in history. Picker state can change on its own.
-    const fields = ["page", "group", "focus", "filters", "color", "search", "sort", "desc"] as const;
+    const fields = ["page", "group", "focus", "filters", "color", "search", "sort", "desc", "interval"] as const;
     if (fields.some((key) => old[key] !== next[key])) remember();
     setQ(next);
   };
@@ -239,8 +257,13 @@ function TokenUsage(props:TokenProps) {
     const old = r();
     const changed = next.period !== old.period || next.utc !== old.utc || next.from !== old.from || next.until !== old.until;
     if (changed || q().focus >= 0 || q().page !== 0) remember();
-    patch({ focus: -1, page: 0 });
+    patch({ focus: -1, page: 0, interval: changed ? defaultInterval(next) : q().interval });
     setRange(next);
+  }
+  function switchInterval(interval: Interval) {
+    if (q().interval === interval || busy()) return;
+    setHover(-1);
+    narrow({ interval, focus: -1 });
   }
   function refresh() {
     const old = r();
@@ -250,6 +273,7 @@ function TokenUsage(props:TokenProps) {
     const prev = history.pop();
     if (!prev) return;
     restore = prev.scroll;
+    setHover(-1);
     setQ(prev.q);
     setRange(prev.r);
     setBack(!!history.length);
@@ -304,8 +328,13 @@ function TokenUsage(props:TokenProps) {
         ? clock(time()[i], shown().utc) + "–" + clock(time()[i + 1], shown().utc)
         : dateLabel(bucketDay(time()[i], shown().utc));
   function focus(i: number) {
+    if (busy() || appliedQuery()?.interval !== q().interval) return;
     if (hourly()) {
       narrow({ focus: i === q().focus ? -1 : i });
+      return;
+    }
+    if (shown().from === shown().until) {
+      switchInterval("hour");
       return;
     }
     const day = bucketDay(time()[i], shown().utc);
@@ -375,7 +404,7 @@ function TokenUsage(props:TokenProps) {
     if (!worker) return;
     const value = {
       ...q(),
-      time: bounds(r()),
+      time: bounds(r(), q().interval),
       facet: panel() === "picker" ? q().facet : ("component" as const),
       choices: q().selected ? picked() : [],
       unknown: tr("Unknown"),
@@ -402,10 +431,17 @@ function TokenUsage(props:TokenProps) {
   };
   const full = () => result()?.full;
   const inputs = () => [0, 2, 3].reduce((n, i) => n + (full()?.parts[i] ?? 0), 0);
+  const focused = () => appliedQuery()?.focus ?? -1;
   const peak = createMemo(() => {
     const bins = result()?.bins ?? [];
-    return q().focus >= 0 ? q().focus : bins.reduce((best, row, i) => (total(row) > total(bins[best]) ? i : best), 0);
+    return focused() >= 0 ? focused() : bins.reduce((best, row, i) => (total(row) > total(bins[best]) ? i : best), 0);
   });
+  const peakLabel = () => {
+    const label = focused() >= 0 ? tr("Selected hour") : hourly() ? tr("Peak hour") : tr("Peak day");
+    return multipleDays() && time()[peak()] != null && (totalCount() || focused() >= 0)
+      ? label + ", " + dateLabel(bucketDay(time()[peak()], shown().utc))
+      : label;
+  };
   const ceiling = createMemo(() => Math.max(1, ...(result()?.bins || []).map(total)));
   const visible = () => categories.filter((i) => i < 4 || result()?.other);
   const ring = createMemo(() => {
@@ -533,9 +569,9 @@ function TokenUsage(props:TokenProps) {
             </Show>
           </button>
           <div class="tu-inline tu-strip">
-            <Show when={q().focus >= 0}>
-              <button class="btn" onClick={() => narrow({ focus: -1 })}>
-                {when(q().focus)}
+            <Show when={focused() >= 0 && time()[focused()] != null}>
+              <button class="btn" title={binTitle(focused())} onClick={() => narrow({ focus: -1 })}>
+                {multipleDays() ? dateLabel(bucketDay(time()[focused()], shown().utc)) + " " : ""}{when(focused())}
                 <Icon name="x" size={12} />
               </button>
             </Show>
@@ -564,7 +600,7 @@ function TokenUsage(props:TokenProps) {
               aria-label={tr("Reset filters")}
               onClick={() => {
                 remember();
-                setQ(empty());
+                setQ(empty(q().interval));
               }}
             >
               <Icon name="rotate-ccw" size={15} />
@@ -609,13 +645,13 @@ function TokenUsage(props:TokenProps) {
             </Show>
           </Metric>
           <Metric
-            label={q().focus >= 0 ? tr("Selected hour") : hourly() ? tr("Peak hour") : tr("Peak day")}
-            value={totalCount() || q().focus >= 0 ? when(peak()) : "—"}
+            label={peakLabel()}
+            value={totalCount() || focused() >= 0 ? when(peak()) : "—"}
           >
             <Show when={measured() && result()?.bins[peak()]}>
               {(bin) => (
                 <button onClick={() => focus(peak())}>
-                  {q().focus >= 0 ? tr("Clear hour") : number(total(bin()))}
+                  {focused() >= 0 ? tr("Clear hour") : number(total(bin()))}
                 </button>
               )}
             </Show>
@@ -624,7 +660,21 @@ function TokenUsage(props:TokenProps) {
         <div class="tu-chart">
           <div class="tu-main">
             <div class="tu-line">
-              <h3>{hourly() ? tr("By hour") : tr("By day")}</h3>
+              <Show when={canSwitch()} fallback={<h3>{hourly() ? tr("By hour") : tr("By day")}</h3>}>
+                <div class="tu-segment tu-interval" role="group" aria-label={tr("Chart interval")}>
+                  <For each={["hour", "day"] as const}>
+                    {(interval) => (
+                      <button
+                        aria-pressed={q().interval === interval}
+                        disabled={busy()}
+                        onClick={() => switchInterval(interval)}
+                      >
+                        {interval === "hour" ? tr("By hour") : tr("By day")}
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </Show>
               <div class="tu-segment">
                 <For each={["component", "account", "session"] as const}>
                   {(k) => (
@@ -635,7 +685,7 @@ function TokenUsage(props:TokenProps) {
                 </For>
               </div>
             </div>
-            <div class="tu-plot">
+            <div class="tu-plot" classList={{ "tu-multiday": multipleDays() }}>
               <Show when={notice() && !meta()?.entries}>
                 <div class="tu-notice" role="status">
                   <span>{notice()}</span>
@@ -653,11 +703,23 @@ function TokenUsage(props:TokenProps) {
                   </div>
                 )}
               </For>
+              <For each={dayBands()}>
+                {(band) => (
+                  <div class="tu-day-band" aria-hidden="true" style={{
+                    left: (100 * band.first / (time().length - 1)) + "%",
+                    width: (100 * band.hours / (time().length - 1)) + "%",
+                  }}>
+                    <span>{dateLabel(band.day)}</span>
+                  </div>
+                )}
+              </For>
               <div class="tu-bars">
                 <Index each={result()?.bins}>
                   {(values, i) => {
-                    const selected = () => i === q().focus;
-                    const visibleTick = () => i % Math.ceil((time().length - 1) / 8) === 0;
+                    const selected = () => i === focused();
+                    const visibleTick = () => multipleDays()
+                      ? dayBands().some((band) => band.first === i) || ["06", "12", "18"].includes(label())
+                      : i % Math.ceil((time().length - 1) / 8) === 0;
                     const label = () =>
                       time()[i] == null
                         ? ""
@@ -668,11 +730,11 @@ function TokenUsage(props:TokenProps) {
                       <button
                         class="tu-bar"
                         aria-pressed={selected()}
-                        disabled={time()[i] > r().now}
+                        disabled={time()[i] > shown().now}
                         aria-label={binTitle(i) + " " + number(total(values()))}
                         classList={{
-                          ghost: q().focus >= 0 && !selected(),
-                          partial: time()[i] < r().now && time()[i + 1] > r().now,
+                          ghost: focused() >= 0 && !selected(),
+                          partial: time()[i] < shown().now && time()[i + 1] > shown().now,
                           missing:
                             time()[i + 1] <
                             Math.max(meta()?.trimmed || 0, (meta()?.now || 0) - (meta()?.days || 0) * 86400000),
