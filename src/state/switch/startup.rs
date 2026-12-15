@@ -286,6 +286,23 @@ fn rollout(record: &Value, pid: u32, until: Instant) -> Option<Rollout> {
     found
 }
 
+// Codex can open the child history and draw an empty prompt before it has
+// finished the fork. Only inspect the startup header. Copied messages can
+// contain the same words.
+fn forking_header(screen: &str) -> bool {
+    if !screen.contains("Forking session") {
+        return false;
+    }
+    let mut rows = screen
+        .lines()
+        .take(6)
+        .map(input::settle::plain)
+        .filter(|row| !row.trim().is_empty());
+    // The working directory sits between the banner and the startup status.
+    rows.next().is_some_and(|row| row.trim_start().starts_with(">_ OpenAI Codex ("))
+        && rows.nth(1).is_some_and(|row| matches!(row.trim(), "Forking session…" | "Forking session..."))
+}
+
 fn empty_composer(record: &Value, until: Instant) -> Option<()> {
     let terminal = backend::current();
     let pane = string(record, "pane");
@@ -328,6 +345,9 @@ fn empty_composer(record: &Value, until: Instant) -> Option<()> {
         },
     )?;
     let screen = std::str::from_utf8(&screen).ok()?;
+    if forking_header(screen) {
+        return None;
+    }
     if input::composer::read(record, screen, x, y) == input::composer::Composer::Empty {
         return Some(());
     }
@@ -386,6 +406,24 @@ mod tests {
         );
         assert_eq!(frame, Some((b"draft".to_vec(), (2, 20))));
         assert!(positions.next().is_none());
+    }
+
+    #[test]
+    fn a_fork_in_progress_can_already_have_an_empty_codex_prompt() {
+        let banner = concat!(
+            "\n  \x1b[38;2;99;168;248m>_ \x1b[1m\x1b[39mOpenAI Codex\x1b[0;2m (v0.177.4)\x1b[0m\n",
+            "     \x1b[2m~/project with spaces\x1b[0m\n",
+        );
+        let rule = "─".repeat(80);
+        let prompt = format!("\n{rule}\n› \x1b[2mAsk Codex to do anything\x1b[0m\n{rule}\n  ? for shortcuts");
+        let loading = format!("{banner}\x1b[2m  Forking session…\x1b[0m\n{prompt}");
+        let record = json!({"agent":"codex"});
+        assert_eq!(input::composer::read(&record, &loading, 2, 6), input::composer::Composer::Empty);
+        assert!(forking_header(&loading));
+        assert!(forking_header(&format!("{banner}  Forking session...\n{prompt}")));
+        let loaded = format!("{banner}  permissions: default\n\n  Forking session…\n{prompt}");
+        assert!(!forking_header(&loaded));
+        assert!(!forking_header("Forking session…\n"));
     }
 
     #[test]
