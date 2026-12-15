@@ -149,6 +149,8 @@ class WorkflowBodies(unittest.TestCase):
             expected = {
                 'Keyless latest Codex, Claude Code and OpenCode compatibility':
                     f"bash scripts/ci/native-compatibility.sh '{sha}'",
+                'Keyless latest Cursor CLI and Grok Build ACP compatibility':
+                    'python3 scripts/ci/cursor-native.py --hgs "$GITHUB_WORKSPACE/target/debug/hgs"',
                 'Keyless latest Antigravity terminal compatibility':
                     'scripts/ci/agy-native.py --hgs "$PWD/target/debug/hgs"',
                 'Keyless latest Qwen Code and Hermes Agent compatibility':
@@ -227,11 +229,14 @@ python3() { echo "verify $*"; }
             self.assertEqual(row['status'], 'not run')
 
     def test_native_checks_require_private_python_and_the_current_cli(self):
+        acp = {"run": "python3 scripts/ci/cursor-native.py --hgs ./target/debug/hgs"}
+        self.assertEqual(CI.infrastructure(acp, online=False)[0], "not run")
+        self.assertIsNone(CI.infrastructure(acp, online=True))
         for build, setup, path, expected in (
             ("fail", "pass", True, []),
-            ("pass", "fail", True, ["agy"]),
-            ("pass", "pass", False, ["agy"]),
-            ("pass", "pass", True, ["agy", "qwen"]),
+            ("pass", "fail", True, ["acp", "agy"]),
+            ("pass", "pass", False, ["acp", "agy"]),
+            ("pass", "pass", True, ["acp", "agy", "qwen"]),
         ):
             with self.subTest(build=build, setup=setup, path=path), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
@@ -253,6 +258,7 @@ python3() { echo "verify $*"; }
 
                 runner.run = execute
                 steps = [("Rebuild exact-SHA CLI", "cargo build --locked"),
+                         ("acp", "python3 scripts/ci/cursor-native.py"),
                          ("agy", "python3 scripts/ci/agy-native.py"),
                          ("setup", CI.PYTHON_314_SETUP),
                          ("qwen", "python scripts/ci/qwen-hermes.py")]

@@ -138,6 +138,7 @@ def infrastructure(step, online=False):
         # venv seeds pip from the interpreter's bundled wheel while offline.
         return None
     if not online and ("scripts/ci/dsh_fixture.py" in body or "scripts/ci/agent-compatibility.py" in body
+                       or "scripts/ci/cursor-native.py" in body
                        or "curl " in body or "pip" in body or "rollback-connectors.py" in body):
         return "not run", "requires online provisioning, service, or unsupported workflow expression"
     return None
@@ -687,6 +688,7 @@ def run_job(runner, args, report, job):
             continue
         needs_python = "scripts/ci/qwen-hermes.py" in step["body"]
         needs_binary = (step["name"] in ("CLI shell smoke", "CLI Python integration")
+                        or "scripts/ci/cursor-native.py" in step["body"]
                         or "scripts/ci/agy-native.py" in step["body"] or needs_python)
         if job["id"] == "cli" and needs_binary and not binary_ready:
             step.update(status="not run", reason="exact-SHA CLI rebuild did not pass; stale binary forbidden")
