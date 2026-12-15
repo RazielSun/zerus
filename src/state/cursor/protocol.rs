@@ -678,6 +678,32 @@ mod tests {
         assert!(p.opened(&json!({})).is_ok());
     }
     #[test]
+    fn acp_questions_and_permissions_stay_with_the_person() {
+        use zerus_client_core::desktop::question_route::routable;
+
+        let mut p = ready();
+        p.prompt("ask").unwrap();
+        let approval = p
+            .permission(&permission(json!(1)), "run", "conversation")
+            .unwrap();
+        assert_eq!(approval["approval"], true);
+        assert!(!routable(&approval));
+        for method in ["cursor/ask_question", "_cursor/ask_question", GROK_ASK] {
+            let items = if method == GROK_ASK {
+                json!([{"question":"Continue?", "options":[{"label":"Yes"},{"label":"No"}]}])
+            } else {
+                json!([{"id":"q", "prompt":"Continue?", "options":[
+                    {"id":"yes","label":"Yes"}, {"id":"no","label":"No"}]}])
+            };
+            let frame = json!({"id":method,"method":method,"params":{
+                "sessionId":"native-id","toolCallId":"tool","questions":items}});
+            let card = p.question(&frame, "run", "conversation").unwrap();
+            assert_eq!(card["can_answer"], true);
+            assert!(!routable(&card), "{method}");
+        }
+    }
+
+    #[test]
     fn questions_preserve_exact_request_and_retire_on_native_completion() {
         let mut p = ready();
         p.prompt("ask").unwrap();
