@@ -34,6 +34,36 @@ class HostedMacAdmission(unittest.TestCase):
                 command.assert_not_called()
                 allocate.assert_not_called()
 
+    def test_mac_compiler_is_resolved_for_both_native_worktree_fixtures(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
+            developer = Path(temporary).resolve()
+            clang = developer / "clang"
+            clang.touch(mode=0o700)
+            sdk = developer / "MacOSX.sdk"
+            sdk.mkdir()
+            marker = sdk / "SDKSettings.plist"
+            marker.touch()
+            tools = {
+                ("/usr/bin/xcode-select", "--print-path"): developer,
+                ("/usr/bin/xcrun", "--sdk", "macosx", "--find", "clang"): clang,
+                ("/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-path"): sdk,
+            }
+
+            def resolve(*args):
+                return subprocess.CompletedProcess(args, 0, str(tools[args]) + "\n")
+
+            with patch.object(scope, "command", side_effect=resolve) as command:
+                self.assertEqual(scope.fixture_environment("test_worktree_lifecycle"), {})
+                command.assert_not_called()
+                for module in ("test_worktrees", "test_worktree_maintenance"):
+                    self.assertEqual(scope.fixture_environment(module), {
+                        "HGS_TEST_WORKTREE_CC": str(clang), "SDKROOT": str(sdk),
+                        "DEVELOPER_DIR": str(developer),
+                    })
+                marker.unlink()
+                with self.assertRaisesRegex(ValueError, "macOS SDK"):
+                    scope.fixture_environment("test_worktrees")
+
     def test_unknown_directory_service_failure_never_proves_account_absence(self):
         for code, output in [(1, 'permission denied'), (56, 'unrelated error')]:
             with self.subTest(code=code), patch.object(scope, 'dscl',
