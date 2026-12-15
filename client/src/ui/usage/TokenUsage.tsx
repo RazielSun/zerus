@@ -1,5 +1,8 @@
 import { AnalyticsScreen, type TokenProps } from "./AnalyticsScreen";
 import { Pager } from "./Pager";
+import { Outlook } from "./Outlook";
+import { historyFloor, limitOutlook, tokenOutlook, weekBands, updateLimits, WEEK_MINUTES } from "./forecast";
+import { accountsView } from "../../bridge";
 import {
   batch,
   For,
@@ -217,6 +220,38 @@ function TokenUsage(props:TokenProps) {
   const overflow=()=>meta()?.sources?.some(s=>s.state==="limit");
   const remote=()=>props.hosts.length>1 || !!props.hosts[0];
   const [hover, setHover] = createSignal(-1);
+  const [now, setNow] = createSignal(Date.now());
+  const [showFuture, setShowFuture] = createSignal(true);
+  const [limitPage, setLimitPage] = createSignal(0);
+  const [refreshing, setRefreshing] = createSignal(false);
+  const [limitError, setLimitError] = createSignal(false);
+  const [predictedDay, setPredictedDay] = createSignal(-1);
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+  });
+  async function refreshLimits() {
+    if (refreshing()) return;
+    setRefreshing(true);
+    setLimitError(false);
+    try {
+      // Only a deliberate request can start provider checks. Follow the
+      // existing two-slot Accounts queue briefly, without a subscription.
+      let view = await accountsView(true);
+      for (let i = 0; i < 8 && view.busy && !disposed; i++) {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(3000, 500 * (i + 1))));
+        if (disposed) return;
+        view = await accountsView(false);
+      }
+      if (disposed) return;
+      setNow(Date.now());
+      setMeta((m) => (m?.limits ? { ...m, limits: updateLimits(m.limits, view.accounts) } : m));
+    } catch {
+      if (!disposed) setLimitError(true);
+    } finally {
+      if (!disposed) setRefreshing(false);
+    }
+  }
   let anchor!: HTMLButtonElement;
   const history: { r: Range; q: Query; scroll: number }[] = [];
   let restore: number | undefined;
@@ -251,12 +286,14 @@ function TokenUsage(props:TokenProps) {
     // Only changes to the report belong in history. Picker state can change on its own.
     const fields = ["page", "group", "focus", "filters", "color", "search", "sort", "desc", "interval"] as const;
     if (fields.some((key) => old[key] !== next[key])) remember();
+    if (old.filters !== next.filters) setLimitPage(0);
     setQ(next);
   };
   function period(next: Range) {
     const old = r();
     const changed = next.period !== old.period || next.utc !== old.utc || next.from !== old.from || next.until !== old.until;
     if (changed || q().focus >= 0 || q().page !== 0) remember();
+    if (changed) setLimitPage(0);
     patch({ focus: -1, page: 0, interval: changed ? defaultInterval(next) : q().interval });
     setRange(next);
   }
@@ -273,6 +310,7 @@ function TokenUsage(props:TokenProps) {
     const prev = history.pop();
     if (!prev) return;
     restore = prev.scroll;
+    setLimitPage(0);
     setHover(-1);
     setQ(prev.q);
     setRange(prev.r);
@@ -343,10 +381,12 @@ function TokenUsage(props:TokenProps) {
   createEffect(() => {
     const requested = r(),
       times = bounds(requested);
+    let coverage: Coverage | undefined;
     let live = true;
     setSource(undefined);
     setBusy(true);
     setError(false);
+    setPredictedDay(-1);
     setHover(-1);
     const failed = () => {
       if (live) {
@@ -361,9 +401,15 @@ function TokenUsage(props:TokenProps) {
       worker = loader((rep, query) => {
         if (!live) return;
         batch(() => {
+          // A slot only has meaning within its own worker snapshot.
+          if (coverage) {
+            setMeta(coverage);
+            coverage = undefined;
+          }
           setShown(requested);
           setApplied(query);
           setResponse(rep);
+          setNow(Date.now());
           setBusy(false);
         });
         if (restore !== undefined) {
@@ -389,7 +435,7 @@ function TokenUsage(props:TokenProps) {
               patch({ filters: { account: [id] }, group: "session" });
             }
             if(info.salt) initial = undefined;
-            setMeta(info);
+            coverage = info;
             setSource(worker);
           })
           .catch(failed),
@@ -415,6 +461,7 @@ function TokenUsage(props:TokenProps) {
   });
   onMount(() => {
     const tick = setInterval(() => {
+      setNow(Date.now());
       if (!document.hidden && !busy() && !panel() && q().focus < 0 && r().period !== "custom") refresh();
     }, 60000);
     onCleanup(() => clearInterval(tick));
@@ -442,7 +489,37 @@ function TokenUsage(props:TokenProps) {
       ? label + ", " + dateLabel(bucketDay(time()[peak()], shown().utc))
       : label;
   };
-  const ceiling = createMemo(() => Math.max(1, ...(result()?.bins || []).map(total)));
+  const recorded = createMemo(() => (result()?.bins || []).map(total));
+  const livePeriod = () => shown().until === bucketDay(now(), shown().utc) && !error();
+  const prediction = createMemo(() =>
+    livePeriod() && meta() ? tokenOutlook(shown(), time(), recorded(), meta()!, hourly()) : undefined,
+  );
+  const future = createMemo(() => (showFuture() ? (prediction()?.future ?? []) : []));
+  const columns = () => recorded().length + future().length;
+  const weeks = createMemo(() => (!hourly() && recorded().length > 7 ? weekBands(time(), shown().utc) : []));
+  const weekLabel = (first: string, last: string) => {
+    const month = (iso: string) =>
+      new Date(iso + "T12:00Z").toLocaleString(uiLanguage(), { month: "short", timeZone: "UTC" }).replace(/\.$/, "");
+    const span = first.slice(5, 7) === last.slice(5, 7) ? "" : " " + month(first);
+    return Number(first.slice(-2)) + span + "–" + Number(last.slice(-2)) + " " + month(last);
+  };
+  const limits = createMemo(() => limitOutlook(meta()?.limits ?? [], result()?.limitSlots ?? [], now() / 1000));
+  const canRefresh = () =>
+    !!result()?.limitSlots?.some((i) => {
+      const p = meta()?.limits?.[i];
+      return p && (p.windows.length || ["codex", "claude", "kimi", "agy"].includes(p.agent));
+    });
+  const at = () => Math.min(limitPage(), Math.max(0, limits().length - 1));
+  const currentLimit = () => limits()[at()];
+  const resetPosition = createMemo(() => {
+    const limit = currentLimit();
+    if (!limit || limit.w.minutes !== WEEK_MINUTES || !future().length) return;
+    const reset = limit.reset * 1000;
+    const edges = [...time(), ...future().map((d) => d.end)];
+    const i = edges.findIndex((t) => t > reset);
+    return i > 0 ? ((i - 1 + (reset - edges[i - 1]) / (edges[i] - edges[i - 1])) / columns()) * 100 : undefined;
+  });
+  const ceiling = createMemo(() => Math.max(1, ...recorded(), ...future().map((d) => d.tokens)));
   const visible = () => categories.filter((i) => i < 4 || result()?.other);
   const ring = createMemo(() => {
     let at = 0;
@@ -600,6 +677,7 @@ function TokenUsage(props:TokenProps) {
               aria-label={tr("Reset filters")}
               onClick={() => {
                 remember();
+                setLimitPage(0);
                 setQ(empty(q().interval));
               }}
             >
@@ -657,6 +735,26 @@ function TokenUsage(props:TokenProps) {
             </Show>
           </Metric>
         </div>
+        <Show when={livePeriod() && (prediction() || canRefresh())}>
+          <Outlook
+            prediction={prediction()}
+            now={now() / 1000}
+            utc={shown().utc}
+            row={currentLimit()}
+            count={limits().length}
+            at={at()}
+            move={setLimitPage}
+            canRefresh={canRefresh()}
+            refreshing={refreshing()}
+            refresh={refreshLimits}
+            failed={limitError()}
+            showFuture={showFuture()}
+            toggle={() => {
+              setPredictedDay(-1);
+              setShowFuture((v) => !v);
+            }}
+          />
+        </Show>
         <div class="tu-chart">
           <div class="tu-main">
             <div class="tu-line">
@@ -713,6 +811,43 @@ function TokenUsage(props:TokenProps) {
                   </div>
                 )}
               </For>
+              <For each={weeks()}>
+                {(week, index) => {
+                  const days = () => (week.count === 1 ? week.from.slice(-2) : weekLabel(week.from, week.until));
+                  const sum = () =>
+                    recorded()
+                      .slice(week.first, week.first + week.count)
+                      .reduce((a, b) => a + b, 0);
+                  const label = () => dateLabel(week.from) + " – " + dateLabel(week.until) + " / " + number(sum());
+                  return (
+                    <div
+                      class="tu-week"
+                      classList={{
+                        alternate: index() % 2 === 1,
+                        active: hover() >= week.first && hover() < week.first + week.count,
+                        "tip-end": week.first + week.count / 2 > columns() / 2,
+                      }}
+                      style={{
+                        left: (100 * week.first) / columns() + "%",
+                        width: (100 * week.count) / columns() + "%",
+                      }}
+                    >
+                      <button
+                        aria-label={label()}
+                        disabled={busy()}
+                        onClick={() => period({ ...shown(), period: "custom", from: week.from, until: week.until })}
+                      >
+                        <span class="tu-long-week">{days()}</span>
+                        <span class="tu-short-week">
+                          {week.count === 1 ? week.from.slice(-2) : week.from.slice(-2) + "–" + week.until.slice(-2)}
+                        </span>
+                        <span class="tu-tiny-week">{Number(week.from.slice(-2))}</span>
+                      </button>
+                      <span class="tu-week-tip">{label()}</span>
+                    </div>
+                  );
+                }}
+              </For>
               <div class="tu-bars">
                 <Index each={result()?.bins}>
                   {(values, i) => {
@@ -735,9 +870,7 @@ function TokenUsage(props:TokenProps) {
                         classList={{
                           ghost: focused() >= 0 && !selected(),
                           partial: time()[i] < shown().now && time()[i + 1] > shown().now,
-                          missing:
-                            time()[i + 1] <
-                            Math.max(meta()?.trimmed || 0, (meta()?.now || 0) - (meta()?.days || 0) * 86400000),
+                          missing: !!meta() && time()[i + 1] <= historyFloor(meta()!),
                         }}
                         onMouseEnter={() => setHover(i)}
                         onMouseLeave={() => setHover(-1)}
@@ -752,14 +885,51 @@ function TokenUsage(props:TokenProps) {
                             )}
                           </Index>
                         </span>
-                        <Show when={visibleTick()}>
+                        <Show when={!weeks().length && visibleTick()}>
                           <small>{label()}</small>
                         </Show>
                       </button>
                     );
                   }}
                 </Index>
+                <For each={future()}>
+                  {(d, i) => (
+                    <div
+                      class="tu-future"
+                      tabindex="0"
+                      role="img"
+                      aria-label={tr("Forecast") + " / " + dateLabel(d.day) + " / " + number(d.tokens)}
+                      onMouseEnter={() => setPredictedDay(i())}
+                      onMouseLeave={() => setPredictedDay(-1)}
+                      onFocus={() => setPredictedDay(i())}
+                      onBlur={() => setPredictedDay(-1)}
+                    >
+                      <Show when={d.tokens}>
+                        <i style={{ height: (100 * d.tokens) / ceiling() + "%" }} />
+                      </Show>
+                      <Show when={i() === 0}>
+                        <span>{tr("Forecast")}</span>
+                      </Show>
+                    </div>
+                  )}
+                </For>
               </div>
+              <Show when={future()[predictedDay()] && !panel() ? future()[predictedDay()] : undefined}>
+                {(d) => (
+                  <div class="tu-tooltip left">
+                    <b>{dateLabel(d().day)}</b>
+                    <div class="tu-line">
+                      {tr("Forecast")}
+                      <span>≈{number(d().tokens)}</span>
+                    </div>
+                  </div>
+                )}
+              </Show>
+              <Show when={resetPosition() !== undefined}>
+                <div class="tu-reset" style={{ left: resetPosition() + "%" }}>
+                  <span>{tr("Resets")}</span>
+                </div>
+              </Show>
               <Show when={hover() >= 0 && result()?.bins[hover()] && !panel()}>
                 <div class="tu-tooltip" classList={{ left: hover() > time().length / 2 }}>
                   <b>{binTitle(hover())}</b>
