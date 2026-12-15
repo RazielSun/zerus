@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Session model settings against a private tmux socket, never real agents."""
 import json
+import os
 import signal
 import subprocess
 import time
@@ -172,6 +173,49 @@ class SessionSettings(test_effort.EffortTransport):
         self.record=json.loads(self.record_path.read_text());self.record.update(activity='idle',phase='idle');self.write_record()
         p['request_id']=str(uuid.uuid4());self.settings(p)
         self.assertEqual(self.inspect()['pending_model'],'')
+
+    def bordered_codex(self, text):
+        # Match the private pane's 100 columns. The cursor is at the start in
+        # both cases, even when the user has left a draft after it.
+        bar = '\033[38;2;128;128;128m' + '─' * 100 + '\033[0m'
+        screen = ('\033[2J\033[26;1H' + bar + '\033[27;1H\033[1m›\033[0m ' + text
+                  + '\033[28;1H' + bar + '\033[29;1H  GPT-6-Astra high · ~/work/fixture · Session title'
+                  + '\033[30;1H  ← for agents · ? for shortcuts\033[27;3H')
+        (self.root / 'screen').write_text(screen)
+        os.kill(self.record['pid'], signal.SIGUSR1)
+        self.wait_for(lambda: 'Session title' in self.tmux('capture-pane', '-p', '-t', self.pane))
+
+    def test_pending_effort_accepts_codex_bordered_placeholder(self):
+        self.assertEqual(self.settings(self.payload('high'))['status'], 'applied')
+        self.record = json.loads(self.record_path.read_text())
+        self.record.update(activity='busy', phase='working')
+        self.write_record()
+        queued = dict(self.payload('xhigh'), model='gpt-6-astra')
+        self.assertEqual(self.settings(queued)['status'], 'scheduled')
+        self.record = json.loads(self.record_path.read_text())
+        self.record.update(activity='idle', phase='idle')
+        self.write_record()
+        before = self.received()
+        self.bordered_codex('\033[2mAsk Codex to do anything\033[0m')
+        change = dict(self.payload('xhigh'), model='gpt-6-astra', expected_pending_id=queued['request_id'])
+        self.assertEqual(self.settings(change)['status'], 'applied')
+        self.assertEqual(self.received(), before + b'\x1b.')
+        info = self.inspect()
+        self.assertEqual(info['effort'], 'xhigh')
+        self.assertEqual(info['pending_effort'], '')
+
+    def test_model_picker_accepts_codex_bordered_placeholder(self):
+        self.bordered_codex('\033[2mAsk Codex to do anything\033[0m')
+        change = dict(self.payload('medium'), model='gpt-6-sol')
+        self.assertEqual(self.settings(change)['status'], 'applied')
+        info = self.inspect()
+        self.assertEqual((info['model'], info['effort']), ('gpt-6-sol', 'medium'))
+        self.assertEqual(self.received().count(b'/model'), 1)
+
+    def test_model_picker_preserves_typed_codex_placeholder_between_rules(self):
+        self.bordered_codex('Ask Codex to do anything')
+        self.assertIn('draft', self.settings(dict(self.payload('high'), model='gpt-6-sol'), False))
+        self.assertEqual(self.received(), b'')
 
     def test_busy_pending_does_not_block_message(self):
         self.record.update(activity='busy',phase='working');self.write_record()

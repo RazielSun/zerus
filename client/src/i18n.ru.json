@@ -6159,6 +6159,7 @@
   "Zerus could not save this choice, so the connector may start again the next time Zerus starts.": "Zerus не удалось сохранить этот выбор, поэтому при следующем запуске Zerus коннектор может запуститься снова.",
   "Zerus could not start": "Не удалось запустить Zerus",
   "Zerus could not uniquely identify its window in KWin. Close duplicate workspace windows and reopen Zerus from the tray to try again.": "Zerus не смог однозначно идентифицировать свое окно в KWin. Закройте дублирующиеся окна рабочей области и снова откройте Zerus из трея, чтобы повторить попытку.",
+  "Zerus could not verify an empty prompt. Check Terminal for a draft or dialog. If the prompt is already empty, update hgs on the session computer.": "Не удалось подтвердить, что поле ввода в терминале пустое. Проверьте, нет ли черновика или диалога. Если поле пустое, обновите hgs на компьютере с сессией.",
   "Zerus couldn’t verify which programs to stop. Check again or keep the folder.": "Zerus не смог определить, какие программы остановить. Повторите проверку или сохраните папку.",
   "Zerus couldn’t verify who created this worktree. After stopping, review the files and confirm removal separately.": "Zerus не смог проверить, кто создал это рабочее дерево. После остановки проверьте файлы и отдельно подтвердите удаление.",
   "Zerus default": "по умолчанию Zerus",
