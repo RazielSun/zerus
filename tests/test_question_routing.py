@@ -85,7 +85,9 @@ class QuestionRouting(unittest.TestCase):
             f'p=Path({str(slot)!r})\n'
             "v=json.loads((p/'request.json').read_text())\n"
             "r=subprocess.run(v['argv'],env=v['env'],input=v['payload'],capture_output=True,text=True,timeout=10)\n"
-            "(p/'result.json').write_text(json.dumps(dict(code=r.returncode,stdout=r.stdout,stderr=r.stderr)))\n")
+            # The reader treats result.json appearing as the completion signal.
+            "(p/'result.tmp').write_text(json.dumps(dict(code=r.returncode,stdout=r.stdout,stderr=r.stderr)))\n"
+            "(p/'result.tmp').replace(p/'result.json')\n")
         socket = self.root / 'sockets/person.sock'
         command = ['tmux', '-S', str(socket)]
         self.addCleanup(lambda: subprocess.run([*command, 'kill-server'], env=self.env,

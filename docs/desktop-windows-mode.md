@@ -398,11 +398,17 @@ GUID, changed definition, unready original instance or unverifiable exclusion
 reports its exact unknown phase/reason; another instance is never adopted.
 
 The phase budgets are independent: preflight 2 s, rollback 6 s, hold acquisition
-3 s, Stop 4 s, update 2 s, start 2 s, readiness 8 s and release 2 s. Readiness
+3 s, Stop 4 s, update 3 s, start 2 s, readiness 8 s and release 2 s. Readiness
 gets its full budget after earlier phases; it does not spend the drain's
 remaining time. The original child exchange remains bounded by the shared
 runner's existing 30 s maximum. Its timeout still leaves uncertainty pending
 for observation, never permission to replay a manager call.
+
+The update allowance includes durable publication of `UpdateOffered`, the
+verified Task Scheduler update and publication of `Updated`. A hosted passive
+bootstrap exhausted the previous two seconds with `Stopped` still on disk.
+All three steps share one deadline. No step restarts the clock or retries the
+manager call.
 
 The ordinary Stop allowance was raised from two to four seconds after a
 hosted loaded switch spent 2,022 ms confirming its original: 29 native
