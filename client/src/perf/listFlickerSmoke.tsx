@@ -10,7 +10,7 @@ import "../ui/styles/base.css";
 import { Suspense } from "solid-js";
 import { render } from "solid-js/web";
 import { SessionList } from "../ui/sessions/SessionList";
-import { filterCounts } from "../ui/sessions/model";
+import { filterCounts, listRows } from "../ui/sessions/model";
 import { Inspector } from "../ui/sessions/Inspector";
 import { creationRowId } from "../ui/sessions/creations-ui";
 import { applyBatch } from "../store/catalog";
@@ -451,13 +451,16 @@ async function run() {
   setStateFilter("active");
   await sleep(350);
   const count = filterCounts().active;
+  const layout = listRows();
   check(snapshot().has("\n" + COMPACTING), "drafted session was not visible in Active");
   await sample("send from a dormant session in Active", async () => {
     const composer = { ...composerView(draft), sending: true };
     receive(batchOf({ draft_keys: [], composer }));
     await sleep(300);
     check(filterCounts().active === count, "Active count dropped during delivery");
+    check(listRows() === layout, "sending rebuilt the Active list");
     receive(batchOf({ composer: { ...composer, sending: false }, upserts: rows("done").filter(r => r.key === COMPACTING) }));
+    check(listRows() === layout, "first working status rebuilt the Active list");
   });
   setStateFilter("all");
   await sleep(350);

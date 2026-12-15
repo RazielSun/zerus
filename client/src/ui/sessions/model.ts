@@ -9,7 +9,7 @@ import { catalog, computerConnected, computerFresh, hasDraftKey, lookupParent, o
 import { machineCards } from "../../store/machines";
 import { archiveMachineChoices, archiveProjectChoices } from "./archive-filters";
 import { createMembershipReader, defaultProject, grouping, groups } from "../../store/organization";
-import { stateFilter, listedByFilter, type StateFilter, search,machineFilter, projectFilter, accountFilter, folderFilter, expandedChildren, compactRows, compactSection, selected, selectedKey, subagentOpen } from "../../store/ui";
+import { stateFilter, listedByFilter, orderedRowBlocks, type StateFilter, search,machineFilter, projectFilter, accountFilter, folderFilter, expandedChildren, compactRows, compactSection, selected, selectedKey, subagentOpen } from "../../store/ui";
 import { teamCollapsed, teamExpanded } from "../../store/teamCollapse";
 import { favorite } from "../../store/favorites";
 import { compileScopes, scopeCounts } from "./scope-filters";
@@ -228,6 +228,23 @@ const rosterSelection = createMemo(() => {
     ? key : undefined;
 });
 
+// A draft, a pending send and a running turn can all describe the same
+// visible card. Keep structural layout subscribed to membership alone.
+// Card contents and counters still read the live session proxies.
+function visibleBlock(rows: Session[], visible: (s: Session) => boolean) {
+  return createMemo(() => rows.filter(visible), undefined, {
+    equals: (a, b) => a.length === b.length && a.every((row, i) => row === b[i]),
+  });
+}
+
+// A shared list or a parent tree must keep hidden members for grouping.
+// Resolve its visibility in bounded blocks before traversing the tree.
+function blockVisibility(blocks: () => Session[][], visible: (s: Session) => boolean) {
+  const parts = createMemo(mapArray(blocks, rows => visibleBlock(rows, visible)));
+  const shown = createMemo(() => new Set(parts().flatMap(part => part())));
+  return (s: Session) => shown().has(s);
+}
+
 /** The live list's inputs: the filters, grouping and row state the list reads. */
 function listScope(byProject = false) {
   const f = stateFilter();
@@ -240,7 +257,8 @@ function listScope(byProject = false) {
   const independent = byProject && !agentTeams.size && grouping().loaded && grouping().headers.length > 1;
   const projects = independent ? [] : projectFilter();
   const matches = compileScopes({ machines: hosts, projects, accounts: accountFilter(), folder: folderFilter() });
-  const visible = (s: Session) => listedByFilter(s, f) && matches(s, projects.length ? projectOf(s) : "") && sessionMatchesSearch(s, q);
+  const matchesRow = (s: Session) => listedByFilter(s, f) && matches(s, projects.length ? projectOf(s) : "") && sessionMatchesSearch(s, q);
+  const visible = byProject && !independent && f === "active" ? blockVisibility(orderedRowBlocks, matchesRow) : matchesRow;
   return {
     independent, agentTeams, grouping: grouping(), members: independent ? new Map<string, Session[]>() : agentTeamProjects(membersByGroup(), agentTeams, visible, projects),
     visible, online, projects,
@@ -318,7 +336,7 @@ function flatSection(view: ReturnType<typeof projectView>, input: ProjectInput,
     return { parts: () => [heading(), ...(tree?.parts() ?? []), ...cards().map(part => part())], summary: () => summary };
   }
   const parts = createMemo(mapArray(blocks, ({ rows }) => {
-    const listed = createMemo(() => rows.filter(input.visible));
+    const listed = visibleBlock(rows, input.visible);
     const section = listSection(() => {
       const out: Row[] = [];
       appendFlatCards(out, listed(), input, header.collapsed);
@@ -379,7 +397,8 @@ function linkedSection(view: ReturnType<typeof projectView>, project: ProjectInp
     }
     return keys;
   }, undefined, { equals: sameEntries });
-  const build = (rows: Session[], forceHeader: boolean) => groupRows({ ...project, forceHeader,
+  const visible = project.filter === "active" ? blockVisibility(() => inputs().map(block => block.rows), project.visible) : project.visible;
+  const build = (rows: Session[], forceHeader: boolean) => groupRows({ ...project, forceHeader, visible,
     members: new Map([[id, rows]]), parentKey: row => targets().get(row.key) });
   const eligible = createMemo(() => !project.selected && showAll(project) && !view.totals().rosters);
   const prefix = createMemo<ProjectBlock[] | undefined>(previous => {
