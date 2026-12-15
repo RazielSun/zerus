@@ -4129,9 +4129,24 @@ mod tests {
             fake.dir.join(draft_file(true)),
             true,
         );
+        // A slow token write can outlive the bounded exit flush. Hold this
+        // write through that boundary, then check where it actually landed.
+        let (entered, writing) = std::sync::mpsc::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let worker = organization.runs_writer();
+        worker.state.lock().unwrap().stuck = Some((entered, blocked));
         pump.push(row("run:replay", "claude/sample-project/review"));
         flush_with_deadline(&organization);
-        assert!(fake.dir.join(runs::REPLAY_FILE).is_file());
+        writing.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!fake.runs().exists());
+        release.send(()).unwrap();
+        let replay = fake.dir.join(runs::REPLAY_FILE);
+        wait_until("the replay checkpoint", || replay.is_file());
+        let mut saved = runs::Runs::from_json(&std::fs::read(replay).unwrap()).unwrap();
+        assert_eq!(
+            saved.observe("workstation", "replay", "probe"),
+            Some(R.into())
+        );
         assert!(!fake.runs().exists());
         fake.finish(organization);
     }
