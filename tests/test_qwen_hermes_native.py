@@ -105,15 +105,34 @@ class PreviewAgents(unittest.TestCase):
             self.env[provider.upper() + "_HOME"] = str(folder)
             (folder / ("settings.json" if provider == "qwen" else "config.yaml")).write_text(json.dumps(settings))
             (self.bin / provider).symlink_to(Path(binary).resolve())
-        self.addCleanup(self.finish)
+        self.addCleanup(self.stop_gateway)
+        self.addCleanup(self.stop_pane)
 
     def script(self, name, text):
         path = self.bin / name
         path.write_text("#!/bin/sh\n" + text + "\n")
         path.chmod(0o700)
 
-    def finish(self):
-        self.tmux("kill-server")
+    def stop_pane(self):
+        # This private server has one pane. Its hgs --run supervisor waits
+        # for the agent, but kill-server can return while Qwen still flushes
+        # history and usage into the temporary home. Pin before teardown.
+        pane = None
+        try:
+            pid = self.tmux("display-message", "-p", "#{pane_pid}").strip()
+            if pid:
+                pane = os.pidfd_open(int(pid))
+                self.addCleanup(os.close, pane)
+        except ProcessLookupError:
+            pass
+        finally:
+            self.tmux("kill-server")
+        if pane is not None:
+            poll = select.poll()
+            poll.register(pane, select.POLLIN)
+            self.assertTrue(poll.poll(10000), "The private agent pane is still exiting")
+
+    def stop_gateway(self):
         # A detached Hermes gateway outlives its CLI. Stop only our private
         # fixture's idle-exit instance, pinned before checking its exact home.
         try:
