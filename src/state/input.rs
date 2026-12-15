@@ -3137,22 +3137,6 @@ fn submit_core(
         Existing::Submitted(receipt) => return Ok(receipt),
         Existing::Unknown(error) => return Err(unknown(error)),
     }
-    if read_selected_metadata(name).is_ok_and(|r| r["agent"] == "cursor") {
-        drop(guard.take());
-        let mut admission = || {
-            check_namespace_request(name, &request, &mut process)?;
-            let record = checked_record_gate(name, &request, &mut process, mode)
-                .map_err(|gate| gate.reason())?;
-            match origin {
-                Origin::Recovery(id) => recovery::check_submission(&record, id)?,
-                Origin::KeepWarm(id) => keep_warm::check_submission(&record, id)?,
-                _ => {}
-            }
-            if let Some(admit) = admit { admit()?; }
-            Ok(())
-        };
-        return cursor::send(name, input, &mut admission).map_err(unknown);
-    }
     // From here no possible-input receipt existed for this ID. A refusal before any settings
     // key and before the receipt marker witnesses that nothing was offered;
     // once pending settings may have been typed, it is unknown.
@@ -3190,6 +3174,26 @@ fn submit_core(
         return Err(refused(typed, "Verified send accepts only an ordinary message".into()));
     }
     let record = checked_record_gate(name, &request, &mut process, mode).map_err(|gate| gated(typed, gate))?;
+    // A shared label is resolved by the request's exact identities in the
+    // input gate. Probing metadata earlier records a final ambiguity even
+    // when the gate can select one holder or return a stale-send receipt.
+    // Cursor still rechecks the target under its own lock before enqueueing.
+    if record["agent"] == "cursor" {
+        drop(guard.take());
+        let mut admission = || {
+            check_namespace_request(name, &request, &mut process)?;
+            let record = checked_record_gate(name, &request, &mut process, mode)
+                .map_err(|gate| gate.reason())?;
+            match origin {
+                Origin::Recovery(id) => recovery::check_submission(&record, id)?,
+                Origin::KeepWarm(id) => keep_warm::check_submission(&record, id)?,
+                _ => {}
+            }
+            if let Some(admit) = admit { admit()?; }
+            Ok(())
+        };
+        return cursor::send(name, input, &mut admission).map_err(unknown);
+    }
     // A writer acting at the person's request checks it here, under Root and
     // before anything is typed (zerus-46l1q, review D2): every revocation
     // comes before this send's admission (nothing is sent) or after it.

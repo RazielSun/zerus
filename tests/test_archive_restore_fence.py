@@ -575,8 +575,15 @@ class ArchiveRestoreSource(pause.Harness):
         replacement = json.dumps(dict(reversed(list(original.items()))), indent=3)
         self.replace_on_writer_read(archive, replacement, at=3)
         self.hgs("resume", name, "--archive", selected["archive_id"], "-d")
-        self.wait(lambda: self.binding(name).get("activity") == "idle" and
-                  self.binding(name).get("conversation_id") == original["conversation_id"])
+        # SessionStart writes the idle binding before confirm_restore retires
+        # the archive and clears its restore marker in a second write.
+        def confirmed():
+            record = self.binding(name)
+            return (record.get("activity") == "idle" and
+                    record.get("conversation_id") == original["conversation_id"] and
+                    "expected_id" not in record and "restore_archive_id" not in record)
+
+        self.wait(confirmed)
         restored = self.binding(name)
         self.assertEqual(restored["session_id"], original["session_id"])
         self.assertNotEqual(restored["run_id"], original["run_id"])

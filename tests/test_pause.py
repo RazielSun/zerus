@@ -4490,6 +4490,16 @@ while True:
 
     def test_terminal_ctrl_c_reaches_agent_once_and_keeps_supervisor_alive(self):
         (self.root / "record-interrupts").touch()
+        # A terminal SIGINT may wake the hook thread. Python runs its handler
+        # on the main thread, which must not wait forever for a line of input
+        # in this interrupt-only case. Keep the actual tty and SIGINT handler.
+        loop = "for line in sys.stdin:"
+        self.assertEqual(AGENT.count(loop), 1)
+        self.script("codex", AGENT.replace(loop, (
+            "import select\n"
+            "while not select.select([sys.stdin], [], [], 0.02)[0]:\n"
+            "    pass\n" + loop
+        )))
         name = self.start("codex")
         before = self.binding(name)
         log = self.root / ("interrupts-" + before["conversation_id"])
