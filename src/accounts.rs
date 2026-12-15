@@ -105,6 +105,9 @@ fn decode(bytes: &[u8]) -> Result<Catalog> {
         }
     }
     for (provider, id) in &catalog.defaults {
+        if provider == "cursor" && matches!(id.as_str(), "native-cursor" | "native-grok") && !catalog.hidden_profiles.contains(id) {
+            continue;
+        }
         if provider == "agy" && id == retired_agy::ACCOUNT {
             continue;
         }
@@ -117,6 +120,13 @@ fn decode(bytes: &[u8]) -> Result<Catalog> {
     Ok(catalog)
 }
 pub fn default_account(config: &Config, provider: &str) -> Result<Option<String>> {
+    if provider == "cursor" {
+        let catalog = decode(&read(config)?)?;
+        if let Some(id) = catalog.defaults.get(provider) { return Ok(Some(id.clone())); }
+        let id = [crate::cursor::CURSOR, crate::cursor::GROK].into_iter()
+            .find(|id| !catalog.hidden_profiles.contains(*id) && crate::cursor::executable(id).is_some());
+        return Ok(id.map(str::to_owned));
+    }
     if !["codex", "claude", "kimi", "qwen", "hermes"].contains(&provider) { return Ok(None); }
     Ok(decode(&read(config)?)?.defaults.get(provider).cloned())
 }
@@ -127,6 +137,8 @@ fn native_id(id: &str) -> bool {
         "native-kimi",
         "native-qwen",
         "native-hermes",
+        "native-cursor",
+        "native-grok",
         "native-dsh",
         "native-opencode",
         "native-agy",
@@ -171,6 +183,7 @@ pub fn home_var(provider: &str) -> Result<&'static str> {
     }
 }
 fn native_home(config: &Config, provider: &str) -> PathBuf {
+    if provider == "cursor" { return PathBuf::new(); }
     // Hermes keeps its home in %LOCALAPPDATA%\hermes on Windows.
     if provider == "hermes" {
         if let Some(home) = env::var_os("HERMES_HOME").filter(|v| !v.is_empty()) {
@@ -226,7 +239,8 @@ fn profile_home(config: &Config, id: &str) -> PathBuf {
 fn lookup(config: &Config, id: &str) -> Result<(Profile, PathBuf, bool)> {
     let catalog = decode(&read(config)?)?;
     if let Some(provider) = id.strip_prefix("native-") {
-        if !["dsh", "opencode", "agy"].contains(&provider) {
+        let provider = if id == crate::cursor::GROK { "cursor" } else { provider };
+        if !["dsh", "opencode", "agy", "cursor"].contains(&provider) {
             home_var(provider)?;
         }
         return Ok((
@@ -236,7 +250,7 @@ fn lookup(config: &Config, id: &str) -> Result<(Profile, PathBuf, bool)> {
                     .native_labels
                     .get(id)
                     .cloned()
-                    .unwrap_or_else(|| default_label(provider).into()),
+                    .unwrap_or_else(|| if provider == "cursor" { crate::cursor::label(id).into() } else { default_label(provider).into() }),
             },
             native_home(config, provider),
             true,
@@ -261,6 +275,7 @@ pub(crate) fn hook_profile(config: &Config, id: &str) -> Result<(String, PathBuf
 }
 
 fn default_label(provider: &str) -> &'static str {
+    if provider == "cursor" { return "Cursor"; }
     if provider == "opencode" {
         return "Native OpenCode configuration";
     }
@@ -385,7 +400,7 @@ fn agent_setup(config: &Config, only: Option<&str>) -> BTreeMap<&'static str, Ag
         let (executable, enabled) = if p == "agy" {
             (agy_catalog::executable(), crate::agy_preview::enabled(&config.state))
         } else {
-            (platform::which(p), enabled(p, &config.state))
+            (if p == "cursor" { crate::cursor::executable(crate::cursor::CURSOR).or_else(|| crate::cursor::executable(crate::cursor::GROK)) } else { platform::which(p) }, enabled(p, &config.state))
         };
         agents.insert(p, AgentSetup {
             enabled,
@@ -484,9 +499,25 @@ fn listing(config: &Config, only: Option<&str>) -> Result<Value> {
         }
         rows.push(row);
     }
+    let mut defaults = catalog.defaults.clone();
+    if wanted("cursor") {
+        for id in [crate::cursor::CURSOR, crate::cursor::GROK] {
+            let present = crate::cursor::executable(id).is_some();
+            if !present && !catalog.hidden_profiles.contains(id) && !catalog.native_labels.contains_key(id)
+                && defaults.get("cursor").map(String::as_str) != Some(id) {
+                continue;
+            }
+            if present && !catalog.hidden_profiles.contains(id) {
+                defaults.entry("cursor".into()).or_insert_with(|| id.into());
+            }
+            let mut row = crate::cursor::account(id, present);
+            if let Some(label) = catalog.native_labels.get(id) { row["label"] = json!(label); }
+            rows.push(row);
+        }
+    }
     for row in &mut rows {
         let provider = row["provider"].as_str().unwrap_or("").to_owned();
-        row["is_default"] = json!(row["id"].as_str() == Some(catalog.defaults.get(&provider).map(String::as_str).unwrap_or(&format!("native-{provider}"))));
+        row["is_default"] = json!(row["id"].as_str() == Some(defaults.get(&provider).map(String::as_str).unwrap_or(&format!("native-{provider}"))));
         let explicit = catalog.permission_modes.get(row["id"].as_str().unwrap_or("")).map(String::as_str);
         // `zerus`: the person chose it; `default`: the Zerus default (T-6hcfnu).
         row["permission_mode_source"] = json!(if explicit.is_some() { "zerus" } else { "default" });
@@ -509,7 +540,6 @@ fn listing(config: &Config, only: Option<&str>) -> Result<Value> {
             .hidden_profiles
             .contains(r["id"].as_str().unwrap_or(""))
     });
-    let mut defaults = catalog.defaults;
     defaults.remove("agy");
     defaults.retain(|provider, _| agents.get(provider.as_str()).map_or_else(|| enabled(provider, &config.state), |s| s.enabled));
     let mut result = json!({"host":config.host(),"profiles":visible,"removed_profiles":removed,"subscriptions":if only.is_none() { usage_keys::rows(config) } else { Vec::new() },"defaults":defaults,"revision":revision(&bytes),"setup_revision":true,"copy_revision":true,"permission_scope_supported":true,"marks_supported":true});
@@ -636,7 +666,7 @@ pub(crate) fn launch_home(config: &Config, id: &str, provider: &str) -> Result<(
     if !native && !home.is_dir() {
         return Err(Error::new(1, "Account profile home is missing; create the profile or log in first."));
     }
-    if provider == "agy" {
+    if matches!(provider, "agy" | "cursor") {
         return Ok((home, String::new()));
     }
     let unset = env::var(home_var(provider)?).ok().is_none_or(|s| s.is_empty());
@@ -658,7 +688,7 @@ pub fn select(config: &Config, id: &str, provider: &str) -> Result<Vec<String>> 
             "Account profile home is missing; create the profile or log in first.",
         ));
     }
-    if provider == "agy" {
+    if matches!(provider, "agy" | "cursor") {
         return Ok(vec![format!("HGS_ACCOUNT_ID={id}")]);
     }
     let key = home_var(provider)?;
@@ -752,7 +782,7 @@ pub(crate) fn model_settings(config: &Config, id: &str) -> Result<Value> {
     model_defaults::inspect(config, id)
 }
 /// The providers `account ls --provider` accepts.
-const PROVIDERS: [&str; 8] = ["codex", "claude", "kimi", "qwen", "hermes", "dsh", "opencode", "agy"];
+const PROVIDERS: [&str; 9] = ["codex", "claude", "kimi", "qwen", "hermes", "cursor", "dsh", "opencode", "agy"];
 pub fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i32> {
     let dry = dry || args.iter().any(|arg| arg == "--dry-run");
     let operation = args.first().map(String::as_str).unwrap_or("ls");
@@ -780,7 +810,7 @@ pub fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i32> {
             let only=match args.iter().position(|x|x=="--provider") {
                 None=>None,
                 Some(i)=>Some(args.get(i+1).map(String::as_str).filter(|p|PROVIDERS.contains(p))
-                    .ok_or_else(||Error::new(2,"Choose --provider codex, claude, kimi, qwen, hermes, dsh, agy or opencode."))?),
+                    .ok_or_else(||Error::new(2,"Choose --provider codex, claude, kimi, qwen, hermes, cursor, dsh, agy or opencode."))?),
             };
             println!("{}",listing(config,only)?);
         },
@@ -824,7 +854,7 @@ pub fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i32> {
             if id.is_empty() {println!("{}",list(config)?);return Ok(0);}
             let _lock=locked(config)?;let bytes=read(config)?;check_revision(&bytes,args)?;let mut catalog=decode(&bytes)?;
             let (profile,_,_)=lookup(config,id)?;
-            home_var(&profile.provider)?;
+            if profile.provider != "cursor" { home_var(&profile.provider)?; }
             if catalog.hidden_profiles.contains(id) {return Err(Error::new(1,"Restore this account before making it the default."));}
             catalog.defaults.insert(profile.provider,id.into());
             if !dry {save(config,&catalog)?;}println!("{}",list(config)?);
@@ -834,6 +864,7 @@ pub fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i32> {
             if !["provider","bypass","default"].contains(&mode) {return Err(Error::new(1,"Choose provider, bypass or default permission mode."));}
             let _lock=locked(config)?;let bytes=read(config)?;check_revision(&bytes,args)?;let mut catalog=decode(&bytes)?;
             if !native_id(id) && !catalog.profiles.contains_key(id) {return Err(Error::new(1,"Account profile does not exist."));}
+            if matches!(id,"native-cursor"|"native-grok") && mode!="provider" {return Err(Error::new(1,"Cursor permissions remain native and request-bound"));}
             if id=="native-hermes" && mode=="bypass" {return Err(Error::new(1,"Hermes manages permissions in its native configuration"));}
             if id=="native-opencode" && mode!="provider" {return Err(Error::new(1,"OpenCode permissions are managed in its native configuration"));}
             // A shared change names the scope it saw; a computer that keeps
@@ -934,6 +965,13 @@ pub fn dispatch(config: &Config, args: &[String], dry: bool) -> Result<i32> {
                     let _ = inspection::inspect(config, &["inspect".into(), id.into(), "--refresh".into()]);
                 }
                 return Ok(code);
+            }
+            if matches!(id, "native-cursor" | "native-grok") {
+                let program = crate::cursor::executable(id).ok_or_else(|| Error::new(1, format!("Install {} first.", crate::cursor::label(id))))?;
+                if dry { println!("{}", json!({"provider":"cursor","arguments":["login"]})); return Ok(0); }
+                let mut command = crate::cursor::command(&[program.to_string_lossy().into_owned(), "login".into()])
+                    .map_err(|e| Error::new(1, e.to_string()))?;
+                return platform::wait_interactive(&mut command);
             }
             let (p,home,native)=lookup(config,id)?; let key=home_var(&p.provider)?;
             if !enabled(&p.provider, &config.state) { return Err(Error::new(1, "Enable the provider preview on this computer first.")); }
@@ -1408,6 +1446,7 @@ pub fn supervisor_script(shell: &str, environment: &[String]) -> String {
 /// login, a private Anthropic configuration and blank credentials. None without
 /// an account.
 pub fn run_environment(account: &str, provider: &str, home: &str) -> Vec<String> {
+    if provider == "cursor" { return vec![format!("HGS_ACCOUNT_ID={account}")]; }
     if account.is_empty() {
         return Vec::new();
     }

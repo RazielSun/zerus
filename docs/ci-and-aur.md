@@ -494,6 +494,14 @@ The retired Qt desktop jobs and their shard/sampler tools are no longer part of
 CI. Historical Qt artifacts stay immutable; use the maintained `client-native-*`
 jobs and the platform package jobs for new desktop source qualification.
 
+Linux and macOS run `scripts/ci/cursor-native.py` against the latest
+[Cursor CLI and Grok Build](cursor-cli.md). The check reads the official
+installer's package URL without executing the installer, resolves the unified
+Grok release and verifies both official SHA-256 files before execution.
+It checks each installed version, hgs account discovery, ACP initialization,
+load capability and the signed-out session error in separate empty homes.
+Discovery or integrity failures fail the job. No model request is made.
+
 The Linux CLI job also runs the latest Antigravity, Qwen Code and Hermes
 Agent in isolated homes without user credentials. `scripts/ci/agy-native.py`
 verifies Google's release SHA-512 before extracting the binary. It checks the

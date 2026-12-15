@@ -1060,6 +1060,13 @@ fn effort_reason(record: &Value, known: bool, running: bool) -> &'static str {
 pub(super) fn native_model(record: &Value) -> String { settings(record,true).model }
 
 pub(super) fn summary(record: &Value, live_pane: bool) -> Value {
+    if record["agent"] == "cursor" {
+        let models: Vec<Value> = record["cursor_model_state"]["availableModels"].as_array().into_iter().flatten().take(128)
+            .filter_map(|m| Some(json!({"id":m["modelId"].as_str()?,"label":m["name"].as_str()?,"effort_options":[]}))).collect();
+        return json!({"model":string(record,"model"),"effort":"","model_options":models,"effort_options":[],
+            "settings_change_supported":false,"settings_change_reason":"Select a model on launch with --model, or use the native terminal.",
+            "effort_change_supported":false,"effort_change_reason":"Native effort controls are not exposed by this adapter.","settings_scope":"session"});
+    }
     let value = settings(record, live_pane);
     let models = catalog(record);
     let agy_settings_model = if string(record, "agent") == "agy" {

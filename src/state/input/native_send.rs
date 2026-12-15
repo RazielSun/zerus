@@ -675,6 +675,27 @@ mod tests {
         // any gate also fails this guard. before_input owns the common
         // post-publication refusal persistence for both kinds of gate.
         let mut original = format!("fn submit_core({body}");
+        // Cursor has its own request-bound ACP route. Project away only this
+        // exact provider branch; the reviewed terminal route remains identical.
+        let cursor_route = r#"    if read_selected_metadata(name).is_ok_and(|r| r["agent"] == "cursor") {
+        drop(guard.take());
+        let mut admission = || {
+            check_namespace_request(name, &request, &mut process)?;
+            let record = checked_record_gate(name, &request, &mut process, mode)
+                .map_err(|gate| gate.reason())?;
+            match origin {
+                Origin::Recovery(id) => recovery::check_submission(&record, id)?,
+                Origin::KeepWarm(id) => keep_warm::check_submission(&record, id)?,
+                _ => {}
+            }
+            if let Some(admit) = admit { admit()?; }
+            Ok(())
+        };
+        return cursor::send(name, input, &mut admission).map_err(unknown);
+    }
+"#;
+        assert_eq!(original.matches(cursor_route).count(), 1);
+        original = original.replacen(cursor_route, "", 1);
         // Project only the exact additional Clear checks and scoped receipt
         // fields away before checking the pre-existing input body's seal.
         for addition in [

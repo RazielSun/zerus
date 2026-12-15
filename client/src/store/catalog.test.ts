@@ -149,7 +149,7 @@ describe("applyBatch", () => {
     expect(agentKind("sh")).toBe("sh"); expect(agentKind("SH")).toBe("sh");
     const shell = toSession("", "run:shell", view("sh/example/probe", { agent: "sh", model: "", effort: null }));
     expect(shell.agent).toBe("sh"); expect(shell.cmd).toBe("sh"); expect(shell.model).toBe("");
-    for (const provider of ["claude", "codex", "kimi", "opencode", "deepseek"] as const) expect(agentKind(provider)).toBe(provider);
+    for (const provider of ["claude", "codex", "kimi", "cursor", "opencode", "deepseek"] as const) expect(agentKind(provider)).toBe(provider);
     expect(agentKind("dsh")).toBe("deepseek");
   });
   it("updates a linked worktree chip and clears it when later metadata is absent", () => {

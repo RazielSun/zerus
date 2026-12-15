@@ -57,6 +57,8 @@ mod external_agents;
 mod fork;
 mod goals;
 mod hermes;
+pub(crate) mod cursor;
+pub(crate) use cursor::account_models as cursor_account_models;
 /// The Hermes session an hgs conversation of Hermes came from.
 pub(crate) fn hermes_native_id(conversation: &str) -> Option<String> {
     hermes::native_id(conversation)
@@ -411,7 +413,7 @@ pub(crate) fn host_state_root() -> PathBuf {
 }
 
 pub(super) type Result<T> = std::result::Result<T, String>;
-pub(super) const AGENTS: &[&str] = &["claude", "codex", "kimi", "qwen", "hermes", "agy"];
+pub(super) const AGENTS: &[&str] = &["claude", "codex", "kimi", "qwen", "hermes", "cursor", "agy"];
 
 /// The entry points other modules call fail first where this computer runs no
 /// local sessions (a Windows control console), as they always have there.
@@ -505,7 +507,7 @@ pub(super) fn home_var(agent: &str) -> Result<&'static str> {
 
 pub(super) fn optional_home_var(agent: &str) -> Result<Option<&'static str>> {
     match agent {
-        "agy" => Ok(None),
+        "agy" | "cursor" => Ok(None),
         _ => home_var(agent).map(Some),
     }
 }

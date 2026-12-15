@@ -491,6 +491,7 @@ pub fn provider_name(provider: &str) -> String {
         "kimi" => "Kimi",
         "qwen" => "Qwen Code",
         "hermes" => "Hermes Agent",
+        "cursor" => "Cursor CLI / Grok Build",
         "opencode" => "OpenCode",
         "agy" => "Google Antigravity",
         "dsh" => "DeepSeek",

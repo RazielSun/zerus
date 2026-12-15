@@ -3,7 +3,7 @@ import type { NativeReadiness, ParentLinkOut, Reply } from "../../types";
 // catalog store's row: the Rust view row plus the presentation fields derived
 // from it once per upsert (store/catalog.ts `toSession`).
 
-export type AgentKind = "claude" | "codex" | "kimi" | "qwen" | "hermes" | "deepseek" | "opencode" | "agy" | "sh";
+export type AgentKind = "claude" | "codex" | "kimi" | "qwen" | "hermes" | "cursor" | "deepseek" | "opencode" | "agy" | "sh";
 
 /** Whether a session row or its inspected details belong to a legacy retired Antigravity ACP record. */
 export const isRetiredAgy = (

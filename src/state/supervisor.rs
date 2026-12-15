@@ -81,6 +81,8 @@ pub(super) fn spawn(
         None => {
             check_relaunch(&record)?;
             // Windows finds the program and reads npm shims itself (spec D8).
+            let cursor_argv;
+            let argv = if record["agent"] == "cursor" { cursor_argv = cursor::wrapped(argv)?; &cursor_argv[..] } else { argv };
             let mut command = crate::platform::agent_command(argv).map_err(|error| format!("{}: {error}",argv[0]))?;
             super::model_servers::prepare_child(&mut command,&record)?;
             zerus_client_core::child_environment::spawn(&mut command)

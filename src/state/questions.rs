@@ -332,6 +332,7 @@ fn collect(
     partial: bool,
     listing: bool,
 ) -> Result<Option<(Vec<Value>, bool)>> {
+    if record["agent"] == "cursor" { return Ok(Some((cursor::cards(record), true))); }
     let mut by_tool = BTreeMap::new();
     if let Some(pending) = record["pending_questions"].as_object() {
         for card in pending.values() {
@@ -793,6 +794,7 @@ fn startup_question_id(id: &str) -> bool {
 }
 
 fn has_native_response_identity(record: &Value, question: &Value) -> bool {
+    if record["agent"] == "cursor" && question["source"] == cursor::SOURCE { return true; }
     [
         "codex_sandbox_setup",
         "codex_hooks_trust",
@@ -1028,7 +1030,9 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
             return Err("this question has no native response identity; open Terminal".into());
         }
         let answers = validated_answers(&question, &request.answers)?;
-        if string(&question,"source")=="codex_async" {
+        if question["source"] == cursor::SOURCE {
+            cursor::available(&record, &question)?;
+        } else if string(&question,"source")=="codex_async" {
             if question["answer_delivery"]["status"] == "submitted" {
                 return Err("An answer was already submitted. Wait for Codex to record it.".into());
             }
@@ -1108,6 +1112,15 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
         if status == "answered" { receipt["answered_at"]=json!(now()); }
         receipt_index::persist(&receipt_path,&receipt).map_err(|e|format!("delivery uncertain: {e}"))?;
         println!("{receipt}");return Ok(0);
+    }
+    if question["source"] == cursor::SOURCE {
+        cursor::answer(&record, &question, &answers, &request_id)?;
+        receipt["status"] = json!("answered");
+        receipt["answered_at"] = json!(now());
+        receipt["transport"] = json!(cursor::SOURCE);
+        receipt_index::persist(&receipt_path, &receipt).map_err(|e| format!("delivery uncertain: {e}"))?;
+        println!("{receipt}");
+        return Ok(0);
     }
     // Update now says whether Codex still runs its installer.
     let mut update_phase = None;

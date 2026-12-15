@@ -27,7 +27,7 @@ pub const TOO_MANY: &str =
     "This agent has too many accounts to compare their models; choose an account.";
 /// The agents whose model the member choices offer: DeepSeek keeps its model
 /// native and OpenCode is not a member agent.
-const AGENTS: [&str; 3] = ["claude", "codex", "kimi"];
+const AGENTS: [&str; 4] = ["claude", "codex", "kimi", "cursor"];
 /// Catalogs kept: one per (accounts revision, account, agent), oldest out first.
 pub(super) const KEPT: usize = 32;
 /// Accounts the freest account compares at most.

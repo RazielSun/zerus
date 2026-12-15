@@ -1689,3 +1689,12 @@ fn an_account_catalog_failure_reads_as_qts_failure_detail() {
         "a refusal on success keeps its text"
     );
 }
+
+#[test]
+fn cursor_launch_is_a_native_project_session() {
+    let mut launch = launch_of("cursor");
+    launch.account = "native-cursor".into();
+    let call = launch_invocation(&ComputerId::local(), &launch, "");
+    assert_eq!(call.args, ["cursor", "/srv/repo", "--new", "-n", "fix", "--launch-id", "L-1", "-d", "--account", "native-cursor"]);
+    assert!(zerus_client_core::desktop::creation_launch::AGENTS.contains(&"cursor"));
+}

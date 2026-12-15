@@ -1944,3 +1944,15 @@ describe("Claude thinking shown as updates", () => {
     }
   });
 });
+
+it("updates one Cursor streaming reply and retains the final journal reply", () => {
+  const scope = { run_id: "cursor-run", conversation_id: "cursor-conversation" };
+  const prompt = { ...scope, type: "UserPromptSubmit", seq: 1, at: 100, detail: "Hello" };
+  const stream = { ...scope, type: "AgentMessage", source: "cursor_acp", message_id: "turn-1", at: 101, detail: "Partial" };
+  const projection = createTranscriptProjection();
+  const replies = (items: ReturnType<typeof buildTranscript>) => items.filter(item => item.kind === "agent");
+  expect(replies(projection.build([prompt], { ...scope, provider_messages: [stream] }))).toMatchObject([{ body: "Partial" }]);
+  expect(replies(projection.build([prompt], { ...scope, provider_messages: [{ ...stream, detail: "Complete reply" }] }))).toMatchObject([{ body: "Complete reply" }]);
+  const stop = { ...scope, type: "Stop", seq: 2, at: 102, detail: "Complete reply" };
+  expect(replies(projection.build([prompt, stop], { ...scope, provider_messages: [] }))).toMatchObject([{ body: "Complete reply" }]);
+});
