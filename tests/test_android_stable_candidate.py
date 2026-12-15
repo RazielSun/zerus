@@ -596,6 +596,31 @@ class CommandCustody(unittest.TestCase):
             self.run_command()
         self.signal.assert_not_called();self.child.wait.assert_not_called();self.assert_unknown_retained()
 
+    def test_missing_native_tool_stops_before_signing_or_gradle(self):
+        self.private.rmdir()
+        request = dict(source_commit='a' * 40, version='0.5.0')
+        env = dict(PATH='/synthetic/bin', JAVA_HOME_17_X64='/synthetic/jdk', ANDROID_HOME='/synthetic/sdk',
+                   CARGO_HOME='/other', RUSTUP_HOME='/other', **{key: 'unused' for key in C.SECRETS})
+        calls = []
+
+        def run(argv, cwd, child_env, log, end):
+            self.assertFalse(set(C.SECRETS) & child_env.keys())
+            self.assertNotIn('ZERUS_ANDROID_SIGNING_PROPERTIES', child_env)
+            self.assertNotIn('/other', child_env.values())
+            calls.append(log.name)
+            if log.name == 'cargo-ndk.log':
+                raise ValueError('tool failed')
+
+        with patch.object(C, 'admission', return_value=(self.root, dict(self.data, request=request))), \
+                patch.object(C, 'source_check'), patch.object(C, 'extract_source'), \
+                patch.object(C, 'command', side_effect=run), patch.object(C, 'signing_inputs') as signing, \
+                patch.object(C, 'generation_survivors', return_value=[]), self.assertRaisesRegex(ValueError, 'tool failed'):
+            C.build(env)
+        self.assertEqual(calls, ['archive.log', 'sdk.log', 'rustup.log', 'cargo-ndk.log'])
+        signing.assert_not_called()
+        self.assertFalse(self.private.exists())
+        self.assertFalse((self.root / 'candidate').exists())
+
     def test_first_command_refusal_prevents_signing_sealing_or_follow_on_command(self):
         request = dict(source_commit='a' * 40, version='0.3.0', version_code=15000,
                        signing_cert_sha256='b' * 64, run_id=124, run_attempt=1, ci_run_id=123)
@@ -612,6 +637,33 @@ class CommandCustody(unittest.TestCase):
         self.assertFalse((self.root / 'candidate').exists())
 
 class WorkflowBoundary(unittest.TestCase):
+    def test_stable_stages_the_same_native_tools_as_android_ci_before_signing(self):
+        private = Path('/synthetic/stable/private')
+        sdk = Path('/synthetic/sdk')
+        env = dict(PATH='/synthetic/bin', HOME=str(private / 'home'), ANDROID_HOME=str(sdk))
+        with patch.object(C, 'command') as command:
+            C.prepare_toolchain(private, env, 12345)
+        checks = (ROOT / '.github/workflows/checks.yml').read_text()
+        dev = (ROOT / '.github/workflows/dev-android.yml').read_text()
+        sdk_call, rust_call, ndk_call = command.call_args_list
+        self.assertEqual(sdk_call.args[0][0], str(sdk / 'cmdline-tools/latest/bin/sdkmanager'))
+        self.assertEqual(rust_call.args[0][-1], '--no-self-update')
+        for text in [checks, dev]:
+            self.assertIn('sdkmanager" ' + ' '.join(repr(p) for p in sdk_call.args[0][1:]), text)
+            self.assertIn(' '.join(rust_call.args[0][:-1]), text)
+            self.assertIn(' '.join(ndk_call.args[0]), text)
+        self.assertEqual(sdk_call.args[0][-1], 'ndk;28.2.13676358')
+        self.assertEqual(rust_call.args[0][-2], 'aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android')
+        self.assertEqual(ndk_call.args[0], ['cargo', '+1.100.1', 'install', 'cargo-ndk', '--version', '4.1.2', '--locked'])
+        self.assertEqual(env['RUSTUP_HOME'], str(private / 'rustup'))
+        self.assertEqual(env['CARGO_HOME'], str(private / 'cargo'))
+        self.assertIn(str(private / 'cargo/bin'), env['PATH'].split(os.pathsep))
+        for call in command.call_args_list:
+            self.assertEqual(call.args[1:3], (private, env))
+            self.assertEqual(call.args[3].parent, private)
+            self.assertEqual(call.args[4], 12345)
+        self.assertEqual(len({call.args[3] for call in command.call_args_list}), 3)
+
     def test_signer_exists_only_after_admission_in_protected_read_only_no_cache_job(self):
         text = (ROOT / '.github/workflows/android-release.yml').read_text()
         self.assertIn('  workflow_dispatch:\n', text)
@@ -653,6 +705,7 @@ class WorkflowBoundary(unittest.TestCase):
                           'gh release', 'make_latest', 'ANDROID_STORE_PASSWORD=']:
             self.assertNotIn(forbidden, source)
         build = source.split('\ndef build(env):\n', 1)[1].split('\ndef cleanup(env):\n', 1)[0]
+        self.assertLess(build.index('prepare_toolchain('), build.index('signing_inputs('))
         self.assertLess(build.index('mapping_upload('), build.index('sealer.seal('))
         self.assertLess(build.index('validate_apk(info, request)'), build.index('frozen_mapping(sealer, candidate / apk.name'))
         self.assertLess(build.index('frozen_mapping(sealer, candidate / apk.name'), build.index('cleanup_private('))

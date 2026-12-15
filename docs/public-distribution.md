@@ -51,6 +51,10 @@ review. It has no arbitrary ref, command, signing fallback or publishing mode.
 
 The candidate builds an exclusive clean source extraction with JDK 17, SDK 36
 and at most two Gradle workers, without Dev/version overrides or shared caches.
+Before writing signing inputs, the builder installs NDK 28.2.13676358 and
+prepares Rust 1.100.1 with the Android targets for arm64-v8a, armeabi-v7a and
+x86_64. Rustup and Cargo use fresh directories inside the private generation,
+including the locked installation of cargo-ndk 4.1.2.
 Its original thirty-minute end includes admission, tooling, build, APK/R8
 validation and cleanup, reserving one minute for cleanup. Kernel stalls and
 unproven detached descendants do not establish successful cleanup. A same-user

@@ -104,6 +104,9 @@ tools and the workflow's SDK/NDK/target versions into private caches. It never
 changes the host JDK, Rust toolchain or SDK. `--android-cache` can select space on
 another filesystem. The Arch package job runs its pinned container and preserves
 its original unprivileged builder and installed-package verification.
+It collects ccache statistics in that container only after the reset step
+succeeds and supplies a single numeric start time. Local checks never publish
+the cache. A missing reset or invalid output leaves the job incomplete.
 
 GitHub checkout/cache/upload operations and hosted-machine disk cleanup
 are replaced by local infrastructure, not executed on the host. Downloaded Node
