@@ -118,7 +118,7 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
        hgs analytics --json --token-usage   local token usage (JSON stdin; usage-defaults-v1)
        hgs [@host] mobile phones|invite|revoke-phone <id> [--workspace ID --server URL] --json   phones paired through this mobile connection
        Speech profile management v1
-       hgs [@host] cursor <folder> --new [-n name] [-d] [--account native-cursor] [-- --model ID]
+       hgs [@host] cursor <folder> --new [-n name] [-d] [--account native-cursor|native-grok] [-- --model ID]
        Cursor ACP v1: cursor-native-v1; native fallback: -- --zerus-terminal
        hgs [@host] a <session>        attach by full name (see hgs ls)
        hgs [@host] a <session> --existing [--run-id ID]   attach only to this live run
@@ -317,7 +317,7 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
        hgs preview qwen|hermes on|off|status [--json]   per-computer agent preview switches
        hgs clip                       PNG from this box's clipboard to stdout (rc 1: no image)
        hgs paste <session> <pane> [client]   the tmux C-v binding; not for hand use
-  cmd      claude | codex | kimi | qwen | hermes (know --resume) | opencode (native API) | sh (login shell) | any command
+  cmd      claude | codex | kimi | qwen | hermes | cursor (know --resume) | opencode (native API) | sh (login shell) | any command
   project  name from ~/.config/hgs/projects, a path, or omitted = current dir
   -c       resume the dir's last conversation (claude/kimi/qwen -c, codex resume --last)
   -c ID    resume this exact conversation UUID; --resume=ID is also accepted
@@ -4513,7 +4513,7 @@ fn launch(
         if !matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "qwen" | "hermes" | "cursor" | "agy") {
             return Err(Error::new(
                 1,
-                "resuming a conversation ID requires claude, codex, kimi, qwen, hermes or agy",
+                "resuming a conversation ID requires claude, codex, kimi, qwen, hermes, cursor or agy",
             ));
         }
         if options.tag.is_empty() {
@@ -4635,7 +4635,16 @@ fn launch(
         // Hermes's `-c` continues its newest session anywhere,
         // not this folder's; a resume names the exact session instead.
         "hermes" => (vec!["hermes".into()], Vec::new()),
-        "cursor" => (vec![crate::cursor::executable().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| "cursor-agent".into())], Vec::new()),
+        "cursor" => {
+            let id = options.account.as_deref().unwrap_or(crate::cursor::CURSOR);
+            if options.extra.iter().take_while(|a| *a != "--").any(|a| a == "--api-key" || a.starts_with("--api-key=")) {
+                return Err(Error::new(1, "Use the CLI's native login. API keys cannot be stored in a session recipe."));
+            }
+            let program = crate::cursor::executable(id)
+                .or_else(|| (existing || options.dry).then(|| crate::cursor::program(id).into()))
+                .ok_or_else(|| Error::new(1, format!("Install {} or select another account.", crate::cursor::label(id))))?;
+            (vec![program.to_string_lossy().into_owned()], Vec::new())
+        }
         "codex" => (
             vec!["codex".into()],
             vec!["codex".into(), "resume".into(), "--last".into()],
@@ -4744,7 +4753,7 @@ fn launch(
         && !auto
         && options.resume_id.is_none()
         && (creation.is_some() || options.fresh || !binding_exists(config, &session)?)
-        && ["codex", "claude", "kimi", "qwen", "agy"].contains(&command_name.as_str()) {
+        && ["codex", "claude", "kimi", "qwen", "agy", "cursor"].contains(&command_name.as_str()) {
         crate::accounts::apply_model_defaults(config, options.account.as_deref().unwrap_or(""), &command_name, &mut base)?;
     }
     if options.remote_control {

@@ -1134,7 +1134,9 @@ fn inspect_with(config: &Config, args: &[String], context: Option<Value>) -> Res
     };
     let (profile, mut home, mut native) = lookup(config, &id)?;
     if profile.provider == "cursor" {
-        return Ok(json!({"id":id,"provider":"cursor","source":"Cursor CLI","status":"unavailable","auth_status":crate::cursor::auth_status(),"identity":{},"windows":[],"reason":"Subscription sign-in and plan limits are managed by the native CLI. Use its login and usage commands in Terminal."}));
+        let auth = crate::cursor::auth_status(&id);
+        let status = if auth == "signed_out" { "signed_out" } else { "unavailable" };
+        return Ok(json!({"id":id,"provider":"cursor","source":crate::cursor::label(&id),"status":status,"auth_status":auth,"identity":{},"windows":[],"reason":"Subscription sign-in and plan limits are managed by the native CLI. Use its login and usage commands in Terminal."}));
     }
     if let Some(c) = &context {
         if text(c, "provider") != profile.provider {

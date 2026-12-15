@@ -58,6 +58,7 @@ mod fork;
 mod goals;
 mod hermes;
 pub(crate) mod cursor;
+pub(crate) use cursor::account_models as cursor_account_models;
 /// The Hermes session an hgs conversation of Hermes came from.
 pub(crate) fn hermes_native_id(conversation: &str) -> Option<String> {
     hermes::native_id(conversation)

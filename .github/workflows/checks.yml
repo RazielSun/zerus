@@ -1233,6 +1233,8 @@ jobs:
       - name: Keyless latest Codex, Claude Code and OpenCode compatibility
         if: ${{ !inputs.parallel_cli_tests }}
         run: bash scripts/ci/native-compatibility.sh '${{ needs.source.outputs.commit }}'
+      - name: Keyless latest Cursor CLI and Grok Build ACP compatibility
+        run: python3 scripts/ci/cursor-native.py --hgs "$GITHUB_WORKSPACE/target/debug/hgs"
       - name: Keyless latest Antigravity terminal compatibility
         run: python3 scripts/ci/agy-native.py --hgs "$PWD/target/debug/hgs" --output artifacts/test-results/agy.json
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -1460,6 +1462,8 @@ jobs:
           python3 scripts/ci/macos-debug-artifact.py install --directory "$RUNNER_TEMP/mac-cli-debug" \
             --artifact-id "$MAC_DEBUG_ID" --manifest-sha256 "$MAC_DEBUG_SHA" \
             --producer-attempt "$MAC_DEBUG_ATTEMPT" --rust-release "$MAC_DEBUG_RUST"
+      - name: Keyless latest Cursor CLI and Grok Build ACP compatibility
+        run: python3 scripts/ci/cursor-native.py --hgs "$GITHUB_WORKSPACE/target/debug/hgs"
       - name: Keyless latest Codex, Claude Code and OpenCode compatibility
         run: python3 scripts/ci/agent-compatibility.py --hgs "$GITHUB_WORKSPACE/target/debug/hgs"
       - name: Retain test logs

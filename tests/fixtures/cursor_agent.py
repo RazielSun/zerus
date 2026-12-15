@@ -7,14 +7,23 @@ import sys
 
 SID = "8e4a8f42-8fbe-4096-b70e-9ef3997b12aa"
 args = sys.argv[1:]
+assert not any(os.environ.get(key) for key in ["CURSOR_API_KEY", "XAI_API_KEY", "GROK_API_KEY", "GROK_BUILD_API_KEY"])
+cursor = os.environ.get("CURSOR_FIXTURE_DIALECT") != "grok"
 legacy = os.environ.get("CURSOR_FIXTURE_DIALECT") == "legacy"
 if args == ["--version"]:
-    print("2026.12.10-fixture" if legacy else "grok 2.0.21 (fixture, public fixture) [unified]")
+    print("2026.12.10-fixture" if cursor else "grok 2.0.21 (fixture, public fixture) [unified]")
     sys.exit()
 if args == ["--help"]:
-    print("--workspace --resume --print" if legacy else "Grok Build TUI\n--cwd --session-id --resume --model\nagent login")
+    print("--workspace --resume --print" if cursor else "Grok Build TUI\n--cwd --session-id --resume --model\nagent login")
+    sys.exit()
+if args == ["acp", "--help"]:
+    assert cursor
+    if legacy:
+        sys.exit(1)
+    print("Usage: agent acp [options] - Agent Client Protocol")
     sys.exit()
 if args == ["agent", "--help"]:
+    assert not cursor
     print("agent --no-leader stdio")
     sys.exit()
 if args == ["whoami", "--format", "json"]:
@@ -28,9 +37,11 @@ if legacy or not args:
     for _ in sys.stdin:
         pass
     sys.exit()
-assert args[:2] == ["agent", "--no-leader"] and args[-1] == "stdio", args
+if cursor:
+    assert args[-1] == "acp", args
+else:
+    assert args[:2] == ["agent", "--no-leader"] and args[-1] == "stdio", args
 assert not any(arg in args for arg in ["--always-approve", "--force", "--yolo"])
-assert not any(os.environ.get(key) for key in ["CURSOR_API_KEY", "XAI_API_KEY", "GROK_API_KEY"])
 log = Path(os.environ["CURSOR_FIXTURE_LOG"])
 
 
@@ -77,7 +88,12 @@ for line in sys.stdin:
                     dict(optionId="once", name="Allow once", kind="allow_once"),
                     dict(optionId="always", name="Always allow", kind="allow_always"),
                     dict(optionId="deny", name="Deny", kind="reject_once") ])))
-        elif text == "question":
+        elif cursor and text in ("question", "multiple"):
+            emit(dict(id="question-71", method="cursor/ask_question" if text == "question" else "_cursor/ask_question",
+                      params=dict(toolCallId="ask-1", title="Pick", questions=[
+                          dict(id="q7", prompt="Which color?", allowMultiple=text == "multiple",
+                               options=[dict(id="az12", label="Blue"), dict(id="ag34", label="Green")])])))
+        elif text in ("question", "other"):
             emit(dict(id="question-71", method="_x.ai/ask_user_question", params=dict(sessionId=SID,
                 toolCallId="ask-1", questions=[dict(question="Which color?", header="Color", multiSelect=False,
                 options=[dict(label="Blue", description="Blue banner"), dict(label="Green", description="Green banner")]) ])))
@@ -103,7 +119,15 @@ for line in sys.stdin:
             finish(turn, "Permission answered exactly once")
         turn = None
     elif request.get("id") == "question-71" and "result" in request:
-        assert request["result"] == dict(outcome="accepted", answers={"Which color?": "Blue"})
+        text = turn["params"]["prompt"][0]["text"]
+        if cursor:
+            ids = ["az12", "ag34"] if text == "multiple" else ["az12"]
+            assert request["result"] == dict(outcome=dict(outcome="answered", answers=[dict(questionId="q7", selectedOptionIds=ids)]))
+        elif text == "other":
+            assert request["result"] == dict(outcome="accepted", answers={"Which color?": ["Other"]},
+                                            annotations={"Which color?": {"notes": "Purple"}})
+        else:
+            assert request["result"] == dict(outcome="accepted", answers={"Which color?": ["Blue"]})
         finish(turn, "Question answered")
         turn = None
     else:

@@ -7,6 +7,71 @@ pub(super) const MAX_REPLY: usize = 128 * 1024;
 pub(in crate::state) const SOURCE: &str = "cursor_acp";
 pub(super) type Result<T> = std::result::Result<T, String>;
 
+const GROK_ASK: &str = "_x.ai/ask_user_question";
+
+fn cursor_question(method: &Value) -> bool {
+    matches!(
+        method.as_str(),
+        Some("cursor/ask_question" | "_cursor/ask_question")
+    )
+}
+
+pub(super) fn question_method(method: &Value) -> bool {
+    method == GROK_ASK || cursor_question(method)
+}
+
+pub(super) fn cancel_question(frame: &Value) -> Value {
+    let result = if cursor_question(&frame["method"]) {
+        json!({"outcome":{"outcome":"cancelled"}})
+    } else {
+        json!({"outcome":"cancelled"})
+    };
+    json!({"jsonrpc":"2.0","id":frame["id"],"result":result})
+}
+
+// Cursor identifies choices by opaque IDs. Retain them only on the exact
+// native card. The UI edits local IDs and cannot supply a new native value.
+fn cursor_items(items: &Value) -> Result<Value> {
+    let items = items
+        .as_array()
+        .filter(|a| (1..=4).contains(&a.len()))
+        .ok_or("Invalid Cursor questions")?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut questions = Vec::new();
+    for (i, q) in items.iter().enumerate() {
+        let id = q["id"]
+            .as_str()
+            .filter(|s| token(s) && seen.insert(*s))
+            .ok_or("Invalid Cursor question ID")?;
+        let prompt = q["prompt"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty() && s.len() <= 8192)
+            .ok_or("Missing Cursor question")?;
+        let choices = q["options"]
+            .as_array()
+            .filter(|a| (1..=16).contains(&a.len()))
+            .ok_or("Invalid Cursor choices")?;
+        let mut ids = std::collections::BTreeSet::new();
+        let mut options = Vec::new();
+        for (j, choice) in choices.iter().enumerate() {
+            let native = choice["id"]
+                .as_str()
+                .filter(|s| token(s) && ids.insert(*s))
+                .ok_or("Invalid Cursor choice ID")?;
+            let label = choice["label"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty() && s.len() <= 1024)
+                .ok_or("Missing Cursor choice")?;
+            options.push(json!({"id":format!("opt_{i}_{j}"),"native_id":native,"label":label}));
+        }
+        questions.push(
+            json!({"id":format!("q_{i}"),"native_id":id,"header":"Cursor","question":prompt,
+            "multi_select":q["allowMultiple"] == true,"allow_other":false,"options":options}),
+        );
+    }
+    Ok(json!(questions))
+}
+
 pub(super) struct Protocol {
     pub session: String,
     pub capabilities: Value,
@@ -90,7 +155,31 @@ impl Protocol {
         if result["models"].is_object() {
             self.models = model_state(&result["models"]);
         }
+        self.config_models(&result["configOptions"]);
         Ok(())
+    }
+    // Current ACP peers can advertise a select option instead of legacy
+    // session models. Keep only the public model names and opaque IDs.
+    fn config_models(&mut self, options: &Value) {
+        let Some(option) = options
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(64)
+            .find(|o| o["category"] == "model" && o["type"] == "select")
+        else {
+            return;
+        };
+        let models = option["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(128)
+            .map(|o| json!({"modelId":o["value"],"name":o["name"]}))
+            .collect::<Vec<_>>();
+        self.models = model_state(
+            &json!({"currentModelId":option["currentValue"], "availableModels":models}),
+        );
     }
     pub fn prompt(&mut self, text: &str) -> Result<Value> {
         if self.busy || !self.pending.is_empty() || self.session.is_empty() {
@@ -149,6 +238,7 @@ impl Protocol {
         if !self.busy
             || self.cancelling
             || params["sessionId"] != self.session
+            || !params["toolCall"]["toolCallId"].as_str().is_some_and(token)
             || frame["method"] != "session/request_permission"
         {
             return Err("Permission request does not belong to the active Cursor turn".into());
@@ -226,7 +316,7 @@ impl Protocol {
             json!({"jsonrpc":"2.0","id":question["rpc_id"],"result":{"outcome":{"outcome":"selected","optionId":native}}}),
         )
     }
-    /// Grok's public question extension is scoped to this one ACP connection.
+    /// Each extension request is scoped to this one ACP connection.
     /// The wrapper never multiplexes sessions or accepts an unbound idle ask.
     pub fn question(&mut self, frame: &Value, run: &str, conversation: &str) -> Result<Value> {
         let params = &frame["params"];
@@ -238,7 +328,9 @@ impl Protocol {
             || params
                 .get("sessionId")
                 .is_some_and(|id| id != &self.session)
-            || frame["method"] != "_x.ai/ask_user_question"
+            || !question_method(&frame["method"])
+            || (frame["method"] == GROK_ASK && params["sessionId"] != self.session)
+            || !params["toolCallId"].as_str().is_some_and(token)
         {
             return Err("Question does not belong to this Cursor turn".into());
         }
@@ -253,17 +345,15 @@ impl Protocol {
         if self.pending.contains_key(&key) {
             return Err("Cursor reused a pending request ID".into());
         }
-        let questions = super::super::questions::normalize(&params["questions"])?;
-        let mut texts = std::collections::BTreeSet::new();
-        for question in questions.as_array().unwrap() {
-            if !texts.insert(question["question"].as_str().unwrap_or("")) {
-                return Err("Duplicate native question text; use Terminal".into());
-            }
-        }
+        let questions = if cursor_question(&frame["method"]) {
+            cursor_items(&params["questions"])?
+        } else {
+            super::super::questions::normalize(&params["questions"])?
+        };
         let mut card = json!({"question_id":format!("cursor:{}",uuid::Uuid::new_v4()),
             "tool_call_id":"cursor_question","agent_id":"main","run_id":run,"conversation_id":conversation,
             "source":SOURCE,"can_answer":true,"answer_transport":SOURCE,"answer_unavailable_reason":"",
-            "questions":questions,"rpc_id":id,"rpc_method":"_x.ai/ask_user_question","native_tool_id":params["toolCallId"]});
+            "questions":questions,"rpc_id":id,"rpc_method":frame["method"],"native_tool_id":params["toolCallId"]});
         card["question_hash"] = json!(super::super::questions::fingerprint(&card));
         self.pending.insert(key, card.clone());
         Ok(card)
@@ -275,7 +365,7 @@ impl Protocol {
             .get(&key)
             .filter(|p| *p == card)
             .ok_or("Cursor question changed or was already answered")?;
-        if pending["rpc_method"] != "_x.ai/ask_user_question" {
+        if !question_method(&pending["rpc_method"]) {
             return Err("Not a Cursor question request".into());
         }
         let questions = pending["questions"]
@@ -285,7 +375,10 @@ impl Protocol {
             .as_array()
             .filter(|a| a.len() == questions.len())
             .ok_or("Answer every question")?;
+        let cursor = cursor_question(&pending["rpc_method"]);
+        let mut cursor_answers = Vec::new();
         let mut native = serde_json::Map::new();
+        let mut annotations = serde_json::Map::new();
         for question in questions {
             let answer = answers
                 .iter()
@@ -305,7 +398,7 @@ impl Protocol {
                     .unwrap()
                     .iter()
                     .find(|o| o["id"] == *id)
-                    .and_then(|o| o["label"].as_str())
+                    .and_then(|o| o[if cursor { "native_id" } else { "label" }].as_str())
                     .ok_or("Unknown question option")?;
                 if selected.iter().any(|s| s == label) {
                     return Err("Duplicate question answer".into());
@@ -313,28 +406,42 @@ impl Protocol {
                 selected.push(label.to_owned());
             }
             let other = answer["text"].as_str().unwrap_or("");
-            if other.len() > 8192 {
-                return Err("Question answer exceeds the supported size".into());
+            if other.len() > 4096 || (cursor && !other.is_empty()) {
+                return Err("Unsupported free-text answer".into());
             }
-            if !other.is_empty() {
-                selected.push(other.into());
-            }
-            if selected.is_empty() || (question["multi_select"] != true && selected.len() != 1) {
+            if (selected.is_empty() && other.is_empty())
+                || (question["multi_select"] != true
+                    && selected.len() + usize::from(!other.is_empty()) != 1)
+            {
                 return Err("Invalid number of question choices".into());
             }
-            native.insert(
-                question["question"].as_str().unwrap().into(),
-                if question["multi_select"] == true {
-                    json!(selected)
-                } else {
-                    json!(selected[0])
-                },
-            );
+            if cursor {
+                cursor_answers
+                    .push(json!({"questionId":question["native_id"],"selectedOptionIds":selected}));
+            } else {
+                let text = question["question"]
+                    .as_str()
+                    .ok_or("Missing native question")?;
+                if !other.is_empty() {
+                    if selected.is_empty() {
+                        selected.push("Other".into());
+                    }
+                    annotations.insert(text.to_owned(), json!({"notes":other}));
+                }
+                native.insert(text.to_owned(), json!(selected));
+            }
         }
+        let result = if cursor {
+            json!({"outcome":{"outcome":"answered","answers":cursor_answers}})
+        } else {
+            let mut result = json!({"outcome":"accepted","answers":native});
+            if !annotations.is_empty() {
+                result["annotations"] = json!(annotations);
+            }
+            result
+        };
         self.pending.remove(&key);
-        Ok(
-            json!({"jsonrpc":"2.0","id":card["rpc_id"],"result":{"outcome":"accepted","answers":native}}),
-        )
+        Ok(json!({"jsonrpc":"2.0","id":card["rpc_id"],"result":result}))
     }
     pub fn update(&mut self, params: &Value) -> Result<Option<Value>> {
         if params["sessionId"] != self.session {
@@ -396,8 +503,14 @@ impl Protocol {
                 }
                 Ok(Some(event))
             }
+            "config_option_update" => {
+                self.config_models(&u["configOptions"]);
+                Ok(None)
+            }
             "current_model_update" => {
-                self.models["currentModelId"] = u["currentModelId"].clone();
+                if u["currentModelId"].as_str().is_some_and(token) {
+                    self.models["currentModelId"] = u["currentModelId"].clone();
+                }
                 Ok(None)
             }
             // Thoughts are intentionally not copied into Activity or logs.
@@ -407,11 +520,31 @@ impl Protocol {
 }
 
 fn model_state(value: &Value) -> Value {
-    if value.is_object() && value.to_string().len() <= 32 * 1024 {
-        value.clone()
-    } else {
-        json!({})
+    let current = value["currentModelId"].as_str().filter(|s| token(s));
+    let mut seen = std::collections::BTreeSet::new();
+    let models = value["availableModels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(128)
+        .filter_map(|m| {
+            let id = m["modelId"]
+                .as_str()
+                .filter(|s| token(s) && !s.starts_with('-') && s.len() <= 120 && seen.insert(*s))?;
+            let label = m["name"]
+                .as_str()
+                .filter(|s| {
+                    !s.trim().is_empty() && s.len() <= 160 && !s.chars().any(char::is_control)
+                })
+                .unwrap_or(id);
+            Some(json!({"modelId":id, "name":label}))
+        })
+        .collect::<Vec<_>>();
+    let mut state = json!({"currentModelId":current,"availableModels":models});
+    if state.to_string().len() > 32 * 1024 {
+        state["availableModels"] = json!([]);
     }
+    state
 }
 
 pub(super) fn token(value: &str) -> bool {
@@ -423,6 +556,18 @@ pub(super) fn token(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn config_models_retain_only_native_model_ids_and_labels() {
+        let mut p = ready();
+        p.update(&json!({"sessionId":"native-id","update":{"sessionUpdate":"config_option_update","configOptions":[
+            {"type":"select","category":"model","currentValue":"fast","options":[
+                {"value":"fast","name":"Fast","private":"omit"},{"value":"fast"},{"value":"--invalid"}]}
+        ]}})).unwrap();
+        assert_eq!(
+            p.models,
+            json!({"currentModelId":"fast","availableModels":[{"modelId":"fast","name":"Fast"}]})
+        );
+    }
     fn ready() -> Protocol {
         let mut p = Protocol::new();
         p.session = "native-id".into();
@@ -537,7 +682,7 @@ mod tests {
         let mut p = ready();
         p.prompt("ask").unwrap();
         let ask = json!({"id":"ask-1","method":"_x.ai/ask_user_question","params":{
-            "toolCallId":"tool","questions":[{"question":"Which color?","options":[{"label":"Blue"},{"label":"Green"}]}]}});
+            "sessionId":"native-id","toolCallId":"tool","questions":[{"question":"Which color?","options":[{"label":"Blue"},{"label":"Green"}]}]}});
         let card = p.question(&ask, "run", "conversation").unwrap();
         assert!(p.question(&ask, "run", "conversation").is_err());
         let answers = json!([{"question_id":"q_0","selected_option_ids":["opt_0_0"]}]);
@@ -547,7 +692,7 @@ mod tests {
         assert_eq!(
             p.answer_questions(&card, &answers).unwrap(),
             json!({"jsonrpc":"2.0","id":"ask-1",
-            "result":{"outcome":"accepted","answers":{"Which color?":"Blue"}}})
+            "result":{"outcome":"accepted","answers":{"Which color?":["Blue"]}}})
         );
         assert!(p.answer_questions(&card, &answers).is_err());
         let card = p.question(&ask, "run", "conversation").unwrap();

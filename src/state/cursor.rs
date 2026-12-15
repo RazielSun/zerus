@@ -8,6 +8,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 mod protocol;
+use crate::cursor::Dialect;
 use protocol::Protocol;
 pub(super) use protocol::SOURCE;
 
@@ -52,6 +53,43 @@ fn event(name: &str, run: &str, event: Value) -> Result<()> {
         }
         journal::log_event(record, &event)
     })
+}
+
+// Two fixed per-machine files. Listing accounts never launches an agent or
+// scans sessions for a model catalog.
+fn remember_models(account: &str, state: &Value) -> Result<()> {
+    if state["availableModels"]
+        .as_array()
+        .is_none_or(Vec::is_empty)
+    {
+        return Ok(());
+    }
+    let path = storage::absolute_root()?.join(format!("{account}-models.json"));
+    storage::atomic_private(&path, &state["availableModels"].to_string())
+}
+
+pub(crate) fn account_models(root: &Path, account: &str) -> Value {
+    let rows = if matches!(account, crate::cursor::CURSOR | crate::cursor::GROK) {
+        labels::read_file(&root.join(format!("{account}-models.json")), 32 * 1024)
+            .ok()
+            .flatten()
+            .and_then(|b| serde_json::from_slice::<Vec<Value>>(&b).ok())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let models = rows
+        .iter()
+        .take(128)
+        .filter_map(|m| {
+            let id = m["modelId"]
+                .as_str()
+                .filter(|id| protocol::token(id) && !id.starts_with('-') && id.len() <= 120)?;
+            Some(json!({"id":id,"label":m["name"].as_str().unwrap_or(id),"effort_options":[]}))
+        })
+        .collect::<Vec<_>>();
+    json!({"models":models,"catalog_unavailable":models.is_empty(),"truncated":false,
+           "reason":if models.is_empty() {"Open a signed-in session to discover this CLI's models."} else {""}})
 }
 
 fn publish(name: &str, run: &str, p: &Protocol) -> Result<()> {
@@ -380,7 +418,7 @@ fn reply(rx: &Receiver<Result<Value>>, id: &Value) -> Result<Value> {
             .map_err(|_| "Cursor initialization timed out or disconnected")??;
         if frame.get("method").is_none() && &frame["id"] == id {
             if frame.get("error").is_some() {
-                return Err("Cursor requires native sign-in or rejected initialization. Run `hgs account login native-cursor` in Terminal.".into());
+                return Err("The native CLI rejected ACP initialization. Check the selected CLI and its sign-in in Terminal.".into());
             }
             return Ok(frame["result"].clone());
         }
@@ -439,7 +477,7 @@ fn command(
             )?;
         }
         "answer" => {
-            let frame = if command["card"]["rpc_method"] == "_x.ai/ask_user_question" {
+            let frame = if protocol::question_method(&command["card"]["rpc_method"]) {
                 p.answer_questions(&command["card"], &command["answers"])?
             } else {
                 p.answer(&command["card"], string(command, "option"))?
@@ -455,7 +493,7 @@ fn command(
     publish(name, run, p)
 }
 
-fn run_acp(argv: &[String], name: &str, run: &str, version: &str) -> Result<i32> {
+fn run_acp(argv: &[String], name: &str, run: &str, version: &str, dialect: Dialect) -> Result<i32> {
     let mut resume = String::new();
     let mut model = None;
     let mut prompt = String::new();
@@ -463,25 +501,35 @@ fn run_acp(argv: &[String], name: &str, run: &str, version: &str) -> Result<i32>
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--resume" | "-r" => resume=args.next().ok_or("--resume requires an exact session ID")?.clone(),
+            a if a.starts_with("--model=") => model=Some(a[8..].to_owned()),
             "--model" | "-m" => model=Some(args.next().ok_or("--model requires an ID")?.clone()),
             "--" => { prompt=args.cloned().collect::<Vec<_>>().join(" ");break; }
             a if a.starts_with('-') => return Err(format!("Unsupported Cursor adapter option {a}. Use --zerus-terminal for native CLI options.")),
             _ => { if !prompt.is_empty(){prompt.push(' ');} prompt.push_str(arg); }
         }
     }
-    let mut native = vec![argv[0].clone(), "agent".into(), "--no-leader".into()];
+    let mut native = vec![argv[0].clone()];
+    if dialect == Dialect::Grok {
+        native.extend(["agent".into(), "--no-leader".into()]);
+    }
     if let Some(model) = model {
+        if model.starts_with('-') || !protocol::token(&model) {
+            return Err("Invalid model ID".into());
+        }
         native.extend(["--model".into(), model]);
     }
-    native.push("stdio".into());
-    let mut cmd = crate::platform::agent_command(&native).map_err(|e| e.to_string())?;
+    native.push(
+        if dialect == Dialect::Cursor {
+            "acp"
+        } else {
+            "stdio"
+        }
+        .into(),
+    );
+    let mut cmd = crate::cursor::command(&native)?;
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
-    // Keep subscription auth native; a parent's API key cannot silently switch billing.
-    for key in ["CURSOR_API_KEY", "XAI_API_KEY", "GROK_API_KEY"] {
-        cmd.env_remove(key);
-    }
     let mut child =
         Native(zerus_client_core::child_environment::spawn(&mut cmd).map_err(|e| e.to_string())?);
     let mut out = child.0.stdin.take().ok_or("Missing ACP input")?;
@@ -490,6 +538,15 @@ fn run_acp(argv: &[String], name: &str, run: &str, version: &str) -> Result<i32>
     let init = p.initialize();
     write_frame(&mut out, &init)?;
     p.initialized(&reply(&rx, &init["id"])?)?;
+    // Use existing CLI sign-in only. ACP authenticate can open a browser.
+    let account = if dialect == Dialect::Cursor {
+        "native-cursor"
+    } else {
+        "native-grok"
+    };
+    let account = nonempty_env("HGS_ACCOUNT_ID")
+        .filter(|id| matches!(id.as_str(), "native-cursor" | "native-grok"))
+        .unwrap_or_else(|| account.to_owned());
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let open = p.open(&cwd.to_string_lossy(), &resume)?;
     write_frame(&mut out, &open)?;
@@ -501,7 +558,13 @@ fn run_acp(argv: &[String], name: &str, run: &str, version: &str) -> Result<i32>
             .map_err(|_| "Cursor session startup timed out")??;
         if frame.get("method").is_none() && frame["id"] == open["id"] {
             if frame.get("error").is_some() {
-                return Err("Cursor could not open this session. Sign in with the native CLI or resume in Terminal.".into());
+                return Err(if frame["error"]["code"] == -32000 {
+                    format!(
+                        "Sign in with hgs account login {account} in Terminal, then start again."
+                    )
+                } else {
+                    "The native CLI refused to open the requested session. Check the selected account and session ID.".into()
+                });
             }
             p.opened(&frame["result"])?;
             break;
@@ -554,6 +617,7 @@ fn run_acp(argv: &[String], name: &str, run: &str, version: &str) -> Result<i32>
         )
     })?;
     publish(name, run, &p)?;
+    let _ = remember_models(&account, &p.models);
     println!("Cursor / Grok Build {version}\nACP session {}\nType a message. /stop cancels the current turn; /quit closes this terminal.\nPermission answers require /answer QUESTION_ID OPTION_ID, or the exact card in Activity.",p.session);
     let terminal = terminal_input();
     if !prompt.is_empty() {
@@ -655,10 +719,16 @@ fn run_acp(argv: &[String], name: &str, run: &str, version: &str) -> Result<i32>
                             event(name, run, e)?;
                             publish(name, run, &p)?;
                         }
-                    } else if frame["params"]["update"]["sessionUpdate"] == "current_model_update" {
+                    } else if matches!(
+                        frame["params"]["update"]["sessionUpdate"].as_str(),
+                        Some("current_model_update" | "config_option_update")
+                    ) {
+                        if frame["params"]["update"]["sessionUpdate"] == "config_option_update" {
+                            let _ = remember_models(&account, &p.models);
+                        }
                         publish(name, run, &p)?;
                     }
-                } else if frame["method"] == "_x.ai/ask_user_question" {
+                } else if protocol::question_method(&frame["method"]) {
                     match p.question(&frame, run, &p.session.clone()) {
                         Ok(card) => {
                             println!(
@@ -673,10 +743,7 @@ fn run_acp(argv: &[String], name: &str, run: &str, version: &str) -> Result<i32>
                             publish(name, run, &p)?;
                         }
                         Err(error) => {
-                            write_frame(
-                                &mut out,
-                                &json!({"jsonrpc":"2.0","id":frame["id"],"result":{"outcome":"cancelled"}}),
-                            )?;
+                            write_frame(&mut out, &protocol::cancel_question(&frame))?;
                             eprintln!(
                                 "{}. Use --zerus-terminal for this native question.",
                                 clean(&error)
@@ -740,8 +807,13 @@ pub(crate) fn run(argv: &[String]) -> Result<i32> {
         crate::cursor::Dialect::Unknown,
         "Capability probe unavailable".into(),
     ));
-    if dialect != crate::cursor::Dialect::Grok || argv.iter().any(|a| a == "--zerus-terminal") {
-        let reason = if dialect == crate::cursor::Dialect::Grok {
+    if dialect == Dialect::Unknown
+        || argv
+            .iter()
+            .take_while(|a| *a != "--")
+            .any(|a| a == "--zerus-terminal")
+    {
+        let reason = if dialect != Dialect::Unknown {
             "Native terminal mode selected. Activity and UI answers are unavailable."
         } else {
             crate::cursor::FALLBACK
@@ -753,15 +825,15 @@ pub(crate) fn run(argv: &[String]) -> Result<i32> {
             Ok(())
         })?;
         eprintln!("{reason}");
-        let argv: Vec<String> = argv
+        let mut argv = argv.to_vec();
+        if let Some(i) = argv
             .iter()
-            .filter(|a| a.as_str() != "--zerus-terminal")
-            .cloned()
-            .collect();
-        let mut command = crate::platform::agent_command(&argv).map_err(|e| e.to_string())?;
-        for key in ["CURSOR_API_KEY", "XAI_API_KEY", "GROK_API_KEY"] {
-            command.env_remove(key);
+            .take_while(|a| *a != "--")
+            .position(|a| a == "--zerus-terminal")
+        {
+            argv.remove(i);
         }
+        let mut command = crate::cursor::command(&argv)?;
         let mut child = Native(
             zerus_client_core::child_environment::spawn(&mut command).map_err(|e| e.to_string())?,
         );
@@ -772,7 +844,7 @@ pub(crate) fn run(argv: &[String]) -> Result<i32> {
             .map(|s| crate::platform::ExitInfo::of(s).exit_code())
             .map_err(|e| e.to_string());
     }
-    let result = run_acp(argv, &name, &run, &version);
+    let result = run_acp(argv, &name, &run, &version, dialect);
     if matches!(result, Ok(0)) {
         let _ = save(&name, &run, |r| {
             r["session_end"] = json!({"run_id":r["run_id"],"conversation_id":r["conversation_id"],"reason":"cursor_close","at":now()});

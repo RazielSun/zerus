@@ -35,7 +35,8 @@ class CursorNative(unittest.TestCase):
         self.env.update(HOME=str(self.home), HGS_CONFIG_DIR=str(self.config),
                         HGS_STATE_DIR=str(self.root / "state"), HGS_SELF="fixture", HGS_TAB="0", HGS_PEERS="",
                         SHELL="/bin/sh", CURSOR_FIXTURE_LOG=str(self.log),
-                        PATH=str(self.bin) + os.pathsep + os.environ["PATH"])
+                        CURSOR_API_KEY="fixture", XAI_API_KEY="fixture", GROK_API_KEY="fixture", GROK_BUILD_API_KEY="fixture",
+                        PATH=str(self.bin) + os.pathsep + os.defpath)
         for key in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
             path = self.root / key.lower()
             path.mkdir()
@@ -102,10 +103,10 @@ class CursorNative(unittest.TestCase):
     def frames(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
 
-    def answer(self, row, card, option, ok=True):
+    def answer(self, row, card, option, ok=True, text=""):
         request = dict(request_id=str(uuid.uuid4()), expected_run_id=row["run_id"], expected_conversation_id=row["conversation_id"],
                        question_id=card["question_id"], expected_question_hash=card["question_hash"],
-                       answers=[dict(question_id=card["questions"][0]["id"], selected_option_ids=[option], text="", skip=False)])
+                       answers=[dict(question_id=card["questions"][0]["id"], selected_option_ids=option if isinstance(option, list) else [option], text=text, skip=False)])
         return self.call("answer", self.name, "--json", data=request, ok=ok), request
 
     def test_native_account_is_separate_and_never_imports_credentials(self):
@@ -164,6 +165,51 @@ class CursorNative(unittest.TestCase):
                   expected_conversation_id=busy["conversation_id"], expected_turn_started=busy["turn_started"]))
         self.until(lambda r: r.get("phase") == "interrupted")
         self.assertEqual(sum(f.get("method") == "session/cancel" for f in self.frames()), 1)
+
+    def test_cursor_multiple_answers_use_native_ids(self):
+        row = self.launch()
+        self.send("multiple", row)
+        pending = self.until(lambda r: bool(r.get("pending_questions")))
+        card = pending["pending_questions"][0]
+        self.assertTrue(card["questions"][0]["multi_select"])
+        self.answer(pending, card, ["opt_0_0", "opt_0_1"])
+        self.until(lambda r: "Question answered" in r.get("last_message", ""))
+
+    def test_grok_uses_its_own_program_even_when_cursor_is_installed(self):
+        self.script("grok", "export CURSOR_FIXTURE_DIALECT=grok\n" + (self.bin / "cursor-agent").read_text())
+        rows = json.loads(self.call("account", "ls", "--provider", "cursor").stdout)["profiles"]
+        self.assertEqual({row["id"] for row in rows}, {"native-cursor", "native-grok"})
+        self.assertEqual(json.loads(self.call("account", "inspect", "native-grok").stdout)["auth_status"], "signed_in")
+        self.call("account", "default", "native-grok")
+        self.call("cursor", str(self.project), "--new", "-n", "fixture", "-d", "--", "--model", "fixture-model")
+        row = self.until(lambda r: r.get("cursor_transport") == "cursor_acp")
+        for text, option, other in [("question", "opt_0_0", ""), ("other", [], "Purple")]:
+            self.send(text, row)
+            pending = self.until(lambda r: bool(r.get("pending_questions")))
+            self.answer(pending, pending["pending_questions"][0], option, text=other)
+            self.until(lambda r: r.get("phase") == "idle" and "Question answered" in r.get("last_message", ""))
+        self.call("pause", self.name)
+        self.call("account", "default", "native-cursor")
+        self.call("resume", self.name, "-d")
+        resumed = self.until(lambda r: r.get("cursor_transport") == "cursor_acp" and r["run_id"] != row["run_id"])
+        self.assertEqual(resumed["conversation_id"], row["conversation_id"])
+        self.send("other", resumed)
+        pending = self.until(lambda r: bool(r.get("pending_questions")))
+        self.answer(pending, pending["pending_questions"][0], [], text="Purple")
+        self.until(lambda r: r.get("phase") == "idle" and "Question answered" in r.get("last_message", ""))
+
+    def test_models_are_scoped_to_the_reporting_cli_and_explicit_choice_wins(self):
+        self.launch()
+        models = json.loads(self.call("account", "model-settings", "native-cursor").stdout)
+        self.assertEqual([m["id"] for m in models["models"]], ["fixture-model"])
+        self.assertFalse(models["effort_supported"])
+        self.call("account", "model-defaults", "native-cursor", "--model", "unknown", ok=False)
+        self.call("account", "model-defaults", "native-cursor", "--model", "fixture-model")
+        self.assertEqual(json.loads(self.call("account", "model-settings", "native-grok").stdout)["models"], [])
+        args = ["cursor", str(self.project), "--new", "-n", "another", "-d", "--dry-run"]
+        self.assertIn("fixture-model", self.call(*args).stdout)
+        self.assertNotIn("fixture-model", self.call(*args, "--", "--model=auto").stdout)
+        self.call(*args, "--", "--zerus-terminal", "--api-key=fixture", ok=False)
 
     def test_denial_uses_the_current_card_and_exact_native_choice(self):
         row = self.launch()

@@ -23,7 +23,10 @@ pub(crate) fn dialect(version: &str, help: &str) -> Dialect {
         && help.contains("--session-id")
     {
         Dialect::Grok
-    } else if version.trim().starts_with("2026.")
+    } else if version
+        .trim()
+        .split_once('.')
+        .is_some_and(|(year, _)| year.len() == 4 && year.chars().all(|c| c.is_ascii_digit()))
         && help.contains("--workspace")
         && help.contains("--resume")
     {
@@ -33,18 +36,48 @@ pub(crate) fn dialect(version: &str, help: &str) -> Dialect {
     }
 }
 
-pub(crate) fn executable() -> Option<PathBuf> {
-    // Never use `cursor`, the editor, or an unrelated `agent` on PATH.
-    platform::which("cursor-agent").or_else(|| platform::which("grok"))
+pub(crate) const CURSOR: &str = "native-cursor";
+pub(crate) const GROK: &str = "native-grok";
+
+pub(crate) fn program(account: &str) -> &'static str {
+    if account == GROK {
+        "grok"
+    } else {
+        "cursor-agent"
+    }
+}
+
+pub(crate) fn label(account: &str) -> &'static str {
+    if account == GROK {
+        "Grok Build"
+    } else {
+        "Cursor CLI"
+    }
+}
+
+pub(crate) fn executable(account: &str) -> Option<PathBuf> {
+    // The Cursor installer provides cursor-agent. Never run the editor or
+    // an unrelated "agent" executable, or change a saved account's program.
+    platform::which(program(account))
+}
+
+pub(crate) fn command(argv: &[String]) -> Result<std::process::Command, String> {
+    let mut command = platform::agent_command(argv).map_err(|e| e.to_string())?;
+    for key in [
+        "CURSOR_API_KEY",
+        "GROK_BUILD_API_KEY",
+        "XAI_API_KEY",
+        "GROK_API_KEY",
+    ] {
+        command.env_remove(key);
+    }
+    Ok(command)
 }
 
 pub(crate) fn capture(program: &str, args: &[&str]) -> Result<String, String> {
     let mut argv = vec![program.to_owned()];
     argv.extend(args.iter().map(|s| (*s).to_owned()));
-    let mut command = platform::agent_command(&argv).map_err(|e| e.to_string())?;
-    for key in ["CURSOR_API_KEY", "XAI_API_KEY", "GROK_API_KEY"] {
-        command.env_remove(key);
-    }
+    let mut command = command(&argv)?;
     let (status, out, _) = platform::run_bounded(
         &mut command,
         [128 * 1024, 16 * 1024],
@@ -61,23 +94,26 @@ pub(crate) fn capture(program: &str, args: &[&str]) -> Result<String, String> {
 pub(crate) fn discover(program: &str) -> Result<(Dialect, String), String> {
     let version = capture(program, &["--version"])?;
     let kind = dialect(&version, &capture(program, &["--help"])?);
-    if kind == Dialect::Grok {
-        let help = capture(program, &["agent", "--help"])?;
-        if !help.contains("stdio") || !help.contains("--no-leader") {
-            return Ok((Dialect::Unknown, version.trim().into()));
-        }
-    }
+    // Cursor's ACP command is hidden from the root help on some releases.
+    let verified = match kind {
+        Dialect::Cursor => capture(program, &["acp", "--help"])
+            .is_ok_and(|s| s.contains("agent acp") && s.contains("Agent Client Protocol")),
+        Dialect::Grok => capture(program, &["agent", "--help"])
+            .is_ok_and(|s| s.contains("stdio") && s.contains("--no-leader")),
+        Dialect::Unknown => false,
+    };
+    let kind = if verified { kind } else { Dialect::Unknown };
     Ok((kind, version.trim().into()))
 }
 
 /// Only the CLI's public authentication verdict is retained. Never inspect,
 /// copy or return token files, token presence fields or account identifiers.
-pub(crate) fn auth_status() -> &'static str {
-    let Some(program) = executable() else {
+pub(crate) fn auth_status(id: &str) -> &'static str {
+    let Some(program) = executable(id) else {
         return "unknown";
     };
     let program = program.to_string_lossy();
-    let Ok((Dialect::Grok, _)) = discover(&program) else {
+    let Ok((Dialect::Grok | Dialect::Cursor, _)) = discover(&program) else {
         return "unknown";
     };
     let Ok(reply) = capture(&program, &["whoami", "--format", "json"]) else {
@@ -93,10 +129,10 @@ pub(crate) fn auth_status() -> &'static str {
     }
 }
 
-pub(crate) fn account(installed: bool) -> Value {
-    json!({"id":"native-cursor","provider":"cursor","label":"Cursor",
+pub(crate) fn account(id: &str, installed: bool) -> Value {
+    json!({"id":id,"provider":"cursor","label":label(id),
         "home":"","native":true,"portable":false,"installed":installed,
-        "launch_supported":installed,"native_login_supported":true,
+        "launch_supported":installed,"native_login_supported":installed,
         "credential_file":false,"auth_status":"unknown","account_status":"unknown",
         "permission_mode_supported":false,"model_options":[],"windows":[],
         "reason":"Uses the CLI's native subscription sign-in. Credentials are never imported. Models appear after the native session reports them; plan limits are available in the CLI."})

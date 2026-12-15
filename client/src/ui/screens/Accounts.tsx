@@ -261,7 +261,7 @@ function Detail(props: { a: Account }) {
   const nativeConfig = () => props.a.provider === "opencode" || props.a.provider === "hermes" || props.a.provider === "cursor";
   // zerus-f0uz8: one permission mode for the account unless it keeps one per computer.
   const perComputer = () => !!props.a.permissions_per_computer;
-  const defaultable = () => props.a.provider !== "dsh" && props.a.provider !== "agy" && !nativeConfig();
+  const defaultable = () => props.a.provider !== "dsh" && props.a.provider !== "agy" && (!nativeConfig() || props.a.provider === "cursor");
   const tags = createMemo(() => profileTags(props.a));
   const [markEditor, setMarkEditor] = createSignal<{ origin: HTMLElement }>();
   // The selected machine, with its profile tag when another profile shares it.

@@ -176,6 +176,11 @@ hides the Clear session icon and offers
 place. **Restore session** follows the computer's restore decision, as batch
 Restore does; a computer that reports no actions keeps the earlier rule.
 
+[Cursor CLI and Grok Build](cursor-cli.md) share the `hgs cursor` command.
+Use `--account native-cursor` or `--account native-grok` to choose the program.
+ACP sessions support Activity messages and manual answers. Pass
+`-- --zerus-terminal` for the provider's own terminal interface.
+
 The old Google Antigravity ACP integration has been retired. Its sessions and
 archives remain readable, including saved Activity and identifiers.
 New terminal sessions use the [Antigravity preview](#google-antigravity-preview).
