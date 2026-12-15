@@ -541,6 +541,21 @@ def cleanup_private(root, data):
     before(data['end'])
 
 
+def prepare_toolchain(private, env, end):
+    """Provision the three replica ABIs before writing any signing material."""
+    sdk = Path(env['ANDROID_HOME'])
+    env.update(RUSTUP_HOME=str(private / 'rustup'), CARGO_HOME=str(private / 'cargo'),
+               RUSTUP_TOOLCHAIN='1.100.1', CARGO_BUILD_JOBS='4')
+    env['PATH'] = str(private / 'cargo/bin') + os.pathsep + env['PATH']
+    command([str(sdk / 'cmdline-tools/latest/bin/sdkmanager'), 'platforms;android-36',
+             'build-tools;36.0.0', 'ndk;28.2.13676358'], private, env, private / 'sdk.log', end)
+    command(['rustup', 'toolchain', 'install', '1.100.1', '--profile', 'minimal', '--target',
+             'aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android', '--no-self-update'],
+            private, env, private / 'rustup.log', end)
+    command(['cargo', '+1.100.1', 'install', 'cargo-ndk', '--version', '4.1.2', '--locked'],
+            private, env, private / 'cargo-ndk.log', end)
+
+
 def build(env):
     root, data = admission(env)
     request, end = data['request'], data['end']
@@ -555,7 +570,6 @@ def build(env):
         base_env = {name: env[name] for name in ('PATH', 'LANG', 'ANDROID_HOME', 'JAVA_HOME_17_X64') if name in env}
         base_env.update(HOME=str(private / 'home'), JAVA_HOME=env['JAVA_HOME_17_X64'],
                         TMPDIR=str(private / 'tmp'), GRADLE_USER_HOME=str(private / 'gradle'),
-                        ZERUS_ANDROID_SIGNING_PROPERTIES=str(private / 'signing.properties'),
                         PYTHONDONTWRITEBYTECODE='1')
         base_env['PATH'] = str(Path(base_env['JAVA_HOME']) / 'bin') + os.pathsep + base_env['PATH']
         for name in ('home', 'tmp', 'gradle'):
@@ -563,11 +577,11 @@ def build(env):
         command(['git', 'archive', '--format=tar.gz', f"--prefix=zerus-{request['version']}/",
                  '--output=' + str(archive), request['source_commit']], ROOT, base_env, private / 'archive.log', end - CLEANUP_SECONDS)
         source = extract_source(archive, private, request['version'])
+        prepare_toolchain(private, base_env, end - CLEANUP_SECONDS)
         before(end - CLEANUP_SECONDS)
         signing_inputs(private, source, env)
+        base_env['ZERUS_ANDROID_SIGNING_PROPERTIES'] = str(private / 'signing.properties')
         sdk = Path(env['ANDROID_HOME'])
-        command([str(sdk / 'cmdline-tools/latest/bin/sdkmanager'), 'platforms;android-36', 'build-tools;36.0.0'],
-                source, base_env, private / 'sdk.log', end - CLEANUP_SECONDS)
         command(['./gradlew', '--no-daemon', '--console=plain', '--max-workers=2', '--no-parallel',
                  '--no-build-cache', 'assembleRelease', 'lintRelease', '-PzerusFirebase=true',
                  '-Pkotlin.compiler.execution.strategy=in-process'],
