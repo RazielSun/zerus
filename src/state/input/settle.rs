@@ -295,7 +295,7 @@ fn inline_paste(
 /// Claude moves standalone image paths to the front as numbered placeholders.
 /// A collapsed text marker is opaque. Any visible caption comes from the
 /// staged paste, with the image paths and empty lines removed as Claude does.
-fn rendered_paste(pasted: &str, rows: &[String], height: usize) -> Option<String> {
+fn rendered_paste(pasted: &str, rows: &[String], height: usize, matches: impl Fn(&str) -> bool) -> bool {
     fn number(text: &str) -> bool {
         !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
     }
@@ -305,14 +305,18 @@ fn rendered_paste(pasted: &str, rows: &[String], height: usize) -> Option<String
     let image_count = pasted.lines().filter(|line| image_path(line)).count();
     for index in 0..image_count {
         if index != 0 {
-            rest = rest.strip_prefix(' ')?;
+            let Some(tail) = rest.strip_prefix(' ') else { return false };
+            rest = tail;
         }
-        let (id, tail) = rest.strip_prefix("[Image #")?.split_once(']')?;
+        let Some((id, tail)) = rest.strip_prefix("[Image #").and_then(|s| s.split_once(']')) else {
+            return false;
+        };
         if !number(id) {
-            return None;
+            return false;
         }
         rest = tail;
     }
+    let images = &shown[..shown.len() - rest.len()];
     let caption = if image_count == 0 {
         std::borrow::Cow::Borrowed(pasted)
     } else {
@@ -331,7 +335,11 @@ fn rendered_paste(pasted: &str, rows: &[String], height: usize) -> Option<String
     let lines = caption.split('\n').count();
     let can_collapse =
         lines > height.saturating_sub(9).clamp(1, 3) || caption.encode_utf16().nth(800).is_some();
-    let collapsed = rest
+    // Claude Code 2.1.348 separates the last image and its caption with
+    // one space. Older versions join them directly. Keep caption whitespace
+    // and check the whole layout and cursor for either rendering.
+    let marker = if images.is_empty() { rest } else { rest.strip_prefix(' ').unwrap_or(rest) };
+    let collapsed = marker
         .strip_prefix("[Pasted text #")
         .and_then(|marker| marker.strip_suffix(']'))
         .is_some_and(|marker| {
@@ -348,9 +356,11 @@ fn rendered_paste(pasted: &str, rows: &[String], height: usize) -> Option<String
             )
         });
     if can_collapse && collapsed {
-        return Some(shown);
+        return matches(&shown);
     }
-    (image_count != 0).then(|| format!("{}{caption}", &shown[..shown.len() - rest.len()]))
+    !images.is_empty()
+        && (matches(&format!("{images}{caption}"))
+            || (!caption.is_empty() && matches(&format!("{images} {caption}"))))
 }
 
 /// Claude Code's composer rows for `text`, `columns` cells wide (2.1.326, its
@@ -606,12 +616,10 @@ fn settled(
             width,
             below,
         }) => {
+            let matches = |text: &str| inline_paste(text, &shown, first, width, (x, y));
             below == Some(0)
                 && !composer_empty_for_model(claim.agent, &screen, x, y, None)
-                && (inline_paste(pasted, &shown, first, width, (x, y))
-                    || rendered_paste(pasted, &shown, rows.len()).is_some_and(|rendered| {
-                        inline_paste(&rendered, &shown, first, width, (x, y))
-                    }))
+                && (matches(pasted) || rendered_paste(pasted, &shown, rows.len(), matches))
         }
         None => !composer_empty_for_model(claim.agent, &screen, x, y, None),
     };
@@ -1493,6 +1501,38 @@ mod tests {
         );
         assert!(!still(&changed, &claim(), original, original));
         assert!(!still(&changed, &claim(), original, edited));
+    }
+
+    #[test]
+    fn image_captions_match_only_the_two_native_layouts() {
+        let frame = |text: &str, x| {
+            let captured = screen(text, "").replace(&rule(), &"─".repeat(80));
+            Frames::new(vec![(format!("{}{captured}", "\n".repeat(19)), x, 21)])
+        };
+        let inline = "/tmp/fixture.png\nLook at this.";
+        let long = "/tmp/first.png\n/tmp/second.png\none\ntwo\nthree\nfour";
+        for (paste, images, caption) in [
+            (inline, "[Image #1]", "Look at this."),
+            (long, "[Image #5] [Image #6]", "[Pasted text #7 +3 lines]"),
+        ] {
+            for gap in ["", " "] {
+                let shown = format!("{images}{gap}{caption}");
+                let x = GUTTER + shown.len();
+                assert!(still(&frame(&shown, x), &claim(), paste, &shown), "{shown}");
+                assert!(!still(&frame(&shown, x - 1), &claim(), paste, &shown));
+            }
+        }
+        for (paste, shown) in [
+            (inline, "[Image #1] Look at this. Extra"),
+            (inline, "[Image #1]  Look at this."),
+            (inline, "[Image #1] [Pasted text #2]"),
+            (long, "[Image #5] [Image #6]  [Pasted text #7 +3 lines]"),
+            (long, "[Image #5] [Image #6] [Pasted text #7 +4 lines]"),
+            (long, "[Image #5] [Pasted text #7 +3 lines]"),
+            ("one\ntwo\nthree\nfour", " [Pasted text #1 +3 lines]"),
+        ] {
+            assert!(!still(&frame(shown, GUTTER + shown.len()), &claim(), paste, shown), "{shown}");
+        }
     }
 
     #[test]

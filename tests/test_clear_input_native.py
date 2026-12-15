@@ -58,7 +58,7 @@ class NativeClearInputClaude(ClearInput, busy.NativeBusyClaude):
 
     def test_clear_input_discards_a_residue_and_claude_keeps_running(self):
         shown = self.residue_then_clear()
-        self.assertTrue(shown.startswith('[Image #1] [Image #2][Pasted text #'), shown)
+        self.assertTrue(shown.startswith('[Image #1] [Image #2] [Pasted text #'), shown)
         receipt = self.send(self.payload(text='After the cleared residue.'))
         self.assertEqual((receipt['status'], receipt['native']), ('submitted', 'transcript'))
         self.wait_for(lambda: self.accepted('After the cleared residue.'))
