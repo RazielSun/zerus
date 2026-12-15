@@ -714,7 +714,7 @@ fn help_text() -> Cow<'static, str> {
     }
 }
 fn advertised(usage: Cow<'static, str>, platform: &str) -> Cow<'static, str> {
-    if platform == "linux" {
+    if matches!(platform, "linux" | "macos") {
         return usage;
     }
     let worktree = [
@@ -738,9 +738,8 @@ fn advertised(usage: Cow<'static, str>, platform: &str) -> Cow<'static, str> {
         .filter(|line| {
             let marker = line.trim();
             !worktree.contains(&marker)
-                && (platform == "macos"
-                    || (!originals.contains(&marker)
-                        && marker != "desktop-claude-outbox-status-v1"))
+                && !originals.contains(&marker)
+                && marker != "desktop-claude-outbox-status-v1"
         })
         .map(|line| format!("{line}\n"))
         .collect::<String>()
@@ -5772,7 +5771,7 @@ mod tests {
     }
 
     #[test]
-    fn mac_and_linux_advertise_originals_and_linux_advertises_worktree() {
+    fn mac_and_linux_advertise_originals_and_worktree() {
         let marker = zerus_client_core::desktop::creation_worktree::HELP_MARKER;
         let message = zerus_client_core::desktop::task_message::HELP_MARKER;
         let references = zerus_client_core::desktop::task_message::REFERENCE_HELP_MARKER;
@@ -5796,21 +5795,14 @@ mod tests {
         for usage in [&mac, &windows] {
             assert!(usage.lines().any(|line| line.trim() == "delivery-receipt-v1"));
         }
-        assert!(!mac.lines().any(|line| line.trim() == marker));
+        assert!(mac.lines().any(|line| line.trim() == marker));
         for original in [message, references, review, send, route, answer, phase, compact, resume, observe] {
             assert!(mac.lines().any(|line| line.trim() == original));
             assert!(!windows.lines().any(|line| line.trim() == original));
         }
         assert!(mac.lines().any(|line| line.trim() == clone), "clone stays POSIX");
-        assert_eq!(
-            mac,
-            USAGE
-                .replace(
-                    "       Desktop creation worktree ABI: desktop-creation-worktree-v1\n       Desktop creation worktree receipt control: future-fence-v1\n",
-                    ""
-                )
-        );
-        assert_eq!(help_text().lines().any(|line| line.trim() == marker), cfg!(target_os = "linux"));
+        assert_eq!(mac, USAGE);
+        assert_eq!(help_text().lines().any(|line| line.trim() == marker), cfg!(any(target_os = "linux", target_os = "macos")));
         assert_eq!(
             help_text().lines().any(|line| line.trim() == check_delivery),
             cfg!(any(target_os = "linux", target_os = "macos"))

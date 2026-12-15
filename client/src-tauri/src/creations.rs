@@ -1782,10 +1782,9 @@ fn detached(hgs: &Path, invocation: &zerus_client_core::Invocation) -> Result<()
 pub fn start(app: &AppHandle, dir: &Path, replay: bool, allowed: bool) -> CreationHost {
     let clone_app = app.clone();
     let worktree_app = app.clone();
-    // The service's owned checkout binds Git through /proc/self/fd, so only
-    // Linux routes worktrees to it; macOS keeps the direct path.
+    // Dispatch and cancellation must use the same service and receipt.
     let service_worktree =
-        (cfg!(target_os = "linux") && crate::desktop_service::mode()).then(|| {
+        (cfg!(any(target_os = "linux", target_os = "macos")) && crate::desktop_service::mode()).then(|| {
             Arc::new(
                 move |id: &str,
                       operation: &Value,
@@ -1806,7 +1805,7 @@ pub fn start(app: &AppHandle, dir: &Path, replay: bool, allowed: bool) -> Creati
             ) as ServiceClone
         });
     let cancel_app = app.clone();
-    let service_worktree_cancel = (cfg!(target_os = "linux") && crate::desktop_service::mode())
+    let service_worktree_cancel = (cfg!(any(target_os = "linux", target_os = "macos")) && crate::desktop_service::mode())
         .then(|| {
             Arc::new(
                 move |id: &str, operation: &Value, _: bool, _: bool, shutdown: &AtomicBool| {
