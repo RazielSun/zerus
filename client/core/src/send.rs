@@ -132,7 +132,14 @@ pub fn block_reason_with_readiness(
         _ => return block("Checking the session…"),
     };
     if facts.cmd == "cursor" {
-        if let Some(reason) = agent_gate(details, "cursor_message_can_send", "cursor_message_reason", "Cursor is not ready. Open Terminal.") { return Some(reason); }
+        if let Some(reason) = agent_gate(
+            details,
+            "cursor_message_can_send",
+            "cursor_message_reason",
+            "Cursor is not ready. Open Terminal.",
+        ) {
+            return Some(reason);
+        }
     }
     if !flag(details, "tracked") {
         return block("This session has no HGS tracking. Use Terminal to send a message.");
@@ -914,14 +921,23 @@ mod tests {
     fn cursor_uses_native_readiness_and_keeps_shared_offline_guard() {
         let (mut facts, mut details) = ready();
         facts.cmd = "cursor".into();
-        assert_eq!(block_reason(&facts, Some(&details)), Some("Cursor is not ready. Open Terminal.".into()));
+        assert_eq!(
+            block_reason(&facts, Some(&details)),
+            Some("Cursor is not ready. Open Terminal.".into())
+        );
         details["cursor_message_can_send"] = json!(true);
         assert_eq!(block_reason(&facts, Some(&details)), None);
         details["cursor_message_can_send"] = json!(false);
         details["cursor_message_reason"] = json!("Waiting for your explicit permission");
-        assert_eq!(block_reason(&facts, Some(&details)), Some("Waiting for your explicit permission".into()));
+        assert_eq!(
+            block_reason(&facts, Some(&details)),
+            Some("Waiting for your explicit permission".into())
+        );
         facts.online = false;
-        assert_eq!(block_reason(&facts, Some(&details)), Some("Machine unavailable. Your draft stays here.".into()));
+        assert_eq!(
+            block_reason(&facts, Some(&details)),
+            Some("Machine unavailable. Your draft stays here.".into())
+        );
     }
 
     /// Clears the rule that answered.

@@ -1695,6 +1695,20 @@ fn cursor_launch_is_a_native_project_session() {
     let mut launch = launch_of("cursor");
     launch.account = "native-cursor".into();
     let call = launch_invocation(&ComputerId::local(), &launch, "");
-    assert_eq!(call.args, ["cursor", "/srv/repo", "--new", "-n", "fix", "--launch-id", "L-1", "-d", "--account", "native-cursor"]);
+    assert_eq!(
+        call.args,
+        [
+            "cursor",
+            "/srv/repo",
+            "--new",
+            "-n",
+            "fix",
+            "--launch-id",
+            "L-1",
+            "-d",
+            "--account",
+            "native-cursor"
+        ]
+    );
     assert!(zerus_client_core::desktop::creation_launch::AGENTS.contains(&"cursor"));
 }
