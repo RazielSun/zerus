@@ -2201,13 +2201,16 @@ recheck after an import change.
 ```
 
 Compare the printed commit with the intended main tip and check for an
-active full verification of that source. If the tip moved, repeat the cheap
-checks and revisit any affected fixes. Local diagnostics cannot replace
-Stable qualification. Check the actual run's commit after dispatch.
+active full verification of that source. For an owner-requested build,
+use the exact command printed by a successful preflight. Its
+`expected_commit` is the full SHA checked locally. The first job compares
+it with the dispatch SHA before the source build, full matrix or unsigned
+Mac build can start. If main moved, check the new commit and revisit any
+affected fixes. Never substitute a later branch tip in the printed command.
+Manual requests without this optional input retain branch selection.
+Local diagnostics cannot replace Stable qualification.
 
 ```sh
-# Only when the owner requests a hosted build:
-gh workflow run release.yml --ref main -f version=0.42.0
 # After this manual run succeeds:
 gh run download RUN_ID --name zerus-0.42.0-candidate --dir /tmp/zerus-candidate
 cd /tmp/zerus-candidate

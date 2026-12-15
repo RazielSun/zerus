@@ -51,6 +51,7 @@ def run(command):
 
 def main():
     commit = source()
+    version = (ROOT / "VERSION").read_text().strip()
     commands = list(checks())
     print(f"Checking {commit}", flush=True)
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -65,6 +66,9 @@ def main():
         print("Reproduce each failure locally", *failed, sep="\n", file=sys.stderr)
         return 1
     print(f"{len(commands)} local checks passed for {commit}. Full qualification is still required.")
+    print("For an owner-requested Stable build on this commit, check for active verification first.")
+    print(shlex.join(["gh", "workflow", "run", "release.yml", "--ref", "main",
+                      "-f", f"version={version}", "-f", f"expected_commit={commit}"]))
     return 0
 
 
