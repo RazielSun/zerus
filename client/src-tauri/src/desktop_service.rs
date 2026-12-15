@@ -2602,6 +2602,37 @@ pub fn desktop_service_retry(
 }
 
 #[tauri::command]
+pub async fn desktop_service_repair(
+    source: tauri::State<'_, crate::commands::AppState>,
+) -> Result<(), String> {
+    if !cfg!(target_os = "macos") || !mode() || crate::actions::blocked() {
+        return Err("service_repair_unavailable".into());
+    }
+    let service = source
+        .desktop_service()
+        .ok_or("service_repair_unavailable")?;
+    let shared = &service.shared;
+    let ownership = shared.ownership.view();
+    if !shared.allowed
+        || shared.stopped.load(Ordering::Acquire)
+        || shared.snapshot.copy().connected
+        || ownership.pending
+        || ownership.running
+    {
+        return Err("service_repair_unavailable".into());
+    }
+    let controller = shared.mode_transition.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || controller.repair())
+        .await
+        .map_err(|_| "service_repair_unconfirmed")?;
+    // Both successful and uncertain returns get only a read-only observation.
+    if !shared.snapshot.copy().connected {
+        service.wake_connection(true);
+    }
+    result.map_err(String::from)
+}
+
+#[tauri::command]
 pub async fn desktop_service_ownership_rearm(
     source: tauri::State<'_, crate::commands::AppState>,
 ) -> Result<crate::desktop_ownership::View, String> {

@@ -61,6 +61,21 @@ export function createDesktopService() {
 }
 export const desktopService = createDesktopService();
 export const retryDesktopService = () => invoke<void>("desktop_service_retry");
+export function serviceRepairAvailable(state: DesktopService | undefined) {
+  const owner = state?.notification_ownership, mode = owner?.activation;
+  return !!state && !state.connected && !!mode?.repair_available && !owner?.pending
+    && !mode.pending && !mode.review && !mode.automatic_blocked && !state.executable_upgrade;
+}
+const [repairing, setRepairing] = createSignal(false);
+export const serviceRepair = {
+  busy: repairing,
+  async run() {
+    if (repairing() || !serviceRepairAvailable(desktopService.state())) return;
+    setRepairing(true);
+    try { await invoke<void>("desktop_service_repair"); }
+    finally { setRepairing(false); }
+  },
+};
 export const checkDesktopServiceStatus = (epoch: string) => invoke<void>("desktop_service_check_status", { epoch });
 
 export function pendingReadNotice(state: DesktopService | undefined): string {
@@ -631,7 +646,9 @@ export function serviceStatus(state: DesktopService | undefined) {
     notice = tr("The CLI was updated. The Windows background service needs a manual refresh. See Settings > Background service.");
   } else if (!state.connected) {
     label = tr("Background service unavailable");
-    notice = state.reconnecting
+    notice = serviceRepairAvailable(state)
+      ? tr("Restore the local service to reconnect to your sessions. Your background work settings will stay the same.")
+      : state.reconnecting
       ? tr("Background service unavailable. Reconnecting automatically; showing last known sessions.")
       : tr("Background service unavailable. Retry to reconnect.");
   } else if (state.code === "explicit_handoff_required") {
@@ -658,7 +675,7 @@ export function serviceStatus(state: DesktopService | undefined) {
     && !mode.pending && !state.notification_ownership?.pending && !state.notification_ownership?.native_recovery
     && access?.state === "service" && access.identity_current && !access.rearm_required);
   const modeBlocked = !!mode?.review || mode?.automatic_blocked;
-  const ownership = state.notification_ownership?.pending ? "check"
+  const ownership = serviceRepairAvailable(state) ? undefined : state.notification_ownership?.pending ? "check"
     : !modeBlocked && state.notification_ownership?.activation?.pending ? "check"
     : !manualRefresh && !modeBlocked && (state.notification_ownership?.native_recovery || state.notification_ownership?.status?.rearm_required
       || state.notification_ownership?.activation?.needs_resume) ? "rearm" : undefined;

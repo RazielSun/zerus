@@ -11,7 +11,7 @@ vi.mock("../../i18n", () => ({ tr: (s: string, ...args: unknown[]) => s.replace(
 vi.mock("./MigrationReportDialog", () => ({ MigrationReportDialog: () => "Migration review" }));
 vi.mock("./TaskMessageInputsDialog", () => ({ TaskMessageInputsDialog: () => "Message review" }));
 import { desktopService } from "../../store/desktopService";
-import { DesktopServiceStatus } from "./DesktopServiceStatus";
+import { DesktopServiceStatus, PausedServiceDetail, servicePausedEmpty } from "./DesktopServiceStatus";
 const healthy = (patch: Partial<DesktopService> = {}): DesktopService => ({ connected: true, epoch: "fixture", generation: 1,
   background: Object.fromEntries(["fleet", "presence", "reads", "attention", "approvals"].map((key) => [key, { ready: true, code: "ready" }])),
   attention_counts: null, automatic_approvals: false, details_available: true, code: "", ...patch });
@@ -38,6 +38,47 @@ it("keeps healthy service details visible in Background service settings", () =>
   expect(host.textContent).toBe("Background service");
   expect(host.querySelector(".service-summary")?.getAttribute("aria-label")).toContain("Shared host attention");
   expect(host.querySelector("button")).toBeNull(); expect(native.invoke).not.toHaveBeenCalled();
+});
+
+it("offers the same explicit repair in the empty view and footer without granting background access", async () => {
+  const activation = { repair_available: true, pending: false, running: false, needs_resume: true, code: "" };
+  const ownership = { activation, status: null, request_id: null, pending: false, running: false, code: "" };
+  const unavailable = healthy({ connected: false, reconnecting: true, notification_ownership: ownership });
+  desktopService.apply(unavailable);
+  const host = mount();
+  expect(servicePausedEmpty()).toBe(true);
+  const detail = document.createElement("div");
+  document.body.append(detail);
+  const unmount = render(() => createComponent(PausedServiceDetail, {}), detail);
+  try {
+    expect(detail.textContent).toContain("Restore the local service");
+    expect(host.textContent).not.toContain("Resume background work");
+    expect(host.textContent).toContain("Restore service");
+    expect(native.invoke).not.toHaveBeenCalled();
+    let finish!: () => void;
+    native.invoke.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    detail.querySelector("button")!.click();
+    expect(host.querySelector("button")!.disabled).toBe(true);
+    host.querySelector("button")!.click();
+    expect(native.invoke).toHaveBeenCalledExactlyOnceWith("desktop_service_repair");
+    finish();
+    await vi.waitFor(() => expect(host.querySelector("button")!.disabled).toBe(false));
+    desktopService.apply(healthy());
+    expect(servicePausedEmpty()).toBe(false);
+    expect(host.textContent).toBe("");
+  } finally { unmount(); }
+});
+
+it("does not offer repair for a healthy service or a pending ownership change", () => {
+  const activation = { repair_available: true, pending: false, running: false, needs_resume: false, code: "" };
+  const owner = { activation, status: null, request_id: null, pending: false, running: false, code: "" };
+  const host = mount(true);
+  desktopService.apply(healthy({ notification_ownership: owner }));
+  expect(host.textContent).not.toContain("Restore service");
+  desktopService.apply(healthy({ connected: false, notification_ownership: { ...owner, pending: true } }));
+  expect(host.textContent).toContain("Check result");
+  expect(host.textContent).not.toContain("Restore service");
+  expect(native.invoke).not.toHaveBeenCalled();
 });
 
 it("keeps reviewable migration results visible even while the service is online", async () => {

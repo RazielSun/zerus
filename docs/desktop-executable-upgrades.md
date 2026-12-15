@@ -30,6 +30,21 @@ the new image; exit 78 remains reserved for permanent startup refusals. A manual
 started service prints the same diagnostic and needs an explicit new invocation.
 No service-manager command or self-exec is issued by this retirement path.
 
+On Unix, the registered service waits up to two seconds for a busy desktop
+owner lock during startup. This covers an offline ownership read between
+generations. It never bypasses the lock. Other startup failures and an owner
+that still holds the lock keep their existing refusal behavior.
+
+On macOS, the installed helper can offer **Restore service** for an unchanged
+owned registration with no running process and unavailable IPC. The native
+client keeps the checked helper and registration identity. An explicit click
+revalidates both under the installation lock. An exited job starts with
+`launchctl kickstart` without `-k`. A failed spawn or EX_CONFIG needs a fresh
+load, and an unloaded job needs only bootstrap. The helper confirms readiness
+against the loaded PID. Plain `zerus-setup` also handles these stopped jobs.
+Repair preserves the mode, never replays activation, and leaves pending mode
+decisions to their original recovery paths. Automatic reconnect never repairs.
+
 Windows task instances have no equivalent automatic restart contract. Replacement
 there stops admission, drains existing work and reports
 `manual_refresh_required`, but keeps the original
