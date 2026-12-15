@@ -1072,14 +1072,18 @@ not ended. With `--dry-run` it validates the parent and lists the children it
 would end. A parent refused or unknown ends no child. An older peer without the
 flag refuses it as a usage error before acting.
 
-On the desktop, the Terminate confirmation of a session with live child
-sessions on its computer, and a Move to archive confirmation shown only for
-such a session, list them and offer **Also end N child sessions** (Archive:
-**Also archive N child sessions**), off by default. Children the action does
-not apply to now (Terminate takes running sessions, Archive stopped or paused
-ones; an offline computer or a write in flight leaves one out too) are listed
-as staying. The count and the list cover every level, not only the direct
-children, and the confirmation says so. As on the command line, a session whose
+On the desktop, **Archive** is the last item in the session row menu and
+the **Session actions** menu whenever it is available. To archive a branch,
+choose **Archive** on the parent and check **Also archive N child sessions**.
+The confirmation button shows the total including the parent. Leave the box
+unchecked to archive only the parent.
+
+Both Archive and Terminate list descendants on the same computer up to eight
+levels deep. Terminate offers **Also end N child sessions**. Both options are
+off by default. Archive can include stopped or paused sessions and Terminate
+can include running sessions. The dialog lists children that will stay,
+including any that are offline or have a write in progress.
+As on the command line, a session whose
 link its own listing marks `missing` (a link another computer forwarded is
 always `missing`) is never offered, although the list may still nest it. One
 deliberate difference remains: when a child's link falls back to its parent's

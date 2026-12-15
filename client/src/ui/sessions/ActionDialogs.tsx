@@ -126,6 +126,15 @@ export function actionEntries(s: Session, details?: Details, options: { context?
   };
 }
 
+/** Keep the same bottom target in the session list and the detail header. */
+export function sessionEndEntries(act: ReturnType<typeof actionEntries>): MenuEntry[] {
+  return [
+    ...(act.stopSaved ? [act.stopSaved] : []),
+    act.end,
+    ...(act.archive ? [{ separator: true } as const, act.archive] : []),
+  ];
+}
+
 /** Switch: a new session with another agent or account continues this session's work. */
 export function switchEntry(s: Session): Item {
   const row = snapshotOf(s);
@@ -538,14 +547,16 @@ export function ArchiveDialog(props: { row: ActionRow; close: () => void }) {
     <>
       <div class="dlg-head"><Icon name="archive" size={18} class="accent" /><h2 id="action-dlg-title">{tr("Move to archive?")}</h2></div>
       <div class="dlg-body">
-        <div class="confirm-body" id="action-dlg-body">{children.ending.length || children.staying.length ? tr("Move %1 to Archive? Its live child sessions stay listed under it until they end too.", props.row.name) : tr("Move %1 to Archive?", props.row.name)}</div>
+        <div class="confirm-body" id="action-dlg-body">{tr("Move %1 to Archive?", props.row.name)}</div>
         <div class="dlg-detail">{tr("Computer: %1", props.row.machine)}</div>
         <ChildSessions action="archive" offer={children} checked={alsoChildren()} onChange={setAlsoChildren} />
         <impact.Panel />
       </div>
       <div class="dlg-foot">
         <span class="spacer" />
-        <button type="button" class="btn" onClick={submit} disabled={impact.blocked()}>{tr("Move to archive")}</button>
+        <button type="button" class="btn" onClick={submit} disabled={impact.blocked()}>
+          {alsoChildren() ? tr("Archive %n sessions", 1 + children.ending.length) : tr("Move to archive")}
+        </button>
         <button type="button" class="btn primary" data-initial autofocus onClick={props.close}>{tr("Cancel")}</button>
       </div>
     </>

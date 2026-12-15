@@ -72,7 +72,7 @@ export function childChoiceText(a: ChildAction, n: number): string {
 export function childHintText(a: ChildAction): string {
   return a === "terminate"
     ? tr("The count and the list include child sessions of child sessions, up to %1 levels deep. Each one stops through its own Terminate after this session ends. Their working folders are kept.", CHILD_DEPTH)
-    : tr("The count and the list include child sessions of child sessions, up to %1 levels deep. Each one moves to Archive through its own Move to archive after this session does.", CHILD_DEPTH);
+    : tr("The list includes nested sessions up to %1 levels deep. Zerus archives the parent first.", CHILD_DEPTH);
 }
 
 /**

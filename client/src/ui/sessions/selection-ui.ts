@@ -77,7 +77,7 @@ export interface SelectionTool {
 }
 
 /**
- * The bar's visible tools in menu order: a tool shows when its count is above
+ * The bar's visible tools in toolbar order: a tool shows when its count is above
  * 0. `unmuted` says whether any selected session is unmuted (`anyUnmuted`);
  * `moveRefusal` why the organization takes no edit now (zerus-5wmh.18.1).
  */
@@ -109,17 +109,24 @@ export function splitTools<T>(tools: readonly T[], capacity: number): { shown: T
 }
 
 /** An overflow entry for a tool. */
-export function toolEntry(t: SelectionTool, run: (a: SelectionAction) => void): MenuEntry {
+function toolEntry(t: SelectionTool, run: (a: SelectionAction) => void): MenuEntry {
   return { label: t.text, icon: t.icon, danger: t.danger, disabled: !t.enabled, hint: t.action === "move" && !t.enabled ? t.hint : undefined, action: () => run(t.action) };
 }
 
-/** The selection menu: a section, the applicable actions, a separator and Deselect all. */
+/** Popup menus keep Archive last even when the horizontal toolbar overflows. */
+export function toolMenuEntries(tools: readonly SelectionTool[], run: (a: SelectionAction) => void, deselect?: () => void): MenuEntry[] {
+  const archive = tools.find(t => t.action === "archive");
+  const entries = tools.filter(t => t !== archive).map(t => toolEntry(t, run));
+  if (entries.length && (deselect || archive)) entries.push({ separator: true });
+  if (deselect) entries.push({ label: tr("Deselect all"), action: deselect });
+  if (archive) entries.push(toolEntry(archive, run));
+  return entries;
+}
+
 export function selectionMenu(count: (a: SelectionAction) => number, selected: number, batchRunning: boolean, run: (a: SelectionAction) => void, deselect: () => void, unmuted = true, moveRefusal?: string): MenuEntry[] {
   return [
     { heading: selectedText(HEADING, "%n selected session", "%n selected sessions", selected) },
-    ...barTools(count, selected, batchRunning, unmuted, moveRefusal).map((t) => toolEntry(t, run)),
-    { separator: true },
-    { label: tr("Deselect all"), action: deselect },
+    ...toolMenuEntries(barTools(count, selected, batchRunning, unmuted, moveRefusal), run, deselect),
   ];
 }
 
