@@ -386,8 +386,9 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
 
   // The durable-identity index (sessionRowId below), maintained
   // incrementally: `owners` maps each indexed row id to the identity key it
-  // contributes and `members` maps each identity key to its rows in catalog
-  // arrival order, the first being the winner. A batch's upserted and removed
+  // contributes and `members` groups rows by computer and durable session ID
+  // in arrival order. Drafts span conversations, while bindings below still
+  // require the exact conversation. A batch's upserted and removed
   // rows update these in place, so the index never rebuilds across the whole
   // catalog, and `identityRev` bumps only when an indexed row actually
   // changed: an unrelated revision — a computer status, a marks or draft
@@ -404,15 +405,17 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
   /** A row's durable identity key; undefined when it has no session ID. */
   const identityKeyOf = (row: Pick<Session, "computer" | "sessionId" | "conversationId">) =>
     row.sessionId ? `${row.computer}\n${row.sessionId}\n${row.conversationId || ""}` : undefined;
+  const memberKey = (identity: string) => identity.split("\n", 2).join("\n");
 
   /** Drop one row's membership; the next arrival of its key stays first. */
   const dropMember = (id: string, key: string) => {
     owners.delete(id);
-    const list = members.get(key);
+    const bucket = memberKey(key);
+    const list = members.get(bucket);
     if (!list) return;
     const at = list.indexOf(id);
     if (at >= 0) list.splice(at, 1);
-    if (!list.length) members.delete(key);
+    if (!list.length) members.delete(bucket);
   };
 
   /**
@@ -426,10 +429,15 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
     const key = identityKeyOf(row);
     const previous = owners.get(id);
     if (key === previous) return false;
+    if (previous !== undefined && key !== undefined && memberKey(previous) === memberKey(key)) {
+      owners.set(id, key);
+      return true;
+    }
     if (previous !== undefined) dropMember(id, previous);
     if (key === undefined) return true;
-    const list = members.get(key);
-    if (!list) members.set(key, [id]);
+    const bucket = memberKey(key);
+    const list = members.get(bucket);
+    if (!list) members.set(bucket, [id]);
     else {
       const at = catalog.order.indexOf(id);
       if (at < 0) list.push(id);
@@ -656,12 +664,31 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
    * take their mark from the same set.
    */
   function setDraftKeys(keys: readonly string[]) {
+    const previous = drafts;
     drafts = new Set(keys);
     childDraftParents = new Set(keys.filter((key) => key.split("\n").length === 4).map((key) => key.split("\n").slice(0, 2).join("\n")));
+    // The hub publishes a bounded set. Resolve only changed owners using
+    // the same name and durable-ID indexes that follow renames and restarts.
+    const affected = new Set<string>();
+    const collect = (key: string) => {
+      const parts = key.split("\n");
+      if (parts.length !== 2 && parts.length !== 4) return;
+      const [computer, name] = parts;
+      const identity = JSON.stringify([computer, name]);
+      for (const id of currentNames.get(identity) ?? []) affected.add(id);
+      for (const id of archivedNames.get(identity) ?? []) affected.add(id);
+      if (name.startsWith("id:")) {
+        for (const id of members.get(rowId(computer, name.slice(3))) ?? []) affected.add(id);
+      }
+    };
+    for (const key of previous) if (!drafts.has(key)) collect(key);
+    for (const key of drafts) if (!previous.has(key)) collect(key);
     batch(() => {
-      for (const id of catalog.order) {
+      for (const id of affected) {
         const row = catalog.rows[id];
-        if (row && row.draft !== drafted(row)) { setCatalog("rows", id, "draft", drafted(row)); changed(); }
+        if (!row) continue;
+        const draft = drafted(row);
+        if (row.draft !== draft) { setCatalog("rows", id, "draft", draft); changed(); }
       }
     });
   }
@@ -702,7 +729,10 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
     identityRev();
     if (snapshot) return snapshot;
     const index = new Map<string, string>();
-    for (const [key, list] of members) index.set(key, list[0]);
+    for (const list of members.values()) for (const id of list) {
+      const key = owners.get(id)!;
+      if (!index.has(key)) index.set(key, id);
+    }
     snapshot = index;
     return index;
   };

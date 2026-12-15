@@ -1,7 +1,8 @@
 import { desktopService } from "./desktopService";
-import { batch, createEffect, createRoot, createSignal, on, untrack } from "solid-js";
+import { batch, createEffect, createMemo, createRoot, createSignal, on, onCleanup, untrack } from "solid-js";
 import { activityPort, composerTab, inspectSubagentActivity, processesFollow, processesShown, windowVisibility } from "../bridge";
-import { applyBatch, catalog, computerFresh, computerOffline, onReplaced, orderedRows, setDraftKeys } from "./catalog";
+import { applyBatch, catalog, computerConnected, computerFresh, computerOffline, onReplaced, orderedRows, setDraftKeys } from "./catalog";
+import { delivering, liveDraftKey } from "./draftKeys";
 import { composer, draftKey } from "./composer";
 import { sessionModels, bindModelNotice } from "./sessionModels";
 import { bindForkSession } from "./sessionForks";
@@ -16,7 +17,7 @@ import { createSubagentActivity } from "./subagentActivity";
 import { archive } from "./archive";
 import { applyGrouping } from "./organization";
 import { activityReadOnly, shellSession } from "./activitySource";
-import { compactRows, detailTab, page, selected, selectedKey, setCompactRows, setDetailTab, setReadSelectionKey, setSelectedKey, subagentOpen } from "./ui";
+import { activeSend, compactRows, detailTab, matchesFilter, page, selected, selectedKey, setActiveSend, setCompactRows, setDetailTab, setReadSelectionKey, setSelectedKey, subagentOpen } from "./ui";
 import { startScreens } from "./screens";
 import { documentVisibility, pageHidden } from "./visibility";
 import { processes, trackFollow, trackShown } from "./processes";
@@ -63,6 +64,23 @@ export const subagentActivity = createRoot(() => {
   return store;
 });
 
+// Rust stops marking a draft as soon as sending begins, often a few
+// frames before the agent status arrives. Keep the selected row in Active
+// (including its tab count) only when that draft actually went to Send.
+function receiveDrafts(b: Batch) {
+  const before = composer.view();
+  if (b.composer) composer.receive(b.composer);
+  if (!b.draft_keys) return;
+  const row = selected(), hadDraft = row?.draft;
+  setDraftKeys(b.draft_keys);
+  if (!row || hadDraft === row.draft) return;
+  const submitted = composer.takeSubmittedDraft();
+  if (row.draft || row.state === "archived" || matchesFilter(row, "active")) return;
+  if (submitted === liveDraftKey(row) || delivering(composer.view(), row) || delivering(before, row)) {
+    setActiveSend({ row, run: row.runId, conversation: row.conversationId, session: row.sessionId });
+  }
+}
+
 /** Applies one batch from the bridge: its rows and their grouping are one reactive update. */
 export function receive(b: Batch) {
   batch(() => {
@@ -78,8 +96,7 @@ export function receive(b: Batch) {
   // A task change is what the team's queue view is read again for.
   if (b.tasks?.length) void teams.tasksChanged().catch(() => {});
   if (b.processes_view) processes.apply(b.processes_view);
-  if (b.composer) composer.receive(b.composer);
-  if (b.draft_keys) setDraftKeys(b.draft_keys);
+  if (b.composer || b.draft_keys) batch(() => receiveDrafts(b));
   for (const e of b.composer_events ?? []) composerEvent(e);
 }
 
@@ -92,6 +109,24 @@ function composerEvent(e: ComposerEvent) {
 }
 
 createRoot(() => {
+  // Only bridge a send for the same open run. Once delivery settles, give
+  // the catalog a bounded window to catch up even if the agent stays idle.
+  const sending = createMemo(() => {
+    const send = activeSend();
+    return !!send && delivering(composer.view(), send.row);
+  });
+  createEffect(() => {
+    const send = activeSend();
+    if (!send) return;
+    const { row } = send;
+    if (row !== selected() || row.runId !== send.run || row.conversationId !== send.conversation
+      || row.sessionId !== send.session || row.state === "archived" || !computerConnected(row.computer) || matchesFilter(row, "active")) {
+      setActiveSend(undefined);
+    } else if (!sending()) {
+      const expiry = setTimeout(() => setActiveSend(undefined), 5000);
+      onCleanup(() => clearTimeout(expiry));
+    }
+  });
   // Another selection lets the row whose reply was just read leave the
   // filtered list (Qt's selectSession and selectCreation clear m_readSelectionKey).
   createEffect(on(selectedKey, () => { setReadSelectionKey(undefined); }, { defer: true }));

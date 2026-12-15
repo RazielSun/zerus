@@ -10,15 +10,17 @@ import "../ui/styles/base.css";
 import { Suspense } from "solid-js";
 import { render } from "solid-js/web";
 import { SessionList } from "../ui/sessions/SessionList";
+import { filterCounts } from "../ui/sessions/model";
 import { Inspector } from "../ui/sessions/Inspector";
 import { creationRowId } from "../ui/sessions/creations-ui";
 import { applyBatch } from "../store/catalog";
 import { defaultProject } from "../store/organization";
 import { receive } from "../store/session";
+import { composerView } from "../store/testing";
 import { creationAdmitted, creations } from "../store/creations";
 import { setInspectorOpen, setInspectorTab } from "../store/inspector";
 import { restoreSettings, setSetting } from "../store/settings";
-import { selectedKey, setCompactRows, setSelectedKey } from "../store/ui";
+import { selectedKey, setCompactRows, setSelectedKey, setStateFilter } from "../store/ui";
 import type { AdvisorBinding, AdvisorSettings } from "../bridge";
 import { emptyBatch, type Batch, type CreationCard, type ViewRow } from "../types";
 import { applySkin, skins } from "../skin/runtime";
@@ -441,6 +443,24 @@ async function run() {
     applyBatch(batchOf({ computers: [{ computer: "", status: "live", attempt: 0 }] }));
   }, true);
 
+  // The composer consumes an old session's draft before the first working
+  // status arrives. Leave enough time for a spurious exit to finish.
+  const idle = view(3, { run_id: "compact", updated_at: now - 604800 });
+  const draft = "\n" + idle.name;
+  receive(batchOf({ upserts: [{ computer: "", key: COMPACTING, row: idle }], draft_keys: [draft] }));
+  setStateFilter("active");
+  await sleep(350);
+  const count = filterCounts().active;
+  check(snapshot().has("\n" + COMPACTING), "drafted session was not visible in Active");
+  await sample("send from a dormant session in Active", async () => {
+    const composer = { ...composerView(draft), sending: true };
+    receive(batchOf({ draft_keys: [], composer }));
+    await sleep(300);
+    check(filterCounts().active === count, "Active count dropped during delivery");
+    receive(batchOf({ composer: { ...composer, sending: false }, upserts: rows("done").filter(r => r.key === COMPACTING) }));
+  });
+  setStateFilter("all");
+  await sleep(350);
   await visibleChanges();
   await anchoredBatches();
   await lifecycle();
