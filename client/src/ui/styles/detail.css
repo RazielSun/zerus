@@ -508,10 +508,13 @@
   .cmp-resize::before, .cmp-grip { grid-area: 1 / 1; transform: translateY(2px); border-radius: 2px; pointer-events: none; }
   .cmp-resize::before { content: ""; width: 100%; height: 1px; background: var(--z-color-accent-muted); }
   .cmp-grip { width: 32px; height: 3px; background: var(--z-color-accent); }
-  /* Equal side columns anchor navigation independently of status and usage. */
-  .cmp-status-row { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  /* Size the status and metrics independently of navigation. Only their row
+     changes when the centered buttons fit in the space between them. */
+  .cmp-status-row { display: grid; grid-template-columns: minmax(96px, 1fr) minmax(0, max-content);
     align-items: center; gap: 2px 6px; min-height: 26px; margin-bottom: 4px; }
-  .cmp-activity-controls { display: flex; align-items: center; justify-self: center; gap: 2px; }
+  .cmp-status-row.inline-activity > :is(.cmp-session-status, .cmp-metrics) { grid-row: 1; }
+  .cmp-activity-row { grid-column: 1 / -1; grid-row: 1; display: flex; justify-content: center; pointer-events: none; }
+  .cmp-activity-controls { display: flex; align-items: center; gap: 2px; pointer-events: auto; }
   .cmp-activity-controls .tchip.icon { width: 26px; border-radius: 6px; background: transparent;
     transition: opacity var(--z-motion-fast), background-color var(--z-motion-fast), color var(--z-motion-fast); }
   .cmp-activity-controls .tchip:enabled:hover { background: var(--z-color-hover); }
@@ -521,7 +524,8 @@
   .cmp-activity-controls button:first-child { position: relative; margin-inline-end: 8px; }
   .cmp-activity-controls button:first-child::after { content: ""; position: absolute; inset-inline-end: -6px;
     height: 14px; width: 1px; background: var(--z-color-border); pointer-events: none; }
-  .cmp-session-status { min-width: 0; padding-inline-start: var(--z-radius-xl); display: flex; align-items: center; gap: 7px;
+  .cmp-session-status { grid-column: 1; justify-self: start; min-width: 0; max-width: 100%;
+    padding-inline-start: var(--z-radius-xl); display: flex; align-items: center; gap: 7px;
     color: var(--z-color-text-2); font-size: var(--fs-xs); line-height: 16px; }
   .cmp-work-indicator { flex: none; width: 14px; height: 14px; display: flex; align-items: center; justify-content: center; }
   .cmp-status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--z-color-dim); }
@@ -534,16 +538,11 @@
   .cmp-live-label { flex: 0 1 auto; min-width: 0; font-weight: 600; }
   .cmp-live-detail { color: var(--z-color-dim); }
   .cmp-elapsed { flex: none; margin-inline-start: 5px; padding-inline-end: 2px; color: var(--z-color-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .cmp-metrics { grid-column: 3; justify-self: end; display: flex; align-items: center; gap: 3px;
+  .cmp-metrics { grid-column: 2; justify-self: end; display: flex; align-items: center; gap: 3px;
     min-width: 0; max-width: 100%; justify-content: flex-end; flex-wrap: wrap; }
   .cmp-metrics .tchip { white-space: nowrap; padding-inline: 6px; }
   .cmp-alert > .tchip { max-width: 100%; height: auto; min-height: 24px; white-space: normal; overflow-wrap: anywhere; }
   .cmp-metrics:has(.cmp-alert) .tchip { padding-inline: 4px; gap: 3px; }
-  @container composer (width < 560px) {
-    .cmp-status-row { grid-template-columns: minmax(96px, 1fr) minmax(0, max-content); }
-    .cmp-activity-controls { grid-column: 1 / -1; grid-row: 1; }
-    .cmp-metrics { grid-column: 2; }
-  }
   .cmp-metrics .cache-chip.ok { background: var(--z-color-accent-bg); }
   .tchip:disabled { opacity: .45; cursor: default; }
   .tchip[hidden] { display: none; }

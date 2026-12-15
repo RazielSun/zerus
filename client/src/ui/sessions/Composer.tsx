@@ -209,7 +209,12 @@ export function Composer() {
   const compact = () => width() < COMPACT_WIDTH * contentScale();
   const stacked = () => width() < STACKED_WIDTH * contentScale();
   const narrowStatus = () => width() < 370;
+  const [inlineActivity, setInlineActivity] = createSignal(false);
   let root!: HTMLDivElement;
+  let sessionStatus!: HTMLDivElement;
+  let navigationRow!: HTMLDivElement;
+  let navigation!: HTMLDivElement;
+  let metrics!: HTMLDivElement;
   let editor!: HTMLTextAreaElement;
 
   /** The cursor as Qt keeps it: the anchor and the position. */
@@ -309,14 +314,19 @@ export function Composer() {
     // Composer chords go through the window router (store/shortcuts.ts) while the focus is in the field.
     const stops = [onCommand("message.send", () => { void composer.send(); }, () => editor)];
     if (root.clientWidth) setWidth(root.clientWidth);
-    // Crossing a breakpoint can also change the composer's height. Apply it
-    // outside the observer's delivery cycle and coalesce drag updates.
+    // Measure the slot and the three groups before paint. Their widths stay
+    // independent of the chosen row, unlike the composer's height.
     let resizeFrame: number | undefined;
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
-      if (resizeFrame !== undefined || root.clientWidth === width()) return;
-      resizeFrame = requestAnimationFrame(() => { resizeFrame = undefined; setWidth(root.clientWidth); });
+      // Changing toolbar breakpoints can resize the groups themselves.
+      if (resizeFrame === undefined && root.clientWidth !== width()) {
+        resizeFrame = requestAnimationFrame(() => { resizeFrame = undefined; setWidth(root.clientWidth); });
+      }
+      const available = navigationRow.getBoundingClientRect().width;
+      const side = Math.max(sessionStatus.getBoundingClientRect().width, metrics.getBoundingClientRect().width);
+      setInlineActivity(2 * side + navigation.getBoundingClientRect().width <= available);
     });
-    observer?.observe(root);
+    for (const element of [navigationRow, sessionStatus, navigation, metrics]) observer?.observe(element, { box: "border-box" });
     onCleanup(() => {
       for (const stop of stops) stop();
       observer?.disconnect();
@@ -370,8 +380,8 @@ export function Composer() {
   return (
     <div class="composer session-composer" ref={root} data-shortcut-context="composer" classList={{ blocked: !!v()?.session_blocks_input, compact: compact(), stacked: stacked(), "narrow-status": narrowStatus() }}>
       <ResizeHandle hidden={!input()} />
-      <div class="cmp-status-row">
-        <div class="cmp-session-status" classList={{
+      <div class="cmp-status-row" classList={{ "inline-activity": inlineActivity() }}>
+        <div class="cmp-session-status" ref={sessionStatus} classList={{
           attention: draftStatus() ? warning() && !status().error : kind() === "attention",
           error: draftStatus() ? status().error : kind() === "error",
         }}>
@@ -415,18 +425,20 @@ export function Composer() {
             </div>
           )}</Show>
         </div>
-        <div class="cmp-activity-controls" role="group" aria-label={tr("Activity")}>
-          <button type="button" class="tchip icon" classList={{ accent: activityDetails() }} aria-pressed={activityDetails()}
-            aria-label={tr("Detailed output")} title={tr("Detailed output")} onClick={() => setActivityDetails(!activityDetails())}>
-            <Icon name={activityDetails() ? "eye" : "eye-off"} size={15} />
-          </button>
-          <OwnMessageNavigation />
-          <button type="button" class="tchip icon" title={jump().caption} aria-label={jump().caption} disabled={!jump().enabled}
-            onClick={(e) => { if (document.activeElement === e.currentTarget) moveFocusOff(focusTranscript, editor); jumpToLatest(); }}>
-            <Icon name="chevrons-down" size={15} />
-          </button>
+        <div class="cmp-activity-row" ref={navigationRow}>
+          <div class="cmp-activity-controls" ref={navigation} role="group" aria-label={tr("Activity")}>
+            <button type="button" class="tchip icon" classList={{ accent: activityDetails() }} aria-pressed={activityDetails()}
+              aria-label={tr("Detailed output")} title={tr("Detailed output")} onClick={() => setActivityDetails(!activityDetails())}>
+              <Icon name={activityDetails() ? "eye" : "eye-off"} size={15} />
+            </button>
+            <OwnMessageNavigation />
+            <button type="button" class="tchip icon" title={jump().caption} aria-label={jump().caption} disabled={!jump().enabled}
+              onClick={(e) => { if (document.activeElement === e.currentTarget) moveFocusOff(focusTranscript, editor); jumpToLatest(); }}>
+              <Icon name="chevrons-down" size={15} />
+            </button>
+          </div>
         </div>
-        <div class="cmp-metrics">
+        <div class="cmp-metrics" ref={metrics}>
           <Show when={!child()}>
             <RecoveryChip session={s()} compact={compact()} statusLabel={draftStatus() ? undefined : liveCaption()} />
             <UsageLimitChip session={s()} compact={compact()} />
