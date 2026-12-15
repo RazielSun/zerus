@@ -534,7 +534,12 @@ class ResumedClearContext(unittest.TestCase):
   staged.write_text(f'#!/bin/sh\n{argv} < clear-hook-event > clear-hook-out 2>&1\n'
                     'printf "%s\\n" "$?" > clear-hook-status\nmv clear-hook-status clear-hook-result\n')
   staged.chmod(0o700);staged.replace(self.root/'clear-hook-command')
-  self.wait_for(result.exists)
+  # The pinned fixture runs a real hook. Give its atomic status the
+  # same bound as hook() above, including the archive cleanup work.
+  def progress():
+   return 'SessionStart files: '+', '.join(name for name in ('command','running','out','status')
+                                            if (self.root/('clear-hook-'+name)).exists())
+  self.wait_until(result.exists,12,progress)
   self.assertEqual(result.read_text().strip(),'0',(self.root/'clear-hook-out').read_text())
   return new
  def assert_cleared(self,new):
