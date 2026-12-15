@@ -3099,8 +3099,9 @@ object must be reacquired within the original budget before the single Enter
 and before receipt publication. The request-bound typing marker blocks other
 input and Clear input meanwhile. Both waits share one eight-second window after
 paste, clamped to the original deadline. After Enter, transcript polling leaves
-up to one second of the original 25 seconds for checked lock reacquisition and
-receipt publication. An immediate proof can still be read. Only a new typed
+up to one second of the original 25 seconds for checked lock reacquisition,
+a single composer preview and receipt publication. Pending Send reads that
+preview after checking the original source again. An immediate proof can still be read. Only a new typed
 user row or queue enqueue with exactly the significant message lines, stamped
 no earlier than paste, proves submission. Missing proof keeps the original
 receipt uncertain, with a bounded composer preview when its source still permits
