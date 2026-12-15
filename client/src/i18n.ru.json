@@ -1075,6 +1075,7 @@
   "Change…": "Изменить…",
   "Changing the role clears the current assignment.": "При смене роли текущее назначение снимается.",
   "Changing the server address or API kind removes the stored key. Replace it to authenticate at the new address.": "После смены адреса сервера или типа API сохранённый ключ удалится. Укажите новый ключ для авторизации.",
+  "Chart interval": "Интервал графика",
   "Check": "Проверить",
   "Check #%1 “%2”": "Проверка №%1 «%2»",
   "Check Activity": "Проверить активность",

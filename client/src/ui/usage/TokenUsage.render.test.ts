@@ -6,9 +6,13 @@ import { project, type Query, type Result } from "./report";
 import { analyticsProfile, page, setPage, showProfileUsage } from "../../store/ui";
 import TokenUsage from "./TokenUsage";
 
+const loads = vi.fn();
 vi.mock("./data", () => ({
   loader: (callback: (result: Result, q: Query) => void) => ({
-    load: async () => ({ enabled: true, salt: "test", days: 14, now: Date.now(), trimmed: 0 }),
+    load: async (times: number[]) => {
+      loads(times);
+      return { enabled: true, salt: "test", days: 14, now: Date.now(), trimmed: 0 };
+    },
     query: (q: Query) =>
       callback(
         project(
@@ -21,6 +25,66 @@ vi.mock("./data", () => ({
     stop: () => {},
   }),
 }));
+it("switches short calendar reports locally, names each day and restores the selected hour", async () => {
+  const root = document.createElement("div");
+  document.body.append(root);
+  const stop = render(() => createComponent(TokenUsage, {}), root);
+  const click = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!.click();
+  const bars = (count: number) => vi.waitFor(() => expect(root.querySelectorAll(".tu-bar")).toHaveLength(count));
+  const edit = (name: string, value: string) => {
+    const input = document.querySelector<HTMLInputElement>("#usage-" + name)!;
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  try {
+    await bars(24);
+    expect(root.querySelector(".tu-interval")).toBeNull();
+    click(".tu-date");
+    edit("from", "2024-12-14");
+    edit("until", "2024-12-15");
+    click(".archive-pop-custom .tu-segment button:last-child");
+    click(".archive-pop-actions .primary");
+    await bars(48);
+    const loaded = loads.mock.calls.length;
+    expect(loads.mock.calls.at(-1)![0]).toHaveLength(49);
+    expect(root.querySelector(".tu-interval [aria-pressed=true]")?.textContent).toBe("By hour");
+    expect([...root.querySelectorAll(".tu-day-band")].map((e) => e.textContent)).toEqual(["14 Dec", "15 Dec"]);
+    expect(root.querySelector(".tu-metric:last-child")?.textContent).toContain("Peak hour, 14 Dec");
+    const selected = ".tu-bar:nth-child(27)";
+    expect(root.querySelector(selected)?.getAttribute("aria-label")).toContain("15 Dec 02:00 UTC");
+    click(selected);
+    await vi.waitFor(() => expect(root.textContent).toContain("Selected hour, 15 Dec"));
+    expect(root.querySelector(".tu-strip")?.textContent).toContain("15 Dec 02:00–03:00");
+    click(".tu-interval button:last-child");
+    await bars(2);
+    expect(root.querySelector(".tu-day-band")).toBeNull();
+    expect(root.textContent).toContain("Peak day");
+    expect(root.querySelector(".tu-bar[aria-pressed=true]")).toBeNull();
+    click(".tu-back");
+    await bars(48);
+    expect(root.querySelector(selected)?.getAttribute("aria-pressed")).toBe("true");
+    expect(loads.mock.calls).toHaveLength(loaded);
+    click(".tu-interval button:last-child");
+    await bars(2);
+    click(".tu-bar:last-child");
+    await bars(24);
+    expect(root.querySelector(".tu-interval [aria-pressed=true]")?.textContent).toBe("By hour");
+    click(".tu-interval button:last-child");
+    await bars(1);
+    click(".tu-bar");
+    await bars(24);
+    click(".tu-period .tu-segment button:nth-child(4)");
+    await bars(7);
+    expect(root.querySelector(".tu-interval")).toBeNull();
+    click(".tu-series");
+    click('[aria-label="Reset filters"]');
+    await vi.waitFor(() => expect(root.querySelector(".tu-strip")?.textContent).toBe(""));
+    await bars(7);
+  } finally {
+    stop();
+    root.remove();
+  }
+});
 it("keeps the opener or active tab focused, shows counts, and stages only explicit filter picks", async () => {
   const root = document.createElement("div");
   document.body.append(root);

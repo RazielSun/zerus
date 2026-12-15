@@ -93,8 +93,6 @@ export function loader(onResult: (r: Result, q: Query) => void, failed: () => vo
     });
   }
   async function load(time: number[], machine: string, hosts = [""]): Promise<Coverage> {
-    const from = time[0],
-      until = time[time.length - 1];
     let remaining = 0;
     const sources: Source[] = [];
     const good: Coverage[] = [];
@@ -104,19 +102,29 @@ export function loader(onResult: (r: Result, q: Query) => void, failed: () => vo
       const expected = machineCards[host]?.machine_id || undefined;
       const label = host || machineCards[host]?.host || machine;
       let cursor: unknown;
+      // token-report-v1 accepts up to 32 intervals. Windows share only
+      // their boundary. Stage all pages and windows as one machine.
+      let start = 0;
       const source: Source = { host: label, state: "unavailable" };
       sources.push(source);
       try {
         for (let i = 0; i < 1024; i++) {
           if (stopped || performance.now() > deadline) throw Error();
-          const page = await report(host, { action: "read", from, until, bins: time, cursor }, () => stopped);
-          const part = await send({ page, host, machine: label, expected, bins: time });
+          const bins = time.slice(start, start + 33);
+          const from = bins[0], until = bins[bins.length - 1];
+          const more = start + bins.length < time.length;
+          const page = await report(host, { action: "read", from, until, bins, cursor }, () => stopped);
+          const part = await send({ page, host, machine: label, expected, bins, more });
           if (!part.meta) {
             source.state = part.state;
             break;
           }
           cursor = part.meta.next;
           if (cursor) continue;
+          if (more) {
+            start += bins.length - 1;
+            continue;
+          }
           const { enabled, days, trimmed, entries } = part.meta;
           Object.assign(source, { state: "ok", enabled, days, trimmed, entries });
           remaining = part.remaining;
