@@ -1259,6 +1259,41 @@ while True: signal.pause()
         self.assertIn("input mode", self.send(success=False))
         self.assertEqual(self.received(), b"")
 
+    def test_preview_terminal_refusals_bind_the_original_request(self):
+        self.env["HGS_PROVIDER_PREVIEW"] = "qwen,hermes"
+        for agent in ("hermes", "qwen", "agy"):
+            with self.subTest(agent=agent):
+                name = f"{agent}/p/native"
+                self.tmux("rename-session", "-t", "=" + self.name, name)
+                self.name = name
+                self.record.update(name=name, agent=agent)
+                self.record_path.unlink()
+                self.record_path = self.state / (hashlib.sha256(name.encode()).hexdigest() + ".json")
+                self.write_record()
+                stale = self.payload(expected_run_id=str(uuid.uuid4()))
+                reason = "session identity changed; refresh before sending"
+                self.assertIn(reason, self.send(stale, success=False))
+                self.assert_refusal(stale, reason)
+                self.assertIn(reason, self.send(stale, success=False))
+                self.send(dict(stale, expected_run_id=self.run_id), success=False)
+                self.assert_refusal(stale, reason)
+                # The desktop and opt-in outcome routes still cannot claim
+                # a delivery proof for these providers.
+                self.record.update(activity="busy", phase="tool", active_tools={"one": {}})
+                self.write_record()
+                for flag in ("--when-native-accepts", "--delivery-outcome-v2", "--when-idle"):
+                    other = self.payload(only_when_idle=flag != "--delivery-outcome-v2")
+                    if flag != "--when-idle":
+                        other["expected_run_id"] = stale["expected_run_id"]
+                    result = subprocess.run([str(HGS), "send", name, flag, "--json"],
+                                            input=json.dumps(other), text=True, env=self.env,
+                                            capture_output=True, timeout=10)
+                    self.assertNotEqual(result.returncode, 0, (flag, result.stdout))
+                    self.assertEqual(result.stdout, "")
+                    path = self.state / "input_receipts" / (other["request_id"] + ".json")
+                    self.assertFalse(path.exists(), flag)
+                self.assertEqual(self.received(), b"")
+
     def test_public_preinput_refusal_is_durable_and_an_exact_retry_rechecks_the_composer(self):
         self.screen("\x1b[2J\x1b[H› existing draft", "16:0")
         request = self.payload(text="type only after the draft is gone")
