@@ -509,7 +509,11 @@ disabled preview and compares the read-only first-run Activity card with
 the actual theme or sign-in picker at two window sizes. It records the
 observed step without answering either picker. `scripts/ci/qwen-hermes.py`
 resolves the official releases and exercises native terminals with private
-tmux sockets. Before installing packages, the hosted Linux job resolves the
+tmux sockets. If npm advertises a Qwen Code release before its tarball is
+available, an HTTP 404 from that exact URL permits up to seven further
+requests within ten minutes. The original version and SHA-512 stay fixed.
+A partial download or integrity mismatch fails immediately.
+Before installing packages, the hosted Linux job resolves the
 latest non-prerelease Hermes tag and its exact commit through the shared
 GitHub metadata reader. Only that step receives the read-only workflow token.
 The keyless step requires its validated tag and commit. Empty or malformed
