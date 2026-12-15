@@ -209,6 +209,39 @@ struct Rollout {
 }
 
 fn rollout(record: &Value, pid: u32, until: Instant) -> Option<Rollout> {
+    rollout_with_stat(record, pid, until, |fd| fs::metadata(fd))
+}
+
+fn rollout_with_stat(
+    record: &Value,
+    pid: u32,
+    until: Instant,
+    mut stat: impl FnMut(&Path) -> io::Result<fs::Metadata>,
+) -> Option<Rollout> {
+    let mut closed = false;
+    let mut scan = |closed: &mut bool| {
+        scan_rollout(record, pid, until, |fd| {
+            stat(fd)
+                .inspect_err(|err| *closed = err.kind() == io::ErrorKind::NotFound)
+                .ok()
+        })
+    };
+    let observed = scan(&mut closed);
+    if closed && Instant::now() < until {
+        // Codex can close a transient history descriptor after read_link.
+        // Discard the whole partial inventory. Only one fresh, unambiguous
+        // scan inside this probe can supply evidence, never the lost fd.
+        return scan(&mut closed);
+    }
+    observed
+}
+
+fn scan_rollout(
+    record: &Value,
+    pid: u32,
+    until: Instant,
+    mut descriptor: impl FnMut(&Path) -> Option<fs::Metadata>,
+) -> Option<Rollout> {
     let agent_home = string(record, "agent_home");
     let account = if agent_home.is_empty() {
         home().join(".codex")
@@ -251,7 +284,7 @@ fn rollout(record: &Value, pid: u32, until: Instant) -> Option<Rollout> {
                 && metadata.dev() == expected.dev()
                 && metadata.ino() == expected.ino()
         };
-        if !expected.is_file() || !same_file(fs::metadata(&fd).ok()?) {
+        if !expected.is_file() || !same_file(descriptor(&fd)?) {
             return None;
         }
         let meta = resume_input::read_history_meta(file).ok()?;
@@ -269,7 +302,7 @@ fn rollout(record: &Value, pid: u32, until: Instant) -> Option<Rollout> {
         {
             continue;
         }
-        if !same_file(fs::metadata(&fd).ok()?) || !same_file(fs::symlink_metadata(&path).ok()?) {
+        if !same_file(descriptor(&fd)?) || !same_file(fs::symlink_metadata(&path).ok()?) {
             return None;
         }
         let candidate = Rollout {
@@ -440,5 +473,75 @@ mod tests {
         assert!(probe(&[(2, 21), (3, 21), (3, 21), (3, 21)], until).is_none());
         assert!(probe(&[(2, 21), (2, 19), (2, 19), (2, 19)], until).is_none());
         assert!(probe(&[(2, 21), (2, 20), (2, 20), (2, 20)], Instant::now()).is_none());
+    }
+
+    #[test]
+    fn one_closed_descriptor_requires_a_complete_fresh_rollout_scan() {
+        let home = tempfile::tempdir().unwrap();
+        let sessions = home.path().join("sessions");
+        fs::create_dir(&sessions).unwrap();
+        let record = json!({
+            "agent_home": home.path(), "launch_dir": home.path(),
+            "base": ["codex"], "fork_parent_id": "parent",
+        });
+        let open = |name: &str| {
+            let path = sessions.join(format!("rollout-{name}.jsonl"));
+            let row = json!({"type": "session_meta", "payload": {
+                "id": uuid::Uuid::new_v4().to_string(), "source": "cli",
+                "forked_from_id": "parent", "cwd": home.path(),
+            }});
+            fs::write(&path, format!("{row}\n")).unwrap();
+            fs::File::open(path).unwrap()
+        };
+        let held = open("first");
+        let pid = std::process::id();
+        let until = Instant::now() + WAIT;
+        let expected = rollout(&record, pid, until).unwrap();
+        for closed_at in [1, 2] {
+            let mut reads = 0;
+            let fresh = rollout_with_stat(&record, pid, until, |fd| {
+                reads += 1;
+                if reads == closed_at {
+                    return Err(io::Error::from(io::ErrorKind::NotFound));
+                }
+                fs::metadata(fd)
+            });
+            assert!(fresh.as_ref() == Some(&expected));
+            assert_eq!(reads, closed_at + 2);
+        }
+
+        for (error, attempts) in [
+            (io::ErrorKind::NotFound, 2),
+            (io::ErrorKind::PermissionDenied, 1),
+        ] {
+            let mut reads = 0;
+            assert!(rollout_with_stat(&record, pid, until, |_| {
+                reads += 1;
+                Err(io::Error::from(error))
+            })
+            .is_none());
+            assert_eq!(reads, attempts);
+        }
+        let mut reads = 0;
+        assert!(rollout_with_stat(&record, pid, until, |_| {
+            reads += 1;
+            home.path().metadata()
+        })
+        .is_none());
+        assert_eq!(reads, 1);
+        assert!(rollout(&record, pid, Instant::now()).is_none());
+
+        // Reopening the inventory must still reject two distinct forks.
+        let other = open("other");
+        let mut first = true;
+        assert!(rollout_with_stat(&record, pid, until, |fd| {
+            if std::mem::take(&mut first) {
+                return Err(io::Error::from(io::ErrorKind::NotFound));
+            }
+            fs::metadata(fd)
+        })
+        .is_none());
+        drop((held, other));
+        assert!(rollout(&record, pid, until).is_none());
     }
 }
