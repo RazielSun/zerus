@@ -746,7 +746,7 @@ fn older_saved_fifo_and_file_can_use_the_busy_native_route_after_restart() {
         let path = root.join("input.txt");
         std::fs::write(&path, b"original file before restart").unwrap();
         first.attach_paths(view.handle, vec![path.clone()], Default::default());
-        let attached = until(&first, |view| view.attachments.len() == 1);
+        let attached = until(&first, |view| view.attachments.len() == 1 && !view.attaching);
         let one = enqueue(&first, &attached.text).waiting_in_zerus[0].request_id.clone();
         let view = enqueue(&first, "two");
         let two = view.waiting_in_zerus[1].request_id.clone();
@@ -2414,7 +2414,8 @@ fn cold_start_idle_fifo(native: bool) {
     let path = root.join("original.txt");
     std::fs::write(&path, b"queued attachment").unwrap();
     first.attach_paths(view.handle, vec![path.clone()], Default::default());
-    let attached = until(&first, |v| v.attachments.len() == 1);
+    // The file is visible before end_attach unlocks the composer.
+    let attached = until(&first, |v| v.attachments.len() == 1 && !v.attaching);
     let one = enqueue(&first, &attached.text).waiting_in_zerus[0].request_id.clone();
     let view2 = enqueue(&first, "two");
     let two = view2.waiting_in_zerus[1].request_id.clone();
