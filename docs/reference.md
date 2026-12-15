@@ -3728,6 +3728,12 @@ confirmed session-only change permits another effort choice, messaging and
 context clearing with the same identity and draft checks. Earlier unconfirmed
 attempts retain their original receipts and are never replayed automatically.
 
+In the Codex reasoning and advanced reasoning panels, Zerus checks the selected
+row and the session-only key again before applying a choice. Codex 0.178.0
+shows `enter session · esc back`. Earlier pickers use `s` for the session
+and can save a shared default on Enter. An unrecognized action leaves the
+choice in Terminal.
+
 Codex model choices use the selected account's `models_cache.json` and sort by
 ascending signed 32-bit `priority`, preserving source order for ties, as in
 [Codex's native picker catalog](https://github.com/openai/codex/blob/rust-v0.162.0/codex-rs/models-manager/src/manager.rs#L170).
