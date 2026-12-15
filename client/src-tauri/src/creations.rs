@@ -2465,8 +2465,18 @@ mod tests {
                 Ok(json!({"schema":1,"status":"fresh_ready","past_outcome":"unknown"}))
             }),
         );
+        // The cache can show the refusal while its journal write is pending.
+        // Fence the ordered writer on both sides of each no-change check.
+        let snapshot = || {
+            assert!(host.flush_journal_for_test());
+            std::fs::read(fake.dir.join("creations.json")).unwrap()
+        };
         let before = operation(&host, &id);
-        let journal = std::fs::read(fake.dir.join("creations.json")).unwrap();
+        let journal = snapshot();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&journal).unwrap()["operations"][&id],
+            before
+        );
         let confirmed = Arc::clone(&confirmations);
         assert!(!recovery_confirmation(&host, &id, move || {
             confirmed.fetch_add(1, Ordering::SeqCst);
@@ -2475,10 +2485,7 @@ mod tests {
         .unwrap());
         assert_eq!(confirmations.load(Ordering::SeqCst), 1);
         assert_eq!(operation(&host, &id), before);
-        assert_eq!(
-            std::fs::read(fake.dir.join("creations.json")).unwrap(),
-            journal
-        );
+        assert_eq!(snapshot(), journal);
 
         for (key, value) in [("host", "studio"), ("error", "Another refusal")] {
             lock(&host.0.cache).operations.get_mut(&id).unwrap()[key] = json!(value);
@@ -2497,6 +2504,7 @@ mod tests {
         assert_eq!(confirmations.load(Ordering::SeqCst), 1);
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert_eq!(operation(&host, &id), before);
+        assert_eq!(snapshot(), journal);
         fake.stop(host);
     }
 
