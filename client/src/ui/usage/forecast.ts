@@ -152,28 +152,52 @@ export function updateLimits(slots: LimitProfile[], accounts: Account[]) {
   });
 }
 
-// Multiple profiles of one subscription must not multiply its budget.
-// Prefer weekly windows and surface the most endangered one first.
-export function limitOutlook(profiles: LimitProfile[], slots: number[], now: number) {
-  const groups = new Map<string, LimitProfile>();
+// Show one row per subscription. An exhausted short window must take
+// precedence over a healthy weekly one, even across different accounts.
+function riskOrder(a: Allowance, b: Allowance) {
+  const rank = (v: Allowance) => (v.w.used === 100 ? 0 : v.exhausted !== undefined ? 1 : 2);
+  return (
+    rank(a) - rank(b) ||
+    (a.exhausted ?? Infinity) - (b.exhausted ?? Infinity) ||
+    (b.projected ?? b.w.used) - (a.projected ?? a.w.used)
+  );
+}
+
+export interface AccountLimit {
+  primary: Allowance;
+  others: Allowance[];
+}
+
+export function limitOutlook(profiles: LimitProfile[], slots: number[], now: number): AccountLimit[] {
+  const groups = new Map<string, AccountLimit>();
   for (const i of slots) {
     const p = profiles[i];
     if (!p?.available || !p.windows.length) continue;
     const old = groups.get(p.group);
-    if (!old || (p.checked || 0) > (old.checked || 0)) groups.set(p.group, p);
-  }
-  const rows = [...groups.values()].flatMap((p) =>
-    p.windows.flatMap((w) => {
+    if (old && (old.primary.profile.checked ?? 0) >= (p.checked ?? 0)) continue;
+    const windows = p.windows.flatMap((w) => {
       const row = allowance(w, p, now);
       return row ? [row] : [];
-    }),
+    });
+    if (!windows.length) continue;
+    // Prefer the weekly budget when no window is forecast to run out.
+    const rank = (v: Allowance) =>
+      v.exhausted !== undefined ? 0 : v.w.minutes === WEEK_MINUTES ? 1 : v.daily !== undefined ? 2 : 3;
+    windows.sort((a, b) => rank(a) - rank(b) || riskOrder(a, b));
+    groups.set(p.group, { primary: windows[0], others: windows.slice(1) });
+  }
+  return [...groups.values()].sort(
+    ({ primary: a }, { primary: b }) =>
+      riskOrder(a, b) ||
+      a.profile.label.localeCompare(b.profile.label) ||
+      a.profile.group.localeCompare(b.profile.group),
   );
-  const rank = (v: Allowance) => (v.w.minutes === WEEK_MINUTES ? 0 : v.daily !== undefined ? 1 : 2);
-  return rows.sort(
-    (a, b) =>
-      rank(a) - rank(b) ||
-      (a.exhausted ?? Infinity) - (b.exhausted ?? Infinity) ||
-      (b.projected ?? b.w.used) - (a.projected ?? a.w.used) ||
-      a.profile.label.localeCompare(b.profile.label),
-  );
+}
+
+// A chart covering several subscriptions has no single provider reset.
+export function weeklyReset(accounts: AccountLimit[]) {
+  if (accounts.length !== 1) return;
+  const { primary, others } = accounts[0];
+  const resets = new Set([primary, ...others].filter((row) => row.w.minutes === WEEK_MINUTES).map((row) => row.reset));
+  if (resets.size === 1) return resets.values().next().value;
 }

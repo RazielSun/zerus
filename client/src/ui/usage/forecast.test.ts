@@ -6,6 +6,7 @@ import {
   tokenOutlook,
   updateLimits,
   weekBands,
+  weeklyReset,
   type LimitProfile,
 } from "./forecast";
 import { bounds, HOUR, range } from "./time";
@@ -114,8 +115,30 @@ describe("Provider pace and allowance", () => {
     const other = { ...account, group: "other", windows: [{ ...week, used: 25 }] };
     const old = { ...account, checked: sec - 60, windows: [{ ...week, used: 85 }] };
     const rows = limitOutlook([other, old, account], [0, 1, 2], sec);
-    expect(rows.map((r) => r.w.used)).toEqual([60, 25]);
-    expect(limitOutlook([other, old, account], [0], sec).map((r) => r.w.used)).toEqual([25]);
+    expect(rows.map((r) => r.primary.w.used)).toEqual([60, 25]);
+    expect(limitOutlook([other, old, account], [0], sec).map((r) => r.primary.w.used)).toEqual([25]);
+    expect(weeklyReset(rows)).toBeUndefined();
+  });
+  it("orders accounts by exhaustion, promotes urgent short windows and preserves secondary limits", () => {
+    const short = { ...week, id: "five_hour", minutes: 300, resets_at: sec + 3 * 3600, used: 70 };
+    const urgent = { ...account, group: "soon", windows: [{ ...week, used: 15 }, short] };
+    const blocked = { ...account, group: "blocked", windows: [{ ...short, used: 100 }] };
+    const safe = {
+      ...account,
+      group: "safe",
+      windows: [
+        { ...short, used: 35 },
+        { ...week, used: 12 },
+      ],
+    };
+    const rows = limitOutlook([account, safe, urgent, blocked], [0, 1, 2, 3], sec);
+    expect(rows.map((r) => r.primary.profile.group)).toEqual(["blocked", "soon", "account", "safe"]);
+    expect(rows[1].primary.w.id).toBe("five_hour");
+    expect(rows[1].others[0].w.used).toBe(15);
+    expect(rows[3].primary.w.used).toBe(12);
+    expect(weeklyReset([rows[1]])).toBe(week.resets_at);
+    const separate = { ...account, windows: [week, { ...week, id: "model", resets_at: sec + 2 * day }] };
+    expect(weeklyReset(limitOutlook([separate], [0], sec))).toBeUndefined();
   });
   it("accepts a recently seeded window but rejects provider errors or a changed account binding", () => {
     const member = {
