@@ -140,7 +140,16 @@ impl Fixture {
     }
 
     fn publish(&mut self, after: i64) -> (i64, i64) {
-        drop(Store::open(&self.state).unwrap());
+        // A fork in another test can inherit the previous writer until
+        // exec. PublisherBusy occurs before opening either database. Wait
+        // once for that same gate before counting any publication steps.
+        match Store::open(&self.state) {
+            Err(error) if error.is::<store::PublisherBusy>() => {
+                await_writer_release(&self.state);
+                drop(Store::open(&self.state).unwrap());
+            }
+            result => drop(result.unwrap()),
+        }
         for _ in 0..2048 {
             let step = repair::background_for(&self.state, store::Index::Certified, &mut self.work)
                 .unwrap();
