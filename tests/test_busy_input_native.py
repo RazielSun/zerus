@@ -767,7 +767,7 @@ class NativeHookedImagesClaude(NativeBusyClaude):
         self.tmux('paste-buffer', '-p', '-r', '-d', '-b', 'person-kept-message', '-t', self.pane)
         # Native attachment IDs advance across Clear; they do not restart at 1.
         prior = max(map(int, re.findall(r'\[(?:Image|Pasted text) #(\d+)', receipt['composer'])))
-        expected = f'[Image #{prior + 1}] [Image #{prior + 2}][Pasted text #{prior + 3} '
+        expected = f'[Image #{prior + 1}] [Image #{prior + 2}] [Pasted text #{prior + 3} '
         self.wait_for(lambda: expected in self.screen() and 'Pasting…' not in self.screen())
         time.sleep(.3)
         self.tmux('send-keys', '-t', self.pane, 'Enter')
