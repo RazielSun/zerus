@@ -698,7 +698,7 @@ fn unix_only(command: &str, unix: bool) -> Result<()> {
 /// binds Git to a `/proc/self/fd` link. Only Linux advertises that ABI.
 fn help_text() -> Cow<'static, str> {
     let usage = advertised(usage_text(cfg!(unix)), std::env::consts::OS);
-    let usage = if cfg!(target_os = "linux") {
+    let usage = if cfg!(any(target_os = "linux", target_os = "macos")) {
         Cow::Owned(format!("{usage}\n{}\n", state::LISTING_METADATA_MARKER))
     } else {
         usage
@@ -762,12 +762,12 @@ fn usage_text(tmux: bool) -> Cow<'static, str> {
 mod swarm_restart;
 
 pub(crate) const VERIFIED_SEND_USAGE: &str =
-    "use local Linux hgs send-verified <codex session> [--observe] --json as a direct command";
+    "use local Linux or macOS hgs send-verified <codex session> [--observe] --json as a direct command";
 
 /// The executable's distinct local route. This is not Person authority.
 /// The direct route excludes tracked and hosted callers. Internal and forwarded
 /// dispatch cannot mint this token.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) struct VerifiedCodexInput(());
 
 #[cfg(not(windows))]
@@ -793,7 +793,7 @@ pub(crate) fn dispatch_process(args: Vec<String>) -> Result<i32> {
         return crate::desktop::verified_send::dispatch(true).map_err(|err| Error::new(1, err.to_string()));
     }
     if args.first().is_some_and(|arg| arg == "send-verified") {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             let (name, observe) = match args.as_slice() {
                 [_, name, json] if json == "--json" => (name, false),
@@ -827,7 +827,7 @@ pub(crate) fn dispatch_process(args: Vec<String>) -> Result<i32> {
             return state::send_verified(&VerifiedCodexInput(()), name, observe)
                 .map_err(|e| Error::new(1, e));
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         return Err(Error::new(2, VERIFIED_SEND_USAGE));
     }
     dispatch(args)
@@ -1230,8 +1230,8 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
                 return remote(&config, &target, "--help", args, dry);
             }
             print!("{}", help_text());
-            #[cfg(target_os = "linux")]
-            println!("       hgs send-verified <codex session> [--observe] --json   use an exact local Linux launch proof");
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            println!("       hgs send-verified <codex session> [--observe] --json   use an exact local launch proof");
             #[cfg(target_os = "linux")]
             println!("{}", zerus_client_core::desktop::verified_send::HELP_MARKER);
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1240,7 +1240,11 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
             println!("Desktop creation ABI: guarded-create-v1");
             println!("Account transfer ABI: revision-copy-v1");
             #[cfg(windows)]
-            print!("{}\nMobile gateway ABI: windows-local-v1\n", crate::host::admin::HELP);
+            print!("{}\nMobile gateway ABI: windows-local-v1\nMobile Windows reads ABI: local-files-v1\n", crate::host::admin::HELP);
+            #[cfg(windows)]
+            if option_env!("VITE_ZERUS_WINDOWS_FOLDER_QUALIFICATION") == Some("1") {
+                println!("Mobile Windows folders ABI: drive-folders-v1");
+            }
             return Ok(0);
         }
         "--version" | "version" => return crate::status::version(&config, &target, args),
@@ -3054,14 +3058,14 @@ fn remote_via(
     Ok(rc)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn local_json(config: &Config) -> Result<Value> { local_json_archives(config, true) }
 /// `ls --json --local --no-archives`, which `hgs watch` streams.
 pub(crate) fn local_listing(config: &Config) -> anyhow::Result<Value> {
     read_local_json_archives(config, false, None)
 }
 /// Only the status reducer's counts, through the same fresh listing observation.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn local_status_counts(_config: &Config) -> Result<Value> {
     if !platform::local_sessions() {
         return Ok(crate::status::Counts::default().render());
@@ -3312,14 +3316,9 @@ fn local_json_archives_attempt(
     // A session renamed before merge_listing reads the panes keeps its ID.
     let ids = state::listed_ids(listing);
     let mut merged = match ordinary {
-        // The Mac public list has no certified index. It can still read
-        // canonical bindings without performing lifecycle reconciliation.
-        Some(query) if cfg!(target_os = "macos") && query.watch.is_none() => {
-            state::merge_canonical_listing(raw, &ids, archives, until, replies, state::CanonicalListing::Display)
-        }
         Some(query) => state::merge_ordinary_listing(raw, &ids, archives, query, until, replies),
         None => state::merge_canonical_listing(
-            raw, &ids, archives, until, replies, state::CanonicalListing::Reconcile,
+            raw, &ids, archives, until, replies,
         ),
     }?;
     merged["archive_paging"] = json!(true);
@@ -3337,7 +3336,7 @@ fn local_list(config: &Config) -> Result<()> {
         println!("  (control console: sessions run on remote machines)");
         return Ok(());
     }
-    if cfg!(target_os = "linux") {
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
         let value = local_json_archives_with(config, false, Some(&state::ListingQuery::default()))?;
         let native = terminal()
             .attached_counts()
@@ -3471,7 +3470,7 @@ fn list(config: &Config, args: &[String], global_dry: bool) -> Result<i32> {
             watch: None,
         };
         let local = || {
-            if cfg!(target_os = "linux") || (cfg!(target_os = "macos") && !paged) {
+            if cfg!(any(target_os = "linux", target_os = "macos")) {
                 local_json_archives_with(config, archives, Some(&query))
             } else if paged {
                 Err(Error::new(

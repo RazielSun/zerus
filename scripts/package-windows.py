@@ -21,6 +21,7 @@ import zipfile
 import conpty_pair
 from release_common import require
 from windows_portable import TOP, inspect
+from windows_installer import release_version
 
 ROOT = Path(__file__).resolve().parents[1]
 CRT_REQUIRED = ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")
@@ -112,6 +113,8 @@ def main():
     manifest = {"product": "Zerus", "version": version, "cli_version": cli_version, "platform": "Windows",
                 "architecture": "x86_64", "desktop": "tauri", "webview2_runtime": "evergreen", "native_agents_bundled": False, "mobile_connector_bundled": True,
                 "source_commit": source_commit()}
+    if stamp := os.environ.get("WINDOWS_INSTALLER_VERSION"):
+        manifest["release_version"] = release_version(manifest, stamp)
     output = args.output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="zerus-windows-") as temporary:

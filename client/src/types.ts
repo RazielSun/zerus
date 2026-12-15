@@ -1264,6 +1264,8 @@ export interface UpdatesView {
   details: { ownership: Text; command: Text | null; copy_name: Text | null; instructions: Text | null };
   restart_required: boolean;
   disk_release?: string | null;
+  disk_problem?: "app" | "cli" | "both" | "metadata" | null;
+  recovery_cask?: string | null;
   gui_source?: string;
   login_item_deprioritized: boolean;
   version: string;

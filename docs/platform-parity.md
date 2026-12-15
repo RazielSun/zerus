@@ -15,10 +15,10 @@ covers implemented paths in the source tree. Public packages can lag behind.
 | Forward a child's question to its parent | Supported | Supported | Stays with the person |
 | Create a linked worktree through the local service | Git bound to directory descriptors | Separate writes in held directories for supported Git layouts | Service creation unavailable |
 | Delete files left after Git removal | Explicit guarded action | Explicit action with protected directory removal | Unavailable |
-| Large session lists | Certified paged CLI inventory | Canonical inventory, no certified page cursor | Native host inventory |
-| Project folders | Manage | Manage | Local catalog overlay is read-only |
-| Local mobile gateway | Full | Full | Existing local Codex, Claude and Kimi sessions |
-| Current install guidance | Arch packages or source | Signed application, Homebrew or source | Stable Setup, portable ZIP and Nightly ZIP |
+| Large session lists | Certified paged CLI inventory | Certified paged CLI inventory with FSEvents | Native host inventory |
+| Project folders | Manage | Manage | Read-only in public builds, local edits in PC qualification builds |
+| Local mobile gateway | Full | Full | Local Codex, Claude and Kimi sessions, documents and attachments with matching CLI |
+| Current install guidance | Arch packages or source | Signed application, Homebrew or source | Setup and portable ZIP tracked separately |
 
 Service-owned actions require the selected service, its original authority
 and the relevant capability. A running service alone does not establish
@@ -32,9 +32,10 @@ and [Windows gateway](mobile-deployment.md#windows-gateway).
   [CLI verification](../client/core/src/macos_notify/peer/installation/same_image.rs)
   runs before the parent releases original input.
 - [Worktree creation](desktop-creation-worktree.md) checks the repository
-  layout before publishing a new directory. Empty per-checkout settings are
-  supported. A sparse checkout, custom checkout settings, reftable or an
-  unsupported Git version can require an existing checkout.
+  layout before publishing a new directory. The files backend supports relative
+  worktree links and a restricted set of per-checkout settings. Active sparse
+  checkouts, reftable, custom paths and hooks in per-checkout settings still
+  require an existing checkout.
 - [Leftover cleanup](native-macos-leftover-qualification.md) keeps the branch
   and requires a fresh review. A failed protection check leaves the original
   folder for manual review.
@@ -43,12 +44,28 @@ and [Windows gateway](mobile-deployment.md#windows-gateway).
   [Recovery](installation.md) is per component. A GUI rollback retains the
   installed CLI.
 
-The Linux-only direct command `send-verified` can validate a Codex launch
-after a wall-clock mismatch. Ordinary desktop, mobile, team and tracked-agent
-delivery uses the established send routes. Compare [CLI capability selection](../src/cli.rs)
-and [the reference](reference.md). The paged listing gap matters more for
-large inventories. Measure first paint, first usable page, memory and
-correctness during continuous rename and message traffic on both systems.
+The direct command [send-verified](reference.md) checks an established local
+Codex launch using original process identities and the tmux pane on both Unix
+hosts. Desktop, mobile, team and tracked-agent sends keep their existing routes.
+
+A private Apple Silicon run of the [inventory fixture](../tests/test_listing_index.py)
+built the first certified generation for 20,000 saved sessions in 8.8 seconds.
+A metadata-only change refreshed the witness without replacing the generation.
+This measures one synthetic catalog on a development Mac. It does not measure
+the time to draw the desktop or guarantee a cold-start time on other hardware.
+
+## Updates and remote files
+
+- The desktop resolves links using the session computer's platform and rechecks
+  that computer before downloading. An offline peer or unknown platform cannot
+  supply a download. Drive paths, file URIs and relative names have separate tests.
+- [Update guidance](../client/core/src/updates.rs) follows the selected Stable
+  or Nightly Arch package. The VCS package keeps its development workflow.
+  Windows compares Nightly sequences when the installation metadata matches the
+  running build. Older ZIPs without a stamped release lack that comparison.
+- A partial Mac replacement identifies the affected executable or metadata.
+  [Recovery](installation.md) uses the known installed cask, independently of
+  the chosen update channel. The app never runs the Homebrew command itself.
 
 ## Mobile clients
 
@@ -57,18 +74,17 @@ for session actions, terminal access, attachments and voice. Android uses FCM
 or a foreground connection and checks the installed build's channel on first
 use. An existing channel preference survives an upgrade. iOS uses APNs and
 TestFlight distribution. The [Android send path](../mobile/android/app/src/main/java/app/zerus/mobile/OutgoingSend.kt)
-and [iOS delivery contract](../mobile/ios/README.md) budget attachment work
-differently. Test slow attachments and a lost response with the same original
-receipt after reopening each app.
+and [iOS delivery contract](../mobile/ios/README.md) each allow 45 seconds for attachment preparation
+and a separate 45 seconds for submission and receipt acquisition. A failure
+before submission stays unsent. An unknown transport outcome retains the
+request identity. Both clients accept drive links as well as file URIs.
 
-## Recommended next work
+## Remaining verification and platform limits
 
-| Priority | User impact | Acceptance check |
+| Priority | Workflow | Next check |
 | --- | --- | --- |
-| P1 | Remote Windows file links can resolve as POSIX paths and disable Download. | Use the verified peer platform in [session files](../client/src-tauri/src/session_files.rs). Cover drive letters, relative paths, file URIs and offline or unknown peers. |
-| P1 | [Update guidance](../client/core/src/updates.rs) can name the old Arch package after a channel change, send an installed Windows user to ZIP, or miss a newer Nightly of the same product version. | Test both Arch channel directions, installed versus portable Windows and two Nightlies with equal product versions. Retain the existing feed contract. |
-| P2 | Large Mac inventories lack Linux's certified CLI paging. | Qualify coverage loss, interrupted writes, stale cursors and bounded resync with large inventories before enabling the marker. |
-| P2 | The Windows gateway cannot create sessions or browse files, and the local project overlay lacks native writers. | Qualify file reads and new sessions first, then project mutations, worktree operations and voice on a Windows PC. |
-| P2 | A partial desktop upgrade still needs component-specific recovery. | Test an interrupted real cask switch with a draft and an active session in an isolated Mac account. Verify a single retry of the affected component and service reconnection. |
-| P3 | Some Mac Git layouts and the Linux launch-proof command lack a Mac equivalent. | Qualify new layouts with real Git and swapped metadata. Require equivalent native process evidence before exposing any additional delivery command. |
-| P3 | Mobile send timeouts differ under slow upload. | Check both phones for an actionable unknown result and no duplicate delivery after reconnect. |
+| P2 | Windows project folders and mobile creation | Exercise drive and UNC project folders, the picker, clone, launch, file reads, Git status and worktree receipts on a Windows PC. Only then enable the [qualification paths](windows-project-folders.md) in regular builds. Mobile paths support local drives only. |
+| P2 | Windows voice | The local speech service and detached voice worker still require Unix. Qualify an equivalent Windows worker, cancellation, private storage and receipt recovery before advertising voice. |
+| P2 | Interrupted Homebrew switch | The signed fixture, service replacement and recovery tests cover the separate steps. Check a real interrupted cask switch with a draft and a live session in an isolated Mac account. |
+| P3 | Additional Mac Git layouts | Active sparse checkout and reftable require distinct index and reference publication support. Use an existing checkout for those repositories. |
+| P3 | Mobile delivery | Exercise a slow upload, lost response and reconnect on both physical phones. Confirm that the original receipt is recovered without a second send. |

@@ -164,9 +164,12 @@ a pinned directory object.
   systems. This is a directory binding for Zerus writes, not hook isolation.
   The Mac path requires the [files layout](https://git-scm.com/docs/gitrepository-layout)
   and Git that reports the ref format. It refuses incompatible formats,
-  sparse checkouts, custom checkout configuration and a registered missing
-  destination before publishing a directory or creating a branch. An empty
-  per-worktree config is supported. Existing worktrees remain selectable.
+  active sparse checkouts, unsupported per-checkout settings and a registered
+  missing destination before publishing a directory or creating a branch.
+  Repositories using relative worktree links can use an absolute new backlink.
+  The new entry copies only validated line-ending, file mode, symlink, case,
+  Unicode and inactive sparse settings. It never inherits a source worktree
+  path or includes. Existing worktrees remain selectable.
 - **Destination.** A private staging folder is published with a no-replace
   rename; Git then creates the checkout inside that published object.
 - **Steps.** Destination, Checkout, Verify, Track and Own are separate actor

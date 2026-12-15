@@ -49,14 +49,39 @@ fn binding(name: &str, input: &Value) -> Result<Value> {
     }
     Ok(record)
 }
+// Mobile file URIs use /C:/... . Only the Windows owner interprets the
+// drive. Reject UNC, devices, streams and drive-relative names before I/O.
+#[cfg(any(windows, test))]
+fn windows_file_path(path: &str) -> Result<&str> {
+    let path = path
+        .strip_prefix('/')
+        .filter(|p| matches!(p.as_bytes(), [drive, b':', b'/', ..] if drive.is_ascii_alphabetic()))
+        .unwrap_or(path);
+    let tail = match path.as_bytes() {
+        [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic() => &path[3..],
+        [b'/' | b'\\', ..] => return Err("Choose a local Windows file.".into()),
+        _ => path,
+    };
+    if tail.is_empty()
+        || tail
+            .split(['/', '\\'])
+            .any(|name| name != "." && name != ".." && repositories::validate_name(name).is_err())
+    {
+        return Err("Choose a local Windows file.".into());
+    }
+    Ok(path)
+}
+
 fn resolve(record: &Value, input: &Value) -> Result<PathBuf> {
     let text = bounded(input, "path", 8192)?;
-    let path = PathBuf::from(&text);
+    #[cfg(windows)]
+    let text = windows_file_path(&text)?;
+    let path = Path::new(&text).to_path_buf();
     if path.is_absolute() {
         return Ok(path);
     }
     if let Some(relative) = text.strip_prefix("~/") {
-        let home = std::env::var_os("HOME")
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .ok_or("The computer's home directory is unavailable")?;
@@ -75,6 +100,26 @@ fn resolve(record: &Value, input: &Value) -> Result<PathBuf> {
     Ok(cwd.join(path))
 }
 fn snapshot(path: &Path, expected: &str) -> Result<Value> {
+    #[cfg(windows)]
+    let _parent = {
+        let local = path.to_str().ok_or("Invalid Windows path")?;
+        windows_file_path(local)?;
+        if !matches!(local.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic())
+        {
+            return Err("Choose a local Windows file.".into());
+        }
+        // Pin every parent before resolving the file, including its drive.
+        let parent =
+            repositories::directory::Directory::open(path.parent().ok_or("Missing parent")?)?;
+        let meta = std::fs::symlink_metadata(path)
+            .map_err(|_| "The computer could not inspect this file")?;
+        use std::os::windows::fs::MetadataExt;
+        if !meta.is_file() || meta.file_attributes() & 0x400 != 0 {
+            return Err("This path is not a regular file".into());
+        }
+        parent
+    };
+    #[cfg(not(windows))]
     let resolved = crate::platform::canonical(path).map_err(|e| match e.kind() {
         io::ErrorKind::NotFound => "The file no longer exists on this computer".to_owned(),
         io::ErrorKind::PermissionDenied => {
@@ -82,12 +127,18 @@ fn snapshot(path: &Path, expected: &str) -> Result<Value> {
         }
         _ => "The computer could not resolve this file".to_owned(),
     })?;
+    #[cfg(windows)]
+    let resolved = path.to_path_buf();
     let mut handle = crate::platform::no_follow(OpenOptions::new().read(true))
         .open(&resolved)
         .map_err(|_| "The computer could not open this file")?;
     let before = handle
         .metadata()
         .map_err(|_| "The computer could not inspect this file")?;
+    #[cfg(windows)]
+    if std::os::windows::fs::MetadataExt::file_attributes(&before) & 0x400 != 0 {
+        return Err("This path is not a regular file".into());
+    }
     if !before.is_file() {
         return Err("This path is not a regular file".into());
     }
@@ -206,6 +257,11 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     let record = binding(&args[0], &input)?;
     let path = resolve(&record, &input)?;
     let mut result = snapshot(&path, expected)?;
+    #[cfg(windows)]
+    {
+        // Keep the existing slash-rooted mobile range and digest contract.
+        result["path"] = json!(format!("/{}", string(&result, "path").replace('\\', "/")));
+    }
     let current = binding(&args[0], &input)?;
     if resolve(&current, &input)? != path {
         return Err("The conversation's folder changed. Reopen this file".into());
@@ -284,5 +340,29 @@ mod tests {
         let start = std::time::Instant::now();
         assert!(snapshot(&path, "").is_err());
         assert!(start.elapsed() < std::time::Duration::from_secs(1));
+    }
+}
+
+#[test]
+fn windows_document_paths_only_admit_local_files() {
+    assert_eq!(
+        windows_file_path("/C:/work/a b.txt").unwrap(),
+        "C:/work/a b.txt"
+    );
+    assert_eq!(
+        windows_file_path(r"D:\work\a.txt").unwrap(),
+        r"D:\work\a.txt"
+    );
+    assert!(windows_file_path("docs/readme.md").is_ok());
+    for name in [
+        r"\\host\share",
+        r"\\?\C:\work",
+        "C:out",
+        "D:/a:stream",
+        "D:/NUL.txt",
+        "/etc/passwd",
+        "//server/share",
+    ] {
+        assert!(windows_file_path(name).is_err(), "{name}");
     }
 }

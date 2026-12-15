@@ -1,4 +1,5 @@
 import { Show, createEffect, createMemo, createSignal, onMount } from "solid-js";
+import { copyText } from "../../../bridge";
 import { refreshUpdates, updateCommands, updates } from "../../../store/updates";
 import { toast } from "../../../store/ui";
 import type { UpdateChannel } from "../../../types";
@@ -71,6 +72,15 @@ function LoginItemDialog() {
   );
 }
 
+function installationProblem() {
+  switch (updates().disk_problem) {
+    case "app": return tr("The app executable is missing or unusable. Keep Zerus open while you restore the app.");
+    case "cli": return tr("The bundled CLI is missing or unusable. Restore the app package before restarting the service.");
+    case "metadata": return tr("Zerus cannot verify the installed version. Restore the complete app package before restarting.");
+    default: return tr("The app or its CLI is missing or incomplete. Let installation finish or reinstall the same package before quitting.");
+  }
+}
+
 function InstallationStatus() {
   const service = () => desktopService.enabled() ? desktopService.state() : undefined;
   const state = createMemo(() => installationState(updates(), service()));
@@ -81,7 +91,21 @@ function InstallationStatus() {
       <Row label={trNoop("App on disk")}><span>{updates().disk_release || tr("Incomplete installation")}</span></Row>
     </Show>
     <Show when={state().incomplete}>
-      <Status kind="warn">{tr("The app or its CLI is missing or incomplete. Let installation finish or reinstall the same package before quitting.")}</Status>
+      <Status kind="warn">{installationProblem()}</Status>
+      <Show when={state().recovery}>{command => <>
+        <Status kind="warn">{tr("If Homebrew stopped during the update, run this in Terminal to restore the previous cask. Wait for any installation in progress to finish first.")}</Status>
+        <Lines class="mono updates-command" text={command()} />
+        <Actions>
+          <button type="button" class="btn small" onClick={() => void copyText(command()).catch(failed)}>
+            {tr("Copy recovery command")}
+          </button>
+        </Actions>
+      </>}</Show>
+      <Actions>
+        <button type="button" class="btn small" onClick={() => void refreshUpdates()}>
+          {tr("Check installation again")}
+        </button>
+      </Actions>
     </Show>
     <Show when={state().restart}>
       <Actions>
@@ -97,11 +121,11 @@ function InstallationStatus() {
       <Show when={cli().disk === "current"}>
         <Row label={trNoop("CLI on disk")}><span>{tr("Matches the running service")}</span></Row>
       </Show>
-      <Show when={cli().disk === "unavailable"}>
+      <Show when={cli().disk === "unavailable" && !state().incomplete}>
         <Status kind="warn">{tr("The service cannot find its installed CLI. Restore the CLI with the original installer.")}</Status>
       </Show>
     </>}</Show>
-    <Show when={state().changing && service()?.executable_upgrade?.state !== "manual_refresh_required"}>
+    <Show when={!state().incomplete && state().changing && service()?.executable_upgrade?.state !== "manual_refresh_required"}>
       <Status kind="busy">{tr("CLI replaced. Waiting for the service to finish its work and reconnect.")}</Status>
     </Show>
     <Show when={state().mismatch}>
@@ -117,7 +141,7 @@ function InstallationStatus() {
     <Show when={backend()}>{status =>
       <Row label={trNoop("Background service")}>
         <span title={status().details}>{status().healthy ? tr("Connected") : status().label}</span>
-        <Show when={serviceRepairAvailable(service())}><RepairServiceButton /></Show>
+        <Show when={!state().incomplete && serviceRepairAvailable(service())}><RepairServiceButton /></Show>
         <Show when={!status().healthy || state().changing || state().mismatch}>
           <button type="button" class="btn small" onClick={showService}>{tr("Service settings")}</button>
         </Show>

@@ -81,8 +81,8 @@ fn projects_overlay_never_reaches_shared_source_launch_or_layout_edits() {
     );
     assert_eq!(
         org.project_folders("alpha").len(),
-        1,
-        "launch reads only shared folders"
+        3,
+        "Projects reads include the verified overlay"
     );
     assert_eq!(org.creation_projects("workstation")[0].folders.len(), 1);
     assert_eq!(
@@ -456,5 +456,77 @@ fn catalog_source_lost_during_qt_preparation_leaves_the_family_unhandled() {
     });
     assert!(saved_windows(&fake).is_none());
     assert!(pump.windows_folders_import_layout().unwrap().is_some());
+    fake.finish(org);
+}
+
+#[test]
+fn live_local_windows_edits_checkpoint_only_the_private_family() {
+    let (fake, pump, org, value) = setup();
+    let place = folders::Place {
+        computer: String::new(),
+        host: "workstation".into(),
+        machine_id: Some(NODE.into()),
+    };
+    let add = || folders::Change::Add {
+        place: place.clone(),
+        name: "Local".into(),
+        path: r"D:\Repo".into(),
+    };
+    let apply = |change| {
+        serde_json::to_value(folders::change(
+            org.clone(),
+            "alpha".into(),
+            change,
+            "30000000-0000-4000-8000-000000000003".into(),
+        ))
+        .unwrap()
+    };
+    let result = apply(add());
+    assert_eq!(result["outcome"], "done", "{result}");
+    let folder = || {
+        org.project_folders("alpha")
+            .into_iter()
+            .find(|f| f.id == "30000000-0000-4000-8000-000000000003")
+            .unwrap()
+    };
+    let original = folder();
+    let saved: Value = serde_json::from_slice(&std::fs::read(fake.layout()).unwrap()).unwrap();
+    assert!(saved["local_windows_folders"]["projects"]["temporarily-missing"].is_array());
+    assert_eq!(
+        saved["local_windows_folders"]["projects"]["alpha"][2]["machine_id"],
+        NODE
+    );
+    assert_eq!(
+        apply(folders::Change::Edit {
+            original: original.clone(),
+            place: place.clone(),
+            name: "Changed".into(),
+            path: "D:/Other".into()
+        })["outcome"],
+        "done"
+    );
+    assert_eq!(
+        apply(folders::Change::Remove { original })["outcome"],
+        "refused"
+    );
+    let current = folder();
+    hello(&pump, NODE, Some("windows"), ComputerStatus::Polled);
+    assert_eq!(
+        apply(folders::Change::Remove {
+            original: current.clone()
+        })["outcome"],
+        "refused"
+    );
+    hello(&pump, NODE, Some("windows"), ComputerStatus::Live);
+    assert_eq!(
+        apply(folders::Change::Remove { original: current })["outcome"],
+        "done"
+    );
+    assert_eq!(folder_count(&org), 3);
+    assert_eq!(
+        org.swarm_snapshot().unwrap()["organization"],
+        value["organization"]
+    );
+    assert!(fake.applies().is_empty());
     fake.finish(org);
 }

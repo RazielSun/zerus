@@ -34,9 +34,7 @@ has a separate 45-second budget before transport, forwarding cancellation to the
 file worker while it waits for the store or reads and encodes the bounded sealed
 files. Preparation failure keeps the saved original as Not sent; transport expiry
 keeps it unconfirmed. Preparation performs no submission. Android uses the same
-answer acquisition bound and cancellation checks during attachment reads; its
-ordinary-send clock also includes preparation, while iOS bounds these phases
-separately. Neither phone times out an accepted durable settlement.
+answer acquisition bound and cancellation checks during attachment reads; both clients give ordinary sends separate 45-second budgets for preparation and transport. Neither phone times out an accepted durable settlement.
 Answer receipt checks also use one 45-second read deadline and retain the
 original saved answer on failure; repeated checks never submit it again.
 

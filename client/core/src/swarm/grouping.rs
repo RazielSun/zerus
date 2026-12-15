@@ -391,6 +391,17 @@ impl Grouping {
             .overlay_local_windows_folders(organization, node)
     }
 
+    pub fn edit_local_windows_folder(
+        &mut self,
+        catalog: &Value,
+        node: &str,
+        project: &str,
+        change: &super::folder_edit::Change,
+    ) -> Result<(), String> {
+        self.layout
+            .edit_local_windows_folder(catalog, node, project, Some(node), change)
+    }
+
     /// A rename is recoverable (durable draft), or its old member was absent.
     pub fn acknowledge_rename(&mut self, from: &str, to: &str) {
         self.runs.acknowledge_rename(from, to);

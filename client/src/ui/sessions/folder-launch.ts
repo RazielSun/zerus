@@ -13,9 +13,18 @@ import { tr } from "../../i18n";
 /** A folder a Projects entry starts from: the screen's `Folder` or the organization's `FolderOut`. */
 export type LaunchFolder = Pick<Folder | FolderOut, "key" | "machine" | "path" | "machine_id">;
 
-/** .66.2.31 admits a read model only; native Windows folder actions await PC qualification. */
+// Keep native writers in qualification builds until the PC exercise has
+// covered the chooser, opener, clone, worktree and launch together.
+export const windowsFolderActions = import.meta.env.MODE === "test"
+  || import.meta.env.VITE_ZERUS_WINDOWS_FOLDER_QUALIFICATION === "1";
+
+/** Alias-only matches still need a live node before the local folder is usable. */
 export const localWindowsFolder = (folder: LaunchFolder, local?: MachineMeta): boolean =>
   local?.platform === "windows" && (!!local.machine_id && folder.machine_id === local.machine_id || !!local.host && folder.machine === local.host);
+
+export const liveWindowsFolder = (folder: LaunchFolder, local?: MachineMeta): boolean =>
+  windowsFolderActions && local?.platform === "windows" && local.ok === true && local.local_sessions !== false &&
+  !!local.machine_id && folder.machine_id === local.machine_id && !!local.host && local.host === folder.machine;
 
 export interface LaunchEnvironment {
   /** This computer's host name, "" before it reports one. */
@@ -76,7 +85,7 @@ export function createFolderLaunch(deps: FolderLaunchDeps) {
       return selectedStyle((isLocal ? local : deps.cards()[machine])?.platform, isLocal, buildStyle() ?? "posix");
     };
     const env = { localHost, online: deps.online, style };
-    return { problem: localWindowsFolder(folder, local) ? tr("Folder management is unavailable for this computer.") : folderLaunchProblem(folder, env, exists), shown: native(folder.path, style(folder.machine)), local: !!localHost && folder.machine === localHost };
+    return { problem: localWindowsFolder(folder, local) && !liveWindowsFolder(folder, local) ? tr("Folder management is unavailable for this computer.") : folderLaunchProblem(folder, env, exists), shown: native(folder.path, style(folder.machine)), local: !!localHost && folder.machine === localHost };
   }
 
   /**
@@ -86,7 +95,7 @@ export function createFolderLaunch(deps: FolderLaunchDeps) {
    */
   async function folderExists(folder: LaunchFolder): Promise<boolean | undefined> {
     await ensureBuildStyle();
-    if (localWindowsFolder(folder, deps.cards()[""])) return false;
+    if (localWindowsFolder(folder, deps.cards()[""]) && !liveWindowsFolder(folder, deps.cards()[""])) return false;
     if (!folderLaunch(folder).local) return undefined;
     try { return await deps.bridge.localFolderExists(folder.path); } catch { return false; }
   }

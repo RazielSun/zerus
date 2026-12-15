@@ -4,7 +4,7 @@ import * as organization from "../../store/organization";
 import { machineCards } from "../../store/machines";
 import { bus } from "../../store/notices";
 import type { Folder, FolderOut, PathStyle, Project } from "../../types";
-import { localWindowsFolder } from "../sessions/folder-launch";
+import { liveWindowsFolder, localWindowsFolder, windowsFolderActions } from "../sessions/folder-launch";
 import { selectedStyle } from "../sessions/path-forms";
 import { trNoop, tr } from "../../i18n";
 
@@ -21,8 +21,8 @@ export function createProjectFolders(projects: () => Project[], select: (key: st
   const [prompt, setPrompt] = createSignal<FolderPrompt>();
   const [busy, setBusy] = createSignal(false);
   let left = false; onCleanup(() => { left = true; });
-  const enabled = (project: string, folder?: Folder) => !busy() && organization.grouping().ready && (!folder || !localWindowsFolder(folder, machineCards[""])) && !!projects().find((p) => p.id === project && p.accessible);
-  const places = (): Place[] => Object.entries(machineCards).filter(([computer, m]) => !!m.host && (computer !== "" || (m.local_sessions !== false && m.platform !== "windows"))).map(([computer, m]) => ({ computer, host: m.host!, machine_id: m.machine_id ?? null, label: computer || `${m.host} (this computer)`, style: selectedStyle(m.platform, computer === "", "posix") }));
+  const enabled = (project: string, folder?: Folder) => !busy() && organization.grouping().ready && (!folder || !localWindowsFolder(folder, machineCards[""]) || liveWindowsFolder(folder, machineCards[""])) && !!projects().find((p) => p.id === project && p.accessible);
+  const places = (): Place[] => Object.entries(machineCards).filter(([computer, m]) => !!m.host && (computer !== "" || (m.local_sessions !== false && (m.platform !== "windows" || (windowsFolderActions && m.ok && !!m.machine_id))))).map(([computer, m]) => ({ computer, host: m.host!, machine_id: m.machine_id ?? null, label: computer || `${m.host} (this computer)`, style: selectedStyle(m.platform, computer === "", "posix") }));
   const read = async (project: string, folder: Folder) => {
     const current = projects().find((p) => p.id === project)?.folders.find((f) => f.key === folder.key);
     if (!current || current.machine !== folder.machine || current.path !== folder.path || current.name !== folder.name || current.machine_id !== folder.machine_id) throw Error(tr(CHANGED));
@@ -36,7 +36,7 @@ export function createProjectFolders(projects: () => Project[], select: (key: st
     setBusy(true);
     try {
       const original = folder ? await read(project, folder) : undefined;
-      if (!left) setPrompt({ project, original, places: places(), origin });
+      if (!left) setPrompt({ project, original, places: places().filter((place) => !original || machineCards[""]?.platform !== "windows" || (place.computer === "") === liveWindowsFolder(original, machineCards[""])), origin });
     } catch (error) { refuse(String(error)); } finally { setBusy(false); }
   }
   async function save(place: Place, path: string, name: string) {

@@ -26,6 +26,8 @@ pub const TASK_EDIT_FEATURE: &str = "task_admitted_edit_v1";
 /// providers absent from the host, speech and voice. Same table drives
 /// advertisement and dispatch refusal, after durable duplicate handling.
 pub const WINDOWS_HELP_MARKER: &str = "Mobile gateway ABI: windows-local-v1";
+pub const WINDOWS_FOLDERS: &str = "Mobile Windows folders ABI: drive-folders-v1";
+pub const WINDOWS_READS: &str = "Mobile Windows reads ABI: local-files-v1";
 pub const WINDOWS_PROVIDER_REFUSAL: &str = "provider is unavailable on a Windows local gateway";
 pub fn windows_provider(provider: &Value) -> bool {
     matches!(provider.as_str(), Some("codex" | "claude" | "kimi"))
@@ -360,6 +362,8 @@ pub struct Flags {
     pub send_outcome: bool,
     pub send_receipt: bool,
     pub windows_gateway: bool,
+    pub windows_reads: bool,
+    pub windows_folders: bool,
     pub analytics: bool,
     pub archive: bool,
     pub lifecycle: bool,
@@ -436,6 +440,8 @@ impl Flags {
             send_receipt: help
                 .lines()
                 .any(|line| line.trim() == crate::send_receipt::HELP_MARKER),
+            windows_folders: help.lines().any(|line| line.trim() == WINDOWS_FOLDERS),
+            windows_reads: help.lines().any(|line| line.trim() == WINDOWS_READS),
             windows_gateway: help.lines().any(|line| line.trim() == WINDOWS_HELP_MARKER),
             analytics: has("hgs [@host] analytics --json"),
             archive: has("archives --json"),
@@ -524,6 +530,23 @@ impl Flags {
             self
         }
     }
+    pub fn windows_accepts(&self, operation: &str) -> bool {
+        WINDOWS_OPERATIONS.contains(&operation)
+            || self.windows_folders
+                && match operation {
+                    "dirs" | "catalog" | "launch" => self.launch,
+                    "directory_create" => self.launch && self.directory_create,
+                    "worktrees" | "worktree_create" => self.launch && self.worktree,
+                    "git_status" => self.git_status,
+                    _ => false,
+                }
+            || self.windows_reads
+                && match operation {
+                    "file_read" => self.file_read,
+                    "attachment_read" => self.attachment_read,
+                    _ => false,
+                }
+    }
     pub fn windows_local(mut self) -> Self {
         self.windows_gateway = true;
         self.task_admitted_edit = false;
@@ -532,13 +555,13 @@ impl Flags {
         self.voice_video = false;
         self.speech = false;
         self.speech_config = false;
-        self.launch = false;
+        self.launch &= self.windows_folders;
         self.project_launch = false;
-        self.worktree = false;
-        self.directory_create = false;
-        self.file_read = false;
-        self.attachment_read = false;
-        self.git_status = false;
+        self.worktree &= self.windows_folders;
+        self.directory_create &= self.windows_folders;
+        self.file_read &= self.windows_reads;
+        self.attachment_read &= self.windows_reads;
+        self.git_status &= self.windows_folders;
         self.repository = false;
         self.analytics = false;
         self.watch = false;
@@ -596,7 +619,7 @@ impl Flags {
             .iter()
             .copied()
             .filter(|operation| !removed.contains(operation))
-            .filter(|operation| !self.windows_gateway || WINDOWS_OPERATIONS.contains(operation))
+            .filter(|operation| !self.windows_gateway || self.windows_accepts(operation))
             .collect()
     }
 
@@ -693,7 +716,11 @@ impl Flags {
                 ]
                 .contains(feature)
             });
-            reasons.insert("windows_scope".into(), json!("Existing local Codex, Claude and Kimi sessions; mobile creation, Windows paths, peers, DeepSeek/OpenCode and voice/speech are unavailable"));
+            reasons.insert("windows_scope".into(), json!(if self.launch {
+                "Local Codex, Claude and Kimi sessions and drive folders. Peer routing, project assignment, DeepSeek/OpenCode and voice/speech are unavailable"
+            } else {
+                "Existing local Codex, Claude and Kimi sessions; mobile creation, peer routing, DeepSeek/OpenCode and voice/speech are unavailable"
+            }));
         }
         json!({"protocol_version": 1, "operations": operations, "features": features,
                "reasons": reasons})

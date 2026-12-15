@@ -7,30 +7,55 @@ use crate::state::repositories::directory::Directory;
 use std::path::Path;
 use std::time::Instant;
 
-pub(super) fn check(read: &dyn Fn(&[&str]) -> Result<String>, destination: &Path) -> Result<()> {
-    // The administrative layout below is Git's files layout. Never fabricate
-    // a files HEAD in a reftable repository or copy a partial sparse checkout.
+const UNSUPPORTED: &str = "This Git layout requires an existing checkout. Background creation needs files refs and supported checkout settings.";
+
+pub(super) fn check(
+    read: &dyn Fn(&[&str]) -> Result<String>,
+    destination: &Path,
+) -> Result<String> {
+    // Older Git echoes an unknown rev-parse option. Accept exactly the
+    // files backend. The relativeWorktrees extension also accepts absolute
+    // links, which the owned path always writes and rechecks byte-for-byte.
+    if read(&["rev-parse", "--show-ref-format"])? != "files" {
+        return Err(UNSUPPORTED.into());
+    }
     let keys = read(&["config", "--name-only", "--list", "-z"])?;
-    let per_checkout = keys
-        .split('\0')
-        .any(|k| k.eq_ignore_ascii_case("extensions.worktreeconfig"));
-    let custom = per_checkout
-        && read(&["config", "--worktree", "--name-only", "--list", "-z"])?
-            .split('\0')
-            .any(|k| {
-                !k.is_empty()
-                    && !k.eq_ignore_ascii_case("core.bare")
-                    && !k.eq_ignore_ascii_case("core.worktree")
-            });
-    if custom
-        || read(&["rev-parse", "--show-ref-format"])? != "files"
-        || keys.split('\0').any(|key| {
-            ["extensions.relativeworktrees", "core.sparsecheckout"]
-                .iter()
-                .any(|name| key.eq_ignore_ascii_case(name))
-        })
+    let has = |name: &str| keys.split('\0').any(|k| k.eq_ignore_ascii_case(name));
+    if has("core.sparsecheckout")
+        && read(&["config", "--bool", "--get", "core.sparseCheckout"])? != "false"
     {
-        return Err("Background creation needs Git with the files ref format and standard worktree settings. Use an existing checkout for this repository.".into());
+        return Err(UNSUPPORTED.into());
+    }
+    let mut config = String::new();
+    if has("extensions.worktreeconfig")
+        && read(&["config", "--bool", "--get", "extensions.worktreeConfig"])? == "true"
+    {
+        // Copy only checkout semantics with closed, canonical values. Never
+        // propagate paths, hooks, includes, filters or a source worktree.
+        let local = read(&["config", "--worktree", "--no-includes", "--null", "--list"])?;
+        for pair in local.split_terminator('\0') {
+            let (key, value) = pair.split_once('\n').unwrap_or((pair, "true"));
+            let key = key.to_ascii_lowercase();
+            let value = value.to_ascii_lowercase();
+            let valid = match key.as_str() {
+                "core.bare" | "core.worktree" => continue,
+                "core.sparsecheckout" => value == "false",
+                "core.autocrlf" => matches!(value.as_str(), "true" | "false" | "input"),
+                "core.eol" => matches!(value.as_str(), "lf" | "crlf" | "native"),
+                "core.filemode"
+                | "core.symlinks"
+                | "core.ignorecase"
+                | "core.precomposeunicode"
+                | "core.sparsecheckoutcone"
+                | "index.sparse" => matches!(value.as_str(), "true" | "false"),
+                _ => false,
+            };
+            if !valid || config.len() > 4096 {
+                return Err(UNSUPPORTED.into());
+            }
+            let (section, name) = key.split_once('.').ok_or(UNSUPPORTED)?;
+            config.push_str(&format!("[{section}]\n\t{name} = {value}\n"));
+        }
     }
     // A missing directory can still have a live or locked registration.
     let trees = read(&["worktree", "list", "--porcelain", "-z"])?;
@@ -43,7 +68,7 @@ pub(super) fn check(read: &dyn Fn(&[&str]) -> Result<String>, destination: &Path
             "Git already has a registration for this folder. Review its worktrees first.".into(),
         );
     }
-    Ok(())
+    Ok(config)
 }
 
 pub(super) fn checkout(
@@ -53,6 +78,7 @@ pub(super) fn checkout(
     branch: &str,
     head: &str,
     deadline: Instant,
+    config: &str,
 ) -> Result<Option<Directory>> {
     let left = || {
         deadline
@@ -98,6 +124,9 @@ pub(super) fn checkout(
         format!("{}\n", destination.path.join(".git").display()).as_bytes(),
     )?;
     entry.write_new("commondir", b"../..\n")?;
+    if !config.is_empty() {
+        entry.write_new("config.worktree", config.as_bytes())?;
+    }
     entry.write_new("HEAD", format!("ref: refs/heads/{branch}\n").as_bytes())?;
     destination.write_new(
         ".git",
@@ -107,6 +136,9 @@ pub(super) fn checkout(
     let verify_links = || -> Result<()> {
         verify()?;
         entry.verify()?;
+        if !config.is_empty() && entry.read_file("config.worktree", 8192)? != config.as_bytes() {
+            return Err("Worktree settings changed during creation".into());
+        }
         if owned_metadata(destination, common, branch)?.object()? != entry.object()? {
             return Err("Worktree entry changed during creation".into());
         }

@@ -849,9 +849,15 @@ class ListingIndex(unittest.TestCase):
                                   stderr=subprocess.PIPE, text=True) as command:
                 try:
                     deadline = time.monotonic() + 1.5
-                    while not status.exists() and time.monotonic() < deadline:
+                    # The worker may publish its initial building heartbeat
+                    # before attempting to open the Shared fence.
+                    observed = {}
+                    while time.monotonic() < deadline:
+                        if status.exists():
+                            observed = json.loads(status.read_text())
+                            if observed["state"] != "building":
+                                break
                         time.sleep(.005)
-                    observed = json.loads(status.read_text())
                     self.assertEqual(observed["state"], "unavailable")
                     self.assertIn("Shared listing write fence is unavailable", observed["reason"])
                     self.assertFalse((directory / "index.sqlite3").exists())
@@ -1702,6 +1708,28 @@ class ListingIndex(unittest.TestCase):
 
 
 import test_pause
+
+# Reuse the canonical fixtures. Keep /proc, inotify and Linux-only live
+# terminal tests out of the Darwin qualification set.
+@unittest.skipUnless(sys.platform == "darwin" and shutil.which("tmux"), "Darwin FSEvents listing")
+class MacListingIndex(ListingIndex):
+    __unittest_skip__ = sys.platform != "darwin" or not shutil.which("tmux")
+    for _case in dir(ListingIndex):
+        if _case.startswith("test_") and _case not in {
+            "test_indexed_watch_retains_bounded_damage_across_pages",
+            "test_explicit_disable_before_first_listing_persists_on_qualified_linux",
+            "test_first_rename_after_qualified_setup",
+            "test_one_ordinary_listing_recovers_from_a_pending_shared_publisher",
+            "test_qualified_linux_ordinary_listing_bootstraps_without_a_switch",
+            "test_parent_outside_the_requested_page_keeps_its_state",
+            "test_invalid_cursor_refuses_before_canonical_writer_admission",
+            "test_certified_page_distinguishes_directory_timestamps_from_membership",
+            "test_resident_worker_refreshes_timestamp_only_witness",
+            "test_continuation_refuses_replaced_binding_from_the_previous_page",
+            "test_explicit_pages_have_a_coverage_contract",
+        }:
+            locals()[_case] = None
+
 
 @unittest.skipUnless(sys.platform.startswith('linux') and shutil.which('tmux'), 'qualified Linux terminal listing')
 class LiveListingIndex(test_pause.Harness):

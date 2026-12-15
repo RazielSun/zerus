@@ -113,7 +113,21 @@ cannot establish ownership. No default platform or host alias qualifies it.
 
 Only the Projects callback gets the overlay. Controller base/desired, Swarm
 snapshots, shared apply, the grouping model and New session placement retain
-the original shared catalog. Reading never removes dormant metadata. All local
-Windows Add, Edit, Remove, Open, Browse, Clone and launch paths, including
-metadata-only UI writes, remain fenced pending separate Windows PC native
-adapter qualification. The pure metadata APIs expose no native writer command.
+the original shared catalog. Reading never removes dormant metadata.
+
+## Native PC qualification
+
+Build the Windows CLI, frontend and Tauri application together with
+`VITE_ZERUS_WINDOWS_FOLDER_QUALIFICATION=1` in the build environment for
+the private PC exercise. Ordinary builds retain the read-only local overlay.
+The frontend and native writer each check their own build. A browser or
+renderer setting alone cannot enable writes.
+
+The qualification build offers Add, Edit, Remove, Transfer, Open, Browse,
+Clone into an existing project and launch at the selected folder. It repeats
+the live local proof under the layout writer before applying edits. The
+existing Layout writer persists the device-local family. Clone uses the
+original pending checkpoint and never retries a clone after a lost receipt.
+Validate the picker, opener, launch, worktree checks and clone with both drive
+and UNC paths, and verify that no local association enters shared Swarm data.
+The same CLI build advertises the drive-only [mobile folder protocol](mobile-deployment.md#windows-gateway).

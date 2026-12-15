@@ -662,6 +662,40 @@ impl Pump {
             .ok()
     }
 
+    /// Recheck the live node under the same lock as the local layout edit.
+    /// No session grouping or shared catalog is rewritten.
+    pub fn edit_local_windows_folder(
+        &self,
+        catalog: &Value,
+        node: &str,
+        host: &str,
+        project: &str,
+        change: &zerus_client_core::swarm::folder_edit::Change,
+    ) -> Result<(), String> {
+        let mut inner = self.lock();
+        let rows = inner
+            .mirror
+            .computers
+            .get("")
+            .ok_or("Waiting for this computer's identity.")?;
+        let machine = rows
+            .machine
+            .as_ref()
+            .ok_or("Waiting for this computer's identity.")?;
+        if rows.status != Some(ComputerStatus::Live)
+            || machine.platform.as_deref() != Some("windows")
+            || machine.ok != Some(true)
+            || machine.local_sessions == Some(false)
+            || machine.host.as_deref() != Some(host)
+            || machine.machine_id.as_deref() != Some(node)
+        {
+            return Err("The selected computer changed. Select it again.".into());
+        }
+        inner
+            .grouping
+            .edit_local_windows_folder(catalog, node, project, change)
+    }
+
     pub fn take_runs(&self) -> Option<zerus_client_core::swarm::runs::Snapshot> {
         self.lock().grouping.take_runs()
     }

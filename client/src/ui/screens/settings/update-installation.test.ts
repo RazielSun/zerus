@@ -23,3 +23,16 @@ it("reserves restart for a complete replacement and hides stale mismatch guidanc
     .toMatchObject({ incomplete: true, restart: false, mismatch: false });
   expect(installationState({ restart_required: false }).incomplete).toBe(false);
 });
+
+it("offers only the known original cask after a failed switch and stops after recovery", () => {
+  for (const cask of ["zerus", "zerus@nightly", "zerus@dev"]) {
+    const installed = { ...app, recovery_cask: cask };
+    const command = installationState({ ...installed, disk_release: "" }).recovery;
+    expect(command).toContain(`brew reinstall --cask ufna/zerus/${cask};`);
+    expect(command).toContain(`brew install --cask ufna/zerus/${cask};`);
+    expect(installationState(installed).recovery).toBeUndefined();
+  }
+  for (const recovery_cask of [null, "", "zerus; echo unsafe", "zerus@other"]) {
+    expect(installationState({ ...app, disk_release: "", recovery_cask }).recovery).toBeUndefined();
+  }
+});

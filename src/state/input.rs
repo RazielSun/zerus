@@ -26,7 +26,7 @@ pub(crate) mod task_refusal;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(in crate::state) mod native_send;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) mod native_readiness;
 
 /// Only this module's public dispatch constructs this provenance. Internal
@@ -639,9 +639,9 @@ fn in_flight(record: &Value, at: f64, receipt: impl FnOnce(&str) -> Option<Value
 enum ProcessCheck {
     Legacy,
     Namespace(dsh::PidNamespace, Option<(u32, String)>),
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Verify,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Pinned(Box<native_readiness::Witness>),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Fresh(Box<FreshInput>),
@@ -704,7 +704,7 @@ impl ProcessCheck {
             *pin = Self::namespace_process(*namespace, record);
             return pin.is_some();
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if matches!(self, Self::Verify) {
             let Some(witness) = native_readiness::witness(record) else {
                 return false;
@@ -722,9 +722,9 @@ impl ProcessCheck {
                 pin.is_some()
                     && Self::namespace_process(*namespace, record).as_ref() == pin.as_ref()
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::Verify => false,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::Pinned(witness) => native_readiness::witness(record).as_ref() == Some(witness.as_ref()),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::Fresh(input) => input.matches(record),
@@ -753,9 +753,9 @@ impl ProcessCheck {
         match self {
             Self::Legacy => false,
             Self::Namespace(..) => true,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::Verify => false,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::Pinned(_) => true,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::Fresh(_) => true,
@@ -2252,7 +2252,7 @@ fn dispatch_with(args: &[String], process: ProcessCheck) -> Result<i32> {
     dispatch_send(&args[0], mode, process)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn dispatch_verified(
     _entry: &crate::cli::VerifiedCodexInput, name: &str, observe: bool,
 ) -> Result<i32> {
@@ -2493,11 +2493,11 @@ fn observe(name: &str, request: &ObserveRequest, mut process: ProcessCheck) -> R
 }
 
 fn observe_record(name: &str, run: &str, conversation: &str, process: &ProcessCheck) -> Result<Value> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if matches!(process, ProcessCheck::Verify) {
         return exact_verified_send_record(name, run, conversation);
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let _ = process;
     super::resolve_label_unrepaired(name)?;
     expect_or(name, run, conversation, SEND_TARGET_CHANGED)?;
@@ -3167,7 +3167,7 @@ fn submit_core(
         witness.idle_refusal |= native_wait;
         remember_send_refusal(typed, witness, retain_refusal, terminal_outcome)
     };
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if matches!(process, ProcessCheck::Verify)
         && (request.only_when_idle || !request.expected_compaction_id.is_empty())
     {
