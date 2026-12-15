@@ -601,10 +601,17 @@ wire_api="responses"
     def test_a_confirmed_clear_then_old_session_end_accepts_the_first_new_message(self):
         import test_clear_context
         self.resumed()
-        test_input.InputTransport.send(self, test_input.InputTransport.payload(self, text='Confirm the fixture conversation'))
+        prompt = 'Confirm the fixture conversation'
+        test_input.InputTransport.send(self, test_input.InputTransport.payload(self, text=prompt))
         def initial_idle():
+            # Deferred SessionStart can briefly report idle with the previous
+            # answer before UserPromptSubmit. Wait for this turn's Stop.
             record = json.loads(self.record_path.read_text())
-            return record.get('phase') == 'idle' and not record.get('expected_id')
+            return (record.get('conversation_id') == self.conversation_id
+                    and record.get('prompt') == prompt
+                    and record.get('last_message') == 'Isolated review complete.'
+                    and record.get('phase') == record.get('activity') == 'idle'
+                    and not record.get('expected_id'))
         self.settle(initial_idle, 'Initial native turn did not settle')
         self.assertEqual(test_clear_context.ClearContext.clear(self)['status'], 'confirmed')
         self.assert_reset_decoration()
