@@ -211,6 +211,10 @@ DRAFT_CONTROLS_UPDATES_SHA = "d7af58f65b754b3d42f447aa672e90cdbc6f50b3a0e9605dea
 # Android bottom tab label sizing relative to 1826fba3b.
 COMPACT_NAV_UPDATES = ROOT / "tests/fixtures/question-availability-compact-navigation.patch"
 COMPACT_NAV_UPDATES_SHA = "99317b24c28b3019f51944309d8e4ae14e645012b0f2516a92b2701cbc572f11"
+# Move only local attachment preparation ahead of the receipt budget in #3158.
+# The same submit closure still verifies freshness and passes the original attempt.
+ATTACHMENT_PREPARATION = ROOT / "tests/fixtures/question-availability-attachment-preparation.patch"
+ATTACHMENT_PREPARATION_SHA = "3fd6b575675090cbd065e7aa3fe23c1f24ede39bc5c536a92686b0cd33efcda4"
 WORKSPACE_BASE_SHA = {
     "ZerusViewModel.kt": "5932d92ca74ccf37da9595a580bcb1457c93c83951976606c8defa8d1ee83326",
     "MainActivity.kt": "f68902349d1e0ac939582e9e139548663f5763c430a3c566f8823d9f045645f0",
@@ -219,6 +223,7 @@ BOTH_FILES = ("ZerusViewModel.kt", "MainActivity.kt")
 # Every reviewed update, newest first: reverse_reviewed_updates reverses them in
 # this order, and each fixture's duplicated-hunk check reverses the newer ones.
 REVIEWED_CHAIN = (
+    (ATTACHMENT_PREPARATION, ATTACHMENT_PREPARATION_SHA, ("ZerusViewModel.kt",)),
     (COMPACT_NAV_UPDATES, COMPACT_NAV_UPDATES_SHA, ("MainActivity.kt",)),
     (DRAFT_CONTROLS_UPDATES, DRAFT_CONTROLS_UPDATES_SHA, BOTH_FILES),
     (MOBILE_V2_UPDATES, MOBILE_V2_UPDATES_SHA, BOTH_FILES),
@@ -693,6 +698,16 @@ class QuestionAvailabilityProbeSourceTests(unittest.TestCase):
                 with self.subTest(source=name, replacement=replacement[:40]):
                     self.assertFalse(original_source(name, source.replace(addition, replacement, 1), REVIEWED_CHAIN[at:]))
             self.assert_refuses_duplicated_hunk(name, SYNC_STATUS_UPDATES, addition.splitlines(keepends=True)[-1])
+
+    def test_attachment_preparation_preserves_the_reviewed_submit_boundary(self):
+        name = "ZerusViewModel.kt"
+        source = (MAIN / name).read_text()
+        line = "                suspend { files = attachmentStore.payload(message.attachments) }\n"
+        self.assertTrue(original_source(name, source))
+        self.assertEqual(source.count(line), 1)
+        for replacement in ("", line + line, line.replace("payload", "submit")):
+            self.assertFalse(original_source(name, source.replace(line, replacement, 1)))
+        self.assert_refuses_duplicated_hunk(name, ATTACHMENT_PREPARATION, line)
 
     def test_mobile_sync_review_rejects_edits_and_duplicate_hunks(self):
         for name, line in (
