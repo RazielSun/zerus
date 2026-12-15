@@ -190,6 +190,12 @@ pub(super) fn inspect(config: &Config, id: &str) -> Result<Value> {
     let bytes = read(config)?;
     let catalog = decode(&bytes)?;
     let (profile, home, _) = lookup(config, id)?;
+    if profile.provider == "cursor" {
+        return Ok(json!({"account_id":id,"provider":"cursor","revision":revision(&bytes),
+            "models":[],"catalog_unavailable":true,"effort_supported":false,
+            "defaults":{"model":"","effort":""},"provider_defaults":{"model":"","effort":""},
+            "reason":"Models appear when the native session reports them. Use account defaults or select a model in the native terminal."}));
+    }
     if !supported(&profile.provider) {
         return Err(Error::new(
             1,

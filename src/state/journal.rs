@@ -1711,6 +1711,18 @@ pub(super) fn inspection_with(
     output["clear_context_dismiss"] = json!(archive_id.is_none() && output["clear_context_supported"] != true
         && clear_context::dismissable(&record,panes.is_some()) && !clear_context::startup_choice(&output["pending_questions"]));
     output["interrupt_supported"] = json!(archive_id.is_none() && interrupt::available(&record,panes.is_some()));
+    if record["agent"] == "cursor" {
+        output["cursor_transport"] = record["cursor_transport"].clone();
+        output["cursor_version"] = record["cursor_version"].clone();
+        output["cursor_reason"] = record["cursor_reason"].clone();
+        let reason = if archive_id.is_some() { "Resume this Cursor conversation before sending.".to_owned() }
+            else if panes.is_none() { "Cursor process state is unavailable. Refresh or open Terminal.".to_owned() }
+            else { cursor::ready(&record, true).err().unwrap_or_default() };
+        output["cursor_message_can_send"] = json!(reason.is_empty());
+        output["cursor_message_reason"] = json!(reason);
+        output["attachments_supported"] = json!(false);
+        output["attachments_reason"] = json!("Cursor attachments are available in the native terminal. Send a file path as text.");
+    }
     cache_hint::enrich(&record,&mut output,archive_id.is_none()&&panes.is_some());
     #[cfg(test)]
     read_order::note("provider_messages");

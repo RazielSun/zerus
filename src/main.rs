@@ -7,6 +7,7 @@ mod caller;
 mod claude_gateway;
 mod cli;
 mod config;
+mod cursor;
 mod desktop;
 mod delegate;
 mod download;
@@ -43,6 +44,13 @@ mod test_process;
 mod watch;
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--cursor-native") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        match state::cursor::run(&args) {
+            Ok(code) => std::process::exit(code),
+            Err(error) => { eprintln!("hgs: {error}"); std::process::exit(1); }
+        }
+    }
     #[cfg(target_os = "linux")]
     if remote_shell::fleet_ssh_child() {
         return;

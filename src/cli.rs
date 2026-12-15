@@ -118,6 +118,8 @@ pub(crate) const USAGE: &str = r#"usage: hgs [@host] <cmd> [project] [-c [ID]] [
        hgs analytics --json --token-usage   local token usage (JSON stdin; usage-defaults-v1)
        hgs [@host] mobile phones|invite|revoke-phone <id> [--workspace ID --server URL] --json   phones paired through this mobile connection
        Speech profile management v1
+       hgs [@host] cursor <folder> --new [-n name] [-d] [--account native-cursor] [-- --model ID]
+       Cursor ACP v1: cursor-native-v1; native fallback: -- --zerus-terminal
        hgs [@host] a <session>        attach by full name (see hgs ls)
        hgs [@host] a <session> --existing [--run-id ID]   attach only to this live run
        hgs [@host] ls                 sessions here and on peers
@@ -2234,7 +2236,7 @@ fn bound_terminal(session: &str) -> Result<Option<(String, String)>> {
 /// Commands that start a session, one list for the hosted forwarding refusal,
 /// the claimed-parent gate (`fork` takes no `--parent`) and the forwarded
 /// parent link; with `--parent` a launch names its parent.
-const LAUNCH_COMMANDS: &[&str] = &["claude", "codex", "kimi", "qwen", "hermes", "agy", "dsh", "opencode", "fork"];
+const LAUNCH_COMMANDS: &[&str] = &["claude", "codex", "kimi", "qwen", "hermes", "cursor", "agy", "dsh", "opencode", "fork"];
 
 /// Why forwarding `command` to another computer is refused for a resident
 /// DeepSeek host's tool call (`HGS_AGENT=dsh`) without its hosted proof, or
@@ -2969,7 +2971,7 @@ fn remote_via(
             "path-info" => vec![("hgs [@host] path-info --path", false)],
             "watch" => vec![(zerus_watch_protocol::HELP_MARKER, false)],
             "guide" => vec![("hgs [@host] guide", false)],
-            "claude" | "codex" | "kimi" | "qwen" | "hermes" | "agy" | "dsh" | "opencode" if args.iter().take_while(|s| s.as_str() != "--").any(|s| s == "--parent") => vec![("claimed-parent-v1", true)],
+            "claude" | "codex" | "kimi" | "qwen" | "hermes" | "cursor" | "agy" | "dsh" | "opencode" if args.iter().take_while(|s| s.as_str() != "--").any(|s| s == "--parent") => vec![("claimed-parent-v1", true)],
             _ => vec![],
         };
         if let Some(selected) = selector_markers(command, &args)? {
@@ -4409,11 +4411,11 @@ fn launch(
         return Err(Error::new(1, "Enable this provider's preview on the owning computer first."));
     }
     if options.require_creation
-        && (!options.new_only || !matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "qwen" | "hermes" | "agy"))
+        && (!options.new_only || !matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "qwen" | "hermes" | "cursor" | "agy"))
     {
         return Err(Error::new(1, state::launch_identity::WRITER_CLOSED));
     }
-    if state::parent_link::claimed_launch() && !matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "qwen" | "hermes" | "agy" | "dsh" | "opencode") {
+    if state::parent_link::claimed_launch() && !matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "qwen" | "hermes" | "cursor" | "agy" | "dsh" | "opencode") {
         return Err(Error::new(1, "--parent is available for Claude, Codex, Kimi, Qwen Code, Hermes, Antigravity, DeepSeek and OpenCode launches"));
     }
     if options.model_server.is_some() {
@@ -4508,7 +4510,7 @@ fn launch(
         Vec::new()
     };
     let requested_session = if let Some(id) = &options.resume_id {
-        if !matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "qwen" | "hermes" | "agy") {
+        if !matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "qwen" | "hermes" | "cursor" | "agy") {
             return Err(Error::new(
                 1,
                 "resuming a conversation ID requires claude, codex, kimi, qwen, hermes or agy",
@@ -4540,7 +4542,7 @@ fn launch(
             }
         )
     });
-    let tracked = matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "qwen" | "hermes" | "agy")
+    let tracked = matches!(command_name.as_str(), "claude" | "codex" | "kimi" | "qwen" | "hermes" | "cursor" | "agy")
         && env::var("HGS_TRACKING").as_deref() != Ok("0");
     let terminal_exists = session_exists(&session);
     let creation = if options.new_only
@@ -4633,6 +4635,7 @@ fn launch(
         // Hermes's `-c` continues its newest session anywhere,
         // not this folder's; a resume names the exact session instead.
         "hermes" => (vec!["hermes".into()], Vec::new()),
+        "cursor" => (vec![crate::cursor::executable().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| "cursor-agent".into())], Vec::new()),
         "codex" => (
             vec!["codex".into()],
             vec!["codex".into(), "resume".into(), "--last".into()],
@@ -4666,7 +4669,7 @@ fn launch(
         base.extend([
             match command_name.as_str() {
                 "codex" => "resume",
-                "claude" | "agy" | "qwen" | "hermes" => "--resume",
+                "claude" | "agy" | "qwen" | "hermes" | "cursor" => "--resume",
                 "kimi" => "--session",
                 _ => unreachable!(),
             }
@@ -5378,7 +5381,7 @@ mod tests {
             "history-projection", "processes", "terminal", "session-action", "interrupt",
             "clear-context", "compact-context", "answer", "effort", "settings", "recovery",
             "read", "notifications", "voice", "schedules", "attachment", "file-read",
-            "claude", "codex", "kimi", "qwen", "hermes", "sh", "resume", "pause", "fork", "reference",
+            "claude", "codex", "kimi", "qwen", "hermes", "cursor", "sh", "resume", "pause", "fork", "reference",
             "archive", "terminate", "dirs", "worktrees", "git-status", "__state", "__host",
             "repository-git-worker", "Repository", "repository-extra", ""] {
             assert!(needs_local_sessions(command), "{command}");

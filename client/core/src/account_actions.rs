@@ -287,7 +287,7 @@ impl Binding {
 }
 
 /// The providers whose model lists Teams' member choices read.
-const MODEL_PROVIDERS: [&str; 3] = ["claude", "codex", "kimi"];
+const MODEL_PROVIDERS: [&str; 4] = ["claude", "codex", "kimi", "cursor"];
 
 /// This computer's accounts of one provider (`account ls --provider P`):
 /// read from the catalog alone, without inspecting an account or asking

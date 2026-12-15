@@ -3,7 +3,7 @@ import type { AccountsView } from "../../types";
 import type { MemberModels } from "../../bridge";
 import type { TeamMember } from "../../store/teams";
 import { tr } from "../../i18n";
-export const MEMBER_AGENTS = ["claude", "codex", "kimi", "dsh"] as const;
+export const MEMBER_AGENTS = ["claude", "codex", "kimi", "dsh", "cursor"] as const;
 export type AccountChoice = { mode: "freest" } | { mode: "named"; account: string };
 export interface MemberChoice { agent: string; model: string; effort: string; account: AccountChoice }
 /** Current local catalogs alone grant account membership; remote/evidence
