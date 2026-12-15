@@ -1389,6 +1389,9 @@ export const onSessionFileNotice = (listener: (notice: { text: string; warn: boo
 export const sessionMedia = (request: number, computer: string, href: string, key: string, open: boolean) =>
   desktop<import("./ui/sessions/media").MediaAnswer>("session_media", { request, computer, href, key, open });
 export const sessionMediaExternal = (token: string) => desktop<void>("session_media_external", { token });
+export const sessionVideoOpen = (token: string) => desktop<{ port: number; id: string } | null>("session_video_open", { token });
+export const sessionVideoControl = (id: string, action: "read" | "play" | "hold" | "close", duration: number, position: number) =>
+  desktop<void>("session_video_control", { id, action, duration, position });
 export const onSessionMedia = (listener: (answer: import("./ui/sessions/media").MediaAnswer) => void) =>
   onEvent<import("./ui/sessions/media").MediaAnswer>("session-media", listener);
 

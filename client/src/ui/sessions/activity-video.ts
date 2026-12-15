@@ -1,12 +1,55 @@
+import { sessionVideoControl, sessionVideoOpen } from "../../bridge";
 import { MEDIA_TILE } from "./media";
 
 // Keep in step with MEDIA_WHOLE in composer/files.rs. The native handler
 // checks the actual file and MIME type again, even if the file changed.
 const MAX_VIDEO_BYTES = 64 * 1024 * 1024;
 
-/** WebKitGTK cannot stream a custom scheme when a Blob would exceed the limit. */
-export const needsExternalPlayer = (url: string, size: number) =>
-  size > MAX_VIDEO_BYTES && url.startsWith("zerus-file:") && /Linux/.test(navigator.userAgent);
+export interface VideoSource { token: string; url: string; size: number }
+
+/** Let the native writer follow playback. WebKitGTK's buffered ranges
+ * can span the whole file even when only the seek target has arrived. */
+function controlStream(video: HTMLVideoElement, id: string, signal: AbortSignal) {
+  let previous = "", lastPosition = 0, lastDuration = 0;
+  function update(force: boolean) {
+    const duration = Number.isFinite(video.duration) ? video.duration : 0;
+    const position = video.currentTime;
+    const action = video.seeking || video.readyState < 2 ? "read"
+      : video.paused ? "hold" : video.readyState < 3 || !duration ? "read" : "play";
+    if (!force && action === previous && duration === lastDuration &&
+        (action !== "play" || Math.abs(position - lastPosition) < 0.75)) return;
+    previous = action;
+    lastPosition = position;
+    lastDuration = duration;
+    void sessionVideoControl(id, action, duration, position).catch(() => {});
+  }
+  for (const event of ["loadedmetadata", "play", "playing", "pause", "canplay", "timeupdate", "seeking", "seeked", "waiting"]) {
+    video.addEventListener(event, () => update(false), { signal });
+  }
+  // After a seek WebKitGTK can emit "playing" with HAVE_ENOUGH_DATA
+  // while GStreamer remains paused on its first frame. Reassert play once
+  // only if the clock stays stuck and the user still wants playback.
+  let check: ReturnType<typeof setTimeout> | undefined;
+  let checkSeek = false;
+  video.addEventListener("seeking", () => { checkSeek = true; clearTimeout(check); }, { signal });
+  video.addEventListener("pause", () => clearTimeout(check), { signal });
+  video.addEventListener("playing", () => {
+    if (!checkSeek) return;
+    clearTimeout(check);
+    const start = video.currentTime;
+    check = setTimeout(() => {
+      if (video.paused || video.ended || video.seeking || video.readyState < 3) return;
+      checkSeek = false;
+      if (video.currentTime - start >= 0.1) return;
+      video.pause();
+      void video.play().catch(() => {});
+    }, 450);
+  }, { signal });
+  // Also keep an intentionally paused player alive. A lost webview leaves
+  // no heartbeat and native expiry closes the file.
+  const beat = setInterval(() => update(true), 10_000);
+  signal.addEventListener("abort", () => { clearInterval(beat); clearTimeout(check); }, { once: true });
+}
 
 async function readVideo(url: string, signal: AbortSignal) {
   const response = await fetch(url, { signal, credentials: "omit", cache: "no-store" });
@@ -18,11 +61,10 @@ async function readVideo(url: string, signal: AbortSignal) {
   return blob;
 }
 
-/** WebKitGTK can fetch a granted zerus-file URL but refuses it as a
- * <video> source. Give the decoder a temporary Blob, as for recordings.
- * WebView2 has an HTTP origin and can keep streaming ranges directly.
- * Never buffer a large, manually opened video in the renderer. */
-export function attachVideo(video: HTMLVideoElement, url: string, size: number, failed: () => void, poster = false) {
+/** WebKitGTK cannot play zerus-file URLs. Acquire a separate revocable
+ * HTTP source per decoder. Only a small video can fall back to a Blob. */
+export function attachVideo(video: HTMLVideoElement, source: VideoSource, failed: () => void, poster = false) {
+  const { url, token, size } = source;
   const controller = new AbortController();
   let objectUrl = "";
   const start = (src: string) => { video.src = poster ? src + "#t=0.1" : src; };
@@ -36,15 +78,32 @@ export function attachVideo(video: HTMLVideoElement, url: string, size: number, 
     }, { once: true, signal: controller.signal });
   }
   video.onerror = failed;
-  if (size > MAX_VIDEO_BYTES || !url.startsWith("zerus-file:")) {
-    start(url);
-  } else {
-    void readVideo(url, controller.signal).then(blob => {
-      if (controller.signal.aborted) return;
-      objectUrl = URL.createObjectURL(blob);
-      start(objectUrl);
-    }).catch(() => { if (!controller.signal.aborted) failed(); });
+  const { signal } = controller;
+  const linux = url.startsWith("zerus-file:") && /Linux/.test(navigator.userAgent);
+  async function load() {
+    if (linux) {
+      const stream = await sessionVideoOpen(token);
+      if (stream) {
+        const { id, port } = stream;
+        if (!/^[a-f0-9]{32}$/.test(id) || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid stream");
+        const close = () => { void sessionVideoControl(id, "close", 0, 0).catch(() => {}); };
+        if (signal.aborted) return close();
+        signal.addEventListener("abort", close, { once: true });
+        if (!poster) controlStream(video, id, signal);
+        video.crossOrigin = "anonymous";
+        start(`http://127.0.0.1:${port}/video/${id}`);
+        return;
+      }
+      if (size > MAX_VIDEO_BYTES) throw new Error("Streaming unavailable");
+    }
+    if (signal.aborted) return;
+    if (size > MAX_VIDEO_BYTES || !url.startsWith("zerus-file:")) return start(url);
+    const blob = await readVideo(url, signal);
+    if (signal.aborted) return;
+    objectUrl = URL.createObjectURL(blob);
+    start(objectUrl);
   }
+  void load().catch(() => { if (!signal.aborted) failed(); });
   return () => {
     if (controller.signal.aborted) return;
     controller.abort();
@@ -69,7 +128,7 @@ function nextFrame() {
   next();
 }
 
-export function previewFrame(canvas: HTMLCanvasElement, url: string, size: number, failed: () => void) {
+export function previewFrame(canvas: HTMLCanvasElement, source: VideoSource, failed: () => void) {
   let cancel: (() => void) | undefined;
   const start = () => {
     const video = document.createElement("video");
@@ -106,7 +165,7 @@ export function previewFrame(canvas: HTMLCanvasElement, url: string, size: numbe
       }
       finish();
     };
-    const detach = attachVideo(video, url, size, () => finish(true), true);
+    const detach = attachVideo(video, source, () => finish(true), true);
   };
   waiting.add(start);
   nextFrame();

@@ -3218,9 +3218,16 @@ sets a per-file limit on this computer (10 MiB by default, up to 64 MiB).
 Set it to 0 for manual downloads only. Zerus checks the size over SFTP before
 reading remote content. A larger file or an unverified size offers **Download**.
 That action retrieves the complete file into the same cache and opens the viewer.
-An existing local copy needs no network transfer. On Linux the built-in
-player uses a temporary copy in memory for videos up to 64 MiB. For larger
-videos, choose **Open in default app** in the viewer.
+An existing local copy needs no network transfer.
+
+On Linux the built-in viewer plays local and downloaded videos over 64 MiB
+too. Zerus streams from disk in 64 KiB blocks through a temporary address
+on `127.0.0.1` for each preview or player. The address grants access only to
+that open file from the app. A seek replaces the previous request, pausing
+stops read-ahead and closing the viewer revokes the address. This local
+playback does not change automatic download limits. If the local stream
+is unavailable, videos up to 64 MiB can still play from memory. For an
+unsupported format, choose **Open in default app**.
 
 Downloads use that machine's configured SSH profile and SFTP, stream directly to
 disk and publish the destination only after a successful transfer. Errors remain

@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createSignal, onCleanup, onMount, untrack } from "solid-js";
 import { closeMediaViewer, mediaTile, mediaUrl, mediaViewer, openMedia, openMediaExternally, previewMedia, type MediaScope, type MediaViewerFile } from "../../store/media";
 import { MEDIA_TILE, mediaClock, mediaFailure, mediaKind, mediaName, mediaNote } from "./media";
-import { attachVideo, needsExternalPlayer, previewFrame } from "./activity-video";
+import { attachVideo, previewFrame, type VideoSource } from "./activity-video";
 import { Icon } from "../lib/icons";
 import { tr } from "../../i18n";
 
@@ -11,9 +11,9 @@ import { tr } from "../../i18n";
 // up to 1280 x 860, or a player with Pause/Play, a position slider and the
 // time; Open in default app; Close). The viewer is an in-app dialog.
 
-function VideoFrame(props: { url: string; size: number; failed: () => void }) {
+function VideoFrame(props: VideoSource & { failed: () => void }) {
   let canvas!: HTMLCanvasElement;
-  onMount(() => onCleanup(previewFrame(canvas, props.url, props.size, props.failed)));
+  onMount(() => onCleanup(previewFrame(canvas, props, props.failed)));
   return <canvas ref={canvas} aria-hidden="true" />;
 }
 
@@ -38,8 +38,7 @@ function MediaTile(props: { scope: MediaScope; href: string; quiet?: boolean }) 
   const kind = () => tile()?.kind && tile()!.kind !== "none" ? tile()!.kind! : mediaKind(props.href);
   const url = () => tile()?.state === "ready" && tile()?.token ? mediaUrl(tile()!.token!) : "";
   createEffect(() => { url(); setBroken(false); });
-  const external = () => kind() === "video" && needsExternalPlayer(url(), tile()?.size ?? 0);
-  const note = () => external() ? tr("Too large for a preview") : broken() ? mediaFailure(kind()) : mediaNote(tile(), props.scope.machine);
+  const note = () => broken() ? mediaFailure(kind()) : mediaNote(tile(), props.scope.machine);
   const manual = () => tile()?.state === "click";
   const name = () => tile()?.name || mediaName(props.href);
   // A guessed picture (a tool group's) that is not on this computer is not
@@ -52,8 +51,8 @@ function MediaTile(props: { scope: MediaScope; href: string; quiet?: boolean }) 
       aria-label={manual() ? tr("Download %1", name()) : kind() === "video" ? tr("Play %1", name()) : tr("Open %1", name())} onClick={() => openMedia(props.scope, props.href)}>
       <Show when={url() && !broken()}>
         <Show when={kind() === "video"} fallback={<img src={url()} alt="" draggable={false} onError={() => setBroken(true)} />}>
-          <Show when={visible() && !external() && url()} keyed>
-            {(src) => <VideoFrame url={src} size={tile()?.size ?? 0} failed={() => setBroken(true)} />}
+          <Show when={visible() && url()} keyed>
+            {(src) => <VideoFrame url={src} token={tile()!.token!} size={tile()?.size ?? 0} failed={() => setBroken(true)} />}
           </Show>
         </Show>
       </Show>
@@ -76,16 +75,13 @@ export function MediaStrip(props: { scope: MediaScope | undefined; refs: readonl
 }
 
 function Player(props: { file: MediaViewerFile }) {
-  if (needsExternalPlayer(props.file.url, props.file.size)) {
-    return <div class="media-broken">{tr("Use your default app to play videos over 64 MiB.")}</div>;
-  }
   let video!: HTMLVideoElement;
   const [playing, setPlaying] = createSignal(false);
   const [position, setPosition] = createSignal(0);
   const [duration, setDuration] = createSignal(0);
   const [error, setError] = createSignal(false);
   onMount(() => {
-    const detach = attachVideo(video, props.file.url, props.file.size, () => {
+    const detach = attachVideo(video, props.file, () => {
       detach();
       setError(true);
     });
