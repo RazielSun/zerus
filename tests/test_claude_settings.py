@@ -9,7 +9,6 @@ ClaudeSettings327 repeats every case with the picker text of Claude Code 2.1.327
 import json
 import os
 import signal
-import subprocess
 import unittest
 import uuid
 
@@ -187,8 +186,9 @@ class ClaudeSettings(unittest.TestCase):
                     expected_conversation_id=self.conversation_id, model=model, effort=effort)
 
     def settings(self, payload, success=True):
-        result = subprocess.run([str(test_input.HGS), 'settings', self.name, '--json'], env=self.env,
-                                input=json.dumps(payload), text=True, capture_output=True, timeout=30)
+        result = test_input.run_with_helpers(
+            self, [str(test_input.HGS), 'settings', self.name, '--json'], env=self.env,
+            input=json.dumps(payload), text=True, capture_output=True, timeout=30)
         if success:
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
@@ -196,8 +196,9 @@ class ClaudeSettings(unittest.TestCase):
         return result.stderr
 
     def inspect(self):
-        result = subprocess.run([str(test_input.HGS), 'inspect', self.name], env=self.env, text=True,
-                                capture_output=True, timeout=10)
+        result = test_input.run_with_helpers(
+            self, [str(test_input.HGS), 'inspect', self.name], env=self.env, text=True,
+            capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -299,8 +300,9 @@ class ClaudeSettings(unittest.TestCase):
         self.assertIn('did not react', self.settings(self.payload('claude-haiku-5-5', 'high'), success=False))
         message = dict(request_id=str(uuid.uuid4()), text='hello', attachments=[], expected_run_id=self.run_id,
                        expected_conversation_id=self.conversation_id)
-        result = subprocess.run([str(test_input.HGS), 'send', self.name, '--json'], env=self.env,
-                                input=json.dumps(message), text=True, capture_output=True, timeout=10)
+        result = test_input.run_with_helpers(
+            self, [str(test_input.HGS), 'send', self.name, '--json'], env=self.env,
+            input=json.dumps(message), text=True, capture_output=True, timeout=10)
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn('did not react', result.stderr)
         self.assertEqual(self.received(), b'/model')
@@ -366,8 +368,9 @@ class ClaudeSettings(unittest.TestCase):
         self.wait_for(lambda: self.tmux('capture-pane', '-p', '-t', self.pane).rstrip('\n').split('\n')[-1].strip() == '❯')
         message = dict(request_id=str(uuid.uuid4()), expected_run_id=self.run_id,
                        expected_conversation_id=self.conversation_id, text='continue')
-        result = subprocess.run([str(test_input.HGS), 'send', self.name, '--json'], env=self.env,
-                                input=json.dumps(message), text=True, capture_output=True, timeout=30)
+        result = test_input.run_with_helpers(
+            self, [str(test_input.HGS), 'send', self.name, '--json'], env=self.env,
+            input=json.dumps(message), text=True, capture_output=True, timeout=30)
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("Claude's pane is too short to show its whole composer; nothing was sent", result.stderr)
         self.assertEqual(self.received(), b'')
@@ -392,8 +395,9 @@ class ClaudeSettings(unittest.TestCase):
         def send(text):
             message = dict(request_id=str(uuid.uuid4()), expected_run_id=self.run_id,
                            expected_conversation_id=self.conversation_id, text=text)
-            return subprocess.run([str(test_input.HGS), 'send', self.name, '--json'], env=self.env,
-                                  input=json.dumps(message), text=True, capture_output=True, timeout=30)
+            return test_input.run_with_helpers(
+                self, [str(test_input.HGS), 'send', self.name, '--json'], env=self.env,
+                input=json.dumps(message), text=True, capture_output=True, timeout=30)
 
         for mismatch in ({'model': 'claude-sonnet-5-5'}, {'effort': 'high'}, {'scope': 'global'},
                          {'request_id': str(uuid.uuid4())}, {'run_id': str(uuid.uuid4())},
