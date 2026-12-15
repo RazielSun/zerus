@@ -74,13 +74,21 @@ impl CliInstallation {
         let source = value["source"].as_str()?;
         let disk = value["disk"].as_str()?;
         if !matches!(disk, "current" | "replaced" | "unavailable")
-            || version.is_empty() || version.len() > 48
-            || !version.bytes().all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
-            || !(source.is_empty() || source.len() == 40 && source.bytes().all(|b| b.is_ascii_hexdigit()))
+            || version.is_empty()
+            || version.len() > 48
+            || !version
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
+            || !(source.is_empty()
+                || source.len() == 40 && source.bytes().all(|b| b.is_ascii_hexdigit()))
         {
             return None;
         }
-        Some(Self { version: version.into(), source: source.into(), disk: disk.into() })
+        Some(Self {
+            version: version.into(),
+            source: source.into(),
+            disk: disk.into(),
+        })
     }
 }
 

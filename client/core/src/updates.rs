@@ -1168,9 +1168,10 @@ fn macos_app(executable: &Path, include_local: bool) -> Installation {
     let Some(bundle) = contents.parent() else {
         return installation;
     };
-    if bundle.file_name().is_none_or(|name| {
-        name != "Zerus.app" && !(include_local && name == "hgs-tray.app")
-    }) {
+    if bundle
+        .file_name()
+        .is_none_or(|name| name != "Zerus.app" && !(include_local && name == "hgs-tray.app"))
+    {
         return installation;
     }
     let values = bundle_values(&contents.join("Info.plist"));
