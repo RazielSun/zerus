@@ -153,8 +153,12 @@ Activity, quota percentages and context size do not imply spend.
 The daily schema retains its existing provider vocabulary. Antigravity,
 Qwen Code and Hermes report under `other` there and separately in Tokens.
 
-Use local time (the system zone) or UTC. Interface captions follow the Zerus
-language. Native date inputs use the web view's locale. One to three calendar
+Use local time (the system zone) or UTC. The calendar follows the Zerus
+language. Pick the first and last day in the same panel, or type dates as
+`YYYY-MM-DD`. To edit one endpoint, focus its field. Down Arrow moves into
+the calendar. Arrow keys move by day or week, Page Up and Page Down by month
+(hold Shift for years). Enter selects a day. **Apply range** commits the
+selection and Escape discards it. One to three calendar
 days open **By hour**. Switch to **By day** above the chart to compare daily
 totals for the same dates and filters. Longer ranges open by day. The rolling
 **24 hours** preset always shows 24 one-hour intervals. Select a day for
