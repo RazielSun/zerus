@@ -42,7 +42,7 @@ it("switches short calendar reports locally, names each day and restores the sel
     click(".tu-date");
     edit("from", "2024-12-14");
     edit("until", "2024-12-15");
-    click(".archive-pop-custom .tu-segment button:last-child");
+    click(".archive-pop-quick .tu-segment button:last-child");
     click(".archive-pop-actions .primary");
     await bars(48);
     const loaded = loads.mock.calls.length;
@@ -110,7 +110,8 @@ it("keeps the opener or active tab focused, shows counts, and stages only explic
     expect(root.querySelector(".tu-back")).toBeNull();
     expect(button(".tu-accounts").textContent).toBe("All accounts");
     const date = click(".tu-date");
-    expect(document.querySelector('input[type="date"]')).toBeTruthy();
+    expect(document.querySelector('input[type="date"]')).toBeNull();
+    expect(document.querySelector(".range-days")).toBeTruthy();
     expect(document.activeElement).toBe(date);
     escape();
     expect(document.activeElement).toBe(date);
