@@ -3686,6 +3686,16 @@ account's native catalog. Before the first message, verified empty native input
 can allow selection without creating a conversation. Startup prompts, drafts,
 unconfirmed resume and an already submitted first message block that operation.
 Unverified states fall back to Terminal with an explanation.
+
+An unverified prompt can be empty. For example, Codex can draw horizontal
+rules above and below its dim input placeholder. The Mac CLI bundled with
+Zerus 0.48.3 refused this layout even with the cursor at the start of an
+empty input. If Terminal shows this layout, check the CLI version in **About**
+on the computer running the session. Update that installation to a build
+with the bordered prompt fix (verified with Dev 5356) and check **Current**
+and **Pending** before applying a remaining change. Keep any typed text.
+The same placeholder typed as a draft still blocks the change.
+
 A choice that the agent's status line already shows is confirmed without typing
 anything into Terminal. A change that fails after the agent visibly read every
 typed key and returned to its empty prompt leaves nothing unconfirmed, so another
