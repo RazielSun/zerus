@@ -229,6 +229,44 @@ group rows across all machines. Narrow the period or select one computer
 if it exceeds that bound. The worker returns 20 table rows and eight picker
 options at a time and releases the snapshot on close.
 
+### Forecasts and weekly navigation
+
+Daily charts longer than seven days shade alternating calendar weeks from
+Monday through Sunday in the report time zone. Hover or focus a week label
+for its recorded total. Select it to open the visible part of that week,
+then select a day for its hours. **Back** restores the previous report.
+The detail range still spans at most 30 days.
+
+For periods ending today, the token estimate uses the chart's filtered bins.
+Focusing an hour narrows the breakdown and leaves the chart in context.
+The rolling 24-hour view repeats the last 24 hours. An hourly calendar view
+or a single day projects today's pace to the next midnight once two hours
+have elapsed. Longer daily views forecast the next seven calendar days
+from up to 21 complete days in the selected range. A weekday or weekend
+estimate uses its own group mean when at least two such days are available,
+otherwise the overall mean. Covered days with zero recorded tokens count.
+The weekly forecast needs three complete days and some measured usage.
+The calculation excludes days cut by collection, eviction or retention
+and skips projections for disabled or unavailable sources and incomplete
+fleet reads. Dashed future bars are optional and never enter recorded totals.
+
+The allowance uses the provider's full account limit. Project, model and
+session filters select relevant profiles but cannot divide the subscription.
+Each subscription window stands alone. The most urgent weekly window appears
+first. Its reset marker follows the provider's timestamp independently of
+calendar weeks. The marker on the pace bar is the remaining quota percentage
+divided by the days to reset, capped at the entire remainder for the last
+day. Short windows only show the remaining allowance. Average usage since
+the window began estimates demand at reset, which can exceed 100%, and
+when the limit would run out. The first 8% of a window is too early to
+extrapolate. Percentages have no assumed conversion to tokens or money.
+
+Analytics reuses the Accounts cache and accepts only readings under six
+minutes old with a known window and future reset. Only **Refresh all account
+limits** requests provider checks. The report worker matches numeric slots
+to filtered rows. Account readings stay in memory on the desktop and
+forecasts require no extra history scans or writes.
+
 ## CLI and mobile read contracts
 
 First probe the selected executable's help for `hgs [@host] analytics --json`.

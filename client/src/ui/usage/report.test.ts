@@ -37,6 +37,18 @@ const sample: Fact[] = [
   [30, "codex", "s", "a", "", 999, 0, 0, null, null, null],
 ];
 describe("Token usage projections", () => {
+  it("only exposes matching profile slots and keeps chart scope when focusing an hour", () => {
+    const account = new Map([
+      ["a", { id: "a", name: "Studio", slot: 0 }],
+      ["b", { id: "b", name: "Design", slot: 1 }],
+    ]);
+    const slots = (q: Partial<Query>) => project(sample, { ...names, account }, request(q)).limitSlots;
+    expect(slots({ focus: 1 })).toEqual([0, 1]);
+    expect(slots({ filters: { provider: ["codex"] } })).toEqual([0]);
+    expect(slots({ filters: { component: ["3"] } })).toEqual([1]);
+    expect(slots({ filters: { account: ["a"], component: ["3"] } })).toEqual([]);
+    expect(project(sample, names, request()).limitSlots).toEqual([]);
+  });
   it("counts reasoning only inside output, and keeps missing values distinct from zero", () => {
     const r = project(sample, names, request());
     expect(r.full).toEqual({ total: 2245, parts: [320, 400, 1400, 80, 45], reason: 60, covered: 200 });
