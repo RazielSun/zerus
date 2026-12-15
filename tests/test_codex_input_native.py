@@ -651,10 +651,19 @@ class NativeCodexInput(unittest.TestCase):
         self.wait_for(lambda: native_texts()[-3:] == expected)
         self.assertEqual(native_texts().count(text), 2)
         self.wait_for(lambda: any(req['texts'][-1:] == expected[-1:] for req in self.server.requests))
-        consumed = self.inspect_native_queue()
-        self.assertEqual({r['request_id']: r['native_queue_state'] for r in consumed},
-                         {r['request_id']: 'consumed' for r in receipts})
-        self.assertEqual({r['codex_client_id'] for r in consumed}, clients)
+        # A transcript changing during inspect can leave the durable offers
+        # without consumption proof for that read. Only poll the projection.
+        # Every read must keep all three original offer and client bindings.
+        def bindings(rows):
+            return [(r['request_id'], r['native_queued_message_id'], r['codex_client_id']) for r in rows]
+        def consumption_confirmed():
+            rows = self.inspect_native_queue()
+            self.assertCountEqual(bindings(rows), bindings(queued))
+            for row in rows:
+                if 'native_queue_state' in row:
+                    self.assertEqual(row['native_queue_state'], 'consumed', row)
+            return all('native_queue_state' in row for row in rows)
+        self.wait_for(consumption_confirmed, timeout=2)
 
 
     def inspect_native_queue(self):
