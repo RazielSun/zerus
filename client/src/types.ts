@@ -282,6 +282,7 @@ export interface ServiceRefreshView {
 }
 /** Desktop service presentation has separate provenance from device-local marks. */
 export interface DesktopService {
+  cli_installation?: { version: string; source: string; disk: "current" | "replaced" | "unavailable" } | null;
   /** Bounded display reason from the checked original service scope; no authority. */
   executable_upgrade?: null | { state: "draining" | "manual_refresh_required" };
   /** Native intent/current-scope presentation, never a permission. */
@@ -1262,6 +1263,8 @@ export interface UpdatesView {
   download_label: Text | null;
   details: { ownership: Text; command: Text | null; copy_name: Text | null; instructions: Text | null };
   restart_required: boolean;
+  disk_release?: string | null;
+  gui_source?: string;
   login_item_deprioritized: boolean;
   version: string;
   /** A source or unknown dev-app installation shows status in Settings only. */

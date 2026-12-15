@@ -166,10 +166,10 @@ pub(in crate::desktop) fn result_request(db: &Connection, value: &Value) -> Valu
     }
 }
 
-/// The status projection: the switch on Linux, where the router runs; null
+/// The status projection: the switch on Linux and macOS, where the router runs; null
 /// elsewhere, so the setting is not shown where nothing routes.
 pub(in crate::desktop) fn decorate(db: &Connection, value: &mut Value) {
-    value["question_routes"] = if cfg!(target_os = "linux") {
+    value["question_routes"] = if cfg!(any(target_os = "linux", target_os = "macos")) {
         json!(enabled(db).ok())
     } else {
         Value::Null

@@ -429,8 +429,7 @@ finally:
         self.assertEqual(status['operation_queue']['kinds']['task_message']['inputs'],
                          dict(charged=0, bytes=0, review=0, full=False))
         help_text = subprocess.run([str(HGS), '--help'], env=self.env, capture_output=True, text=True).stdout
-        # macOS refuses every original until a qualified child seam exists.
-        if sys.platform.startswith('linux'):
+        if sys.platform.startswith('linux') or sys.platform == 'darwin':
             self.assertIn('Desktop task message ABI: desktop-task-message-v1', help_text)
             self.assertIn('Desktop task message references: desktop-task-message-reference-v1', help_text)
             self.assertIn('Desktop task message input review: desktop-task-message-input-review-v1', help_text)
@@ -451,6 +450,33 @@ finally:
         moved = dict(scope, service_epoch=str(uuid.uuid4()))
         self.assertEqual(self.cli('desktop', 'request', '--json', data=dict(op='task_message_staging', scope=moved))['code'],
                          'task_message_staging_unavailable')
+
+    def test_service_reports_its_running_cli_and_disk_state(self):
+        self.serve()
+        status = self.cli('desktop', 'status', '--json')
+        installation = status['cli_installation']
+        self.assertEqual(installation['version'], status['version'])
+        self.assertRegex(installation['source'], r'^(?:[0-9a-f]{40})?$')
+        self.assertEqual(installation['disk'], 'current')
+        if sys.platform.startswith('linux') or sys.platform == 'darwin':
+            self.assertIsInstance(status['question_routes'], bool)
+            usage = subprocess.check_output([str(HGS), '--help'], env=self.env, text=True, timeout=10)
+            self.assertIn('Desktop question route: route-questions-v1', usage)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'Mac original child transport')
+    def test_mac_original_rejects_an_incomplete_frame_and_preserves_observation_stdin(self):
+        def run(args, data):
+            return subprocess.run([str(HGS), *args], env=self.env, input=data, capture_output=True, timeout=10)
+        entry = ['--desktop-original-stdin']
+        for invalid in [b'', b'\xff' * 4, b'\0\0\0\x05[', b'\0\0\0\x08["help"]']:
+            self.assertEqual(run(entry, invalid).returncode, 2)
+        args = ['answer', 'claude/example', '--observe', '--json']
+        payload = b'{"question_id":"example"}'
+        direct = run(args, payload)
+        header = json.dumps(args).encode()
+        framed = run(entry, len(header).to_bytes(4, 'big') + header + payload)
+        self.assertEqual((direct.returncode, direct.stdout, direct.stderr),
+                         (framed.returncode, framed.stdout, framed.stderr))
 
     def test_deferred_send_is_a_closed_native_intent_with_scoped_read_only_lookup(self):
         self.serve()
@@ -484,8 +510,7 @@ finally:
         self.assertEqual(status['operation_queue']['kinds']['deferred_send']['undrained'], 0)
         self.assertFalse(status['operation_queue']['kinds']['deferred_send']['authority'])
         help_text = subprocess.run([str(HGS), '--help'], env=self.env, capture_output=True, text=True).stdout
-        # macOS refuses every original until a qualified child seam exists.
-        if sys.platform.startswith('linux'):
+        if sys.platform.startswith('linux') or sys.platform == 'darwin':
             self.assertIn('Desktop deferred send ABI: desktop-deferred-send-v1',
                           [line.strip() for line in help_text.splitlines()])
         else:
@@ -526,8 +551,7 @@ finally:
         self.assertEqual(status['operation_queue']['kinds']['deferred_answer']['undrained'], 0)
         self.assertFalse(status['operation_queue']['kinds']['deferred_answer']['authority'])
         help_text = subprocess.run([str(HGS), '--help'], env=self.env, capture_output=True, text=True).stdout
-        # macOS refuses every original until a qualified child seam exists.
-        if sys.platform.startswith('linux'):
+        if sys.platform.startswith('linux') or sys.platform == 'darwin':
             self.assertIn('Desktop deferred answer ABI: desktop-deferred-answer-v1',
                           [line.strip() for line in help_text.splitlines()])
             self.assertIn('Desktop deferred answer update phase: desktop-deferred-answer-update-phase-v1',
@@ -568,8 +592,7 @@ finally:
         self.assertEqual(status['operation_queue']['kinds']['compact_to_send']['undrained'], 0)
         self.assertFalse(status['operation_queue']['kinds']['compact_to_send']['authority'])
         help_text = subprocess.run([str(HGS), '--help'], env=self.env, capture_output=True, text=True).stdout
-        # macOS refuses every original until a qualified child seam exists.
-        if sys.platform.startswith('linux'):
+        if sys.platform.startswith('linux') or sys.platform == 'darwin':
             self.assertIn('Desktop deferred compact to send ABI: desktop-deferred-compact-to-send-v1',
                           [line.strip() for line in help_text.splitlines()])
         else:
@@ -616,8 +639,7 @@ finally:
         self.assertEqual(status['operation_queue']['kinds']['session_resume']['undrained'], 0)
         self.assertFalse(status['operation_queue']['kinds']['session_resume']['authority'])
         help_text = subprocess.run([str(HGS), '--help'], env=self.env, capture_output=True, text=True).stdout
-        # macOS refuses every original until a qualified child seam exists.
-        if sys.platform.startswith('linux'):
+        if sys.platform.startswith('linux') or sys.platform == 'darwin':
             self.assertIn('Desktop deferred session resume ABI: desktop-deferred-session-resume-v1',
                           [line.strip() for line in help_text.splitlines()])
             # A client offers a Codex session only to a service with this marker.

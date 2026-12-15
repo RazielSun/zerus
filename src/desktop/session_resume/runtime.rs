@@ -9,9 +9,6 @@
 //! effect-free observation child decides it, in each read of the wait and
 //! once more right before the send's spawn turn (zerus-5wmh.66.4.10). A
 //! restart never resumes a wait.
-// Only the Linux runner starts an original child; macOS refuses every
-// original at admission.
-#[cfg(target_os = "linux")]
 use super::child;
 use super::child::Ended;
 use super::ledger::{self, Child};
@@ -21,6 +18,7 @@ use super::{consent::Consent, target};
 use crate::desktop::creation_clone::lease::{Lease, Machine};
 use crate::desktop::custody::Observation;
 use crate::desktop::not_admitted;
+use crate::desktop::original_child::Pin;
 use crate::{
     config::Config,
     desktop::{
@@ -39,8 +37,6 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-#[cfg(target_os = "linux")]
-use zerus_client_core::image::linux::Pin;
 use zerus_client_core::{
     desktop::session_resume::{self as wire, Scope, Step},
     run::custody::InheritedLock,
@@ -50,7 +46,7 @@ use zerus_desktop_ledger::operations::{
     Ticket,
 };
 
-/// The refusal of every macOS original until a qualified child seam exists.
+/// The service could not select its own native image.
 pub(super) const MAC_UNAVAILABLE: &str = "session_resume_native_image_unavailable";
 /// The conservative refusal: the request may have been admitted.
 const UNAVAILABLE: &str = "session_resume_unavailable";
@@ -69,7 +65,6 @@ enum Proof {
     Admitting,
 }
 /// Each whole child, the CLI's own lock wait included.
-#[cfg(target_os = "linux")]
 pub(super) const DEADLINE: Duration = Duration::from_secs(30);
 /// The one bounded deadline of the receipt read after the physical drain,
 /// never renewed: a later result is Unknown.
@@ -215,15 +210,12 @@ pub(in crate::desktop) struct Runtime {
     stopping: bool,
     failed: bool,
     charges: Option<u64>,
-    /// macOS refuses every original (see [`MAC_UNAVAILABLE`]).
+    /// Fail closed when the Mac service image is unavailable.
     mac_fence: bool,
     /// This epoch's sealed negatives: they outlive this runtime
     /// ([`crate::desktop::not_admitted`], zerus-tlb9q).
     fences: Arc<crate::desktop::not_admitted::Fences>,
-    /// This service's own running image, pinned once from the kernel's
-    /// `/proc/self/exe`. Each child executes that pinned image; without it (a
-    /// test image, or an image already gone) no child starts.
-    #[cfg(target_os = "linux")]
+    /// Native identity of the running service, checked again for each child.
     image: Option<Arc<Pin>>,
     /// The receipt read's deadline after the drain ([`READ_WAIT`]).
     read_wait: Duration,
@@ -260,6 +252,7 @@ impl Runtime {
         fences: Arc<crate::desktop::not_admitted::Fences>,
     ) -> Result<Self> {
         let location = Location::new(config)?;
+        let image = crate::desktop::original_child::service_image();
         Ok(Self {
             #[cfg(test)]
             executor: None,
@@ -277,13 +270,9 @@ impl Runtime {
             stopping: false,
             failed: false,
             charges: None,
-            mac_fence: cfg!(target_os = "macos"),
+            mac_fence: cfg!(target_os = "macos") && image.is_none(),
             fences,
-            #[cfg(target_os = "linux")]
-            image: crate::self_exec::ensure()
-                .and_then(|()| Pin::open(std::path::Path::new("/proc/self/exe")))
-                .ok()
-                .map(Arc::new),
+            image,
             read_wait: READ_WAIT,
             wait: WAIT,
             poll_every: POLL_EVERY,
@@ -388,8 +377,6 @@ impl Runtime {
         if ours && self.fences.session_resume.sealed(&id) {
             return self.refusal(id, wire::NOT_ADMITTED);
         }
-        // No qualified seam yet attests the code a macOS child runs before it
-        // receives private input: refuse before any row or child.
         if self.mac_fence {
             return self.refusal(id, MAC_UNAVAILABLE);
         }
@@ -626,7 +613,6 @@ impl Runtime {
                     #[cfg(test)]
                     let observer = self.observer.clone();
                     let observation_wait = self.observation_wait;
-                    #[cfg(target_os = "linux")]
                     let image = self.image.clone();
                     let name = match child {
                         Child::Resume => "session-resume-resume",
@@ -644,7 +630,6 @@ impl Runtime {
                             &guard,
                             &launch,
                             observation_wait,
-                            #[cfg(target_os = "linux")]
                             image,
                             #[cfg(test)]
                             executor,
@@ -1163,7 +1148,6 @@ impl Runtime {
         let observing = consent.clone();
         // The birth an earlier read pinned stays with the same supervisor.
         let known = gap.supervisor.clone();
-        #[cfg(target_os = "linux")]
         let image = self.image.clone();
         #[cfg(test)]
         let observer = self.observer.clone();
@@ -1192,7 +1176,6 @@ impl Runtime {
                             input,
                             until,
                             &observing,
-                            #[cfg(target_os = "linux")]
                             image.as_ref(),
                             #[cfg(test)]
                             observer.as_ref(),
@@ -1337,14 +1320,13 @@ fn observe(
     input: &[u8],
     until: Instant,
     consent: &Consent,
-    #[cfg(target_os = "linux")] image: Option<&Arc<Pin>>,
+    image: Option<&Arc<Pin>>,
     #[cfg(test)] observer: Option<&Observer>,
 ) -> Option<Vec<u8>> {
     #[cfg(test)]
     if let Some(observer) = observer {
         return observer(args, input);
     }
-    #[cfg(target_os = "linux")]
     if let Some(image) = image {
         return child::observe(image.executable(), args, input, until, |command| {
             // A consent stopped since the read began starts nothing.
@@ -1370,7 +1352,7 @@ fn original(
     resources: &Arc<dyn Send + Sync>,
     launch: &Launch,
     observation_wait: Duration,
-    #[cfg(target_os = "linux")] image: Option<Arc<Pin>>,
+    image: Option<Arc<Pin>>,
     #[cfg(test)] executor: Option<Executor>,
     #[cfg(test)] observer: Option<Observer>,
     #[cfg(test)] hook: Option<Hook>,
@@ -1381,7 +1363,6 @@ fn original(
     // observation, run once more here before the spawn turn, says the
     // resumed agent takes it now (zerus-5wmh.66.4.10). Every other child
     // has no observation.
-    #[cfg(target_os = "linux")]
     let observer_image = image.clone();
     let observed = || {
         child == Child::Resume
@@ -1397,7 +1378,6 @@ fn original(
                         input,
                         until,
                         consent,
-                        #[cfg(target_os = "linux")]
                         observer_image.as_ref(),
                         #[cfg(test)]
                         observer.as_ref(),
@@ -1432,11 +1412,9 @@ fn original(
         }
         return executor(plan, args, input, lock, resources);
     }
-    #[cfg(target_os = "linux")]
     if image.is_some() && !observed() {
         return Ended::NotStarted;
     }
-    #[cfg(target_os = "linux")]
     if let Some(image) = image {
         let deadline = (Instant::now() + DEADLINE).min(consent.chain());
         return child::run(
@@ -1460,8 +1438,7 @@ fn original(
             },
         );
     }
-    // No pinned image (a unit-test image, or one already gone), and macOS,
-    // whose admission refuses first: nothing starts.
+    // A missing image cannot start a child.
     let _ = (observed, current, args, input, lock, resources);
     #[cfg(test)]
     let _ = hook;

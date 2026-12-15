@@ -13,14 +13,14 @@ mod recovery;
 mod runtime;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use child::adopt_custody;
-// Only the Linux question route tests drive this actor's fixture child.
-#[cfg(all(test, target_os = "linux"))]
+// Only the question route tests drive this actor's fixture child.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(in crate::desktop) use child::Ended;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) use recovery::{Owned, Recovery};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod target;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) use runtime::Routed;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) use runtime::Runtime;

@@ -55,8 +55,8 @@ pub(super) struct Runtime {
     resume: super::session_resume::Runtime,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     task_start: super::task_start_reconcile::Runtime,
-    /// The owner-approved question route, Linux only in v1 (zerus-sa9qn.8).
-    #[cfg(target_os = "linux")]
+    /// The owner-approved question route, Linux and macOS (zerus-sa9qn.8).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     route: super::question_route::Runtime,
     /// The CLI state root, where the person's latch mirror is written
     /// (zerus-sa9qn.50).
@@ -117,7 +117,7 @@ impl Runtime {
             super::session_resume::Runtime::new(config, epoch, owner.clone(), fences.clone())?;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let task_start = super::task_start_reconcile::Runtime::new(config, epoch, owner.clone())?;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let route = super::question_route::Runtime::new(config, epoch);
         match fleet::Runtime::start(config, epoch) {
             Ok(fleet) => Ok(Self {
@@ -157,7 +157,7 @@ impl Runtime {
                 resume,
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 task_start,
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 route,
                 state: config.state.clone(),
             }),
@@ -225,7 +225,7 @@ impl Runtime {
                     self.task_start.observe(&event);
                     // Independent of the notification setting: muting never
                     // stops routing.
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     self.route.observe(store, &event);
                     self.delivery.observe(store, &event);
                     self.maintenance.observe(store, &event);
@@ -265,7 +265,7 @@ impl Runtime {
                     self.resume.reject(&event);
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     self.task_start.reject(&event);
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     self.route.reject(&event);
                     self.maintenance.reject(&event);
                     self.attention.reject_event(&event);
@@ -292,7 +292,7 @@ impl Runtime {
         self.message.poll(store, self.notifications.handoff());
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.send.poll(store, self.notifications.handoff());
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.route
             .poll(store, &mut self.send, self.notifications.handoff());
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -543,7 +543,7 @@ impl Runtime {
             value["lifecycle"]["background"]["operations"] =
                 value["creation_clone_runtime"].clone();
             value["task_start_reconcile_runtime"] = self.task_start.status();
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             {
                 value["question_route_runtime"] = self.route.status();
             }
@@ -696,7 +696,7 @@ impl Runtime {
         self.resume.request_stop();
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.task_start.request_stop();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.route.request_stop();
         if let Some(presence) = &self.presence {
             presence.request_stop();
@@ -736,7 +736,7 @@ impl Runtime {
         self.message.poll(store, self.notifications.handoff());
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.send.poll(store, self.notifications.handoff());
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.route
             .poll(store, &mut self.send, self.notifications.handoff());
         #[cfg(any(target_os = "linux", target_os = "macos"))]

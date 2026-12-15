@@ -712,6 +712,13 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
             }
         })
         .on_window_event(|window, event| {
+            #[cfg(all(feature = "live", target_os = "macos"))]
+            if window.label() == MAIN_WINDOW && matches!(event, tauri::WindowEvent::Focused(true)) {
+                use tauri::Manager;
+                if let Some(updates) = window.try_state::<updates::Updates>() {
+                    updates.probe_installation();
+                }
+            }
             #[cfg(feature = "live")]
             if matches!(event,tauri::WindowEvent::Focused(_) | tauri::WindowEvent::Destroyed) {
                 use tauri::Manager;

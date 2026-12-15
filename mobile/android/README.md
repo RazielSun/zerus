@@ -972,6 +972,10 @@ Offline bundled Third-party notices include selectable license text, every
 shipped library by license and, in Firebase builds, the open source notices
 that Google Play services and Firebase embed; long texts open on request.
 Back returns to the same app content; notification and push controls stay in Machines.
+A fresh install checks Stable by default. A numbered Dev build checks Dev instead.
+A saved channel takes precedence across app upgrades. Missing or unreadable
+preferences fall back to the installed build's default. Changing the channel
+does not bypass Android's version or signing checks.
 Anonymous checks follow the selected channel: Dev uses
 `https://zerus.dev/updates/v2/android/dev.json` with a fifteen-minute interval;
 Stable uses `https://zerus.dev/updates/v1/android/stable.json` with a six-hour

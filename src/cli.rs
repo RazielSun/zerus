@@ -695,9 +695,7 @@ fn unix_only(command: &str, unix: bool) -> Result<()> {
 /// `hgs clip`, no `hgs notify`, and its dry runs print the session host's
 /// requests, so its text tells of none of them and does not name tmux.
 /// What this computer's `hgs --help` prints. The creation worktree executor
-/// binds Git to a `/proc/self/fd` link, and no qualified seam yet attests the
-/// code a macOS task message, deferred send or deferred answer child runs, so
-/// only Linux advertises those ABIs.
+/// binds Git to a `/proc/self/fd` link. Only Linux advertises that ABI.
 fn help_text() -> Cow<'static, str> {
     let usage = advertised(usage_text(cfg!(unix)), std::env::consts::OS);
     let usage = if cfg!(target_os = "linux") {
@@ -719,9 +717,11 @@ fn advertised(usage: Cow<'static, str>, platform: &str) -> Cow<'static, str> {
     if platform == "linux" {
         return usage;
     }
-    let markers = [
+    let worktree = [
         zerus_client_core::desktop::creation_worktree::HELP_MARKER,
         zerus_client_core::desktop::creation_worktree::CONTROL_HELP_MARKER,
+    ];
+    let originals = [
         zerus_client_core::desktop::task_message::HELP_MARKER,
         zerus_client_core::desktop::task_message::REFERENCE_HELP_MARKER,
         zerus_client_core::desktop::task_message::review::HELP_MARKER,
@@ -737,8 +737,10 @@ fn advertised(usage: Cow<'static, str>, platform: &str) -> Cow<'static, str> {
         .lines()
         .filter(|line| {
             let marker = line.trim();
-            !markers.contains(&marker)
-                && (platform == "macos" || marker != "desktop-claude-outbox-status-v1")
+            !worktree.contains(&marker)
+                && (platform == "macos"
+                    || (!originals.contains(&marker)
+                        && marker != "desktop-claude-outbox-status-v1"))
         })
         .map(|line| format!("{line}\n"))
         .collect::<String>()
@@ -5770,7 +5772,7 @@ mod tests {
     }
 
     #[test]
-    fn only_linux_advertises_the_creation_worktree_and_task_message_executors() {
+    fn mac_and_linux_advertise_originals_and_linux_advertises_worktree() {
         let marker = zerus_client_core::desktop::creation_worktree::HELP_MARKER;
         let message = zerus_client_core::desktop::task_message::HELP_MARKER;
         let references = zerus_client_core::desktop::task_message::REFERENCE_HELP_MARKER;
@@ -5795,16 +5797,10 @@ mod tests {
             assert!(usage.lines().any(|line| line.trim() == "delivery-receipt-v1"));
         }
         assert!(!mac.lines().any(|line| line.trim() == marker));
-        assert!(!mac.lines().any(|line| line.trim() == message));
-        assert!(!mac.lines().any(|line| line.trim() == references));
-        assert!(!mac.lines().any(|line| line.trim() == review));
-        assert!(!mac.lines().any(|line| line.trim() == send));
-        assert!(!mac.lines().any(|line| line.trim() == route));
-        assert!(!mac.lines().any(|line| line.trim() == answer));
-        assert!(!mac.lines().any(|line| line.trim() == phase));
-        assert!(!mac.lines().any(|line| line.trim() == compact));
-        assert!(!mac.lines().any(|line| line.trim() == resume));
-        assert!(!mac.lines().any(|line| line.trim() == observe));
+        for original in [message, references, review, send, route, answer, phase, compact, resume, observe] {
+            assert!(mac.lines().any(|line| line.trim() == original));
+            assert!(!windows.lines().any(|line| line.trim() == original));
+        }
         assert!(mac.lines().any(|line| line.trim() == clone), "clone stays POSIX");
         assert_eq!(
             mac,
@@ -5813,55 +5809,8 @@ mod tests {
                     "       Desktop creation worktree ABI: desktop-creation-worktree-v1\n       Desktop creation worktree receipt control: future-fence-v1\n",
                     ""
                 )
-                .replace(
-                    "       Desktop task message ABI: desktop-task-message-v1\n",
-                    ""
-                )
-                .replace(
-                    "       Desktop task message references: desktop-task-message-reference-v1\n",
-                    ""
-                )
-                .replace(
-                    "       Desktop task message input review: desktop-task-message-input-review-v1\n",
-                    ""
-                )
-                .replace(
-                    "       Desktop deferred send ABI: desktop-deferred-send-v1\n",
-                    ""
-                )
-                .replace(
-                    "       Desktop question route: route-questions-v1\n",
-                    ""
-                )
-                .replace(
-                    "       Desktop deferred answer ABI: desktop-deferred-answer-v1\n",
-                    ""
-                )
-                .replace(
-                    "       Desktop deferred answer update phase: desktop-deferred-answer-update-phase-v1\n",
-                    ""
-                )
-                .replace(
-                    "       Desktop deferred compact to send ABI: desktop-deferred-compact-to-send-v1\n",
-                    ""
-                )
-                .replace(
-                    "       Desktop deferred session resume ABI: desktop-deferred-session-resume-v1\n",
-                    ""
-                )
-                .replace(
-                    "       Desktop deferred session resume Codex readiness: desktop-deferred-session-resume-codex-v1\n",
-                    ""
-                )
         );
-        for marker in [
-            marker, message, references, review, send, answer, phase, compact, resume, observe,
-        ] {
-            assert_eq!(
-                help_text().lines().any(|line| line.trim() == marker),
-                cfg!(target_os = "linux")
-            );
-        }
+        assert_eq!(help_text().lines().any(|line| line.trim() == marker), cfg!(target_os = "linux"));
         assert_eq!(
             help_text().lines().any(|line| line.trim() == check_delivery),
             cfg!(any(target_os = "linux", target_os = "macos"))

@@ -16,6 +16,7 @@ use super::{consent::Consent, ledger};
 use crate::desktop::creation_clone::lease::{Lease, Machine};
 use crate::desktop::custody::Observation;
 use crate::desktop::not_admitted;
+use crate::desktop::original_child::Pin;
 use crate::{
     config::Config,
     desktop::{
@@ -34,8 +35,6 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-#[cfg(target_os = "linux")]
-use zerus_client_core::image::linux::Pin;
 use zerus_client_core::{
     desktop::deferred_answer::{self as wire, Phase, Read, Scope},
     run::custody::InheritedLock,
@@ -45,7 +44,7 @@ use zerus_desktop_ledger::operations::{
     Ticket,
 };
 
-/// The refusal of every macOS original until a qualified child seam exists.
+/// The service could not select its own native image.
 pub(super) const MAC_UNAVAILABLE: &str = "deferred_answer_native_image_unavailable";
 /// The conservative refusal: the request may have been admitted.
 const UNAVAILABLE: &str = "deferred_answer_unavailable";
@@ -156,15 +155,12 @@ pub(in crate::desktop) struct Runtime {
     stopping: bool,
     failed: bool,
     charges: Option<u64>,
-    /// macOS refuses every original (see [`MAC_UNAVAILABLE`]).
+    /// Fail closed when the Mac service image is unavailable.
     mac_fence: bool,
     /// This epoch's sealed negatives: they outlive this runtime
     /// ([`crate::desktop::not_admitted`], zerus-tlb9q).
     fences: Arc<crate::desktop::not_admitted::Fences>,
-    /// This service's own running image, pinned once from the kernel's
-    /// `/proc/self/exe`. Each child executes that pinned image; without it (a
-    /// test image, or an image already gone) no child starts.
-    #[cfg(target_os = "linux")]
+    /// Native identity of the running service, checked again for each child.
     image: Option<Arc<Pin>>,
     /// The receipt read's deadline after the drain ([`READ_WAIT`]).
     read_wait: Duration,
@@ -185,6 +181,7 @@ impl Runtime {
         fences: Arc<crate::desktop::not_admitted::Fences>,
     ) -> Result<Self> {
         let location = Location::new(config)?;
+        let image = crate::desktop::original_child::service_image();
         Ok(Self {
             #[cfg(test)]
             executor: None,
@@ -204,13 +201,9 @@ impl Runtime {
             stopping: false,
             failed: false,
             charges: None,
-            mac_fence: cfg!(target_os = "macos"),
+            mac_fence: cfg!(target_os = "macos") && image.is_none(),
             fences,
-            #[cfg(target_os = "linux")]
-            image: crate::self_exec::ensure()
-                .and_then(|()| Pin::open(std::path::Path::new("/proc/self/exe")))
-                .ok()
-                .map(Arc::new),
+            image,
             read_wait: READ_WAIT,
             observation_wait: OBSERVATION_WAIT,
             #[cfg(test)]
@@ -305,8 +298,6 @@ impl Runtime {
         if ours && self.fences.deferred_answer.sealed(&id) {
             return self.refusal(id, wire::NOT_ADMITTED);
         }
-        // No qualified seam yet attests the code a macOS child runs before it
-        // receives private input: refuse before any row or child.
         if self.mac_fence {
             return self.refusal(id, MAC_UNAVAILABLE);
         }
@@ -517,7 +508,6 @@ impl Runtime {
                     let observer = self.observer.clone();
                     #[cfg(test)]
                     let hook = self.spawn_hook.clone();
-                    #[cfg(target_os = "linux")]
                     let image = self.image.clone();
                     let wait = self.observation_wait;
                     let spawned =
@@ -537,7 +527,6 @@ impl Runtime {
                                         wait,
                                         &lock,
                                         &guard,
-                                        #[cfg(target_os = "linux")]
                                         image,
                                         #[cfg(test)]
                                         executor,
@@ -997,7 +986,7 @@ fn answer(
     wait: Duration,
     lock: &Arc<InheritedLock>,
     resources: &Arc<dyn Send + Sync>,
-    #[cfg(target_os = "linux")] image: Option<Arc<Pin>>,
+    image: Option<Arc<Pin>>,
     #[cfg(test)] executor: Option<Executor>,
     #[cfg(test)] observer: Option<Observer>,
     #[cfg(test)] hook: Option<Hook>,
@@ -1030,7 +1019,6 @@ fn answer(
     }
     #[cfg(test)]
     let _ = observer;
-    #[cfg(target_os = "linux")]
     if let Some(image) = image {
         let current = observed(
             &consent.original,
@@ -1070,8 +1058,7 @@ fn answer(
             },
         );
     }
-    // No pinned image (a unit-test image, or one already gone), and macOS,
-    // whose admission refuses first: nothing starts.
+    // A missing image cannot start a child.
     let _ = (args, input, lock, resources, roots, deadline, wait);
     #[cfg(test)]
     let _ = hook;

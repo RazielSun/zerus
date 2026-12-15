@@ -2,12 +2,6 @@
 //! `hgs compact-context` and `hgs send` children and their actual custody
 //! (zerus-5wmh.66.4.8, slice 3, its third kind). Its records stay separate
 //! from every other leaf.
-//!
-//! This slice runs the compaction only: after its drain the send is recorded
-//! as never started (its child was never reserved), and the operation
-//! drains. The wait for the compaction to complete and the send follow in
-//! the next slice; until then no help marker is advertised, so no client
-//! offers the kind.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod child;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -24,9 +18,8 @@ pub(crate) use child::adopt_custody;
 pub(super) use recovery::{Owned, Recovery};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod slot;
-// Checked last before each child: by the Linux runner, and by the test
-// executor that stands in for it.
-#[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
+// Checked in the spawn turn for every original child.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod target;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) use runtime::Runtime;

@@ -94,7 +94,7 @@ function StatusBar(props: { mode: () => BridgeMode | "starting" }) {
       <Show when={props.mode() === "replay"}>
         <span class="chip-accent" title={tr("Synthetic data from the replay fixture; no hgs is running")}>{tr("Replay")}</span>
       </Show>
-      <Show when={!updates().quiet && updates().available}>
+      <Show when={!updates().quiet && updates().available && !updates().restart_required}>
         <button type="button" class="chip-accent status-update" title={tr("Zerus %1 is available. Open Updates.", updates().version)}
           aria-label={tr("Zerus %1 is available. Open Updates.", updates().version)} onClick={openUpdates}>{tr("New version")}</button>
       </Show>

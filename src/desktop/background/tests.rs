@@ -138,7 +138,7 @@ impl Fixture {
                 owner.clone(),
             )
             .unwrap(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             route: crate::desktop::question_route::Runtime::new(&config, &epoch),
             state: config.state.clone(),
         };

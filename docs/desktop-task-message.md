@@ -19,15 +19,14 @@ The closed `TaskMessage` frontend request and its wire types live in
 `client/core/src/desktop/task_message.rs`. As for the creation kinds, native
 Service mode and the exact configuration authenticate it, both in the
 service and in the GUI's responder before it answers for the request. Generic
-`into_request` refuses it, and it has its own ordering lane. On Linux the
+`into_request` refuses it, and it has its own ordering lane. On Linux and macOS the
 service advertises `Desktop task message ABI: desktop-task-message-v1`, and
 the admitted desktop actor executes it (below). The leaf admits only queue and
 note originals and verifies only their queued or note canonical metadata; send,
 reopen and native delivery or consumption stay unavailable.
 
-macOS advertises nothing and answers `task_message_native_image_unavailable`
-before any preparation, row or child: no qualified seam yet attests the code a
-macOS child runs before it receives the private input. Windows answers
+The Mac service refuses admission when its own executable is unavailable.
+Windows answers
 `task_message_unsupported` and advertises nothing.
 
 The task editor sends a new queue or note through the service in
@@ -68,6 +67,9 @@ result are its own.
   after it never runs or receives the input. The pinned image is one sealed
   in-memory snapshot of at most 256 MiB: a larger image, such as a debug
   build, is refused, and without a pinned image nothing starts.
+  On macOS the [original child check](desktop-operations.md) binds the
+  running service and the actual waiting child by CDHash and audit token
+  before releasing the arguments and private input.
 - **Custody.** The child inherits the effect's close-only custody lock, and its
   `main` first marks that descriptor close-on-exec
   (`HGS_TASK_MESSAGE_CUSTODY_FD`, then removed). The lock lives exactly as long
@@ -126,8 +128,7 @@ reference, the user-visible outcome stays:
 
 The service prepares a `reference-v1` original from staged copies of its
 attachments (zerus-5wmh.66.4.4.2). It advertises `Desktop task message
-references: desktop-task-message-reference-v1` on Linux only; macOS refuses
-the form like every original.
+references: desktop-task-message-reference-v1` on Linux and macOS.
 
 - **Staging.** The service holds two private directories under its own
   desktop state root from startup: `task-message-staging` and
@@ -252,7 +253,7 @@ the form like every original.
   failed folder sync, a lost worker) is unknown. Nothing is retried. A release
   never changes an execution outcome, a receipt or whether the request may be
   sent again, and a request ID with any input record never reserves or admits
-  again. macOS answers with its fence; Windows has no inputs.
+  again. Windows has no inputs.
 - **Records.** `desktop_task_message_inputs` and its budget, added at Store
   schema 27 by merge order, keep one record per input. Status
   (`operation_queue.kinds.task_message.inputs`) reports the charged records
@@ -260,7 +261,7 @@ the form like every original.
   the open-state index) and `full` (no further input fits: 64 records or
   64 MiB). The review marker is
   `Desktop task message input review: desktop-task-message-input-review-v1`,
-  advertised only on Linux.
+  advertised on Linux and macOS.
 
 ## Client
 
@@ -271,8 +272,8 @@ then only reads its result. The task editor is its only caller.
   mode, and only a new `queue` or `note` from an explicit Submit go to the
   service; there is no fallback mixing. `send` and `reopen`, description
   edits, the recovery of an unmarked record and everything outside that mode
-  keep the direct path. A macOS service refuses the kind and does not
-  advertise it, so its completed probe takes the direct path.
+  keep the direct path. A completed probe of an older service without the
+  capability also keeps the direct path.
 
 - **Consent.** Only the outbox record reserved by the same explicit Submit is
   sent, and only once. A record from before is never sent again.
