@@ -3738,7 +3738,6 @@
   "Use the team integration branch for accepted results.": "Сливать принятые результаты в интеграционную ветку команды.",
   "Use up to 1,000 characters and 4,000 bytes.": "До 1 000 символов и 4 000 байт.",
   "Use whole seconds from 1 to 3600.": "Укажите целое число секунд от 1 до 3600.",
-  "Use your default app to play videos over 64 MiB.": "Откройте видео размером больше 64 МиБ в приложении по умолчанию.",
   "Used by %n sessions": [
     "Использует %n сессия",
     "Используют %n сессии",

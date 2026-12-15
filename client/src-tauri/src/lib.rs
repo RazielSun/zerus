@@ -661,6 +661,12 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
     let builder = builder.activate_ignoring_other_apps(!menu_bar);
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     let builder = builder.manage(instance::InstanceState(std::sync::Mutex::new(listening)));
+    #[cfg(all(feature = "live", target_os = "linux"))]
+    let (context, builder) = {
+        let mut context = context;
+        let videos = session_files::video::Server::configure(context.config_mut());
+        (context, builder.manage(videos))
+    };
     // A page that loads (again) takes what the menu bar sent once it asks,
     // with the number it learns when it has loaded.
     #[cfg(feature = "live")]
@@ -670,7 +676,11 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
             return;
         }
         match payload.event() {
-            tauri::webview::PageLoadEvent::Started => desk::page_loading(webview.app_handle()),
+            tauri::webview::PageLoadEvent::Started => {
+                #[cfg(target_os = "linux")]
+                webview.state::<session_files::video::Server>().clear();
+                desk::page_loading(webview.app_handle());
+            }
             tauri::webview::PageLoadEvent::Finished => desk::page_loaded(webview),
         }
     });
@@ -712,6 +722,8 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
             #[cfg(feature = "live")]
             if window.label() == MAIN_WINDOW && matches!(event, tauri::WindowEvent::Destroyed) {
                 use tauri::Manager;
+                #[cfg(target_os = "linux")]
+                window.state::<session_files::video::Server>().clear();
                 if let Some(delays) = window.try_state::<action_delay::Delays>() {
                     delays.cancel_all(false);
                 }
@@ -2086,6 +2098,10 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         session_files::session_file_close,
         session_files::media::session_media,
         session_files::media::session_media_external,
+        #[cfg(target_os = "linux")]
+        session_files::video::session_video_open,
+        #[cfg(target_os = "linux")]
+        session_files::video::session_video_control,
         composer::saved::saved_drafts,
         composer::saved::saved_draft,
         composer::saved::draft_conflicts,

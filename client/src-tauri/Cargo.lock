@@ -5999,6 +5999,7 @@ dependencies = [
  "dunce",
  "embed-resource",
  "gtk",
+ "httparse",
  "libc",
  "objc2",
  "objc2-app-kit",

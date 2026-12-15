@@ -28,7 +28,7 @@ use zerus_client_core::attachments;
 
 use super::{lock, Composers, Spawn};
 
-const APP_ORIGIN: &str = if cfg!(windows) {
+pub(crate) const APP_ORIGIN: &str = if cfg!(windows) {
     "http://tauri.localhost"
 } else {
     "tauri://localhost"
@@ -254,7 +254,7 @@ fn decode(path: &str) -> Option<String> {
 
 /// What a request's `Range` asks of a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Wanted {
+pub(crate) enum Wanted {
     /// No range, an `If-Range`, or a unit other than bytes (RFC 9110 §14.2).
     Whole,
     /// Bytes `start..=end`, the end clamped to the last byte.
@@ -281,7 +281,7 @@ fn wanted(headers: &tauri::http::HeaderMap, len: usize) -> Wanted {
 /// One `Range` field: a unit other than `bytes` is ignored (RFC 9110
 /// §14.2); a field without a unit token is unsatisfiable, and so is a
 /// bytes range `byte_range` refuses.
-fn range(spec: &str, len: usize) -> Wanted {
+pub(crate) fn range(spec: &str, len: usize) -> Wanted {
     let Some((unit, set)) = spec.trim().split_once('=') else {
         return Wanted::Unsatisfiable;
     };
@@ -433,7 +433,7 @@ pub(super) fn waiting_file(composers: &Composers, rest: &str) -> Option<Arc<[u8]
 }
 
 /// The bytes a type is sniffed from.
-const HEAD_BYTES: usize = 64 * 1024;
+pub(crate) const HEAD_BYTES: usize = 64 * 1024;
 
 /// A cached copy, opened once, and its size, taken from the open handle: a
 /// regular file of at most 10 MiB.

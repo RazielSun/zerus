@@ -16,6 +16,8 @@ use zerus_client_core::{file_download, session_file_reference, terminal_launch, 
 mod downloads;
 use downloads::{Answer, Downloads};
 pub mod media;
+#[cfg(target_os = "linux")]
+pub mod video;
 mod ssh;
 
 #[derive(Clone, Debug, Default, Serialize)]

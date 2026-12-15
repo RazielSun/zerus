@@ -74,6 +74,9 @@ socket2 = "0.6"
 
 # Linux: the refresh rate of the window's monitor (display.rs); the same gtk as tauri's.
 [target.'cfg(target_os = "linux")'.dependencies]
+# WebKitGTK video requests on the app's private loopback port.
+httparse = "1"
+tokio = { version = "1", default-features = false, features = ["net"] }
 # Replay builds also use the shared Unix spawn/endpoint gate for single-instance activation.
 zerus-client-core = { path = "../core" }
 gtk = "0.18"
