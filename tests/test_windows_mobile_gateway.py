@@ -6,6 +6,7 @@ Run outside a job that forbids breakaway, like the other Windows host tests.
 The relay here is a protocol fixture; production relay contracts run separately.
 """
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+import base64
 import ctypes
 import json
 import os
@@ -355,9 +356,30 @@ commonName=optional
                 any(row["name"] == name for row in snapshot["sessions"]) for snapshot in self.snapshots))
         caps = self.snapshots[-1]["mobile_capabilities"]
         self.assertIn("terminal_snapshot", caps["operations"])
-        for operation in ("voice_submit", "speech_submit", "worktree_create", "file_read", "launch"):
+        for operation in ("file_read", "attachment_read"):
+            self.assertIn(operation, caps["operations"])
+        for operation in ("voice_submit", "speech_submit"):
             self.assertNotIn(operation, caps["operations"])
+        folders = "Mobile Windows folders ABI: drive-folders-v1" in self.hgs("--help").stdout
+        for operation in ("worktree_create", "launch", "dirs", "directory_create", "git_status"):
+            self.assertEqual(operation in caps["operations"], folders, operation)
         identity = {"expected_run_id": detail["run_id"], "expected_conversation_id": detail["conversation_id"]}
+        with self.diagnostics.phase("document-read"):
+            document = self.project / "gateway report.txt"
+            document.write_bytes(b"fixture")
+            wire_path = "/" + document.as_posix()
+            for path, expected in [(wire_path, "completed"), (wire_path + ":stream", "failed")]:
+                read_id = str(uuid.uuid4())
+                payload = {**identity, "request_id": read_id, "path": path, "offset": 0, "length": 7}
+                _, result = self.submit("file_read", name, payload, {
+                    "request_id": read_id, "operation": "file_read", "session": name, "payload": payload})
+                self.assertEqual(result["state"], expected, result)
+                if expected == "completed":
+                    self.assertEqual(result["result"]["requested_path"], path)
+                    self.assertEqual(result["result"]["path"], path)
+                    self.assertEqual(base64.b64decode(result["result"]["data_base64"]), b"fixture")
+                else:
+                    self.assertIsNone(result["result"])
         request_id = str(uuid.uuid4())
         with self.diagnostics.phase("terminal-snapshot"):
             request, receipt = self.submit("terminal_snapshot", name, {**identity, "request_id": request_id},

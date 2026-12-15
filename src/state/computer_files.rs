@@ -81,8 +81,7 @@ fn resolve(record: &Value, input: &Value) -> Result<PathBuf> {
         return Ok(path);
     }
     if let Some(relative) = text.strip_prefix("~/") {
-        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-            .map(PathBuf::from)
+        let home = crate::platform::home_dir()
             .filter(|p| p.is_absolute())
             .ok_or("The computer's home directory is unavailable")?;
         return Ok(home.join(relative));
@@ -101,7 +100,7 @@ fn resolve(record: &Value, input: &Value) -> Result<PathBuf> {
 }
 fn snapshot(path: &Path, expected: &str) -> Result<Value> {
     #[cfg(windows)]
-    let _parent = {
+    let pinned_parent = {
         let local = path.to_str().ok_or("Invalid Windows path")?;
         windows_file_path(local)?;
         if !matches!(local.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic())
@@ -128,7 +127,13 @@ fn snapshot(path: &Path, expected: &str) -> Result<Value> {
         _ => "The computer could not resolve this file".to_owned(),
     })?;
     #[cfg(windows)]
-    let resolved = path.to_path_buf();
+    let resolved = {
+        // Resolve relative components through the pinned parent. Canonicalizing
+        // the final name could follow a replacement link before no_follow.
+        let parent = crate::platform::canonical(&pinned_parent.path)
+            .map_err(|_| "The computer could not resolve the parent folder")?;
+        parent.join(path.file_name().ok_or("Missing filename")?)
+    };
     let mut handle = crate::platform::no_follow(OpenOptions::new().read(true))
         .open(&resolved)
         .map_err(|_| "The computer could not open this file")?;
@@ -257,11 +262,6 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     let record = binding(&args[0], &input)?;
     let path = resolve(&record, &input)?;
     let mut result = snapshot(&path, expected)?;
-    #[cfg(windows)]
-    {
-        // Keep the existing slash-rooted mobile range and digest contract.
-        result["path"] = json!(format!("/{}", string(&result, "path").replace('\\', "/")));
-    }
     let current = binding(&args[0], &input)?;
     if resolve(&current, &input)? != path {
         return Err("The conversation's folder changed. Reopen this file".into());
@@ -328,6 +328,19 @@ mod tests {
         );
         assert!(resolve(&r, &json!({"path":"report.xlsx","agent_id":"child"})).is_err());
         assert!(resolve(&r, &json!({"path":"bad\nfile"})).is_err());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn native_windows_reads_return_the_resolved_drive_path() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("child");
+        fs::create_dir(&folder).unwrap();
+        let file = root.path().join("report.txt");
+        fs::write(&file, b"fixture").unwrap();
+        let record = json!({"cwd":folder});
+        let path = resolve(&record, &json!({"path":"../report.txt"})).unwrap();
+        assert_eq!(snapshot(&path, "").unwrap()["path"], json!(crate::platform::canonical(&file).unwrap()));
+        assert!(resolve(&record, &json!({"path":"../report.txt:stream"})).is_err());
     }
     #[cfg(unix)]
     #[test]

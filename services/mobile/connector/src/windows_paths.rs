@@ -67,6 +67,21 @@ fn wire(value: &mut Value) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Native file-read keeps its Windows spelling. Only the mobile receipt
+/// uses slash-rooted paths. Do not change the original requested_path.
+pub(crate) fn document_path(result: &mut Value) -> Result<(), Failure> {
+    let path = result.get_mut("path").ok_or_else(invalid)?;
+    let raw = path.as_str().ok_or_else(invalid)?;
+    let drive = raw.strip_prefix('/').unwrap_or(raw);
+    if !matches!(drive.as_bytes(), [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic())
+        || !drive[3..].split(['\\', '/']).all(component)
+    {
+        return Err(invalid());
+    }
+    *path = json!(format!("/{}", drive.replace('\\', "/")));
+    Ok(())
+}
+
 fn project(result: &mut Value) -> Result<(), Failure> {
     if result.get("parent").and_then(Value::as_str) == Some("/") {
         result["parent"] = result["path"].clone();
