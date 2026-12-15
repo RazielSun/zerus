@@ -92,7 +92,8 @@ class Report(unittest.TestCase):
         body = yaml.load((ROOT / '.github/workflows/quick-cache-warm.yml').read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(body['concurrency'], {'group': 'quick-warm-main', 'cancel-in-progress': 'false'})
         warm = body['jobs']['warm']
-        self.assertNotIn('DEV_UPDATES_ENABLED', warm['if'])
+        self.assertNotIn('DEV_DESKTOP_UPDATES_ENABLED', warm['if'])
+        self.assertNotIn('DEV_ANDROID_UPDATES_ENABLED', warm['if'])
         self.assertEqual(body['on'], {'push': {'branches': ['main']}})
         steps = warm['steps']
         probe, = [s for s in steps if s.get('id') == 'probe']

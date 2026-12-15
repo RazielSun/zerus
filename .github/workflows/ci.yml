@@ -88,17 +88,17 @@ permissions:
 cache-mode: read
 
 concurrency:
-  group: ${{ (github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.private == false && vars.DEV_UPDATES_ENABLED == 'true') && format('ci-dev-run-{0}', github.run_id) || format('ci-{0}-{1}', github.workflow, inputs.ref || github.ref) }}
+  group: ${{ (github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.private == false && (vars.DEV_DESKTOP_UPDATES_ENABLED == 'true' || vars.DEV_ANDROID_UPDATES_ENABLED == 'true')) && format('ci-dev-run-{0}', github.run_id) || format('ci-{0}-{1}', github.workflow, inputs.ref || github.ref) }}
   # Dev main uses independent build and signing/sealing job locks.
-  # Only the fast push checks are replaceable while Dev delivery is paused.
-  cancel-in-progress: ${{ !(github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.private == false && vars.DEV_UPDATES_ENABLED == 'true') }}
+  # Fast push checks are replaceable only when both Dev channels are paused.
+  cancel-in-progress: ${{ !(github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.private == false && (vars.DEV_DESKTOP_UPDATES_ENABLED == 'true' || vars.DEV_ANDROID_UPDATES_ENABLED == 'true')) }}
 
 jobs:
   automatic:
     name: Trusted main checks
     if: >-
       github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && (!inputs.ref || inputs.ref == github.sha) &&
-      !(github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.private == false && vars.DEV_UPDATES_ENABLED == 'true')
+      !(github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.private == false && vars.DEV_DESKTOP_UPDATES_ENABLED == 'true')
     cache-mode: write
     uses: ./.github/workflows/checks.yml
     with:
@@ -141,7 +141,7 @@ jobs:
   qualification:
     name: Credential-free Dev builds
     if: >-
-      !cancelled() && github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.private == false && vars.DEV_UPDATES_ENABLED == 'true' &&
+      !cancelled() && github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.private == false && vars.DEV_DESKTOP_UPDATES_ENABLED == 'true' &&
       (!inputs.ref || inputs.ref == github.sha)
     cache-mode: write
     concurrency:
@@ -224,10 +224,13 @@ jobs:
           PY
   dev-tail:
     name: CI Dev signing and sealing
-    needs: [gate, qualification]
+    # Android alone uses the fast main checks. Desktop requires its package gate.
+    needs: [gate, qualification, automatic]
     if: >-
-      !cancelled() && needs.gate.result == 'success' && needs.qualification.result == 'success' &&
-      github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.private == false && vars.DEV_UPDATES_ENABLED == 'true'
+      !cancelled() && needs.gate.result == 'success' &&
+      ((vars.DEV_DESKTOP_UPDATES_ENABLED == 'true' && needs.qualification.result == 'success') ||
+       (vars.DEV_DESKTOP_UPDATES_ENABLED != 'true' && vars.DEV_ANDROID_UPDATES_ENABLED == 'true' && needs.automatic.result == 'success')) &&
+      github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.repository.private == false
     permissions:
       contents: write
     cache-mode: none

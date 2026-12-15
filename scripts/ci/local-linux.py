@@ -521,7 +521,7 @@ class Runner:
                 "${{ inputs.arch_check_in_source && needs.source.outputs.commit || '' }}": "",
                 "${{ inputs.arch_check_in_source && github.sha || '' }}": "",
                 "${{ inputs.save_caches && steps.build.outcome == 'success' }}": "false",
-                "${{ github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.DEV_UPDATES_ENABLED == 'true' && github.run_number || '' }}": "",
+                "${{ github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.DEV_DESKTOP_UPDATES_ENABLED == 'true' && github.run_number || '' }}": "",
             }
             for key, value in variables.items():
                 if str(value) in replacements:
