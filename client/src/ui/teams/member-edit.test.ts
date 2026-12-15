@@ -25,3 +25,11 @@ it("keeps only choices the native launch path supports", () => {
   expect(supportedChoice({ ...choice, agent: "kimi" })).toEqual({ ...choice, agent: "kimi", effort: "" });
   expect(supportedChoice({ ...choice, agent: "codex" })).toEqual({ ...choice, agent: "codex" });
 });
+
+it("offers Cursor's native account and keeps effort unavailable", () => {
+  const p = { id: "native-cursor", label: "Cursor", host: "", provider: "cursor", signed_in: true, installed: true } as Profile;
+  const view = { ...emptyAccounts(), accounts: [{ members: [p] }] } as ReturnType<typeof emptyAccounts>;
+  expect(memberAccounts(view, "cursor")).toEqual([{ id: "native-cursor", label: "Cursor", signedIn: true }]);
+  expect(memberAccounts(view, "claude")).toEqual([]);
+  expect(supportedChoice({ agent: "cursor", model: "reported-model", effort: "high", account: { mode: "named", account: "native-cursor" } }).effort).toBe("");
+});

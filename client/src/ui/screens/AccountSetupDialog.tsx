@@ -35,7 +35,7 @@ export default function AccountSetupDialog(props: {
   const machine = () => view.hosts.find((h) => h.key === host());
   const info = (p = provider()) => machine()?.agent_setup?.[p];
   const preview = (p: string) => ["qwen", "agy", "hermes"].includes(p);
-  const nativeOnly = (p = provider()) => ["opencode", "agy", "hermes"].includes(p);
+  const nativeOnly = (p = provider()) => ["opencode", "agy", "hermes", "cursor"].includes(p);
   const listed = (p = provider()) => machine()?.listed.includes("native-" + p);
   // An old Antigravity ACP profile cannot prove terminal support.
   const providers = () => machine()?.providers.filter((p) => p !== "agy" || !!info(p)) ?? [];

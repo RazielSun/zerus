@@ -258,7 +258,7 @@ function Detail(props: { a: Account }) {
     });
   };
   const shown = () => visibleMembers(props.a, m().key);
-  const nativeConfig = () => props.a.provider === "opencode" || props.a.provider === "hermes";
+  const nativeConfig = () => props.a.provider === "opencode" || props.a.provider === "hermes" || props.a.provider === "cursor";
   // zerus-f0uz8: one permission mode for the account unless it keeps one per computer.
   const perComputer = () => !!props.a.permissions_per_computer;
   const defaultable = () => props.a.provider !== "dsh" && props.a.provider !== "agy" && !nativeConfig();

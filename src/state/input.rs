@@ -287,7 +287,7 @@ impl SendMode {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum InputAdmission {
+pub(super) enum InputAdmission {
     Working,
     Ready,
     Fork,
@@ -763,7 +763,7 @@ impl ProcessCheck {
     }
 }
 
-fn checked_input(
+pub(super) fn checked_input(
     name: &str,
     run_id: &str,
     conversation_id: &str,
@@ -1806,6 +1806,7 @@ fn composer_empty_for_model(agent: &str, screen: &str, cursor_x: usize, cursor_y
 }
 
 pub(super) fn checked_terminal(record: &Value, empty: bool) -> Result<()> {
+    if record["agent"] == "cursor" { return cursor::ready(record, empty); }
     terminal_check(record, empty, false)
 }
 
@@ -3135,6 +3136,22 @@ fn submit_core(
         Existing::Absent => {}
         Existing::Submitted(receipt) => return Ok(receipt),
         Existing::Unknown(error) => return Err(unknown(error)),
+    }
+    if read_selected_metadata(name).is_ok_and(|r| r["agent"] == "cursor") {
+        drop(guard.take());
+        let mut admission = || {
+            check_namespace_request(name, &request, &mut process)?;
+            let record = checked_record_gate(name, &request, &mut process, mode)
+                .map_err(|gate| gate.reason())?;
+            match origin {
+                Origin::Recovery(id) => recovery::check_submission(&record, id)?,
+                Origin::KeepWarm(id) => keep_warm::check_submission(&record, id)?,
+                _ => {}
+            }
+            if let Some(admit) = admit { admit()?; }
+            Ok(())
+        };
+        return cursor::send(name, input, &mut admission).map_err(unknown);
     }
     // From here no possible-input receipt existed for this ID. A refusal before any settings
     // key and before the receipt marker witnesses that nothing was offered;

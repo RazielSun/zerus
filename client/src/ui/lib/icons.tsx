@@ -14,6 +14,7 @@ const AGENT_GLYPHS: Record<AgentKind, string> = {
   codex: rotations(6, (d) => `<path transform="rotate(${d} 12 12)" d="M12 5C20 2 23 12 16 15L10 12L10 7"/>`),
   claude: rotations(8, (d) => `<path transform="rotate(${d} 12 12)" d="M12 15V21"/>`),
   kimi: `<path d="M6 4V20M6 12L18 4M6 12L18 20"/>`,
+  cursor: `<path d="M5 3L20 12L13 14L10 21Z"/>`,
   qwen: `<circle cx="11" cy="11" r="7"/><path d="M16 16L21 21"/>`,
   // Hermes Agent: a winged staff (an original glyph).
   hermes: `<path d="M12 3V21M12 7C9 4 5 5 3 7C6 7 8 8 12 10C16 8 18 7 21 7C19 5 15 4 12 7M9 14C11 13 13 13 15 14M9 18C11 17 13 17 15 18"/>`,
@@ -27,6 +28,7 @@ export const AGENT_LABEL: Record<AgentKind, string> = {
   claude: "Claude",
   codex: "Codex",
   kimi: "Kimi",
+  cursor: "Cursor",
   qwen: "Qwen Code",
   hermes: "Hermes Agent",
   deepseek: "DeepSeek",
