@@ -3202,8 +3202,10 @@ resolve against that session's folder. On Windows, references may also name a dr
 path (`C:\work\a.cpp:12`, `C:/work/a.cpp` or `file:///C:/work/a.cpp`); a share
 (`\\server\share\…`) never opens. The file dialog shows and copies a path on this
 Windows computer with backslashes (`C:\work\a.cpp`); remote machines keep their
-`/` separators. Local references can open the file or its parent folder; remote
-references identify the host and offer **Download…**, **Download and open** and
+`/` separators. For local references, **Open file** uses the default application.
+**Open folder** selects the file in its containing folder. If the file has
+moved or the file manager cannot select it, Zerus opens the folder when available.
+Remote references identify the host and offer **Download…**, **Download and open** and
 an SSH terminal. **Download…** asks where to save. **Download and open** saves
 automatically in the local Downloads folder under `Zerus Files`, then opens that
 copy. A completed, unchanged copy recorded for that exact machine and remote path

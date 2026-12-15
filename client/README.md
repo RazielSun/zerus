@@ -1204,9 +1204,12 @@ These rules follow `AttachmentViewer.h`, `MessageComposer.cpp` and
 
 ## File references
 
-Activity's existing File reference dialog keeps destinations behind a Rust
-id. Download… uses the native Save local copy dialog; Download and open uses
-Settings > Files' configured DownloadCache root. Automatic requests join by
+Activity's File reference dialog keeps destinations behind a Rust id.
+**Open folder** for a local file and **Show file** for a downloaded copy
+ask the system file manager to select the file. If selection fails, Zerus
+can still open its containing folder. **Download…** uses the native Save local
+copy dialog. **Download and open** uses the DownloadCache root configured
+in Settings > Files. Automatic requests join by
 (root, machine, remote path), with a requested refresh winning over an older
 cache lookup. The existing cache worker owns lookup, reserve, publication and
 trim; one timer repeats trim after the opening grace period plus five seconds.
@@ -1228,7 +1231,8 @@ python3 client/scripts/file-reference-smoke.py --app target/tauri/debug/zerus-cl
 
 This walk creates private D-Bus, Xvfb, HOME, XDG, temporary and tmux directories
 from a fresh environment, selects a fake hgs, and mocks open/show effects. It
-walks the real native save chooser, cached open/show, failure, Escape/focus and
+checks the exact file URIs sent to FileManager1 for local and downloaded files,
+and covers the native save chooser, cached opens, failure, Escape/focus and
 completion after close. Captures and logs remain in its printed scratch root.
 
 ## Questions and the native queue
