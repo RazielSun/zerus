@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State as TauriState};
 use zerus_client_core::attention::Notice;
 use zerus_client_core::settings::Settings;
@@ -13,11 +13,12 @@ use zerus_client_core::updates::{
     automatic_interval, comparison_message, dev_build_is_newer, download_url,
     homebrew_installation, installation_guide, installation_instructions_url, is_arch_linux,
     macos_bundle_installation, macos_installation, macos_update_available, packaged_bundle_release,
-    packaged_bundle_replaced, plain_stable_is_newer, portable_update_available, preferred_channel,
+    plain_stable_is_newer, portable_update_available, preferred_channel,
     running_platform, update_command, update_token, windows_build, Channel, Feed, Installation,
     InstallationGuide, CATALOG_LIMIT,
 };
 
+const BUNDLE_TIMER: Duration = Duration::from_secs(30);
 const TIMER: Duration = Duration::from_secs(15 * 60);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -75,6 +76,12 @@ pub struct UpdatesView {
     pub download_label: Option<zerus_client_core::text::Text>,
     pub details: InstallationGuide,
     pub restart_required: bool,
+    /// None outside a packaged Mac install. Empty until both executables
+    /// and the release metadata are present at the original location.
+    #[serde(default)]
+    pub disk_release: Option<String>,
+    #[serde(default)]
+    pub gui_source: String,
     #[serde(default)]
     pub login_item_deprioritized: bool,
     pub version: String,
@@ -94,6 +101,7 @@ struct UpdateState {
     last_success: i64,
     cached: bool,
     error: Option<zerus_client_core::text::Text>,
+    disk_release: Option<String>,
     restart_required: bool,
     login_item_deprioritized: bool,
     fresh_for_notification: bool,
@@ -117,6 +125,7 @@ impl Default for UpdateState {
             last_success: 0,
             cached: false,
             error: None,
+            disk_release: None,
             restart_required: false,
             login_item_deprioritized: false,
             fresh_for_notification: false,
@@ -154,6 +163,7 @@ struct Shared {
     build: Build,
     executable: PathBuf,
     started_release: String,
+    probe_queued: AtomicBool,
     generation: AtomicU64,
     sender: Sender<Request>,
     hooks: Hooks,
@@ -170,6 +180,7 @@ struct Shared {
 pub struct Updates(Arc<Shared>);
 
 enum Request {
+    Probe,
     Check(bool),
     Channel(Channel),
     Automatic(bool),
@@ -263,11 +274,34 @@ impl UpdatesView {
                 &build.app_version,
             ),
             restart_required: state.restart_required,
+            disk_release: state.disk_release.clone(),
+            gui_source: build.source_commit.clone(),
             login_item_deprioritized: state.login_item_deprioritized,
             version: state.feed.version.clone(),
             quiet: false,
         }
     }
+}
+
+fn ready_release(executable: &Path) -> String {
+    let release = zerus_client_core::updates::installed_app_release(executable);
+    if release.is_empty() {
+        return String::new();
+    }
+    for path in [executable.to_path_buf(), executable.with_file_name("hgs")] {
+        let Ok(meta) = path.symlink_metadata() else { return String::new() };
+        if !meta.is_file() || meta.len() == 0 {
+            return String::new();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.permissions().mode() & 0o111 == 0 {
+                return String::new();
+            }
+        }
+    }
+    release
 }
 
 impl Updates {
@@ -302,6 +336,7 @@ impl Updates {
                 build,
                 executable,
                 started_release,
+                probe_queued: AtomicBool::new(false),
                 generation: AtomicU64::new(0),
                 sender,
                 hooks,
@@ -323,6 +358,9 @@ impl Updates {
         }
         let state = lock(&self.0.state);
         let mut view = UpdatesView::from(&state, &self.0.build);
+        if !self.0.started_release.is_empty() {
+            view.installed = zerus_client_core::text::Text::verbatim(self.0.started_release.clone());
+        }
         view.quiet = quiet_prompts(self.0.dev_identity, &state.installation);
         view
     }
@@ -409,11 +447,22 @@ impl Updates {
         self.compare();
     }
 
+    pub(crate) fn probe_installation(&self) {
+        if !self.0.started_release.is_empty() && !self.0.probe_queued.swap(true, Ordering::AcqRel) {
+            self.send(Request::Probe);
+        }
+    }
+
     fn refresh_restart(&self) {
-        let replaced = packaged_bundle_replaced(&self.0.executable, &self.0.started_release);
+        if self.0.started_release.is_empty() {
+            return;
+        }
+        let release = ready_release(&self.0.executable);
+        let replaced = !release.is_empty() && release != self.0.started_release;
         let mut state = lock(&self.0.state);
-        if state.restart_required != replaced {
+        if state.disk_release.as_ref() != Some(&release) {
             state.restart_required = replaced;
+            state.disk_release = Some(release);
             drop(state);
             self.changed();
         }
@@ -820,6 +869,10 @@ impl Updates {
     }
 
     fn worker(&self, receiver: Receiver<Request>) {
+        self.worker_with_timer(receiver, BUNDLE_TIMER)
+    }
+
+    fn worker_with_timer(&self, receiver: Receiver<Request>, bundle_timer: Duration) {
         self.restore();
         self.detect();
         self.refresh_restart();
@@ -827,13 +880,29 @@ impl Updates {
         if self.0.service_mode {
             self.service_unavailable();
         }
+        // A busy projection queue must not postpone local bundle checks.
+        // Service mode never starts its own network polling timer.
+        let mut bundle = (!self.0.started_release.is_empty()).then(|| Instant::now() + bundle_timer);
+        let mut network = (!self.0.service_mode).then(|| Instant::now() + TIMER);
         loop {
-            let request = if self.0.service_mode {
-                receiver.recv().map_err(|_| RecvTimeoutError::Disconnected)
-            } else {
-                receiver.recv_timeout(TIMER)
+            let now = Instant::now();
+            if bundle.is_some_and(|at| at <= now) {
+                self.refresh_restart();
+                bundle = Some(Instant::now() + bundle_timer);
+            }
+            if network.is_some_and(|at| at <= now) {
+                self.check_automatic();
+                network = Some(Instant::now() + TIMER);
+            }
+            let request = match bundle.into_iter().chain(network).min() {
+                Some(at) => receiver.recv_timeout(at.saturating_duration_since(Instant::now())),
+                None => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match request {
+                Ok(Request::Probe) => {
+                    self.0.probe_queued.store(false, Ordering::Release);
+                    self.refresh_restart();
+                }
                 Ok(Request::Check(automatic)) => {
                     self.refresh_restart();
                     self.check(automatic);
@@ -856,10 +925,7 @@ impl Updates {
                     // installed preferences, after startup detection too.
                     let _ = done.send(());
                 }
-                Err(RecvTimeoutError::Timeout) => {
-                    self.refresh_restart();
-                    self.check_automatic();
-                }
+                Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         }
@@ -1200,6 +1266,7 @@ fn compare_package(feed: &Feed, installation: &Installation) -> Option<i32> {
 
 #[tauri::command]
 pub fn updates_view(updates: TauriState<'_, Updates>) -> UpdatesView {
+    updates.probe_installation();
     updates.view()
 }
 
@@ -1308,7 +1375,13 @@ fn restart_bundle(executable: &Path, ready: bool) -> Result<PathBuf, String> {
 #[cfg(target_os = "macos")]
 pub fn restart_app(app: &AppHandle) -> Result<(), String> {
     let updates = app.state::<Updates>();
-    let bundle = restart_bundle(&updates.0.executable, updates.view().restart_required)?;
+    let view = updates.view();
+    let bundle = restart_bundle(&updates.0.executable, view.restart_required)?;
+    let release = ready_release(&updates.0.executable);
+    if release.is_empty() || view.disk_release.as_ref() != Some(&release) {
+        updates.probe_installation();
+        return Err("The replacement changed or is incomplete. Check the installation again.".into());
+    }
     restart_helper(&bundle, std::process::id()).map_err(|error| error.to_string())?;
     crate::exit_flush::quit_with_flush(app, 0);
     Ok(())
@@ -1817,6 +1890,56 @@ mod tests {
             recovery:dto::RecoveryProjection::default(),
         }}})
     }
+    #[test]
+    #[cfg(unix)]
+    fn service_mode_follows_homebrew_replacement_without_network_or_manual_check() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let mut fixture = service_fixture(Arc::new(|_| panic!("unexpected network check")));
+        let shared = Arc::get_mut(&mut fixture.service.0).unwrap();
+        let root = shared.executable.parent().unwrap().join("Zerus.app");
+        let contents = root.join("Contents");
+        let bin = contents.join("MacOS");
+        fs::create_dir_all(&bin).unwrap();
+        let install = |name: &str| {
+            let path = bin.join(name);
+            fs::write(&path, "fixture").unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let version = |release: &str| {
+            fs::write(contents.join("Info.plist"), format!(r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.hgdev.hgs-tray</string><key>CFBundleExecutable</key><string>hgs-tray</string><key>CFBundleName</key><string>Zerus</string><key>CFBundleShortVersionString</key><string>0.47.0</string><key>ZerusReleaseVersion</key><string>{release}</string></dict></plist>"#)).unwrap();
+        };
+        install("hgs");
+        install("hgs-tray");
+        version("0.47.0");
+        shared.executable = bin.join("hgs-tray");
+        shared.started_release = "0.47.0".into();
+        let receiver = fixture.receiver.take().unwrap();
+        // Keep only the test's sender, so the worker exits on disconnect.
+        let (sender, rx) = mpsc::channel();
+        drop(receiver);
+        let service = fixture.service.clone();
+        let worker = std::thread::spawn(move || service.worker_with_timer(rx, Duration::from_millis(25)));
+        until(&fixture, |v| v.disk_release.as_deref() == Some("0.47.0"));
+        fs::remove_file(bin.join("hgs")).unwrap();
+        version("0.47.1-dev.15");
+        sender.send(Request::Probe).unwrap();
+        assert!(!until(&fixture, |v| v.disk_release.as_deref() == Some("")).restart_required);
+        install("hgs");
+        assert!(until(&fixture, |v| v.disk_release.as_deref() == Some("0.47.1-dev.15")).restart_required);
+        version("0.47.1-dev.16");
+        assert!(until(&fixture, |v| v.disk_release.as_deref() == Some("0.47.1-dev.16")).restart_required);
+        version("0.47.0");
+        assert!(!until(&fixture, |v| v.disk_release.as_deref() == Some("0.47.0")).restart_required);
+        drop(sender);
+        worker.join().unwrap();
+        let local = root.with_file_name("hgs-tray.app");
+        fs::rename(&root, &local).unwrap();
+        let executable = local.join("Contents/MacOS/hgs-tray");
+        assert_eq!(ready_release(&executable), "0.47.0");
+        assert!(macos_bundle_installation(&executable).kind.is_empty());
+        fs::remove_dir_all(local).unwrap();
+    }
+
     #[test]
     fn service_mode_never_auto_fetches_on_start_channel_or_enable() {
         let mut fixture =

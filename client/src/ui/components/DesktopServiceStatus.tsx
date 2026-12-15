@@ -17,7 +17,7 @@ export const servicePausedEmpty = () => (!!servicePaused(desktopService.state())
 
 const resume = () => void ownershipActions.rearm().catch(error => toast(tr("Background service"), String(error), "error", true));
 const resumeBlocked = () => ownershipActions.busy() || !!desktopService.state()?.notification_ownership?.running;
-function RepairServiceButton(props: { primary?: boolean }) {
+export function RepairServiceButton(props: { primary?: boolean }) {
   const repair = () => void serviceRepair.run().catch(() => {
     if (!desktopService.state()?.connected) toast(tr("Background service"),
       tr("Could not confirm service recovery. Check the service status or run zerus-setup in Terminal."), "error", true);

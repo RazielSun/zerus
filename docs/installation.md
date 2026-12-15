@@ -273,14 +273,14 @@ Apple signature and notarization. All install the same `Zerus.app`, so only one 
 Settings, agents and conversations are shared. Switch between Stable and Nightly with:
 
 ```sh
-brew uninstall --cask zerus && brew install --cask ufna/zerus/zerus@nightly
-brew uninstall --cask zerus@nightly && brew install --cask ufna/zerus/zerus
+brew fetch --cask ufna/zerus/zerus@nightly && brew uninstall --cask zerus && brew install --cask ufna/zerus/zerus@nightly
+brew fetch --cask ufna/zerus/zerus && brew uninstall --cask zerus@nightly && brew install --cask ufna/zerus/zerus
 ```
 
 For Dev, install `brew install --cask ufna/zerus/zerus@dev`. To switch from nightly:
 
 ```sh
-brew uninstall --cask zerus@nightly && brew install --cask ufna/zerus/zerus@dev
+brew fetch --cask ufna/zerus/zerus@dev && brew uninstall --cask zerus@nightly && brew install --cask ufna/zerus/zerus@dev
 ```
 
 Zerus checks its installed channel unless you choose another one in
@@ -318,7 +318,24 @@ launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.hgdev.hgs-tray.pli
 `brew upgrade --cask zerus` (or the installed nightly/dev cask) replaces the application but never
 quits it, unloads its LaunchAgents or stops tmux and native agents. When the
 installed bundle is another build than the running GUI, Zerus shows **Restart to
-finish update**; drafts are kept. Background workers finish their current round
+finish update**; drafts are kept. This local check runs on focus, when opening Updates and
+every 30 seconds, including when automatic release checks are disabled.
+Restart checks that the same replacement and both executables are still
+present before saving drafts and quitting. Wait for installation to finish
+if either executable is missing. If a channel switch fails after removing
+the old cask, reinstall it with the original fully qualified cask name.
+
+**Settings → Updates** shows the running application, installed Mac bundle,
+connected service CLI version and revision when available, and service status.
+A replacement CLI can take time to drain its current operations. Keep the
+window open while it reconnects. If the GUI and service still report different
+revisions, finish installing both from the same package or source checkout.
+For a source installation run `./install.sh` and `bash tray/install.sh` from
+that checkout with the same build settings. A GUI rollback retains the
+installed CLI. **Service settings** opens the existing status and recovery
+controls. A paused service stays paused until explicitly resumed.
+
+Background workers finish their current round
 and exit when an upgrade replaces their executable, and launchd starts the new
 version. A worker that `launchctl print "gui/$(id -u)/com.hgdev.hgs-swarm"` shows
 without a `pid` and with `last exit code = 78: EX_CONFIG` cannot be started: the

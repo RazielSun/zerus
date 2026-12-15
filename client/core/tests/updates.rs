@@ -368,7 +368,7 @@ fn installation_rules_match_qt() {
     );
     assert_eq!(
         update_command(&cask, Channel::Nightly),
-        "brew uninstall --cask zerus && brew install --cask ufna/zerus/zerus@nightly"
+        "brew fetch --cask ufna/zerus/zerus@nightly && brew uninstall --cask zerus && brew install --cask ufna/zerus/zerus@nightly"
     );
     let nightly = parse_feed(
         &bytes(&nightly_raw("0.38.0.r10.gaaaaaaa.n5")),

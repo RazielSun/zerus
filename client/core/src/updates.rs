@@ -618,7 +618,7 @@ pub fn update_command(installation: &Installation, channel: Channel) -> String {
             format!("brew upgrade --cask {wanted}")
         } else {
             format!(
-                "brew uninstall --cask {} && brew install --cask ufna/zerus/{wanted}",
+                "brew fetch --cask ufna/zerus/{wanted} && brew uninstall --cask {} && brew install --cask ufna/zerus/{wanted}",
                 installation.package
             )
         };
@@ -707,7 +707,11 @@ pub fn installation_guide(
         }
         guide.command = Some(crate::text!("Homebrew: %1", value));
         guide.copy_name = Some(crate::text!("Copy Homebrew command"));
-        guide.instructions = Some(crate::text!("Run this in Terminal. Homebrew replaces Zerus.app without quitting Zerus, agents or tmux; then choose Restart to finish update."));
+        guide.instructions = Some(if preferred_channel(installation) != Some(channel) {
+            crate::text!("Run this in Terminal. Homebrew downloads the new cask before removing the current one. If installation fails, reinstall the previous cask with brew install --cask ufna/zerus/%1.", installation.package.clone())
+        } else {
+            crate::text!("Run this in Terminal. Homebrew replaces Zerus.app without quitting Zerus, agents or tmux; then choose Restart to finish update.")
+        });
         return guide;
     }
     if windows_build(installation) {
@@ -1147,6 +1151,16 @@ pub fn packaged_bundle_release(info_plist: &Path) -> String {
 }
 
 pub fn macos_bundle_installation(executable: &Path) -> Installation {
+    macos_app(executable, false)
+}
+
+/// The maintained local installer uses hgs-tray.app with the same bundle
+/// metadata. It must remain a source installation in the public catalog.
+pub fn installed_app_release(executable: &Path) -> String {
+    macos_app(executable, true).version
+}
+
+fn macos_app(executable: &Path, include_local: bool) -> Installation {
     let mut installation = Installation::default();
     let Some(contents) = bundle_directory(executable) else {
         return installation;
@@ -1154,7 +1168,9 @@ pub fn macos_bundle_installation(executable: &Path) -> Installation {
     let Some(bundle) = contents.parent() else {
         return installation;
     };
-    if bundle.file_name().is_none_or(|name| name != "Zerus.app") {
+    if bundle.file_name().is_none_or(|name| {
+        name != "Zerus.app" && !(include_local && name == "hgs-tray.app")
+    }) {
         return installation;
     }
     let values = bundle_values(&contents.join("Info.plist"));

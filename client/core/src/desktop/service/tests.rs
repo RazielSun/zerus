@@ -565,3 +565,20 @@ fn an_early_connection_frame_updates_only_the_display_roster() {
         "reconnecting"
     );
 }
+
+#[test]
+fn cli_installation_keeps_unknown_or_malformed_status_out_of_the_projection() {
+    use super::CliInstallation;
+    use serde_json::json;
+    assert!(CliInstallation::parse(&json!(null)).is_none());
+    let mut value = json!({"version":"1.0.0", "source":"a".repeat(40), "disk":"current"});
+    for disk in ["current", "replaced", "unavailable"] {
+        value["disk"] = json!(disk);
+        assert_eq!(CliInstallation::parse(&value).unwrap().disk, disk);
+    }
+    value["source"] = json!("invalid");
+    assert!(CliInstallation::parse(&value).is_none());
+    value["source"] = json!("");
+    value["disk"] = json!("restart");
+    assert!(CliInstallation::parse(&value).is_none());
+}
