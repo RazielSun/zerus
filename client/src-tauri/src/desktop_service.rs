@@ -74,7 +74,7 @@ pub(crate) mod deferred_send;
 pub(crate) mod session_resume;
 #[allow(dead_code)]
 pub(crate) mod task_message;
-// Only Linux advertises the review; elsewhere its probe refuses.
+// Linux and macOS advertise the review; elsewhere its probe refuses.
 pub(crate) mod task_message_inputs;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod task_start_reconcile;

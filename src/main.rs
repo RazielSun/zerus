@@ -160,7 +160,16 @@ fn main() {
     #[cfg(windows)]
     let result = cli::dispatch_at(std::env::args().skip(1).collect(), entered);
     #[cfg(not(windows))]
-    let result = cli::dispatch_process(std::env::args().skip(1).collect());
+    let result = {
+        let args = std::env::args().skip(1).collect::<Vec<_>>();
+        #[cfg(target_os = "macos")]
+        let args = if args.as_slice() == [desktop::mac_original::ENTRY] {
+            desktop::mac_original::read().unwrap_or_else(|_| std::process::exit(2))
+        } else {
+            args
+        };
+        cli::dispatch_process(args)
+    };
     let code = match result {
         Ok(code) => code,
         Err(err) => {

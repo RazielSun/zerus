@@ -1310,8 +1310,8 @@ first question as one quoted line labelled as the child's data, `hgs inspect
 '<reference>'` for the full question, the exact `hgs answer CHILD --json`
 fields (run, conversation, question ID and hash) and "If only the person can
 decide, say so in your reply." It carries no ticket, wait or other authority.
-v1 routes on Linux only; macOS follows the deferred-send actor's macOS child
-seam and Windows keeps today's behaviour. The service advertises `Desktop
+Linux and macOS route through the local deferred-send actor. Windows keeps
+the question with the person. The service advertises `Desktop
 question route: route-questions-v1` in `hgs --help`; an older service does not
 route.
 

@@ -1,5 +1,5 @@
 //! The router of the owner-approved question route (zerus-sa9qn.8, slice a),
-//! Linux only in v1. It observes the local catalog on every fleet event,
+//! Linux and macOS. It observes the local catalog on every fleet event,
 //! independently of the notification setting, and keeps a bounded,
 //! deduplicated queue of settling edges. A settled edge is read with at most
 //! one bounded `hgs inspect` (plus its `hgs reference`) in flight per child

@@ -31,6 +31,40 @@ use zerus_client_core::run::{
     original_input::{self, Owner as InputOwner},
 };
 
+#[cfg(target_os = "linux")]
+pub(super) use zerus_client_core::image::linux::Pin;
+#[cfg(target_os = "macos")]
+pub(super) use zerus_client_core::macos_notify::peer::installation::SameImage as Pin;
+
+#[cfg(target_os = "linux")]
+pub(super) fn service_image() -> Option<Arc<Pin>> {
+    crate::self_exec::ensure()
+        .and_then(|()| Pin::open(Path::new("/proc/self/exe")))
+        .ok()
+        .map(Arc::new)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn service_image() -> Option<Arc<Pin>> {
+    static IMAGE: std::sync::OnceLock<Option<Arc<Pin>>> = std::sync::OnceLock::new();
+    crate::self_exec::ensure().ok()?;
+    IMAGE.get_or_init(|| Pin::own().map(Arc::new)).clone()
+}
+
+#[cfg(target_os = "macos")]
+pub(in crate::desktop) fn inherit_pinned(
+    image: &Pin,
+    command: &mut Command,
+) -> std::io::Result<()> {
+    if command.get_program() != image.executable() || !image.current() {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    // A replacement CLI must see only this inert entry point, even when
+    // replaced between the final path check and exec. No original arguments.
+    command.arg(super::mac_original::ENTRY);
+    Ok(())
+}
+
 /// Prepares `command` to execute the service's pinned image (zerus-5sl7r):
 /// the pin's own inheritance, and the path that image was copied from as
 /// `HGS_EXECUTABLE`, unless the service itself names one. The child runs a
@@ -83,15 +117,17 @@ pub(in crate::desktop) fn adopt(var: &str, invalid: &str, unavailable: &str) -> 
 
 /// Frozen stdin: the record's bytes, or an exact input file read only
 /// through its kept handle.
-// Only the task message leaf, fenced on macOS, constructs one there.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(in crate::desktop) enum Stdin<'a> {
     Bytes(&'a [u8]),
     File(&'a std::fs::File, u64),
+    #[cfg(target_os = "macos")]
+    Framed(Vec<u8>, Box<Stdin<'a>>),
 }
 impl Stdin<'_> {
     fn len(&self) -> usize {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::Framed(header, body) => header.len() + body.len(),
             Self::Bytes(bytes) => bytes.len(),
             Self::File(_, bytes) => *bytes as usize,
         }
@@ -100,6 +136,14 @@ impl Stdin<'_> {
     /// that offset, never from a shared position.
     fn from<'b>(&'b self, at: usize, buffer: &'b mut [u8]) -> std::io::Result<&'b [u8]> {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::Framed(header, body) => {
+                if at < header.len() {
+                    Ok(&header[at..])
+                } else {
+                    body.from(at - header.len(), buffer)
+                }
+            }
             Self::Bytes(bytes) => Ok(&bytes[at..]),
             Self::File(file, bytes) => {
                 use std::os::unix::fs::FileExt;
@@ -348,8 +392,11 @@ fn start<T>(
         Input::Frozen { stdin, unwritten } => (Some(stdin), unwritten),
     };
     let mut command = Command::new(program);
+    #[cfg(target_os = "macos")]
+    let mut frame = None;
+    #[cfg(not(target_os = "macos"))]
+    command.args(args);
     command
-        .args(args)
         .process_group(0)
         .stdin(if input.is_some() {
             Stdio::piped()
@@ -393,6 +440,14 @@ fn start<T>(
                             if Instant::now() >= deadline {
                                 return Err(std::io::ErrorKind::TimedOut.into());
                             }
+                            #[cfg(target_os = "macos")]
+                            if command.get_args().next()
+                                == Some(super::mac_original::ENTRY.as_ref())
+                            {
+                                frame = Some(super::mac_original::header(args)?);
+                            } else {
+                                command.args(args);
+                            }
                             let spawned = command.spawn();
                             drop(admission);
                             spawned
@@ -419,13 +474,29 @@ fn start<T>(
     if let Some(hook) = AFTER_SPAWN.with(|hook| hook.borrow_mut().take()) {
         hook();
     }
+    // Check the actual unreaped child off the spawn turn. No argument or
+    // message is offered on refusal. Keep draining with the original deadline.
+    #[cfg(target_os = "macos")]
+    let (input, refused) = match (frame, input) {
+        (Some(header), Some(body)) => {
+            let refused = !service_image().is_some_and(|image| image.observe(&mut child).is_ok());
+            if refused {
+                drop(child.stdin.take());
+            }
+            (Some(Stdin::Framed(header, Box::new(body))), refused)
+        }
+        (None, input) => (input, false),
+        (Some(_), None) => (None, true),
+    };
+    #[cfg(not(target_os = "macos"))]
+    let refused = false;
     // The frozen stdin, written without blocking inside the same drain loop,
     // so neither side can block the other and no writer outlives this call.
     let mut chunk = vec![0u8; if input.is_some() { 64 << 10 } else { 0 }];
     let mut stdin = child.stdin.take();
     // Never duplicate a writer before the guarded spawn has accepted it.
     // Failure after a child exists is Unknown, never permission to replay.
-    let mut input_failed = false;
+    let mut input_failed = refused;
     let mut input_owner = match stdin
         .as_ref()
         .map(|writer| InputOwner::acquire(writer, input.as_ref().is_some_and(|i| i.len() > 0)))

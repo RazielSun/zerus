@@ -33,6 +33,8 @@ mod operation_clock;
 // One bounded original-child runner for the launch and task message leaves.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod original_child;
+#[cfg(target_os = "macos")]
+pub(crate) mod mac_original;
 // The CLI state store one deferred original holds and reads.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod original_store;

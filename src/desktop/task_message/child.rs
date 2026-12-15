@@ -15,9 +15,6 @@
 //! signalled for it. An end that can never be observed (a failed read or an
 //! unverified wait) pins a guard copy until this process exits. The runner
 //! itself is shared ([`crate::desktop::original_child`]).
-// macOS admission refuses every original until a qualified child seam attests
-// the code its child runs, so only tests start this runner there.
-#![cfg_attr(target_os = "macos", allow(dead_code))]
 use crate::desktop::original_child::{self, Codes, Input, Output, Retain, Spec};
 use std::path::Path;
 use std::process::Command;
