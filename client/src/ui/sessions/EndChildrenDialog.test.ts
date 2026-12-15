@@ -162,9 +162,23 @@ describe("Move to archive of a parent with live child sessions", () => {
     expect(listed()).toEqual(["kimi/zerus/worker-a", "kimi/zerus/busy"]);
     expect(document.body.textContent).toContain("1 child session cannot be archived now and stays as it is:");
     box()!.click();
-    button("Move to archive").click(); await flush();
+    button("Archive 2 sessions").click(); await flush();
     expect(calls.perform).toHaveBeenCalledExactlyOnceWith(row, { kind: "archive" });
     expect(calls.refresh).toHaveBeenCalledOnce();
+    expect(calls.endAfter).toHaveBeenCalledExactlyOnceWith("archive", row, done, workers);
+  });
+
+  it("counts the parent once and only includes the eligible descendants on confirmation", async () => {
+    const workers = [child("first", { state: "paused" }), child("second", { state: "stopped" }), child("nested", { state: "stopped" })];
+    calls.children = { ending: workers, staying: [child("running")] };
+    const row = selectionSnapshot(session("lead", { state: "stopped" }));
+    mount(ArchiveDialog, row); await flush();
+    expect(button("Move to archive")).toBeTruthy();
+    box()!.click();
+    expect(button("Archive 4 sessions")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("Its live child sessions stay listed");
+    expect(calls.perform).not.toHaveBeenCalled();
+    button("Archive 4 sessions").click(); await flush();
     expect(calls.endAfter).toHaveBeenCalledExactlyOnceWith("archive", row, done, workers);
   });
 
@@ -191,7 +205,7 @@ describe("Move to archive of a parent with live child sessions", () => {
     calls.children = { ending: [child("plain", { state: "stopped", tracked: false })], staying: [child("saved", { state: "paused" })] };
     mount(ArchiveDialog, selectionSnapshot(session("lead", { state: "stopped" }))); await flush();
     expect(listed()).toEqual(["kimi/zerus/plain", "kimi/zerus/saved"]);
-    expect(document.body.textContent).toContain("The count and the list include child sessions of child sessions, up to 8 levels deep.");
+    expect(document.body.textContent).toContain("The list includes nested sessions up to 8 levels deep. Zerus archives the parent first.");
     expect(document.querySelector(".dlg-child-killed")).toBeNull();
     expect(document.querySelector(".dlg-child-stopped")).toBeNull();
   });

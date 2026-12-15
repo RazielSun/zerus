@@ -1542,6 +1542,8 @@ it("shows a neutral Archive beside destructive Forget in a stopped session's hea
   const entries = [...host.querySelectorAll<HTMLButtonElement>(".menu-item")];
   const archive = entries.find((button) => button.textContent === "Archive");
   const forget = entries.find((button) => button.textContent === "Forget saved session…");
+  expect(entries.at(-1)?.textContent).toBe("Archive");
+  expect(entries.at(-2)?.textContent).toBe("Forget saved session…");
   expect(archive?.classList.contains("danger")).toBe(false);
   expect(forget?.classList.contains("danger")).toBe(true);
   expect(menu()!.items).toContainEqual(expect.objectContaining({ label: "Archive", icon: "archive" }));

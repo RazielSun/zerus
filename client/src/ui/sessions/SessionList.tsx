@@ -32,8 +32,8 @@ import { running } from "../../store/batch";
 import { grouping, headerOf, moveProject, setProjectCollapsed, setProjectToShow, sortProject } from "../../store/organization";
 import { TOOL_WIDTH, clearArchiveMenuEntry, machineMenu, moveRefusal, runSelection, selectedRows, selectionContextMenu, selectionCount } from "./selection-live";
 import { visibleSelected } from "./selection-ui";
-import { anyUnmuted, barTools, splitTools, toolEntry } from "./selection-ui";
-import { actionEntries, copyEntries, freshActionEntry, muteEntry, switchEntry } from "./ActionDialogs";
+import { anyUnmuted, barTools, splitTools, toolMenuEntries } from "./selection-ui";
+import { actionEntries, sessionEndEntries, copyEntries, freshActionEntry, muteEntry, switchEntry } from "./ActionDialogs";
 import { markAllEntry, markAllTip, markEntry, markProjectEntry, runMarkAll } from "./mark-entries";
 import { moveEntry, openCreateProjectDialog, openDeleteProjectDialog, openRenameProjectDialog } from "./OrganizationDialogs";
 import { backgroundEntries } from "./background-menu";
@@ -250,9 +250,7 @@ export function sessionMenu(s: Session, inspected?: import("../../types").Detail
     moveEntry(s),
     ...(archived ? [] : [switchEntry(s)]),
     { separator: true },
-    ...(act.archive ? [act.archive] : []),
-    ...(act.stopSaved ? [act.stopSaved] : []),
-    act.end,
+    ...sessionEndEntries(act),
   ];
 }
 
@@ -462,7 +460,7 @@ function SelectionBar(props: { list: RowSource }) {
           </For>
           <Show when={split().more.length}>
             <button class="icon-btn" title={tr("More actions for selected sessions")} aria-label={tr("More actions for selected sessions")} aria-haspopup="menu"
-              onClick={(e) => openMenu(e, split().more.map((t) => toolEntry(t, (a) => runSelection(rows(), a))))}><Icon name="more" size={18} /></button>
+              onClick={(e) => openMenu(e, toolMenuEntries(split().more, (a) => runSelection(rows(), a)))}><Icon name="more" size={18} /></button>
           </Show>
         </div>
       </div>

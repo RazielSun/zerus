@@ -27,7 +27,7 @@ import { catalog, computerOffline } from "../../store/catalog";
 import { copyIdentity, detailsFor, followedFor } from "../../store/actions";
 import { isRetiredAgy } from "./types";
 import { headerClearSlot, sessionIdentity } from "./actions-ui";
-import { actionEntries, copyEntries, freshActionEntry, switchEntry } from "./ActionDialogs";
+import { actionEntries, sessionEndEntries, copyEntries, freshActionEntry, switchEntry } from "./ActionDialogs";
 import { snapshotOf } from "./actions-ui";
 import { markEntry } from "./mark-entries";
 import { followViewedReplies } from "./viewed-reply";
@@ -132,9 +132,7 @@ function Header() {
     ...(mark() ? [mark()!] : []),
     { separator: true },
     ...(slot() === "fresh" && fresh() ? [fresh()!] : slot() === "clear" ? [clearEntry()] : []),
-    ...(act().archive ? [act().archive!] : []),
-    ...(act().stopSaved ? [act().stopSaved!] : []),
-    act().end,
+    ...sessionEndEntries(act()),
   ];
   return (
     <header class="detail-head">

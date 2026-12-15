@@ -121,6 +121,7 @@ describe("the owner's compact session row menu", () => {
       run_id: "saved-menu", conversation_id: "saved-conversation", allowed_actions: ["resume", "archive", "forget"],
     });
     const entries = sessionMenu(saved);
+    expect(labels(entries).slice(-3)).toEqual(["Forget saved session…", "---", "Archive"]);
     const archive = menuItem("Archive", entries);
     expect(archive).toMatchObject({ disabled: false, icon: "archive" });
     expect(archive.danger).toBeFalsy();
@@ -133,6 +134,7 @@ describe("the owner's compact session row menu", () => {
       run_id: "opencode-ready", conversation_id: "ses_fixture", allowed_actions: ["rename", "archive", "forget"],
     };
     const entries = (raw: ViewRow) => sessionMenu(toSession("", "run:opencode-ready", raw));
+    expect(labels(entries(row)).slice(-3)).toEqual(["Forget saved session…", "---", "Archive"]);
     expect(menuItem("Archive", entries(row))).toMatchObject({ disabled: false, icon: "archive" });
     expect(menuItem("Forget saved session…", entries(row))).toMatchObject({ icon: "trash", danger: true });
     const busy = { ...row, allowed_actions: ["rename", "forget"] };
