@@ -25,6 +25,14 @@ removal keeps the original attempt record for review and cannot trigger
 a retry. The full permission, ownership, mount, process and session checks
 still apply.
 
+### Native result on 16 December 2026
+
+On macOS 27.2.1, Apple Silicon, the protected helper removed the empty
+controls. It preserved the exact bytes inserted into an already checked
+directory and the bytes in an unreviewed replacement directory. Both
+results held at the root and at a nested name. On the same system the
+raw control removed the synthetic payload in all four cases.
+
 ## Earlier raw syscall qualification
 
 No replacement-preserving raw removal guard was established on 14 November

@@ -1213,7 +1213,10 @@ mod tests {
             &["commit", "-q", "--allow-empty", "-m", "foreign"],
         );
         fixture(&foreign, &["branch", "zerus-owned"]);
-        std::fs::write(repo.join(".gitattributes"), "* filter=swap\n").unwrap();
+        // Trigger the swap after Git reads the observed blob. A wildcard
+        // also filters .gitattributes and can move the object store before
+        // checkout-index has even opened the file this assertion observes.
+        std::fs::write(repo.join(".gitattributes"), "file filter=swap\n").unwrap();
         std::fs::write(repo.join("file"), "content\n").unwrap();
         fixture(&repo, &["add", ".gitattributes", "file"]);
         fixture(&repo, &["commit", "-q", "-m", "filtered"]);
