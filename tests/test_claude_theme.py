@@ -34,7 +34,10 @@ pipe=root/f'theme-repaint-{os.getpid()}'
 os.mkfifo(pipe,0o600)
 redraw=os.open(pipe,os.O_RDWR|os.O_NONBLOCK)
 repaint()
-(root/'theme-agent-ready').touch()
+ready_path = root/'theme-agent-ready'
+pending = ready_path.with_suffix('.tmp')
+pending.write_text(str(os.getpid()))
+pending.replace(ready_path)
 try:
     while True:
         ready,_,_=select.select([fd,redraw],[],[])
@@ -76,9 +79,20 @@ class ClaudeTheme(Base):
         subprocess.run([test_pause.TMUX, '-S', self.socket, '-f', str(config), 'start-server'],
                        env=self.env, capture_output=True, check=True, timeout=5)
         self.hgs('claude','p','-n',tag,'-d')
-        self.wait(lambda:(self.root/'theme-agent-ready').exists())
-        self.wait(lambda:self.binding(self.name).get('pid'))
-        return self.binding(self.name)
+        # A new binding initially names the supervisor. The scripted agent
+        # can create its PID-specific pipe before its own binding is published.
+        ready = self.root/'theme-agent-ready'
+        self.wait(ready.exists)
+        agent_pid = int(ready.read_text())
+        record = {}
+
+        def bound():
+            nonlocal record
+            record = self.binding(self.name)
+            return record.get('pid') == agent_pid
+
+        self.wait(bound)
+        return record
 
     def claims(self):
         directory=self.root/'state/claude-theme-confirmations'
