@@ -499,7 +499,14 @@ disabled preview and compares the read-only first-run Activity card with
 the actual theme or sign-in picker at two window sizes. It records the
 observed step without answering either picker. `scripts/ci/qwen-hermes.py`
 resolves the official releases and exercises native terminals with private
-tmux sockets. Both scripts accept
+tmux sockets. Before installing packages, the hosted Linux job resolves the
+latest non-prerelease Hermes tag and its exact commit through the shared
+GitHub metadata reader. Only that step receives the read-only workflow token.
+The keyless step requires its validated tag and commit. Empty or malformed
+output fails the job. A 429 from codeload before the archive starts permits
+one more read of the same commit only after an explicit reset within the
+original timeout. Local runs resolve the same pair inline without a workflow
+credential. Both scripts accept
 `--hgs` and `--output` to select the built CLI and release receipt. Missing
 releases and integrity failures fail the job.
 

@@ -1175,6 +1175,11 @@ jobs:
         with:
           ref: ${{ needs.source.outputs.commit }}
           persist-credentials: false
+      - name: Resolve the latest official Hermes release
+        id: hermes
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I -B scripts/ci/qwen-hermes.py --resolve-hermes >> "$GITHUB_OUTPUT"
       - name: Linux test dependencies
         if: runner.os == 'Linux'
         run: bash scripts/ci/install-tmux-deps.sh fish
@@ -1234,6 +1239,8 @@ jobs:
         with:
           python-version: '3.14'
       - name: Keyless latest Qwen Code and Hermes Agent compatibility
+        env:
+          ZERUS_CI_HERMES_RELEASE: ${{ steps.hermes.outputs.release }}
         shell: bash
         run: |
           echo 'uv==0.13.14 --hash=sha256:85c4e2d5f0523ada5960ac12795462083e0b5a28a32498637563704d7bff4632' \
