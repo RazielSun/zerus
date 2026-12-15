@@ -13,7 +13,7 @@ use zerus_client_core::updates::{
     automatic_interval, comparison_message, dev_build_is_newer, download_url,
     homebrew_installation, installation_guide, installation_instructions_url, is_arch_linux,
     macos_bundle_installation, macos_installation, macos_update_available, packaged_bundle_release,
-    plain_stable_is_newer, portable_update_available, preferred_channel,
+    plain_stable_is_newer, windows_update_available, preferred_channel,
     running_platform, update_command, update_token, windows_build, Channel, Feed, Installation,
     InstallationGuide, CATALOG_LIMIT,
 };
@@ -81,6 +81,10 @@ pub struct UpdatesView {
     #[serde(default)]
     pub disk_release: Option<String>,
     #[serde(default)]
+    pub disk_problem: Option<DiskProblem>,
+    #[serde(default)]
+    pub recovery_cask: Option<String>,
+    #[serde(default)]
     pub gui_source: String,
     #[serde(default)]
     pub login_item_deprioritized: bool,
@@ -102,6 +106,7 @@ struct UpdateState {
     cached: bool,
     error: Option<zerus_client_core::text::Text>,
     disk_release: Option<String>,
+    disk_problem: Option<DiskProblem>,
     restart_required: bool,
     login_item_deprioritized: bool,
     fresh_for_notification: bool,
@@ -126,6 +131,7 @@ impl Default for UpdateState {
             cached: false,
             error: None,
             disk_release: None,
+            disk_problem: None,
             restart_required: false,
             login_item_deprioritized: false,
             fresh_for_notification: false,
@@ -275,6 +281,13 @@ impl UpdatesView {
             ),
             restart_required: state.restart_required,
             disk_release: state.disk_release.clone(),
+            disk_problem: state.disk_problem,
+            recovery_cask: (state.installation.kind == "homebrew-cask"
+                && matches!(
+                    state.installation.package.as_str(),
+                    "zerus" | "zerus@nightly" | "zerus@dev"
+                ))
+            .then(|| state.installation.package.clone()),
             gui_source: build.source_commit.clone(),
             login_item_deprioritized: state.login_item_deprioritized,
             version: state.feed.version.clone(),
@@ -283,25 +296,46 @@ impl UpdatesView {
     }
 }
 
-fn ready_release(executable: &Path) -> String {
-    let release = zerus_client_core::updates::installed_app_release(executable);
-    if release.is_empty() {
-        return String::new();
-    }
-    for path in [executable.to_path_buf(), executable.with_file_name("hgs")] {
-        let Ok(meta) = path.symlink_metadata() else { return String::new() };
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DiskProblem {
+    App,
+    Cli,
+    Both,
+    Metadata,
+}
+
+fn inspect_release(executable: &Path) -> Result<String, DiskProblem> {
+    let present = |path: &Path| {
+        let Ok(meta) = path.symlink_metadata() else {
+            return false;
+        };
         if !meta.is_file() || meta.len() == 0 {
-            return String::new();
+            return false;
         }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             if meta.permissions().mode() & 0o111 == 0 {
-                return String::new();
+                return false;
             }
         }
+        true
+    };
+    match (
+        present(executable),
+        present(&executable.with_file_name("hgs")),
+    ) {
+        (false, false) => return Err(DiskProblem::Both),
+        (false, true) => return Err(DiskProblem::App),
+        (true, false) => return Err(DiskProblem::Cli),
+        (true, true) => {}
     }
-    release
+    let release = zerus_client_core::updates::installed_app_release(executable);
+    if release.is_empty() {
+        return Err(DiskProblem::Metadata);
+    }
+    Ok(release)
 }
 
 impl Updates {
@@ -457,10 +491,13 @@ impl Updates {
         if self.0.started_release.is_empty() {
             return;
         }
-        let release = ready_release(&self.0.executable);
+        let verified = inspect_release(&self.0.executable);
+        let problem = verified.as_ref().err().copied();
+        let release = verified.unwrap_or_default();
         let replaced = !release.is_empty() && release != self.0.started_release;
         let mut state = lock(&self.0.state);
-        if state.disk_release.as_ref() != Some(&release) {
+        if state.disk_release.as_ref() != Some(&release) || state.disk_problem != problem {
+            state.disk_problem = problem;
             state.restart_required = replaced;
             state.disk_release = Some(release);
             drop(state);
@@ -744,7 +781,11 @@ impl Updates {
         } else if state.installation.kind != "package" {
             (
                 if windows_build(&state.installation) {
-                    portable_update_available(&self.0.build.app_version, &state.feed)
+                    windows_update_available(
+                        &state.installation,
+                        &self.0.build.app_version,
+                        &state.feed,
+                    )
                 } else {
                     state.channel == Channel::Stable
                         && plain_stable_is_newer(&self.0.build.app_version, &state.feed.version)
@@ -1156,20 +1197,12 @@ fn source_installation(executable: &Path) -> Installation {
         directory = parent;
     }
     if cfg!(windows) && installation.kind.is_empty() {
-        let record = executable
-            .parent()
-            .unwrap_or(executable)
-            .join("installation.json");
-        installation.kind = if zerus_client_core::updates::installer_record_path(&record) {
-            "installer"
-        } else {
-            "portable"
-        }
-        .into();
-        if installation.kind == "portable" {
-            installation.package =
-                zerus_client_core::updates::winget_package(&executable.to_string_lossy());
-        }
+        let build = Build::current();
+        return zerus_client_core::updates::windows_installation(
+            executable,
+            &build.app_version,
+            &build.source_commit,
+        );
     }
     if installation.kind.is_empty() {
         installation.kind = "unknown".into();
@@ -1377,7 +1410,7 @@ pub fn restart_app(app: &AppHandle) -> Result<(), String> {
     let updates = app.state::<Updates>();
     let view = updates.view();
     let bundle = restart_bundle(&updates.0.executable, view.restart_required)?;
-    let release = ready_release(&updates.0.executable);
+    let release = inspect_release(&updates.0.executable).unwrap_or_default();
     if release.is_empty() || view.disk_release.as_ref() != Some(&release) {
         updates.probe_installation();
         return Err("The replacement changed or is incomplete. Check the installation again.".into());
@@ -1923,8 +1956,17 @@ mod tests {
         fs::remove_file(bin.join("hgs")).unwrap();
         version("0.47.1-dev.15");
         sender.send(Request::Probe).unwrap();
-        assert!(!until(&fixture, |v| v.disk_release.as_deref() == Some("")).restart_required);
+        let missing = until(&fixture, |v| v.disk_problem == Some(DiskProblem::Cli));
+        assert_eq!(missing.disk_release.as_deref(), Some(""));
+        assert!(!missing.restart_required);
+        fs::remove_file(bin.join("hgs-tray")).unwrap();
+        until(&fixture, |v| v.disk_problem == Some(DiskProblem::Both));
         install("hgs");
+        until(&fixture, |v| v.disk_problem == Some(DiskProblem::App));
+        fs::remove_file(contents.join("Info.plist")).unwrap();
+        install("hgs-tray");
+        until(&fixture, |v| v.disk_problem == Some(DiskProblem::Metadata));
+        version("0.47.1-dev.15");
         assert!(until(&fixture, |v| v.disk_release.as_deref() == Some("0.47.1-dev.15")).restart_required);
         version("0.47.1-dev.16");
         assert!(until(&fixture, |v| v.disk_release.as_deref() == Some("0.47.1-dev.16")).restart_required);
@@ -1935,7 +1977,7 @@ mod tests {
         let local = root.with_file_name("hgs-tray.app");
         fs::rename(&root, &local).unwrap();
         let executable = local.join("Contents/MacOS/hgs-tray");
-        assert_eq!(ready_release(&executable), "0.47.0");
+        assert_eq!(inspect_release(&executable).unwrap(), "0.47.0");
         assert!(macos_bundle_installation(&executable).kind.is_empty());
         fs::remove_dir_all(local).unwrap();
     }

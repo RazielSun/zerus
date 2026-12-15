@@ -720,6 +720,20 @@ on other Linux systems, [Homebrew](#macos-homebrew) on macOS and [Windows](#wind
 on Windows. These actions do not install an update automatically. A local build
 remains separate from an optional AUR installation.
 
+### Recovering an interrupted Mac update
+
+Keep Zerus open while the installer is working. **Settings → Updates** checks
+the app executable, bundled CLI and release metadata at the original location.
+If installation stopped, use **Copy recovery command** when offered to restore
+the original Homebrew cask in Terminal. It reinstalls the cask if its receipt
+still exists and installs it if the channel switch already removed it.
+For a manual app install, restore the complete bundle with the original installer.
+
+Use **Check installation again** to check local files without querying the feed.
+**Restart to finish update** appears for a complete replacement with a different
+release. Wait for a busy service to reconnect. Use **Restore service** only
+when offered. Keep the saved drafts and running agent sessions in place.
+
 ## Other machines
 
 Add an SSH connection in **Machines**. The agent's machine needs `hgs` installed

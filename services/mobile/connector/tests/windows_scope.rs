@@ -635,3 +635,25 @@ async fn unix_mutations_do_not_gain_a_windows_fresh_inspection_or_payload_rewrit
         }
     }
 }
+
+#[test]
+fn windows_document_reads_require_both_cli_contracts() {
+    use zerus_mobile_connector::capabilities::WINDOWS_READS;
+    let help = format!("{WINDOWS_HELP_MARKER}\nhgs file-read <session> --json\nhgs attachment <session> --request ID --index N");
+    let old = Flags::from_help(&help);
+    let current = Flags::from_help(&format!("{help}\n{WINDOWS_READS}"));
+    for op in ["file_read", "attachment_read"] {
+        assert!(!old.windows_accepts(op));
+        assert!(current.windows_accepts(op));
+        assert!(current.advertised(true)["operations"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(op)));
+    }
+    assert!(
+        !Flags::from_help(&format!("{WINDOWS_HELP_MARKER}\n{WINDOWS_READS}"))
+            .windows_accepts("file_read")
+    );
+    assert!(!current.windows_accepts("voice_submit"));
+    assert!(!current.peers);
+}

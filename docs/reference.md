@@ -2558,7 +2558,7 @@ the job is on its conversation.
 
 ### Sending and attachments
 
-On Linux, `hgs send-verified SESSION --observe --json` checks whether a local,
+On Linux and macOS, `hgs send-verified SESSION --observe --json` checks whether a local,
 established single-conversation Codex session accepts ordinary terminal input.
 Use `hgs send-verified SESSION --json` to send the ordinary message request with
 its exact run and conversation. This route checks the selected private binding,
@@ -10192,7 +10192,7 @@ the fleet read.
 <a id="bounded-ordinary-listing"></a>
 
 Ordinary listing automatically initializes its internal display cache on qualified
-Linux computers with no existing policy. No cache switch is needed for normal
+Linux and macOS computers with no existing policy. No cache switch is needed for normal
 use. `hgs listing-index disable --json` remains an explicit kill switch;
 `enable --json` and `status --json` remain available for diagnostics. Existing
 disabled, malformed or unreadable policy is preserved. A coalesced background
@@ -10205,8 +10205,10 @@ first pending Shared fence starts a two-second retry window within the same
 deadline. Explicit pages still refuse a pending Shared fence.
 If coverage stays pending, the command refuses without a listing body. Opening
 the index allows up to 100 ms for SQLite contention. Status distinguishes disabled,
-building, ready and unavailable. macOS/Windows activation remains separate;
-their existing paths remain in use.
+building, ready and unavailable. On macOS, FSEvents supply bounded change
+candidates. A private marker records delivery progress. Dropped events, overflow
+or replaced namespaces require fresh coverage. Local status reduces the same
+verified inventory to counts. Windows retains its native host inventory.
 
 A filename-valid binding with completely read, stable malformed JSON is a
 display diagnostic, not an unknown census gap. Other session rows remain
@@ -10225,7 +10227,7 @@ whole cut. An ordinary listing with more than 16 diagnostics sets
 `session_issues_truncated`; a canonical watch census exceeding its 16-file
 diagnostic read bound refuses instead of claiming complete coverage.
 
-When explicitly disabled or policy is unavailable, ordinary Linux `ls` accepts only a completely preflighted
+When explicitly disabled or policy is unavailable, ordinary Linux and macOS `ls` accepts only a completely preflighted
 small inventory: at most 256 directory entries and 16 MiB of canonical record
 bodies, with 250-ms preflight/verification checks. Larger, changing or unsupported
 input refuses with a nonzero exit and no partial JSON. With the cache active,

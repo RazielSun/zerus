@@ -950,6 +950,10 @@ impl Organization {
         hub.sync
             .presented()
             .and_then(|(organization, _)| {
+                let local = self
+                    .windows_read_node(&hub)
+                    .and_then(|node| self.0.pump.local_windows_projects(organization, &node));
+                let organization = local.as_ref().unwrap_or(organization);
                 let merged = self.drive_organization(&hub, organization);
                 swarm::projects(merged.as_ref().unwrap_or(organization))
                     .iter()

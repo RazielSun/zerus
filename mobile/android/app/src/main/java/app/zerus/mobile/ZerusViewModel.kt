@@ -3747,9 +3747,12 @@ class ZerusViewModel(application: Application) : AndroidViewModel(application) {
         preparingTargets -= target.key
         val message = written.outgoing.first { it.requestId == id }
         lastOwnSend = target to id
+        var files = JSONArray()
         val send = OutgoingSend(SendAttempt(),
+            prepareAttachments = if (preparedPayload == null && message.attachments.isNotEmpty()) {
+                suspend { files = attachmentStore.payload(message.attachments) }
+            } else null,
             submit = { evidence ->
-                val files = if(preparedPayload==null) attachmentStore.payload(message.attachments) else JSONArray()
                 check(fresh(target) && connections.any { it.id == connection.id }) { "The session changed before transport. Review the saved message." }
                 if (intent != null) {
                     val cleared = written.drafts.first { it.key == original.key }

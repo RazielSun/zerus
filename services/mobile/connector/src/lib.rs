@@ -54,6 +54,7 @@ pub mod validate;
 pub mod watch_listing;
 #[cfg(windows)]
 pub mod windows_management;
+mod windows_paths;
 pub mod workspace;
 pub mod workspace_cli;
 pub mod workspace_lifecycle;

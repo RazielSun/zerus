@@ -72,11 +72,11 @@ pub fn run(config: &Config, target: &str, args: &[String], dry: bool) -> Result<
 
 fn this(config: &Config) -> Result<Value> {
     let (local_sessions, counts) = {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             (platform::local_sessions(), crate::cli::local_status_counts(config)?)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let listing = crate::cli::local_json(config)?;
             (listing["local_sessions"] != false, listing_counts(&listing))

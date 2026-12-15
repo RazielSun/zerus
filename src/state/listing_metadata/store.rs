@@ -215,7 +215,14 @@ impl Store {
                 | OpenFlags::SQLITE_OPEN_NO_MUTEX
                 | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
-        db.busy_timeout(Duration::ZERO)?;
+        // Concurrent Darwin WAL recovery can race the first schema read.
+        // Only the background certified store waits. Shared publishers
+        // still fail immediately and never hold up a canonical write.
+        db.busy_timeout(if cfg!(target_os = "macos") && index == Index::Certified && !checkpoint {
+            Duration::from_millis(25)
+        } else {
+            Duration::ZERO
+        })?;
         if new {
             db.execute_batch("PRAGMA synchronous=FULL; PRAGMA max_page_count=131072;")?;
             db.execute_batch("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE; PRAGMA user_version=3;

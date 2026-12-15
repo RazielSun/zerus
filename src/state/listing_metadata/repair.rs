@@ -1080,9 +1080,11 @@ impl Background {
     fn step(&mut self) -> anyhow::Result<Stats> {
         let store = match Store::open_index(&self.root, self.storage) {
             Ok(store) => store,
-            // No event has been consumed. Dropping this stream on ordinary
-            // publisher contention would restart discovery at the prefix.
-            Err(error) if error.is::<store::PublisherBusy>() => return Ok(Stats::default()),
+            // No event has been consumed. Preserve discovery progress while a
+            // publisher holds the lease or a status reader recovers the WAL.
+            Err(error) if error.is::<store::PublisherBusy>() || sqlite_busy(&error) => {
+                return Ok(Stats::default());
+            }
             Err(error) => return Err(error),
         };
         store.verify()?;

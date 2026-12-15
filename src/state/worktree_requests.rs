@@ -938,6 +938,9 @@ mod tests {
                 &repo,
                 &["config", "--worktree", "--unset", "core.sparseCheckout"],
             );
+            fixture(&repo, &["config", "--worktree", "core.sparseCheckout", "false"]);
+            fixture(&repo, &["config", "--worktree", "core.autocrlf", "input"]);
+            fixture(&repo, &["config", "--worktree", "core.eol", "lf"]);
             std::fs::write(repo.join("script"), b"#!/bin/sh\nexit 0\n").unwrap();
             std::fs::set_permissions(
                 repo.join("script"),
@@ -962,6 +965,8 @@ mod tests {
                     != 0
             );
             fixture(&destination, &["diff", "--exit-code", "HEAD"]);
+            assert_eq!(config(&destination, "core.autocrlf").as_deref(), Some("input"));
+            assert_eq!(config(&destination, "core.eol").as_deref(), Some("lf"));
         }
 
         // Baseline: all six steps, the checkout, tracking and ownership.

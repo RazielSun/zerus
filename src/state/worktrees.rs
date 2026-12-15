@@ -1045,9 +1045,11 @@ pub(super) fn create_with(args: &[String], control: Option<&Control<'_>>) -> Res
     }
     let _lock = crate::platform::FileLock::held(guard);
     #[cfg(target_os = "macos")]
-    if owned.is_some() {
-        macos::check(&read, &destination)?;
-    }
+    let checkout_config = if owned.is_some() {
+        macos::check(&read, &destination)?
+    } else {
+        String::new()
+    };
     // Atomic reservation rejects simultaneous creators and existing/symlinked
     // destinations. Git accepts this empty directory but never overwrites files.
     if mobile_stopped() || Instant::now() >= total_deadline {
@@ -1097,7 +1099,7 @@ pub(super) fn create_with(args: &[String], control: Option<&Control<'_>>) -> Res
             };
             #[cfg(target_os = "macos")]
             {
-                macos::checkout(owned, pinned, common_pin, branch, &head, total_deadline)
+                macos::checkout(owned, pinned, common_pin, branch, &head, total_deadline, &checkout_config)
             }
             #[cfg(not(target_os = "macos"))]
             {

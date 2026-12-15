@@ -54,7 +54,8 @@ class Status(unittest.TestCase):
 
     def setUp(self):
         self.custody = None
-        if self._testMethodName == 'test_counts_match_full_listing_as_sessions_and_coverage_change':
+        if self._testMethodName in ('test_counts_match_full_listing_as_sessions_and_coverage_change',
+                                    'test_status_above_the_legacy_inventory_cap_uses_certified_counts'):
             self.custody = HelperCustody()
             self.addCleanup(self.custody.close)
             # A finalizer would delete the root even when exit is unconfirmed.
@@ -304,8 +305,8 @@ else:sys.exit(1)
         refused=self.hgs('status','--local','--json',code=1)
         self.assertIn('not a directory',refused.lower())
 
-    @unittest.skipUnless(sys.platform == 'darwin', 'the original non-Linux listing fallback')
-    def test_status_above_the_legacy_inventory_cap_uses_the_original_listing_path(self):
+    @unittest.skipUnless(sys.platform == 'darwin', 'Darwin certified listing')
+    def test_status_above_the_legacy_inventory_cap_uses_certified_counts(self):
         for index in range(257):
             name=f'codex/example/saved-{index:04}'
             record=dict(version=1,name=name,agent='codex',session_id=str(uuid.uuid4()),run_id=f'run-{index}',
@@ -317,7 +318,7 @@ else:sys.exit(1)
         self.assertEqual(status['sessions']['stopped'],257)
         self.assertEqual(status['sessions']['live'],0)
         self.assertEqual(status['sessions']['stopped'],len(listing['sessions']))
-        self.assertFalse((self.state/'listing-metadata').exists(),'the fallback must not invent indexed coverage')
+        self.assertEqual(json.loads(self.hgs('listing-index', 'status', '--json'))['state'], 'ready')
 
     def test_one_machine_and_invalid_requests(self):
         status = json.loads(self.hgs('@new', 'status', '--json'))

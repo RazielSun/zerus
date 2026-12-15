@@ -1602,7 +1602,7 @@ pub(super) fn inspection_with(
             output["terminal_native_accept_supported"] = json!(true);
         }
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if archive_id.is_none()
         && panes.is_some()
         && output["process_state"] == "exited"

@@ -168,7 +168,7 @@ fn valid_url(url: &str) -> bool {
     })
 }
 
-fn validate_name(name: &str) -> Result<()> {
+pub(super) fn validate_name(name: &str) -> Result<()> {
     if name.is_empty()
         || name.len() > 240
         || name != name.trim()
