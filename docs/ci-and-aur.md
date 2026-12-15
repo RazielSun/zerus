@@ -138,8 +138,8 @@ The native consumer has no cache access. Linux retains the default complete CLI 
 Separate runner setup, dependency restoration and artifact transfer add overhead;
 this split does not establish an observed speedup without hosted evidence.
 
-On upstream `main` pushes with the [Dev channel](public-distribution.md#verified-main-dev-channel)
-enabled, `ci-dev-qualification.yml` builds the Arch package and parallel unsigned
+On upstream `main` pushes with [Desktop Dev](public-distribution.md#verified-main-dev-channel)
+enabled (`DEV_DESKTOP_UPDATES_ENABLED=true`), `ci-dev-qualification.yml` builds the Arch package and parallel unsigned
 Mac bundle. Dev uses explicit build-only modes: no Rust package `check()` or full
 Qt regression run is on this publication path. Package layout, linked libraries,
 source/version identity, installation checks and bundle self-tests still apply.
@@ -169,15 +169,17 @@ attempt's jobs before reusing it. Cancelled or incomplete suites are eligible on
 the next wake-up. A tick with no work due uses only the read-only selector.
 Regression failures remain visible and become follow-up work. Dev publication
 remains independent. Regression uses read-only caches and has no signing or
-publication credentials. The Dev publication switch only controls delivery
-and the choice of push checks. Internal same-repository PRs need no extra manual trust step for Dev
+publication credentials. The two Dev switches control delivery
+and the choice of push checks. When Desktop is paused, main runs fast checks.
+With `DEV_ANDROID_UPDATES_ENABLED=true`, those checks admit Android signing
+on their own. When both switches are off, signing and publication are skipped. Internal same-repository PRs need no extra manual trust step for Dev
 integration. Active signing and publication are never cancelled by a
 new main push. The Dev queues retain one pending entry each, so newer
 pending work can replace older pending work; every revision is not promised a
 published build. Existing monotonic candidate/catalog checks reject stale delivery.
 
-The short signed `dev-android.yml` build starts after the CI gate alongside Mac
-signing/installation. It builds `assembleRelease`, seals the APK/source and removes
+When enabled, the signed `dev-android.yml` build starts after the CI gate
+alongside any selected Mac signing and installation. It builds `assembleRelease`, seals the APK/source and removes
 private inputs on every outcome, then uploads `zerus-dev-android-a<attempt>`.
 No runner polls the gate and no Actions token reaches this signing job. Its
 credential-free Android unit/lint checks run in the independent regression lane;
@@ -2566,7 +2568,7 @@ Both anonymous [desktop Dev](https://zerus.dev/updates/v2/desktop/dev.json) and
 size/digest and exact Git source archive were verified. Android **0.1.30-dev.201 /
 code 10201** preserves `app.zerus.mobile` and the original signing certificate.
 
-`DEV_UPDATES_ENABLED=true` now enables successful-main publication. The existing
+At rollout, `DEV_UPDATES_ENABLED=true` enabled successful-main publication. The existing
 protected Android inputs and restricted SSH transport are provisioned; each
 publisher lends only its repository-scoped Actions/Contents-read job token to the
 existing unprivileged mirror. There is no stored personal token or second public

@@ -58,7 +58,7 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.tail = (ROOT / ".github/workflows/ci-dev-tail.yml").read_text()
 
     def dev_selected(self, workflow, name, results, cancelled=False, event='push',
-                     ref='refs/heads/main', repository='ufna/zerus', enabled='true', private=False, macos='true'):
+                     ref='refs/heads/main', repository='ufna/zerus', enabled='true', private=False, macos='true', android=None):
         expression = field(job(workflow, name), 'if')
         # Without a status function GitHub adds success() over the dependency
         # chain, including the deliberately skipped PR/manual branch on main.
@@ -72,7 +72,7 @@ class WorkflowSecurityTests(unittest.TestCase):
             'cancelled': lambda: cancelled,
             'github': SimpleNamespace(repository=repository, ref=ref, event_name=event,
                                       event=SimpleNamespace(repository=SimpleNamespace(private=private))),
-            'vars': SimpleNamespace(DEV_UPDATES_ENABLED=enabled, MACOS_CASKS_ENABLED=macos),
+            'vars': SimpleNamespace(DEV_DESKTOP_UPDATES_ENABLED=enabled, DEV_ANDROID_UPDATES_ENABLED=enabled if android is None else android, MACOS_CASKS_ENABLED=macos),
             'needs': {key: SimpleNamespace(result=value) for key,value in results.items()},
         }))
 
@@ -145,7 +145,7 @@ class WorkflowSecurityTests(unittest.TestCase):
 
     def test_android_candidate_starts_only_after_successful_dev_main_checks(self):
         admission = job(self.ci, 'dev-tail')
-        self.assertEqual(field(admission, 'needs'), '[gate, qualification]')
+        self.assertEqual(field(admission, 'needs'), '[gate, qualification, automatic]')
         self.assertEqual(field(admission, 'uses'), './.github/workflows/ci-dev-tail.yml')
         caller = job(self.tail, 'dev-android')
         self.assertEqual(field(caller, 'uses'), './.github/workflows/dev-android.yml')
@@ -208,7 +208,7 @@ class WorkflowSecurityTests(unittest.TestCase):
 
     def test_dev_main_build_finishes_while_newer_main_waits(self):
         expression = re.search(r'(?m)^  cancel-in-progress: \$\{\{ (.*) \}\}$', self.ci)[1]
-        expression = expression.replace('&&', ' and ')
+        expression = expression.replace('&&', ' and ').replace('||', ' or ')
         expression = re.sub(r'!(?!=)', 'not ', expression)
         expression = re.sub(r'\bfalse\b', 'False', expression)
         for event, ref, repository, enabled, private, cancels in [
@@ -224,7 +224,7 @@ class WorkflowSecurityTests(unittest.TestCase):
                                      event=SimpleNamespace(repository=SimpleNamespace(private=private)))
             with self.subTest(event=event, repository=repository, enabled=enabled, private=private):
                 self.assertEqual(bool(eval(expression, {'__builtins__': {}}, {
-                    'github': github, 'vars': SimpleNamespace(DEV_UPDATES_ENABLED=enabled)})), cancels)
+                    'github': github, 'vars': SimpleNamespace(DEV_DESKTOP_UPDATES_ENABLED=enabled, DEV_ANDROID_UPDATES_ENABLED=enabled)})), cancels)
 
     def test_dev_publisher_accepts_only_successful_main_events_or_main_retry(self):
         workflow = (ROOT / '.github/workflows/publish-dev.yml').read_text()
@@ -250,7 +250,7 @@ class WorkflowSecurityTests(unittest.TestCase):
                                      event=SimpleNamespace(repository=SimpleNamespace(private=private), workflow_run=source))
             with self.subTest(event=event, source=source, ref=ref, enabled=enabled, private=private):
                 self.assertEqual(bool(eval(expression, {'__builtins__': {}}, {
-                    'github': github, 'vars': SimpleNamespace(DEV_UPDATES_ENABLED=enabled)})), allowed)
+                    'github': github, 'vars': SimpleNamespace(DEV_DESKTOP_UPDATES_ENABLED=enabled, DEV_ANDROID_UPDATES_ENABLED=enabled)})), allowed)
         self.assertEqual(field(job(workflow, 'publish'), 'environment'), 'release')
         self.assertIn('actions: read', workflow)
         self.assertIn('contents: read', workflow)
@@ -269,7 +269,7 @@ class WorkflowSecurityTests(unittest.TestCase):
             "github": SimpleNamespace(repository=repository, ref=ref, event_name=event, sha="a" * 40,
                                       event=SimpleNamespace(repository=SimpleNamespace(private=private))),
             "inputs": SimpleNamespace(ref=test_ref, qualify_start_refusal=qualify_start_refusal),
-            "vars": SimpleNamespace(DEV_UPDATES_ENABLED=enabled),
+            "vars": SimpleNamespace(DEV_DESKTOP_UPDATES_ENABLED=enabled, DEV_ANDROID_UPDATES_ENABLED=enabled),
         }))
 
     def test_only_exact_upstream_main_push_or_schedule_can_write_caches(self):
@@ -1652,7 +1652,7 @@ class WorkflowSecurityTests(unittest.TestCase):
         for name in ('linux', 'arch', 'macos'):
             self.assertIn('      run_' + name + ': true\n', regression)
         self.assertIn('      run_windows: false\n      run_ios: false', regression)
-        self.assertEqual(field(job(self.ci, 'dev-tail'), 'needs'), '[gate, qualification]')
+        self.assertEqual(field(job(self.ci, 'dev-tail'), 'needs'), '[gate, qualification, automatic]')
         self.assertEqual(field(job(self.tail, 'dev'), 'needs'), '[dev-android, dev-macos]')
         dev = (ROOT / '.github/workflows/dev.yml').read_text()
         self.assertNotIn('windows-x86_64', dev)
@@ -1700,7 +1700,7 @@ class WorkflowSecurityTests(unittest.TestCase):
         # Unit tests and lint run in checks.yml, never with the signer.
         self.assertNotRegex(workflow, r"\b(?:test|lint|check|connected)[A-Z]\w*")
         # Dependency admission requires the same run's gate and trusted checks.
-        self.assertEqual(field(job(self.ci, 'dev-tail'), 'needs'), '[gate, qualification]')
+        self.assertEqual(field(job(self.ci, 'dev-tail'), 'needs'), '[gate, qualification, automatic]')
         gate = job(self.ci, "gate")
         self.assertEqual(field(gate, "name"), "CI gate")
         self.assertEqual(field(gate, "needs"), "[automatic, review, qualification, windows-start-refusal]")
@@ -2339,7 +2339,7 @@ class PullRequestRunCancellationTests(unittest.TestCase):
         groups = {}
         for name, text in workflows.items():
             group, cancel = self.concurrency(text)
-            context = {"variables": Null(DEV_UPDATES_ENABLED="true")}
+            context = {"variables": Null(DEV_DESKTOP_UPDATES_ENABLED="true", DEV_ANDROID_UPDATES_ENABLED="true")}
             for action in ("opened", "synchronize", "reopened", "closed"):
                 if name == "pr-closed.yml" and action != "closed":
                     continue

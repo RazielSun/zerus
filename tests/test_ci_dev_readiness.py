@@ -27,7 +27,7 @@ class DevReadiness(unittest.TestCase):
         self.assertNotIn('checks.yml', self.build)
         self.assertIn('run_tests: false', job(self.build, 'bundle'))
         self.assertNotIn('ci-regression.yml', self.ci + self.build)
-        self.assertEqual(field(job(self.ci, 'dev-tail'), 'needs'), '[gate, qualification]')
+        self.assertEqual(field(job(self.ci, 'dev-tail'), 'needs'), '[gate, qualification, automatic]')
         arch_build = (WORKFLOWS / 'dev-arch.yml').read_text()
         self.assertIn('ZERUS_RELEASE_CHANNEL=dev', arch_build)
         self.assertIn('scripts/build-arch-package.sh --build-only', arch_build)
@@ -70,7 +70,7 @@ class DevReadiness(unittest.TestCase):
                 event=SimpleNamespace(repository=SimpleNamespace(private=private), workflow_run=SimpleNamespace(
                     event=event, path=source_path, head_branch=branch, conclusion=conclusion,
                     head_repository=SimpleNamespace(full_name=source_repository)))),
-            'vars': SimpleNamespace(DEV_UPDATES_ENABLED=enabled),
+            'vars': SimpleNamespace(DEV_DESKTOP_UPDATES_ENABLED=enabled, DEV_ANDROID_UPDATES_ENABLED=enabled),
         })
 
     def test_regression_wakes_on_success_failure_cancellation_and_schedule(self):

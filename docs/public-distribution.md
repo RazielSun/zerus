@@ -44,7 +44,7 @@ runner repeats the complete check before signing and builds from an archive
 of the qualified SHA. Candidate provenance records the source, workflow
 commit, qualification run and attempt.
 
-Before dispatch, pause and drain Dev publication and check every public channel
+Before dispatch, pause and drain Android Dev publication and check every public channel
 and distributed private preview code. The workflow checks committed identity;
 it cannot discover undisclosed private APKs or replace that distribution-floor
 review. It has no arbitrary ref, command, signing fallback or publishing mode.
@@ -109,19 +109,19 @@ application, clears pairing/drafts, or downgrades Android. Downloads and install
 remain explicit; desktop continues to provide notifications and instructions.
 
 For dev, the provenance origin is successful upstream-main **CI artifacts** plus
-the lightweight `dev` Git tag, rather than a new GitHub Release for every push.
+the lightweight `dev-desktop` and `dev-android` Git tags.
 Only an upstream main push builds public Dev candidates. `ci.yml` requires
 successful distributable builds, package identity and installation checks rather
 than the full regression matrix. Its Dev-only Arch and Mac modes skip regression
 test execution. After this run's build gate succeeds,
-the protected Android job assembles/seals one APK with the existing signer and
+the selected Android job assembles/seals one APK with the existing signer and
 removes private inputs; it never waits on a polling runner. Android unit/lint
 checks remain credential-free in the independent `CI regression` workflow.
 
-The credential-free pinned-Qt Mac bundle starts with the Arch package and packages
-its Release app. After the same run's build gate and unsigned bundle pass,
+For Desktop Dev, the credential-free Mac bundle starts with the Arch package
+and packages its Release app. After the same run's build gate and unsigned bundle pass,
 `macos-cask.yml` signs/notarizes/installs it and seals the ZIP/DMG. Dev assembly
-still waits for the Arch, Android and enabled Mac candidates. No signing input
+requires every selected candidate to succeed. No signing input
 or publication credential reaches PR code or the parallel unsigned build.
 
 Full regression tests start separately when the build run completes. Their
@@ -130,9 +130,12 @@ successfully built Dev stays available for testing. Stable and Nightly retain
 their full qualification policy. Internal same-repository PRs do not need an
 additional manual trust step before ordinary Dev integration.
 
-The final main-only release-environment job advances `refs/tags/dev` to that
-commit using a fast-forward update. A late older build cannot move the tag back;
-diverged history requires explicit review. Stable `v*` and immutable nightly tags
+The final main-only release-environment job fast-forwards the selected platform
+tags and the compatibility tag `refs/tags/dev`. Paused platform tags remain pinned.
+The mirror looks up successful CI runs by the platform tag's exact commit, so
+a long pause cannot push a retained catalog out of the lookup window.
+A late older build cannot move a tag back. Diverged history requires explicit
+review. Stable `v*` and immutable nightly tags
 retain their existing publication contracts.
 
 Candidate artifact names include the CI attempt. A failed-job retry can reuse
@@ -181,9 +184,10 @@ catalogs fail closed. The exact current seal remains valid after another channel
 advances, provided its metadata and retained bytes still verify. Late obsolete
 candidates cannot lower the sequence or replace an existing artifact.
 
-Before stable promotion, pause automatic Dev publication and commit a stable code
-above every distributed APK. Keep Dev paused until the stable catalog and its
-assets are publicly verified, then restore it. The next main CI candidate uses
+Before Android Stable promotion, set `DEV_ANDROID_UPDATES_ENABLED=false`, drain
+in-flight Android builds and publishers, then commit a stable code above every
+distributed APK. Leave Desktop enabled. Restore `DEV_ANDROID_UPDATES_ENABLED=true`
+only after publicly verifying the Android Stable catalog and assets. The next main CI candidate uses
 the new committed floor without resetting the workflow sequence.
 `-PzerusDevBuildNumber=N` adds a dev display suffix only. Switching to a
 channel with an older version leaves the current app/data installed until a newer
@@ -220,18 +224,37 @@ expires. A missing or changed retained seal stops synchronization.
 
 ### Rollout prerequisites
 
-Source support alone does not enable the live channel. Before enabling the main
-workflow, provision the **existing** signer in the main-only `release`
+Source support alone does not enable the live channel. Before enabling Android
+Dev, provision the **existing** signer in the main-only `release`
 environment as `ANDROID_KEYSTORE_BASE64`, `ANDROID_STORE_PASSWORD`,
 `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`, and the existing private
 `ANDROID_GOOGLE_SERVICES_JSON`. The Firebase input is required so automated APKs
 do not silently remove current FCM/crash reporting. Missing inputs fail the dev
 candidate, retain the previous channel and never generate a new signing identity.
 No private signing input or R8 mapping is included in public candidates.
-The CI job is opt-in through repository variable `DEV_UPDATES_ENABLED=true`.
-Leave it unset until the signer and publisher are provisioned, so ordinary full
-CI keeps working during rollout. Once enabled, every successful main push is
-eligible automatically; missing required inputs fail publication.
+
+Each Dev channel is opt-in via a repository Actions variable. Missing switches
+are off. The old `DEV_UPDATES_ENABLED` variable has no effect on new workflows.
+
+| Desktop switch | Android switch | Eligible main push |
+| --- | --- | --- |
+| off | off | Fast checks only |
+| on | off | Arch and optional signed Mac, including Homebrew |
+| off | on | Fast checks followed by signed Android |
+| on | on | Desktop and Android with their required checks |
+
+Use `DEV_DESKTOP_UPDATES_ENABLED=true` for Desktop and
+`DEV_ANDROID_UPDATES_ENABLED=true` for Android. Mac signing and Homebrew also
+require `MACOS_CASKS_ENABLED=true`. Enable each channel only after provisioning
+its signer and the publisher. Missing required inputs fail publication.
+
+For an existing mirror, drain the previous publisher first. Initialize each
+missing platform tag at the source commit of its verified public v2 catalog
+after checking the retained bytes and successful main CI run. Install the
+updated mirror modules and forced command before enabling the new switches.
+Verify both platform lookups with a dry run. Existing releases, the shared
+`dev` tag and schema 2 `channelTag` remain compatible.
+
 While Dev is enabled, the active upstream main CI run finishes instead of being
 cancelled by newer main pushes. GitHub keeps at most one pending revision in the
 concurrency group and replaces it with the newest push. This preserves publication
@@ -245,11 +268,13 @@ workflow follows successful upstream main CI and uses its automatically issued
 target and pinned host key belong in the main-only `release` environment as
 `DEV_MIRROR_SSH_KEY`, `DEV_MIRROR_TARGET` and `DEV_MIRROR_KNOWN_HOSTS`.
 The SSH forced command permits only the bounded, preinstalled receiver as the
-existing unprivileged mirror user. It accepts a run ID and job token through
-standard input, verifies the completed main run and selected tag, and calls the
-same publisher. It never stores the token, executes candidate code or accepts a
-caller-selected command. The token expires when its CI job ends; no personal PAT
-or broad owner credential is required on the server.
+existing unprivileged mirror user. It accepts a run ID, a bounded platform list
+and a job token through standard input. It verifies the completed main run and
+publishes only matching platform tags for that run. Homebrew requires a matching
+Desktop receipt and verifies the public catalog and both signed assets.
+The receiver never stores the token, executes candidate code or accepts a
+caller-selected command. The token expires when its CI job ends. The server
+requires no personal PAT or broad owner credential.
 
 Extend the site's existing fifteen-minute jobs with `--dev-platform`. These jobs
 can verify the retained public catalog anonymously after CI publication, without
@@ -274,8 +299,7 @@ never repoint it to incompatible schema 2 data.
 
 Desktop Dev contains an Arch x86_64 package and source, plus signed Apple Silicon
 ZIP/DMG assets when Mac candidates are enabled. The optional Mac metadata keeps
-legacy desktop catalog parsing compatible. Dev has no Windows build:
-the Windows job gates Dev like every other suite, but its portable zip stays a
+legacy desktop catalog parsing compatible. The Windows portable zip stays a
 GitHub asset of stable and nightly releases, and schema 2 has no artifact kind
 for it. A portable Windows build on the Dev channel says so, never reports a dev
 build as an update and offers no dev download. Stable Android may remain unpublished initially;
