@@ -16,9 +16,9 @@ use zerus_client_core::{file_download, session_file_reference, terminal_launch, 
 mod downloads;
 use downloads::{Answer, Downloads};
 pub mod media;
+mod ssh;
 #[cfg(target_os = "linux")]
 pub mod video;
-mod ssh;
 
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -90,6 +90,23 @@ fn saved(path: &Path) -> String {
 fn readable(path: &Path) -> bool {
     path.is_file() && std::fs::File::open(path).is_ok()
 }
+
+/// Keep the filename for selection. If the file disappeared or the desktop
+/// cannot select items, the only thing we may open is its containing folder.
+fn show_in_folder(opener: &Opener, path: &Path) -> bool {
+    if path.exists() && (opener.reveal)(path) {
+        return true;
+    }
+    let Some(parent) = path.parent().filter(|p| p.is_dir()) else {
+        return false;
+    };
+    // Keep the normal open safeguards even for directories such as app bundles.
+    matches!(
+        external_file::open(parent, Origin::ThisComputer, &*opener.open, &*opener.reveal),
+        Outcome::Opened | Outcome::Revealed
+    )
+}
+
 impl SessionFiles {
     pub fn new(
         app: AppHandle,
@@ -500,20 +517,21 @@ impl SessionFiles {
         let scheduled = app.run_on_main_thread(move || {
             let spawn = me.spawn.clone();
             spawn(Box::new(move || {
-                let outcome = if reveal {
-                    if (me.opener.reveal)(&path) {
-                        Outcome::Opened
-                    } else {
-                        Outcome::RevealFailed
+                if reveal {
+                    if !show_in_folder(&me.opener, &path) {
+                        me.notice(
+                            "Could not open the folder in the file manager.".into(),
+                            true,
+                        );
                     }
-                } else {
-                    external_file::open(
-                        &path,
-                        origin,
-                        |p| (me.opener.open)(p),
-                        |p| (me.opener.reveal)(p),
-                    )
-                };
+                    return;
+                }
+                let outcome = external_file::open(
+                    &path,
+                    origin,
+                    |p| (me.opener.open)(p),
+                    |p| (me.opener.reveal)(p),
+                );
                 match outcome {
                     Outcome::Opened => {}
                     Outcome::Revealed => me.notice(external_file::revealed_notice(&path), false),
@@ -540,12 +558,11 @@ impl SessionFiles {
         }
         let path = d.local?;
         let remote = !d.computer.is_empty();
-        let (path, reveal, error) = match action {
+        let (reveal, error) = match action {
             "open_folder" if !remote => {
-                let parent = path.parent()?.to_path_buf();
-                let error = (!parent.is_dir())
+                let error = (!path.parent().is_some_and(Path::is_dir))
                     .then_some("This folder is no longer available at this path.");
-                (parent, false, error)
+                (true, error)
             }
             "open_file" | "open_copy" | "show_file" => {
                 let available = if remote {
@@ -558,7 +575,7 @@ impl SessionFiles {
                 } else {
                     "This file is no longer available at this path."
                 });
-                (path, action == "show_file", error)
+                (action == "show_file", error)
             }
             _ => return self.view(id, false),
         };
@@ -769,4 +786,42 @@ pub fn session_file_act(
 #[tauri::command]
 pub fn session_file_close(files: tauri::State<'_, Arc<SessionFiles>>, id: u64) {
     files.close(id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn show_selects_the_exact_file_without_opening_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("preview #1.zip");
+        std::fs::write(&file, b"example").unwrap();
+        let expected = file.clone();
+        let opener = Opener {
+            reveal: Arc::new(move |path| path == expected),
+            open: Arc::new(|_| panic!("selection must not launch an application")),
+        };
+        assert!(show_in_folder(&opener, &file));
+    }
+
+    #[test]
+    fn show_can_only_fall_back_to_an_existing_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().to_owned();
+        let file = parent.join("preview.zip");
+        std::fs::write(&file, b"example").unwrap();
+        let opener = Opener {
+            reveal: Arc::new(|_| false),
+            open: Arc::new(move |path| {
+                assert_eq!(path, parent);
+                true
+            }),
+        };
+        assert!(show_in_folder(&opener, &file));
+        std::fs::remove_file(&file).unwrap();
+        assert!(show_in_folder(&opener, &file));
+        dir.close().unwrap();
+        assert!(!show_in_folder(&opener, &file));
+    }
 }
