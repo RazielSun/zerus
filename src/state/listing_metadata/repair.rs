@@ -19,7 +19,7 @@ pub(in crate::state) struct Background {
     iterator: Option<(i64, i64, fs::ReadDir)>,
     changes: Option<changes::Changes>,
     covered_cut: Option<coverage::Cut>,
-    deferred_rename: Option<PendingRename>,
+    deferred_rename: Option<DeferredRename>,
     decoders: decode::Pool,
     #[cfg(all(test, target_os = "linux"))]
     pub(super) before_point_commit: Option<PointCommitHook>,
@@ -191,9 +191,11 @@ pub(super) struct PendingRename {
     path: PathBuf,
     stamp: String,
     pub epoch: String,
+    #[cfg(target_os = "linux")]
+    object: (u64, u64),
 }
 
-fn pending_rename(root: &Path) -> anyhow::Result<Option<PendingRename>> {
+fn sole_rename_entry(root: &Path) -> anyhow::Result<Option<fs::DirEntry>> {
     let mut entries = match fs::read_dir(root.join("renames")) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -205,6 +207,13 @@ fn pending_rename(root: &Path) -> anyhow::Result<Option<PendingRename>> {
     if entries.next().transpose()?.is_some() {
         return Ok(None);
     }
+    Ok(Some(first))
+}
+
+fn pending_rename(root: &Path) -> anyhow::Result<Option<PendingRename>> {
+    let Some(first) = sole_rename_entry(root)? else {
+        return Ok(None);
+    };
     let name = first.file_name();
     let Some(stem) = name.to_str().and_then(|name| name.strip_suffix(".json")) else {
         return Ok(None);
@@ -214,7 +223,8 @@ fn pending_rename(root: &Path) -> anyhow::Result<Option<PendingRename>> {
     }
     let path = first.path();
     let file = crate::platform::no_follow(fs::OpenOptions::new().read(true)).open(&path)?;
-    if !file.metadata()?.is_file() {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
         return Ok(None);
     }
     let stamp = store::version(&file)?;
@@ -242,6 +252,8 @@ fn pending_rename(root: &Path) -> anyhow::Result<Option<PendingRename>> {
         path,
         stamp,
         epoch: epoch.into(),
+        #[cfg(target_os = "linux")]
+        object: rename_object(&metadata),
     }))
 }
 
@@ -256,6 +268,67 @@ pub(super) fn rename_writer_active(root: &Path) -> anyhow::Result<Option<Pending
     Ok(pending_rename(root)?.and_then(|current| {
         (current.path == original.path && current.stamp == original.stamp).then_some(original)
     }))
+}
+
+// IN_CREATE can precede both the journal bytes and the atomic persist. Only
+// the resident worker may defer invalidation for that object. Readers still
+// require a stable, published journal and a matching pinned cut.
+enum DeferredRename {
+    #[cfg(target_os = "linux")]
+    Staging((u64, u64)),
+    Published(PendingRename),
+}
+
+#[cfg(target_os = "linux")]
+fn rename_object(metadata: &fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (metadata.dev(), metadata.ino())
+}
+
+#[cfg(target_os = "linux")]
+fn staging_rename(root: &Path) -> anyhow::Result<Option<(u64, u64)>> {
+    let Some(entry) = sole_rename_entry(root)? else {
+        return Ok(None);
+    };
+    if !entry.file_name().as_encoded_bytes().starts_with(storage::ATOMIC_PREFIX.as_bytes()) {
+        return Ok(None);
+    }
+    let metadata = match entry.metadata() {
+        Ok(metadata) => metadata,
+        // Persist may already have moved the file. Check the journal next.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    if !metadata.is_file()
+        || checked(storage::lock_until(&root.join(".lock"), Instant::now()))?.is_some()
+    {
+        return Ok(None);
+    }
+    Ok(Some(rename_object(&metadata)))
+}
+
+fn defer_rename(
+    root: &Path,
+    previous: Option<&DeferredRename>,
+) -> anyhow::Result<Option<DeferredRename>> {
+    #[cfg(target_os = "linux")]
+    if !matches!(previous, Some(DeferredRename::Published(_))) {
+        if let Some(object) = staging_rename(root)? {
+            if matches!(previous, Some(DeferredRename::Staging(old)) if *old != object) {
+                return Ok(None);
+            }
+            return Ok(Some(DeferredRename::Staging(object)));
+        }
+    }
+    let Some(active) = rename_writer_active(root)? else {
+        return Ok(None);
+    };
+    match previous {
+        #[cfg(target_os = "linux")]
+        Some(DeferredRename::Staging(object)) if *object != active.object => Ok(None),
+        Some(DeferredRename::Published(old)) if *old != active => Ok(None),
+        _ => Ok(Some(DeferredRename::Published(active))),
+    }
 }
 
 pub(super) fn directories_match_without_rename(
@@ -960,17 +1033,17 @@ impl Background {
         self.index = None;
         self.deferred_rename = None;
     }
-    fn deferred_step(&mut self, store: &Store) -> anyhow::Result<Stats> {
-        let batch = self.changes.as_mut().unwrap().drain(STEP_ENTRIES)?;
-        let active = rename_writer_active(&self.root)?;
-        let same = active.as_ref() == self.deferred_rename.as_ref();
-        if same && batch.keys.is_empty() && (!batch.restart || batch.rename) {
-            return Ok(Stats {
-                entries: batch.entries,
-                done: true,
-                complete: true,
-                ..Stats::default()
-            });
+    fn control_step(&mut self, store: &Store, batch: changes::Batch) -> anyhow::Result<Stats> {
+        if batch.keys.is_empty() && (!batch.restart || batch.rename) {
+            if let Some(next) = defer_rename(&self.root, self.deferred_rename.as_ref())? {
+                self.deferred_rename = Some(next);
+                return Ok(Stats {
+                    entries: batch.entries,
+                    done: true,
+                    complete: true,
+                    ..Stats::default()
+                });
+            }
         }
         store.db.execute("UPDATE meta SET ready=0 WHERE id=1", [])?;
         self.reset_feed();
@@ -1022,7 +1095,8 @@ impl Background {
             .as_ref()
             .is_some_and(|covered| active.as_ref() != Some(covered));
         if self.deferred_rename.is_some() && !coverage_mismatch {
-            return self.deferred_step(&store);
+            let batch = self.changes.as_mut().unwrap().drain(STEP_ENTRIES)?;
+            return self.control_step(&store, batch);
         }
         // Initialize the separate directory before capturing the root's
         // membership stamp. Subsequent certificates only change that child.
@@ -1135,23 +1209,7 @@ impl Background {
                 return Ok(point_stats);
             }
             if batch.restart {
-                if batch.rename && batch.keys.is_empty() {
-                    if let Some(pending) = rename_writer_active(&self.root)? {
-                        self.deferred_rename = Some(pending);
-                        return Ok(Stats {
-                            entries: batch.entries,
-                            done: true,
-                            complete: true,
-                            ..Stats::default()
-                        });
-                    }
-                }
-                store.db.execute("UPDATE meta SET ready=0 WHERE id=1", [])?;
-                self.reset_feed();
-                return Ok(Stats {
-                    entries: batch.entries,
-                    ..Stats::default()
-                });
+                return self.control_step(&store, batch);
             }
             let idle_cut = batch.caught_up
                 && batch.keys.is_empty()
