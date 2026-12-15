@@ -51,6 +51,58 @@ def field(text, name):
     return match[1]
 
 
+class StablePreflight(unittest.TestCase):
+    def setUp(self):
+        path = ROOT / "scripts/ci/release-preflight.py"
+        spec = importlib.util.spec_from_file_location("release_preflight", path)
+        self.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.module)
+
+    def test_preflight_covers_the_hosted_format_checks_with_the_same_toolchain(self):
+        workflow = (ROOT / ".github/workflows/checks.yml").read_text()
+        parts = workflow.split("\n      - ")
+        parts.extend((ROOT / "scripts/ci" / name).read_text()
+                     for name in ("client-core.sh", "client-native.sh", "replica.sh"))
+        expected = set()
+        for part in parts:
+            cwd = re.search(r"(?m)^\s*working-directory: (\S+)$", part)
+            for pin, args in re.findall(r"(?m)^ *cargo \+(\S+) fmt (.+)$", part):
+                self.assertIn("--check", args.split())
+                path = re.search(r"--manifest-path (\S+)", args)
+                manifest = path[1] if path else cwd[1] + "/Cargo.toml"
+                expected.add(("+" + pin, manifest))
+        commands = list(self.module.checks())
+        self.assertEqual({cmd[-1] for cmd in commands if cmd[0] == sys.executable},
+                         {"scripts/ci/check-source.py", "scripts/check-ui-separators.py"})
+        self.assertCountEqual([cmd for cmd in commands if cmd[0] == "cargo"],
+                              [["cargo", pin, "fmt", "--check", "--manifest-path", path]
+                               for pin, path in expected])
+
+    def test_preflight_reports_every_failure_and_never_uses_a_build_command(self):
+        def fake(command, **kwargs):
+            self.assertEqual(kwargs["env"]["CARGO_NET_OFFLINE"], "true")
+            return subprocess.CompletedProcess(command, int(command[-1] in {
+                "scripts/ci/check-source.py", "client/core/Cargo.toml",
+            }), stdout=b"")
+        with patch.object(self.module, "source", return_value="a" * 40), \
+                patch.object(subprocess, "run", side_effect=fake) as run, \
+                patch("sys.stderr", new_callable=io.StringIO) as errors, patch("sys.stdout", io.StringIO()):
+            self.assertEqual(self.module.main(), 1)
+            self.assertEqual(run.call_count, len(list(self.module.checks())))
+            self.assertIn("scripts/ci/check-source.py", errors.getvalue())
+            self.assertIn("fmt --check --manifest-path client/core/Cargo.toml", errors.getvalue())
+            self.assertNotIn("scripts/check-ui-separators.py", errors.getvalue())
+
+    def test_preflight_rejects_dirty_or_changed_source(self):
+        with patch.object(subprocess, "check_output", return_value=" M VERSION\n"), \
+                self.assertRaisesRegex(SystemExit, "clean checkout"):
+            self.module.main()
+        with patch.object(self.module, "source", side_effect=["a" * 40, "b" * 40]), \
+                patch.object(self.module, "run", return_value=None), patch("sys.stdout", io.StringIO()), \
+                self.assertRaisesRegex(SystemExit, "changed during"):
+            self.module.main()
+
+
 class WorkflowSecurityTests(unittest.TestCase):
     def setUp(self):
         self.ci = (ROOT / ".github/workflows/ci.yml").read_text()

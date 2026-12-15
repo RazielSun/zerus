@@ -2156,6 +2156,40 @@ Stable and nightly candidates call the common `checks.yml` workflow directly
 with read-only cache access. Their verification never includes the main-push dev
 publisher or requests its tag-writing permissions.
 
+#### Local checks before a Stable request
+
+Start with the exact failing cases. Identify the primary failed job and copy
+the test IDs from its harness summary. Keep the platform, agent version,
+fixture setup and terminal modes of the failure. This example selects one
+desktop core integration test by target and full method name.
+
+```sh
+cargo +1.100.1 test --locked --manifest-path client/core/Cargo.toml \
+  --target-dir target --test launch -- cursor_launch_is_a_native_project_session --exact
+```
+
+Require one named pass and zero skips. Cargo can exit successfully with
+zero matches. For timing failures, reproduce the delay before and after the
+fix and check the surrounding contract. Use the existing isolated runners
+for process, worktree and native agent tests. A passing run on a different
+platform is supporting evidence only.
+
+Let independent jobs finish while diagnosing failures. Collect all fixes
+on one reviewed commit before selecting the next candidate. From a clean
+checkout of that commit, with the pinned Rust toolchain and rustfmt installed,
+run the local preflight. It checks source, UI separators and the packages
+with hosted formatting gates. It lists the failed commands for focused
+reproduction and does not compile, dispatch or publish anything.
+
+```sh
+python3 scripts/ci/release-preflight.py
+```
+
+Compare the printed commit with the intended main tip and check for an
+active full verification of that source. If the tip moved, repeat the cheap
+checks and revisit any affected fixes. Local diagnostics cannot replace
+Stable qualification. Check the actual run's commit after dispatch.
+
 ```sh
 # Only when the owner requests a hosted build:
 gh workflow run release.yml --ref main -f version=0.42.0
