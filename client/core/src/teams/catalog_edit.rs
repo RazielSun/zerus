@@ -32,7 +32,11 @@ fn account() -> Value {
     )
 }
 fn agent() -> Value {
-    choice("agent", "Agent", &["claude", "codex", "kimi", "dsh", "cursor"])
+    choice(
+        "agent",
+        "Agent",
+        &["claude", "codex", "kimi", "dsh", "cursor"],
+    )
 }
 fn multiline(name: &str, label: &str) -> Value {
     json!({"name":name,"label":label,"type":"multiline","default":""})
