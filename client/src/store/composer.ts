@@ -222,6 +222,9 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
   const [queuedAnnouncement, setQueuedAnnouncement] = createSignal<number>();
   let rev = 0;
   let epoch = 0;
+  // The command reply can consume the editor before the next draft_keys
+  // frame. Remember the transition once for the list, never for delivery.
+  let submittedDraft: string | undefined;
   let dirty = false;
   /** The last draft offer this webview considered (`takeOffer`). */
   let offered = 0;
@@ -305,6 +308,7 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
     let rebaseEdit = false;
     batch(() => {
       if (!next) {
+        submittedDraft = undefined;
         timer?.();
         timer = undefined;
         dirty = false;
@@ -321,6 +325,7 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
       if (previous?.handle === next.handle && previous.key === next.key
         && (previous.queue_revision ?? 0) > (next.queue_revision ?? 0)) return;
       if (next.handle !== previous?.handle) {
+        submittedDraft = undefined;
         offeredQueue = undefined;
         epoch = 0;
         rev = next.rev;
@@ -334,6 +339,10 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
       }
       setView(next);
       if (next.text_epoch > epoch) {
+        const submitted = previous?.handle === next.handle && previous.key === next.key
+          && (next.confirmed_send_epoch === next.text_epoch || next.waiting_in_zerus?.some(
+            item => !previous.waiting_in_zerus?.some(old => old.request_id === item.request_id)));
+        submittedDraft = submitted ? next.key : undefined;
         rebaseEdit = next.confirmed_send_epoch === next.text_epoch && rev > next.rev && text() !== previous?.text;
         epoch = next.text_epoch;
         setHandBack(undefined);
@@ -401,6 +410,7 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
   }
 
   function changed() {
+    submittedDraft = undefined;
     rev++;
     const h = handle();
     if (h !== undefined) editFailures.delete(h);
@@ -578,6 +588,11 @@ export function createComposer(port: ComposerPort, timers: Timers = realTimers, 
 
   return {
     view, text, selection, dialog, locked, operationLocked, ordinaryInputHeld, sendEnabled, sendAvailability, pushEnabled, queue, held: heldNow, hint,
+    takeSubmittedDraft() {
+      const key = submittedDraft;
+      submittedDraft = undefined;
+      return key;
+    },
     waitingMessages, reviewColdQueue, removeWaiting, skipWaitingBinding, clearedWaitingBinding, removedWaiting, opening: () => opening() > 0,
     queuedAnnouncement: () => queuedAnnouncement() !== undefined && queuedAnnouncement() === handle(),
     /** The status line: Qt's order, with the composer's own error and the typed length. */

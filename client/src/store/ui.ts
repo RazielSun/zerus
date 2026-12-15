@@ -236,9 +236,17 @@ export function matchesFilter(s: Session, f: StateFilter): boolean {
  */
 export const [readSelectionKey, setReadSelectionKey] = createSignal<string | undefined>();
 
+// A submitted draft can leave the hub before the session's first working
+// status arrives. This is list membership only, never work or attention.
+export const [activeSend, setActiveSend] = createSignal<{ row: Session; run?: string; conversation?: string; session?: string }>();
+
 /** The state filter with the open row kept after its read (SessionsWindowRows.cpp:272-275). */
 export function listedByFilter(s: Session, f: StateFilter): boolean {
   if (matchesFilter(s, f)) return true;
+  // The draft change wakes its own block. Only that block needs to subscribe
+  // to release, otherwise every send invalidates the entire catalog.
+  const sent = f === "active" && untrack(activeSend);
+  if (sent && sent.row.key === s.key && activeSend() === sent) return true;
   return (f === "attention" || f === "active") && s.state !== "archived" && s.key === readSelectionKey() && s.key === selectedKey();
 }
 

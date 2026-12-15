@@ -1672,11 +1672,16 @@ is followed (newest 100 events); scrolling to the top reads earlier events with
 `after`.
 
 The session list anchors the first surviving visible row when entries change
-above it. It commits the new range and row keys together. Activity measures
-each virtual row at its final position and moves the card inside it. A new
-event during a transition continues from the card's current position. The
-outgoing card keeps its enqueue time and updates its delivery label in place.
-Reduce motion applies the new layout immediately.
+above it. It commits the new range and row keys together. Draft changes use
+the name and session ID indexes. When the selected session sends its draft,
+the Active list and tab count keep its place during delivery and for up to
+five seconds afterwards while waiting for the first active status. Changing
+selection or run ends this immediately. Manual erasure has no delay.
+
+Activity measures each virtual row at its final position and moves the card
+inside it. A new event during a transition continues from the card's current
+position. The outgoing card keeps its enqueue time and updates its delivery
+label in place. Reduce motion applies the new layout immediately.
 
 Run `scripts/list-flicker-smoke.html` and
 `scripts/activity-conversation-preview.html?send-transition&with-file&narrow`
