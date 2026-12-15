@@ -995,16 +995,30 @@ impl Proof {
 pub(in crate::state) fn confirm_witnessed(
     terminal: &dyn backend::TerminalBackend,
     claim: &backend::InputClaim,
-    mut transcript: Option<&mut Transcript>,
+    transcript: Option<&mut Transcript>,
     message: &str,
     pasted_at: f64,
     deadline: Instant,
 ) -> std::result::Result<(Proof, Value), Option<String>> {
+    poll_submission(terminal, claim, transcript, message, pasted_at, deadline)
+        .ok_or_else(|| residue(terminal, claim))
+}
+
+/// Poll only for proof. Pending Send must reacquire and recheck its original
+/// source before reading the composer for an uncertain receipt.
+pub(in crate::state) fn poll_submission(
+    terminal: &dyn backend::TerminalBackend,
+    claim: &backend::InputClaim,
+    mut transcript: Option<&mut Transcript>,
+    message: &str,
+    pasted_at: f64,
+    deadline: Instant,
+) -> Option<(Proof, Value)> {
     loop {
         match transcript.as_deref_mut() {
             Some(transcript) => {
                 if let Some(proof) = transcript.proof(message, pasted_at) {
-                    return Ok(proof);
+                    return Some(proof);
                 }
             }
             None => {
@@ -1012,13 +1026,13 @@ pub(in crate::state) fn confirm_witnessed(
                     if !pasting(&screen)
                         && composer_empty_for_model(claim.agent, &screen, x, y, None)
                     {
-                        return Ok((Proof::Composer, Value::Null));
+                        return Some((Proof::Composer, Value::Null));
                     }
                 }
             }
         }
         if Instant::now() >= deadline {
-            return Err(residue(terminal, claim));
+            return None;
         }
         std::thread::sleep(POLL);
     }
@@ -1754,6 +1768,27 @@ extra")).is_err());
         // Text that keeps changing never settles; the last text is the evidence.
         let changing: Vec<_> = (0..40).map(|n| (screen(&format!("draft {n}"), "x"), 10, 2)).collect();
         assert!(matches!(settle(&Frames::new(changing), &claim(), "message", soon(300)), Err(Some(text)) if text.starts_with("draft")));
+    }
+
+    #[test]
+    fn pending_timeout_leaves_the_composer_for_the_checked_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transcript.jsonl");
+        fs::write(&path, b"").unwrap();
+        let mut transcript = Transcript::at(path, 0);
+        let terminal = Frames::new(vec![(screen(SETTLED, ""), 50, 2)]);
+        let deadline = Instant::now();
+        assert!(poll_submission(
+            &terminal, &claim(), Some(&mut transcript), "message", 0.0, deadline,
+        ).is_none());
+        assert_eq!(terminal.0.lock().unwrap().1, 0);
+
+        // Ordinary Send still returns the timeout frame as evidence.
+        assert_eq!(
+            confirm(&terminal, &claim(), Some(&mut transcript), "message", 0.0, deadline),
+            Err(Some(SETTLED.into()))
+        );
+        assert_eq!(terminal.0.lock().unwrap().1, 1);
     }
 
     #[test]
