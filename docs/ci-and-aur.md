@@ -2185,6 +2185,17 @@ reproduction and does not compile, dispatch or publish anything.
 python3 scripts/ci/release-preflight.py
 ```
 
+When desktop frontend inputs have changed since the last passing build,
+also measure the production entry chunk. A transitive import can pull a
+whole screen into startup even when its own route is lazy. Use Node 24 in
+a clean local build checkout with dependencies installed by `npm ci` in
+`client` for the current lockfile. Reuse those dependencies for a focused
+recheck after an import change.
+
+```sh
+(cd client && npm run build) && python3 client/scripts/check-bundle-size.py
+```
+
 Compare the printed commit with the intended main tip and check for an
 active full verification of that source. If the tip moved, repeat the cheap
 checks and revisit any affected fixes. Local diagnostics cannot replace
