@@ -1489,7 +1489,7 @@ mod actor {
 
     /// The real owned executor, through the actor's own step checks, for a
     /// repository without an inherited upstream.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn real_owned_executor_creates_a_no_upstream_checkout_through_every_actor_step() {
         crate::self_exec::private_probe_with(
@@ -1498,7 +1498,7 @@ mod actor {
             96,
         );
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     #[ignore = "run by real_owned_executor_creates_a_no_upstream_checkout_through_every_actor_step"]
     fn real_git_no_upstream_probe() {

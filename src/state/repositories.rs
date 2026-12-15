@@ -54,7 +54,7 @@ thread_local! {
 }
 /// Test-only: `run` with this thread's owned Git commands run directly, for
 /// actor tests of the real owned executor inside a private probe.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn with_direct_owned_git<T>(run: impl FnOnce() -> T) -> T {
     OWNED_GIT_DIRECT.with(|direct| direct.set(true));
     let result = run();

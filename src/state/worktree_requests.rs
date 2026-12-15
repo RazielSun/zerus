@@ -301,10 +301,7 @@ pub(crate) fn create_owned(
     args: &[String],
     control: &super::worktrees::Control<'_>,
 ) -> Result<Value> {
-    // Git binds the pinned common directory through its own descriptor
-    // (/proc/self/fd), which only Linux offers. Elsewhere the owned effect is
-    // refused before its reservation, receipt or any effect.
-    if !cfg!(target_os = "linux") {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
         return Err("creation_worktree_unsupported".into());
     }
     (control.before)(super::worktrees::Step::Reserve)?;
@@ -758,7 +755,7 @@ mod tests {
     }
 
     /// A real repository with a commit, optionally tracking a local remote.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn repository(root: &std::path::Path, tracked: bool) -> std::path::PathBuf {
         let git = |dir: &std::path::Path, args: &[&str]| {
             let output = std::process::Command::new("git")
@@ -794,7 +791,7 @@ mod tests {
     }
 
     /// One owned creation with real Git through the direct test seam.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn owned_git_create(
         repo: &std::path::Path,
         id: &str,
@@ -842,7 +839,7 @@ mod tests {
         (destination, receipt)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn config(repo: &std::path::Path, key: &str) -> Option<String> {
         let output = std::process::Command::new("git")
             .arg("-C")
@@ -855,7 +852,7 @@ mod tests {
             .success()
             .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn branch_exists(repo: &std::path::Path) -> bool {
         std::process::Command::new("git")
             .arg("-C")
@@ -867,7 +864,7 @@ mod tests {
             .success()
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn owned_creation_with_real_git_checks_every_step_and_its_pinned_objects() {
         crate::self_exec::private_probe_with(
@@ -876,7 +873,7 @@ mod tests {
             96,
         );
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     #[ignore = "run by owned_creation_with_real_git_checks_every_step_and_its_pinned_objects"]
     fn owned_real_git_probe() {
@@ -889,6 +886,83 @@ mod tests {
             next.set(next.get() + 1);
             format!("{:08x}-1111-4111-8111-111111111111", next.get())
         };
+
+        let fixture = |dir: &std::path::Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args([
+                    "-c",
+                    "user.name=fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+        };
+        #[cfg(target_os = "macos")]
+        {
+            // A linked destination with no folder can still be registered.
+            // Retain its identity, including when another worktree is locked.
+            let repo = repository(&base.join("missing-registered"), false);
+            let destination = destination_of(&repo);
+            fixture(
+                &repo,
+                &[
+                    "worktree",
+                    "add",
+                    "--quiet",
+                    "--lock",
+                    "--detach",
+                    destination.to_str().unwrap(),
+                    "HEAD",
+                ],
+            );
+            std::fs::rename(&destination, repo.with_file_name("held")).unwrap();
+            let (_, result) = owned_git_create(&repo, &id(), |_| Ok(()));
+            assert_ne!(result["status"], "created");
+            assert!(!branch_exists(&repo) && !destination.exists());
+
+            let repo = repository(&base.join("worktree-config"), false);
+            fixture(&repo, &["config", "extensions.worktreeConfig", "true"]);
+            fixture(
+                &repo,
+                &["config", "--worktree", "core.sparseCheckout", "true"],
+            );
+            let (destination, result) = owned_git_create(&repo, &id(), |_| Ok(()));
+            assert_ne!(result["status"], "created");
+            assert!(!branch_exists(&repo) && !destination.exists());
+            fixture(
+                &repo,
+                &["config", "--worktree", "--unset", "core.sparseCheckout"],
+            );
+            std::fs::write(repo.join("script"), b"#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(
+                repo.join("script"),
+                std::os::unix::fs::PermissionsExt::from_mode(0o755),
+            )
+            .unwrap();
+            std::os::unix::fs::symlink("script", repo.join("link")).unwrap();
+            fixture(&repo, &["add", "script", "link"]);
+            fixture(&repo, &["commit", "-q", "-m", "executable and link"]);
+            let (destination, result) = owned_git_create(&repo, &id(), |_| Ok(()));
+            assert_eq!(result["status"], "created", "{result}");
+            assert_eq!(
+                std::fs::read_link(destination.join("link")).unwrap(),
+                std::path::Path::new("script")
+            );
+            assert!(
+                std::os::unix::fs::PermissionsExt::mode(
+                    &std::fs::metadata(destination.join("script"))
+                        .unwrap()
+                        .permissions()
+                ) & 0o111
+                    != 0
+            );
+            fixture(&destination, &["diff", "--exit-code", "HEAD"]);
+        }
 
         // Baseline: all six steps, the checkout, tracking and ownership.
         // The repository's post-checkout hook runs once in the checkout, as
@@ -1072,8 +1146,11 @@ mod tests {
             !foreign.join(".git/worktrees").exists(),
             "no foreign worktree entry"
         );
-        assert!(
+        // The Mac branch command re-verifies its working directory
+        // immediately before launch and refuses a visible swap.
+        assert_eq!(
             branch_in(&repo.join(".git-admitted")),
+            cfg!(target_os = "linux"),
             "the branch is in the pinned repository"
         );
 
@@ -1131,27 +1208,15 @@ mod tests {
         let root = base.join("tree-during");
         let repo = repository(&root, false);
         let foreign = repository(&root.join("foreign"), false);
-        let fixture = |dir: &std::path::Path, args: &[&str]| {
-            let output = std::process::Command::new("git")
-                .arg("-C")
-                .arg(dir)
-                .args([
-                    "-c",
-                    "user.name=fixture",
-                    "-c",
-                    "user.email=fixture@example.invalid",
-                ])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{args:?}: {output:?}");
-        };
         fixture(
             &foreign,
             &["commit", "-q", "--allow-empty", "-m", "foreign"],
         );
         fixture(&foreign, &["branch", "zerus-owned"]);
-        std::fs::write(repo.join(".gitattributes"), "* filter=swap\n").unwrap();
+        // Trigger the swap after Git reads the observed blob. A wildcard
+        // also filters .gitattributes and can move the object store before
+        // checkout-index has even opened the file this assertion observes.
+        std::fs::write(repo.join(".gitattributes"), "file filter=swap\n").unwrap();
         std::fs::write(repo.join("file"), "content\n").unwrap();
         fixture(&repo, &["add", ".gitattributes", "file"]);
         fixture(&repo, &["commit", "-q", "-m", "filtered"]);
@@ -1265,7 +1330,7 @@ mod tests {
             );
         }
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn branch_in(git_dir: &std::path::Path) -> bool {
         std::process::Command::new("git")
             .arg("--git-dir")
@@ -1276,7 +1341,7 @@ mod tests {
             .status
             .success()
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn destination_of(repo: &std::path::Path) -> std::path::PathBuf {
         repo.with_file_name("repo-zerus-owned")
     }
