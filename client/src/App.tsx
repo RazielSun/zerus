@@ -1,6 +1,5 @@
 import { importLocalFavorites } from "./store/importLocalFavorites";
 import { showQtUpgradeNotice } from "./store/qtUpgrade";
-import { ModelServersScreen } from "./ui/screens/ModelServers";
 import { DesktopServiceStatus } from "./ui/components/DesktopServiceStatus";
 import { MachinesStatus } from "./ui/components/MachinesStatus";
 import { BackgroundTasksChip } from "./ui/screens/BackgroundTasks";
@@ -52,6 +51,9 @@ const MachinesScreen = lazy(() => import("./ui/screens/Machines").then((m) => ({
 const AccountsScreen = lazy(() => import("./ui/screens/Accounts").then((m) => ({ default: m.AccountsScreen })));
 const AnalyticsScreen = lazy(() => import("./ui/usage/TokenUsage"));
 const ProjectsScreen = lazy(() => import("./ui/screens/Projects").then((m) => ({ default: m.ProjectsScreen })));
+// The rail checks server availability at startup. Load the screen and its
+// Settings section dependencies only when someone opens the page.
+const ModelServersScreen = lazy(() => import("./ui/screens/ModelServers").then((m) => ({ default: m.ModelServersScreen })));
 // Settings and its sections load the first time Settings opens; their
 // state lives in their modules, so it stays once loaded.
 const SettingsScreen = lazy(() => import("./ui/screens/Settings").then((m) => ({ default: m.SettingsScreen })));
@@ -185,7 +187,7 @@ export function App(props: { mode: () => BridgeMode | "starting" }) {
           <Match when={page() === "team-catalog"}><Suspense><CatalogPage /></Suspense></Match>
           <Match when={page() === "teams"}><Suspense><TeamsScreen /></Suspense></Match>
           <Match when={page() === "team"}><Suspense><TeamPage /></Suspense></Match>
-          <Match when={page() === "modelservers"}><ModelServersScreen /></Match>
+          <Match when={page() === "modelservers"}><Suspense><ModelServersScreen /></Suspense></Match>
           <Match when={page() === "settings"}><Suspense><SettingsScreen /></Suspense></Match>
         </Switch>
       </main>
