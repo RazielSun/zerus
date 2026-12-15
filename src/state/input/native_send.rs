@@ -677,7 +677,11 @@ mod tests {
         let mut original = format!("fn submit_core({body}");
         // Cursor has its own request-bound ACP route. Project away only this
         // exact provider branch; the reviewed terminal route remains identical.
-        let cursor_route = r#"    if read_selected_metadata(name).is_ok_and(|r| r["agent"] == "cursor") {
+        let cursor_route = r#"    // A shared label is resolved by the request's exact identities in the
+    // input gate. Probing metadata earlier records a final ambiguity even
+    // when the gate can select one holder or return a stale-send receipt.
+    // Cursor still rechecks the target under its own lock before enqueueing.
+    if record["agent"] == "cursor" {
         drop(guard.take());
         let mut admission = || {
             check_namespace_request(name, &request, &mut process)?;
@@ -695,6 +699,9 @@ mod tests {
     }
 "#;
         assert_eq!(original.matches(cursor_route).count(), 1);
+        assert!(original.split_once(cursor_route).unwrap().0.ends_with(
+            "    let record = checked_record_gate(name, &request, &mut process, mode).map_err(|gate| gated(typed, gate))?;\n"
+        ));
         original = original.replacen(cursor_route, "", 1);
         // Project only the exact additional Clear checks and scoped receipt
         // fields away before checking the pre-existing input body's seal.

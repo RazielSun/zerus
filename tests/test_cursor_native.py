@@ -237,6 +237,27 @@ class CursorNative(unittest.TestCase):
         self.assertIn("Terminal", row["cursor_reason"])
         self.assertFalse(self.frames())
 
+    def test_guarded_send_selects_the_live_cursor_among_shared_labels(self):
+        row = self.launch()
+        # A second saved holder makes the label alone ambiguous. The request
+        # must still select the live provider and keep its submission receipt.
+        sessions = self.root / "state" / "sessions"
+        sessions.mkdir(mode=0o700, exist_ok=True)
+        twin = dict(version=1, name=self.name, agent="cursor", layout="id",
+                    session_id=str(uuid.uuid4()), run_id=str(uuid.uuid4()),
+                    conversation_id=str(uuid.uuid4()), cwd=str(self.project), launch_dir=str(self.project))
+        path = sessions / (twin["session_id"] + ".json")
+        path.write_text(json.dumps(twin) + "\n")
+        path.chmod(0o600)
+        ambiguous = self.call("inspect", self.name, "--json", ok=False)
+        self.assertEqual(ambiguous.returncode, 5)
+        self.assertEqual(json.loads(ambiguous.stdout)["total"], 2)
+        sent, request = self.send("selected prompt", row)
+        replay, _ = self.send("", row, request)
+        self.assertEqual(json.loads(sent.stdout), json.loads(replay.stdout))
+        self.assertEqual(sum(f.get("method") == "session/prompt" for f in self.frames()), 1)
+        self.assertEqual(json.loads(path.read_text()), twin)
+
     def test_wrong_identity_disconnect_and_replay_are_not_redirected(self):
         row = self.launch()
         bad = dict(request_id=str(uuid.uuid4()), expected_run_id=row["run_id"],
