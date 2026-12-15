@@ -81,7 +81,7 @@ impl BusyAppend {
         }
         let mut original = BeforeEnter {
             file, path: self.path.clone(), device: self.device, inode: self.inode,
-            offset: self.offset, active_turn: None, prefix: None,
+            offset: self.offset, active_turn: None, prefix: None, awaiting_growth: None,
         };
         let until = until.min(self.enter_at + DEFERRED_WINDOW);
         original.read_append_with_limit(bytes, false, |row| {
@@ -100,6 +100,8 @@ pub(in crate::state::input) struct BeforeEnter {
     offset: u64,
     active_turn: Option<Value>,
     prefix: Option<[u8; 32]>,
+    // At most APPEND_LIMIT bytes, only while validating a racing append.
+    awaiting_growth: Option<Vec<u8>>,
 }
 
 fn open(path: &Path) -> Option<File> {
@@ -139,6 +141,7 @@ impl BeforeEnter {
             offset,
             active_turn,
             prefix,
+            awaiting_growth: None,
         })
     }
 
@@ -229,13 +232,22 @@ impl BeforeEnter {
             return None;
         }
         if len == 0 {
-            return Some(None);
+            return self.awaiting_growth.is_none().then_some(None);
         }
         self.file.seek(SeekFrom::Start(self.offset)).ok()?;
         let mut append = vec![0; len.min(limit) as usize];
         self.file.read_exact(&mut append).ok()?;
         if stamp(&self.file)? != current {
             return Some(None);
+        }
+        if let Some(previous) = &self.awaiting_growth {
+            if !append.starts_with(previous) {
+                return None;
+            }
+            if append.len() == previous.len() {
+                return Some(None);
+            }
+            self.awaiting_growth = None;
         }
         for line in append.split_inclusive(|byte| *byte == b'\n') {
             if !line.ends_with(b"\n") {
@@ -254,15 +266,25 @@ impl BeforeEnter {
                 // Discard this result. Only a growing, unchanged prefix on
                 // the held file may be re-read from the original offset by
                 // observe(), within the original time and byte limits.
-                if !require_entire_append || (live.0, live.1) != (device, inode)
-                    || live.2 <= end || live.2.checked_sub(self.offset)? > limit
+                // An in-flight write may publish mtime before the increased
+                // size. A newer timestamp alone never proves growth. Keep
+                // the observed bytes until a larger stable read matches them.
+                if !require_entire_append
+                    || (live.0, live.1) != (device, inode)
+                    || live.2 < end
+                    || (live.2 == end && live.3 <= current.3)
+                    || live.2.checked_sub(self.offset)? > limit
                 {
                     return None;
                 }
                 self.file.seek(SeekFrom::Start(self.offset)).ok()?;
                 let mut prefix = vec![0; append.len()];
                 self.file.read_exact(&mut prefix).ok()?;
-                return (prefix == append).then_some(None);
+                if prefix != append {
+                    return None;
+                }
+                self.awaiting_growth = Some(append);
+                return Some(None);
             }
         }
         Some(None)
@@ -364,6 +386,41 @@ mod tests {
         assert_eq!(observed("2025-01-01T00:00:00.159Z", delayed), None);
         assert_eq!(observed("invalid", delayed), None);
         assert_eq!(observed(on_time, OBSERVE_FOR * 2), None);
+    }
+
+    #[test]
+    fn timestamp_before_size_requires_growth_and_the_same_observed_bytes() {
+        for rewrite in [false, true] {
+            let mut rollout = tempfile::NamedTempFile::new().unwrap();
+            writeln!(
+                rollout,
+                "{}",
+                json!({"type":"session_meta","payload":{"id":"conversation"}})
+            )
+            .unwrap();
+            let record =
+                json!({"agent":"codex","conversation_id":"conversation","transcript":rollout.path()});
+            let mut witness = BeforeEnter::capture(&record).unwrap();
+            writeln!(rollout, "{}", json!({"turn":"first"})).unwrap();
+            let first = |row: &Value| Some(Some(row["turn"].clone()));
+            let raced = witness.read_append(|row: &Value| {
+                // A writer can make mtime visible before publishing the larger size.
+                let file = rollout.as_file();
+                let changed = file.metadata().unwrap().modified().unwrap() + Duration::from_secs(2);
+                file.set_modified(changed).unwrap();
+                first(row)
+            });
+            assert_eq!(raced, Some(None));
+            assert_eq!(witness.read_append(first), Some(None));
+            if rewrite {
+                rollout.as_file().set_len(witness.offset).unwrap();
+                rollout.seek(SeekFrom::End(0)).unwrap();
+                writeln!(rollout, "{}", json!({"turn":"other"})).unwrap();
+            }
+            writeln!(rollout, "{}", json!({"turn":"second"})).unwrap();
+            let expected = if rewrite { None } else { Some(Some(json!("first"))) };
+            assert_eq!(witness.read_append(first), expected);
+        }
     }
 
     #[test]
