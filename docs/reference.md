@@ -5325,26 +5325,8 @@ request-bound outcome (`worktree-leftover-keep-v1`): `kept` before the record is
 touched, `unconfirmed` once forgetting it may have started. A client reports
 **Nothing changed** only for `kept`; an unreachable computer, a crash or any
 other reply is **Result unknown**. **Delete remaining files**
-(`hgs worktrees delete-leftover`, `worktree-leftover-delete-v1`) is disabled on
-macOS pending a verified native guard: XNU may unlink ordinary `._*` files while
-retrying directory removal after an unreviewed folder replaces the checked name.
-A fresh `._*` listing cannot close that race. Review and **Keep folder** remain
-available. The desktop explains the refusal and offers **Open in Finder** for a
-local folder; for a remote Mac, open the displayed folder in Finder on that Mac.
-The CLI refuses before changing permissions, unlinking files or reserving an
-attempt and returns the existing request-bound `kept` / outcome-version 1 reply.
-The shared directory-removal wrapper also refuses both nested and root removals
-on macOS. A future authorized native window must run the ignored
-`state::worktree_cleanup::tests::macos_late_swap_preserves_appledouble_payload_at_root_and_nested_names`
-probe with `--exact --ignored` before re-enablement is considered.
-It is a containment probe: it requires an `Unsupported` refusal and intact
-payloads, and does not call raw XNU directory removal. The separate ignored
-`state::worktree_cleanup::tests::macos_raw_appledouble_observations_do_not_qualify_deletion`
-probe observes raw syscalls on fresh synthetic directories; its passing result
-does not authorize deletion. The [native qualification](native-macos-leftover-qualification.md)
-records the verified late-swap data loss and the unsuccessful held-fd candidates.
-
-On Linux, deleting the remaining files needs an
+(`hgs worktrees delete-leftover`, `worktree-leftover-delete-v1`) on Linux and
+macOS needs an
 explicit confirmation and the fingerprint of the fresh review the owner saw. It
 checks everything again under the repository and session locks and refuses
 saved or running sessions, other running programs, nested Git repositories,
@@ -5373,13 +5355,15 @@ nor [macOS `unlinkat`](https://github.com/apple-oss-distributions/xnu/blob/main/
 provides an expected-inode argument or directory removal through the open root
 itself. An empty directory swapped into the name between the check and removal
 can still be removed. No userspace traversal enters that replacement. On Linux,
-directory removal refuses a nonempty replacement. On macOS, [XNU may clean up AppleDouble entries and retry directory removal](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/vfs/vfs_syscalls.c#L10670)
-after `ENOTEMPTY`: its cleanup
-can unlink ordinary files whose names start with `._`, such as `._payload`.
-A late macOS replacement therefore has no empty-only guarantee; its unreviewed
-`._*` files may be removed by the kernel. Renaming the path into quarantine
-would instead move an unreviewed folder and cannot guarantee race-free
-restoration, so it does not supply the missing inode-bound primitive. Only after those checks does deletion grant the
+directory removal refuses a nonempty replacement. On macOS, [XNU can retry directory removal](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/vfs/vfs_syscalls.c#L10670)
+by removing ordinary files with names beginning with `._`. Both root and
+nested directory removal use a separate sandboxed system utility with file
+unlinking denied. Before spending a confirmation the CLI checks an empty
+directory and an AppleDouble canary in a private temporary directory.
+A missing tool or failed check keeps the folder and the removal record.
+Use **Keep folder** or inspect the folder in Finder on that Mac. See the
+[native qualification](native-macos-leftover-qualification.md).
+Only after those checks does deletion grant the
 owner write access to their own folders inside the reviewed tree, which is what
 blocked Git; it never touches the branch. If it
 stops partway, the record stays with the reason and the deletion is never
@@ -5387,8 +5371,7 @@ retried; review the folder again. Each confirmation is consumed by a durable,
 unique attempt reference before filesystem changes begin. If that reference
 cannot be saved, deletion refuses without changing files. Even if no file
 changed and saving the stopped outcome fails, the old confirmation is no longer
-valid; another attempt needs a fresh review. Deleting leftover files is currently
-available on Linux only. A record resolves by itself once its
+valid; another attempt needs a fresh review. A record resolves by itself once its
 folder is gone, or once a fresh worktree list taken under the repository lock shows
 that Git tracks the worktree again. On Linux and macOS the Git that removes a
 worktree inherits the repository lock (an flock belongs to the open file, and only
