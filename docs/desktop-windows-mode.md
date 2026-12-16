@@ -251,12 +251,20 @@ for GUID disappearance, under the original Stop deadline.
 Refresh has its own four-second Stop allocation, captured once at Stop
 entry. It is independent of the ordinary mode-switch Stop allowance and
 performs no Update or Rollback phase; no allowance can be spent again.
-Preflight 2 + Hold 3 + Stop 4 + Start 2 + Readiness 8 + Release 2 is 21 seconds, plus the existing three-second exchange/cleanup allowance, inside
+Preflight 2 + Hold 3 + Stop 4 + Start 8 + Readiness 8 + Release 2 totals
+27 seconds, plus the existing three-second exchange/cleanup allowance, inside
 the unchanged 30-second original-helper/runner bound. A declared overall
 deadline begins at helper entry; every phase is clipped to it. Checks, debug
 pause, physical-exit/GUID polls and Stopped publication all spend the same Stop
-deadline. Expiry never renews it or authorizes another start. Ordinary mode,
-first-choice and post-review choice deadlines remain independent of Refresh.
+deadline. Expiry never renews it or authorizes another start.
+
+A hosted refresh spent 7,425 ms between the first two checks while saving
+`StartOffered`, before calling the scheduler. Only that initial publication
+can use the six previously unallocated seconds. Once it completes, the checks
+before `RunEx`, the single scheduler call and the instance GUID save share at
+most two seconds, clipped to the remaining Start and overall deadlines.
+Ordinary mode, first-choice and post-review choice deadlines remain independent
+of Refresh.
 
 This first controller supports a current, identity-current Service Grant only.
 Revoked, blocked, changed-origin and unsupported actors are explicitly refused;
