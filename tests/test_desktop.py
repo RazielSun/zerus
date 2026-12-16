@@ -59,6 +59,20 @@ def current_store_schema(sources=None):
 SCHEMA = current_store_schema()
 
 
+def cleanup_desktop(temp):
+    # Windows can still report a nonempty directory while deletion of
+    # the service's last files is pending, even after the process exits.
+    deadline = time.monotonic() + 2
+    while True:
+        try:
+            temp.cleanup()
+            return
+        except OSError as error:
+            if getattr(error, 'winerror', None) != 145 or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
 class Desktop(unittest.TestCase):
     @unittest.skipUnless(os.name == 'posix', 'Unix directory mode migration')
     def test_native_startup_preparation_repairs_only_the_owned_state_directory(self):
@@ -334,7 +348,7 @@ finally:
         status = self.cli('desktop', 'status', '--json')
         self.assertEqual(status['operation_queue']['kinds']['creation_worktree']['undrained'], 0)
         help_text = subprocess.run([str(HGS), '--help'], env=self.env, capture_output=True, text=True).stdout
-        if sys.platform.startswith(('linux', 'darwin')):
+        if sys.platform.startswith(('linux', 'darwin', 'win32')):
             self.assertIn('Desktop creation worktree ABI: desktop-creation-worktree-v1', help_text)
         else:
             self.assertNotIn('desktop-creation-worktree', help_text)
@@ -469,7 +483,7 @@ finally:
         self.assertEqual(installation['version'], status['version'])
         self.assertRegex(installation['source'], r'^(?:[0-9a-f]{40})?$')
         self.assertEqual(installation['disk'], 'current')
-        if sys.platform.startswith('linux') or sys.platform == 'darwin':
+        if sys.platform.startswith(('linux', 'darwin', 'win32')):
             self.assertIsInstance(status['question_routes'], bool)
             usage = subprocess.check_output([str(HGS), '--help'], env=self.env, text=True, timeout=10)
             self.assertIn('Desktop question route: route-questions-v1', usage)
@@ -521,7 +535,7 @@ finally:
         self.assertEqual(status['operation_queue']['kinds']['deferred_send']['undrained'], 0)
         self.assertFalse(status['operation_queue']['kinds']['deferred_send']['authority'])
         help_text = subprocess.run([str(HGS), '--help'], env=self.env, capture_output=True, text=True).stdout
-        if sys.platform.startswith('linux') or sys.platform == 'darwin':
+        if sys.platform.startswith(('linux', 'darwin', 'win32')):
             self.assertIn('Desktop deferred send ABI: desktop-deferred-send-v1',
                           [line.strip() for line in help_text.splitlines()])
         else:
@@ -562,7 +576,7 @@ finally:
         self.assertEqual(status['operation_queue']['kinds']['deferred_answer']['undrained'], 0)
         self.assertFalse(status['operation_queue']['kinds']['deferred_answer']['authority'])
         help_text = subprocess.run([str(HGS), '--help'], env=self.env, capture_output=True, text=True).stdout
-        if sys.platform.startswith('linux') or sys.platform == 'darwin':
+        if sys.platform.startswith(('linux', 'darwin', 'win32')):
             self.assertIn('Desktop deferred answer ABI: desktop-deferred-answer-v1',
                           [line.strip() for line in help_text.splitlines()])
             self.assertIn('Desktop deferred answer update phase: desktop-deferred-answer-update-phase-v1',
@@ -603,7 +617,7 @@ finally:
         self.assertEqual(status['operation_queue']['kinds']['compact_to_send']['undrained'], 0)
         self.assertFalse(status['operation_queue']['kinds']['compact_to_send']['authority'])
         help_text = subprocess.run([str(HGS), '--help'], env=self.env, capture_output=True, text=True).stdout
-        if sys.platform.startswith('linux') or sys.platform == 'darwin':
+        if sys.platform.startswith(('linux', 'darwin', 'win32')):
             self.assertIn('Desktop deferred compact to send ABI: desktop-deferred-compact-to-send-v1',
                           [line.strip() for line in help_text.splitlines()])
         else:
@@ -650,7 +664,7 @@ finally:
         self.assertEqual(status['operation_queue']['kinds']['session_resume']['undrained'], 0)
         self.assertFalse(status['operation_queue']['kinds']['session_resume']['authority'])
         help_text = subprocess.run([str(HGS), '--help'], env=self.env, capture_output=True, text=True).stdout
-        if sys.platform.startswith('linux') or sys.platform == 'darwin':
+        if sys.platform.startswith(('linux', 'darwin', 'win32')):
             self.assertIn('Desktop deferred session resume ABI: desktop-deferred-session-resume-v1',
                           [line.strip() for line in help_text.splitlines()])
             # A client offers a Codex session only to a service with this marker.
@@ -1001,7 +1015,7 @@ finally:
         # macOS's per-user TMPDIR (/var/folders/...) leaves too little of the
         # 104-byte socket path for the desktop service under nested state dirs.
         temp = tempfile.TemporaryDirectory(prefix='hgs-desk-', dir=os.environ.get('ZERUS_TEST_SHORT_TMPDIR', '/tmp') if sys.platform == 'darwin' else None)
-        self.addCleanup(temp.cleanup)
+        self.addCleanup(cleanup_desktop, temp)
         self.root = Path(temp.name).resolve()
         self.state = self.root / 'state'
         self.desktop = self.state / 'desktop'
@@ -1711,6 +1725,23 @@ finally:
         marker_path = self.desktop / 'handoff-v1.json'
         marker_path.write_text(json.dumps(marker))
         marker_path.chmod(0o600)
+        if os.name == 'nt':
+            # Elevated Python can create files owned by Administrators. Match
+            # the user-owned files the native writer produces, keeping the ACL.
+            shell = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+            subprocess.run([shell, '-NoProfile', '-NonInteractive', '-Command', """
+                $ErrorActionPreference = 'Stop'
+                $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+                foreach ($path in ($env:FIXTURE_PATHS | ConvertFrom-Json)) {
+                    $acl = Get-Acl -LiteralPath $path
+                    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]) -ne $user) {
+                        $acl.SetOwner($user)
+                        Set-Acl -LiteralPath $path -AclObject $acl
+                    }
+                }
+            """], env=dict(self.env, FIXTURE_PATHS=json.dumps([
+                str(path) for path in (self.state, self.desktop, folder.parent, folder, record_path, marker_path)
+            ])), timeout=15, check=True)
         return marker_path, record_path, marker
 
     def assert_passive_import(self, reason):
