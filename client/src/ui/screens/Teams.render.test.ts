@@ -246,10 +246,10 @@ it("offers sibling header and row action hooks without opening the lead from a d
     get headerActions() {
       const action = document.createElement("button"); action.textContent = "Extra action"; action.onclick = () => { headerClicks++; }; return action;
     },
-    rowActions: (team: TeamSummary) => {
-      const action = document.createElement("button"); action.textContent = "Drawer"; action.onclick = () => setOpened(team.id); return action;
+    rowActions: (team: () => TeamSummary) => {
+      const action = document.createElement("button"); action.textContent = "Drawer"; action.onclick = () => setOpened(team().id); return action;
     },
-    rowDetails: (team: TeamSummary) => createComponent(Show, { keyed: true, get when() { return opened() === team.id; }, children: "Team drawer content" }),
+    rowDetails: (team: () => TeamSummary) => createComponent(Show, { keyed: true, get when() { return opened() === team().id; }, children: "Team drawer content" }),
   }));
   expect(button(host, "Extra action")).toBeDefined(); button(host, "Extra action").click(); expect(headerClicks).toBe(1); expect(store.newTeamOpen()).toBe(false);
   const drawer = button(host, "Drawer"); expect(drawer.parentElement!.closest("button")).toBeNull();
@@ -345,4 +345,18 @@ it.each([false, true])("returns from Catalog to an explicitly opened team beyond
     await vi.waitFor(() => expect(again.textContent).toContain("The team's lead session has changed"));
     expect(again.querySelector("[data-team-tab]")).toBeNull();
   } else await vi.waitFor(() => expect(again.querySelector("[data-team-tab]")).not.toBeNull());
+});
+
+it("updates team facts without replacing the focused row or its menu", () => {
+  publish(data.running);
+  const host = show(TeamsListPage);
+  const row = host.querySelector<HTMLButtonElement>("[data-team-row]")!;
+  const menu = host.querySelector<HTMLButtonElement>("[data-team-menu]")!;
+  menu.focus();
+  const next = structuredClone(data.running);
+  next.teams[0].name = "Updated name";
+  publish(next);
+  expect(host.querySelector("[data-team-row]")).toBe(row);
+  expect(row.textContent).toContain("Updated name");
+  expect(document.activeElement).toBe(menu);
 });

@@ -1,8 +1,9 @@
+import { TeamSelect } from "./TeamSelect";
 // Field layout and dependent-choice resets adapted from WhiteWh's add/swap
 // dialogs. Our launch writer decides the account; this form grants no effects.
 // Model and effort are chosen from the Accounts model catalog, the one
 // Accounts > Default model and effort reads (zerus-efeo3 G16), never typed.
-import { For, Show, batch, createEffect, createMemo, createResource, createSignal, createUniqueId, on, onMount, untrack } from "solid-js";
+import { Show, batch, createEffect, createMemo, createResource, createSignal, createUniqueId, on, onMount, untrack } from "solid-js";
 import { teamMemberModels } from "../../bridge";
 import { accountsPage, loadAccounts } from "../../store/accounts";
 import { tr } from "../../i18n";
@@ -86,22 +87,23 @@ export function MemberChoices(props: { initial: MemberChoice; saved?: SavedChoic
   // label forwards an option's click to the list's button after the list
   // closes, and WebKitGTK reopened it.
   return <div class="team-member-edit-fields">
-    <label>{tr("Agent")}<select class="field" aria-label={tr("Agent")} value={agent()} disabled={props.disabled} onChange={(e) => { const next = e.currentTarget.value; batch(() => { setAgent(next); setAccount(""); setModel(""); setEffort(""); setAdjusted(""); }); changed(); }}>
-      <For each={MEMBER_AGENTS}>{(a) => <option value={a}>{a === "dsh" ? "DeepSeek" : a}</option>}</For>
-    </select></label>
+    <TeamSelect label={tr("Agent")} value={agent()} disabled={props.disabled}
+      options={MEMBER_AGENTS.map(a => ({ value: a, label: a === "dsh" ? "DeepSeek" : a[0].toUpperCase() + a.slice(1) }))}
+      onChange={next => { batch(() => { setAgent(next); setAccount(""); setModel(""); setEffort(""); setAdjusted(""); }); changed(); }} />
+    <TeamSelect label={tr("Account")} value={account()} disabled={props.disabled} options={[
+      { value: "", label: tr("The freest account") },
+      ...(account() && !accounts().some(a => a.id === account()) ?
+        [{ value: account(), label: listed()[account()] ?? tr("%1 (not in the current catalog)", account()) }] : []),
+      ...accounts().map(a => ({ value: a.id, disabled: !a.signedIn, label: a.signedIn ? a.label : tr("%1 (signed out)", a.label) })),
+    ]} onChange={next => { batch(() => { setAccount(next); setModel(""); setEffort(""); setAdjusted(""); }); changed(); }} />
     <Show when={view().modelShown}>
       <div class="team-member-field"><label for={`${id}-model`}>{tr("Model")}</label><Dropdown id={`${id}-model`} class="field" aria-label={tr("Model")} aria-describedby={id} value={model()} disabled={props.disabled} onChange={chooseModel} options={view().models} /></div>
     </Show>
     <Show when={view().effortShown}>
       <div class="team-member-field"><label for={`${id}-effort`}>{tr("Effort")}</label><Dropdown id={`${id}-effort`} class="field" aria-label={tr("Effort")} value={effort()} disabled={props.disabled || !model()} onChange={(value) => { setEffort(value); changed(); }} options={view().efforts} /></div>
     </Show>
-    <label>{tr("Account")}<select class="field" aria-label={tr("Account")} value={account()} disabled={props.disabled} onChange={(e) => { const next = e.currentTarget.value; batch(() => { setAccount(next); setModel(""); setEffort(""); setAdjusted(""); }); changed(); }}>
-      <option value="">{tr("The freest account")}</option>
-      <Show when={account() && !accounts().some((a) => a.id === account())}><option value={account()}>{listed()[account()] ?? tr("%1 (not in the current catalog)", account())}</option></Show>
-      <For each={accounts()}>{(a) => <option value={a.id} disabled={!a.signedIn}>{a.signedIn ? a.label : tr("%1 (signed out)", a.label)}</option>}</For>
-    </select></label>
     <Show when={agent() === "dsh"}><p class="dim">{tr("DeepSeek model is managed in its native account.")}</p></Show>
-    <Show when={note()}><p class="dim" id={id}>{note()}</p></Show>
+    <Show when={view().modelShown}><p class="dim team-model-note" id={id}>{note()}</p></Show>
     <Show when={adjusted()}><p class="notice" role="status" data-member-choice-adjusted>{adjusted()}</p></Show>
     <Show when={view().problem}><p class="danger" role="status" data-member-choice-problem>{view().problem}</p></Show>
   </div>;

@@ -1,3 +1,4 @@
+import { TeamSelect } from "./TeamSelect";
 import { Show, createSignal, onCleanup, onMount } from "solid-js";
 import { tr } from "../../i18n";
 import { phaseControlReason, type PhaseControls as Controls, type PhaseAvailability } from "../../store/phase-controls";
@@ -34,11 +35,11 @@ function ControlForm(props: { form: Form; available: boolean; close: () => void;
   return <dialog ref={dialog} class="dlg phase-editor" data-phase-control-form aria-labelledby="phase-control-title" onCancel={(e) => { e.preventDefault(); if (!pending()) props.close(); }}>
     <div class="dlg-head"><h2 id="phase-control-title">{frozen.kind === "pause" ? tr("Pause phase") : tr("Phase acceptance policy")}</h2></div>
     <div class="dlg-body"><h3>{frozen.draft.phase.title}</h3>
-      <Show when={frozen.kind === "pause"} fallback={<label>{tr("Who accepts this phase?")}<select data-phase-acceptance-choice value={acceptance()} disabled={pending() || locked()} onChange={(e) => setAcceptance(e.currentTarget.value as "person" | "lead")}>
-        <option value="person">{tr("Person only")}</option><option value="lead">{tr("Person or delegated lead")}</option>
-      </select></label>}>
+      <Show when={frozen.kind === "pause"} fallback={<TeamSelect label={tr("Who accepts this phase?")} data-phase-acceptance-choice
+        value={acceptance()} disabled={pending() || locked()} onChange={value => setAcceptance(value as "person" | "lead")}
+        options={[{ value: "person", label: tr("Person only") }, { value: "lead", label: tr("Person or delegated lead") }]} />}>
         <p>{tr("This stops new phase hand-outs. Existing work and reports continue.")}</p>
-        <label>{tr("Pause reason")}<TextArea value={reason()} maxLength={2048} disabled={pending() || locked()} onInput={(e) => setReason(e.currentTarget.value)} /></label>
+        <label>{tr("Pause reason")}<TextArea class="field" value={reason()} maxLength={2048} disabled={pending() || locked()} onInput={(e) => setReason(e.currentTarget.value)} /></label>
       </Show>
       <Show when={message()}><p class="notice danger" role="status">{message()}</p></Show>
       <Show when={!props.available}><p class="notice" role="status">{tr("The phase read changed or is unavailable. Close this form and read again; your text stays here to copy.")}</p></Show>

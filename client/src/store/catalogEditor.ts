@@ -44,8 +44,9 @@ export function createCatalogEditor(port: CatalogPort = desktopCatalog) {
   const [busy, setBusy] = createSignal(false);
   const [notice, setNotice] = createSignal("");
   const [pending, setPending] = createSignal<CatalogSave>();
-  const [confirmation, setConfirmation] = createSignal<(() => void) | undefined>();
+  const [confirmation, setConfirmation] = createSignal<{ kind: "restore" | "delete" | "revert" | "discard" | "import"; id?: string; apply(): void }>();
   const dirty = () => !!snapshot() && JSON.stringify(working()) !== JSON.stringify(snapshot()!.person);
+  const [refusal, setRefusal] = createSignal(0);
   const locked = () => busy() || !!pending() || !!confirmation();
   async function run<T>(work: () => Promise<T>): Promise<T | undefined> {
     if (busy()) return;
@@ -57,30 +58,60 @@ export function createCatalogEditor(port: CatalogPort = desktopCatalog) {
     // A successful read ends an earlier read's error (zerus-efeo3 G12).
     await run(async () => { const got = await port.load(); setSnapshot(got); setWorking(copy(got.person)); setNotice(""); });
   }
-  function replace(value: Catalog) { if (!locked()) {
-    if (new TextEncoder().encode(JSON.stringify(value, null, 2) + "\n").length > 240_000 || [value.roles, value.pipelines, value.templates].some((rows) => rows && rows.length > 200)) { setNotice("The catalog exceeds the editor size limit."); return; }
-    setWorking(copy(value)); setNotice("");
-  } }
+  // Copy external inputs once. During typing, share the untouched rows of
+  // the existing private draft and copy just the one incoming record.
+  function update(value: Catalog) {
+    if (locked()) return;
+    if (new TextEncoder().encode(JSON.stringify(value, null, 2) + "\n").length > 240_000 ||
+        [value.roles, value.pipelines, value.templates].some((rows) => rows && rows.length > 200)) {
+      setNotice("The catalog exceeds the editor size limit.");
+      setRefusal(n => n + 1);
+      return;
+    }
+    setWorking(value);
+    setNotice("");
+  }
+  function replace(value: Catalog) { if (!locked()) update(copy(value)); }
   function items(kind: CatalogList): Item[] {
     const own = working()[kind] ?? [], base = snapshot()?.builtin[kind] ?? [];
-    return [...base.map((row) => own.find((over) => over.id === row.id) ?? row), ...own.filter((row) => !base.some((b) => b.id === row.id))];
+    const rows = new Map(base.map((row) => [row.id, row]));
+    for (const row of own) rows.set(row.id, row);
+    return [...rows.values()];
   }
   function setItem(kind: CatalogList, id: string, row: Item) {
     if (locked()) return;
     const rows = [...(working()[kind] ?? [])], at = rows.findIndex((item) => item.id === id);
+    const base = snapshot()?.builtin[kind]?.find(item => item.id === id);
+    const current = at < 0 ? base : rows[at];
+    const next = JSON.stringify(row);
+    if (current && JSON.stringify(current) === next) return;
+    // Typing and then undoing the edit must not pin a previously inherited
+    // entry. An existing saved override is removed only by confirmation.
+    if (base && !snapshot()?.person[kind]?.some(item => item.id === id) && JSON.stringify(base) === next) {
+      removeRow(kind, id);
+      return;
+    }
     if (at < 0) rows.push(copy(row)); else rows[at] = copy(row);
-    replace({ ...working(), [kind]: rows });
+    update({ ...working(), [kind]: rows });
+  }
+  function removeRow(kind: CatalogList, id: string) {
+    const next = { ...working() };
+    const kept = (next[kind] ?? []).filter(row => row.id !== id);
+    if (!kept.length && !snapshot()?.person[kind]) delete next[kind];
+    else next[kind] = kept;
+    update(next);
   }
   function remove(kind: CatalogList, id: string) {
     if (locked()) return;
-    setConfirmation(() => () => { replace({ ...working(), [kind]: (working()[kind] ?? []).filter((row) => row.id !== id) }); });
+    const restore = snapshot()?.builtin[kind]?.some((row) => row.id === id);
+    setConfirmation({ kind: restore ? "restore" : "delete", id, apply: () => removeRow(kind, id) });
   }
   async function revert() {
     if (locked()) return;
     const reset = () => { void run(async () => { const got = await port.load(); setSnapshot(got); setWorking(copy(got.person)); setNotice(""); }); };
-    if (dirty()) setConfirmation(() => reset); else reset();
+    if (dirty()) setConfirmation({ kind: "revert", apply: reset }); else reset();
   }
-  function confirm() { const action = confirmation(); setConfirmation(undefined); action?.(); }
+  function confirm() { const action = confirmation(); setConfirmation(undefined); action?.apply(); }
   function cancel() { setConfirmation(undefined); }
   function accept(outcome: CatalogOutcome, intent: CatalogSave) {
     if (outcome.request_id !== intent.request_id) { setNotice("The save result is not known."); return; }
@@ -112,10 +143,10 @@ export function createCatalogEditor(port: CatalogPort = desktopCatalog) {
   }
   function discardUncertain() {
     if (busy() || !pending()) return;
-    setConfirmation(() => () => { void run(async () => {
+    setConfirmation({ kind: "discard", apply: () => { void run(async () => {
       const got = await port.load();
       setSnapshot(got); setWorking(copy(got.person)); setPending(undefined); setNotice("");
-    }); });
+    }); } });
   }
   async function importFile() {
     if (locked() || !snapshot()) return;
@@ -124,7 +155,7 @@ export function createCatalogEditor(port: CatalogPort = desktopCatalog) {
       if (value === null) return;
       const next = await port.import(value, working(), snapshot()!.builtin);
       // Import is a draft until the person saves it. Confirm replacement.
-      setConfirmation(() => () => replace(next));
+      setConfirmation({ kind: "import", apply: () => replace(next) });
     });
   }
   async function exportFile() {
@@ -134,7 +165,7 @@ export function createCatalogEditor(port: CatalogPort = desktopCatalog) {
     if (dirty() || locked()) return;
     await run(async () => { await port.exportTemplate?.(id); });
   }
-  return { snapshot, working, busy, notice, pending, dirty, locked, confirmation, confirm, cancel, load, replace, items, setItem, remove, revert, save, check, discardUncertain, importFile, exportFile, exportTemplate };
+  return { snapshot, working, busy, notice, pending, refusal, dirty, locked, confirmation, confirm, cancel, load, replace, items, setItem, remove, revert, save, check, discardUncertain, importFile, exportFile, exportTemplate };
 }
 export type CatalogEditorStore = ReturnType<typeof createCatalogEditor>;
 export const catalogEditor = createRoot(() => createCatalogEditor());

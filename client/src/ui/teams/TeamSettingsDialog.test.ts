@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { chooseDropdown } from "../../perf/dropdown";
 import { afterEach, expect, it, vi } from "vitest";
 import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
@@ -23,7 +24,7 @@ function setup(outcome: TeamOutcome = { outcome: "done", receipt: {}, request_id
   const save = vi.fn(async (call: TeamCall) => { calls.push(call); return outcome; });
   dispose = render(() => createComponent(TeamSettingsDialog, { get view() { return current(); }, busy: false, onSave: save, onClose: close }), host);
   const input = (key: string) => host.querySelector<HTMLInputElement>(`input[data-setting="${key}"]`)!;
-  const change = (key: string, value: string) => { const field = host.querySelector<HTMLInputElement | HTMLSelectElement>(`[data-setting="${key}"]`)!; field.value = value; field.dispatchEvent(new Event(field.tagName === "SELECT" ? "change" : "input", { bubbles: true })); };
+  const change = (key: string, value: string) => { const field = host.querySelector<HTMLInputElement | HTMLButtonElement>(`[data-setting="${key}"]`)!; if (field instanceof HTMLButtonElement) return chooseDropdown(field, value); field.value = value; field.dispatchEvent(new Event("input", { bubbles: true })); };
   const submit = async () => { host.querySelector<HTMLButtonElement>("[data-settings-save]")!.click(); await tick(); };
   return { host, calls, close, save, setCurrent, input, change, submit };
 }
@@ -115,7 +116,7 @@ it("rereads a stale dialog from the refreshed workspace without replaying or mer
   const save = vi.fn(async (call: TeamCall): Promise<TeamOutcome> => { calls.push(call); return { outcome: "failed", code: "stale_revision", detail: "The team changed. Read the team before sending it again.", request_id: call.request_id }; });
   dispose = render(() => createComponent(TeamWorkspace, { get view() { return shown(); }, busy: false, failure: null, onAction: () => {}, onPage: () => {}, onAddTask: () => {}, onSettingsSave: save }), host);
   host.querySelector<HTMLButtonElement>("[data-team-settings-open]")!.click();
-  const change = (value: string) => { const select = host.querySelector<HTMLSelectElement>("[data-setting=routing]")!; select.value = value; select.dispatchEvent(new Event("change", { bubbles: true })); };
+  const change = (value: string) => { const select = host.querySelector<HTMLButtonElement>("[data-setting=routing]")!; chooseDropdown(select, value); };
   const submit = async () => { host.querySelector<HTMLButtonElement>("[data-settings-save]")!.click(); await tick(); };
   host.querySelector<HTMLInputElement>("[data-setting=land_allowed]")!.click();
   change("lead"); await submit(); await submit();
@@ -127,7 +128,7 @@ it("rereads a stale dialog from the refreshed workspace without replaying or mer
   show(newer); await tick();
   expect(calls).toHaveLength(1);
   expect(host.querySelector<HTMLInputElement>("[data-setting=max_open_tasks]")!.value).toBe("99");
-  expect(host.querySelector<HTMLSelectElement>("[data-setting=routing]")!.value).toBe(written().routing);
+  expect(host.querySelector<HTMLButtonElement>("[data-setting=routing]")!.value).toBe(written().routing);
   expect(host.querySelector<HTMLInputElement>("[data-setting=land_allowed]")!.checked).toBe(written().land_allowed);
   expect(host.querySelector("[data-settings-error]")).toBeNull();
   expect(host.querySelector("[data-settings-reloaded]")?.textContent).toContain("The team changed; the settings were reloaded");

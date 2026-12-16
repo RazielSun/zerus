@@ -1,3 +1,4 @@
+import { TeamSelect } from "./TeamSelect";
 import { createEffect, createMemo, createSignal, createUniqueId, For, on, Show } from "solid-js";
 import { tr } from "../../i18n";
 import { TextArea, TextInput } from "../lib/TextField";
@@ -149,38 +150,28 @@ export function TaskPlacement(props: {
         <button type="button" class="btn small" data-placement-open-phase onClick={() => openPhase(props.view.bar.id, phase())}>{tr("Open phase %1", phase())}</button>
       }</Show>
     </div>
-    {/* A refreshed view rebuilds the option lists; each option carries its own
-        selected state so the form keeps showing the choice it will send. */}
+    {/* Refreshing the options leaves each trigger bound to the draft
+        that will be reviewed, even if a member is no longer available. */}
     <Show when={draft()} keyed>{(current) =>
       <form class="team-reason" data-placement-form={current.kind} onSubmit={submit}>
         <Show when={current.kind === "reassign"} fallback={<>
-          <label class="team-block">
-            <span class="team-block">{tr("Role")}</span>
-            <select class="field" value={role()} onChange={(event) => { setRole(event.currentTarget.value); setPipeline(""); setAssignee(keptAssignee()); }}>
-              <option value="">{tr("Choose a role")}</option>
-              <For each={roles()}>{(id) => <option value={id} selected={id === role()}>{roleLabel(id) !== id ? roleLabel(id) : props.view.member_roles?.find((item) => item.id === id)?.name || id}</option>}</For>
-            </select>
-          </label>
-          <label class="team-block">
-            <span class="team-block">{tr("Pipeline")}</span>
-            <select class="field" value={pipeline()} disabled={!role()} onChange={(event) => {
-              setPipeline(event.currentTarget.value);
+          <TeamSelect label={tr("Role")} value={role()}
+            onChange={value => { setRole(value); setPipeline(""); setAssignee(keptAssignee()); }}
+            options={[{ value: "", label: tr("Choose a role") }, ...roles().map(id => ({
+              value: id, label: roleLabel(id) !== id ? roleLabel(id) : props.view.member_roles?.find(item => item.id === id)?.name || id,
+            }))]} />
+          <TeamSelect label={tr("Pipeline")} value={pipeline()} disabled={!role()}
+            options={[{ value: "", label: tr("Choose a pipeline") }, ...pipelines().map(p => ({ value: p.id, label: p.name || p.id }))]}
+            onChange={value => {
+              setPipeline(value);
               if (!assignees().some(seat => seat.id === assignee())) setAssignee("");
-            }}>
-              <option value="">{tr("Choose a pipeline")}</option>
-              <For each={pipelines()}>{(choice) => <option value={choice.id} selected={choice.id === pipeline()}>{choice.name || choice.id}</option>}</For>
-            </select>
-          </label>
+            }} />
           <Show when={props.task.assignee && role() && role() !== props.task.role}>
             <span class="team-action-why dim">{tr("Changing the role clears the current assignment.")}</span>
           </Show>
-          <label class="team-block">
-            <span class="team-block">{tr("Assign to")}</span>
-            <select class="field" data-route-assignee value={assignee()} disabled={!role() || !!props.task.fields_incomplete} onChange={(event) => setAssignee(event.currentTarget.value)}>
-              <option value="" selected={!assignee()}>{tr("Nobody")}</option>
-              <For each={assignees()}>{(seat) => <option value={seat.id} selected={seat.id === assignee()}>{seat.lead ? tr("Team lead") : seat.id}</option>}</For>
-            </select>
-          </label>
+          <TeamSelect label={tr("Assign to")} data-route-assignee value={assignee()} disabled={!role() || !!props.task.fields_incomplete}
+            options={[{ value: "", label: tr("Nobody") }, ...assignees().map(seat => ({ value: seat.id, label: seat.lead ? tr("Team lead") : seat.id }))]}
+            onChange={setAssignee} />
           <label class="team-block">
             <span class="team-block">{tr("Write paths, one per line")}</span>
             <TextArea class="field" data-route-writes rows={3} value={writes()} maxLength={200 * 4097} disabled={!!props.task.fields_incomplete}
@@ -191,13 +182,8 @@ export function TaskPlacement(props: {
           </Show>
           <Show when={explicit() ? writesWhy() : undefined}>{(why) => <span class="team-action-why dim" role="status">{why()}</span>}</Show>
         </>}>
-          <label class="team-block">
-            <span class="team-block">{tr("Replacement member")}</span>
-            <select class="field" value={member()} onChange={(event) => setMember(event.currentTarget.value)}>
-              <option value="">{tr("Choose a member")}</option>
-              <For each={members()}>{(seat) => <option value={seat.id} selected={seat.id === member()}>{seat.id}</option>}</For>
-            </select>
-          </label>
+          <TeamSelect label={tr("Replacement member")} value={member()} onChange={setMember}
+            options={[{ value: "", label: tr("Choose a member") }, ...members().map(seat => ({ value: seat.id, label: seat.id }))]} />
           <TextInput class="field" aria-label={tr("Reason")} historyKey={`team-reassign-${props.task.node}`}
             placeholder={tr("Why are you reassigning this task?")} maxlength={16384}
             value={reason()} onInput={(event) => setReason(event.currentTarget.value)} />

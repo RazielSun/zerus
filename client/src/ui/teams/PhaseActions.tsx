@@ -55,7 +55,7 @@ function ReviewDialog(props: { review: Review; close: () => void; run: (call: Te
           </li>}</For></ul>
         </Show>
       </Show>
-      <Show when={frozen.kind === "reject"}><label>{tr("Rejection comment")}<TextArea value={comment()} maxLength={16384} disabled={pending() || locked()} onInput={(e) => setComment(e.currentTarget.value)} /></label></Show>
+      <Show when={frozen.kind === "reject"}><label>{tr("Rejection comment")}<TextArea class="field" value={comment()} maxLength={16384} disabled={pending() || locked()} onInput={(e) => setComment(e.currentTarget.value)} /></label></Show>
       <Show when={message()}><p class="notice danger" role="status">{message()}</p></Show>
     </div>
     <div class="dlg-foot"><button type="button" class="btn" disabled={pending()} onClick={props.close}>{tr("Close")}</button>

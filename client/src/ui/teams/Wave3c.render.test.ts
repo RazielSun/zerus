@@ -5,6 +5,7 @@
 // (report-notes-card.json), the phase pane (phase-pane.json) and the provider
 // scope (provider-scope.json). handwritten_ tests build the variants no
 // fixture writes.
+import { chooseDropdown, dropdownOptions } from "../../perf/dropdown";
 import { afterEach, expect, it, vi } from "vitest";
 import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
@@ -50,15 +51,15 @@ function placement(task: TaskView) {
   return { host, form, actions, submit: () => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })) };
 }
 const writesField = (form: HTMLElement) => form.querySelector<HTMLTextAreaElement>("[data-route-writes]")!;
-const assigneeField = (form: HTMLElement) => form.querySelector<HTMLSelectElement>("[data-route-assignee]")!;
+const assigneeField = (form: HTMLElement) => form.querySelector<HTMLButtonElement>("[data-route-assignee]")!;
 const type = (field: HTMLTextAreaElement, value: string) => { field.value = value; field.dispatchEvent(new Event("input", { bubbles: true })); };
-const choose = (field: HTMLSelectElement, value: string) => { field.value = value; field.dispatchEvent(new Event("change", { bubbles: true })); };
+const choose = chooseDropdown;
 
 it("a product task's Route form shows its assignee and write paths, and an unchanged form keeps them", () => {
   const task = { ...pending, writes: ["src/labels.rs", "docs/"] } as TaskView;
   const { form, actions, submit } = placement(task);
   expect(assigneeField(form).value).toBe("m2");
-  expect([...assigneeField(form).options].map((option) => option.value)).toEqual(["", "m1", "m2"]);
+  expect(dropdownOptions(assigneeField(form)).map((option) => option.value)).toEqual(["", "m1", "m2"]);
   expect(writesField(form).value).toBe("src/labels.rs\ndocs/");
   submit();
   expect(actions).toHaveBeenCalledWith("route", { node: task.node, role: "developer", pipeline: "reviewed", keep_task_fields: true }, view.revision, view.bar.id);

@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, type Accessor, type JSX } from "solid-js";
 import { tr } from "../../i18n";
 import { orderedRows } from "../../store/catalog";
 import { projectsPage } from "../../store/projects";
@@ -44,8 +44,8 @@ function TeamMetrics(props: { progress: TeamProgress }) {
 /** One followed list page at a time; no timer and no per-team reads. */
 export interface TeamsScreenProps {
   headerActions?: JSX.Element;
-  rowActions?: (team: TeamSummary) => JSX.Element;
-  rowDetails?: (team: TeamSummary) => JSX.Element;
+  rowActions?: (team: Accessor<TeamSummary>) => JSX.Element;
+  rowDetails?: (team: Accessor<TeamSummary>) => JSX.Element;
 }
 
 export function TeamsScreen(props: TeamsScreenProps = {}) {
@@ -53,10 +53,11 @@ export function TeamsScreen(props: TeamsScreenProps = {}) {
   /** Archived teams stay listed by the store; the page shows them on request
    * (zerus-63rru.197 C2). The choice is this page's view state only. */
   const [showArchived, setShowArchived] = createSignal(false);
-  const archived = () => (view()?.teams ?? []).filter((team) => team.status === "archived").length;
-  const visible = () => (view()?.teams ?? []).filter((team) => showArchived() || team.status !== "archived");
-  const [pending, setPending] = createSignal<{ cursor: string | null; failure: TeamFailure | null }>();
   const view = () => teams.listPage() ?? teams.list();
+  const archived = () => (view()?.teams ?? []).filter((team) => team.status === "archived").length;
+  const visible = createMemo(() => new Map((view()?.teams ?? [])
+    .filter((team) => showArchived() || team.status !== "archived").map(team => [team.id, team])));
+  const [pending, setPending] = createSignal<{ cursor: string | null; failure: TeamFailure | null }>();
   const readFailure = () => teams.readFailureFor("list");
   const first = () => teams.firstListPage().catch((error) => setNotice(String(error)));
   onMount(() => { void first(); });
@@ -102,17 +103,20 @@ export function TeamsScreen(props: TeamsScreenProps = {}) {
             <p class="teams-archived dim"><button type="button" class="btn small" data-teams-archived aria-pressed={showArchived()} onClick={() => setShowArchived(!showArchived())}>
               {showArchived() ? tr("Hide archived") : tr("Show archived (%1)", archived())}</button></p>
           </Show>
-          <Show when={visible().length} fallback={<Show when={!archived()} fallback={<p class="team-empty dim" data-teams-only-archived>{tr("Only archived teams are on this page.")}</p>}><div class="teams-empty team-empty" data-teams-empty>
+          <Show when={visible().size} fallback={<Show when={!archived()} fallback={<p class="team-empty dim" data-teams-only-archived>{tr("Only archived teams are on this page.")}</p>}><div class="teams-empty team-empty" data-teams-empty>
             <Icon name="users" size={28} /><h2>{shown().after || shown().next || shown().truncated ? tr("No teams on this page.") : tr("No teams yet.")}</h2>
             <Show when={!shown().after && !shown().next && !shown().truncated}><p>{tr("Create a team to work on project tasks together.")}</p></Show>
             <button type="button" class="btn primary" onClick={() => void teams.openNewTeam()}>{tr("New team")}</button>
           </div></Show>}>
             <ul class="teams-list">
-              <For each={visible()}>{(team) => <TeamsRow team={team} onOpen={() => open(team)} actions={props.rowActions?.(team)} details={props.rowDetails?.(team)}>
-                  <span class="teams-row-head"><Icon name="users" size={18} /><b class="teams-row-name">{team.name}</b><span class={`tm-state-badge tone-${stateTone(team.status)}`}>{stateLabel(team.status)}</span></span>
-                  <span class="teams-row-meta"><span title={team.project}><Icon name="folder" size={13} />{project(team.project)}</span><span><span class="dim teams-row-label">{tr("Lead")}</span><span class="teams-row-value">{leads().get(sessionKey(team.lead_session))?.name ?? team.lead}</span></span></span>
-                  <Show when={team.progress}>{(progress) => <TeamMetrics progress={progress()} />}</Show>
-              </TeamsRow>}</For>
+              <For each={[...visible().keys()]}>{(id) => {
+                const team = () => visible().get(id)!;
+                return <TeamsRow team={team()} onOpen={() => open(team())} actions={props.rowActions?.(team)} details={props.rowDetails?.(team)}>
+                  <span class="teams-row-head"><Icon name="users" size={18} /><b class="teams-row-name">{team().name}</b><span class={`tm-state-badge tone-${stateTone(team().status)}`}>{stateLabel(team().status)}</span></span>
+                  <span class="teams-row-meta"><span title={team().project}><Icon name="folder" size={13} />{project(team().project)}</span><span><span class="dim teams-row-label">{tr("Lead")}</span><span class="teams-row-value">{leads().get(sessionKey(team().lead_session))?.name ?? team().lead}</span></span></span>
+                  <Show when={team().progress}>{(progress) => <TeamMetrics progress={progress()} />}</Show>
+                </TeamsRow>;
+              }}</For>
             </ul>
           </Show>
           <nav class="teams-pages" aria-label={tr("Team list pages")}>

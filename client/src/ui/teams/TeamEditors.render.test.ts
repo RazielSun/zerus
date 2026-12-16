@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { chooseDropdown } from "../../perf/dropdown";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
@@ -44,8 +45,8 @@ it("opens without a write and sends rename at the revision shown when opened", a
 it("adds a pinned role with explicit seat choices; changing agent clears incompatible choices", async () => {
   const { host, action } = setup({ outcome: "done", request_id: "example", receipt: {} });
   click(host, "Add member"); expect(action).not.toHaveBeenCalled();
-  const agent = host.querySelector<HTMLSelectElement>('select[aria-label="Agent"]')!;
-  agent.value = "codex"; agent.dispatchEvent(new Event("change", { bubbles: true }));
+  const agent = host.querySelector<HTMLButtonElement>('[role=combobox][aria-label="Agent"]')!;
+  chooseDropdown(agent, "codex");
   // Model and effort are chosen from the account's catalog, never typed
   // (MemberChoices.models.render.test.ts); without one, the account's defaults.
   expect(host.querySelector('input[aria-label="Model"]')).toBeNull();

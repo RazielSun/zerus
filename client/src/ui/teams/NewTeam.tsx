@@ -444,6 +444,51 @@ export function NewTeam(props: NewTeamProps): JSX.Element {
         <span class="nt-hint">{tr("Resume uses the current project folder and template permissions. Check them before starting.")}</span>
       </div></Show>
       <Show when={props.catalogError}><div class="notice danger nt-error" role="alert"><Icon name="triangle-alert" size={16} /><span>{withoutCode(props.catalogError!)}</span></div></Show>
+      <section class="nt-section" aria-label={tr("Team")}>
+        <div class="nt-inline"><h2>{tr("Team")}</h2>
+          <Show when={!savedDraft() && !intent()}>
+            <button type="button" class="btn ghost small" data-save-team-draft
+              disabled={locked() || !props.machineId || !chosenProject() || !template() || !!projectFolders() || !name().trim() && !goal().trim()}
+              title={tr("Save the name, goal, branch and template in this window. Permissions are reviewed on resume.")}
+              onClick={saveDraft}>{tr("Save draft")}</button>
+          </Show>
+        </div>
+        <div class="nt-pair">
+          <label class="nt-field">{tr("Team name")}
+            <TextInput class="field" data-team-name value={name()} disabled={locked()} onInput={(event) => setName(event.currentTarget.value)} placeholder={tr("Fixes")} historyKey="team-name" />
+          </label>
+          <label class="nt-field">{tr("Goal")}
+            <TextInput class="field" value={goal()} disabled={locked()} onInput={(event) => setGoal(event.currentTarget.value)} placeholder={tr("What should the team work on?")} historyKey="team-goal" />
+          </label>
+        </div>
+        <div class="nt-field">{tr("Project")}
+          <Dropdown class="field" aria-label={tr("Project")} value={chosenProject() ? project() : ""} disabled={locked()} onChange={chooseProject}
+            options={[{ value: "", label: tr("Choose a project"), disabled: true }, ...listed().map((candidate) => ({ value: candidate.id, label: candidate.name || candidate.id }))]} />
+          <Show when={projectFolders()}><span class="nt-foot-bad" role="status" data-project-folders>{projectFolders()}</span></Show>
+        </div>
+      </section>
+      <section class="nt-section" aria-label={tr("Project folder")}>
+        <h2>{tr("Project folder")}</h2>
+        <div class="nt-inline">
+          <TextInput class="field mono" aria-label={tr("Project folder")} value={folder()} disabled={locked()} onInput={(event) => { setFolder(event.currentTarget.value); setFacts(undefined); }} historyKey="team-folder" />
+          <Show when={props.onBrowseFolder}><button type="button" class="btn" disabled={locked()} onClick={() => void browse()}>{tr("Browse…")}</button></Show>
+          <button type="button" class="btn" data-check-folder disabled={checking() || locked() || !folder().trim()} onClick={() => void check()}>{tr("Check folder")}</button>
+        </div>
+        {/* The newest answer decides the line: a check of the same path again
+            replaces it, also from refused to passed and back (G11). */}
+        <div class="nt-folder-outcome"><Show when={checkedFolder()} fallback={
+          <span class="nt-hint">{checking() ? tr("Checking folder…") : tr("Choose a Git folder and check it before creating the team.")}</span>
+        }>
+          {(checked) => <Show when={checked().git}
+            fallback={<span class="nt-foot-bad" role="status" data-folder-bad>{tr("Not a Git folder: %1", checked().reason)}</span>}>
+            <span class="nt-ok" role="status" data-folder-ok>{tr("A Git folder at %1, base commit %2.", checked().branch || tr("detached"), checked().head.slice(0, 12))}</span>
+          </Show>}
+        </Show></div>
+        <label class="nt-field">{tr("Integration branch")}
+          <TextInput class="field mono" value={proposed()} onInput={(event) => setBranch(event.currentTarget.value)}
+            disabled={locked() || template()?.settings.integration !== "branch"} historyKey="team-branch" />
+        </label>
+      </section>
       <fieldset class="nt-templates" aria-labelledby={`${templateGroup}-title`}>
         <legend><span id={`${templateGroup}-title`}>{tr("Template")}</span>
           <Show when={props.onOpenCatalog}><button type="button" class="btn ghost small" disabled={locked()} onClick={() => props.onOpenCatalog?.()}>{tr("Catalog")}</button></Show>
@@ -460,34 +505,11 @@ export function NewTeam(props: NewTeamProps): JSX.Element {
         </div>
       </fieldset>
       <PlanningStart planning={planning()} disabled={locked()} change={setPlanning} />
-      <section class="nt-section" aria-label={tr("Team")}>
-        <div class="nt-inline"><h2>{tr("Team")}</h2>
-          <Show when={!savedDraft() && !intent()}>
-            <button type="button" class="btn ghost small" data-save-team-draft
-              disabled={locked() || !props.machineId || !chosenProject() || !template() || !!projectFolders() || !name().trim() && !goal().trim()}
-              title={tr("Save the name, goal, branch and template in this window. Permissions are reviewed on resume.")}
-              onClick={saveDraft}>{tr("Save draft")}</button>
-          </Show>
-        </div>
-        <div class="nt-pair">
-          <label class="nt-field">{tr("Team name")}
-            <TextInput class="field" value={name()} disabled={locked()} onInput={(event) => setName(event.currentTarget.value)} placeholder={tr("Fixes")} historyKey="team-name" />
-          </label>
-          <label class="nt-field">{tr("Goal")}
-            <TextInput class="field" value={goal()} disabled={locked()} onInput={(event) => setGoal(event.currentTarget.value)} placeholder={tr("What should the team work on?")} historyKey="team-goal" />
-          </label>
-        </div>
-        <div class="nt-field">{tr("Project")}
-          <Dropdown class="field" aria-label={tr("Project")} value={chosenProject() ? project() : ""} disabled={locked()} onChange={chooseProject}
-            options={[{ value: "", label: tr("Choose a project"), disabled: true }, ...listed().map((candidate) => ({ value: candidate.id, label: candidate.name || candidate.id }))]} />
-          <Show when={projectFolders()}><span class="nt-foot-bad" role="status" data-project-folders>{projectFolders()}</span></Show>
-        </div>
-      </section>
       <Show when={template()}>
         {(chosen) => (
           <section class="nt-section" aria-label={tr("Settings")}>
             <h2>{tr("Settings")}</h2>
-            <div class="box nt-template-summary">
+            <div class="nt-template-summary">
               <div class="nt-pair">
                 <section class="nt-field" aria-label={tr("Roster")}>
                   <span class="nt-inline"><b>{tr("Roster")}</b>
@@ -509,7 +531,7 @@ export function NewTeam(props: NewTeamProps): JSX.Element {
                   <span class="nt-hint">{tr("What the lead and the service may do without you.")}</span>
                   <For each={Object.keys(delegations())}>
                     {(key) => (
-                      <label class="nt-template-row" classList={{ on: delegations()[key] }} data-delegation={key}>
+                      <label class="check nt-permission" data-delegation={key}>
                         <input type="checkbox" checked={delegations()[key]} disabled={locked()}
                           onChange={(event) => setChoices({ ...choices(), [key]: event.currentTarget.checked })} />
                         <span class="nt-template-copy"><span class="nt-template-name">{delegationWords(key).name}</span><span class="nt-hint">{delegationWords(key).sentence}</span></span>
@@ -526,26 +548,6 @@ export function NewTeam(props: NewTeamProps): JSX.Element {
           </section>
         )}
       </Show>
-      <section class="nt-section" aria-label={tr("Project folder")}>
-        <h2>{tr("Project folder")}</h2>
-        <div class="nt-inline">
-          <TextInput class="field mono" aria-label={tr("Project folder")} value={folder()} disabled={locked()} onInput={(event) => { setFolder(event.currentTarget.value); setFacts(undefined); }} historyKey="team-folder" />
-          <Show when={props.onBrowseFolder}><button type="button" class="btn" disabled={locked()} onClick={() => void browse()}>{tr("Browse…")}</button></Show>
-          <button type="button" class="btn" data-check-folder disabled={checking() || locked() || !folder().trim()} onClick={() => void check()}>{tr("Check folder")}</button>
-        </div>
-        {/* The newest answer decides the line: a check of the same path again
-            replaces it, also from refused to passed and back (G11). */}
-        <Show when={checkedFolder()}>
-          {(checked) => <Show when={checked().git}
-            fallback={<span class="nt-foot-bad" role="status" data-folder-bad>{tr("Not a Git folder: %1", checked().reason)}</span>}>
-            <span class="nt-ok" role="status" data-folder-ok>{tr("A Git folder at %1, base commit %2.", checked().branch || tr("detached"), checked().head.slice(0, 12))}</span>
-          </Show>}
-        </Show>
-        <label class="nt-field">{tr("Integration branch")}
-          <TextInput class="field mono" value={proposed()} onInput={(event) => setBranch(event.currentTarget.value)}
-            disabled={locked() || template()?.settings.integration !== "branch"} historyKey="team-branch" />
-        </label>
-      </section>
       <Show when={changed()}>
         <div class="notice warn nt-error" role="status" data-template-changed><Icon name="triangle-alert" size={16} /><span>{tr("The template changed since you saw it, and nothing was created: review it as it is now, then create the team again.")}</span></div>
       </Show>
@@ -584,7 +586,7 @@ export function NewTeamDialog() {
   onMount(() => {
     if (open()) {
       dialog?.showModal();
-      queueMicrotask(() => dialog?.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.focus());
+      queueMicrotask(() => dialog?.querySelector<HTMLInputElement>("[data-team-name]")?.focus({ preventScroll: true }));
     }
   });
   onCleanup(() => { if (dialog?.open) dialog.close(); if (origin?.isConnected) origin.focus(); });

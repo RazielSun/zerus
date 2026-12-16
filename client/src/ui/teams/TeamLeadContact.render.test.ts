@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { chooseDropdown, dropdownOptions } from "../../perf/dropdown";
 import { afterEach, expect, it, vi } from "vitest";
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
@@ -24,9 +25,8 @@ it.each([["question", "ask_lead"], ["note", "leave_lead_note"]])("submits the re
     team: fixture.reply.team, revision: 7, status: "running", busy: false, onAction,
   }));
   host.querySelector<HTMLButtonElement>("[data-team-contact]")!.click();
-  const select = host.querySelector("select")!;
-  select.value = mode;
-  select.dispatchEvent(new Event("change"));
+  const select = host.querySelector<HTMLButtonElement>("[role=combobox]")!;
+  chooseDropdown(select, mode);
   const text = host.querySelector("textarea")!;
   text.value = "Line one\nLine two";
   text.dispatchEvent(new Event("input", { bubbles: true }));
@@ -88,7 +88,7 @@ it("renders the form and reply in Russian through the shared catalog", async () 
     const button = host.querySelector<HTMLButtonElement>("[data-team-contact]")!;
     expect(button.textContent).toBe("Спросить лида…");
     button.click();
-    expect(host.querySelector('option[value="note"]')?.textContent).toBe("Оставить заметку");
+    expect(dropdownOptions(host.querySelector<HTMLButtonElement>('[role=combobox]')!).find(o => o.value === "note")?.label).toBe("Оставить заметку");
     expect(host.querySelector("[data-open-lead-reply]")?.textContent).toBe("Открыть ответ");
     expect(host.querySelector("[data-feed-sentence]")?.textContent).toBe("Лид отметил вашу заметку прочитанной");
     expect(teamActionFailureText("Wait 30 seconds between messages to the lead."))

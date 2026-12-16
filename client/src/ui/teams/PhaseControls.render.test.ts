@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // Normal data comes from real product writers through Core/model/coalescer.
 // Explicit mutations below test stale, missing and partial window reads.
+import { chooseDropdown } from "../../perf/dropdown";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
@@ -98,9 +99,9 @@ it("keeps a draft form unavailable when its read changes without replacing its s
 
 it("offers an explicit acceptance choice only for a positively unstarted phase", async () => {
   const f = fixture("approved_unstarted"); button(f.node, "[data-phase-acceptance]").click();
-  const select = f.node.querySelector<HTMLSelectElement>("[data-phase-acceptance-choice]")!;
+  const select = f.node.querySelector<HTMLButtonElement>("[data-phase-acceptance-choice]")!;
   const value = f.initial.plan!.draft!.phase.acceptance === "person" ? "lead" : "person";
-  select.value = value; select.dispatchEvent(new Event("change", { bubbles: true })); button(f.node, "[data-phase-control-submit]").click();
+  chooseDropdown(select, value); button(f.node, "[data-phase-control-submit]").click();
   await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
   expect(f.run.mock.calls[0][0].action).toEqual({ kind: "set_phase_acceptance", scope: f.initial.plan!.draft!.controls!.scope, acceptance: value });
   f.setView(stage("awaiting")); expect(button(f.node, "[data-phase-acceptance]").disabled).toBe(true);

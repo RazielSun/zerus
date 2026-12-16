@@ -6,6 +6,7 @@
 // the catalogs are the team_member_models command's own replies
 // (screens::member_models::tests::the_member_models_fixture_is_this_command_reply),
 // and the team view is the Rust writer's (src/teams/cli/tests/lanes.rs).
+import { chooseDropdown } from "../../perf/dropdown";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
@@ -66,8 +67,8 @@ async function pick(host: HTMLElement, name: string, value: string) {
   document.querySelector<HTMLButtonElement>(`[role="option"][data-value="${value}"]`)!.click(); await flush();
 }
 const chooseNative = async (host: HTMLElement, name: string, value: string) => {
-  const select = host.querySelector<HTMLSelectElement>(`select[aria-label="${name}"]`)!;
-  select.value = value; select.dispatchEvent(new Event("change", { bubbles: true })); await flush();
+  const select = host.querySelector<HTMLButtonElement>(`[role=combobox][aria-label="${name}"]`)!;
+  chooseDropdown(select, value); await flush();
 };
 const submit = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('button[type="submit"]')!;
 
@@ -191,7 +192,7 @@ it("choosing a model only one account offers names that account and reads its ca
   await flush();
   await pick(host, "Model", "@claude-spare/model-b");
   expect(f.reads).toEqual(["claude/", "claude/claude-spare"]);
-  expect(host.querySelector<HTMLSelectElement>('select[aria-label="Account"]')!.value).toBe("claude-spare");
+  expect(host.querySelector<HTMLButtonElement>('[role=combobox][aria-label="Account"]')!.value).toBe("claude-spare");
   expect(combo(host, "Model")!.textContent).toContain("Second model");
   expect(await offered(host, "Effort")).toEqual([["", "Default effort"], ["low", "low"]]);
   submit(host).click(); await flush();
@@ -271,7 +272,7 @@ it("names the one account that offers a role's preset model instead of sending i
   const { host, sent } = addWith("model-b");
   await flush(); await flush();
   expect(f.reads).toEqual(["claude/", "claude/claude-spare"]);
-  expect(host.querySelector<HTMLSelectElement>('select[aria-label="Account"]')!.value).toBe("claude-spare");
+  expect(host.querySelector<HTMLButtonElement>('[role=combobox][aria-label="Account"]')!.value).toBe("claude-spare");
   expect(adjusted(host)).toBe("Second model is only on Spare, so that account is chosen.");
   const options = await offered(host, "Model");
   expect(options.some(([, label]) => label?.includes("not in the current catalog")), "no plain fallback").toBe(false);
@@ -320,7 +321,7 @@ it("pins the one account that still offers a picked model after a refresh", asyn
   claude.catalog.models = [];
   claude.on_some = [{ id: "model-a", label: "Example model", accounts: ["claude-work"] }];
   await loadAccounts(true); await flush(); await flush();
-  expect(host.querySelector<HTMLSelectElement>('select[aria-label="Account"]')!.value).toBe("claude-work");
+  expect(host.querySelector<HTMLButtonElement>('[role=combobox][aria-label="Account"]')!.value).toBe("claude-work");
   expect(adjusted(host)).toBe("Example model is only on Work, so that account is chosen.");
   submit(host).click(); await flush();
   expect(sent).toEqual([["add_member", { role: "developer", agent: "claude", model: "model-a", effort: "", account: { mode: "named", account: "claude-work" } }]]);

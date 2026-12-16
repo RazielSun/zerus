@@ -32,7 +32,7 @@ function SendBackDialog(props: { snapshot: ReturnSnapshot; close: () => void; ru
   return <dialog ref={dialog} class="dlg phase-editor" aria-labelledby="phase-return-title" onCancel={(event) => { event.preventDefault(); if (!pending()) props.close(); }}>
     <div class="dlg-head"><h2 id="phase-return-title">{tr("Send phase back")}</h2></div>
     <div class="dlg-body"><p>{tr("Accepted tasks and commits stay unchanged. The phase keeps its acceptance gate until explicit corrections are approved and published.")}</p>
-      <label>{tr("Required corrections")}<TextArea value={comment()} maxLength={16384} disabled={pending() || locked()} data-phase-return-comment onInput={(e) => setComment(e.currentTarget.value)} /></label>
+      <label>{tr("Required corrections")}<TextArea class="field" value={comment()} maxLength={16384} disabled={pending() || locked()} data-phase-return-comment onInput={(e) => setComment(e.currentTarget.value)} /></label>
       <Show when={message()}><p class="notice danger" role="status">{message()}</p></Show>
     </div>
     <div class="dlg-foot"><button type="button" class="btn" disabled={pending()} onClick={props.close}>{tr("Close")}</button>

@@ -17,6 +17,8 @@ import { TeamLeadAvailability } from "./TeamLeadAvailability";
 import { TeamSettingsDialog } from "./TeamSettingsDialog";
 import { TaskActions } from "./TeamActions";
 import { TeamConfirmDialog } from "./TeamConfirmDialog";
+import { taskState } from "./planTasks";
+import { roleLabel } from "./TeamChips";
 import { stageLine } from "./task-line";
 import { TextInput } from "../lib/TextField";
 import { composing } from "../lib/keys";
@@ -144,6 +146,9 @@ export function TeamWorkspace(props: {
   }), { defer: true }));
   createEffect(() => { if (phaseFocus()?.team === selectionTeam()) { setSelectedNode(null); setPlanMode("layers"); } });
   const all = createMemo(() => props.view.groups.flatMap((group) => group.cards));
+  // The service returns fresh objects on every poll. Key by the team and
+  // seat so open details and keyboard focus survive only for the same seat.
+  const seats = createMemo(() => new Map(props.view.members.map(member => [JSON.stringify([props.view.bar.id, member.id]), member])));
   // One bounded pass finds every member's own session row (G2 of zerus-rzvct).
   const memberRows = createMemo(() => memberSessions(props.view.members));
   const liveSessions = createMemo(() => {
@@ -236,7 +241,7 @@ export function TeamWorkspace(props: {
   const dismissKey = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || event.defaultPrevented || composing(event)) return;
     const target = event.target;
-    if (!(target instanceof Element) || target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"]')) return;
+    if (!(target instanceof Element) || target.closest('input,textarea,select,[role="combobox"],[contenteditable]:not([contenteditable="false"]),[role="textbox"]')) return;
     const overlay = [...document.querySelectorAll('dialog[open],[aria-modal="true"],[role="dialog"],[role="menu"]')]
       .some((element) => element !== inspector && !element.closest('dialog:not([open]),[hidden],[aria-hidden="true"]'));
     if (overlay) return;
@@ -381,7 +386,7 @@ export function TeamWorkspace(props: {
                           </span>}
                         </Show>
                       </dd>
-                      <dt>{tr("Role")}</dt><dd>{tr(shown().role || "unknown")}</dd>
+                      <dt>{tr("Role")}</dt><dd>{shown().role ? roleLabel(shown().role) : tr("Unknown")}</dd>
                       <dt>{tr("Pipeline")}</dt><dd>{shown().pipeline || tr("none")}</dd>
                       <dt>{tr("Assigned to")}</dt><dd>{shown().assignee || tr("free")}</dd>
                       <Show when={shown().kind === "stage"} fallback={<><dt>{tr("Implemented by")}</dt><dd>{shown().implementer || tr("nobody yet")}</dd></>}>
@@ -396,7 +401,7 @@ export function TeamWorkspace(props: {
                         <For each={shown().stages}>{(stage) => (
                           <>
                             <dt aria-current={focusStage() === stage.node ? "true" : undefined} data-stage-focus={focusStage() === stage.node ? "" : undefined}>{tr("Stage %1", stage.index + 1)}</dt>
-                            <dd data-stage-node={stage.node}><span class="team-block">{tr(stage.state)}</span><span class="team-block">{stageLine(stage)}</span>
+                            <dd data-stage-node={stage.node}><span class="team-block">{taskState(stage)}</span><span class="team-block">{stageLine(stage)}</span>
                               <Show when={!stageAgrees(shown(), stage)}><span class="team-block" data-stage-inconsistent>{tr("Its facts disagree with this task.")}</span></Show></dd>
                           </>
                         )}</For>
@@ -434,9 +439,9 @@ export function TeamWorkspace(props: {
             </Show>
             <section class="team-members" data-team-members hidden={!!card()} aria-label={tr("Members")}>
               <header class="team-section-head"><Icon name="users" size={14} /><h3>{tr("Members")}</h3><span class="count">{props.view.members.length}</span><span class="grow" /><button type="button" class="icon-btn team-members-close" data-team-members-close aria-label={tr("Close")} title={tr("Close")} onClick={dismissPreview}><Icon name="x" size={16} /></button></header>
-              <For each={props.view.members}>
-                {(member) => <MemberCard project={props.view.bar.project} member={member} teamStatus={props.view.bar.status} cards={all()} busy={props.busy} onSelect={select}
-                  session={memberRows().get(member.id)} onAction={(kind, id) => { if (WINDOW_ONLY_MEMBER_ACTIONS.has(kind)) { batch(() => { setFocusCard(undefined); setLaunchMember(id); setLaunchRequest((n) => n + 1); setDrawer("cards"); }); } else send(kind, { member: id }); }} />}
+              <For each={[...seats().keys()]}>
+                {(key) => <MemberCard project={props.view.bar.project} member={seats().get(key)!} teamStatus={props.view.bar.status} cards={all()} busy={props.busy} onSelect={select}
+                  session={memberRows().get(seats().get(key)!.id)} onAction={(kind, id) => { if (WINDOW_ONLY_MEMBER_ACTIONS.has(kind)) { batch(() => { setFocusCard(undefined); setLaunchMember(id); setLaunchRequest((n) => n + 1); setDrawer("cards"); }); } else send(kind, { member: id }); }} />}
               </For>
             </section>
         </aside>

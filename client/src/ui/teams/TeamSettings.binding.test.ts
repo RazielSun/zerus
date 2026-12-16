@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { chooseDropdown } from "../../perf/dropdown";
 import { afterEach, expect, it, vi } from "vitest";
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
@@ -51,8 +52,8 @@ it.each(["settings", "validation_config"])("sends settings from the actual Team 
   await vi.waitFor(() => expect(host.querySelector("[data-team-settings-open]")).not.toBeNull());
   f.run.mockResolvedValueOnce({ outcome: "uncertain", request_id: "request-1", detail: "Read the team before sending it again." });
   host.querySelector<HTMLButtonElement>("[data-team-settings-open]")!.click();
-  const routing = host.querySelector<HTMLSelectElement>("[data-setting=routing]")!;
-  routing.value = "lead"; routing.dispatchEvent(new Event("change", { bubbles: true }));
+  const routing = host.querySelector<HTMLButtonElement>("[data-setting=routing]")!;
+  chooseDropdown(routing, "lead");
   host.querySelector<HTMLButtonElement>("[data-settings-save]")!.click();
   await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
   const call = f.run.mock.calls[0][0];
@@ -86,8 +87,8 @@ it("uses the displayed team's in-flight lock for Settings and its open dialog", 
   expect(f.busy).toHaveBeenCalledWith(teamView.bar.id);
   const open = host.querySelector<HTMLButtonElement>("[data-team-settings-open]")!;
   expect(open.disabled).toBe(false); open.click();
-  const routing = host.querySelector<HTMLSelectElement>("[data-setting=routing]")!;
-  routing.value = "lead"; routing.dispatchEvent(new Event("change", { bubbles: true }));
+  const routing = host.querySelector<HTMLButtonElement>("[data-setting=routing]")!;
+  chooseDropdown(routing, "lead");
   expect(host.querySelector<HTMLButtonElement>("[data-settings-save]")!.disabled).toBe(false);
   expect(f.run).not.toHaveBeenCalled();
 });

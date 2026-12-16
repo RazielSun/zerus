@@ -3,6 +3,7 @@
 // Route choices. The team is the command line's own placement view
 // (fixtures/task-placement-view.json); stage, approved-phase and pending
 // cards, and a fourth developer, are hand-written variants of its rows.
+import { chooseDropdown, dropdownOptions } from "../../perf/dropdown";
 import { afterEach, expect, it, vi } from "vitest";
 import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
@@ -27,7 +28,7 @@ function mount(task: TaskView, current: TeamView = view) {
   return { host, actions };
 }
 const button = (host: HTMLElement, kind: string) => host.querySelector<HTMLButtonElement>(`[data-task-action="${kind}"]`)!;
-const offered = (host: HTMLElement) => [...host.querySelectorAll<HTMLOptionElement>('[data-placement-form="reassign"] option')].map((option) => option.value).filter(Boolean);
+const offered = (host: HTMLElement) => dropdownOptions(host.querySelector<HTMLButtonElement>('[data-placement-form="reassign"] [role=combobox]')!).map((option) => option.value).filter(Boolean);
 
 it("handwritten_a_stage_cannot_be_routed_and_says_why", () => {
   const { host } = mount({ ...reported, kind: "stage", state: "pending" });
@@ -65,9 +66,9 @@ it("names roles, pipelines and members in the catalog's Russian terms", async ()
   const { host } = mount(pending);
   button(host, "route").click();
   const form = host.querySelector('[data-placement-form="route"]')!;
-  const roles = [...form.querySelectorAll<HTMLSelectElement>("select")[0].options].map((option) => option.textContent);
+  const roles = dropdownOptions(form.querySelectorAll<HTMLButtonElement>("[role=combobox]")[0]).map((option) => option.label);
   expect(roles).toEqual(["Выберите роль", "Разработчик", "Ревьюер"]);
-  expect(form.querySelectorAll<HTMLSelectElement>("select")[1].options[0].textContent).toBe("Выберите конвейер");
+  expect(dropdownOptions(form.querySelectorAll<HTMLButtonElement>("[role=combobox]")[1])[0].label).toBe("Выберите конвейер");
   expect(form.textContent).not.toMatch(/процесс/i);
   dispose?.(); document.body.replaceChildren();
   const reassign = mount(pending, { ...view, members: [...view.members, m4] });
@@ -81,13 +82,11 @@ it("offers the lead only on an explicit eligible route and preserves the task fi
   const { host, actions } = mount(draft, { ...view, routing_pipelines: [...view.routing_pipelines!, direct] });
   button(host, "route").click();
   const form = host.querySelector<HTMLFormElement>("form")!;
-  const [, pipeline, assignee] = form.querySelectorAll<HTMLSelectElement>("select");
-  expect(assignee.querySelector('option[value="lead"]')).toBeNull();
-  pipeline.value = direct.id;
-  pipeline.dispatchEvent(new Event("change"));
-  expect(assignee.querySelector('option[value="lead"]')).not.toBeNull();
-  assignee.value = "lead";
-  assignee.dispatchEvent(new Event("change"));
+  const [, pipeline, assignee] = form.querySelectorAll<HTMLButtonElement>("[role=combobox]");
+  expect(dropdownOptions(assignee).find(o => o.value === "lead") ?? null).toBeNull();
+  chooseDropdown(pipeline, direct.id);
+  expect(dropdownOptions(assignee).find(o => o.value === "lead") ?? null).not.toBeNull();
+  chooseDropdown(assignee, "lead");
   form.dispatchEvent(new Event("submit", { cancelable: true }));
   expect(actions).toHaveBeenCalledWith("route", {
     node: pending.node, pipeline: direct.id, role: pending.role, keep_task_fields: false,
