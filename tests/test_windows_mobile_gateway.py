@@ -368,6 +368,9 @@ commonName=optional
             document = self.project / "gateway report.txt"
             document.write_bytes(b"fixture")
             wire_path = "/" + document.as_posix()
+            # TEMP can use an 8.3 alias. The request keeps that spelling,
+            # while the native read identifies the resolved file.
+            canonical_path = "/" + document.resolve(strict=True).as_posix()
             for path, expected in [(wire_path, "completed"), (wire_path + ":stream", "failed")]:
                 read_id = str(uuid.uuid4())
                 payload = {**identity, "request_id": read_id, "path": path, "offset": 0, "length": 7}
@@ -376,7 +379,7 @@ commonName=optional
                 self.assertEqual(result["state"], expected, result)
                 if expected == "completed":
                     self.assertEqual(result["result"]["requested_path"], path)
-                    self.assertEqual(result["result"]["path"], path)
+                    self.assertEqual(result["result"]["path"], canonical_path)
                     self.assertEqual(base64.b64decode(result["result"]["data_base64"]), b"fixture")
                 else:
                     self.assertIsNone(result["result"])
