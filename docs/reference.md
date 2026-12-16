@@ -253,9 +253,10 @@ conversation, verified on interactive Kimi 2.5.3 launches, not the separate
 `--prompt` mode. DeepSeek hosts started by hgs register the same sentence for
 hgs-owned main agents; native subagents and sessions opened in the host's own
 UI receive no hint. An already-running host keeps its bridge until its next
-start and is never hot-reloaded. One effective copy means the latest prompt,
-not every hint retained in history: opting out does not remove old hint-bearing
-system messages, and re-enabling can retain them beside a new one. No channel
+start and is never hot-reloaded. On a host that tracks named prompt sections,
+opting out withdraws the Zerus section on the next turn with the new setting.
+Earlier system messages stay in history. Re-enabling the hint can leave older
+copies beside the single active one. No channel
 changes user instruction flags, project launchers or saved native arguments,
 and none is sent as a person's Activity message. New conversations and
 previously unmarked conversations receive an attempt; repeated resumes suppress
@@ -8469,14 +8470,21 @@ the endpoint.
 ## Official DeepSeek Harness
 
 The native adapter accepts exactly the reviewed `@deepseek-ai/dsh` releases
-`0.2.1-rc.2`, `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.5`, `0.3.0-rc.1` and
-`0.3.0-rc.2`. Both 0.3 releases expose the model catalog through the model controller.
+`0.2.1-rc.2`, `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.5`, `0.3.0-rc.1`,
+`0.3.0-rc.2` and `0.3.0-rc.3`. The reviewed 0.3 releases expose the model
+catalog through the model controller.
 Existing session controllers keep their original read path. Neither path
 initializes or saves the account default when listing models.
 Version `0.3.0-rc.2` migrates the retired computer-use bundle in profiles
 that reference it and ignores the deprecated agent-loop startup list.
-Both reviewed 0.3 releases can return a failed input claim to the native
+The reviewed 0.3 releases can return a failed input claim to the native
 queue. Zerus keeps tracking the original message without resending it.
+
+[Version `0.3.0-rc.3`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.3)
+enables the Computer Use plugin by default. This version also supports
+questions with a host deadline independent of the foreground wait. Zerus
+keeps these questions manual and lets the host expire them. Only ordinary
+questions with no time limit can route to the parent session.
 
 The Accounts installer still selects `0.2.2-rc.5`. To install the same release
 on the agent host, apply its reviewed overrides and sign in, run
