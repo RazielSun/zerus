@@ -930,11 +930,11 @@ mod tests {
         let namespace_recheck = "        recheck_namespace_target(name, &request, &process)?;\n";
         assert_eq!(original.matches(namespace_recheck).count(), 2);
         original = original.replace(namespace_recheck, "");
-        // Project away only the ordinary Linux launch proof and its extra
-        // checks. The pre-existing composer, receipt and Enter seal remains.
+        // The ordinary launch proof now covers Linux and macOS (#3158).
+        // Keep the entire composer, receipt and Enter seal unchanged.
         for (new, prior) in [
             ("    mut process: ProcessCheck,\n", ""),
-            (r#"    #[cfg(target_os = "linux")]
+            (r#"    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if matches!(process, ProcessCheck::Verify)
         && (request.only_when_idle || !request.expected_compaction_id.is_empty())
     {
