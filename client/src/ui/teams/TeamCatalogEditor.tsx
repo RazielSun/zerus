@@ -2,7 +2,7 @@
 // schema fields. Only the phase-one team-plan catalog fields are offered.
 import { For, Index, Show, batch, createUniqueId, createMemo, createSignal, onMount, type JSX } from "solid-js";
 import { tr, trc, trNoop } from "../../i18n";
-import { catalogEditor, type CatalogEditorStore, type CatalogList, type FieldSpec, type Item } from "../../store/catalogEditor";
+import { catalogEditor, type CatalogEditorStore, type CatalogRemoval, type CatalogList, type FieldSpec, type Item } from "../../store/catalogEditor";
 import { Icon } from "../lib/icons";
 import { TeamSelect } from "./TeamSelect";
 import { TeamConfirmation } from "./TeamConfirmDialog";
@@ -33,7 +33,7 @@ function choiceLabel(field: string, key: string) {
 
 const confirmCopy = {
   restore: [trNoop("Restore default"), trNoop("Restore the built-in version in this draft?"), trNoop("Restore")],
-  delete: [trNoop("Delete item"), trNoop("Remove this item from the draft? Check any references before saving."), trNoop("Delete")],
+  delete: [trNoop("Clean up catalog"), trNoop("Linked items are included automatically. Changes apply to new teams after you save the catalog."), trNoop("Remove from draft")],
   revert: [trNoop("Revert catalog"), trNoop("Discard unsaved changes in all three sections and reload the saved catalog?"), trNoop("Revert")],
   discard: [trNoop("Discard draft"), trNoop("The save may have succeeded. Discard this draft and read the saved catalog?"), trNoop("Discard draft")],
   import: [trNoop("Import catalog"), trNoop("Replace this draft with the import result? Review it before saving."), trNoop("Import")],
@@ -97,6 +97,7 @@ export function TeamCatalogEditor(props: { editor?: CatalogEditorStore; onBack?:
       <Show when={props.onBack}><button class="btn ghost small" onClick={props.onBack}><Icon name="chevron-left" size={14} />{tr("Back")}</button></Show>
       <h1>{tr("Team catalog")}</h1>
       <div class="cat-actions">
+        <button class="btn ghost small" disabled={editor.locked() || !TABS.some(tab => editor.working()[tab.id]?.length)} onClick={() => editor.cleanUp()}><Icon name="trash" size={14} />{tr("Clean up…")}</button>
         <button class="btn ghost small" disabled={editor.locked() || !editor.snapshot()} onClick={() => void editor.importFile()}>{tr("Import…")}</button>
         <button class="btn ghost small" disabled={editor.busy() || !editor.snapshot()} onClick={() => void editor.exportFile()}>{tr("Export…")}</button>
         <button class="btn small" disabled={editor.locked()} onClick={() => void editor.revert()}>{tr("Revert")}</button>
@@ -109,8 +110,10 @@ export function TeamCatalogEditor(props: { editor?: CatalogEditorStore; onBack?:
       <button class="btn ghost small" onClick={editor.discardUncertain}>{tr("Discard draft and read saved catalog")}</button>
     </div></Show>
     <Show when={editor.confirmation()}>{(intent) => <TeamConfirmation name="catalog-change"
-      title={tr(confirmCopy[intent().kind][0])} text={[intent().id, tr(confirmCopy[intent().kind][1])].filter(Boolean).join(" — ")}
-      action={tr(confirmCopy[intent().kind][2])} onCancel={editor.cancel} onConfirm={editor.confirm} />}</Show>
+      title={tr(confirmCopy[intent().kind][0])} text={[intent().removal ? "" : intent().id, tr(confirmCopy[intent().kind][1])].filter(Boolean).join(" — ")}
+      action={tr(confirmCopy[intent().kind][2])} disabled={intent().removal?.affected().size === 0} onCancel={editor.cancel} onConfirm={editor.confirm}>
+      <Show when={intent().removal}>{plan => <CatalogRemovalList plan={plan()} />}</Show>
+    </TeamConfirmation>}</Show>
     <div class="cat-tabs">
       <nav role="tablist" aria-label={tr("Catalog sections")} onKeyDown={tabKey}>
         <For each={TABS}>{(entry) => <button class="cat-tab" role="tab" tabindex={tab() === entry.id ? 0 : -1}
@@ -239,5 +242,33 @@ function Field(props: { editor: CatalogEditorStore; spec: FieldSpec; value: unkn
       : <TextInput class="field" id={id} valueRevision={editor.refusal()} maxLength={20000} disabled={props.disabled} value={str(value())}
         placeholder={props.disabled ? tr("Automatic") : ["model", "effort"].includes(spec.name) ? tr("Agent default") : ""}
         onInput={(e) => props.onChange(e.currentTarget.value)} />}
+  </div>;
+}
+
+function CatalogRemovalList(props: { plan: CatalogRemoval }) {
+  const plan = props.plan;
+  const affected = createMemo(plan.affected);
+  return <div class="team-cleanup">
+    <div class="cleanup-tools"><b aria-live="polite">{tr("Selected (%1)", affected().size)}</b>
+      <button class="btn ghost small" onClick={() => plan.select(new Set(plan.entries.map(item => item.key)))}>{tr("Select all")}</button>
+      <button class="btn ghost small" onClick={() => plan.select(new Set())}>{tr("Clear selection")}</button>
+    </div>
+    <For each={TABS}>{tab => {
+      const entries = plan.entries.filter(item => item.kind === tab.id);
+      return <Show when={entries.length}><h3>{tr(tab.label)}</h3>
+        <For each={entries}>{item => <label class="check cleanup-choice">
+          <input type="checkbox" checked={affected().has(item.key)} disabled={!!affected().get(item.key)}
+            onChange={event => {
+              const next = new Set(plan.selected());
+              if (event.currentTarget.checked) next.add(item.key); else next.delete(item.key);
+              plan.select(next);
+            }} />
+          <span><b>{item.name}</b> <span class="dim">{item.id}</span>
+            <Show when={affected().get(item.key)}>{id => <small>{tr("Uses %1", id())}</small>}</Show>
+            <Show when={item.restore}><small>{tr("Restore default")}</small></Show>
+          </span>
+        </label>}</For>
+      </Show>;
+    }}</For>
   </div>;
 }

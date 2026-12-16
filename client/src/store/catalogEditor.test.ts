@@ -94,3 +94,30 @@ it("counts the pretty stored form and newline at the exact writer boundary",asyn
   roles[199].prompt+="x";s.editor.replace(value);
   expect((s.editor.working().roles![199].prompt as string).length).toBe(1082);
 });
+
+it("previews circular references, linked dependents and restored overrides without changing unrelated drafts", async () => {
+  const s = setup();
+  await s.editor.load();
+  const draft = {
+    roles: [{ id: "builder", pipeline: "ship" }, { id: "review" }, { id: "developer", pipeline: "ship" }],
+    pipelines: [{ id: "ship", implementer: "builder", stages: [{ role: "review" }] }],
+    templates: [{ id: "first", roster: [{ role: "builder" }] }, { id: "second", default_pipeline: "ship" },
+      { id: "keep", roster: [{ role: "developer" }] }], planning_rules: ["keep drafts"],
+  };
+  s.editor.replace(draft);
+  s.editor.remove("roles", "review");
+  const removal = s.editor.confirmation()!.removal!;
+  expect([...removal.affected().keys()].sort()).toEqual(["pipelines/ship", "roles/builder", "roles/developer", "roles/review", "templates/first", "templates/second"]);
+  expect(removal.entries.find(row => row.id === "developer")?.restore).toBe(true);
+  expect(s.editor.working()).toEqual(draft);
+  s.editor.cancel();
+  expect(s.editor.working()).toEqual(draft);
+  s.editor.cleanUp();
+  s.editor.confirmation()!.removal!.select(new Set(["pipelines/ship"]));
+  s.editor.confirm();
+  expect(s.editor.working()).toEqual({ roles: [{ id: "review" }], templates: [draft.templates[2]], planning_rules: draft.planning_rules });
+  expect(s.editor.items("roles")[0].name).toBe("Developer");
+  expect(s.counts().saves).toBe(0);
+  await s.editor.save();
+  expect(s.counts().saves).toBe(1);
+});

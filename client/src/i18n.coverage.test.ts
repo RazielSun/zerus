@@ -14,7 +14,7 @@ const DYNAMIC_FILES: Record<string, string> = {
   "./ui/teams/TeamLeadAvailability.tsx": "the closed lead recovery status and reason table built with tr()",
   "./store/phase-controls.ts": "the closed product/Core phase-control reasons registered in its trNoop table; unknown prose stays verbatim",
   "./ui/teams/TeamCatalogEditor.tsx": "the core closed phase-one schema labels registered in LABELS, CHOICES and NOTICES, plus its own tab table",
-  "./ui/components/CenteredPage.tsx": "width labels from its closed Overview and Analytics trNoop table",
+  "./ui/components/CenteredPage.tsx": "width labels from its closed pageWidths trNoop table",
   "./ui/components/Rail.tsx": "its own screen table",
   "./ui/screens/Machines.tsx": "field labels passed as literal props",
   "./ui/screens/MachineConnectionDialog.tsx": "its own option tables",

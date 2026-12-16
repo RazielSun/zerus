@@ -88,6 +88,7 @@ impl TeamAction {
             Self::Resume {} => "resume",
             Self::Stop {} => "stop",
             Self::Archive {} => "archive",
+            Self::DeleteArchived { .. } => "delete-archived",
             Self::AdvanceBase { .. } => "advance-base",
             Self::PauseMember { .. } => "pause-member",
             Self::ResumeMember { .. } => "resume-member",
@@ -221,6 +222,7 @@ impl TeamAction {
             Self::RenameTeam { name } => json!({"name":name}),
             Self::SetGoal { goal } => json!({"goal":goal}),
             Self::Pause {} | Self::Resume {} | Self::Stop {} | Self::Archive {} => json!({}),
+            Self::DeleteArchived { targets } => json!({"targets":targets}),
             Self::PauseMember { member }
             | Self::ResumeMember { member }
             | Self::StopMember { member }
@@ -332,6 +334,22 @@ impl TeamAction {
                 }
             }
             Self::Pause {} | Self::Resume {} | Self::Stop {} | Self::Archive {} => Ok(()),
+            Self::DeleteArchived { targets } => {
+                let mut ids = std::collections::BTreeSet::new();
+                if targets.is_empty()
+                    || targets.len() > zerus_team_plan::model::DELETE_BATCH
+                    || targets.iter().any(|t| {
+                        !zerus_desktop_migration::canonical_uuid(&t.id)
+                            || !ids.insert(&t.id)
+                            || t.revision >= i64::MAX as u64
+                            || t.name.trim().is_empty()
+                            || plain(&t.name, "Team name", 256).is_err()
+                    })
+                {
+                    return Err("Review the selected archived teams again.".into());
+                }
+                Ok(())
+            }
             Self::ValidationConfig { selection } => selection.check(),
             Self::Settings { settings } => zerus_team_plan::settings::validate_settings(settings)
                 .map_err(|problem| problem.message),
@@ -423,6 +441,11 @@ impl TeamAction {
                 source!("Stop team"),
             ),
             Self::Archive {} => ("teamArchiveConfirm", source!("Archive team?"), "Archive"),
+            Self::DeleteArchived { .. } => (
+                "teamDeleteConfirm",
+                source!("Delete archived teams?"),
+                source!("Delete permanently"),
+            ),
             Self::StopMember { .. } => (
                 "teamStopMemberConfirm",
                 source!("Stop member?"),
@@ -470,6 +493,10 @@ impl TeamAction {
             Self::Archive {} => text!(
                 "Archive %1? Its history, tasks and reports stay. The list of teams shows it under Show archived. Archiving cannot be undone.",
                 team
+            ),
+            Self::DeleteArchived { targets } => text!(
+                "Permanently delete the selected teams and their history (%1)? Tasks, sessions, worktrees, branches and audit records stay.",
+                targets.len().to_string()
             ),
             Self::StopMember { member } => text!(
                 "Stop %1 of %2? Its current turn finishes and it takes no new task.",

@@ -1,4 +1,4 @@
-import { Show, onCleanup } from "solid-js";
+import { Show, onCleanup, createSignal, lazy } from "solid-js";
 import { tr } from "../../i18n";
 import { menu, setMenu, type MenuEntry } from "../../store/ui";
 import { orderedRows } from "../../store/catalog";
@@ -9,6 +9,7 @@ import { openTeamLead } from "./lead-navigation";
 import { rowIsSession } from "./session-binding";
 import { openTeamPage } from "./team-navigation";
 import { TeamConfirmDialog } from "./TeamConfirmDialog";
+import { ArchiveCleanup, archiveSource, unresolvedArchives } from "./ArchiveCleanup";
 import { ActionFailureNotice } from "./TeamActionFailure";
 import { activeTeam } from "./actions";
 import "../styles/team-page.css";
@@ -39,7 +40,7 @@ export function rowCall(team: TeamSummary, kind: RowAction["id"]): TeamCall {
   return { team: team.id, team_name: team.name, expected_revision: team.revision, request_id: newRequestId(), action: { kind } };
 }
 
-export function TeamRowMenu(props: { team: TeamSummary }) {
+export function TeamRowMenu(props: { team: TeamSummary; remove?: (team: TeamSummary) => void }) {
   let items: MenuEntry[] | undefined;
   onCleanup(() => { if (items && menu()?.items === items) setMenu(undefined); });
   return <button type="button" class="icon-btn small teams-row-more" data-team-menu={props.team.id} aria-haspopup="menu"
@@ -58,6 +59,10 @@ export function TeamRowMenu(props: { team: TeamSummary }) {
           action: () => { if (!settingsWhy) openTeamPage(team.id, { settings: true }); } },
         // Pausing planning needs its planning state, which only the page reads.
         ...(team.status === "planning" ? [{ label: tr("Pause or resume planning…"), icon: "pause", action: () => openTeamPage(team.id) } satisfies MenuEntry] : []),
+        ...(team.status === "archived" && props.remove ? [{
+          label: tr("Delete permanently…"), icon: "trash", danger: true, disabled: busy,
+          action: () => { if (!busy) { trigger.focus(); props.remove?.(team); } },
+        } satisfies MenuEntry] : []),
         ...rowActions(team.status).map((action): MenuEntry => ({
           label: action.text, icon: action.id === "pause" ? "pause" : action.id === "resume" ? "play" : action.id === "stop" ? "square" : "archive",
           danger: action.danger, disabled: busy,
@@ -83,12 +88,28 @@ export function TeamRowNotice(props: { team: TeamSummary }) {
   </div>}</Show>;
 }
 
+const Unresolved = lazy(() => import("./TeamTab").then(m => ({ default: m.TeamUnresolvedList })));
+
+function ArchiveNotices() {
+  return <>
+    <Show when={teams.failureFor(archiveSource)}>{reason => <ActionFailureNotice failure={reason()} onDismiss={() => teams.clearFailure(archiveSource)} />}</Show>
+    <Show when={unresolvedArchives().length}>
+      <Unresolved entries={unresolvedArchives()} busy={teams.busy()} onCheck={entry => void teams.check(entry, archiveSource)}
+        onDismiss={entry => void teams.dismiss(entry, archiveSource)} />
+    </Show>
+  </>;
+}
+
 /** The Teams page as the app shows it: the list with each row's menu and
  * notice, and the one confirmation its rows' destructive actions use. */
 export function TeamsListPage() {
+  const [cleanup, setCleanup] = createSignal<{ rows: TeamSummary[]; single?: boolean }>();
   const asking = () => teams.confirmation();
   return <>
-    <TeamsScreen rowActions={(team) => <TeamRowMenu team={team()} />} rowDetails={(team) => <TeamRowNotice team={team()} />} />
-    <TeamConfirmDialog source={asking() ? rowSource(asking()!.call.team) : undefined} />
+    <Show when={cleanup()} keyed>{request => <ArchiveCleanup {...request} close={() => setCleanup(undefined)} />}</Show>
+    <TeamsScreen notices={<ArchiveNotices />} manageArchived={rows => setCleanup({ rows })}
+      rowActions={team => <TeamRowMenu team={team()} remove={row => setCleanup({ rows: [row], single: true })} />}
+      rowDetails={team => <TeamRowNotice team={team()} />} />
+    <TeamConfirmDialog source={asking()?.call.action.kind === "delete_archived" ? archiveSource : asking() ? rowSource(asking()!.call.team) : undefined} />
   </>;
 }

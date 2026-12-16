@@ -94,11 +94,13 @@ pub const SHORTCUTS: &str = "shortcuts/";
 /// from it: the opt-in stays explicit (zerus-5wmh.54).
 pub const QT_AUTOMATIC_APPROVALS: &str = "automaticApprovals/qtEnabledAtSwitch";
 
-const PAGE_WIDTH: Kind = Kind::Whole {
-    default: 1200,
-    min: 720,
-    max: 2400,
-};
+const fn page_width(default: i64) -> Kind {
+    Kind::Whole {
+        default,
+        min: 720,
+        max: 2400,
+    }
+}
 
 /// Every local setting the client has. Sources are in the plan's table.
 pub const KEYS: &[Key] = &[
@@ -308,14 +310,16 @@ pub const KEYS: &[Key] = &[
     // Automatic approvals: Qt's choice, for the notice only.
     key(QT_AUTOMATIC_APPROVALS, Kind::Flag(false)),
     // The client's own: the skin for each appearance (the theme picks one)
-    // and the independently sized Overview and Analytics columns.
+    // and the independently sized page columns.
     client("client/darkSkin", Kind::Text("zerus-dark")),
     client("client/lightSkin", Kind::Text("zerus-light")),
-    client("client/analyticsWidth", PAGE_WIDTH),
+    client("client/analyticsWidth", page_width(1200)),
     client("client/analyticsFullWidth", Kind::Flag(false)),
-    client("client/overviewWidth", PAGE_WIDTH),
+    client("client/overviewWidth", page_width(1200)),
     client("client/overviewFullWidth", Kind::Flag(false)),
     client("client/overviewSubSessions", Kind::Flag(false)),
+    client("client/teamsWidth", page_width(1440)),
+    client("client/teamsFullWidth", Kind::Flag(false)),
     client("workspace/inspectorOpen", Kind::AutoFlag),
     client(
         "workspace/inspectorTab",

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import { createComponent } from "solid-js";
+import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { translateWithCatalog } from "../../i18n";
 import ru from "../../i18n.ru.json";
@@ -9,6 +9,7 @@ import { available, openSettings, resolveSection, section, setSection } from "./
 import { settingsIndex } from "./settings/search";
 import { keys, nativeText } from "../../store/shortcuts";
 import { modelServers } from "../../store/modelServers";
+import { teams } from "../../store/teams";
 
 const reads = vi.hoisted(() => ({ mount: vi.fn(), refresh: vi.fn() }));
 vi.mock("./settings/Worktrees", () => ({
@@ -65,6 +66,23 @@ it("ranks labels ahead of related terms, preserving distinct groups and English 
   expect(search("width").filter(m => m.section.id === "appearance")).toHaveLength(1);
   expect(search("notifications").map(m => m.anchor)).toEqual(["questions", "phone-notifications"]);
   expect(search("   ")).toEqual([]);
+});
+
+it("shows the team list width in Appearance and search only during the preview", () => {
+  const [enabled, setEnabled] = createSignal(false);
+  vi.spyOn(teams, "available").mockImplementation(enabled);
+  mount();
+  const slider = () => document.querySelector<HTMLInputElement>('[aria-label="Default team list width"]');
+  const search = find(".set-sidebar input");
+  type(search, "Team list width");
+  expect(slider()).toBeNull();
+  expect(find(".set-result")).toBeNull();
+  setEnabled(true);
+  expect(slider()?.value).toBe("1440");
+  expect(find(".set-result").textContent).toContain("Team list width");
+  setEnabled(false);
+  expect(slider()).toBeNull();
+  expect(find(".set-result")).toBeNull();
 });
 
 it("keeps a model server draft and search focus when the list arrives late", async () => {

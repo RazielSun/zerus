@@ -38,6 +38,7 @@ export interface TeamList {
 }
 export interface TeamMember {
   id: string; role: string; agent: string; account: string; state: string; lead: boolean; session: TeamSession | null; model?: string | null;
+  worktree?: string;
   /** The person stopped this member (the store refuses a second Stop). */
   person_stopped?: boolean;
   effort?: string | null;
@@ -82,6 +83,7 @@ export interface TeamCard {
 }
 export interface TeamGroup { state: string; cards: TeamCard[] }
 export interface TeamBar {
+  archive_cleanup_pending?: boolean;
   id: string; project: string; name: string; status: string; goal: string; lead: string;
   integration_branch: string; base_commit: string; revision: number; counts: TeamCounts;
   /** The computer the team lives on, from its status (zerus-63rru.199 C10); absent on an older read. */
@@ -727,10 +729,10 @@ export function createTeams(transport: TeamsTransport = tauriTeams()) {
    * and [`REVISION_WAIT_MS`] settles a silent read. Afterwards the scope the
    * views want is followed again, unless another follow was sent meanwhile.
    */
-  async function readTeamSnapshot(id: string, minimumRevision = 0): Promise<TeamView | undefined> {
+  async function readTeamSnapshot(id: string, minimumRevision = 0, includeQueue = false): Promise<TeamView | undefined> {
     if (stopped) return undefined;
     const key = `team:${id}`, shown = currentTeam();
-    const matches = (view: TeamView) => view.bar.id === id && view.revision >= minimumRevision;
+    const matches = (view: TeamView) => view.bar.id === id && view.revision >= minimumRevision && (!includeQueue || !view.queue_pending);
     if (shown && !readFailureFor(key) && matches(shown)) return shown;
     let settle!: (view: TeamView | null) => boolean;
     const answer = new Promise<TeamView | null>((resolve) => {

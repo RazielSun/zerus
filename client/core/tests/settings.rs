@@ -240,6 +240,8 @@ fn every_key_has_qt_s_default_and_range() {
     assert_eq!(default("client/analyticsFullWidth"), false);
     assert_eq!(default("client/overviewWidth"), 1200);
     assert_eq!(default("client/overviewFullWidth"), false);
+    assert_eq!(default("client/teamsWidth"), 1440);
+    assert_eq!(default("client/teamsFullWidth"), false);
     // The client's own keys are never seeded from Qt.
     for key in KEYS.iter().filter(|key| key.name.starts_with(CLIENT)) {
         assert!(!key.seeded, "{}", key.name);
@@ -249,6 +251,8 @@ fn every_key_has_qt_s_default_and_range() {
     assert_eq!(clamp("workspace/activityWidth", json!(100)), 480);
     assert_eq!(clamp("client/analyticsWidth", json!(100)), 720);
     assert_eq!(clamp("client/analyticsWidth", json!(3000)), 2400);
+    assert_eq!(clamp("client/teamsWidth", json!(100)), 720);
+    assert_eq!(clamp("client/teamsWidth", json!(3000)), 2400);
     assert_eq!(clamp("processes/loadingSeconds", json!(-1)), 0.0);
     assert_eq!(clamp("workspace/theme", json!("sepia")), "system");
     assert_eq!(clamp("workspace/language", json!("de")), "en");

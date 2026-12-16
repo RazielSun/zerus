@@ -1,6 +1,7 @@
 import { createSignal, type JSX } from "solid-js";
 import { platform } from "../../../store/shortcuts";
 import { setPage } from "../../../store/ui";
+import { teams } from "../../../store/teams";
 import { AppearanceSection } from "./Appearance";
 import { SessionsSection } from "./Sessions";
 import { ClaudeGatewaySection } from "./ClaudeGateway";
@@ -37,7 +38,7 @@ export interface Section {
   topics: readonly Topic[];
 }
 
-interface Topic { label: string; anchor?: string; aliases?: string }
+interface Topic { label: string; anchor?: string; aliases?: string; visible?: () => boolean }
 const topic = (label: string, anchor?: string, aliases?: string): Topic => ({ label, anchor, aliases });
 
 const ui = trNoop("Interface");
@@ -59,6 +60,7 @@ export const SECTIONS: readonly Section[] = [
     topic(trNoop("Activity width"), "layout", trNoop("Full-width Activity")),
     topic(trNoop("Overview width"), "layout", trNoop("Full-width Overview")),
     topic(trNoop("Analytics width"), "layout", trNoop("Full-width Analytics")),
+    { ...topic(trNoop("Team list width"), "layout", trNoop("Full-width team list")), visible: () => teams.available() === true },
     topic(trNoop("Detailed output"), "activity", trNoop("Activity display")),
     topic(trNoop("Usage limit indicator"), "activity", trNoop("Quota reset countdown")),
     topic(trNoop("Reduce motion"), "motion", trNoop("Animations")),

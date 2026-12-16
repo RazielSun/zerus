@@ -3,6 +3,7 @@
 import { createRoot, createSignal } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { newRequestId, teams } from "./teams";
+import { catalogKey, removalGraph } from "./catalogRemoval";
 
 export type Item = Record<string, unknown>;
 export type CatalogList = "roles" | "pipelines" | "templates";
@@ -36,6 +37,13 @@ export const desktopCatalog: CatalogPort = {
 const copy = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
+export interface CatalogRemoval {
+  entries: ReturnType<typeof removalGraph>["entries"];
+  selected(): ReadonlySet<string>;
+  affected(): ReadonlyMap<string, string>;
+  select(keys: ReadonlySet<string>): void;
+}
+
 /** One bounded working copy, retained when the page closes. No polling, no
  * automatic save, no implicit rebase or retry of an uncertain write. */
 export function createCatalogEditor(port: CatalogPort = desktopCatalog) {
@@ -44,7 +52,7 @@ export function createCatalogEditor(port: CatalogPort = desktopCatalog) {
   const [busy, setBusy] = createSignal(false);
   const [notice, setNotice] = createSignal("");
   const [pending, setPending] = createSignal<CatalogSave>();
-  const [confirmation, setConfirmation] = createSignal<{ kind: "restore" | "delete" | "revert" | "discard" | "import"; id?: string; apply(): void }>();
+  const [confirmation, setConfirmation] = createSignal<{ kind: "restore" | "delete" | "revert" | "discard" | "import"; id?: string; removal?: CatalogRemoval; apply(): void }>();
   const dirty = () => !!snapshot() && JSON.stringify(working()) !== JSON.stringify(snapshot()!.person);
   const [refusal, setRefusal] = createSignal(0);
   const locked = () => busy() || !!pending() || !!confirmation();
@@ -103,8 +111,20 @@ export function createCatalogEditor(port: CatalogPort = desktopCatalog) {
   }
   function remove(kind: CatalogList, id: string) {
     if (locked()) return;
-    const restore = snapshot()?.builtin[kind]?.some((row) => row.id === id);
-    setConfirmation({ kind: restore ? "restore" : "delete", id, apply: () => removeRow(kind, id) });
+    if (snapshot()?.builtin[kind]?.some(row => row.id === id)) {
+      setConfirmation({ kind: "restore", id, apply: () => removeRow(kind, id) });
+    } else cleanUp(catalogKey(kind, id), id);
+  }
+  function cleanUp(initial?: string, id?: string) {
+    const base = snapshot(), draft = working();
+    if (locked() || !base) return;
+    const graph = removalGraph(draft, base.builtin);
+    const [selected, select] = createSignal<ReadonlySet<string>>(new Set(initial ? [initial] : []));
+    const affected = () => graph.affected(selected());
+    setConfirmation({ kind: "delete", id, removal: { entries: graph.entries, selected, select, affected },
+      apply: () => {
+        if (base === snapshot() && working() === draft && affected().size) update(graph.without(affected(), base.person));
+      } });
   }
   async function revert() {
     if (locked()) return;
@@ -165,7 +185,7 @@ export function createCatalogEditor(port: CatalogPort = desktopCatalog) {
     if (dirty() || locked()) return;
     await run(async () => { await port.exportTemplate?.(id); });
   }
-  return { snapshot, working, busy, notice, pending, refusal, dirty, locked, confirmation, confirm, cancel, load, replace, items, setItem, remove, revert, save, check, discardUncertain, importFile, exportFile, exportTemplate };
+  return { snapshot, working, busy, notice, pending, refusal, dirty, locked, confirmation, confirm, cancel, load, replace, items, setItem, remove, cleanUp, revert, save, check, discardUncertain, importFile, exportFile, exportTemplate };
 }
 export type CatalogEditorStore = ReturnType<typeof createCatalogEditor>;
 export const catalogEditor = createRoot(() => createCatalogEditor());

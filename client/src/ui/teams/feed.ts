@@ -107,6 +107,7 @@ export function journalSentence(kind: string): string {
     case "resume": return tr("Team resumed");
     case "stop": return tr("Team stopped");
     case "archive": return tr("Team archived");
+    case "delete_archived": return tr("Archived teams deleted");
     case "advance_base": return tr("Team base advanced");
     case "pause_member": return tr("Member paused");
     case "resume_member": return tr("Member resumed");

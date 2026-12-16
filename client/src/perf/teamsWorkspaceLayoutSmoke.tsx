@@ -4,12 +4,19 @@ import "../ui/styles/base.css";
 import "../ui/styles/app.css";
 import "../ui/styles/detail.css";
 import "../ui/styles/client.css";
+import "../ui/styles/screens.css";
 import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { installUiLanguage, uiLanguage } from "../i18n";
 import { setSetting, settingsReady } from "../store/settings";
 import { chooseDropdown } from "./dropdown";
 import { TeamCatalogEditor } from "../ui/teams/TeamCatalogEditor";
+import { TeamsListPage } from "../ui/teams/TeamRowMenu";
+import { teams } from "../store/teams";
+import { applyMachines } from "../store/machines";
+import { emptyBatch, type MachineMeta } from "../types";
+import archived from "../ui/screens/fixtures/team-page-archived.json";
+import teamLists from "../ui/screens/fixtures/teams-screen.json";
 import { createCatalogEditor } from "../store/catalogEditor";
 import { NewTeam } from "../ui/teams/NewTeam";
 import { catalog, projectsView } from "../ui/teams/fixtures";
@@ -262,7 +269,67 @@ async function catalogLayout() {
     key(mode);
     pick<HTMLButtonElement>('[role="tab"]:nth-child(3)').click();
   }
+  editor.replace({
+    roles: [{ id: "worker", name: "Implementation", pipeline: "ship" }, { id: "independent", name: "Review" }],
+    pipelines: [{ id: "ship", name: "Release pipeline", implementer: "worker" }],
+    templates: [{ id: "sprint", name: "Sprint", default_pipeline: "ship" }],
+  });
+  editor.remove("roles", "worker");
+  await pause();
+  const dialog = pick<HTMLDialogElement>("dialog.team-confirm");
+  check("catalog removal previews the complete cycle", dialog.querySelectorAll("input:checked").length === 3);
+  check("cleanup dialog fits", dialog.scrollWidth <= dialog.clientWidth + 1);
+  await snapshot("catalog-cleanup");
+  dialog.querySelector<HTMLButtonElement>("[data-initial]")!.click();
+  check("cancelling removal preserves the catalog draft", editor.working().pipelines!.length === 1);
   closeEditor();
+  const row = archived.list.teams[0];
+  applyMachines({ ...emptyBatch(), machines: [{ computer: "", machine: { machine_id: row.home } as MachineMeta }] });
+  await teams.openTeam(row.id).catch(() => {});
+  teams.apply([{ computer: "", key: "list", kind: "list", payload: archived.list },
+    { computer: "", key: "team:" + row.id, kind: "team", payload: archived.team }]);
+  const closeList = render(() => createComponent(TeamsListPage, {}), host);
+  pick<HTMLButtonElement>("[data-teams-archived]").click();
+  const rows = [...teamLists.running.teams, teamLists.archived.teams[0], row];
+  teams.apply([{ computer: "", key: "list", kind: "list", payload: { ...archived.list, teams: rows } }]);
+  applySkin(skins[0]);
+  const scroll = pick(".centered-page"), column = pick(".page-column");
+  for (const width of [2504, 1100, 390]) {
+    await size(width, 700);
+    const c = box(column), header = box(pick(".teams-screen-head"));
+    const entries = [...host.querySelectorAll(".teams-row")].map(box);
+    measurements.push({ name: "team-list-" + width, column: c, header, entries });
+    check(`centered team list at ${width}`, near(c.x - box(scroll).x, (scroll.clientWidth - c.width) / 2)
+      && near(c.width, Math.min(1440, scroll.clientWidth - 24)));
+    check(`team list fits at ${width}`, scroll.scrollWidth <= scroll.clientWidth + 1
+      && entries.length === rows.length && entries.every(r => near(r.x, header.x) && near(r.right, header.right)));
+    if (width === 2504) {
+      if (window.innerWidth >= width + 32) await snapshot("team-list-wide");
+      await setSetting("client/teamsWidth", 1320, { persist: false });
+      await setSetting("client/teamsFullWidth", true, { persist: false });
+      check("full-width team list uses the pane", near(box(column).width, scroll.clientWidth) && !pick(".page-edge"));
+      await setSetting("client/teamsFullWidth", false, { persist: false });
+      check("leaving full width restores the chosen team width", near(box(column).width, 1320));
+    }
+  }
+  await size(2504, 700);
+  check("narrow window preserves the chosen team width", near(box(column).width, 1320));
+  await setSetting("client/teamsWidth", 1440, { persist: false });
+  applySkin(skins[1]);
+  teams.apply([{ computer: "", key: "list", kind: "list", payload: archived.list }]);
+  await size(390, 700);
+  check("narrow Russian archive fits", scroll.scrollWidth <= scroll.clientWidth + 1);
+  await snapshot("archive-list");
+  pick<HTMLButtonElement>("[data-clean-archives]").click();
+  pick<HTMLInputElement>(".cleanup-choice input").click();
+  await pause();
+  check("archive preview names the exact session", host.textContent?.includes(row.lead_session.session_id));
+  check("archive worktree has a separate review", pick(".cleanup-session button") && host.textContent?.includes("/workspace/example-team-lead"));
+  check("archive preview offers confirmation only when read", !pick<HTMLButtonElement>(".solid-danger").disabled);
+  await snapshot("archive-cleanup");
+  pick<HTMLButtonElement>("[data-initial]").click();
+  closeList();
+  await teams.closeTeam().catch(() => {});
   applySkin(skins[0]);
   await setSetting("workspace/language", "en", { persist: false });
   await size(740, 800);
