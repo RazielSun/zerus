@@ -305,14 +305,23 @@ pub enum DiskProblem {
     Metadata,
 }
 
+// Only macOS tracks bundle replacements. A nearby Info.plist must never
+// override the running build identity on other platforms.
+fn running_bundle_release(executable: &Path) -> String {
+    if !cfg!(target_os = "macos") {
+        return String::new();
+    }
+    let Some(contents) = executable.parent().and_then(Path::parent) else {
+        return String::new();
+    };
+    packaged_bundle_release(&contents.join("Info.plist"))
+}
+
 fn inspect_release(executable: &Path) -> Result<String, DiskProblem> {
     let present = |path: &Path| {
         let Ok(meta) = path.symlink_metadata() else {
             return false;
         };
-        if !meta.is_file() || meta.len() == 0 {
-            return false;
-        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -320,7 +329,7 @@ fn inspect_release(executable: &Path) -> Result<String, DiskProblem> {
                 return false;
             }
         }
-        true
+        meta.is_file() && meta.len() != 0
     };
     match (
         present(executable),
@@ -350,12 +359,7 @@ impl Updates {
     ) -> (Self, Receiver<Request>) {
         let (sender, receiver) = mpsc::channel();
         let (projection_sender, projection_receiver) = mpsc::sync_channel(1);
-        let started_release = packaged_bundle_release(
-            &executable
-                .parent()
-                .unwrap_or(&executable)
-                .join("../Info.plist"),
-        );
+        let started_release = running_bundle_release(&executable);
         let state = UpdateState {
             channel: Channel::parse(&settings.text("updates/channel")).unwrap_or_default(),
             automatic: settings.flag("updates/automatic"),
@@ -1924,6 +1928,27 @@ mod tests {
         }}})
     }
     #[test]
+    fn only_a_mac_build_uses_the_parent_bundle_release() {
+        let root = tempfile::tempdir().unwrap();
+        let contents = root.path().join("Zerus.app/Contents");
+        let bin = contents.join("MacOS");
+        std::fs::create_dir_all(&bin).unwrap();
+        let plist = contents.join("Info.plist");
+        std::fs::write(
+            &plist,
+            r#"<plist version="1.0"><dict><key>ZerusReleaseVersion</key><string>0.47.0</string></dict></plist>"#,
+        )
+        .unwrap();
+        assert_eq!(packaged_bundle_release(&plist), "0.47.0");
+        let release = running_bundle_release(&bin.join("hgs-tray"));
+        if cfg!(target_os = "macos") {
+            assert_eq!(release, "0.47.0");
+        } else {
+            assert!(release.is_empty());
+        }
+    }
+
+    #[test]
     #[cfg(unix)]
     fn service_mode_follows_homebrew_replacement_without_network_or_manual_check() {
         use std::{fs, os::unix::fs::PermissionsExt};
@@ -1945,6 +1970,17 @@ mod tests {
         install("hgs-tray");
         version("0.47.0");
         shared.executable = bin.join("hgs-tray");
+        let cli = bin.join("hgs");
+        fs::write(&cli, b"").unwrap();
+        assert_eq!(inspect_release(&shared.executable), Err(DiskProblem::Cli));
+        install("hgs");
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(inspect_release(&shared.executable), Err(DiskProblem::Cli));
+        fs::remove_file(&cli).unwrap();
+        std::os::unix::fs::symlink(&shared.executable, &cli).unwrap();
+        assert_eq!(inspect_release(&shared.executable), Err(DiskProblem::Cli));
+        fs::remove_file(&cli).unwrap();
+        install("hgs");
         shared.started_release = "0.47.0".into();
         let receiver = fixture.receiver.take().unwrap();
         // Keep only the test's sender, so the worker exits on disconnect.
