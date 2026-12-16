@@ -513,7 +513,25 @@ fn a_generated_worktree_is_created_once_under_a_saved_id_then_verified() {
     driver.answer(flight, identity("/srv/repo-work-1"));
     let (flight, _) = driver.call();
     driver.answer(flight, ok(catalog("/srv/repo-work-1")));
-    // The prepared worktree's own receipt confirms it before the launch.
+    // Check the original CLI arguments directly. A POSIX receipt can be
+    // verified on Windows even though it cannot be a local service plan.
+    use sha2::{Digest, Sha256};
+    let original = serde_json::to_vec(&[
+        "--path",
+        "/srv/repo",
+        "--common-dir",
+        "/srv/repo/.git",
+        "--branch",
+        "work-1",
+        "--base",
+        "HEAD",
+        "--destination",
+        "/srv/repo-work-1",
+        "--request-id",
+        worktree.as_str(),
+        "--json",
+    ])
+    .unwrap();
     let (flight, call) = driver.call();
     assert_eq!(
         call,
@@ -522,13 +540,7 @@ fn a_generated_worktree_is_created_once_under_a_saved_id_then_verified() {
             action: "status".into(),
             request_id: worktree.clone(),
             expected_machine: MACHINE.into(),
-            fingerprint: zerus_client_core::desktop::creation_worktree::Plan::from_operation(
-                &id,
-                &driver.op(&id)
-            )
-            .unwrap()
-            .request_fingerprint()
-            .unwrap(),
+            fingerprint: format!("{:x}", Sha256::digest(original)),
         }
     );
     driver.answer(
