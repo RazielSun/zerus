@@ -1732,16 +1732,73 @@ fn process_started_at(pid: u32) -> Option<Option<u64>> {
         .nth(19)?
         .parse()
         .ok()?;
+    // Unit tests never publish into the real runtime directory.
     let boot = (*BOOT.get_or_init(|| {
-        fs::read_to_string("/proc/stat")
-            .ok()?
-            .lines()
-            .find_map(|line| line.strip_prefix("btime ")?.trim().parse().ok())
+        if cfg!(test) {
+            return current_boot_seconds();
+        }
+        pinned_boot_seconds(&runtime_directory()).or_else(current_boot_seconds)
     }))?;
     let hertz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) })
         .ok()
         .filter(|&hz| hz > 0)?;
     Some(Some(boot + ticks / hertz))
+}
+
+/// The kernel's `btime`: wall time minus time since boot. A clock step, such
+/// as the correction after resume from suspend, moves it by a second or two.
+#[cfg(target_os = "linux")]
+fn current_boot_seconds() -> Option<u64> {
+    fs::read_to_string("/proc/stat")
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("btime ")?.trim().parse().ok())
+}
+
+/// One `btime` for every hgs process of this boot. Each process caches the
+/// boot time it first reads, so after a clock step a fresh process and a
+/// daemon started before it derived different start texts for the same
+/// process, and the live session looked exited or unverified. The first
+/// process of a boot publishes its value in the private runtime directory;
+/// every later one adopts it. Without that directory this falls back to the
+/// current `btime`.
+#[cfg(target_os = "linux")]
+fn pinned_boot_seconds(directory: &Path) -> Option<u64> {
+    let boot_id = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    let boot_id = boot_id.trim();
+    if boot_id.is_empty() || !boot_id.bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'-') {
+        return None;
+    }
+    pinned_boot_seconds_in(directory, boot_id, current_boot_seconds)
+}
+
+#[cfg(target_os = "linux")]
+fn pinned_boot_seconds_in(
+    directory: &Path,
+    boot_id: &str,
+    current: impl FnOnce() -> Option<u64>,
+) -> Option<u64> {
+    // Only a directory this user alone can write may define process identity.
+    let private = fs::metadata(directory).is_ok_and(|meta| {
+        meta.is_dir() && meta.uid() == unsafe { libc::getuid() } && meta.mode() & 0o022 == 0
+    });
+    if !private {
+        return None;
+    }
+    let path = directory.join(format!("hgs-btime-{boot_id}"));
+    let read = |path: &Path| fs::read_to_string(path).ok()?.trim().parse::<u64>().ok();
+    if let Some(seconds) = read(&path) {
+        return Some(seconds);
+    }
+    let seconds = current()?;
+    // Publish whole: write a private file, then link it in. The link fails
+    // when another process won the race, and its value is adopted below.
+    let staged = directory.join(format!("hgs-btime-{boot_id}.{}", std::process::id()));
+    if fs::write(&staged, seconds.to_string()).is_ok() {
+        let _ = fs::hard_link(&staged, &path);
+        let _ = fs::remove_file(&staged);
+    }
+    read(&path).or(Some(seconds))
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -2300,6 +2357,34 @@ mod tests {
         assert_eq!(lstart_text(1_791_620_877), "Sat Oct 10 08:27:57 2026");
         assert_eq!(lstart_text(1_759_309_200), "Wed Oct  1 09:00:00 2025");
         assert_eq!(lstart_text(951_782_400), "Tue Feb 29 00:00:00 2000");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_first_boot_time_published_wins() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let boot = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
+        assert_eq!(pinned_boot_seconds_in(directory.path(), boot, || Some(1_000)), Some(1_000));
+        // A clock step later moves btime; every process keeps the published value.
+        assert_eq!(pinned_boot_seconds_in(directory.path(), boot, || Some(1_002)), Some(1_000));
+        assert_eq!(pinned_boot_seconds_in(directory.path(), boot, || None), Some(1_000));
+        // Another boot publishes its own.
+        assert_eq!(pinned_boot_seconds_in(directory.path(), "aa", || Some(5_000)), Some(5_000));
+        let names: Vec<_> = fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names.len(), 2, "no staged file is left behind: {names:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_shared_directory_never_pins_boot_time() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(pinned_boot_seconds_in(directory.path(), "aa", || Some(1_000)), None);
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
     }
 
     #[test]
