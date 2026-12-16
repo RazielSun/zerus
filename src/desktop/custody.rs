@@ -263,6 +263,8 @@ use std::{
 use zerus_desktop_ledger::operations;
 
 pub(super) struct Recovery {
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    probe_worker: Option<std::thread::JoinHandle<()>>,
     pending: Option<(Ticket, mpsc::Receiver<(Observation, &'static str)>)>,
     next: Instant,
     status: serde_json::Value,
@@ -270,6 +272,8 @@ pub(super) struct Recovery {
 impl Default for Recovery {
     fn default() -> Self {
         Self {
+            #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+            probe_worker: None,
             pending: None,
             next: Instant::now(),
             status: serde_json::json!({"supported":true,"state":"idle"}),
@@ -280,6 +284,14 @@ impl Recovery {
     #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub fn retry_now(&mut self) {
         self.next = Instant::now();
+    }
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    pub fn probe_finished(&self) -> bool {
+        self.pending.is_some()
+            && self
+                .probe_worker
+                .as_ref()
+                .is_some_and(|worker| worker.is_finished())
     }
     pub fn status(&self) -> serde_json::Value {
         self.status.clone()
@@ -334,7 +346,7 @@ impl Recovery {
             configuration: location.configuration.clone(),
         };
         let (send, receive) = mpsc::sync_channel(1);
-        std::thread::Builder::new()
+        let _worker = std::thread::Builder::new()
             .name("desktop-custody".into())
             .spawn(move || {
                 #[cfg(unix)]
@@ -361,6 +373,10 @@ impl Recovery {
                 };
                 let _ = send.send((probe(&location, &record), state));
             })?;
+        #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+        {
+            self.probe_worker = Some(_worker);
+        }
         self.pending = Some((attempt.ticket, receive));
         self.status["state"] = "probing".into();
         Ok(())
