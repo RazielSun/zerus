@@ -18,7 +18,8 @@ use windows_sys::Win32::{
             GetSecurityInfo, SE_FILE_OBJECT,
         },
         GetAce, GetLengthSid, GetTokenInformation, IsWellKnownSid, TokenUser,
-        WinBuiltinAdministratorsSid, WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
+        WinBuiltinAdministratorsSid, WinCreatorOwnerRightsSid, WinLocalSystemSid,
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
         DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION,
         PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
     },
@@ -239,6 +240,9 @@ pub fn verify(file: &File, directory: bool) -> io::Result<()> {
             sid_bytes(sid) == user
                 || IsWellKnownSid(sid, WinLocalSystemSid) != 0
                 || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0
+                // Match the desktop private-entry policy. OWNER RIGHTS denotes
+                // the owner already verified above, never a substitute owner.
+                || IsWellKnownSid(sid, WinCreatorOwnerRightsSid) != 0
         } {
             return Err(refused());
         }

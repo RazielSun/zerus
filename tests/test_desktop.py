@@ -399,7 +399,11 @@ finally:
             self.assertEqual(db.execute('SELECT count(*) FROM desktop_operation_attempts').fetchone()[0], 0)
 
     def test_task_message_is_a_closed_native_intent_with_scoped_read_only_lookup(self):
-        self.serve()
+        # Exercise the real staging root under the temporary Windows profile.
+        # Its inherited OWNER RIGHTS grant differs from an explicitly created
+        # service directory. A passive service alone would miss this failure.
+        self.env['HGS_PEERS'] = ''
+        self.serve(background=os.name == 'nt')
         status = self.cli('desktop', 'status', '--json')
         scope = dict(configuration=status['configuration'], service_epoch=status['epoch'])
         request = str(uuid.uuid4())
@@ -443,6 +447,9 @@ finally:
         # Only an existing private directory, which the actor creates when it
         # starts, is ever named.
         held = self.desktop / 'task-message-staging'
+        if os.name == 'nt':
+            self.assertTrue(held.is_dir())
+            self.assertTrue((self.desktop / 'task-message-inputs').is_dir())
         if sys.platform.startswith(('linux', 'darwin', 'win32')) and held.is_dir():
             self.assertEqual(staging['scope'], scope)
             self.assertTrue(staging['read_only'])
