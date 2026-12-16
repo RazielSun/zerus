@@ -31,9 +31,14 @@ export function ApprovalsSection() {
     detail: (id, scope) => invoke<string>("approvals_detail", { id, scope }),
   }, () => ({ host: host(), session: session() }), setState);
   // Outside the app there is no journal to read.
-  const firstPage = () => { if (inTauri()) journal.firstPage(); };
   let debounce: ReturnType<typeof setTimeout> | undefined;
-  const edited = () => { clearTimeout(debounce); debounce = setTimeout(firstPage, 300); };
+  const firstPage = () => { clearTimeout(debounce); if (inTauri()) journal.firstPage(); };
+  const edited = () => {
+    if (!inTauri()) return;
+    journal.filterEdited();
+    clearTimeout(debounce);
+    debounce = setTimeout(firstPage, 300);
+  };
   onMount(() => {
     firstPage();
     // Reads native pending/committed identity; it cannot submit another intent.
@@ -102,11 +107,11 @@ export function ApprovalsSection() {
             value={host()} onInput={(e) => { setHost(e.currentTarget.value); edited(); }} />
           <TextInput class="field grow" placeholder={tr("Exact session name (optional)")} aria-label={tr("Exact session name (optional)")}
             value={session()} onInput={(e) => { setSession(e.currentTarget.value); edited(); }} />
-          <button type="button" class="btn" onClick={firstPage}><Icon name="refresh-cw" size={13} />{tr("Refresh")}</button>
+          <button type="button" class="btn" onClick={firstPage}><span class="an-refresh" classList={{ "su-spin": loading() }}><Icon name="refresh-cw" size={13} /></span>{tr("Refresh")}</button>
         </Actions>
-        <div class="an-split">
-          <Table class="an-table" label={trNoop("Approval journal")} rows={loading() ? [] : page().entries} rowKey={(e) => String(e.id)}
-            selected={state().selected} onSelect={journal.select}
+        <div class="an-split" aria-busy={loading()}>
+          <Table class="an-table" label={trNoop("Approval journal")} rows={page().entries} rowKey={(e) => String(e.id)}
+            selected={state().selected} onSelect={loading() ? undefined : journal.select}
             empty={<span class="muted">{loading() ? tr("Loading approval journal…") : tr("No automatic approvals recorded for this filter.")}</span>}
             columns={[
               { key: "time", label: "Time", class: "tabular", render: (e) => <span title={entryTime(e.at)}>{entryTime(e.at)}</span> },

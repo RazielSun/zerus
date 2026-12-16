@@ -66,7 +66,8 @@ export function createModelServers(port: Port, clock: Clock = realClock) {
   const [statuses, setStatuses] = createSignal<Record<string, StatusEntry>>({});
   const [upping, setUpping] = createSignal<ReadonlySet<string>>(new Set());
   const [notice, setNoticeSignal] = createSignal<Notice>();
-  let listing = false, active = false, stop: (() => void) | undefined, stopCatalog: (() => void) | undefined;
+  let listing: Promise<void> | undefined;
+  let active = false, stop: (() => void) | undefined, stopCatalog: (() => void) | undefined;
   const queue: string[] = [];
   const reading = new Set<string>();
 
@@ -82,8 +83,16 @@ export function createModelServers(port: Port, clock: Clock = realClock) {
   const upKey = (s: string, m: string) => `${s}\n${m}`;
 
   function adopt(list: ModelServer[]) {
-    const names = new Set(list.filter((s) => JSON.stringify(server(s.name)) === JSON.stringify(s)).map((s) => s.name));
-    setServers(list); setListed(true);
+    const previous = new Map(servers().map((s) => [s.name, s]));
+    const names = new Set<string>();
+    // Solid's list keeps the focused row when an unchanged server is read again.
+    setServers(list.map((s) => {
+      const old = previous.get(s.name);
+      if (!old || JSON.stringify(old) !== JSON.stringify(s)) return s;
+      names.add(s.name);
+      return old;
+    }));
+    setListed(true);
     setStatuses(Object.fromEntries(Object.entries(statuses()).filter(([name]) => names.has(name))));
     // A page that shows reads a server it has not read yet, once.
     if (active) for (const s of list) if (!entry(s.name).known) refreshStatus(s.name);
@@ -145,12 +154,11 @@ export function createModelServers(port: Port, clock: Clock = realClock) {
     clearNotice: () => say(""),
     say,
     /** `model-server list --json`; an hgs without model servers lists none. */
-    async refreshList() {
-      if (listing) return;
-      listing = true;
-      try { adopt(await port.list()); }
-      catch (error) { setListed(true); say(words(error), true); }
-      finally { listing = false; }
+    refreshList() {
+      // The rail can already be reading when Settings opens.
+      return listing ??= port.list().then(adopt)
+        .catch((error) => { setListed(true); say(words(error), true); })
+        .finally(() => { listing = undefined; });
     },
     refreshStatus, refreshAll,
     /** The tab shows: background reads run every minute; hidden, they stop. */

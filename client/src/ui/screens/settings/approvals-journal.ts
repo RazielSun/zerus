@@ -80,18 +80,24 @@ export function createJournal(io: JournalIo, filters: () => { host: string; sess
   let scope: JournalScope | undefined;
   let busy = false;
   let again = false;
+  let filterRevision = 0;
   let detailRequest = 0;
   const update = (change: Partial<JournalState>) => { state = { ...state, ...change }; show(state); };
 
-  const refresh = () => {
+  const pending = () => {
     detailRequest++;
-    update({ status: tr("Loading approval journal…"), loading: true, selected: undefined, detail: undefined, detailHint: tr(PLACEHOLDER) });
+    update({ status: state.page.entries.length ? state.status : tr("Loading approval journal…"),
+      loading: true, selected: undefined, detail: undefined, detailHint: tr(PLACEHOLDER) });
+  };
+  const refresh = () => {
+    pending();
     if (busy) { again = true; return; }
+    const revision = filterRevision;
     busy = true;
     const done = (finish: () => void) => {
       busy = false;
       if (again) { again = false; refresh(); return; }
-      finish();
+      if (revision === filterRevision) finish();
     };
     io.list({ ...filters(), before, after, ...(scope ? { scope } : {}) }).then(
       (page) => done(() => update({
@@ -108,6 +114,9 @@ export function createJournal(io: JournalIo, filters: () => { host: string; sess
 
   return {
     state: () => state,
+    // Lock the old page immediately, even during the input debounce. An
+    // in-flight reply must not publish a page for the previous filter.
+    filterEdited() { filterRevision++; again = false; pending(); },
     firstPage() { before = 0; after = 0; scope = undefined; refresh(); },
     newer() { if (state.loading || state.page.previous <= 0) return; after = state.page.previous; before = 0; scope = state.page.scope; refresh(); },
     older() { if (state.loading || state.page.next <= 0) return; before = state.page.next; after = 0; scope = state.page.scope; refresh(); },

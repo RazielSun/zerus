@@ -152,6 +152,10 @@ function InstallationStatus() {
 
 export function UpdatesSection() {
   const [details, setDetails] = createSignal(false);
+  const comparison = () => {
+    const text = updates().comparison;
+    return text ? trText(text) : "";
+  };
   onMount(() => { void refreshUpdates(); });
   const open = (target: "release" | "download" | "instructions") => {
     void updateCommands.open(target).catch(failed);
@@ -166,8 +170,8 @@ export function UpdatesSection() {
           <Row label={trNoop("Running app")}><span>{trText(updates().installed)}</span></Row>
           <InstallationStatus />
           <Row label={trNoop("Latest release")}><span>{trText(updates().latest)}</span></Row>
-          <Show when={!updates().busy && !updates().restart_required && updates().comparison}>{(comparison) =>
-            <p class="set-group-hint updates-comparison">{trText(comparison())}</p>}
+          <Show when={!updates().restart_required}>
+            <p class="set-group-hint updates-comparison" role="status">{comparison()}</p>
           </Show>
           <p class="set-group-hint">{tr("Last successful check: %1", lastCheckedText(updates().last_checked))}</p>
           <Show when={updates().cached}><p class="set-group-hint">{tr("Showing the last verified catalog.")}</p></Show>
