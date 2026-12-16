@@ -21,7 +21,7 @@ HGS = Path(os.environ.get("HGS_TEST_BIN", REPO / "target/debug/hgs")).resolve()
 
 # Peers: "new" runs this hgs, "old" predates status, "down" is unreachable.
 FAKE_SSH = r'''#!/usr/bin/env python3
-import os, pathlib, subprocess, sys
+import os, pathlib, sys
 root = pathlib.Path(os.environ['STATUS_FIXTURE'])
 host, command = sys.argv[-2], sys.argv[-1]
 if host == 'down':
@@ -30,7 +30,8 @@ if host == 'down':
 home = root / ('remote-' + host)
 env = dict(os.environ, HOME=str(home), HGS_SELF=host, HGS_PEERS='',
            HGS_CONFIG_DIR=str(home / 'config'), HGS_STATE_DIR=str(home / 'state'))
-sys.exit(subprocess.run(['/bin/sh', '-c', command], env=env).returncode)
+# Keep the fixture lifetime descriptor through the simulated SSH hop.
+os.execve('/bin/sh', ['/bin/sh', '-c', command], env)
 '''
 OLD_HGS = r'''#!/usr/bin/env python3
 import json, os, pathlib, sys
@@ -53,18 +54,11 @@ class Status(unittest.TestCase):
     HELPER_TIMEOUT = 30
 
     def setUp(self):
-        self.custody = None
-        if self._testMethodName in ('test_counts_match_full_listing_as_sessions_and_coverage_change',
-                                    'test_status_above_the_legacy_inventory_cap_uses_certified_counts'):
-            self.custody = HelperCustody()
-            self.addCleanup(self.custody.close)
-            # A finalizer would delete the root even when exit is unconfirmed.
-            self.root = Path(tempfile.mkdtemp(prefix='hgs-status-'))
-            self.addCleanup(self.cleanup_listing_fixture)
-        else:
-            self.temp = tempfile.TemporaryDirectory(prefix='hgs-status-')
-            self.addCleanup(self.temp.cleanup)
-            self.root = Path(self.temp.name)
+        self.custody = HelperCustody()
+        self.addCleanup(self.custody.close)
+        # A finalizer would delete the root even when exit is unconfirmed.
+        self.root = Path(tempfile.mkdtemp(prefix='hgs-status-')).resolve()
+        self.addCleanup(self.cleanup_listing_fixture)
         self.home = self.root / 'home'
         self.state = self.root / 'state'
         self.config = self.root / 'config'
@@ -99,9 +93,8 @@ class Status(unittest.TestCase):
         path.chmod(0o755)
 
     def run_hgs(self, *args, timeout):
-        run = self.custody.run if self.custody is not None else subprocess.run
-        return run([str(HGS), *args], env=self.env, capture_output=True, text=True,
-                   stdin=subprocess.DEVNULL, timeout=timeout)
+        return self.custody.run([str(HGS), *args], env=self.env, capture_output=True,
+                                text=True, stdin=subprocess.DEVNULL, timeout=timeout)
 
     def hgs(self, *args, code=0):
         result = self.run_hgs(*args, timeout=30)
@@ -109,8 +102,16 @@ class Status(unittest.TestCase):
         return result.stdout if code == 0 else result.stdout + result.stderr
 
     def cleanup_listing_fixture(self):
-        disabled = self.hgs('listing-index', 'disable', '--json')
-        self.assertEqual(json.loads(disabled)['state'], 'disabled')
+        # Fleet status can start independent publishers on both computers.
+        for root in (self.root, self.root / 'remote-new'):
+            if not (root / 'state/listing-metadata').is_dir():
+                continue
+            env = dict(self.env, HGS_STATE_DIR=str(root / 'state'),
+                       HGS_CONFIG_DIR=str(root / 'config'), HGS_PEERS='')
+            disabled = self.custody.run(
+                [str(HGS), 'listing-index', 'disable', '--json'], env=env,
+                capture_output=True, text=True, check=True, timeout=15)
+            self.assertEqual(json.loads(disabled.stdout)['state'], 'disabled')
         # Refusal of the last foreground read can still leave a new helper.
         try:
             self.custody.wait_until(time.monotonic() + self.HELPER_TIMEOUT)
