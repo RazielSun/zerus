@@ -45,6 +45,62 @@ fn rename_staging_preserves_only_the_pinned_read_until_publication() {
 
 #[test]
 #[cfg(target_os = "linux")]
+fn a_busy_shared_read_rechecks_the_same_pinned_rename_only() {
+    let root = fixture();
+    let root = root.path();
+    let index = store::Index::Certified;
+    drop(Store::open(root).unwrap());
+    let mut work = None;
+    let cut = (0..128)
+        .find_map(|_| repair::background_for(root, index, &mut work).unwrap().published_cut)
+        .unwrap();
+    let reader = pages::Reader::open_index(root, index).unwrap();
+    let page = reader.page(None).unwrap();
+    assert!(page.fresh);
+    let guard = storage::lock(Some(&root.join(".lock"))).unwrap();
+    let journal = root.join("renames").join(format!("{}.json", uuid::Uuid::new_v4()));
+    let record = json!({
+        "version": 1, "old": "claude/a", "new": "claude/b", "listing_epoch": cut.epoch
+    });
+    storage::atomic(&journal, &record.to_string()).unwrap();
+
+    let block = || {
+        let db = Connection::open(root.join("listing-metadata/index.sqlite3")).unwrap();
+        db.execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE").unwrap();
+        db
+    };
+    let deadline = || Instant::now() + Duration::from_secs(2);
+    let check = |epoch: &str| reader.unchanged_during_rename(&page, epoch);
+    let mut blocked = Some(block());
+    let mut attempts = 0;
+    assert!(listing::confirm_rename(root, deadline(), |epoch| {
+        attempts += 1;
+        let result = check(epoch);
+        if let Some(db) = blocked.take() {
+            assert!(result.as_ref().is_err_and(sqlite_busy));
+            drop(db);
+        }
+        result
+    }).unwrap());
+    assert_eq!(attempts, 2);
+
+    let blocked = block();
+    assert!(!listing::confirm_rename(root, deadline(), check).unwrap());
+    drop(blocked);
+    assert!(!listing::confirm_rename(root, Instant::now(), |_| panic!("expired")).unwrap());
+    assert!(!listing::confirm_rename(root, deadline(), |epoch| {
+        let result = check(epoch)?;
+        assert!(result);
+        // Even an identical transaction on a replacement inode is a new writer.
+        storage::atomic(&journal, &record.to_string()).unwrap();
+        Ok(result)
+    }).unwrap());
+    drop(guard);
+    assert!(!listing::confirm_rename(root, deadline(), |_| panic!("abandoned")).unwrap());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 fn rename_staging_cannot_cover_a_replacement_an_extra_entry_or_an_abandoned_write() {
     for interruption in ["replacement", "extra", "abandoned", "other control"] {
         let root = fixture();

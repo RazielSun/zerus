@@ -376,10 +376,8 @@ impl Reader {
         let Some(cut) = self.0.active_cut()? else {
             return Ok(false);
         };
-        let canonical = current.canonical_writes()?;
         if current.active_cut()?.as_ref() != Some(&cut)
-            || !current.covers(&cut)
-            || canonical != self.2
+            || !current.covers_rename(&cut, &self.2)?
         {
             return Ok(false);
         }

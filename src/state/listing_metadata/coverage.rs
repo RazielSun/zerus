@@ -260,6 +260,21 @@ impl Store {
         })
     }
 
+    /// Preserve SQLite contention on both Shared reads. Ordinary listings
+    /// can recheck the same certified cut while a rename holds the writer.
+    pub(super) fn covers_rename(
+        &self,
+        cut: &Cut,
+        pinned: &Option<CanonicalWrites>,
+    ) -> anyhow::Result<bool> {
+        if self.index != store::Index::Certified || &self.read_canonical_writes()? != pinned {
+            return Ok(false);
+        }
+        let covered = self.covers_watch(cut, None)?;
+        self.verify()?;
+        Ok(covered)
+    }
+
     #[cfg(target_os = "linux")]
     pub fn point_fence(&self, cut: &Cut, single: Option<(&Key, &str)>) -> anyhow::Result<Option<CanonicalWrites>> {
         let Some(old) = self.witness(cut).filter(|w| w.cut == *cut).and_then(|w| w.canonical) else {

@@ -108,6 +108,34 @@ pub(crate) fn retry(
     }
 }
 
+/// Restarting the entire listing here would wait for the writer whose rename
+/// this reader is observing. Retry only a busy SQLite read, with the original
+/// transaction, cut and request deadline. A mismatch ends this observation.
+pub(super) fn confirm_rename(
+    root: &Path,
+    until: Instant,
+    mut verify: impl FnMut(&str) -> anyhow::Result<bool>,
+) -> anyhow::Result<bool> {
+    let Some(original) = repair::rename_writer_active(root)? else {
+        return Ok(false);
+    };
+    let retry_until = until.min(Instant::now() + Duration::from_millis(100));
+    while Instant::now() < until {
+        match verify(&original.epoch) {
+            Ok(true) => {
+                return Ok(repair::rename_writer_active(root)?.as_ref() == Some(&original)
+                    && Instant::now() < until);
+            }
+            Err(error) if sqlite_busy(&error) && wait_for_publication(retry_until) => {}
+            _ => return Ok(false),
+        }
+        if repair::rename_writer_active(root)?.as_ref() != Some(&original) {
+            break;
+        }
+    }
+    Ok(false)
+}
+
 struct Canonical {
     root: Directory,
     dirs: String,
@@ -1213,13 +1241,10 @@ pub(in crate::state) fn merge(
             watch::pause("indexed-final", Some(cut.high_water))?;
             witnesses.verify(&root, reader, until, allow_newer)?;
             if rename_free && repair::rename_pending(&root)? {
-                let active = repair::rename_writer_active(&root)?;
                 let page = reader.cut_page(cut, cursor.as_ref(), 1)?;
-                if active.as_ref().is_some_and(|rename| {
-                    reader
-                        .unchanged_during_rename(&page, &rename.epoch)
-                        .unwrap_or(false)
-                }) {
+                if confirm_rename(&root, until, |epoch| {
+                    reader.unchanged_during_rename(&page, epoch)
+                })? {
                     worker::request(&root);
                 } else {
                     return Err(PublicationPending::Listing(
