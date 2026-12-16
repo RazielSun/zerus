@@ -406,6 +406,33 @@ fn resident_cut_keeps_its_generation_when_only_directory_timestamps_change() {
 }
 
 #[test]
+fn timestamp_census_checks_each_pinned_namespace_and_refuses_a_replaced_parent() {
+    let mut fixture = Fixture::new(1);
+    let bindings = fixture.state.join("bindings");
+    fs::create_dir_all(&bindings).unwrap();
+    let second = fixture.add(1);
+    let original = fixture.binding(&second);
+    let nested = bindings.join(original.file_name().unwrap());
+    fs::rename(&original, &nested).unwrap();
+    fixture.publish(0);
+    let reader = fixture.reader();
+    let recorded = repair::directories(&reader).unwrap();
+    for path in [&fixture.state, &bindings] {
+        let directory = File::open(path).unwrap();
+        let modified = directory.metadata().unwrap().modified().unwrap();
+        directory.set_modified(modified + Duration::from_secs(2)).unwrap();
+    }
+    assert!(repair::directories_match(&reader, &recorded).unwrap());
+
+    // Keep the exact file and name, but replace the directory containing it.
+    let old = fixture.root.path().join("old-bindings");
+    fs::rename(&bindings, &old).unwrap();
+    fs::create_dir(&bindings).unwrap();
+    fs::rename(old.join(nested.file_name().unwrap()), &nested).unwrap();
+    assert!(!repair::directories_match(&reader, &recorded).unwrap());
+}
+
+#[test]
 fn selected_overlay_uses_the_newer_record_with_the_same_identity() {
     let mut fixture = Fixture::new(1);
     // Kimi's saved rows always require the canonical overlay.

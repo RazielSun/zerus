@@ -17,7 +17,7 @@ import test_input as fixtures
 import test_watch as watch
 
 
-@unittest.skipUnless(sys.platform == "linux" and fixtures.TMUX, "requires a private Linux tmux")
+@unittest.skipUnless(sys.platform in ("linux", "darwin") and fixtures.TMUX, "requires a private Linux or macOS tmux")
 class InputListingCustody(unittest.TestCase):
     def test_claude_inspect_helpers_settle_before_removing_the_receipt_database(self):
         from test_claude_settings import ClaudeSettings
@@ -63,6 +63,7 @@ class InputListingCustody(unittest.TestCase):
             if case._listing_worker.gate is not None:
                 case.tearDown()
 
+    @unittest.skipUnless(sys.platform == "linux", "checks the worker's open descriptors through /proc")
     def test_raw_watch_uses_the_owned_publisher_reaped_before_root_removal(self):
         case = watch.WatchStream("test_hello_catalog_snapshot_and_meta_match_the_listing_then_eof_ends_the_stream")
         case.setUp()
