@@ -185,8 +185,7 @@ qualify the Task Scheduler or installed Settings path.
 already retiring Windows service whose selected CLI was replaced. Ordinary
 same-mode selection and `registration install --json` keep their existing
 behavior. This operation never toggles mode, updates the unchanged definition,
-reinstalls, revokes, Rearms or creates a Grant. Installed PC qualification
-remains outstanding.
+reinstalls, revokes, Rearms or creates a Grant.
 
 The Service consumer now offers **Settings > Background service > Service refresh required >
 Refresh background service…** when a bounded native read proves the original
@@ -203,15 +202,25 @@ none replays Stop or RunEx. **Check service status**, Retry, Resume and automati
 reconnect never invoke refresh. A possible start with missing or unavailable
 original evidence remains unconfirmed and cannot offer a new operation.
 
-After an exact settled receipt, this window keeps its immutable original
-service binding and stays read-only. Close and reopen Zerus to authenticate the
-refreshed endpoint through the ordinary startup path. The refresh receipt does
-not grant business eligibility, clear review/default latches, Rearm, or schedule
-imports. Revoked/blocked/changed-Origin refresh and default-mode native takeover
+The native confirmation includes restarting the app after the refresh. Only
+the submission that receives its own exact settled receipt initiates that
+restart. The original window stays read-only. Zerus saves drafts and closes
+the old listeners before launching the same app in the foreground through
+ordinary startup. It keeps an explicit CLI selection and drops one-time
+navigation arguments. A fresh process authenticates the new service.
+The receipt cannot grant access, clear review state, Rearm or schedule imports.
+
+If a later status check finds the completed receipt, Settings offers **Restart
+Zerus**. Observing a result never restarts the app. **Restart Zerus** is also
+available in the Windows tray above **Quit**. It restarts only the GUI and
+leaves the service and native agents running.
+
+Revoked/blocked/changed-Origin refresh and default-mode native takeover
 remain unsupported (zerus-5wmh.66.3.40.3.4). The availability guidance preserves
 the selected mode and original request instead of offering a reinstall or mode
-toggle. Native installed-Settings and Fast Startup/Restart qualification remain
-outstanding; portable/Linux dialog and transport models are source evidence.
+toggle. The installed Windows service has been checked across a Settings
+refresh and manual GUI relaunch. Automatic GUI relaunch after that confirmation
+and Fast Startup still need installed desktop qualification.
 
 The closed command forms are:
 

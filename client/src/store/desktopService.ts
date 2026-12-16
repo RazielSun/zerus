@@ -553,6 +553,18 @@ export function createFirstChoiceActions(
 export const firstChoiceActions = createFirstChoiceActions(
   (display) => invoke("desktop_service_first_choice", { display }),
 );
+// The original consumer stays read-only across refresh. Retain the settled
+// display state across Settings navigation, scoped to that single old epoch.
+const [refreshedEpoch, setRefreshedEpoch] = createSignal<string>();
+export function observeServiceRefresh(epoch: string | null | undefined) {
+  const state = desktopService.state();
+  if (epoch && state?.epoch === epoch && state.executable_upgrade?.state === "manual_refresh_required") {
+    setRefreshedEpoch(epoch);
+  }
+}
+export function serviceNeedsRestart(state: DesktopService | undefined) {
+  return !!state?.epoch && state.epoch === refreshedEpoch() && state.executable_upgrade?.state === "manual_refresh_required";
+}
 const HELPER_UNAVAILABLE = ["activation_helper_unavailable", "activation_helper_update_required", "activation_helper_changed"];
 const COMPONENTS = ["fleet", "presence", "reads", "attention", "approvals"];
 
@@ -665,7 +677,10 @@ export function serviceStatus(state: DesktopService | undefined) {
   const manualRefresh = state.executable_upgrade?.state === "manual_refresh_required";
   const paused = servicePaused(state);
   let notice = "", componentHint = "", label = tr("Background service");
-  if (manualRefresh) {
+  if (serviceNeedsRestart(state)) {
+    label = tr("Restart Zerus to reconnect");
+    notice = tr("The background service was refreshed. Restart Zerus to reconnect.");
+  } else if (manualRefresh) {
     label = tr("Service refresh required");
     notice = tr("The CLI was updated. The Windows background service needs a manual refresh. See Settings > Background service.");
   } else if (!state.connected) {

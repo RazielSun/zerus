@@ -207,7 +207,12 @@ fn dispatch(app: &AppHandle, action: MenuAction) {
             let _ = crate::lifecycle::request_main(app);
         }
         MenuAction::Updates => crate::updates::open_page(app),
-        MenuAction::Restart => crate::updates::open_page(app),
+        MenuAction::Restart => {
+            if let Err(error) = super::restart::request(app) {
+                eprintln!("zerus-client: cannot restart: {error}");
+                let _ = crate::lifecycle::request_main(app);
+            }
+        }
         MenuAction::Refresh => {
             let fleet = app.state::<crate::commands::AppState>();
             fleet.refresh();
@@ -215,6 +220,26 @@ fn dispatch(app: &AppHandle, action: MenuAction) {
         MenuAction::Quit => crate::exit_flush::quit_with_flush(app, 0),
     }
 }
+fn with_restart(entries: &[Entry]) -> Vec<Entry> {
+    let mut entries = entries.to_vec();
+    if !entries.contains(&Entry::Restart) {
+        let at = entries
+            .iter()
+            .position(|e| e == &Entry::Quit)
+            .unwrap_or(entries.len());
+        entries.insert(at, Entry::Restart);
+    }
+    entries
+}
+
+#[test]
+fn restart_is_available_without_an_update_and_quit_stays_last() {
+    let entries = [Entry::Open, Entry::Refresh, Entry::Quit];
+    let expected = [Entry::Open, Entry::Refresh, Entry::Restart, Entry::Quit];
+    assert_eq!(with_restart(&entries), expected);
+    assert_eq!(with_restart(&expected), expected);
+}
+
 fn menu(inner: &mut Inner, entries: &[Entry]) {
     let native = unsafe { CreatePopupMenu() };
     if native.is_null() {
@@ -222,7 +247,7 @@ fn menu(inner: &mut Inner, entries: &[Entry]) {
     }
     let mut bindings = HashMap::new();
     let mut next = 1u32;
-    for item in inner.bar.layout(entries) {
+    for item in inner.bar.layout(&with_restart(entries)) {
         match item {
             Item::Action { id, text } => {
                 unsafe {

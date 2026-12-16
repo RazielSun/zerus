@@ -1,6 +1,6 @@
 import { Show, createMemo, createSignal } from "solid-js";
 import { Portal } from "solid-js/web";
-import { desktopService, serviceStatus, servicePaused, retryDesktopService, ownershipActions, pausedSettingsBody, firstChoicePending, serviceRepair, serviceRepairAvailable } from "../../store/desktopService";
+import { desktopService, serviceStatus, servicePaused, retryDesktopService, ownershipActions, pausedSettingsBody, firstChoicePending, serviceRepair, serviceRepairAvailable, serviceNeedsRestart } from "../../store/desktopService";
 import { catalog } from "../../store/catalog";
 import { toast } from "../../store/ui";
 import { tr } from "../../i18n";
@@ -81,7 +81,7 @@ export function DesktopServiceStatus(props: { counts?: boolean }) {
         <button type="button" class="btn small ghost" onClick={(event) => setInputsOrigin(event.currentTarget)}>{tr("Review message copies")}</button>
       </Show>
       <Show when={view().manualRefresh && !props.counts}>
-        <button type="button" class="btn small ghost" onClick={openServiceSettings}>{tr("Review service update")}</button>
+        <button type="button" class="btn small ghost" onClick={openServiceSettings}>{serviceNeedsRestart(desktopService.state()) ? tr("Open background service settings") : tr("Review service update")}</button>
       </Show>
       <Show when={view().modeReview && !props.counts}>
         <button type="button" class="btn small ghost" onClick={openServiceSettings}>{tr("Review interrupted mode change")}</button>

@@ -1430,7 +1430,13 @@ pub fn updates_restart(app: AppHandle) -> Result<(), String> {
     restart_app(&app)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+#[tauri::command]
+pub fn updates_restart(app: AppHandle) -> Result<(), String> {
+    crate::platform::windows::restart::request(&app)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 #[tauri::command]
 pub fn updates_restart() -> Result<(), String> {
     Err("Restart to finish update is available on macOS only.".into())
