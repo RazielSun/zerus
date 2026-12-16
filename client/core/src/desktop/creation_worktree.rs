@@ -59,11 +59,12 @@ fn local_path(path: &str) -> bool {
     let local = paths::absolute(path, Style::Windows)
         && path.as_bytes().get(1) == Some(&b':')
         && !path[2..].contains(':')
-        && !path[2..].split(['/', '\\']).any(|s| s.ends_with(['.', ' ']));
+        && !path[2..]
+            .split(['/', '\\'])
+            .any(|s| s.ends_with(['.', ' ']));
     #[cfg(not(windows))]
     let local = paths::absolute(path, Style::Posix) && !paths::windows_shaped(path);
-    local && path.len() <= PATH_BYTES
-        && !path.chars().any(char::is_control)
+    local && path.len() <= PATH_BYTES && !path.chars().any(char::is_control)
 }
 fn branch(name: &str) -> bool {
     !name.is_empty()
@@ -756,13 +757,23 @@ mod tests {
         for path in [r"C:\folder", "D:/checkout"] {
             assert!(local_path(path));
         }
-        for path in [r"\\host\share", r"C:relative", r"C:\a\..\b", "C:/file:extra", "/posix"] {
+        for path in [
+            r"\\host\share",
+            r"C:relative",
+            r"C:\a\..\b",
+            "C:/file:extra",
+            "/posix",
+        ] {
             assert!(!local_path(path), "{path}");
         }
     }
 
     fn local(path: &str) -> String {
-        if cfg!(windows) { format!("C:{path}") } else { path.to_owned() }
+        if cfg!(windows) {
+            format!("C:{path}")
+        } else {
+            path.to_owned()
+        }
     }
 
     /// The real reducer's durable checkpoint, written just before it would
@@ -1026,7 +1037,10 @@ mod tests {
         };
         let mut intent = checkpoint();
         let mut raw: Value = serde_json::from_str(&intent.original).unwrap();
-        let (target, destination) = (long(&local("/srv/repo")), long(&local("/srv/repo-zerus-example")));
+        let (target, destination) = (
+            long(&local("/srv/repo")),
+            long(&local("/srv/repo-zerus-example")),
+        );
         let common = format!("{target}/.git");
         raw["target"] = json!(target);
         raw["worktree_source"] = json!(target);
@@ -1168,7 +1182,14 @@ mod tests {
             ("revision", json!(0)),
             ("worktree_id", json!("44444444-4444-4444-8444-444444444444")),
             ("destination", json!("relative/checkout")),
-            ("destination", json!(if cfg!(windows) { "/foreign" } else { "C:\\checkout" })),
+            (
+                "destination",
+                json!(if cfg!(windows) {
+                    "/foreign"
+                } else {
+                    "C:\\checkout"
+                }),
+            ),
             ("worktree_common", json!("")),
             ("branch", json!("-x")),
             ("branch", json!("two words")),
