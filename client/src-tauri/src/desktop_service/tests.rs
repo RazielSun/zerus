@@ -2247,11 +2247,15 @@ fn repeated_catalog_failure_retires_only_its_peer_until_manual_retry_or_a_new_sc
             }));
             // Install the one-shot halt observer and cached row before startup.
             let (service, pump) = fixture.start_with_pump(true, pump, None);
-            eventually("only broken catalog exhausted its two walks", || {
-                statuses.lock().unwrap().contains(&(
+            // The two walkers can finish in either order. The peer halt
+            // alone says nothing about publication of the local baseline.
+            eventually("broken peer halted and local baseline committed", || {
+                let halted = statuses.lock().unwrap().contains(&(
                     ComputerId::from("broken"),
                     ComputerStatus::Reconnecting { attempt: 2 },
-                ))
+                ));
+                let dirty = service.shared.dirty.lock().unwrap();
+                halted && dirty.progress.contains_key("")
             })
             .await;
             assert!(service.snapshot().connected);
@@ -2278,12 +2282,13 @@ fn repeated_catalog_failure_retires_only_its_peer_until_manual_retry_or_a_new_sc
                 || service.snapshot().generation == Some(2) && pump.row("", "after-peer").is_some(),
             )
             .await;
-            // The serial walker has processed its pending work; no time-based
-            // assertion can accidentally pass before the final peer hint.
+            // A walker can take the last pending source before admitting
+            // its RPC. Wait for both workers to release their slots.
             eventually("pending work drained without another peer RPC", || {
                 let drained = {
                     let dirty = service.shared.dirty.lock().unwrap();
                     dirty.pending.is_empty()
+                        && dirty.running.is_empty()
                         && dirty.progress.get("")
                             == Some(&Revision::try_from("1".to_owned()).unwrap())
                 };
