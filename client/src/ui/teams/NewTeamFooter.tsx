@@ -30,7 +30,7 @@ export function NewTeamFooter(props: NewTeamFooterProps) {
       </Show>
       <Show when={!props.error && props.createWhy}>
         <div class="notice warn nt-blocker" role="status" data-create-blocker>
-          <b>{tr("Create team is blocked:")}</b> <span>{props.createWhy}</span>
+          <span>{props.createWhy}</span>
         </div>
       </Show>
       <div class="nt-foot-row">

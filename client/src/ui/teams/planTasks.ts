@@ -2,7 +2,7 @@
 import { tr } from "../../i18n";
 import type { TeamCard } from "../../store/teams";
 
-export function taskState(task: TeamCard): string {
+export function taskState(task: { state: string; held?: boolean }): string {
   if (task.held) return tr("Held");
   switch (task.state) {
     case "draft": return tr("Draft");

@@ -1,9 +1,9 @@
 @layer components {
   .team-settings-dialog { width: min(680px, calc(100vw - 32px)); }
-  .team-settings-dialog .dlg-body { max-height: min(70vh, 760px); overflow-y: auto; }
+  .team-settings-dialog .dlg-body { max-height: min(70vh, 760px); overflow-y: auto; scrollbar-gutter: stable; }
   .team-settings-fields { border: 0; padding: 0; margin: 16px 0; min-width: 0; display: grid; gap: 20px; }
   .team-settings-fields section { display: grid; gap: 10px; min-width: 0; }
-  .team-settings-fields h3 { font-weight: 600; }
+  .team-settings-fields h3 { margin: 0; font-size: var(--fs-md); font-weight: 600; }
   .team-settings-fields label:not(.check) { display: grid; gap: 6px; min-width: 0; }
   .team-settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .team-setting-check { align-items: start; }
@@ -11,4 +11,8 @@
   @media (max-width: 520px) { .team-settings-grid { grid-template-columns: minmax(0, 1fr); } }
   /* The saved override's marker beside the Advanced summary (review of #2535). */
   .team-provider-saved { margin-left: 8px; font-weight: 400; }
+
+  .team-settings-grid .field { min-width: 0; width: 100%; }
+  .team-settings-fields section + section { padding-top: 14px; border-top: 1px solid var(--z-color-divider); }
+  .team-setting-check input { flex: none; margin-top: 2px; }
 }

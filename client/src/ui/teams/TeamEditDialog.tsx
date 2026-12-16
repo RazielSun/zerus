@@ -4,7 +4,7 @@ export function TeamEditDialog(props: { title: string; action: string; busy: boo
   let dialog!: HTMLDialogElement;
   const id = createUniqueId();
   const origin = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
-  onMount(() => { dialog.showModal(); queueMicrotask(() => dialog.querySelector<HTMLElement>("input,textarea,select")?.focus()); });
+  onMount(() => { dialog.showModal(); queueMicrotask(() => dialog.querySelector<HTMLElement>("input,textarea,[role=combobox]:enabled")?.focus()); });
   onCleanup(() => { if (dialog.open) dialog.close(); if (origin?.isConnected) origin.focus(); });
   return <dialog ref={dialog} class="dlg team-member-edit" aria-labelledby={id} onCancel={(event) => { event.preventDefault(); if (!props.busy) props.close(); }}>
     <form onSubmit={(e) => { e.preventDefault(); if (!props.busy && !props.disabled) props.submit(); }}>

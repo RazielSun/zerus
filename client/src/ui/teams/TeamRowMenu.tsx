@@ -88,7 +88,7 @@ export function TeamRowNotice(props: { team: TeamSummary }) {
 export function TeamsListPage() {
   const asking = () => teams.confirmation();
   return <>
-    <TeamsScreen rowActions={(team) => <TeamRowMenu team={team} />} rowDetails={(team) => <TeamRowNotice team={team} />} />
+    <TeamsScreen rowActions={(team) => <TeamRowMenu team={team()} />} rowDetails={(team) => <TeamRowNotice team={team()} />} />
     <TeamConfirmDialog source={asking() ? rowSource(asking()!.call.team) : undefined} />
   </>;
 }

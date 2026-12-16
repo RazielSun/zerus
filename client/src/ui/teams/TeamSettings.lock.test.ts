@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { chooseDropdown } from "../../perf/dropdown";
 import { afterEach, expect, it, vi } from "vitest";
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
@@ -42,8 +43,8 @@ it("REVIEW158 contract: team A's in-flight settings write does not lock team B",
   try {
     const button = host.querySelector<HTMLButtonElement>("[data-team-settings-open]")!;
     expect(button.disabled).toBe(false); button.click();
-    const routing = host.querySelector<HTMLSelectElement>("[data-setting=routing]")!;
-    routing.value = "lead"; routing.dispatchEvent(new Event("change", { bubbles: true }));
+    const routing = host.querySelector<HTMLButtonElement>("[data-setting=routing]")!;
+    chooseDropdown(routing, "lead");
     expect(host.querySelector<HTMLButtonElement>("[data-settings-save]")!.disabled).toBe(false);
     expect(act).toHaveBeenCalledOnce();
   } finally {

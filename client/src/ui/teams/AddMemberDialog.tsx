@@ -1,6 +1,7 @@
+import { TeamSelect } from "./TeamSelect";
 // Adapted from WhiteWh's MemberCard AddMemberDialog; uses our pinned roles,
 // account semantics, original request and expected revision, never fork ops.
-import { For, Show, createSignal } from "solid-js";
+import { Show, createSignal } from "solid-js";
 import { tr } from "../../i18n";
 import type { TeamView } from "../../store/teams";
 import { MemberChoices } from "./MemberChoices";
@@ -19,9 +20,9 @@ export function AddMemberDialog(props: { view: TeamView; busy: boolean; locked?:
   return <TeamEditDialog title={tr("Add member")} action={tr("Add member")} busy={props.busy} disabled={!role() || props.locked || !valid()} error={props.error} close={props.close}
     submit={() => props.submit("add_member", { role: role()!.id, ...choice() })}>
     <p>{tr("The new member launches in its own folder. Existing members keep their sessions and work.")}</p>
-    <label>{tr("Role")}<select class="field" aria-label={tr("Role")} value={role()?.id ?? ""} disabled={props.busy} onChange={(e) => { setRole(roles.find((r) => r.id === e.currentTarget.value)); setChoice(initial()); }}>
-      <For each={roles}>{(r) => <option value={r.id}>{r.name || r.id}</option>}</For>
-    </select></label>
+    <TeamSelect label={tr("Role")} value={role()?.id ?? ""} disabled={props.busy}
+      options={roles.map(r => ({ value: r.id, label: r.name || r.id }))}
+      onChange={value => { setRole(roles.find(r => r.id === value)); setChoice(initial()); }} />
     <Show when={role()} keyed>{(_role) => <MemberChoices initial={initial()} onChange={setChoice} onValid={setValid} disabled={props.busy} />}</Show>
     <Show when={!roles.length}><p class="dim">{tr("Refresh the team to read its pinned roles.")}</p></Show>
   </TeamEditDialog>;

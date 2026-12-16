@@ -1,3 +1,4 @@
+import { TeamSelect } from "./TeamSelect";
 import { For, Show, batch, createEffect, createSignal, createUniqueId, onCleanup, onMount } from "solid-js";
 import type { JSX } from "solid-js";
 import { tr } from "../../i18n";
@@ -134,33 +135,37 @@ export function TeamSettingsDialog(props: TeamSettingsDialogProps): JSX.Element 
             <input type="checkbox" data-setting={key} checked={settings()!.delegations[key]} onChange={(event) => set("delegations", { ...settings()!.delegations, [key]: event.currentTarget.checked })} />
             <span>{delegationWords(key).name}<small class="hint">{delegationWords(key).sentence}</small></span>
           </label>}</For></section>
-          <section><h3>{tr("Task limits")}</h3><div class="team-settings-grid"><For each={CAPS}>{(key) => <label>
-            <span id={`${title}-${key}-label`}>{numberLabel(key)}</span><TextInput aria-labelledby={`${title}-${key}-label`} type="number" min={1} max={capMax(key)} step={1} aria-invalid={!!fieldError("caps", key)} aria-describedby={fieldError("caps", key) ? `${title}-${key}-error` : undefined} data-setting={key} value={numbers()[key]} onInput={(event) => editNumber("caps", key, event.currentTarget.value)} />
-            <small class="hint">{tr("From %1 to %2", 1, capMax(key))}</small>
-            <Show when={fieldError("caps", key)}>{(message) => <small class="danger" role="alert" id={`${title}-${key}-error`}>{message()}</small>}</Show>
-          </label>}</For></div></section>
-          <section><h3>{tr("Timers")}</h3><div class="team-settings-grid"><For each={TIMERS}>{(key) => <label>
-            <span id={`${title}-${key}-label`}>{numberLabel(key)}</span><TextInput aria-labelledby={`${title}-${key}-label`} type="number" min={0} max={0xffffffff} step={1} disabled={key === "resume_limit_per_hour"} aria-invalid={!!fieldError("timers", key)} aria-describedby={fieldError("timers", key) ? `${title}-${key}-error` : undefined} data-setting={key} value={numbers()[key]} onInput={(event) => editNumber("timers", key, event.currentTarget.value)} />
-            <small class="hint">{key === "resume_limit_per_hour" ? tr("Fixed at 3 per hour") : tr("0 or more")}</small>
-            <Show when={fieldError("timers", key)}>{(message) => <small class="danger" role="alert" id={`${title}-${key}-error`}>{message()}</small>}</Show>
-          </label>}</For></div></section>
           <section><h3>{tr("Workflow")}</h3>
             <label class="check"><input type="checkbox" checked={settings()!.queue} disabled />{tr("The team takes tasks as they come")}</label>
             <p class="hint">{tr("Queue enablement is fixed when the team is created.")}</p>
-            <label><span>{tr("Routing")}</span><select data-setting="routing" value={settings()!.routing} onChange={(event) => set("routing", event.currentTarget.value as TeamSettings["routing"])}>
-              <option value="direct">{tr("Straight to a free member")}</option><option value="lead">{tr("The lead routes first")}</option></select></label>
-            <label><span>{tr("Plan approval")}</span><select data-setting="plan_approval" value={settings()!.plan_approval} onChange={(event) => set("plan_approval", event.currentTarget.value as TeamSettings["plan_approval"])}>
-              <option value="review">{tr("Only with my consent")}</option><option value="auto">{tr("The lead approves plans")}</option></select></label>
-            <label><span>{tr("Phase acceptance")}</span><select data-setting="phase_acceptance" value={settings()!.phase_acceptance} onChange={(event) => set("phase_acceptance", event.currentTarget.value as TeamSettings["phase_acceptance"])}>
-              <option value="lead">{tr("The lead accepts")}</option><option value="person">{tr("I accept each phase")}</option></select></label>
+            <TeamSelect label={tr("Routing")} data-setting="routing" value={settings()!.routing} disabled={locked()}
+              onChange={value => set("routing", value as TeamSettings["routing"])}
+              options={[{ value: "direct", label: tr("Straight to a free member") }, { value: "lead", label: tr("The lead routes first") }]} />
+            <TeamSelect label={tr("Plan approval")} data-setting="plan_approval" value={settings()!.plan_approval} disabled={locked()}
+              onChange={value => set("plan_approval", value as TeamSettings["plan_approval"])}
+              options={[{ value: "review", label: tr("Only with my consent") }, { value: "auto", label: tr("The lead approves plans") }]} />
+            <TeamSelect label={tr("Phase acceptance")} data-setting="phase_acceptance" value={settings()!.phase_acceptance} disabled={locked()}
+              onChange={value => set("phase_acceptance", value as TeamSettings["phase_acceptance"])}
+              options={[{ value: "lead", label: tr("The lead accepts") }, { value: "person", label: tr("I accept each phase") }]} />
           </section>
           <section><h3>{tr("Integration")}</h3>
-            <label><span>{tr("Accepted work")}</span><select data-setting="integration" value={settings()!.integration} onChange={(event) => set("integration", event.currentTarget.value as TeamSettings["integration"])}>
-              <option value="branch" disabled={!current().bar.integration_branch}>{tr("Merge into the integration branch")}</option><option value="none">{tr("Keep each task's branch")}</option></select></label>
+            <TeamSelect label={tr("Accepted work")} data-setting="integration" value={settings()!.integration} disabled={locked()}
+              onChange={value => set("integration", value as TeamSettings["integration"])}
+              options={[{ value: "branch", label: tr("Merge into the integration branch"), disabled: !current().bar.integration_branch }, { value: "none", label: tr("Keep each task's branch") }]} />
             <Show when={current().bar.integration_branch}><p class="hint mono">{current().bar.integration_branch}</p></Show>
             <label class="check"><input type="checkbox" data-setting="land_allowed" checked={settings()!.land_allowed} aria-describedby={`${title}-landing-note`} onChange={(event) => set("land_allowed", event.currentTarget.checked)} />{tr("Allow land stages")}</label>
             <p class="hint" id={`${title}-landing-note`} data-landing-note>{tr("Off by default. Applies to new Land stages. Stages already created can finish.")}</p>
           </section>
+          <section><h3>{tr("Task limits")}</h3><div class="team-settings-grid"><For each={CAPS}>{(key) => <label>
+            <span id={`${title}-${key}-label`}>{numberLabel(key)}</span><TextInput class="field" aria-labelledby={`${title}-${key}-label`} type="number" min={1} max={capMax(key)} step={1} aria-invalid={!!fieldError("caps", key)} aria-describedby={fieldError("caps", key) ? `${title}-${key}-error` : undefined} data-setting={key} value={numbers()[key]} onInput={(event) => editNumber("caps", key, event.currentTarget.value)} />
+            <small class="hint">{tr("From %1 to %2", 1, capMax(key))}</small>
+            <Show when={fieldError("caps", key)}>{(message) => <small class="danger" role="alert" id={`${title}-${key}-error`}>{message()}</small>}</Show>
+          </label>}</For></div></section>
+          <section><h3>{tr("Timers")}</h3><div class="team-settings-grid"><For each={TIMERS}>{(key) => <label>
+            <span id={`${title}-${key}-label`}>{numberLabel(key)}</span><TextInput class="field" aria-labelledby={`${title}-${key}-label`} type="number" min={0} max={0xffffffff} step={1} disabled={key === "resume_limit_per_hour"} aria-invalid={!!fieldError("timers", key)} aria-describedby={fieldError("timers", key) ? `${title}-${key}-error` : undefined} data-setting={key} value={numbers()[key]} onInput={(event) => editNumber("timers", key, event.currentTarget.value)} />
+            <small class="hint">{key === "resume_limit_per_hour" ? tr("Fixed at 3 per hour") : tr("0 or more")}</small>
+            <Show when={fieldError("timers", key)}>{(message) => <small class="danger" role="alert" id={`${title}-${key}-error`}>{message()}</small>}</Show>
+          </label>}</For></div></section>
         </fieldset>
       </Show>
       <ProviderSettings view={props.view} home={props.providerHome} locked={locked()} onSave={props.onSave} />

@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { chooseDropdown, dropdownOptions } from "../../perf/dropdown";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
@@ -25,10 +26,7 @@ let dispose: (() => void) | undefined;
 const publish = (current: TeamView) => teams.apply([{ computer: "", key: `team:${current.bar.id}`, kind: "team", payload: current }]);
 const calls = () => transport.invoke.mock.calls.filter(([command]) => command === "team_action");
 const button = (host: HTMLElement, kind: string) => host.querySelector<HTMLButtonElement>(`[data-task-action="${kind}"]`)!;
-const choose = (select: HTMLSelectElement, value: string) => {
-  select.value = value;
-  select.dispatchEvent(new Event("change", { bubbles: true }));
-};
+const choose = chooseDropdown;
 
 beforeEach(async () => {
   await teams.recheck();
@@ -75,8 +73,8 @@ it("sends one revision-bound Reassign through the same Tauri command as Accept a
   expect(button(host, "reassign")).not.toBeNull();
   button(host, "reassign").click();
   const form = host.querySelector<HTMLFormElement>('[data-placement-form="reassign"]')!;
-  const member = form.querySelector("select")!;
-  expect([...member.options].map((option) => option.value)).toEqual(["", "m2"]);
+  const member = form.querySelector<HTMLButtonElement>("[role=combobox]")!;
+  expect(dropdownOptions(member).map((option) => option.value)).toEqual(["", "m2"]);
   expect(calls()).toHaveLength(0);
   const submit = form.querySelector<HTMLButtonElement>('[type="submit"]')!;
   choose(member, "m2");
@@ -111,11 +109,11 @@ it("uses only pipelines for the chosen pinned role and checks the original after
   const host = await open(boardFixture.pending);
   button(host, "route").click();
   const form = host.querySelector<HTMLFormElement>('[data-placement-form="route"]')!;
-  const [role, pipeline] = form.querySelectorAll("select");
-  expect([...role.options].map((option) => option.value)).toEqual(["", "developer", "reviewer"]);
-  expect([...pipeline.options].map((option) => option.value)).toEqual(["", "reviewed"]);
+  const [role, pipeline] = form.querySelectorAll<HTMLButtonElement>("[role=combobox]");
+  expect(dropdownOptions(role).map((option) => option.value)).toEqual(["", "developer", "reviewer"]);
+  expect(dropdownOptions(pipeline).map((option) => option.value)).toEqual(["", "reviewed"]);
   choose(role, "reviewer");
-  expect([...pipeline.options].map((option) => option.value)).toEqual(["", "analysis"]);
+  expect(dropdownOptions(pipeline).map((option) => option.value)).toEqual(["", "analysis"]);
   expect(form.textContent).toContain("Changing the role clears the current assignment.");
   expect(form.querySelector<HTMLButtonElement>('[type="submit"]')!.disabled).toBe(true);
   choose(pipeline, "analysis");
@@ -176,7 +174,7 @@ it("refuses submitting a Reassign draft after the team revision changes", async 
   const host = await open(boardFixture.reported);
   button(host, "reassign").click();
   const form = host.querySelector<HTMLFormElement>('[data-placement-form="reassign"]')!;
-  choose(form.querySelector("select")!, "m2");
+  choose(form.querySelector<HTMLButtonElement>("[role=combobox]")!, "m2");
   const reason = form.querySelector<HTMLInputElement>("input")!;
   reason.value = "Continue with the replacement";
   reason.dispatchEvent(new Event("input", { bubbles: true }));
@@ -194,7 +192,7 @@ it("sends the reviewed revision, and Review again binds a stale Route to the cur
   button(host, "route").click();
   const form = host.querySelector<HTMLFormElement>('[data-placement-form="route"]')!;
   const submit = form.querySelector<HTMLButtonElement>('[type="submit"]')!;
-  const [role, pipeline] = [...form.querySelectorAll<HTMLSelectElement>("select:not([data-route-assignee])")].map((select) => select.value);
+  const [role, pipeline] = [...form.querySelectorAll<HTMLButtonElement>("[role=combobox]:not([data-route-assignee])")].map((select) => select.value);
   expect(submit.disabled).toBe(false);
   expect(form.querySelector("[data-placement-review-again]")).toBeNull();
   const after = boardFixture.after as unknown as TeamView;
@@ -205,7 +203,7 @@ it("sends the reviewed revision, and Review again binds a stale Route to the cur
   form.querySelector<HTMLButtonElement>("[data-placement-review-again]")!.click();
   expect(form.querySelector("[data-placement-review-again]")).toBeNull();
   expect(submit.disabled).toBe(false);
-  expect([...form.querySelectorAll<HTMLSelectElement>("select:not([data-route-assignee])")].map((select) => select.value)).toEqual([role, pipeline]);
+  expect([...form.querySelectorAll<HTMLButtonElement>("[role=combobox]:not([data-route-assignee])")].map((select) => select.value)).toEqual([role, pipeline]);
   form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   await vi.waitFor(() => expect(calls()).toHaveLength(1));
   expect(calls()[0][1].call).toMatchObject({ expected_revision: after.revision,
@@ -216,16 +214,16 @@ it("keeps showing the chosen member after another write, and Review again sends 
   const host = await open(boardFixture.reported);
   button(host, "reassign").click();
   const form = host.querySelector<HTMLFormElement>('[data-placement-form="reassign"]')!;
-  choose(form.querySelector("select")!, "m2");
+  choose(form.querySelector<HTMLButtonElement>("[role=combobox]")!, "m2");
   const reason = form.querySelector<HTMLInputElement>("input")!;
   reason.value = "Continue with the replacement";
   reason.dispatchEvent(new Event("input", { bubbles: true }));
   const after = boardFixture.after as unknown as TeamView;
   publish(after);
-  expect(form.querySelector("select")!.value).toBe("m2");
+  expect(form.querySelector<HTMLButtonElement>("[role=combobox]")!.value).toBe("m2");
   expect(form.querySelector<HTMLButtonElement>('[type="submit"]')!.disabled).toBe(true);
   form.querySelector<HTMLButtonElement>("[data-placement-review-again]")!.click();
-  expect(form.querySelector("select")!.value).toBe("m2");
+  expect(form.querySelector<HTMLButtonElement>("[role=combobox]")!.value).toBe("m2");
   form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   await vi.waitFor(() => expect(calls()).toHaveLength(1));
   expect(calls()[0][1].call).toMatchObject({ expected_revision: after.revision,

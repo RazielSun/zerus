@@ -6,6 +6,15 @@ import "../ui/styles/detail.css";
 import "../ui/styles/client.css";
 import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
+import { installUiLanguage, uiLanguage } from "../i18n";
+import { setSetting, settingsReady } from "../store/settings";
+import { chooseDropdown } from "./dropdown";
+import { TeamCatalogEditor } from "../ui/teams/TeamCatalogEditor";
+import { createCatalogEditor } from "../store/catalogEditor";
+import { NewTeam } from "../ui/teams/NewTeam";
+import { catalog, projectsView } from "../ui/teams/fixtures";
+import schema from "../../core/src/teams/fixtures/catalog-editor-schema.json";
+import builtin from "../../../crates/team-plan/fixtures/catalog-builtin.json";
 import { TeamWorkspace } from "../ui/teams/TeamTab";
 import { workspaceLayoutView } from "../ui/teams/fixtures/layout";
 import { applySkin, skins } from "../skin/runtime";
@@ -16,7 +25,7 @@ document.documentElement.dataset.motion = "off";
 const host = document.getElementById("fixture")!;
 const [view, setView] = createSignal(workspaceLayoutView());
 const operations: unknown[] = [], pages: unknown[] = [];
-render(() => createComponent(TeamWorkspace, {
+const dispose = render(() => createComponent(TeamWorkspace, {
   get view() { return view(); }, busy: false, failure: null,
   onAction: (...args) => operations.push(args), onPage: (cursor) => pages.push(cursor),
   onAddTask: () => operations.push("add"),
@@ -67,6 +76,12 @@ async function run() {
     check("sparse cards leave space within the viewport", pick<HTMLElement>(".team-column-cards").getBoundingClientRect().bottom < short.board.bottom - 100);
     check("sparse Board does not need vertical scrolling", short.boardScroll[1] <= short.boardClient[1] + 2);
     await snapshot("wide-short");
+    const member = pick(".team-member-card");
+    const memberTrigger = pick<HTMLButtonElement>(".team-member-more");
+    memberTrigger.focus({ preventScroll: true });
+    setView(structuredClone(view())); await pause();
+    check("polling preserves keyboard focus on member actions", document.activeElement === memberTrigger);
+    check("polling preserves the member card", member && pick(".team-member-card") === member);
     clickCard(); await pause();
     const selected = geometry("wide-selected");
     check("detail is in the right inspector", !!detail()?.closest("[data-team-inspector]") && !pick(".team-canvas").contains(detail()));
@@ -162,7 +177,112 @@ async function run() {
     pick<HTMLButtonElement>('[data-task-action="return"]').click();
     const reason = pick<HTMLInputElement>(".team-reason input"); reason.value = "Synthetic follow-up"; reason.dispatchEvent(new Event("input", { bubbles: true })); button("Send").click();
     check("real Return flow keeps its exact callback", JSON.stringify(operations.at(-1)) === JSON.stringify(["return", { node: 1, reason: "Synthetic follow-up" }]));
+    await size(1120, 770);
+    pick<HTMLButtonElement>("[data-team-graph-mode]").click(); await pause();
+    check("graph opens from the board", pick("[data-team-graph]"));
+    await snapshot("graph");
+    pick<HTMLButtonElement>("[data-team-settings-open]").click(); await pause();
+    const settings = pick<HTMLDialogElement>("[data-team-settings]");
+    const grant = pick<HTMLInputElement>("[data-autonomy=answer_recommended]");
+    const timer = pick<HTMLButtonElement>('[aria-label="Layout questions"]');
+    const beforeToggle = box(timer);
+    grant.click(); await pause();
+    check("toggling recommendations keeps the timer in place", timer.disabled !== grant.checked && near(box(timer).y, beforeToggle.y));
+    const routing = pick<HTMLButtonElement>("[data-setting=routing]");
+    routing.scrollIntoView({ block: "center" }); routing.click(); await pause();
+    check("themed settings choices open inside the dialog", settings.open && routing.getAttribute("aria-expanded") === "true");
+    await snapshot("settings-menu");
+    key(routing); await pause();
+    check("Escape closes only the settings list", settings.open && routing.getAttribute("aria-expanded") === "false");
+    pick<HTMLButtonElement>("[data-team-settings] [data-initial]").click();
+    dispose();
+    await catalogLayout();
   } catch (error) { failures.push(String(error)); }
   finally { emit({ type: "result", ok: failures.length === 0, label: "readonly production TeamWorkspace with product-derived bounded synthetic views", engine: navigator.userAgent, checks, failures, measurements, operations, pages }); }
 }
 void run();
+
+async function catalogLayout() {
+  const refuse = async (): Promise<never> => { throw Error("Read-only catalog fixture"); };
+  const editor = createCatalogEditor({
+    async load() { return { revision: "r1", person: {}, builtin, catalog: builtin, schema_fields: schema }; },
+    validate: refuse, import: refuse, importFile: refuse, exportFile: refuse, save: refuse, receipt: refuse,
+  });
+  const closeEditor = render(() => createComponent(TeamCatalogEditor, { editor, onBack: () => {} }), host);
+  const fits = () => [host, pick(".cat-editor"), pick(".cat-form"), pick(".cat-item")].every(e => e.scrollWidth <= e.clientWidth + 1);
+  await size(1360, 705);
+  check("wide editor fits", fits());
+  pick<HTMLButtonElement>(".cat-row:nth-child(3)").click(); await pause();
+  await snapshot("catalog-role");
+  const name = pick<HTMLInputElement>('[data-field="name"] input'), prompt = pick("textarea"), top = box(prompt).y;
+  name.focus(); name.value = "Test specialist"; name.dispatchEvent(new Event("input", { bubbles: true })); await pause();
+  check("first edit preserves focus and position", document.activeElement === name && editor.dirty() && near(top, box(prompt).y));
+  const account = pick<HTMLButtonElement>('[aria-label="Account choice"]');
+  const model = pick('[data-field="model"]'), modelY = box(model).y;
+  account.click(); await pause(); await snapshot("catalog-menu");
+  chooseDropdown(account, "named"); await pause();
+  check("account mode leaves fields in place and closes popup", near(modelY, box(model).y) && account.getAttribute("aria-expanded") === "false"
+    && !pick<HTMLInputElement>('[data-field="account"] input').disabled);
+  button("Pipelines").click(); await pause();
+  check("pipeline references use themed triggers", !host.querySelector("select") && pick('[role="combobox"][aria-label="Implementer"]'));
+  await snapshot("catalog-pipeline");
+  for (const width of [760, 560, 390]) {
+    await size(width, 630);
+    check(`pipeline fits at ${width}`, fits());
+    if (width === 560) await snapshot("catalog-narrow");
+    button("Templates").click(); await pause();
+    check(`template fits at ${width}`, fits());
+    const form = pick(".cat-form");
+    form.scrollTop = form.scrollHeight; await pause();
+    const offset = form.scrollTop;
+    pick<HTMLInputElement>('.cat-group:last-child input[type="checkbox"]').click(); await pause();
+    check(`template edit preserves scroll at ${width}`, offset > 0 && form.scrollTop === offset);
+    button("Roles").click(); await pause();
+    check(`role fits and resets scroll at ${width}`, fits() && form.scrollTop === 0);
+    button("Pipelines").click();
+  }
+  button("Templates").click();
+  await size(1140, 750); await snapshot("catalog-template");
+  await settingsReady; installUiLanguage();
+  await setSetting("workspace/language", "ru", { persist: false });
+  applySkin(skins[1]); await pause();
+  check("Russian catalog is active", uiLanguage() === "ru");
+  for (const width of [620, 390]) {
+    await size(width, 700);
+    check(`Russian template fits at ${width}`, fits());
+    pick<HTMLButtonElement>('[role="tab"]:first-child').click(); await pause();
+    const [agent, mode] = host.querySelectorAll<HTMLButtonElement>('[role="combobox"]');
+    check(`Russian role fits at ${width}`, fits() && agent.value === "claude");
+    const roleName = pick<HTMLInputElement>('[data-field="name"] input'), roleTop = box(roleName).y;
+    roleName.value = "Synthetic long name ".repeat(20); roleName.dispatchEvent(new Event("input", { bubbles: true }));
+    check(`a long name keeps the form in place at ${width}`, near(roleTop, box(roleName).y) && fits());
+    roleName.value = "Developer"; roleName.dispatchEvent(new Event("input", { bubbles: true }));
+    mode.click(); await pause();
+    if (width === 620) await snapshot("catalog-light-ru");
+    key(mode);
+    pick<HTMLButtonElement>('[role="tab"]:nth-child(3)').click();
+  }
+  closeEditor();
+  applySkin(skins[0]);
+  await setSetting("workspace/language", "en", { persist: false });
+  await size(740, 800);
+  const closeNew = render(() => createComponent(NewTeam, {
+    catalog, busy: false, machineId: "00000000-0000-4000-8000-0000000000aa",
+    defaultProject: "", defaultFolder: "/workspace/example", projects: projectsView.projects,
+    onOpenCatalog: () => {}, onBrowseFolder: refuse, onSaveTemplate: refuse, onCreate: refuse, onClose: () => {},
+    onCheckFolder: async () => ({ git: true, head: "0123456789abcdef0123456789abcdef01234567", branch: "main", reason: "" }),
+  }), host);
+  await pause();
+  const templates = pick(".nt-templates");
+  const templateY = box(templates).y;
+  pick<HTMLButtonElement>("[data-check-folder]").click(); await pause();
+  check("folder result keeps templates in place", pick("[data-folder-ok]") && near(box(templates).y, templateY));
+  await snapshot("new-team");
+  await size(420, 610);
+  const body = pick(".nt-body");
+  check("narrow creation form fits", body.scrollWidth <= body.clientWidth + 1);
+  await snapshot("new-narrow");
+  pick("[data-permissions]").scrollIntoView({ block: "start" });
+  await pause(); await snapshot("new-permissions");
+  closeNew();
+}

@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { chooseDropdown } from "../../perf/dropdown";
 // zerus-63rru.198 slice 4: what only the team page lacks. Lead chat names its
 // cause and the way to the lead (audit C4); Add task reaches the project's
 // New task form; Open task switches to Sessions; a team homed on another
@@ -329,9 +330,7 @@ it.each([["question", "ask_lead"], ["note", "leave_lead_note"]])(
     expect(contact.disabled).toBe(false);
     contact.click();
     const form = element.querySelector(".team-lead-contact form")!;
-    const select = form.querySelector("select")!;
-    select.value = mode;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
+    chooseDropdown(form.querySelector<HTMLButtonElement>("[role=combobox]")!, mode);
     const text = form.querySelector("textarea")!;
     const body = "For our lead\nKeep this with the team.";
     text.value = body;

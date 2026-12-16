@@ -1,3 +1,4 @@
+import { TeamSelect } from "./TeamSelect";
 import { Show, createEffect, createSignal, on } from "solid-js";
 import { tr } from "../../i18n";
 import type { TeamOutcome } from "../../store/teams";
@@ -59,13 +60,9 @@ export function TeamLeadContact(props: {
     <Show when={saved()}>{(message) => <span class="dim" role="status">{message()}</span>}</Show>
     <Show when={open() && active()}>
       <form class="dlg-body team-drawer-text" aria-label={tr("Ask the lead…")} onSubmit={(event) => void submit(event)}>
-        <label>{tr("Message type")}
-          <select class="field" value={note() ? "note" : "question"} disabled={busy()}
-            onChange={(event) => setNote(event.currentTarget.value === "note")}>
-            <option value="question">{tr("Question")}</option>
-            <option value="note">{tr("Leave a note")}</option>
-          </select>
-        </label>
+        <TeamSelect label={tr("Message type")} value={note() ? "note" : "question"} disabled={busy()}
+          options={[{ value: "question", label: tr("Question") }, { value: "note", label: tr("Leave a note") }]}
+          onChange={value => setNote(value === "note")} />
         <label>{note() ? tr("Note") : tr("Question")}
           <TextArea ref={text} historyKey={props.team} class="field" rows={4} maxlength={2000} value={body()} disabled={busy()}
             onInput={(event) => setBody(event.currentTarget.value)} />

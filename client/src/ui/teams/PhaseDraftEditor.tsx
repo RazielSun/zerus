@@ -1,3 +1,5 @@
+import { Dropdown } from "../lib/Dropdown";
+import { TeamSelect } from "./TeamSelect";
 import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import { tr } from "../../i18n";
 import { TextArea, TextInput } from "../lib/TextField";
@@ -24,7 +26,8 @@ export function PhaseDraftEditor(props: {
   const [removing, setRemoving] = createSignal<number | null>(null);
   const [pending, setPending] = createSignal(false), [locked, setLocked] = createSignal(false);
   const [notice, setNotice] = createSignal("");
-  const current = createMemo(() => nodes().find((n) => n.id === selected()));
+  const byId = createMemo(() => new Map(nodes().map(n => [n.id, n])));
+  const current = createMemo(() => { const id = selected(); return id == null ? undefined : byId().get(id); });
   const update = (id: number, patch: Partial<DraftNode>) => setNodes(nodes().map((n) => n.id === id ? { ...n, ...patch } : n));
   const leadAllowed = (node: DraftNode) => !frozen.correction && node.kind === "task" &&
     props.routes.some(r => r.role === node.role && r.pipeline === node.pipeline && r.lead_assignable);
@@ -65,30 +68,38 @@ export function PhaseDraftEditor(props: {
       <div class="dlg-body">
         <p class="dim">{tr("Drafts create no tasks until the phase is approved.")}</p>
         <label class="phase-field">{tr("Phase title")}<TextInput class="field" value={title()} maxLength={200} disabled={pending()} data-phase-title onInput={(e) => setTitle(e.currentTarget.value)} /></label>
-        <label><input type="checkbox" checked={barrier()} disabled={pending() || !!frozen.correction} onChange={(e) => setBarrier(e.currentTarget.checked)} /> {tr("Waits for earlier phases (barrier)")}</label>
+        <label class="check"><input type="checkbox" checked={barrier()} disabled={pending() || !!frozen.correction} onChange={(e) => setBarrier(e.currentTarget.checked)} /> {tr("Waits for earlier phases (barrier)")}</label>
         <div class="phase-editor-grid">
           <nav class="phase-editor-list" aria-label={tr("Draft tasks")}>
-            <For each={nodes()}>{(n) => <button type="button" class="btn ghost" aria-pressed={selected() === n.id} disabled={pending()} onClick={() => setSelected(n.id)}>{n.title || tr("Draft task #%1", n.id)}</button>}</For>
+            <For each={[...byId().keys()]}>{(id) =>
+              <button type="button" class="btn ghost" aria-pressed={selected() === id} disabled={pending()} onClick={() => setSelected(id)}>
+                {byId().get(id)?.title || tr("Draft task #%1", id)}
+              </button>
+            }</For>
             <button type="button" class="btn" disabled={pending() || locked() || nodes().length >= 200} data-add-draft-task onClick={add}>{tr("Add draft task")}</button>
           </nav>
           <Show when={current()}>{(n) => <section class="phase-editor-task" data-draft-node={n().id}>
             <label class="phase-field">{tr("Task title")}<TextInput historyKey={n().id} class="field" value={n().title} maxLength={200} disabled={pending()} data-node-title onInput={(e) => update(n().id, { title: e.currentTarget.value })} /></label>
             <label class="phase-field">{tr("Description")}<TextArea historyKey={n().id} class="field" rows={4} value={n().text} disabled={pending()} onInput={(e) => update(n().id, { text: e.currentTarget.value })} /></label>
             <label class="phase-field">{tr("Acceptance criteria, one per line")}<TextArea historyKey={n().id} class="field" rows={3} value={n().criteria.join("\n")} disabled={pending()} data-node-criteria onInput={(e) => update(n().id, { criteria: e.currentTarget.value.split("\n") })} /></label>
-            <label class="phase-field">{tr("Pipeline")}<select class="field" value={n().pipeline} disabled={pending()} onChange={(e) => {
-              const route = props.routes.find((r) => r.pipeline === e.currentTarget.value);
-              if (route) update(n().id, { pipeline: route.pipeline, role: route.role, assignee: null });
-            }}><For each={props.routes}>{(r) => <option value={r.pipeline}>{r.pipeline}</option>}</For></select></label>
-            <label class="phase-field">{tr("Assigned to")}<select class="field" value={n().assignee ?? ""} disabled={pending()} onChange={(e) => update(n().id, { assignee: e.currentTarget.value || null })}>
-              <option value="">{tr("A free member of the role")}</option>
-              <For each={props.members.filter((m) => m.lead ? m.state === "active" && !!m.session?.session_id && leadAllowed(n()) : m.state !== "removed" && m.role === n().role)}>{(m) => <option value={m.id} selected={m.id === n().assignee}>{m.lead ? tr("Team lead") : m.id}</option>}</For>
-            </select></label>
+            <TeamSelect fieldClass="phase-field" label={tr("Pipeline")} value={n().pipeline} disabled={pending()}
+              options={props.routes.map(r => ({ value: r.pipeline, label: r.pipeline }))} onChange={value => {
+                const route = props.routes.find(r => r.pipeline === value);
+                if (route) update(n().id, { pipeline: route.pipeline, role: route.role, assignee: null });
+              }} />
+            <TeamSelect fieldClass="phase-field" label={tr("Assigned to")} value={n().assignee ?? ""} disabled={pending()}
+              onChange={value => update(n().id, { assignee: value || null })} options={[
+                { value: "", label: tr("A free member of the role") },
+                ...props.members.filter(m => m.lead ? m.state === "active" && !!m.session?.session_id && leadAllowed(n()) :
+                  m.state !== "removed" && m.role === n().role).map(m => ({ value: m.id, label: m.lead ? tr("Team lead") : m.id })),
+              ]} />
             <fieldset class="phase-dependencies"><legend>{tr("Dependencies")}</legend>
               <For each={nodes().filter((other) => other.id !== n().id).map((other) => other.id)}>{(id) => <div class="phase-dependency">
-                <label><input type="checkbox" checked={n().deps.some((d) => d.node === id)} disabled={pending()} onChange={(e) => update(n().id, { deps: [...n().deps.filter((d) => d.node !== id), ...(e.currentTarget.checked ? [{ node: id, kind: "hard" as const }] : [])] })} /> {nodes().find((other) => other.id === id)?.title || tr("Draft task #%1", id)}</label>
-                <Show when={n().deps.some((d) => d.node === id)}><select class="field" aria-label={tr("Dependency kind")} value={n().deps.find((d) => d.node === id)?.kind ?? "hard"} disabled={pending()} onChange={(e) => update(n().id, { deps: n().deps.map((d) => d.node === id ? { ...d, kind: e.currentTarget.value as "hard" | "soft" } : d) })}>
-                  <option value="hard">{tr("Hard")}</option><option value="soft">{tr("Soft")}</option>
-                </select></Show>
+                <label class="check"><input type="checkbox" checked={n().deps.some((d) => d.node === id)} disabled={pending()} onChange={(e) => update(n().id, { deps: [...n().deps.filter((d) => d.node !== id), ...(e.currentTarget.checked ? [{ node: id, kind: "hard" as const }] : [])] })} /> {byId().get(id)?.title || tr("Draft task #%1", id)}</label>
+                <Dropdown aria-label={tr("Dependency kind")}
+                  value={n().deps.find(d => d.node === id)?.kind ?? "hard"} disabled={pending() || !n().deps.some(d => d.node === id)}
+                  onChange={value => update(n().id, { deps: n().deps.map(d => d.node === id ? { ...d, kind: value as "hard" | "soft" } : d) })}
+                  options={[{ value: "hard", label: tr("Hard") }, { value: "soft", label: tr("Soft") }]} />
               </div>}</For>
               <For each={n().deps.filter((d) => !nodes().some((other) => other.id === d.node))}>{(dep) => <div class="phase-dependency"><span>{tr("Task #%1 in another phase", dep.node)}</span><button type="button" class="btn ghost small" disabled={pending()} onClick={() => update(n().id, { deps: n().deps.filter((d) => d.node !== dep.node) })}>{tr("Remove dependency")}</button></div>}</For>
             </fieldset>

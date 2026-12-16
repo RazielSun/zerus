@@ -40,7 +40,7 @@ export function TaskDependencies(props: { cards?: TeamCard[]; onOpen?: (node: nu
       if (valid()) { props.onSetDeps([...(props.task.deps ?? []), soft() ? { node: id(), kind: "soft" } : { node: id() }]); setNumber(""); setSoft(false); }
     }}>
       <label>{tr("Dependency task number")} <TextInput historyKey={`team-dependency-${props.task.node}`} class="field" type="number" min="1" max="4294967295" step="1" value={number()} onInput={(event) => setNumber(event.currentTarget.value)} /></label>{" "}
-      <label><input type="checkbox" data-dependency-soft checked={soft()} onChange={(event) => setSoft(event.currentTarget.checked)} /> {tr("Soft: does not block the start")}</label>{" "}
+      <label class="check"><input type="checkbox" data-dependency-soft checked={soft()} onChange={(event) => setSoft(event.currentTarget.checked)} /> {tr("Soft: does not block the start")}</label>{" "}
       <button type="submit" class="btn small" disabled={!valid()}>{tr("Add dependency")}</button>
     </form></Show>
   </section>;

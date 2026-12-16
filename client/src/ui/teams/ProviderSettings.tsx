@@ -72,7 +72,7 @@ export function ProviderSettings(props: { view: TeamView; home?: string; locked:
         <span class="dim team-provider-saved" data-provider-saved-override>{tr("A saved override is in effect.")}</span>
       </Show></summary>
       <p class="hint">{tr("Override as JSON. Providers replace matching names. Empty uses the project file, or detected metadata when the file is absent.")}</p>
-      <TextArea rows={7} aria-label={tr("Provider override")} data-provider-override value={text()} disabled={busy() || props.locked || unknown()} onInput={(e) => { setText(e.currentTarget.value); setChecked(undefined); }} />
+      <TextArea class="field" rows={7} aria-label={tr("Provider override")} data-provider-override value={text()} disabled={busy() || props.locked || unknown()} onInput={(e) => { setText(e.currentTarget.value); setChecked(undefined); }} />
     </details>
     <div class="row"><button type="button" class="btn" data-provider-check disabled={busy() || props.locked || unknown()} onClick={() => void read(true)}>{tr("Check")}</button>
       <button type="button" class="btn" data-provider-read disabled={busy() || props.locked || unknown()} onClick={() => void read()}>{tr("Read again")}</button>
