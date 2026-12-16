@@ -309,8 +309,10 @@ export function placeCreations(rows: Row[], scope: ListScope, state: Placement):
     if (!segment && !cards.length && !adds) continue;
     const header = segment?.header ?? headerRow(h, scope.members.get(h.id) ?? [], scope.online);
     out.push({ ...header, total: header.total + cards.length + (adds && !counted ? 1 : 0) });
-    if (h.collapsed) continue;
     const members = segment?.rows ?? [];
+    // groupRows already retained favorites and their parent paths. A
+    // pending launch must not remove them from unrelated folded projects.
+    if (h.collapsed) { out.push(...members); continue; }
     out.push(...(adds ? withSession(members, adds, scope.members.get(h.id) ?? [], scope) : members), ...cardRows(cards));
   }
   return out;

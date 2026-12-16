@@ -1672,8 +1672,17 @@ is followed (newest 100 events); scrolling to the top reads earlier events with
 `after`.
 
 The session list anchors the first surviving visible row when entries change
-above it. It commits the new range and row keys together. Draft changes use
-the name and session ID indexes. When the selected session sends its draft,
+above it. It commits the new range and row keys together. A selected launch
+can arrive in the default project before the creation worker places it.
+For up to one second after adoption, the list keeps that exact launch in
+the requested open project. Placement, a selection change or loss of the
+live identity ends the preview. It never writes the project assignment.
+The live card replaces the progress card without an exit copy. Neighbours
+glide for local edits and the incoming card appears as space opens. Rows
+changing order take their final positions together.
+
+Draft changes use the name and session ID indexes. When the selected
+session sends its draft,
 the Active list and tab count keep its place during delivery and for up to
 five seconds afterwards while waiting for the first active status. Changing
 selection or run ends this immediately. Manual erasure has no delay.
