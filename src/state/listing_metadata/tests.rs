@@ -809,10 +809,6 @@ fn repair_to_end(root: &Path) -> repair::Stats {
         let s = background_at(root, &mut work).unwrap();
         assert!(s.entries <= 256 && s.bytes <= 16 << 20 && s.rows <= 128);
         if s.done {
-            // Both complete and incomplete passes have closed the writer.
-            // Settle any inherited Linux descriptor before the caller reopens it.
-            #[cfg(target_os = "linux")]
-            await_writer_release(root);
             return s;
         }
     }
