@@ -1239,57 +1239,57 @@ impl Runtime {
             "code":if self.failed {"session_resume_owner_unavailable"}else if self.drained(){"drained"}else if self.stopping{"draining"}else if self.lease.is_some(){"running"}else{"awaiting_handoff"},
             "drained":self.drained(),"admitted":self.admitted.len(),"working":self.work.is_some(),"undrained":self.charges})
     }
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_executor(&mut self, machine: &str, executor: Executor) {
         self.machine = Some(Machine::fixture(machine));
         self.executor = Some(executor);
     }
     /// The fixture source without an executor: the original path runs, and a
     /// test image's own-image refusal stops it before any child.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_machine(&mut self, machine: &str) {
         self.machine = Some(Machine::fixture(machine));
     }
     /// Stands in for the observation child of a resumed Codex, with this
     /// deadline for each observation.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_observer(&mut self, observer: Option<Observer>, wait: Duration) {
         self.observer = observer;
         self.observation_wait = wait;
     }
     /// Runs `hook` first in each read of the waiting operation's resumed
     /// session.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_ready_hook(&mut self, hook: Hook) {
         self.ready_hook = Some(hook);
     }
     /// Runs `hook` first in each preparation worker.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_prepare_hook(&mut self, hook: Hook) {
         self.prepare_hook = Some(hook);
     }
     /// Sets the wait's budget, its read interval and the operation's bound
     /// from its first turn.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_wait(&mut self, wait: Duration, every: Duration, chain: Duration) {
         self.wait = wait;
         self.poll_every = every;
         self.chain = chain;
     }
     /// Sets the grace for a missing record of the resumed run.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_record_grace(&mut self, grace: Duration) {
         self.record_grace = grace;
     }
     /// `Some(None)` proves a live queued consent whose own turn has not
     /// started its clock; `None` means no such original was admitted.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_chain_started(&self, id: &str) -> Option<Option<Instant>> {
         self.admitted
             .get(id)
             .map(|consent| consent.fixture_chain_started())
     }
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_mac_fence(&mut self, on: bool) {
         self.image_unavailable = on;
     }
@@ -1301,7 +1301,7 @@ impl Runtime {
     }
     /// Runs `hook` in the drain worker after the receipt bytes are read, and
     /// sets the read's deadline.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_read(&mut self, hook: Option<Hook>, wait: Duration) {
         self.read_hook = hook;
         self.read_wait = wait;

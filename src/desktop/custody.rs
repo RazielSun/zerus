@@ -277,7 +277,7 @@ impl Default for Recovery {
     }
 }
 impl Recovery {
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub fn retry_now(&mut self) {
         self.next = Instant::now();
     }
