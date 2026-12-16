@@ -69,7 +69,10 @@ elif args == ['desktop', 'import-evidence', '--json']:
                'import_record': {'version': 1, 'sha256': hashlib.sha256(raw).hexdigest()},
                'bytes': total, 'snapshots': snapshots, 'pages': pages}
     if mode == 'hold':
-        (root / 'holding').write_text(start['import_id'])
+        # Readers use the marker's existence as proof the full ID is ready.
+        marker = root / f'.holding-{os.getpid()}'
+        marker.write_text(start['import_id'])
+        marker.replace(root / 'holding')
         deadline = time.monotonic() + 15
         while not (root / 'release').exists():
             if time.monotonic() >= deadline:
