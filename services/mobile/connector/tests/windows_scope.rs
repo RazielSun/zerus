@@ -647,6 +647,28 @@ async fn unix_mutations_do_not_gain_a_windows_fresh_inspection_or_payload_rewrit
 }
 
 #[test]
+fn windows_speech_requires_an_explicit_local_contract_and_matching_commands() {
+    use zerus_mobile_connector::capabilities::{SPEECH, SPEECH_CONFIG, VOICE, WINDOWS_SPEECH};
+    let help = format!("{WINDOWS_HELP_MARKER}\nhgs speech --json\nhgs voice <session> --json");
+    let old = Flags::from_help(&help);
+    let marker = Flags::from_help(&format!("{WINDOWS_HELP_MARKER}\n{WINDOWS_SPEECH}"));
+    let current = Flags::from_help(&format!("{help}\n{WINDOWS_SPEECH}"));
+    let advertised = current.advertised(true);
+    let operations = advertised["operations"].as_array().unwrap();
+    for op in SPEECH.iter().chain(VOICE) {
+        assert!(!old.windows_accepts(op));
+        assert!(!marker.windows_accepts(op));
+        assert!(current.windows_accepts(op));
+        assert!(operations.contains(&json!(op)));
+    }
+    for op in SPEECH_CONFIG {
+        assert!(!current.windows_accepts(op));
+        assert!(!operations.contains(&json!(op)));
+    }
+    assert!(!current.peers);
+}
+
+#[test]
 fn windows_document_reads_require_both_cli_contracts() {
     use zerus_mobile_connector::capabilities::WINDOWS_READS;
     let help = format!("{WINDOWS_HELP_MARKER}\nhgs file-read <session> --json\nhgs attachment <session> --request ID --index N");

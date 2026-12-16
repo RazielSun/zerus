@@ -618,6 +618,8 @@ pub enum Op {
     /// worker`, until the host exits (D14): started now unless it runs,
     /// restarted after it exits. `unsupported` where the host supervises none.
     RecoveryWorker,
+    /// Independently supervise voice delivery for this host and user.
+    VoiceWorker,
     /// An op this host does not know; answered with `unsupported`.
     #[serde(other)]
     Unsupported,

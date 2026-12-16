@@ -376,9 +376,6 @@ pub struct Changed {
     #[serde(skip_serializing_if = "Option::is_none")]
     folder: Option<String>,
 }
-pub(super) fn windows_actions_enabled() -> bool {
-    cfg!(test) || option_env!("VITE_ZERUS_WINDOWS_FOLDER_QUALIFICATION") == Some("1")
-}
 
 // A local Windows association lives only in this node's Layout. The live
 // source and machine proof are checked again after acquiring the writer.
@@ -415,9 +412,6 @@ pub(super) fn local_edit(
     }
 
     let apply = || -> Result<EditOutcome, String> {
-        if !windows_actions_enabled() {
-            return Err("Folder management is unavailable for this computer.".into());
-        }
         let changed = "The selected computer changed. Select it again.";
         let host = local
             .host
@@ -570,9 +564,6 @@ pub async fn project_folder_open(
                 .machine(&zerus_client_core::ComputerId::local())
                 .ok_or("Waiting for this computer's identity.")?;
             if local.platform.as_deref() == Some("windows") {
-                if !windows_actions_enabled() {
-                    return Err("Folder management is unavailable for this computer.".into());
-                }
                 let node = org.windows_read_node(&hub).ok_or(folder_edit::CHANGED)?;
                 if original.machine_id != node || !paths::absolute(&original.path, Style::Windows) {
                     return Err(folder_edit::CHANGED.into());

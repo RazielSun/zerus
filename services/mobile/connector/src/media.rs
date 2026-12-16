@@ -338,7 +338,9 @@ impl<N: Native + 'static> Connector<N> {
         gate(operation, self.flags.get())?;
         // Media has its own dispatch route. Check the original Windows
         // provider and identity even when a later range is already cached.
-        if self.flags.get().windows_gateway && READS.contains(&operation) {
+        if self.flags.get().windows_gateway
+            && (READS.contains(&operation) || VOICE.contains(&operation))
+        {
             if !self.flags.get().windows_accepts(operation) {
                 return Err(Failure::text(
                     "operation is unavailable on a Windows local gateway",

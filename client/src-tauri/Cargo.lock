@@ -6007,6 +6007,7 @@ dependencies = [
  "objc2-user-notifications",
  "objc2-web-kit",
  "qrcodegen",
+ "rfd",
  "semver",
  "serde",
  "serde_json",

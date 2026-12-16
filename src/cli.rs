@@ -1242,9 +1242,7 @@ fn dispatch_normal(mut args: Vec<String>) -> Result<i32> {
             #[cfg(windows)]
             print!("{}\nMobile gateway ABI: windows-local-v1\nMobile Windows reads ABI: local-files-v1\n", crate::host::admin::HELP);
             #[cfg(windows)]
-            if option_env!("VITE_ZERUS_WINDOWS_FOLDER_QUALIFICATION") == Some("1") {
-                println!("Mobile Windows folders ABI: drive-folders-v1");
-            }
+            println!("Mobile Windows folders ABI: drive-folders-v1\nMobile Windows speech ABI: local-speech-v1");
             return Ok(0);
         }
         "--version" | "version" => return crate::status::version(&config, &target, args),

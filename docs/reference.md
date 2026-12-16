@@ -9853,8 +9853,9 @@ hgs: Local sessions are not enabled on this computer; enable them on the Machine
 
 With local sessions enabled, local session commands run this computer's sessions
 in the session host. `paste`, `clip` and `notify` still exit with code 2
-(`hgs: clip is not supported on Windows`). Voice messages and OpenCode are
-unavailable locally. DeepSeek runs in a separate local host. The DeepSeek
+(`hgs: clip is not supported on Windows`). Local voice messages to Codex,
+Claude and Kimi require the [Windows speech service](../services/speech/README.md#windows-local-service).
+OpenCode remains unavailable locally. DeepSeek runs in a separate local host. The DeepSeek
 Native UI commands (`native-ui`, `account login native-dsh`, `a dsh/…`) can open
 the local UI. A remote UI requires SSH connection sharing and is unavailable
 from Windows. Mobile-peer commands exit with code 2 in both cases.
@@ -9973,13 +9974,13 @@ Machines offers **Enable local sessions**, to enable them. New session then has
 settings of a control console are saved to the first reachable remote machine, and
 it is listed at most once every 15 seconds. With local sessions enabled, New
 session and Accounts offer this computer without DeepSeek and OpenCode, the shell
-entry is **Run PowerShell**, voice messages to its sessions are disabled with the
-reason as the tooltip, and it is listed at most once every 5 seconds. In both modes,
+entry is **Run PowerShell** and the computer is listed at most every 5 seconds. In both modes,
 Settings → Mobile connection configures the bundled outbound Rust connector on
 Windows, including before local sessions are enabled. Start and Stop are explicit;
 closing the GUI preserves the connector, session host and native agents. The
-first Windows transport controls existing local Codex/Claude/Kimi sessions and
-refuses mobile creation, path/worktree/Git/file operations, peers and voice/speech.
+Windows gateway supports local Codex, Claude and Kimi sessions and checks the
+installed CLI for local file reads, drive folders, launches, Git worktrees and
+voice support. Peer routing stays disabled.
 Windows desktop presence is not recorded, so desktop activity does not delay
 phone alerts. See [Windows gateway setup](mobile-deployment.md#windows-gateway).
 Attention notices are tray notifications with the Zerus icon and a taskbar

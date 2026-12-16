@@ -91,11 +91,8 @@ A missing ID or ambiguous ownership leaves the source unhandled and its private
 evidence unchanged. Backups and observed caches do not establish current-source
 authority. This model supplies no G3 reader, admission transaction or replay.
 
-Synthetic tests and Windows cross-compilation qualify the data model only.
-Windows PC runtime checks belong to a later coordinated slice. This family
-grants no filesystem, chooser, agent or session-launch authority; those positive
-paths retain their existing qualification gates.
-
+The data model alone grants no filesystem or launch authority. The desktop
+checks the current native proof before each operation.
 
 ## Native read projection
 
@@ -117,17 +114,24 @@ the original shared catalog. Reading never removes dormant metadata.
 
 ## Native PC qualification
 
-Build the Windows CLI, frontend and Tauri application together with
-`VITE_ZERUS_WINDOWS_FOLDER_QUALIFICATION=1` in the build environment for
-the private PC exercise. Ordinary builds retain the read-only local overlay.
-The frontend and native writer each check their own build. A browser or
-renderer setting alone cannot enable writes.
+Regular builds offer Add, Edit, Remove, Transfer, Open, Browse, Clone into an
+existing project and launch at the selected folder. The writer repeats the live
+local proof before applying edits. The existing Layout writer persists the
+device-local family. Clone uses the original pending checkpoint and never
+retries a clone after a lost receipt. The file manager receives the absolute
+folder as a single argument and the desktop does not wait for Explorer to exit.
 
-The qualification build offers Add, Edit, Remove, Transfer, Open, Browse,
-Clone into an existing project and launch at the selected folder. It repeats
-the live local proof under the layout writer before applying edits. The
-existing Layout writer persists the device-local family. Clone uses the
-original pending checkpoint and never retries a clone after a lost receipt.
-Validate the picker, opener, launch, worktree checks and clone with both drive
-and UNC paths, and verify that no local association enters shared Swarm data.
-The same CLI build advertises the drive-only [mobile folder protocol](mobile-deployment.md#windows-gateway).
+On 16 December 2026 a private Windows host exercised drive and loopback UNC
+folders, the native chooser, dispatch to Explorer, clone receipts, Git worktree
+lists and launches under ConPTY. The layout test checked stale refusal and
+unchanged shared Swarm data. The [mobile folder protocol](mobile-deployment.md#windows-gateway)
+also exercised worktree creation and duplicate submissions on a local drive.
+Phone operations exclude UNC shares.
+
+To repeat the UNC checks on an isolated PC with an accessible loopback
+administrative share, set `ZERUS_TEST_WINDOWS_LOOPBACK=1` for the process
+running `test_repositories`, `test_windows_lifecycle` and the Tauri
+`windows_native_tests` module. The ignored `windows_native_folder_picker_and_opener`
+test needs an isolated desktop. Select each offered temporary folder. The
+assertions cover the paths returned and dispatch to Explorer. Check the visible
+windows separately on an interactive desktop.
