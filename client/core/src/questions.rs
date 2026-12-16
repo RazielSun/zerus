@@ -54,6 +54,14 @@ pub const SKIP_TIP: &str = crate::source!(
 );
 pub const RETRY_TIP: &str =
     crate::source!("Check the agent in Terminal before retrying to avoid submitting twice.");
+pub const CODEX_QUEUE_UNAVAILABLE: &str = crate::source!(
+    "This Codex terminal has several conversations. Zerus can’t verify which one would receive your answer. Select this conversation in Terminal and press Shift+←."
+);
+pub const CODEX_QUEUE_SETTINGS: &str = crate::source!(
+    "A model or effort change is pending. Apply it first or answer in Terminal."
+);
+const LEGACY_CODEX_TASKS: &str =
+    "Codex has separate native tasks; this Terminal action cannot verify the selected conversation";
 
 const SAVING: &str = crate::source!("Saving before submitting…");
 const RECORDED: &str = crate::source!("Response recorded.");
@@ -1514,8 +1522,19 @@ pub fn card(question: &Question, draft: &AnswerDraft, ctx: &CardContext) -> Card
     if notice.is_none() && !ctx.available {
         notice = stored(&ctx.unavailable_reason);
     }
+    let codex_optional = question.optional && question.source == "codex_async";
+    let queue_answer = codex_optional && question.transport == "codex_queue";
     if notice.is_none() && !supported {
-        notice = if question.source == "codex_sandbox_setup"
+        notice = if codex_optional {
+            match question.unavailable_reason.as_str() {
+                CODEX_QUEUE_UNAVAILABLE => Some(Text::new(CODEX_QUEUE_UNAVAILABLE)),
+                CODEX_QUEUE_SETTINGS => Some(Text::new(CODEX_QUEUE_SETTINGS)),
+                LEGACY_CODEX_TASKS => Some(crate::text!(
+                    "This host can’t queue answers when Codex has multiple conversations open. Open this conversation in Terminal and press Shift+← to answer."
+                )),
+                reason => stored(reason),
+            }
+        } else if question.source == "codex_sandbox_setup"
             && question.unavailable_reason == "Open Terminal to answer this question."
         {
             Some(crate::text!("Answer this request in Terminal."))
@@ -1564,6 +1583,8 @@ pub fn card(question: &Question, draft: &AnswerDraft, ctx: &CardContext) -> Card
     let notice = notice.unwrap_or_else(|| {
         if question.approval {
             crate::text!("Approval applies only to this command. Review it before continuing.")
+        } else if queue_answer {
+            crate::text!("This Codex terminal has several conversations. Your answer will be queued for this conversation.")
         } else if question.optional {
             crate::text!("The agent can continue. Answer when ready or skip this question.")
         } else if complete {
@@ -1580,6 +1601,8 @@ pub fn card(question: &Question, draft: &AnswerDraft, ctx: &CardContext) -> Card
         crate::text!("Submitting…")
     } else if confirming {
         crate::text!("Confirm")
+    } else if queue_answer {
+        crate::text!("Queue answer")
     } else if forms.len() == 1 {
         crate::text!("Submit answer")
     } else {

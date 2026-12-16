@@ -2753,6 +2753,17 @@ pub(super) fn submit_answer(name: &str, input: &[u8]) -> Result<Value> {
     submit_with(name, input, Origin::Answer, false)
 }
 
+pub(super) fn codex_queue_target(record: &Value) -> bool {
+    codex_queue::verified_history(record).and_then(|account| account.verify()).is_ok()
+}
+
+/// Only the exact question reply can use the native queue while its own
+/// question is pending. Ordinary queued messages still wait for it to close.
+pub(super) fn queue_answer(name: &str, input: &[u8], check: &dyn Fn() -> Result<()>) -> Result<Value> {
+    submit_core(name, input, Origin::Answer, false, SendMode::CodexQueue, Some(check), ProcessCheck::Legacy)
+        .map_err(submit_error)
+}
+
 fn submit_with(name: &str, input: &[u8], origin: Origin, retain_refusal: bool) -> Result<Value> {
     submit_admitted(name, input, origin, retain_refusal, None)
 }
@@ -2764,15 +2775,16 @@ fn submit_admitted(
     retain_refusal: bool,
     admit: Option<&dyn Fn() -> std::result::Result<(), String>>,
 ) -> Result<Value> {
-    submit_core(name, input, origin, retain_refusal, SendMode::Ordinary, admit, ProcessCheck::Legacy).map_err(
-        |failure| match failure {
-            Failure::NotOffered(witness) => witness.reason.clone(),
-            Failure::Unknown(error) => error,
-            Failure::TerminalRefusal(_) => {
-                "Terminal refusal is unavailable to internal callers".into()
-            }
-        },
-    )
+    submit_core(name, input, origin, retain_refusal, SendMode::Ordinary, admit, ProcessCheck::Legacy)
+        .map_err(submit_error)
+}
+
+fn submit_error(failure: Failure) -> String {
+    match failure {
+        Failure::NotOffered(witness) => witness.reason.clone(),
+        Failure::Unknown(error) => error,
+        Failure::TerminalRefusal(_) => "Terminal refusal is unavailable to internal callers".into(),
+    }
 }
 
 /// A live, closed witness that ONE exact request's payload was never offered
@@ -3334,14 +3346,19 @@ fn submit_core(
         }
     } else { mode };
     let mut queue = if mode == SendMode::CodexQueue || codex_tasks::multiple(&record) {
-        if !matches!(origin, Origin::Person) {
+        let answer = admit.filter(|_| matches!(origin, Origin::Answer) && mode == SendMode::CodexQueue);
+        if !matches!(origin, Origin::Person) && answer.is_none() {
             return Err(refused(
                 typed,
                 "This Codex native-task operation needs its exact native input route".into(),
             ));
         }
-        Some(codex_queue::Queue::prepare(&record, &text, mode == SendMode::CodexQueue)
-            .map_err(|e| if mode == SendMode::CodexQueue { gated(typed, Gate::NotIdle) } else { refused(typed, e) })?)
+        let prepared = codex_queue::Queue::prepare(&record, &text, mode == SendMode::CodexQueue)
+            .map_err(|e| if mode == SendMode::CodexQueue && answer.is_none() { gated(typed, Gate::NotIdle) } else { refused(typed, e) })?;
+        if let Some(check) = answer {
+            check().map_err(|e| refused(typed, e))?;
+        }
+        Some(prepared)
     } else {
         None
     };
@@ -3400,6 +3417,9 @@ fn submit_core(
         "submitted_at":submitted_at,"submitted_text":text,"text":request.text.trim(),"attachments":paths,"transport":"terminal"});
     if queued {
         receipt["transport"] = json!("codex_queue");
+        if matches!(origin, Origin::Answer) {
+            receipt["codex_answer"] = json!(true);
+        }
     }
     if mode == SendMode::CodexQueue { receipt["codex_outbox"] = json!(true); }
     if agent == "claude" && request.only_when_idle {

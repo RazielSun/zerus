@@ -125,8 +125,7 @@ function Card(props: { arrived: boolean }) {
         </div>
       </Show>
       <Show when={formId()} keyed>{(id) => <Form id={id} onKey={onKey} />}</Show>
-      {/* The hint on the left, the actions on the right; they wrap under it when the column is narrow. */}
-      <div class="qcard-actions">
+      <div class="qcard-actions" classList={{ optional: c().skip.visible }}>
         <p class="qcard-status" classList={{ error: c().status_error }} title={trText(c().status)} role="status" aria-live="polite">{trText(c().status)}</p>
         <button type="button" class="btn small ghost" disabled={native() ? !nativeBinding(selected()) : !terminal.texts()?.available} title={terminalTip()}
           onClick={() => { if (native()) openNative(); else { terminal.opened(); setDetailTab("terminal"); } }}>{trText(q().terminal_label)}</button>

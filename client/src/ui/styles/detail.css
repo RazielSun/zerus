@@ -926,6 +926,10 @@
 .qcard-status { flex: 1 1 0; min-width: 0; color: var(--z-color-muted); font-size: 11.5px; margin: 0;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .qcard-status.error { color: var(--z-color-danger); white-space: normal; }
+/* Optional answers have no approval countdown. Keep routing instructions and
+   the Terminal shortcut readable even beside a translated queue button. */
+.qcard-actions.optional { flex-wrap: wrap; }
+.qcard-actions.optional > .qcard-status { flex-basis: 210px; white-space: normal; }
 .wrap-pre { white-space: pre-wrap; }
 dialog.session-file { width: min(520px, calc(100vw - 32px)); max-width: calc(100vw - 32px); }
 .session-file .dlg-body { display: grid; gap: 10px; padding-top: 6px; padding-bottom: 16px; }

@@ -844,6 +844,27 @@ mod tests {
         // original body. The pending-settings refusal stays before any key,
         // and the ordered decision stays immediately before queue preparation.
         for (current, previous) in [
+            // Only a question reply with its own admission check can join
+            // ordinary sends here. Recheck it after the capability probes.
+            (
+                "        if matches!(origin, Origin::Answer) {\n            receipt[\"codex_answer\"] = json!(true);\n        }\n",
+                "",
+            ),
+            (
+                r#"        let answer = admit.filter(|_| matches!(origin, Origin::Answer) && mode == SendMode::CodexQueue);
+        if !matches!(origin, Origin::Person) && answer.is_none() {"#,
+                "        if !matches!(origin, Origin::Person) {",
+            ),
+            (
+                r#"        let prepared = codex_queue::Queue::prepare(&record, &text, mode == SendMode::CodexQueue)
+            .map_err(|e| if mode == SendMode::CodexQueue && answer.is_none() { gated(typed, Gate::NotIdle) } else { refused(typed, e) })?;
+        if let Some(check) = answer {
+            check().map_err(|e| refused(typed, e))?;
+        }
+        Some(prepared)"#,
+                r#"        Some(codex_queue::Queue::prepare(&record, &text, mode == SendMode::CodexQueue)
+            .map_err(|e| if mode == SendMode::CodexQueue { gated(typed, Gate::NotIdle) } else { refused(typed, e) })?)"#,
+            ),
             (
                 r#"    if matches!(origin, Origin::TechnicalReview) && effort::pending_applies(&record) {
         return Err(refused(typed, "Review notice withheld while settings are pending.".into()));
