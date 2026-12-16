@@ -2667,10 +2667,12 @@ pub async fn desktop_service_refresh(
         .ok_or("refresh_service_unavailable")?;
     let fence = service.refresh_fence(&display).map_err(str::to_owned)?;
     let window = crate::main_window(&app).ok_or("The main window is unavailable.")?;
+    #[cfg(windows)]
+    let reopen = app.clone();
     let prepared = service.shared.mode_transition.confirm_refresh(display, fence, move |display| {
         let text = |message: zerus_client_core::text::Text| crate::native_text::render(&message);
         let title = text(zerus_client_core::text!("Refresh background service"));
-        let body = text(zerus_client_core::text!("Zerus will stop the original background service after its work has drained, then start the updated CLI in the same mode. Background access and the selected mode stay unchanged. After the refresh, close and reopen Zerus to reconnect."));
+        let body = text(zerus_client_core::text!("Zerus will stop the original background service after its work has drained, then start the updated CLI in the same mode. Background access and the selected mode stay unchanged. After a confirmed refresh, Zerus will save your drafts and restart to reconnect."));
         app.dialog().message(format!("{body}\n\n{}: {}\n{}: {}",
             text(zerus_client_core::text!("Original service")), display.epoch,
             text(zerus_client_core::text!("Configuration")), display.configuration))
@@ -2678,12 +2680,21 @@ pub async fn desktop_service_refresh(
             .buttons(MessageDialogButtons::OkCancelCustom(title, text(zerus_client_core::text!("Cancel")))).blocking_show()
     }).await.map_err(str::to_owned)?;
     if let Some(prepared) = prepared {
-        service
+        let result = service
             .shared
             .mode_transition
             .apply_refresh(prepared)
             .await
-            .map_err(str::to_owned)
+            .map_err(str::to_owned)?;
+        // Only this confirmed submission may restart automatically. Status
+        // checks (including lost-reply recovery) are always observation only.
+        #[cfg(windows)]
+        if result.settled {
+            if let Err(error) = crate::platform::windows::restart::request(&reopen) {
+                eprintln!("zerus-client: service refreshed, cannot restart window: {error}");
+            }
+        }
+        Ok(result)
     } else {
         Ok(service.shared.mode_transition.refresh_view())
     }
