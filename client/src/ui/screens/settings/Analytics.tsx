@@ -56,12 +56,12 @@ export function AnalyticsSection(props: {
   const [rows, setRows] = createSignal<Rows | undefined>();
   const [selected, setSelected] = createSignal<string | undefined>();
   const [enabled, setEnabled] = createSignal(false);
-  const [retention, setRetention] = createSignal("90");
+  const [retention, setRetention] = createSignal("");
   const [review, setReview] = createSignal<string | undefined>();
   // A call that failed outright; the status line says why until the next view.
   const [failure, setFailure] = createSignal<string | undefined>();
   let localReads = 0;
-  const [policyEpoch, setPolicyEpoch] = createSignal("loading");
+  const [policyEpoch, setPolicyEpoch] = createSignal<string>();
 
   // A refresh first invalidates every route in the native controller. Keep the
   // last complete drawing for this exact query until its replacement arrives.
@@ -135,7 +135,9 @@ export function AnalyticsSection(props: {
     void invoke<View>(command, args).then(
       (next) => {
         if (gone || serial !== viewSeq) return;
-        if (!storage && !current(next) && next.busy) queued = true;
+        // Storage shares this controller with the previous Analytics tab.
+        // A refresh while that tab is still reading returns its old query.
+        if (!current(next) && (next.busy || next.mutating)) queued = true;
         batch(() => apply(next));
       },
       (error) => {
@@ -267,6 +269,10 @@ export function AnalyticsSection(props: {
   const metric = (totals: Record<string, number>, key: string) => (key in totals ? measure(totals, key) : "—");
   const working = () =>
     requested() || !!view()?.busy || !!view()?.mutating || (!storage && inTauri() && !view() && !failure());
+  const canEdit = () => {
+    const v = view();
+    return !working() && !!v?.can_change_local && current(v) && !!v.local;
+  };
   const loading = () => !settled() && working();
   const loadingRows = () => !rows() && (working() || paging());
 
@@ -431,13 +437,10 @@ export function AnalyticsSection(props: {
             </button>
           }
         >
-          <Show when={failure() || (!working() && !view()?.can_change_local && view()?.status)}>
-            {(text) => <Status kind="muted">{text()}</Status>}
-          </Show>
           <Check
             label={trNoop("Collect content-free agent analytics")}
             checked={enabled()}
-            disabled={!view()?.can_change_local}
+            disabled={!canEdit()}
             onChange={setEnabled}
           />
           <Row label={trNoop("Daily aggregate retention")}>
@@ -446,7 +449,7 @@ export function AnalyticsSection(props: {
               max={90}
               suffix={tr("days")}
               label={tr("Daily aggregate retention")}
-              disabled={!view()?.can_change_local}
+              disabled={!canEdit()}
               onChange={setRetention}
             />
           </Row>
@@ -455,7 +458,7 @@ export function AnalyticsSection(props: {
               type="button"
               class="btn primary"
               disabled={
-                !view()?.can_change_local ||
+                !canEdit() ||
                 !validNumber(retention(), 90) ||
                 (enabled() === view()?.local?.enabled && +retention() === view()?.local?.retention_days)
               }
@@ -466,17 +469,18 @@ export function AnalyticsSection(props: {
             <button
               type="button"
               class="btn danger"
-              disabled={!view()?.can_change_local}
+              disabled={!canEdit()}
               onClick={() => void change(invoke<View>("analytics_purge_check")).then(apply, failed)}
             >
               <Icon name="trash" size={13} />
               {tr("Purge local history…")}
             </button>
+            <Show when={failure() || (!working() && !view()?.can_change_local && view()?.status)}>
+              {(text) => <Status kind="muted">{text()}</Status>}
+            </Show>
           </Actions>
         </Group>
-        <Show keyed when={policyEpoch()}>
-          {(_epoch) => <UsageStorage changed={refresh} />}
-        </Show>
+        <UsageStorage epoch={policyEpoch()} changed={refresh} />
         <Show when={view()?.shorten_pending}>
           {(days) => (
             <Question
