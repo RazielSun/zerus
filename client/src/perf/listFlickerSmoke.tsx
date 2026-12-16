@@ -7,7 +7,7 @@
 // in its own private Xvfb by default, or with --real-display under
 // flock -w 1800 /tmp/zerus-arch-display.lock.
 import "../ui/styles/base.css";
-import { Suspense } from "solid-js";
+import { batch, Suspense } from "solid-js";
 import { render } from "solid-js/web";
 import { SessionList } from "../ui/sessions/SessionList";
 import { filterCounts, listRows } from "../ui/sessions/model";
@@ -17,6 +17,7 @@ import { applyBatch } from "../store/catalog";
 import { defaultProject } from "../store/organization";
 import { receive } from "../store/session";
 import { composerView } from "../store/testing";
+import { projectListFixture } from "../store/projectListFixture";
 import { creationAdmitted, creations } from "../store/creations";
 import { setInspectorOpen, setInspectorTab } from "../store/inspector";
 import { restoreSettings, setSetting } from "../store/settings";
@@ -195,7 +196,7 @@ async function lifecycle() {
 
   const creation: CreationCard = {
     id: "fixture-launch", launch_id: "launch-25", tag: "session-25", state: "launching",
-    caption: "Starting", error: "", created: now, group: "", host: "", machine: "workstation",
+    caption: "Starting", error: "", created: now, group: "p0", host: "", machine: "workstation",
     cmd: "codex", account: "", target: "/srv/example/25", show_pending: true, launch_dispatched: true,
     stop_requested: false, worktree_receipts: false, can_resume: false, can_edit: false, bound_session: "",
   };
@@ -214,6 +215,52 @@ async function lifecycle() {
   check(Math.abs(topAtLaunch - scroller.scrollTop) <= 1, "the live handoff scrolled the list a second time");
   cases.push({ name: "session launch and archive", before: visible.top, archived: archived?.top, launched: launched?.top,
     pendingTop: topAtLaunch, boundTop: scroller.scrollTop });
+}
+
+// Replay the still-open launch after the resnapshot. The native catalog
+// supplies the default assignment before the creation worker's project edit.
+async function groupedLaunch() {
+  const creation = creations().find(c => c.id === "fixture-launch")!;
+  const { initial, rows } = projectListFixture(50, 5);
+  const scroller = document.querySelector<HTMLElement>(".sp-scroll")!;
+  batch(() => {
+    receive(batchOf(initial));
+    for (const { key } of rows.slice(0, 45)) setCompactRows(`\n${key}`, true);
+    creationAdmitted(creation.id, { group: creation.group });
+  });
+  await sleep(350);
+  const before = snapshot();
+  const pending = before.get(creationRowId(creation.id))!;
+  const header = before.get("h:p1")!;
+  const offset = scroller.scrollTop;
+  const key = "run:run-25";
+  const live = `\n${key}`;
+  const place = (group: string) => ({ computer: "", key, group, rank: 100_000 });
+  receive(batchOf({ upserts: [{ computer: "", key, row: view(25, { launch_id: creation.launch_id }) }],
+    groups: [place("ungrouped")] }));
+  let shifted = 0, overlaps = 0;
+  for (let i = 0; i < 24; i++) {
+    if (i === 6) receive(batchOf({ groups: [place(creation.group)] }));
+    await frame();
+    const current = snapshot();
+    if (scroller.scrollTop !== offset || current.get("h:p1")?.node !== header.node
+        || current.get("h:p1")?.top !== header.top || current.get(live)?.top !== pending.top) shifted++;
+    let bottom = -Infinity;
+    for (const { top, node } of current.values()) {
+      if (top < bottom - 1) overlaps++;
+      bottom = node.getBoundingClientRect().bottom;
+    }
+    if (scroller.querySelector(".sp-exiting-row")) overlaps++;
+  }
+  check(selectedKey() === live && !shifted && !overlaps, `grouped launch: ${shifted} shifted frames, ${overlaps} overlaps`);
+  // Even a small reorder may not animate two neighbouring compact rows
+  // through one another.
+  receive(batchOf({ groups: [{ ...initial.groups[5], rank: 1 }] }));
+  await frame();
+  const moved = snapshot();
+  check(moved.get("\nrun:5")?.top === before.get("\nrun:0")?.top && moved.get("\nrun:0")?.top === before.get("\nrun:5")?.top,
+    "compact neighbours crossed during a reorder");
+  cases.push({ name: "launch across project batches and compact reorder", shifted, overlaps });
 }
 
 async function visibleChanges() {
@@ -239,6 +286,9 @@ async function visibleChanges() {
   const entering = live(added);
   check(!!entering && entering.getAnimations().length > 0, "visible insertion skipped its animation");
   const intermediate = anchor?.getBoundingClientRect().top ?? 0;
+  const box = anchor!.getBoundingClientRect();
+  check(!document.elementsFromPoint(box.left + 24, box.top + 6).includes(entering!),
+    "the entering card covered the moving neighbour");
   check(steady(), "insertion repainted or replaced an unrelated row");
   await sleep(260);
   const inserted = anchor?.getBoundingClientRect().top ?? 0;
@@ -479,6 +529,7 @@ async function run() {
   applyBatch(batchOf({ upserts: rows("done").slice(0, 1) }));
   await frame(); await frame();
   check(document.querySelector(".sp-scroll") === scroller && snapshot().has("\nrun:run-0"), "the first new row replaced the scroller or did not render");
+  await groupedLaunch();
 
   const report = { failures, cases, userAgent: navigator.userAgent };
   document.body.textContent = JSON.stringify(report);
