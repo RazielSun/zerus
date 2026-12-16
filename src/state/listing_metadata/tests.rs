@@ -815,6 +815,29 @@ fn repair_to_end(root: &Path) -> repair::Stats {
     panic!("bounded background pass did not finish");
 }
 
+// FSEvents can deliver fixture writes and the creation of the renames
+// directory after a cold scan starts. A legitimate restart then counts
+// rows from a discarded generation. Fence setup before measuring one scan.
+#[cfg(target_os = "macos")]
+fn settle_cold_fixture(root: &Path) {
+    let root = crate::platform::canonical(root).unwrap();
+    let directory = checked(Directory::open(&root)).unwrap();
+    checked(directory.ensure_listing_metadata_child("renames")).unwrap();
+    let subscribe = || changes::Changes::new(&root).unwrap().unwrap();
+    let mut feed = subscribe();
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let batch = feed.drain(256).unwrap();
+        if batch.restart {
+            feed = subscribe();
+        } else if batch.caught_up {
+            return;
+        }
+        assert!(Instant::now() < until, "fixture delivery barrier timed out");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 #[test]
 #[cfg(unix)]
 fn cold_decoding_resumes_in_key_order_across_seed_limits_and_damaged_records() {
@@ -834,6 +857,8 @@ fn cold_decoding_resumes_in_key_order_across_seed_limits_and_damaged_records() {
         storage::atomic(&root.path().join(&file), &raw).unwrap();
         expected.insert(file, (name, broken));
     }
+    #[cfg(target_os = "macos")]
+    settle_cold_fixture(root.path());
     let mut background = None;
     let mut committed = 0;
     let mut complete = false;
