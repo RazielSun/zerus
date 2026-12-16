@@ -14,6 +14,8 @@ import time
 import unittest
 import uuid
 
+import helper_custody
+
 HGS = Path(os.environ.get('HGS_TEST_BIN', Path(__file__).resolve().parents[1] / 'target/debug/hgs')).resolve()
 LEAD_ID = '22222222-2222-4222-8222-222222222222'
 WORKER_ID = '33333333-3333-4333-8333-333333333333'
@@ -33,6 +35,7 @@ class ParentLink(unittest.TestCase):
         self.env.update(HOME=str(self.home), USERPROFILE=str(self.home), TMUX_TMPDIR=str(sockets),
                         HGS_CONFIG_DIR=str(self.root / 'config'), HGS_STATE_DIR=str(self.state),
                         HGS_SELF='fixture', HGS_PEERS='')
+        self.run_listing = helper_custody.fixture_runner(self, HGS)
         (self.state / 'local-sessions').touch()
         start = subprocess.check_output(['ps', '-p', str(os.getpid()), '-o', 'lstart='],
                                         env=dict(self.env, LC_ALL='C', TZ='UTC'), text=True).strip()
@@ -244,8 +247,8 @@ class ParentLink(unittest.TestCase):
         return result.stderr
 
     def listed(self):
-        result = subprocess.run([str(HGS), 'ls', '--json', '--local'], env=self.env, capture_output=True,
-                                text=True, timeout=20)
+        result = self.run_listing([str(HGS), 'ls', '--json', '--local'], env=self.env,
+                                  capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
         rows = json.loads(result.stdout)
         rows = rows[0]['sessions'] if isinstance(rows, list) else rows['sessions']
