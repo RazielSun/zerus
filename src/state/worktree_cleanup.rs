@@ -1488,6 +1488,12 @@ fn scan_leftover(root: &Path, deadline: Instant) -> LeftoverScan {
     scan_leftover_limit(root, deadline, WALK_ENTRIES)
 }
 
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::{delete_tree, scan_leftover_limit};
+
+#[cfg(unix)]
 fn scan_leftover_limit(root: &Path, deadline: Instant, limit: usize) -> LeftoverScan {
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
@@ -1502,11 +1508,6 @@ fn scan_leftover_limit(root: &Path, deadline: Instant, limit: usize) -> Leftover
         #[cfg(all(test, unix))]
         queued: 0,
     };
-    #[cfg(not(unix))]
-    scan.blockers.push(reason(
-        "unsupported_platform",
-        "Deleting leftover files is currently available on Linux only. Keep the folder or delete it manually.",
-    ));
     let mut manifest = BTreeMap::new();
     let mut pending = vec![root.to_path_buf()];
     let (mut visited, mut queued) = (0, 1);
@@ -2477,13 +2478,6 @@ mod deletion {
         unsafe { libc::closedir(folder) };
         Ok(names)
     }
-}
-
-#[cfg(not(unix))]
-fn delete_tree(_path: &Path, _expected: &RootIdentity, _deadline: Instant) -> std::io::Result<()> {
-    Err(std::io::Error::other(
-        "deleting leftover files is not supported here",
-    ))
 }
 
 /// "Keep folder, forget record": the leftover folder and its files stay as

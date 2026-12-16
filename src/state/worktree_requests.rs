@@ -9,9 +9,9 @@ mod store;
 
 /// Opaque native configured-root custody. The service retains this from startup;
 /// a later metadata request cannot reopen/adopt a replacement root by pathname.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) struct ReceiptRoot(Arc<super::repositories::directory::Directory>);
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 impl ReceiptRoot {
     pub(crate) fn capture(path: &Path) -> Result<Self> {
         let path = crate::platform::canonical(path).map_err(|e| e.to_string())?;
@@ -132,7 +132,7 @@ fn read(id: &str) -> Result<Option<Value>> {
 
 /// The original receipt for the worktree actor's read-only recovery. A
 /// missing or unreadable receipt never authorizes another request.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) fn original_receipt(id: &str) -> Result<Option<Value>> {
     token(&["--request-id".into(), id.into()])?;
     read(id)
@@ -295,13 +295,12 @@ pub(super) fn create_direct(args: &[String]) -> Result<Value> {
 
 /// An owned (service) worktree request. The actor's Reserve check precedes
 /// the original receipt; the same receipt store means it is never replayed.
-#[cfg(unix)]
-#[cfg_attr(not(all(test, target_os = "linux")), allow(dead_code))] // Wired by the worktree actor.
+#[cfg(any(unix, windows))]
 pub(crate) fn create_owned(
     args: &[String],
     control: &super::worktrees::Control<'_>,
 ) -> Result<Value> {
-    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+    if !cfg!(any(target_os = "linux", target_os = "macos", windows)) {
         return Err("creation_worktree_unsupported".into());
     }
     (control.before)(super::worktrees::Step::Reserve)?;
@@ -1488,3 +1487,7 @@ mod tests {
         assert_eq!(Step::Own.ordinal(), 5);
     }
 }
+
+#[cfg(all(test, windows))]
+#[path = "worktree_requests/windows_tests.rs"]
+mod windows_tests;

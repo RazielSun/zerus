@@ -684,6 +684,14 @@ impl ChildJob {
 /// in the job too. A child that cannot join is ended before it has run. The
 /// command keeps `flags` as its creation flags afterwards.
 fn spawn_contained(command: &mut Command, flags: u32) -> io::Result<Spawned> {
+    spawn_admitted(command, flags, |_| Ok(()))
+}
+
+fn spawn_admitted(
+    command: &mut Command,
+    flags: u32,
+    admit: impl FnOnce(&Child) -> io::Result<()>,
+) -> io::Result<Spawned> {
     let flags = console_flags(flags, console_attached());
     let job = Job::new(Limits::CHILD)?;
     let spawned = command.creation_flags(CREATE_SUSPENDED | flags).spawn();
@@ -691,6 +699,7 @@ fn spawn_contained(command: &mut Command, flags: u32) -> io::Result<Spawned> {
     let mut child = spawned?;
     if let Err(error) = job
         .assign(child.as_handle())
+        .and_then(|()| admit(&child))
         .and_then(|()| resume(child.id()))
     {
         let _ = child.kill();
@@ -703,7 +712,7 @@ fn spawn_contained(command: &mut Command, flags: u32) -> io::Result<Spawned> {
     })
 }
 /// Resume the threads of a process created suspended (it has only its first).
-fn resume(pid: u32) -> io::Result<()> {
+pub(crate) fn resume(pid: u32) -> io::Result<()> {
     // SAFETY: plain call; a valid snapshot handle is closed by Owned below.
     let handle = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
     if handle == INVALID_HANDLE_VALUE {
@@ -2223,11 +2232,21 @@ mod process {
         deadline: Instant,
         cancelled: &dyn Fn() -> bool,
     ) -> std::result::Result<(ExitStatus, Vec<u8>, Vec<u8>), RunError> {
+        run_bounded_admitted(command, limits, deadline, cancelled, |_| Ok(()))
+    }
+
+    pub(crate) fn run_bounded_admitted(
+        command: &mut Command,
+        limits: [usize; 2],
+        deadline: Instant,
+        cancelled: &dyn Fn() -> bool,
+        admit: impl FnOnce(&Child) -> io::Result<()>,
+    ) -> std::result::Result<(ExitStatus, Vec<u8>, Vec<u8>), RunError> {
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = spawn_group(command).map_err(RunError::Spawn)?;
+        let mut child = spawn_admitted(command, CREATE_NEW_PROCESS_GROUP, admit).map_err(RunError::Spawn)?;
         let mut readers = [
             read_limited(child.stdout.take(), limits[0]),
             read_limited(child.stderr.take(), limits[1]),

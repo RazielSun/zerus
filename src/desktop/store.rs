@@ -338,23 +338,23 @@ pub struct Store {
     operation_recovery_error: bool,
     creation_recovery_error: bool,
     catalog_collection_error: bool,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     custody: super::custody::Recovery,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     creation_custody: super::creation_clone::Recovery,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     worktree_custody: super::creation_worktree::Recovery,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     launch_custody: super::creation_launch::Recovery,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     message_custody: super::task_message::Recovery,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     send_custody: super::deferred_send::Recovery,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     answer_custody: super::deferred_answer::Recovery,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     compact_custody: super::compact_to_send::Recovery,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     resume_custody: super::session_resume::Recovery,
 }
 impl Store {
@@ -795,23 +795,23 @@ impl Store {
             operation_recovery_error,
             creation_recovery_error,
             catalog_collection_error: false,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             custody: super::custody::Recovery::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             creation_custody: super::creation_clone::Recovery::default(),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             worktree_custody: super::creation_worktree::Recovery::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             launch_custody: super::creation_launch::Recovery::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             message_custody: super::task_message::Recovery::default(),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             send_custody: super::deferred_send::Recovery::default(),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             answer_custody: super::deferred_answer::Recovery::default(),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             compact_custody: super::compact_to_send::Recovery::default(),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             resume_custody: super::session_resume::Recovery::default(),
         })
     }
@@ -920,11 +920,11 @@ impl Store {
                 status["error"] = "cache_store_unavailable".into();
             }
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         {
             status["resource_custody"] = self.custody.status();
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             status["resource_custody"] =
                 serde_json::json!({"supported":false,"helper_state":"unavailable"});
@@ -968,7 +968,7 @@ impl Store {
     pub fn operation_undrained(&self) -> Result<u64> {
         operation_undrained(&self.db)
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn creation_recovery_ok(&self) -> bool {
         !self.creation_recovery_error
     }
@@ -977,7 +977,7 @@ impl Store {
         !self.operation_recovery_error && !self.creation_recovery_error
     }
     pub fn recover_operation_custody(&mut self, location: &Location) {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if self.custody.tick(location, &mut self.db).is_err() {
             self.operation_recovery_error = true;
         }
@@ -985,7 +985,7 @@ impl Store {
         if self.creation_custody.tick(location, &mut self.db).is_err() {
             self.creation_recovery_error = true;
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if self.worktree_custody.tick(location, &mut self.db).is_err() {
             self.creation_recovery_error = true;
         }
@@ -997,46 +997,46 @@ impl Store {
         if self.message_custody.tick(location, &mut self.db).is_err() {
             self.creation_recovery_error = true;
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if self.send_custody.tick(location, &mut self.db).is_err() {
             self.creation_recovery_error = true;
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if self.answer_custody.tick(location, &mut self.db).is_err() {
             self.creation_recovery_error = true;
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if self.compact_custody.tick(location, &mut self.db).is_err() {
             self.creation_recovery_error = true;
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if self.resume_custody.tick(location, &mut self.db).is_err() {
             self.creation_recovery_error = true;
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         let _ = location;
     }
     /// The deferred sends a live runtime drains itself; Store recovery skips
     /// them while their token lives.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(super) fn send_owned(&self) -> super::deferred_send::Owned {
         self.send_custody.owned()
     }
     /// The deferred answers a live runtime drains itself; Store recovery
     /// skips them while their token lives.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(super) fn answer_owned(&self) -> super::deferred_answer::Owned {
         self.answer_custody.owned()
     }
     /// The compact-to-sends a live runtime drains itself; Store recovery
     /// skips them while their token lives.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(super) fn compact_owned(&self) -> super::compact_to_send::Owned {
         self.compact_custody.owned()
     }
     /// The resume-then-sends a live runtime drains itself; Store recovery
     /// skips them while their token lives.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(super) fn resume_owned(&self) -> super::session_resume::Owned {
         self.resume_custody.owned()
     }

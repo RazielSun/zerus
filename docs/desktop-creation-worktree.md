@@ -1,7 +1,7 @@
 # Service-owned creation worktree
 
 The second creation effect owned by the desktop actor is the local
-Linux or macOS worktree checkout that the native creation reducer requests after its catalog
+worktree checkout that the native creation reducer requests after its catalog
 step. It follows the [creation clone](desktop-creation-clone.md) leaf. Its own
 kind, binding, ledger and result stay separate from clone and from task-start
 reconciliation. G1 agreed this per-kind split on 2026-11-03.
@@ -11,12 +11,11 @@ reconciliation. G1 agreed this per-kind split on 2026-11-03.
 The closed `CreationWorktree` frontend request and its wire types live in
 `client/core/src/desktop/creation_worktree.rs`. As for clone, native Service
 mode and the exact configuration authenticate it. Generic `into_request`
-refuses it, and it has its own ordering lane. On Linux and macOS the service advertises
+refuses it, and it has its own ordering lane. On Linux, macOS and Windows the service advertises
 `Desktop creation worktree ABI: desktop-creation-worktree-v1`, and the
-admitted desktop actor executes it. Windows refuses before admission and
-does not advertise the capability.
+admitted desktop actor executes it.
 
-On Linux and macOS in desktop-service mode only (default-off), the native creation host
+In desktop-service mode the native creation host
 routes a local, receipt-backed `CreateWorktree` and its `status` reads to the
 service
 (`client/src-tauri/src/desktop_service/creation_worktree.rs`):
@@ -97,7 +96,7 @@ local, unambiguous checkpoint that meets all of these:
 
 The fixed plan is the checkpoint's working folder (`target`), `worktree_common`,
 `branch`, `destination`, request UUID and expected machine. All paths are
-absolute POSIX paths without control characters. The branch is non-empty, at
+absolute native paths without control characters. Windows accepts drive paths here. UNC shares use the direct route. The branch is non-empty, at
 most 1024 bytes, has no whitespace or control characters and does not start
 with `-`. The base is always `HEAD`, as on the direct path.
 
@@ -111,9 +110,7 @@ nor a physical repository or destination identity.
 
 ## Owned effect
 
-`worktree_requests::create_owned` is the only owned entry. Outside Linux and
-macOS it is refused with `creation_worktree_unsupported` before any
-reservation, receipt or effect (see Git binding below). The actor's Reserve
+`worktree_requests::create_owned` is the only owned entry. The actor's Reserve
 check runs before the original receipt is reserved. The same receipt store as
 the direct path (request UUID plus argument fingerprint) keeps an original
 from ever being replayed. The direct CLI path keeps its behavior.
@@ -152,6 +149,14 @@ a pinned directory object.
   links Own checks are absolute. Because the path is `.`, Git names the
   linked-worktree metadata entry `-` (then `-1`, ...); nothing derives meaning
   from that name.
+- **Windows binding.** Git starts suspended inside a job. Before resuming it,
+  the service gives the process a non-inheritable custody handle and checks
+  cancellation. It retains the source, destination parent, reserved checkout
+  and metadata directories without delete sharing. Git for Windows needs
+  write sharing on the Git directories to publish the index and config.
+  Their regular HEAD files remain pinned through this interval. The service
+  verifies the gitfile, backlink, common directory and branch before checkout
+  and checks the metadata again before publishing the ownership record.
 - **macOS binding.** Darwin cannot walk a directory through `/dev/fd/N`.
   Each Git write runs in one directory selected by `fchdir`. Git creates a
   non-tracking branch from the resolved commit in the pinned common directory.

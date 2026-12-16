@@ -764,7 +764,7 @@ impl Validated {
     /// Only the deferred send actor calls this, after BEGIN IMMEDIATE.
     /// Cached native Service mode was bound to this exact original request
     /// during admission.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn deferred_send(self) -> Result<zerus_client_core::desktop::deferred_send::Intent> {
         self.check()?;
         let Request::DeferredSend { intent } = self.0 else {
@@ -801,7 +801,7 @@ impl Validated {
     /// transaction reads it only to tell this epoch's own request from
     /// another connection's, which it never answers not admitted
     /// (zerus-tlb9q).
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn deferred_input_scope(
         &self,
     ) -> Option<&zerus_client_core::desktop::creation_clone::Scope> {
@@ -816,7 +816,7 @@ impl Validated {
     /// Only the deferred answer actor calls this, after BEGIN IMMEDIATE.
     /// Cached native Service mode was bound to this exact original request
     /// during admission.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn deferred_answer(self) -> Result<zerus_client_core::desktop::deferred_answer::Intent> {
         self.check()?;
         let Request::DeferredAnswer { intent } = self.0 else {
@@ -884,7 +884,7 @@ impl Validated {
     /// Only the compact-to-send actor calls this, after BEGIN IMMEDIATE.
     /// Cached native Service mode was bound to this exact original request
     /// during admission.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn compact_to_send(self) -> Result<zerus_client_core::desktop::compact_to_send::Intent> {
         self.check()?;
         let Request::CompactToSend { intent } = self.0 else {
@@ -895,7 +895,7 @@ impl Validated {
     /// Only the session resume actor calls this, after BEGIN IMMEDIATE.
     /// Cached native Service mode was bound to this exact original request
     /// during admission.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn session_resume(self) -> Result<zerus_client_core::desktop::session_resume::Intent> {
         self.check()?;
         let Request::SessionResume { intent } = self.0 else {
@@ -953,7 +953,7 @@ impl Validated {
     }
     /// Only the worktree actor calls this after BEGIN IMMEDIATE. Cached native
     /// Service mode was bound to this exact original request during admission.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn creation_worktree(
         self,
     ) -> Result<zerus_client_core::desktop::creation_worktree::Intent> {

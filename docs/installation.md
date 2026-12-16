@@ -570,16 +570,19 @@ stops an idle session host without disabling anything.
   for remote sessions. DeepSeek sessions have no Terminal tab.
 - Windows DeepSeek tool calls cannot prove which session issued a command.
   Operations that require a verified caller stay unavailable to those tools.
-- Voice messages cannot be sent to sessions on the Windows computer.
+- Local voice messages require the [optional speech service](../services/speech/README.md#windows-local-service)
+  and local sessions. A service handoff requires a separately selected and
+  authorized [desktop service](desktop-windows-mode.md).
 - Mobile connection runs the bundled Rust connector on this PC. Configure its
   HTTPS relay and computer credential, choose Start connector, then refresh
   Phones and pair by QR code. No other gateway is needed. After that first
   start, Zerus starts the connector each time Zerus starts; Stop connector turns
   that off until the next Start connector. Closing the GUI keeps it and native
   agents running. See [Windows gateway](mobile-deployment.md#windows-gateway).
-  The first Windows gateway controls existing local Codex/Claude/Kimi sessions;
-  mobile creation, folder/worktree/Git/file operations, peer routing and
-  voice/speech are unavailable. Stop drains the current request and keeps
+  With a matching CLI, the gateway supports local Codex, Claude and Kimi,
+  session creation, drive folders, worktrees, documents and attachments.
+  Peer routing and profile editing remain unavailable.
+  Stop drains the current request and keeps
   the independent session host and native agents running. It's refused for a
   connector Zerus can't prove it started.
 - Other computers reach this one over Windows OpenSSH once local sessions are

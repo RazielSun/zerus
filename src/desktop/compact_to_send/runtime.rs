@@ -175,8 +175,8 @@ pub(in crate::desktop) struct Runtime {
     stopping: bool,
     failed: bool,
     charges: Option<u64>,
-    /// Fail closed when the Mac service image is unavailable.
-    mac_fence: bool,
+    /// Fail closed when the native service image is unavailable.
+    image_unavailable: bool,
     /// This epoch's sealed negatives: they outlive this runtime
     /// ([`crate::desktop::not_admitted`], zerus-tlb9q).
     fences: Arc<crate::desktop::not_admitted::Fences>,
@@ -228,7 +228,7 @@ impl Runtime {
             stopping: false,
             failed: false,
             charges: None,
-            mac_fence: cfg!(target_os = "macos") && image.is_none(),
+            image_unavailable: cfg!(any(target_os = "macos", windows)) && image.is_none(),
             fences,
             image,
             read_wait: READ_WAIT,
@@ -331,7 +331,7 @@ impl Runtime {
         if ours && self.fences.compact_to_send.sealed(&id) {
             return self.refusal(id, wire::NOT_ADMITTED);
         }
-        if self.mac_fence {
+        if self.image_unavailable {
             return self.refusal(id, MAC_UNAVAILABLE);
         }
         self.refresh(store, exclusion);
@@ -1137,7 +1137,7 @@ impl Runtime {
     }
     #[cfg(test)]
     pub(super) fn fixture_mac_fence(&mut self, on: bool) {
-        self.mac_fence = on;
+        self.image_unavailable = on;
     }
     /// Runs `hook` in the final spawn turn, after the worker's own checks and
     /// before the consent veto and the spawn.

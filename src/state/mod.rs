@@ -81,10 +81,10 @@ pub(crate) use input::task_refusal;
 pub(crate) use input::{Lookup as ReceiptLookup, Submission};
 // The session resume actor's readiness rule (zerus-5wmh.66.4.9), on its
 // platforms only.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) use input::{first_message_ready, resumed_readiness, Readiness as ResumedReadiness};
-// Only the session resume leaf, Linux and macOS, reads it.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(unix)]
+pub(crate) use input::first_message_ready;
+pub(crate) use input::{resumed_readiness, Readiness as ResumedReadiness};
+// Only the session resume leaf reads this.
 pub(crate) use input::ResumedSupervisor;
 mod input_queue;
 mod journal;
@@ -212,12 +212,9 @@ pub(crate) fn capture_test_spawn_pin(record: &mut Value, pid: u32) {
     process_index_writer::capture_spawn(record, &identity);
 }
 mod labels;
-/// How every reader decides what the label index proves (zerus-ucck P3a);
-/// the native readers that need it outside this module run on Unix.
-#[cfg(unix)]
+/// How every reader decides what the label index proves (zerus-ucck P3a).
 pub(crate) use labels::prove as prove_label_index;
 /// How every reader of the ID layout checks a record's own identity.
-#[cfg(unix)]
 pub(crate) use storage::is_id_layout_record;
 mod provider_messages;
 mod provider_binding;
@@ -269,7 +266,6 @@ mod untracked_shell;
 mod session_action;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) use session_action::fixture_receipt as lifecycle_fixture_receipt;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use session_action::observe_held as observe_held_lifecycle_receipt;
 pub(crate) use session_action::{
     observe_original as observe_lifecycle_receipt, status_machine as lifecycle_receipt_machine,
@@ -339,7 +335,7 @@ pub(crate) fn observe_own_launch(
 mod worktrees;
 mod worktree_requests;
 // The creation worktree actor's only entry into the owned effect.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) use {
     worktree_requests::{create_owned as create_worktree_owned, original_receipt as worktree_request_receipt, ReceiptRoot as WorktreeReceiptRoot},
     worktrees::{Control as WorktreeControl, Step as WorktreeStep},
@@ -1766,7 +1762,6 @@ pub(crate) fn send_desktop_verified(permit: &crate::desktop::verified_send::Perm
     input::send_desktop_verified(permit)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn codex_clear_pending(record: &Value) -> bool {
     clear_context::send::pending(record)
 }

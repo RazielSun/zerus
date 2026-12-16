@@ -189,7 +189,7 @@ impl Directory {
             .map(|id| (id.device, id.inode)).map_err(|e| e.to_string())
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(in crate::state) fn identity_file(&self) -> &File {
         &self.file
     }
@@ -927,16 +927,36 @@ impl Directory {
     }
 
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_windows(path, None)
+    }
+
+    /// Git for Windows publishes index.lock and config.lock by opening the
+    /// containing Git directory for writing. Keep delete sharing denied and
+    /// its regular HEAD pinned, so it cannot become empty or a junction.
+    /// The common directory has its own HEAD pin when opening a linked entry.
+    pub(in crate::state) fn git_writer(self, common: &Path) -> Result<(Self, File)> {
+        let head = self.hold_file("HEAD")?;
+        let writer = Self::open_windows(&self.path, Some(common))?;
+        writer.verify_against(self)?;
+        Ok((writer, head))
+    }
+
+    fn open_windows(path: &Path, common: Option<&Path>) -> Result<Self> {
         use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
         use windows_sys::Win32::Storage::FileSystem::*;
         let mut files = Vec::new();
         // Retain every ancestor without delete/write sharing. Besides renames,
         // refuse concurrent write handles that can change reparse data.
         for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+            let share = if common.is_some_and(|git| ancestor == git || ancestor == path) {
+                FILE_SHARE_READ | FILE_SHARE_WRITE
+            } else {
+                FILE_SHARE_READ
+            };
             let file = OpenOptions::new()
                 .read(true)
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-                .share_mode(FILE_SHARE_READ)
+                .share_mode(share)
                 .open(ancestor)
                 .map_err(|e| format!("Cannot pin clone directory: {e}"))?;
             let meta = file.metadata().map_err(|e| e.to_string())?;
@@ -951,6 +971,34 @@ impl Directory {
             file,
             _ancestors: files,
         })
+    }
+
+    /// The parent and its ancestors are pinned. Keep the final regular
+    /// file without sharing writes or deletes while Git uses the link.
+    pub fn hold_file(&self, name: &str) -> Result<File> {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        use windows_sys::Win32::Storage::FileSystem::*;
+        if name.is_empty() || name.contains(['/', '\\', ':']) || name.ends_with(['.', ' ']) {
+            return Err("Invalid file name".into());
+        }
+        self.verify()?;
+        let file = OpenOptions::new().read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(FILE_SHARE_READ).open(self.path.join(name)).map_err(|e| e.to_string())?;
+        let meta = file.metadata().map_err(|e| e.to_string())?;
+        if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err("Expected a regular file".into());
+        }
+        Ok(file)
+    }
+
+    pub fn read_file(&self, name: &str, limit: usize) -> Result<Vec<u8>> {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        self.hold_file(name)?.take(limit as u64 + 1)
+            .read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        if bytes.len() > limit { return Err("File is too large".into()); }
+        Ok(bytes)
     }
 
     pub fn create(&self, name: &str, _staging: &str) -> Result<Self> {

@@ -433,7 +433,6 @@ pub(super) fn attention_message_summary(record: &Value, output: &mut Value, live
 /// first message shows its readiness only on its terminal, so it is never
 /// ready here: the service asks `hgs send <session> --observe --json` for it
 /// (zerus-5wmh.66.4.10).
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Readiness {
     /// The record shows the agent takes a message now.
@@ -443,7 +442,6 @@ pub(crate) enum Readiness {
     /// The resumed session failed, ends or left its conversation: no send.
     Ended,
 }
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn resumed_readiness(record: &Value) -> Readiness {
     if terminating::check_mutation(record).is_err()
         || !string(record, "error").is_empty()
@@ -474,7 +472,6 @@ pub(crate) fn resumed_readiness(record: &Value) -> Readiness {
 /// process can show another start later. A different start alone therefore
 /// proves nothing; only the kernel birth (start ticks on Linux, the stored
 /// start on macOS) tells another process at the pid from the same one.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ResumedSupervisor {
     pid: u32,
@@ -482,7 +479,6 @@ pub(crate) struct ResumedSupervisor {
     birth: Option<String>,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl ResumedSupervisor {
     /// The supervisor `record` names, when it names both its pid and start.
     pub(crate) fn of(record: &Value) -> Option<Self> {
@@ -516,6 +512,14 @@ impl ResumedSupervisor {
     /// whose start cannot be read, proves nothing. A live process whose start
     /// matches the record has its birth pinned, read before and after the
     /// start so that both describe one process.
+    #[cfg(windows)]
+    pub(crate) fn exited(&mut self) -> bool {
+        // The Windows record stores the kernel birth itself, in 100 ns ticks.
+        // A missing process returns an empty start, access denial returns None.
+        crate::platform::process_start_time(self.pid).is_some_and(|start| start != self.start)
+    }
+
+    #[cfg(unix)]
     pub(crate) fn exited(&mut self) -> bool {
         self.exited_by(
             |pid, birth| crate::platform::process_state(pid, birth).ok(),
@@ -526,6 +530,7 @@ impl ResumedSupervisor {
 
     /// [`Self::exited`] by `state` (the pid's state against a birth),
     /// `birth` (the pid's kernel birth) and `start` (its wall-clock start).
+    #[cfg(unix)]
     fn exited_by(
         &mut self,
         state: impl Fn(u32, Option<&str>) -> Option<crate::platform::ProcessState>,
