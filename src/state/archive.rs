@@ -436,11 +436,8 @@ pub(super) fn reconcile_active_records_locked(
                 }
             }
         }
-        match verified_existing(catalog.as_ref().unwrap(), &record) {
-            Ok(Some(_)) => {
-                save(&record)?;
-                continue;
-            }
+        let archived = match verified_existing(catalog.as_ref().unwrap(), &record) {
+            Ok(id) => id.is_some(),
             Err(error) => {
                 // This read-only proof failed before any save. Keep this
                 // binding while allowing unrelated rows to remain available.
@@ -449,22 +446,17 @@ pub(super) fn reconcile_active_records_locked(
                 result.push(record);
                 continue;
             }
-            Ok(None) => (),
-        }
-        if terminal_live(snapshot, &record).unwrap_or(true)
-            || process_alive(&record)
-            || record.get("pausing").is_some()
-            || record["paused"].as_bool().unwrap_or(false)
-            || !string(&record, "expected_id").is_empty()
-        {
+        };
+        if !archived && (!reconcile_candidate(&record, snapshot) || !clean_completion(&record)) {
             result.push(record);
             continue;
         }
-        if clean_completion(&record) {
-            save(&record)?;
-        } else {
-            result.push(record);
-        }
+        // A pinned reader can block our own SQLite writer on every pass,
+        // including recovery after publication but before binding removal.
+        // Keep the state lock. Save rechecks the exact native archive and
+        // the next lookup must use a fresh view after a possible mutation.
+        drop(catalog.take());
+        save(&record)?;
     }
     Ok(result)
 }

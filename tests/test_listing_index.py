@@ -1513,6 +1513,28 @@ class ListingIndex(unittest.TestCase):
         for key in ('session_id', 'run_id', 'conversation_id'):
             self.assertEqual(archived[key], expected[key])
 
+    def test_background_reconciliation_retires_a_binding_already_in_the_archive(self):
+        # A writer can lose its time slice after publishing the archive but
+        # before retiring the binding. Model the next worker's first read.
+        record, path = self.saved(0)
+        record.update(phase='ended', pid=None, process_start=None)
+        path.write_text(json.dumps(record))
+        archives = self.state / 'archives'
+        archives.mkdir(mode=0o700)
+        archive_id = str(uuid.uuid4())
+        archive = archives / (archive_id + '.json')
+        archive.write_text(json.dumps(dict(record, archive_id=archive_id, archived_at=1, state='archived')))
+        before = archive.read_bytes()
+        indexed = self.call('__state', 'archive-catalog-worker')
+        self.assertEqual(indexed.returncode, 0, indexed.stderr)
+        self.ready()
+        deadline = time.monotonic() + 8
+        while path.exists() and time.monotonic() < deadline:
+            time.sleep(.05)
+        self.assertFalse(path.exists(), 'resident worker did not retire an already archived binding')
+        self.assertEqual(list(archives.glob('*.json')), [archive])
+        self.assertEqual(archive.read_bytes(), before)
+
     def test_explicit_pages_have_a_coverage_contract(self):
         for n in range(12):
             self.saved(n)
