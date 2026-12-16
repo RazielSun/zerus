@@ -31,8 +31,7 @@ impl MobileSignals {
 impl Drop for MobileSignals {
     fn drop(&mut self) { for (signal, old) in &self.0 { unsafe { libc::signal(*signal, *old); } } }
 }
-/// Windows is no mobile gateway in Phase 2 (the mobile connector is Unix-only),
-/// so nothing cancels a mobile creation there; every Git call keeps its deadline.
+/// Windows uses request cancellation and Git deadlines without Unix signals.
 #[cfg(not(unix))]
 struct MobileSignals;
 #[cfg(not(unix))]

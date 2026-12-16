@@ -125,3 +125,7 @@ tokio = { version = "1", default-features = false, features = ["test-util"] }
 # Dependencies optimised once keep the debug app responsive.
 [profile.dev.package."*"]
 opt-level = 2
+
+[target.'cfg(windows)'.dev-dependencies]
+# The same native folder picker used by tauri-plugin-dialog.
+rfd = { version = "0.17", default-features = false, features = ["common-controls-v6"] }

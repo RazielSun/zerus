@@ -86,14 +86,19 @@ also support file and attachment reads. A drive path travels as `/C:/folder/file
 Local document reads reject network shares, reparse points, device names and
 alternate streams. Older CLIs retain the original scope.
 
-The [Windows qualification build](windows-project-folders.md#native-pc-qualification)
-adds the drive-folders-v1 marker for account selection, local directory browsing
+The [Windows CLI](windows-project-folders.md#native-pc-qualification)
+advertises the drive-folders-v1 marker for account selection, local directory browsing
 and creation, direct launches, Git status and worktree listing and creation.
 The mobile adapter accepts only drive-rooted folders or the home shortcut in
 the picker. Each creation retains the original durable UUID and verifies its
-native result. Uncertain delivery never triggers another write. Project assignment,
-one-hop peers, DeepSeek/OpenCode and speech/voice remain unavailable on Windows.
-This change does not move an existing gateway.
+native result. Uncertain delivery never triggers another write.
+
+The local-speech-v1 marker and matching native commands enable speech jobs and
+voice messages with a [local speech service](../services/speech/README.md#windows-local-service).
+A voice operation rechecks the local session, provider, run and conversation.
+The session host supervises delivery even if the desktop closes. The connector
+does not edit speech profiles, assign projects or route through a peer.
+DeepSeek and OpenCode remain outside this gateway's scope.
 
 The connector is not the relay server. To self-host the relay on a Windows PC,
 use the existing Linux image through Docker Desktop's Linux containers; see

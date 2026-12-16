@@ -13,17 +13,12 @@ import { tr } from "../../i18n";
 /** A folder a Projects entry starts from: the screen's `Folder` or the organization's `FolderOut`. */
 export type LaunchFolder = Pick<Folder | FolderOut, "key" | "machine" | "path" | "machine_id">;
 
-// Keep native writers in qualification builds until the PC exercise has
-// covered the chooser, opener, clone, worktree and launch together.
-export const windowsFolderActions = import.meta.env.MODE === "test"
-  || import.meta.env.VITE_ZERUS_WINDOWS_FOLDER_QUALIFICATION === "1";
-
 /** Alias-only matches still need a live node before the local folder is usable. */
 export const localWindowsFolder = (folder: LaunchFolder, local?: MachineMeta): boolean =>
   local?.platform === "windows" && (!!local.machine_id && folder.machine_id === local.machine_id || !!local.host && folder.machine === local.host);
 
 export const liveWindowsFolder = (folder: LaunchFolder, local?: MachineMeta): boolean =>
-  windowsFolderActions && local?.platform === "windows" && local.ok === true && local.local_sessions !== false &&
+  local?.platform === "windows" && local.ok === true && local.local_sessions !== false &&
   !!local.machine_id && folder.machine_id === local.machine_id && !!local.host && local.host === folder.machine;
 
 export interface LaunchEnvironment {

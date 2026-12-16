@@ -486,6 +486,13 @@ impl<C: Connector> HostBackend<C> {
         }
     }
 
+    #[cfg(windows)]
+    pub(crate) fn supervise_voice(&self) -> Result<()> {
+        self.call::<Done>(Op::VoiceWorker)
+            .map(|_| ())
+            .map_err(|failure| failure.message())
+    }
+
     fn resolve(&self, target: protocol::Target) -> std::result::Result<Option<Resolved>, Failure> {
         match self.call(Op::ResolveTarget { target }) {
             Ok(resolved) => Ok(Some(resolved)),

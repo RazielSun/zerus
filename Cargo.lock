@@ -1254,6 +1254,7 @@ dependencies = [
  "zerus-replica",
  "zerus-team-plan",
  "zerus-watch-protocol",
+ "zerus-windows-private",
 ]
 
 [[package]]

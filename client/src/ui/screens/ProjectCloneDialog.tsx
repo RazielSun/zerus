@@ -1,4 +1,3 @@
-import { windowsFolderActions } from "../sessions/folder-launch";
 import { Dropdown } from "../lib/Dropdown";
 import { TextInput } from "../lib/TextField";
 import { watchBusyClone } from "./project-clone-status";
@@ -17,7 +16,7 @@ export interface CloneView { id: string; url: string; parent: string; name: stri
 const NEW = "__new__";
 /** setup-clone-computer / setup-clone. The native adapter owns the operation. */
 export default function ProjectCloneDialog(props: { project: string; preferred?: string; projects: Project[]; origin: HTMLElement; close(): void; placed(project: string, folder: string): void }) {
-  const places: Place[] = Object.entries(machineCards).filter(([id, m]) => m.ok && m.host && m.machine_id && (id !== "" || (m.local_sessions !== false && (m.platform !== "windows" || windowsFolderActions)))).map(([computer, m]) => ({ computer, host: m.host!, machine_id: m.machine_id!, label: computer || `${m.host} (this computer)`, style: selectedStyle(m.platform, computer === "", "posix") }));
+  const places: Place[] = Object.entries(machineCards).filter(([id, m]) => m.ok && m.host && m.machine_id && (id !== "" || m.local_sessions !== false)).map(([computer, m]) => ({ computer, host: m.host!, machine_id: m.machine_id!, label: computer || `${m.host} (this computer)`, style: selectedStyle(m.platform, computer === "", "posix") }));
   const [computer, setComputer] = createSignal(places.find((x) => (x.computer || x.host) === props.preferred)?.computer ?? places[0]?.computer ?? "");
   const [place, setPlace] = createSignal<Place>();
   const [view, setView] = createSignal<CloneView>();

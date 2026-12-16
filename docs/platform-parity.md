@@ -16,8 +16,9 @@ covers implemented paths in the source tree. Public packages can lag behind.
 | Create a linked worktree through the local service | Git bound to directory descriptors | Separate writes in held directories for supported Git layouts | Service creation unavailable |
 | Delete files left after Git removal | Explicit guarded action | Explicit action with protected directory removal | Unavailable |
 | Large session lists | Certified paged CLI inventory | Certified paged CLI inventory with FSEvents | Native host inventory |
-| Project folders | Manage | Manage | Read-only in public builds, local edits in PC qualification builds |
-| Local mobile gateway | Full | Full | Local Codex, Claude and Kimi sessions, documents and attachments with matching CLI |
+| Project folders | Manage | Manage | Device-local drive and UNC folders with live host verification |
+| Local mobile gateway | Full | Full | Local Codex, Claude and Kimi, drive folders, launch, worktrees, documents and attachments with matching CLI |
+| Voice messages | Optional speech service | Optional speech service | Local session host and [optional Windows speech service](../services/speech/README.md#windows-local-service) |
 | Current install guidance | Arch packages or source | Signed application, Homebrew or source | Setup and portable ZIP tracked separately |
 
 Service-owned actions require the selected service, its original authority
@@ -25,6 +26,17 @@ and the relevant capability. A running service alone does not establish
 readiness. See [desktop handoffs](../client/src-tauri/src/desktop_service.rs),
 [Windows registration](desktop-windows-mode.md), [Windows project folders](windows-project-folders.md)
 and [Windows gateway](mobile-deployment.md#windows-gateway).
+
+### What changed on Windows
+
+The desktop now writes local project associations without changing Swarm data.
+Mobile folder requests use local drives. The gateway checks each capability
+against the installed CLI. Earlier builds keep their smaller operation set.
+The session host supervises local voice deliveries separately from recovery.
+A private Windows test verified cancellation, duplicate submissions, transcript
+delivery and restart after an interrupted recognition job. The HTTP adapter
+used a loopback endpoint. Profile editing and peer routing remain unavailable
+through the Windows gateway.
 
 ### What changed on Mac
 
@@ -83,8 +95,7 @@ request identity. Both clients accept drive links as well as file URIs.
 
 | Priority | Workflow | Next check |
 | --- | --- | --- |
-| P2 | Windows project folders and mobile creation | Exercise drive and UNC project folders, the picker, clone, launch, file reads, Git status and worktree receipts on a Windows PC. Only then enable the [qualification paths](windows-project-folders.md) in regular builds. Mobile paths support local drives only. |
-| P2 | Windows voice | The local speech service and detached voice worker still require Unix. Qualify an equivalent Windows worker, cancellation, private storage and receipt recovery before advertising voice. |
+| P3 | Windows interactive checks | Native drive and loopback UNC tests passed. Check visible Explorer windows in a signed-in desktop and microphone capture with an installed model. [Windows project folder coverage](windows-project-folders.md#native-pc-qualification) includes the private PC procedure. |
 | P2 | Interrupted Homebrew switch | The signed fixture, service replacement and recovery tests cover the separate steps. Check a real interrupted cask switch with a draft and a live session in an isolated Mac account. |
 | P3 | Additional Mac Git layouts | Active sparse checkout and reftable require distinct index and reference publication support. Use an existing checkout for those repositories. |
 | P3 | Mobile delivery | Exercise a slow upload, lost response and reconnect on both physical phones. Confirm that the original receipt is recovered without a second send. |

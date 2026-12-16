@@ -92,9 +92,6 @@ fn proof(org: &Organization, place: &Place) -> Result<(), String> {
         return Err(REPLAY_NEEDS_HGS.into());
     }
     if local_windows(org, place) {
-        if !folders::windows_actions_enabled() {
-            return Err("Folder management is unavailable for this computer.".into());
-        }
         let hub = org.lock();
         if org.windows_read_node(&hub).as_deref() != place.machine_id.as_deref()
             || !org

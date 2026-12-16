@@ -10916,8 +10916,8 @@ Start this agent's conversation from scratch, like /clear in Terminal. Your unse
     </message>
     <message>
       <location filename="../src/SessionsWindow.cpp" line="696" />
-      <source>Voice messages cannot be sent to sessions on this Windows computer yet.</source>
-      <translation type="unfinished" />
+      <source>Voice messages are available for local Codex, Claude and Kimi sessions.</source>
+      <translation>Голосовые сообщения доступны в локальных сессиях Codex, Claude и Kimi.</translation>
     </message>
     <message>
       <location filename="../src/SessionsWindow.cpp" line="697" />
@@ -17167,8 +17167,8 @@ System: Arch-based Linux</source>
     </message>
     <message>
       <location filename="../src/WindowsMobileSettings.h" line="42" />
-      <source>This Windows gateway controls existing local sessions. Mobile session creation, folder/worktree operations, peer routing, DeepSeek, OpenCode and voice are unavailable.</source>
-      <translation>Этот шлюз Windows управляет существующими локальными сессиями. Создание сессий с телефона, операции с папками и рабочими деревьями, маршрутизация между компьютерами, DeepSeek, OpenCode и голос недоступны.</translation>
+      <source>This Windows gateway supports local Codex, Claude and Kimi sessions. With a matching CLI you can start sessions and manage folders on local drives. Voice messages require the local speech service.</source>
+      <translation>Этот шлюз Windows поддерживает локальные сессии Codex, Claude и Kimi. С совместимой версией CLI можно запускать сессии и управлять папками на локальных дисках. Для голосовых сообщений нужна локальная служба распознавания речи.</translation>
     </message>
     <message>
       <location filename="../src/WindowsMobileSettings.h" line="45" />

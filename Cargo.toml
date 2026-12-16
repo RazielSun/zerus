@@ -67,6 +67,7 @@ zerus-freedesktop-notify = { path = "crates/freedesktop-notify" }
 zerus-client-core = { path = "client/core", default-features = false, features = ["macos-native-peer"] }
 
 [target.'cfg(windows)'.dependencies]
+zerus-windows-private = { path = "services/mobile/windows-private" }
 windows-core = "0.62.2"
 windows = { version = "0.62.2", features = [
     "Data_Xml_Dom",
