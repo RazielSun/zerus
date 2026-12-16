@@ -1044,6 +1044,10 @@ impl Store {
     pub(super) fn retry_operation_custody(&mut self) {
         self.custody.retry_now();
     }
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    pub(super) fn operation_probe_finished(&self) -> bool {
+        self.custody.probe_finished()
+    }
     pub fn catalog_status(&self) -> serde_json::Value {
         match zerus_desktop_catalog::totals(&self.db) {
             Ok(totals) => serde_json::json!({
