@@ -154,7 +154,7 @@ def run_with_helpers(case, *args, **kwargs):
 class InputTransport(unittest.TestCase):
     def setUp(self, *, agent_name="agent.py", root=None):
         # A caller with its own teardown gate can supply a manually managed root.
-        owns_listing = sys.platform == "linux" and root is None
+        owns_listing = sys.platform in ("linux", "darwin") and root is None
         self.temp = tempfile.TemporaryDirectory(prefix="hgs-input-") if root is None and not owns_listing else None
         if owns_listing:
             # A finalizer must not remove this home after a failed exit proof.

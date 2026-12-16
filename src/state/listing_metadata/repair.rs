@@ -1,7 +1,7 @@
 use super::*;
 mod decode;
 use anyhow::Context;
-use std::{collections::BTreeSet, fs, io::Read};
+use std::{collections::{BTreeMap, BTreeSet}, fs, io::Read};
 
 const STEP_BYTES: usize = 16 << 20;
 const STEP_ENTRIES: usize = 256;
@@ -104,7 +104,7 @@ fn recorded_membership_matches(
     }
     let until = Instant::now() + budget;
     let until = storage::listing_scope::deadline().map_or(until, |deadline| until.min(deadline));
-    let mut affected = BTreeSet::new();
+    let mut affected = BTreeMap::new();
     let mut names = BTreeSet::new();
     let mut entries = 0;
     for (folder, (old, new)) in storage::BINDING_DIRS.into_iter().zip(before.iter().zip(&after)) {
@@ -117,12 +117,20 @@ fn recorded_membership_matches(
         if old.len() != 6 || new.len() != 6 || old[..2] != new[..2] {
             return Ok(false);
         }
-        affected.insert(folder);
-        let directory = match fs::read_dir(store.root.path.join(folder)) {
+        // Pin each changed namespace for this census only. Walking from the
+        // filesystem root twice per row can exhaust the resident worker's
+        // budget even when all 20,000 bindings are unchanged.
+        let parent = checked(Directory::open_listing(&store.root.path.join(folder)))?;
+        let (device, inode) = checked(parent.object())?;
+        if new[0].as_u64() != Some(device) || new[1].as_u64() != Some(inode) {
+            return Ok(false);
+        }
+        let directory = match fs::read_dir(&parent.path) {
             Ok(directory) => directory,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error.into()),
         };
+        affected.insert(folder, parent);
         for entry in directory {
             if entries == MEMBERSHIP_ENTRIES || Instant::now() >= until {
                 return Ok(false);
@@ -151,11 +159,13 @@ fn recorded_membership_matches(
         }
         recorded_entries += 1;
         let source: String = row.get(0)?;
-        if row.get::<_, bool>(1)?
-            || !Path::new(&source).parent().and_then(Path::to_str).is_some_and(|p| affected.contains(p))
-        {
+        if row.get::<_, bool>(1)? {
             continue;
         }
+        let Some(parent) = Path::new(&source).parent().and_then(Path::to_str)
+            .and_then(|folder| affected.get(folder)) else {
+            continue;
+        };
         if !names.remove(&source) {
             return Ok(false);
         }
@@ -165,11 +175,18 @@ fn recorded_membership_matches(
             continue;
         }
         let stamp: Option<String> = row.get(2)?;
-        if !stamp.as_deref().is_some_and(store::valid_version)
-            || store.source_stamp(&Key(source))? != stamp
-        {
+        let key = Key(source);
+        key.validate()?;
+        let name = Path::new(&key.0).file_name().unwrap().to_str().unwrap();
+        let Some(file) = checked(parent.open_existing_optional(name))? else {
+            return Ok(false);
+        };
+        if !stamp.as_deref().is_some_and(store::valid_version) || Some(store::version(&file)?) != stamp {
             return Ok(false);
         }
+    }
+    for parent in affected.values() {
+        checked(parent.verify_listing())?;
     }
     Ok(names.is_empty() && directories(store)? == current && Instant::now() < until)
 }

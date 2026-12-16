@@ -298,8 +298,9 @@ impl Directory {
         Ok(None)
     }
 
-    // The calling reader must check the descriptor before returning it.
-    fn open_existing_optional(&self, name: &str) -> Result<Option<File>> {
+    /// The caller must check the descriptor type and revalidate the pinned
+    /// directory before accepting a read or a batch of listing stamps.
+    pub(in crate::state) fn open_existing_optional(&self, name: &str) -> Result<Option<File>> {
         if name.is_empty() || name.contains(['/', '\\', ':']) || name == "." || name == ".." {
             return Err("Invalid existing file name".into());
         }
@@ -356,7 +357,7 @@ impl Directory {
         }
     }
 
-    /// Listing scans pin and recheck the same parent for every binding.
+    /// Listing scans pin and recheck the parent of the bindings they read.
     /// Let Linux walk the entire absolute path without following *any*
     /// symlink in one syscall. Keep the original component walk for other
     /// platforms, unsupported kernels and any unsuccessful fast lookup.
