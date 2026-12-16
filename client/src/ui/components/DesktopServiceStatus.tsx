@@ -99,6 +99,9 @@ export function DesktopServiceStatus(props: { counts?: boolean }) {
           onClick={() => void ownershipActions.check().catch(error => toast(tr("Background service"), String(error), "error", true))}>{tr("Check result")}</button>
       </Show>
     </div>
+    <Show when={props.counts && view().componentHint}>{hint =>
+      <p class="set-group-hint">{hint()}</p>
+    }</Show>
     <Show when={focused()}><Portal><div id="service-status-details" class="service-status-details" role="tooltip">{details()}</div></Portal></Show>
     </Show>
     <Show when={reviewOrigin()}>{(origin) => <LazyBoundary floating><MigrationReportDialog origin={origin()} close={() => setReviewOrigin(undefined)} /></LazyBoundary>}</Show>

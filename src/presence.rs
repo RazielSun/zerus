@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     fs,
-    io::{Read, Write},
+    io::Read,
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -113,10 +113,17 @@ fn write(root: &Path, input: &Input, at: f64) -> Result<Record> {
     crate::platform::private_dir(root).context("create the hgs state directory")?;
     let path = root.join(FILE);
     let record = next(read(&path).as_ref(), input, at);
-    let mut file = tempfile::NamedTempFile::new_in(root)?;
-    file.write_all(&serde_json::to_vec(&record)?)?;
-    file.as_file().sync_all()?;
-    crate::platform::persist(file, &path).map_err(|e| e.error)?;
+    let bytes = serde_json::to_vec(&record)?;
+    #[cfg(windows)]
+    crate::platform::windows_rename::write_json(root, FILE, &bytes)?;
+    #[cfg(not(windows))]
+    {
+        use std::io::Write;
+        let mut file = tempfile::NamedTempFile::new_in(root)?;
+        file.write_all(&bytes)?;
+        file.as_file().sync_all()?;
+        crate::platform::persist(file, &path).map_err(|e| e.error)?;
+    }
     Ok(record)
 }
 
@@ -171,16 +178,48 @@ pub fn listing(root: &Path, at: f64) -> Option<Value> {
 }
 
 #[cfg(test)]
+pub(crate) fn test_directory() -> tempfile::TempDir {
+    // OpenSSH can start the test binary with Administrators as the default
+    // file owner. Match CLI startup before creating private presence files.
+    #[cfg(windows)]
+    crate::platform::own_new_files().unwrap();
+    tempfile::tempdir().unwrap()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
     use zerus_presence_sampler::{Idle, IdleSource, Sample};
 
+    #[cfg(windows)]
+    #[test]
+    fn publishes_and_replaces_presence_while_the_state_directory_is_pinned() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ};
+        let dir = test_directory();
+        let root = dir.path().canonicalize().unwrap();
+        // A live directory reader denies write and delete sharing. A path
+        // rename tries to reopen that directory for write access.
+        let pin = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&root)
+            .unwrap();
+        for (now, locked) in [(100.0, false), (110.0, true)] {
+            assert!(write_sample(&root, sample(1, true, Some(locked)), now).unwrap());
+            assert_eq!(listing(&root, now).unwrap()["locked"], locked);
+        }
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        drop(pin);
+    }
+
     #[cfg(unix)]
     #[test]
     fn first_presence_write_creates_the_missing_state_directory_privately() {
         use std::os::unix::fs::MetadataExt;
-        let temp = tempfile::tempdir().unwrap();
+        let temp = test_directory();
         let state = temp.path().join("hgs/sessions");
         write(
             &state,
@@ -208,7 +247,7 @@ mod tests {
 
     #[test]
     fn unknown_or_observation_only_input_never_renews_presence() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = test_directory();
         assert!(!write_sample(dir.path(), Sample::default(), 100.0).unwrap());
         assert!(!write_sample(dir.path(), sample(0, true, None), 100.0).unwrap());
         assert!(!dir.path().join(FILE).exists());
@@ -242,7 +281,7 @@ mod tests {
 
     #[test]
     fn service_samples_preserve_lock_age_and_input_contract() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = test_directory();
         assert!(write_sample(dir.path(), sample(7, true, Some(true)), 100.0).unwrap());
         assert!(write_sample(dir.path(), sample(37, true, Some(true)), 130.0).unwrap());
         assert_eq!(
@@ -267,7 +306,7 @@ mod tests {
 
     #[test]
     fn consecutive_locked_writes_keep_the_lock_time() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = test_directory();
         let input = |idle_seconds, locked| Input { idle_seconds, locked };
         assert_eq!(write(dir.path(), &input(10.0, true), 100.0).unwrap().locked_since, Some(100.0));
         assert_eq!(write(dir.path(), &input(40.0, true), 130.0).unwrap().locked_since, Some(100.0));
@@ -277,7 +316,7 @@ mod tests {
 
     #[test]
     fn listings_age_values_and_omit_stale_or_future_records() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = test_directory();
         assert_eq!(listing(dir.path(), 100.0), None);
         write(dir.path(), &Input { idle_seconds: 5.0, locked: false }, 100.0).unwrap();
         assert_eq!(
@@ -315,7 +354,7 @@ mod tests {
 
     #[test]
     fn oversized_and_special_presence_leaves_never_supply_evidence() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = test_directory();
         let path = dir.path().join(FILE);
         write(dir.path(), &Input { idle_seconds: 0.0, locked: false }, 100.0).unwrap();
         fs::write(&path, vec![b' '; MAX_INPUT_BYTES as usize + 1]).unwrap();
@@ -338,7 +377,7 @@ mod tests {
 
     #[test]
     fn unreadable_records_are_replaced_and_never_listed() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = test_directory();
         fs::write(dir.path().join(FILE), b"{\"damaged\":").unwrap();
         assert_eq!(listing(dir.path(), 10.0), None);
         let record = write(dir.path(), &Input { idle_seconds: 2.0, locked: true }, 10.0).unwrap();

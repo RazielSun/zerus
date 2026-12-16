@@ -32,6 +32,26 @@ started with `--background` can report requested `background` but effective
 presence writer, including while that writer drains. These display fields do
 not grant authority or replace the individual component readiness checks.
 
+## Connected service with a warning
+
+Open **Settings > Background service** to see which components are still
+unavailable. The footer shows the same reasons on focus or hover. From the
+same signed-in Windows account, inspect `hgs desktop status --json` and
+`lifecycle.background` before changing the service mode again.
+
+* If `attention` stays at `awaiting_native_handoff` on a portable installation,
+  check `hgs desktop notification-registration status --json`. A fresh profile
+  also needs the separate [Windows notification registration](installation.md#windows-limitations).
+  After the maintained desktop task is installed, use the same staged CLI for
+  `hgs desktop notification-registration install --json` if registration is
+  absent. Preserve foreign or incomplete registrations for review. The running
+  service checks again automatically.
+* If `presence` reports `write_failed`, the service could not publish the
+  activity record. On Windows the writer now replaces `desktop-presence.json`
+  through the original file handle so that readers can keep the state directory
+  pinned. `inputs_unknown` means the sampler lacks reliable idle or lock data.
+  Neither status confirms recent user activity.
+
 ## Caller and ownership
 
 The caller must be outside an agent tree and have either the actual selected

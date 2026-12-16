@@ -30,6 +30,8 @@ pub use unix::*;
 mod windows;
 #[cfg(windows)]
 pub use windows::*;
+#[cfg(windows)]
+pub(crate) mod windows_rename;
 
 /// Start a child of the desktop service (a remote watch, a probe, maintenance).
 /// The service has no console on Windows, so its children start without a
@@ -165,14 +167,20 @@ pub struct SshChild {
 /// while a scanner or reader briefly holds the destination; retry that for a
 /// bounded time. Unix renames at once.
 pub fn persist(
-    mut temporary: tempfile::NamedTempFile,
+    temporary: tempfile::NamedTempFile,
     path: impl AsRef<Path>,
 ) -> Result<File, tempfile::PersistError> {
-    let path = path.as_ref();
+    persist_with(temporary, |file| file.persist(path.as_ref()))
+}
+
+fn persist_with(
+    mut temporary: tempfile::NamedTempFile,
+    mut publish: impl FnMut(tempfile::NamedTempFile) -> Result<File, tempfile::PersistError>,
+) -> Result<File, tempfile::PersistError> {
     let mut delay = std::time::Duration::from_millis(10);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
     loop {
-        match temporary.persist(path) {
+        match publish(temporary) {
             Ok(file) => return Ok(file),
             Err(error)
                 if transient_replace_error(&error.error)

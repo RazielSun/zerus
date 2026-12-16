@@ -555,6 +555,30 @@ export const firstChoiceActions = createFirstChoiceActions(
 );
 const HELPER_UNAVAILABLE = ["activation_helper_unavailable", "activation_helper_update_required", "activation_helper_changed"];
 const COMPONENTS = ["fleet", "presence", "reads", "attention", "approvals"];
+
+// Keep native codes out of the UI. A connected service can still be waiting
+// for one component, even after the requested mode change has completed.
+function componentNotice({ background }: DesktopService): string {
+  const reasons = [];
+  if (!background.fleet?.ready) reasons.push(tr("Zerus is waiting for the list of computers."));
+  if (!background.presence?.ready) {
+    switch (background.presence?.code) {
+      case "inputs_unknown":
+        reasons.push(tr("Zerus cannot determine idle time or whether the screen is locked."));
+        break;
+      case "write_failed":
+        reasons.push(tr("Zerus could not save the activity status of this computer."));
+        break;
+      default:
+        reasons.push(tr("The activity status of this computer is unavailable."));
+    }
+  }
+  if (!background.reads?.ready) reasons.push(tr("Read marks cannot sync yet."));
+  if (!background.attention?.ready) reasons.push(tr("Desktop notifications are not ready."));
+  if (!background.approvals?.ready) reasons.push(tr("Automatic approvals are not ready."));
+  return reasons.join(" ");
+}
+
 export function ownershipNotice(view: NotificationOwnership | undefined): string {
   if (!view) return "";
   if (view.pending) return tr("Background access is unconfirmed. Check the result before making another change.");
@@ -640,7 +664,7 @@ export function serviceStatus(state: DesktopService | undefined) {
   }
   const manualRefresh = state.executable_upgrade?.state === "manual_refresh_required";
   const paused = servicePaused(state);
-  let notice = "", label = tr("Background service");
+  let notice = "", componentHint = "", label = tr("Background service");
   if (manualRefresh) {
     label = tr("Service refresh required");
     notice = tr("The CLI was updated. The Windows background service needs a manual refresh. See Settings > Background service.");
@@ -659,7 +683,8 @@ export function serviceStatus(state: DesktopService | undefined) {
     // explains it and offers Resume; with "settings" its own reason below.
   } else if (state.code || !COMPONENTS.every((name) => state.background[name]?.ready)) {
     label = tr("Background service not ready");
-    notice = tr("Background service is not ready. Some actions are unavailable.");
+    componentHint = componentNotice(state);
+    notice = componentHint || tr("Background service is not ready. Some actions are unavailable.");
   } else if (!state.details_available) {
     label = tr("Service views unavailable");
     notice = tr("Activity, processes and project tasks are unavailable with this background service connection.");
@@ -690,6 +715,6 @@ export function serviceStatus(state: DesktopService | undefined) {
   // here yet (zerus-5wmh.66.8.1.15); Settings shows the current state.
   const settings = paused === "settings" ? pausedSettingsBody(state) : "";
   const reasons = [notice, pending, retained, inputs, manualRefresh ? "" : owner, settings].filter(Boolean);
-  return { label, details: reasons.join("\n") || tr("Background service connected"), healthy: !reasons.length,
+  return { label, ...(componentHint ? { componentHint } : {}), details: reasons.join("\n") || tr("Background service connected"), healthy: !reasons.length,
     retry: !manualRefresh && !!(notice || pending || retained || (owner && !ownership)), review: !!retained, inputsReview: reviewable, ownership, manualRefresh, modeReview };
 }
