@@ -12,7 +12,8 @@ covers implemented paths in the source tree. Public packages can lag behind.
 | Local terminal sessions | tmux | tmux | Optional native host with ConPTY |
 | Remote sessions, Activity, replies, tasks | Shared desktop client | Shared desktop client | Shared desktop client |
 | Send, reply, compact and continue, resume after handoff | Desktop service | Desktop service with live CLI verification | Desktop service with suspended CLI verification |
-| Task delivery after handoff | Desktop service | Desktop service | Direct desktop calls |
+| Queued task messages and notes with attachments | Desktop service | Desktop service | Desktop service with private local storage |
+| Local repository clone and detached agent launch | Desktop service | Desktop service | Desktop service on local drives |
 | Forward a child's question to its parent | Supported | Supported | Supported when routing is enabled |
 | Create a linked worktree through the local service | Git bound to directory descriptors | Separate writes in held directories for supported Git layouts | Drive paths with pinned Git directories |
 | Delete files left after Git removal | Explicit guarded action | Explicit action with protected directory removal | Explicit action on bounded private local trees |
@@ -34,8 +35,14 @@ A selected, authorized [desktop service](desktop-windows-mode.md) can retain
 local sends, answers, compact and continue, and resume and send. The service
 can also route a supported child's ordinary question to its parent when the
 person enables the setting. The Windows installation still defaults to passive.
-Task delivery, repository cloning and launching an agent retain their direct
-desktop paths.
+
+The service also handles [task messages](desktop-task-message.md) submitted
+as queue entries or notes, including large attachments. Immediate sends and
+reopening a task use the direct path on all three platforms. A local
+[clone](desktop-creation-clone.md), worktree and [detached launch](desktop-creation-launch.md)
+each have a separate receipt. A lost reply triggers a lookup of the original
+request. The service never repeats an uncertain step. External terminals and
+remote computers keep their existing routes.
 
 [Worktree creation](desktop-creation-worktree.md) uses local drive paths.
 Network shares stay on the direct path. [Leftover removal](reference.md)

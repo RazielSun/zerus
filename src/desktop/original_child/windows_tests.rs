@@ -71,6 +71,28 @@ fn windows_original_process_holds_custody_and_drains_exact_input() {
             output: b"bounded".to_vec()
         }
     );
+    let input = scratch.path().join("frozen");
+    std::fs::write(&input, b"frozen").unwrap();
+    let input = std::fs::File::open(input).unwrap();
+    for len in [6, 7] {
+        let mut file_spec = spec();
+        file_spec.input = Input::Frozen {
+            stdin: Stdin::File(&input, len),
+            unwritten: "input",
+        };
+        let expected = if len == 6 {
+            Ended::Exited {
+                code: 0,
+                output: b"bounded".to_vec(),
+            }
+        } else {
+            Ended::NotStarted
+        };
+        assert_eq!(
+            run(program, &args, file_spec, &lock, until, setup),
+            expected
+        );
+    }
     // Simulate the original service going away, using an exact test child.
     let mut cmd = Command::new(program);
     setup(&mut cmd).unwrap();

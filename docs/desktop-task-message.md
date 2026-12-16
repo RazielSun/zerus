@@ -19,18 +19,17 @@ The closed `TaskMessage` frontend request and its wire types live in
 `client/core/src/desktop/task_message.rs`. As for the creation kinds, native
 Service mode and the exact configuration authenticate it, both in the
 service and in the GUI's responder before it answers for the request. Generic
-`into_request` refuses it, and it has its own ordering lane. On Linux and macOS the
+`into_request` refuses it, and it has its own ordering lane. On Linux, macOS and Windows the
 service advertises `Desktop task message ABI: desktop-task-message-v1`, and
 the admitted desktop actor executes it (below). The leaf admits only queue and
 note originals and verifies only their queued or note canonical metadata; send,
 reopen and native delivery or consumption stay unavailable.
 
-The Mac service refuses admission when its own executable is unavailable.
-Windows answers
-`task_message_unsupported` and advertises nothing.
+The Mac and Windows services refuse admission when their own executable
+is unavailable.
 
 The task editor sends a new queue or note through the service in
-desktop-service mode on Linux and macOS (see [Client](#client)); everything
+desktop-service mode on Linux, macOS and Windows (see [Client](#client)); everything
 else keeps its direct path. The client keeps the outcome described in
 [Oversize originals](#oversize-originals).
 
@@ -70,7 +69,9 @@ result are its own.
   On macOS the [original child check](desktop-operations.md) binds the
   running service and the actual waiting child by CDHash and audit token
   before releasing the arguments and private input.
-- **Custody.** The child inherits the effect's close-only custody lock, and its
+- **Custody.** Windows pins the service and verifies the suspended child
+  before duplicating its non-inheritable operation lock. Only the original
+  CLI receives the frozen input. On Unix the child inherits the effect's close-only custody lock, and its
   `main` first marks that descriptor close-on-exec
   (`HGS_TASK_MESSAGE_CUSTODY_FD`, then removed). The lock lives exactly as long
   as the child, and nothing it starts inherits it.
@@ -128,7 +129,7 @@ reference, the user-visible outcome stays:
 
 The service prepares a `reference-v1` original from staged copies of its
 attachments (zerus-5wmh.66.4.4.2). It advertises `Desktop task message
-references: desktop-task-message-reference-v1` on Linux and macOS.
+references: desktop-task-message-reference-v1` on Linux, macOS and Windows.
 
 - **Staging.** The service holds two private directories under its own
   desktop state root from startup: `task-message-staging` and
@@ -138,7 +139,13 @@ references: desktop-task-message-reference-v1` on Linux and macOS.
   `task-message-staging/<request_id>/<sha256>`, one directory per request, so
   the same screenshot sent to two tasks stays two independent copies. Staged
   copies are disposable: the draft keeps the original attachments.
-- **Anchored access.** Every service open, create and delete is anchored on a
+- **Windows storage.** Both sides hold the private directory chain on a fixed
+  local drive. Each input must have one link and one unnamed data stream.
+  Reparse points and changes to a reviewed version block removal. The writer
+  flushes the file before admission. Cleanup verifies the object through a
+  handle that prevents replacement and removes its name through that handle.
+  Failure leaves the input charged for review.
+- **Unix storage.** Every service open, create and delete is anchored on a
   held directory, with `O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC` at open. Every object
   must be owner-only: a `0700` directory or a `0600` regular file of this
   user with one link. A replaced directory, another mode or owner, a special
@@ -253,7 +260,7 @@ references: desktop-task-message-reference-v1` on Linux and macOS.
   failed folder sync, a lost worker) is unknown. Nothing is retried. A release
   never changes an execution outcome, a receipt or whether the request may be
   sent again, and a request ID with any input record never reserves or admits
-  again. Windows has no inputs.
+  again.
 - **Records.** `desktop_task_message_inputs` and its budget, added at Store
   schema 27 by merge order, keep one record per input. Status
   (`operation_queue.kinds.task_message.inputs`) reports the charged records
@@ -261,16 +268,15 @@ references: desktop-task-message-reference-v1` on Linux and macOS.
   the open-state index) and `full` (no further input fits: 64 records or
   64 MiB). The review marker is
   `Desktop task message input review: desktop-task-message-input-review-v1`,
-  advertised on Linux and macOS.
+  advertised on Linux, macOS and Windows.
 
 ## Client
 
 `client/src-tauri/src/desktop_service/task_message.rs` sends one original and
 then only reads its result. The task editor is its only caller.
 
-- **Routing.** Only Linux and macOS, only in the selected desktop-service
-  mode, and only a new `queue` or `note` from an explicit Submit go to the
-  service; there is no fallback mixing. `send` and `reopen`, description
+- **Routing.** In desktop-service mode on all three platforms, the service
+  receives new `queue` and `note` originals from an explicit Submit. `send` and `reopen`, description
   edits, the recovery of an unmarked record and everything outside that mode
   keep the direct path. A completed probe of an older service without the
   capability also keeps the direct path.

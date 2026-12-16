@@ -5,7 +5,6 @@ use serde_json::json;
 use zerus_client_core::desktop::task_message::{self as wire, Intent, Phase, Verified};
 use zerus_client_core::tasks_write::{input_digest, message_input, message_intent};
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 const MACHINE: &str = "22222222-2222-4222-8222-222222222222";
 const TASK: &str = "11111111-1111-4111-8111-111111111111";
 
@@ -31,7 +30,7 @@ fn original(configuration: &str, epoch: &str) -> Verified {
     .unwrap()
 }
 /// The exact reply of `verified`'s original `hgs task message` call.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(unix)]
 fn reply(verified: &Verified) -> Vec<u8> {
     serde_json::to_vec(&json!({"task": {"uuid": TASK, "project": "example"},
         "message": {"kind": "message", "request_id": verified.plan.request_id, "session": null,
@@ -39,6 +38,8 @@ fn reply(verified: &Verified) -> Vec<u8> {
     .unwrap()
 }
 fn fixture() -> (tempfile::TempDir, Location, Store, String) {
+    #[cfg(windows)]
+    zerus_windows_private::own_new_files().unwrap();
     let temp = tempfile::tempdir().unwrap();
     let location = Location {
         root: temp.path().canonicalize().unwrap().join("state/desktop"),
@@ -1044,7 +1045,7 @@ os._exit(0)"#;
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod actor {
     use super::super::child::Ended;
     use super::*;
@@ -1101,6 +1102,8 @@ mod actor {
                 >,
             >,
         ) -> Self {
+            #[cfg(windows)]
+            zerus_windows_private::own_new_files().unwrap();
             let temp = tempfile::tempdir().unwrap();
             let root = temp.path().canonicalize().unwrap();
             let config = Config {
@@ -1135,9 +1138,9 @@ mod actor {
                 Some(execute) => runtime.fixture_executor(MACHINE, execute),
                 None => runtime.fixture_machine(MACHINE),
             }
-            // The shared actor logic is tested on every platform; the macOS
+            // The shared actor logic is tested on every platform; the native image
             // fence has its own test.
-            runtime.fixture_mac_fence(false);
+            runtime.fixture_image_fence(false);
             runtime.poll(&mut store, Some(exclusion.clone()));
             Self {
                 _temp: temp,
@@ -1303,6 +1306,7 @@ mod actor {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_descendant_pipe_keeps_custody_charge_and_takeover_until_its_eof() {
         use super::message_child::{accept, RETAINING};
         use crate::desktop::custody::{self, Observation};
@@ -1380,13 +1384,13 @@ mod actor {
     }
 
     #[test]
-    fn the_macos_fence_refuses_before_any_row_lease_or_child() {
+    fn the_image_fence_refuses_before_any_row_lease_or_child() {
         let mut f = Fixture::new(|_, _, _, _, _| panic!("no fenced child"));
-        f.runtime.fixture_mac_fence(true);
+        f.runtime.fixture_image_fence(true);
         let original = f.original();
         let admission = f.admit(&original);
         assert!(!admission.accepted && !admission.durable);
-        assert_eq!(admission.code, runtime::MAC_UNAVAILABLE);
+        assert_eq!(admission.code, runtime::IMAGE_UNAVAILABLE);
         assert!(admission.receipt.is_none());
         assert!(ledger::load(&f.store.db, &original.plan.request_id)
             .unwrap()
@@ -1612,6 +1616,7 @@ mod actor {
 
     // The reference form (zerus-5wmh.66.4.4.2): preparation off the actor,
     // a short admission and the custody input's lifetime.
+    #[cfg(unix)]
     mod reference {
         use super::super::super::{inputs, staging};
         use super::*;
@@ -2148,7 +2153,7 @@ mod actor {
                 MACHINE,
                 Arc::new(|_, _, _, _, _| panic!("restart never runs it")),
             );
-            f.runtime.fixture_mac_fence(false);
+            f.runtime.fixture_image_fence(false);
             f.until("recovered", |f| {
                 f.state(&published) == "orphaned" && f.state(&unpublished) == "released"
             });
@@ -2240,7 +2245,7 @@ mod actor {
                 MACHINE,
                 Arc::new(|_, _, _, _, _| panic!("a restart never runs it")),
             );
-            f.runtime.fixture_mac_fence(false);
+            f.runtime.fixture_image_fence(false);
             for _ in 0..40 {
                 f.runtime.poll(&mut f.store, Some(f.exclusion.clone()));
                 std::thread::sleep(Duration::from_millis(5));
@@ -2260,9 +2265,9 @@ mod actor {
         }
 
         #[test]
-        fn the_macos_fence_refuses_a_reference_before_any_reservation() {
+        fn the_image_fence_refuses_a_reference_before_any_reservation() {
             let mut f = Fixture::new(|_, _, _, _, _| panic!("no fenced child"));
-            f.runtime.fixture_mac_fence(true);
+            f.runtime.fixture_image_fence(true);
             let (original, blobs, _) = f.referenced(&[shot(23, 3000)]);
             f.stage(&original, &blobs);
             let queue = f.send_reference(
@@ -2270,7 +2275,7 @@ mod actor {
                 ui_authority::Validated::fixture(&Fixture::request(&original)),
             );
             let answer = f.answered(&queue);
-            assert_eq!(answer["code"], runtime::MAC_UNAVAILABLE);
+            assert_eq!(answer["code"], runtime::IMAGE_UNAVAILABLE);
             assert!(f.input(&original).is_none());
         }
 
@@ -2750,7 +2755,7 @@ mod actor {
                 f.runtime = runtime::Runtime::new(&f.config, &f.epoch, f.owner.clone()).unwrap();
                 f.runtime
                     .fixture_executor(MACHINE, Arc::new(|_, _, _, _, _| panic!("nothing runs")));
-                f.runtime.fixture_mac_fence(false);
+                f.runtime.fixture_image_fence(false);
                 f.runtime.poll(&mut f.store, Some(f.exclusion.clone()));
                 assert_eq!(
                     f.state(&original),
@@ -2774,7 +2779,7 @@ mod actor {
                 f.runtime = runtime::Runtime::new(&f.config, &f.epoch, f.owner.clone()).unwrap();
                 f.runtime
                     .fixture_executor(MACHINE, Arc::new(|_, _, _, _, _| panic!("nothing runs")));
-                f.runtime.fixture_mac_fence(false);
+                f.runtime.fixture_image_fence(false);
                 let id = original.plan.request_id.clone();
                 let tx = f
                     .store
@@ -3470,38 +3475,18 @@ mod actor {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-mod staging_tests {
-    use super::super::staging::{self, Roots};
+mod reference_original {
     use super::*;
-    use sha2::Digest;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, PathBuf};
-    use std::time::{Duration, Instant};
     use zerus_client_core::attachments::Attachment;
     use zerus_client_core::tasks_write::references;
 
-    fn private_dir(path: &Path) {
-        std::fs::create_dir_all(path).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    fn fresh() -> (tempfile::TempDir, PathBuf, Roots) {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap().join("desktop");
-        private_dir(&root);
-        let roots = Roots::open(&root).unwrap();
-        (temp, root, roots)
-    }
-    fn shot(seed: u8, size: usize) -> Vec<u8> {
-        (0..size).map(|n| (n as u8).wrapping_mul(seed)).collect()
-    }
     /// A verified reference original whose attachments are `files`, its
     /// blobs and its exact stdin.
-    fn original(files: &[Vec<u8>]) -> (Verified, Vec<Vec<u8>>, String) {
+    pub(super) fn original(files: &[Vec<u8>]) -> (Verified, Vec<Vec<u8>>, String) {
         let (verified, blobs, stdin, _) = original_with_record(files);
         (verified, blobs, stdin)
     }
-    fn original_with_record(
+    pub(super) fn original_with_record(
         files: &[Vec<u8>],
     ) -> (Verified, Vec<Vec<u8>>, String, serde_json::Value) {
         let attachments: Vec<Attachment> = files
@@ -3535,6 +3520,34 @@ mod staging_tests {
         let stdin = message_input(&record["intent"]);
         (verified, blobs, stdin, record)
     }
+}
+#[cfg(windows)]
+mod windows;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod staging_tests {
+    use super::super::staging::{self, Roots};
+    use super::*;
+    use sha2::Digest;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    fn private_dir(path: &Path) {
+        std::fs::create_dir_all(path).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    fn fresh() -> (tempfile::TempDir, PathBuf, Roots) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap().join("desktop");
+        private_dir(&root);
+        let roots = Roots::open(&root).unwrap();
+        (temp, root, roots)
+    }
+    fn shot(seed: u8, size: usize) -> Vec<u8> {
+        (0..size).map(|n| (n as u8).wrapping_mul(seed)).collect()
+    }
+    use super::reference_original::{original, original_with_record};
     /// Stages each blob as `<staging>/<request>/<sha256>`, as the client does.
     fn stage(root: &Path, request: &str, blobs: &[Vec<u8>]) -> PathBuf {
         let dir = root.join(staging::STAGING).join(request);

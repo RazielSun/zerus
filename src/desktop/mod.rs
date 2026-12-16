@@ -1281,7 +1281,7 @@ fn serve(
                                     }
                                     // The reference form prepares off the actor and
                                     // answers later on this same connection.
-                                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                                    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                                     Ok(request)
                                         if request.operation() == "task_message"
                                             && request
@@ -1300,7 +1300,7 @@ fn serve(
                                     }
                                     // A reviewed input release answers once its
                                     // worker joined, on this same connection.
-                                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                                    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                                     Ok(request)
                                         if request.operation() == "task_message_input_release" =>
                                     {
@@ -1571,7 +1571,7 @@ fn serve(
                         {
                             // Read-only: one bounded page, observed off the
                             // actor, answered on this same connection.
-                            #[cfg(any(target_os = "linux", target_os = "macos"))]
+                            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                             match &mut background {
                                 Some(runtime) => {
                                     runtime.task_message_inputs(
@@ -1588,7 +1588,7 @@ fn serve(
                                     json!({"read_only":true,"code":"task_message_inputs_unavailable"})
                                 }
                             }
-                            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                            #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
                             {
                                 json!({"read_only":true,"code":"task_message_inputs_unavailable"})
                             }

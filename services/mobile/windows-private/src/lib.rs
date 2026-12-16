@@ -1,6 +1,7 @@
 //! Small Windows boundary. Callers remain safe Rust. Existing unsafe entries
 //! are refused; ACLs are applied at creation, never repaired after opening.
 #![cfg(windows)]
+pub mod slots;
 mod connector_process;
 mod process_identity;
 pub use connector_process::{spawn_connector, ConnectorChild};
@@ -262,7 +263,9 @@ pub fn directory(path: &Path, create: bool) -> io::Result<DirectoryGuard> {
             return Err(refused());
         }
         current.push(part);
-        if !current.has_root() {
+        // A verbatim drive prefix (\\?\C:) already reports a root but cannot
+        // be opened as a directory until RootDir completes the volume path.
+        if matches!(part, Component::Prefix(_)) {
             continue;
         }
         let open = || {

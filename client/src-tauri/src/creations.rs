@@ -1820,9 +1820,8 @@ pub fn start(app: &AppHandle, dir: &Path, replay: bool, allowed: bool) -> Creati
                 },
             ) as ServiceClone
         });
-    // Launches go to the service on Linux and macOS in desktop-service mode.
     let launch_app = app.clone();
-    let service_launch = (cfg!(unix) && crate::desktop_service::mode()).then(|| {
+    let service_launch = crate::desktop_service::mode().then(|| {
         Arc::new(
             move |id: &str, operation: &Value, fresh: bool, shutdown: &AtomicBool| {
                 crate::desktop_service::creation_launch::call(
@@ -1838,7 +1837,7 @@ pub fn start(app: &AppHandle, dir: &Path, replay: bool, allowed: bool) -> Creati
         ) as ServiceLaunch
     });
     let lookup_app = app.clone();
-    let service_launch_lookup = (cfg!(unix) && crate::desktop_service::mode()).then(|| {
+    let service_launch_lookup = crate::desktop_service::mode().then(|| {
         Arc::new(move |id: &str, operation: &Value, shutdown: &AtomicBool| {
             crate::desktop_service::creation_launch::lookup(
                 lookup_app

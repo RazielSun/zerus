@@ -743,7 +743,7 @@ impl Validated {
     }
     /// Only the clone actor calls this after BEGIN IMMEDIATE. Cached native
     /// Service mode was bound to this exact original request during admission.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn creation_clone(self) -> Result<zerus_client_core::desktop::creation_clone::Intent> {
         self.check()?;
         let Request::CreationClone { intent } = self.0 else {
@@ -753,7 +753,7 @@ impl Validated {
     }
     /// Only the launch actor calls this after BEGIN IMMEDIATE. Cached native
     /// Service mode was bound to this exact original request during admission.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn creation_launch(self) -> Result<zerus_client_core::desktop::creation_launch::Intent> {
         self.check()?;
         let Request::CreationLaunch { intent } = self.0 else {
@@ -906,7 +906,7 @@ impl Validated {
     /// Only the task message actor calls this after BEGIN IMMEDIATE. Cached
     /// native Service mode was bound to this exact original request during
     /// admission.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn task_message(self) -> Result<zerus_client_core::desktop::task_message::Intent> {
         self.check()?;
         let Request::TaskMessage { intent } = self.0 else {
@@ -917,7 +917,7 @@ impl Validated {
     /// A read of the original before the actor's preparation. It grants
     /// nothing: admission still consumes this permit through `task_message`
     /// after BEGIN IMMEDIATE, and an expired permit refuses there.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn task_message_preview(
         &self,
     ) -> Result<&zerus_client_core::desktop::task_message::Intent> {
@@ -929,7 +929,7 @@ impl Validated {
     }
     /// Only the task message runtime calls this, after BEGIN IMMEDIATE, for
     /// one exact claim of a reviewed custody input.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn task_message_input_release(
         self,
     ) -> Result<zerus_client_core::desktop::task_message::review::Release> {
@@ -941,7 +941,7 @@ impl Validated {
     }
     /// A read of the reviewed release before its claim. It grants nothing:
     /// the claim still consumes this permit after BEGIN IMMEDIATE.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn task_message_input_release_preview(
         &self,
     ) -> Result<&zerus_client_core::desktop::task_message::review::Release> {

@@ -455,3 +455,36 @@ pub(super) fn observe_test_release(
 
 #[cfg(all(test, unix))]
 mod tests;
+
+/// Give a real child its own copy so actor tests observe kernel release after
+/// the executor has returned, even when the GUI has already disconnected.
+#[cfg(all(test, windows))]
+pub(super) fn test_holder(lock: &InheritedLock, release: &std::path::Path) -> std::process::Child {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "desktop::custody::wait_for_release", "--ignored"])
+        .env("ZERUS_TEST_CUSTODY_RELEASE", release)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    if let Err(error) = lock.duplicate_into(&child) {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("test custody transfer failed: {error}");
+    }
+    child
+}
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "isolated test holder only"]
+fn wait_for_release() {
+    use std::time::{Duration, Instant};
+    let release = std::path::PathBuf::from(std::env::var_os("ZERUS_TEST_CUSTODY_RELEASE").unwrap());
+    let until = Instant::now() + Duration::from_secs(15);
+    while !release.exists() {
+        assert!(Instant::now() < until, "test holder was never released");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

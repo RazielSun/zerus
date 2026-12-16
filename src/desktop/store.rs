@@ -340,13 +340,13 @@ pub struct Store {
     catalog_collection_error: bool,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     custody: super::custody::Recovery,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     creation_custody: super::creation_clone::Recovery,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     worktree_custody: super::creation_worktree::Recovery,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     launch_custody: super::creation_launch::Recovery,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     message_custody: super::task_message::Recovery,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     send_custody: super::deferred_send::Recovery,
@@ -797,13 +797,13 @@ impl Store {
             catalog_collection_error: false,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             custody: super::custody::Recovery::default(),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             creation_custody: super::creation_clone::Recovery::default(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             worktree_custody: super::creation_worktree::Recovery::default(),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             launch_custody: super::creation_launch::Recovery::default(),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             message_custody: super::task_message::Recovery::default(),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             send_custody: super::deferred_send::Recovery::default(),
@@ -981,7 +981,7 @@ impl Store {
         if self.custody.tick(location, &mut self.db).is_err() {
             self.operation_recovery_error = true;
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if self.creation_custody.tick(location, &mut self.db).is_err() {
             self.creation_recovery_error = true;
         }
@@ -989,11 +989,11 @@ impl Store {
         if self.worktree_custody.tick(location, &mut self.db).is_err() {
             self.creation_recovery_error = true;
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if self.launch_custody.tick(location, &mut self.db).is_err() {
             self.creation_recovery_error = true;
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if self.message_custody.tick(location, &mut self.db).is_err() {
             self.creation_recovery_error = true;
         }

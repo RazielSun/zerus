@@ -55,8 +55,6 @@ pub(crate) mod creation_launch;
 pub(crate) mod creation_worktree;
 pub(crate) mod team_person;
 pub(crate) mod team_person_actions;
-// Its one caller, the task editor's Service-mode routing, lands together with
-// attachments by reference (zerus-5wmh.66.4.4.2); until then it is unused.
 /// A question card's answer handed to the service (zerus-5wmh.66.4.7,
 /// slice 3).
 pub(crate) mod deferred_answer;
@@ -65,9 +63,7 @@ pub(crate) mod deferred_send;
 /// The composer's "Resume and send" handed to the service
 /// (zerus-5wmh.66.4.9, slice 3).
 pub(crate) mod session_resume;
-#[allow(dead_code)]
 pub(crate) mod task_message;
-// Linux and macOS advertise the review; elsewhere its probe refuses.
 pub(crate) mod task_message_inputs;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod task_start_reconcile;

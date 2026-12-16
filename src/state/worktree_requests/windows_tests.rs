@@ -45,6 +45,8 @@ fn windows_service_creation_owns_the_checkout_and_fences_replay() {
         .env("HGS_STATE_DIR", path.join("state"))
         .env("HGS_CONFIG_DIR", path.join("config"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_ALLOW_PROTOCOL", "file")
+        .env("GIT_CONFIG_GLOBAL", path.join(".gitconfig"))
         .env("GIT_TERMINAL_PROMPT", "0")
         .output()
         .unwrap();
@@ -94,7 +96,48 @@ fn owned_probe() {
         .open(work.join("custody"))
         .unwrap();
     let custody = zerus_client_core::run::custody::InheritedLock::from_exclusive(lock);
+    // Git uses only the isolated repository even though the request must
+    // have a supported remote URL. Every other protocol is disabled.
+    let url = "https://example.invalid/fixture.git";
+    git(&[
+        "config",
+        "--global",
+        &format!(
+            "url.{}.insteadOf",
+            repository.display().to_string().replace('\\', "/")
+        ),
+        url,
+    ]);
     let steps = RefCell::new(Vec::new());
+    let clone_control = super::super::repositories::Control {
+        before: &|step| {
+            steps.borrow_mut().push(step.ordinal());
+            Ok(())
+        },
+        custody: &custody,
+        cancelled: &std::sync::atomic::AtomicBool::new(false),
+    };
+    let id = uuid::Uuid::new_v4().to_string();
+    let clone = || {
+        super::super::repositories::clone_owned(
+            &root(),
+            &id,
+            url,
+            work.to_str().unwrap(),
+            "clone folder",
+            &clone_control,
+        )
+        .unwrap()
+    };
+    let receipt = clone();
+    assert_eq!(receipt["status"], "cloned", "{receipt}");
+    assert_eq!(
+        std::fs::read(work.join("clone folder/tracked")).unwrap(),
+        b"contents"
+    );
+    assert_eq!(steps.take(), [0, 1, 2, 3]);
+    assert_eq!(clone(), receipt);
+    assert_eq!(steps.take(), [0]);
     let control = super::super::worktrees::Control {
         before: &|step| {
             steps.borrow_mut().push(step.ordinal());

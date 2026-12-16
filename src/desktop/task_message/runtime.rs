@@ -6,7 +6,7 @@ use super::{consent::Consent, ledger, staging};
 
 mod reference;
 mod review;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) use review::LISTING_SPAWN_FAILS;
 
 /// The one removal slot: a custody-input removal or restart recovery, or one
@@ -47,7 +47,7 @@ use zerus_desktop_ledger::operations::{
 };
 
 /// The service could not select its own native image.
-pub(super) const MAC_UNAVAILABLE: &str = "task_message_native_image_unavailable";
+pub(super) const IMAGE_UNAVAILABLE: &str = "task_message_native_image_unavailable";
 
 /// The checked steps of a task message: the original child only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,8 +118,8 @@ pub(in crate::desktop) struct Runtime {
     stopping: bool,
     failed: bool,
     charges: Option<u64>,
-    /// Fail closed when the Mac service image is unavailable.
-    mac_fence: bool,
+    /// Require a pinned service image on macOS and Windows.
+    image_unavailable: bool,
     /// Native identity of the running service, checked again for each child.
     image: Option<Arc<Pin>>,
     /// The held staging and custody-input directories; without them the
@@ -160,7 +160,7 @@ impl Runtime {
             stopping: false,
             failed: false,
             charges: None,
-            mac_fence: cfg!(target_os = "macos") && image.is_none(),
+            image_unavailable: cfg!(any(target_os = "macos", windows)) && image.is_none(),
             image,
             roots: staging::Roots::open(&location_root).ok().map(Arc::new),
             admitting: None,
@@ -237,14 +237,14 @@ impl Runtime {
         exclusion: Option<Arc<HandoffLock>>,
     ) -> Value {
         let id = authority.id().to_owned();
-        if self.mac_fence {
+        if self.image_unavailable {
             return json!(wire::Admission {
                 abi: wire::ABI.into(),
                 request_id: id,
                 scope: self.scope.clone(),
                 accepted: false,
                 durable: false,
-                code: MAC_UNAVAILABLE.into(),
+                code: IMAGE_UNAVAILABLE.into(),
                 receipt: None
             });
         }
@@ -708,11 +708,11 @@ impl Runtime {
         self.machine = Some(Machine::fixture(machine));
         self.executor = Some(executor);
     }
-    /// Sets the macOS fence, so the actor's shared logic is tested everywhere
+    /// Sets the native image fence, so the actor's shared logic is tested everywhere
     /// and the fence itself on every platform.
     #[cfg(test)]
-    pub(super) fn fixture_mac_fence(&mut self, on: bool) {
-        self.mac_fence = on;
+    pub(super) fn fixture_image_fence(&mut self, on: bool) {
+        self.image_unavailable = on;
     }
     /// Pins `path` as this runtime's own image, so the original path runs a
     /// real child without an executor.

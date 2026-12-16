@@ -643,11 +643,6 @@ fn unix_only_usage(line: &str) -> bool {
         return true;
     }
     if [
-        zerus_client_core::desktop::creation_clone::HELP_MARKER,
-        zerus_client_core::desktop::creation_launch::HELP_MARKER,
-        zerus_client_core::desktop::task_message::HELP_MARKER,
-        zerus_client_core::desktop::task_message::REFERENCE_HELP_MARKER,
-        zerus_client_core::desktop::task_message::review::HELP_MARKER,
         zerus_client_core::desktop::team_person::HELP_MARKER,
         zerus_client_core::desktop::team_person_actions::HELP_MARKER,
         zerus_client_core::desktop::team_person_actions::PLACEMENT_MARKER,
@@ -708,6 +703,11 @@ fn advertised(usage: Cow<'static, str>, platform: &str) -> Cow<'static, str> {
         return usage;
     }
     let local_actions = [
+        zerus_client_core::desktop::creation_clone::HELP_MARKER,
+        zerus_client_core::desktop::creation_launch::HELP_MARKER,
+        zerus_client_core::desktop::task_message::HELP_MARKER,
+        zerus_client_core::desktop::task_message::REFERENCE_HELP_MARKER,
+        zerus_client_core::desktop::task_message::review::HELP_MARKER,
         zerus_client_core::desktop::creation_worktree::HELP_MARKER,
         zerus_client_core::desktop::creation_worktree::CONTROL_HELP_MARKER,
         zerus_client_core::desktop::deferred_send::HELP_MARKER,
@@ -718,17 +718,11 @@ fn advertised(usage: Cow<'static, str>, platform: &str) -> Cow<'static, str> {
         zerus_client_core::desktop::session_resume::HELP_MARKER,
         zerus_client_core::desktop::session_resume::OBSERVE_MARKER,
     ];
-    let originals = [
-        zerus_client_core::desktop::task_message::HELP_MARKER,
-        zerus_client_core::desktop::task_message::REFERENCE_HELP_MARKER,
-        zerus_client_core::desktop::task_message::review::HELP_MARKER,
-    ];
     usage
         .lines()
         .filter(|line| {
             let marker = line.trim();
             (platform == "windows" || !local_actions.contains(&marker))
-                && !originals.contains(&marker)
                 && marker != "desktop-claude-outbox-status-v1"
         })
         .map(|line| format!("{line}\n"))
@@ -5627,7 +5621,7 @@ mod tests {
         let observe_marker = zerus_client_core::desktop::session_resume::OBSERVE_MARKER;
         assert!(USAGE.lines().any(|line| line.trim() == observe_marker));
         // Windows has no `hgs paste`, `hgs clip` or `hgs notify`, no Ctrl+V
-        // that pulls a peer's image, and no POSIX creation-clone executor.
+        // that pulls a peer's image.
         // Its dry runs print the host's requests; every other line stays as is.
         let neutral = usage_text(false);
         assert!(!neutral.contains("tmux"), "{neutral}");
@@ -5637,7 +5631,7 @@ mod tests {
             assert!(USAGE.lines().any(|line| line.trim() == marker));
             assert!(!neutral.lines().any(|line| line.trim() == marker));
         }
-        assert!(!neutral.lines().any(|line| line.trim() == clone_marker));
+        assert!(neutral.lines().any(|line| line.trim() == clone_marker));
         assert!(neutral.lines().any(|line| line.trim() == worktree_marker));
         assert!(!neutral.lines().any(|line| line.trim() == task_marker));
         assert!(neutral.lines().any(|line| line.trim() == send_marker));
@@ -5659,26 +5653,6 @@ mod tests {
                 )
                 .replace(
                     "       hgs notify [--bell] <session> [text]   event for the tray (no tray = no-op)\n",
-                    ""
-                )
-                .replace(
-                    "       Desktop creation clone ABI: desktop-creation-clone-v1\n",
-                    ""
-                )
-                .replace(
-                    "       Desktop creation launch ABI: desktop-creation-launch-v1\n",
-                    ""
-                )
-                .replace(
-                    "       Desktop task message ABI: desktop-task-message-v1\n",
-                    ""
-                )
-                .replace(
-                    "       Desktop task message references: desktop-task-message-reference-v1\n",
-                    ""
-                )
-                .replace(
-                    "       Desktop task message input review: desktop-task-message-input-review-v1\n",
                     ""
                 )
                 .replace(
@@ -5756,11 +5730,10 @@ mod tests {
                 assert!(usage.lines().any(|line| line.trim() == original), "{original}");
             }
         }
-        for original in [message, references, review] {
+        for original in [message, references, review, clone, zerus_client_core::desktop::creation_launch::HELP_MARKER] {
             assert!(mac.lines().any(|line| line.trim() == original));
-            assert!(!windows.lines().any(|line| line.trim() == original));
+            assert!(windows.lines().any(|line| line.trim() == original));
         }
-        assert!(mac.lines().any(|line| line.trim() == clone), "clone stays POSIX");
         assert_eq!(mac, USAGE);
         assert!(help_text().lines().any(|line| line.trim() == marker));
         assert_eq!(
