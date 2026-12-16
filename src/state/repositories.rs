@@ -25,7 +25,6 @@ pub(crate) enum Step {
     Verify,
 }
 impl Step {
-    #[cfg(unix)]
     pub(crate) fn ordinal(self) -> usize {
         match self {
             Self::Reserve => 0,
@@ -40,9 +39,7 @@ impl Step {
 /// This is not constructed from CLI arguments or imported recovery records.
 pub(crate) struct Control<'a> {
     pub before: &'a dyn Fn(Step) -> Result<()>,
-    #[cfg(unix)]
     pub cancelled: &'a std::sync::atomic::AtomicBool,
-    #[cfg(unix)]
     pub custody: &'a std::sync::Arc<zerus_client_core::run::custody::InheritedLock>,
 }
 #[cfg(test)]
@@ -252,8 +249,13 @@ fn git(
     let result = worker::run(directory, &[], Bind::default(), args, seconds, control);
     #[cfg(windows)]
     let result = {
-        let _ = control; // The first admitted service clone leaf is POSIX-only.
-        run_git(Some(directory), &[], Bind::default(), args, seconds, &|| false, None)
+        let cancelled = || control.is_some_and(|guard| {
+            guard.cancelled.load(std::sync::atomic::Ordering::Acquire)
+        });
+        run_git(
+            Some(directory), &[], Bind::default(), args, seconds, &cancelled,
+            control.map(|guard| guard.custody.as_ref()),
+        )
     };
     directory.verify()?;
     result
@@ -452,7 +454,6 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     Ok(0)
 }
 
-#[cfg(unix)]
 pub(crate) fn clone_owned(
     state: &Path,
     id: &str,
@@ -617,28 +618,30 @@ fn execute(args: &[String], state: &Path, control: Option<&Control<'_>>) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
     use std::fs;
 
-    #[cfg(unix)]
     fn owned_fixture() -> (
         PathBuf,
         std::sync::Arc<zerus_client_core::run::custody::InheritedLock>,
     ) {
+        #[cfg(windows)]
+        zerus_windows_private::own_new_files().unwrap();
         let folder = std::env::temp_dir().join(format!("hgs-owned-clone-{}", uuid::Uuid::new_v4()));
         private_dir(&folder).unwrap();
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
+        let mut options = fs::OpenOptions::new();
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+        let file = options.read(true).write(true).create_new(true)
             .open(folder.join("custody.lock"))
             .unwrap();
+        #[cfg(windows)]
+        let custody = zerus_client_core::run::custody::InheritedLock::from_exclusive(file);
+        #[cfg(unix)]
         let custody = zerus_client_core::run::custody::InheritedLock::try_lock(file).unwrap();
         (folder, custody)
     }
 
     #[test]
-    #[cfg(unix)]
     fn actor_refusal_precedes_clone_receipt_or_directory_creation() {
         let (folder, custody) = owned_fixture();
         let state = folder.join("selected-state");
@@ -670,7 +673,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn clone_step_refusal_records_only_the_original_selected_receipt() {
         let (folder, custody) = owned_fixture();
         let state = folder.join("selected-state");

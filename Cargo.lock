@@ -3746,6 +3746,7 @@ dependencies = [
  "zerus-file-lock",
  "zerus-team-plan",
  "zerus-watch-protocol",
+ "zerus-windows-private",
 ]
 
 [[package]]

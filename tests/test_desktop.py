@@ -275,8 +275,9 @@ finally:
         status = self.cli('desktop', 'status', '--json')
         scope = dict(configuration=status['configuration'], service_epoch=status['epoch'])
         creation, clone = str(uuid.uuid4()), str(uuid.uuid4())
+        parent = 'C:/srv' if os.name == 'nt' else '/srv'
         original = dict(id=creation, creation_schema=1, created=1, revision=4, cmd='codex', tag='example',
-                        host='', state='cloning', repository=True, parent='/srv', target='/srv/repo',
+                        host='', state='cloning', repository=True, parent=parent, target=parent + '/repo',
                         repository_name='repo', url='https://example.invalid/repo.git', clone_id=clone,
                         expected_machine='22222222-2222-4222-8222-222222222222')
         intent = dict(scope=scope, creation_id=creation, clone_request_id=clone, revision=4,
@@ -298,6 +299,9 @@ finally:
             self.assertEqual(db.execute('SELECT count(*) FROM desktop_creation_clones').fetchone()[0], 0)
             self.assertEqual(db.execute('SELECT rows,bytes,active FROM desktop_creation_clone_budget').fetchone(), (0, 0, 0))
         self.assertEqual(status['operation_queue']['kinds']['creation_clone']['undrained'], 0)
+        if sys.platform.startswith(('linux', 'darwin', 'win32')):
+            usage = subprocess.check_output([str(HGS), '--help'], env=self.env, text=True, timeout=10)
+            self.assertIn('Desktop creation clone ABI: desktop-creation-clone-v1', usage)
 
     def test_creation_worktree_is_a_closed_native_intent_with_scoped_read_only_lookup(self):
         self.serve()
@@ -428,7 +432,7 @@ finally:
         self.assertEqual(status['operation_queue']['kinds']['task_message']['inputs'],
                          dict(charged=0, bytes=0, review=0, full=False))
         help_text = subprocess.run([str(HGS), '--help'], env=self.env, capture_output=True, text=True).stdout
-        if sys.platform.startswith('linux') or sys.platform == 'darwin':
+        if sys.platform.startswith(('linux', 'darwin', 'win32')):
             self.assertIn('Desktop task message ABI: desktop-task-message-v1', help_text)
             self.assertIn('Desktop task message references: desktop-task-message-reference-v1', help_text)
             self.assertIn('Desktop task message input review: desktop-task-message-input-review-v1', help_text)
@@ -439,11 +443,12 @@ finally:
         # Only an existing private directory, which the actor creates when it
         # starts, is ever named.
         held = self.desktop / 'task-message-staging'
-        if (sys.platform.startswith('linux') or sys.platform == 'darwin') and held.is_dir():
+        if sys.platform.startswith(('linux', 'darwin', 'win32')) and held.is_dir():
             self.assertEqual(staging['scope'], scope)
             self.assertTrue(staging['read_only'])
-            self.assertEqual(Path(staging['staging']), held)
-            self.assertEqual(held.stat().st_mode & 0o777, 0o700)
+            self.assertTrue(held.samefile(staging['staging']))
+            if os.name == 'posix':
+                self.assertEqual(held.stat().st_mode & 0o777, 0o700)
         else:
             self.assertEqual(staging['code'], 'task_message_staging_unavailable')
         moved = dict(scope, service_epoch=str(uuid.uuid4()))
@@ -653,8 +658,9 @@ finally:
         status = self.cli('desktop', 'status', '--json')
         scope = dict(configuration=status['configuration'], service_epoch=status['epoch'])
         creation = str(uuid.uuid4())
+        parent = 'C:/srv' if os.name == 'nt' else '/srv'
         original = dict(id=creation, creation_schema=1, created=1, revision=6, cmd='codex', tag='example',
-                        host='', state='launching', auto=False, target='/srv/repo', launch_id=creation,
+                        host='', state='launching', auto=False, target=parent + '/repo', launch_id=creation,
                         launch_dispatched=True, expected_machine='22222222-2222-4222-8222-222222222222')
         intent = dict(scope=scope, creation_id=creation, launch_id=creation, revision=6,
                       original=json.dumps(original, separators=(',', ':')))
@@ -678,7 +684,7 @@ finally:
         status = self.cli('desktop', 'status', '--json')
         self.assertEqual(status['operation_queue']['kinds']['creation_launch']['undrained'], 0)
         help_text = subprocess.run([str(HGS), '--help'], env=self.env, capture_output=True, text=True).stdout
-        if sys.platform.startswith('linux') or sys.platform == 'darwin':
+        if sys.platform.startswith(('linux', 'darwin', 'win32')):
             self.assertIn('Desktop creation launch ABI: desktop-creation-launch-v1', help_text)
         else:
             self.assertNotIn('desktop-creation-launch', help_text)

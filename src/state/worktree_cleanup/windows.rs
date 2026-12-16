@@ -29,50 +29,7 @@ struct Tree {
     bytes: u64,
 }
 
-// Only a single, unnamed data stream is covered by the byte count.
-// A larger reply or any other stream requires manual review.
-fn check_streams(file: &File, directory: bool) -> io::Result<()> {
-    let mut buf = [0u64; 64];
-    // SAFETY: aligned, writable buffer, live handle. All indices below are
-    // fixed and bounded by the buffer independently of the reported length.
-    if unsafe {
-        GetFileInformationByHandleEx(
-            file.as_raw_handle(),
-            FileStreamInfo,
-            buf.as_mut_ptr().cast(),
-            mem::size_of_val(&buf) as u32,
-        )
-    } == 0
-    {
-        let error = io::Error::last_os_error();
-        if directory
-            && error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_HANDLE_EOF as i32)
-        {
-            return Ok(());
-        }
-        return Err(error);
-    }
-    // A directory has no unnamed stream. A successful stream query means
-    // someone attached data to the directory itself.
-    if directory {
-        return Err(refused());
-    }
-    // SAFETY: the aligned buffer contains the fixed header and enough
-    // trailing storage for the seven UTF-16 units of the default name.
-    let stream = unsafe { &*buf.as_ptr().cast::<FILE_STREAM_INFO>() };
-    let default = [58u16, 58, 36, 68, 65, 84, 65]; // ::$DATA
-    let name = unsafe {
-        buf.as_ptr()
-            .cast::<u8>()
-            .add(mem::offset_of!(FILE_STREAM_INFO, StreamName))
-            .cast::<[u16; 7]>()
-            .read_unaligned()
-    };
-    if stream.NextEntryOffset != 0 || stream.StreamNameLength != 14 || name != default {
-        return Err(refused());
-    }
-    Ok(())
-}
+use zerus_windows_private::slots::check_streams;
 
 fn inspect(root: &Path, deadline: Instant, limit: usize) -> io::Result<Tree> {
     let limit = limit.min(MAX_HANDLES);

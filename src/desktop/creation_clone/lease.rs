@@ -14,9 +14,7 @@ use std::sync::{
     Arc,
 };
 use zerus_client_core::desktop::creation_clone::Scope;
-#[cfg(unix)]
 use zerus_client_core::desktop::creation_clone::Verified;
-#[cfg(unix)]
 use zerus_desktop_ledger::operations::Ticket;
 use zerus_watch_protocol::Body;
 
@@ -27,7 +25,7 @@ pub(in crate::desktop) struct Machine {
     pub id: String,
 }
 impl Machine {
-    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    #[cfg(test)]
     pub(in crate::desktop) fn fixture(id: &str) -> Self {
         Self {
             generation: 1,
@@ -185,13 +183,11 @@ impl Drop for Lease {
 /// Minted only after opaque native admission commits in this running actor.
 /// Restart/import has no live value to borrow and cannot reconstruct one from
 /// serialized plans or consent hashes. GUI liveness is not checked afterwards.
-#[cfg(unix)]
 pub(super) struct Consent {
     pub original: Verified,
     pub lease: Arc<Lease>,
     pub cancel: AtomicBool,
 }
-#[cfg(unix)]
 impl Consent {
     pub fn admitted(original: Verified, lease: Arc<Lease>) -> Result<Arc<Self>> {
         ensure!(

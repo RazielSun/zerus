@@ -85,7 +85,7 @@ fn main() {
     // own lifetime only: marked close-on-exec before anything else starts;
     // after the pure raw-input capture, which reads the unmodified
     // environment and starts nothing.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     if let Err(error) = desktop::creation_launch::adopt_custody() {
         eprintln!("hgs: {error}");
         std::process::exit(2);
@@ -96,7 +96,7 @@ fn main() {
         std::process::exit(2);
     }
     // The same for a task message child, with its own descriptor.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     if let Err(error) = desktop::task_message::adopt_custody() {
         eprintln!("hgs: {error}");
         std::process::exit(2);

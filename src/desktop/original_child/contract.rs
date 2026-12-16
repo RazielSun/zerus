@@ -4,25 +4,21 @@ use std::sync::Arc;
 /// through its kept handle.
 pub(in crate::desktop) enum Stdin<'a> {
     Bytes(&'a [u8]),
-    #[cfg(unix)]
     File(&'a std::fs::File, u64),
     #[cfg(target_os = "macos")]
     Framed(Vec<u8>, Box<Stdin<'a>>),
 }
 impl Stdin<'_> {
-    #[cfg(unix)]
     pub(super) fn len(&self) -> usize {
         match self {
             #[cfg(target_os = "macos")]
             Self::Framed(header, body) => header.len() + body.len(),
             Self::Bytes(bytes) => bytes.len(),
-            #[cfg(unix)]
             Self::File(_, bytes) => *bytes as usize,
         }
     }
     /// The bytes from `at` on that the next write offers; a file is read at
     /// that offset, never from a shared position.
-    #[cfg(unix)]
     pub(super) fn from<'b>(&'b self, at: usize, buffer: &'b mut [u8]) -> std::io::Result<&'b [u8]> {
         match self {
             #[cfg(target_os = "macos")]
@@ -34,10 +30,15 @@ impl Stdin<'_> {
                 }
             }
             Self::Bytes(bytes) => Ok(&bytes[at..]),
-            #[cfg(unix)]
             Self::File(file, bytes) => {
+                #[cfg(unix)]
                 use std::os::unix::fs::FileExt;
+                #[cfg(windows)]
+                use std::os::windows::fs::FileExt;
                 let left = (*bytes as usize).saturating_sub(at).min(buffer.len());
+                #[cfg(windows)]
+                let read = file.seek_read(&mut buffer[..left], at as u64)?;
+                #[cfg(unix)]
                 let read = file.read_at(&mut buffer[..left], at as u64)?;
                 if read == 0 && left > 0 {
                     return Err(std::io::ErrorKind::UnexpectedEof.into());
@@ -46,23 +47,14 @@ impl Stdin<'_> {
             }
         }
     }
-    /// A Windows pipe worker outlives the stack frame on timeout.
-    #[cfg(windows)]
+    /// The bounded frozen input for the Windows pipe worker, which can
+    /// outlive the stack frame on timeout, or for a test executor.
+    #[cfg(any(windows, test))]
     pub(in crate::desktop) fn to_vec(&self) -> std::io::Result<Vec<u8>> {
-        let Self::Bytes(bytes) = self;
-        Ok(bytes.to_vec())
-    }
-
-    /// All of it, for a test executor.
-    #[cfg(all(test, unix))]
-    pub(in crate::desktop) fn to_vec(&self) -> std::io::Result<Vec<u8>> {
-        let mut buffer = vec![0; self.len()];
-        let mut at = 0;
-        while at < self.len() {
-            let mut chunk = vec![0; 64 << 10];
-            let next = self.from(at, &mut chunk)?.to_vec();
-            buffer[at..at + next.len()].copy_from_slice(&next);
-            at += next.len();
+        let mut buffer = Vec::with_capacity(self.len());
+        let mut chunk = vec![0; self.len().min(64 << 10)];
+        while buffer.len() < self.len() {
+            buffer.extend_from_slice(self.from(buffer.len(), &mut chunk)?);
         }
         Ok(buffer)
     }

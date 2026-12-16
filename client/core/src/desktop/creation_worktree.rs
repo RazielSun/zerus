@@ -1,6 +1,7 @@
 //! Exact input for the service-owned creation worktree effect. These closed
 //! values carry no current writer, frontend, profile, exclusion or execution
 //! authority. Clone and task-start records stay separate.
+use super::local_creation_path as local_path;
 use crate::{
     creation,
     paths::{self, Style},
@@ -53,18 +54,6 @@ pub struct Plan {
     pub common_dir: String,
     pub branch: String,
     pub destination: String,
-}
-fn local_path(path: &str) -> bool {
-    #[cfg(windows)]
-    let local = paths::absolute(path, Style::Windows)
-        && path.as_bytes().get(1) == Some(&b':')
-        && !path[2..].contains(':')
-        && !path[2..]
-            .split(['/', '\\'])
-            .any(|s| s.ends_with(['.', ' ']));
-    #[cfg(not(windows))]
-    let local = paths::absolute(path, Style::Posix) && !paths::windows_shaped(path);
-    local && path.len() <= PATH_BYTES && !path.chars().any(char::is_control)
 }
 fn branch(name: &str) -> bool {
     !name.is_empty()
@@ -590,7 +579,7 @@ impl Receipt {
             (Phase::Created, Ok(created))
                 if created["path"]
                     .as_str()
-                    .is_some_and(|path| paths::same(path, &plan.destination, Style::Posix)) =>
+                    .is_some_and(|path| paths::same(path, &plan.destination, paths::build())) =>
             {
                 Some(Ok(created))
             }
