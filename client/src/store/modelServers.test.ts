@@ -43,6 +43,18 @@ function fixture(over: Partial<Port> = {}) {
 }
 
 describe("model servers", () => {
+  it("shares the rail read with Settings and keeps unchanged server identities", async () => {
+    const { store, calls } = fixture();
+    const rail = store.refreshList();
+    expect(store.refreshList()).toBe(rail);
+    await rail;
+    expect(calls).toEqual(["list"]);
+    const first = store.server("a");
+    await store.refreshList();
+    expect(first).toBeDefined();
+    expect(store.server("a")).toBe(first);
+  });
+
   it("reads at most two servers at a time, only while the tab shows, and every minute", async () => {
     const { store, calls, pending, timers } = fixture();
     await store.refreshList();
