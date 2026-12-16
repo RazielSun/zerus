@@ -66,6 +66,15 @@ pub(crate) fn private_probe_with(child: &str, seconds: u32, processes: u32) {
     }
     let bin = root.join("bin");
     fs::create_dir(&bin).unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        // These two probes need the real Git selected for the test run. The
+        // system shim may resolve to an older Git than the one on PATH.
+        // Expose only Git, keeping the rest of the child's PATH private.
+        let git = crate::platform::which("git").expect("Git is required for owned worktree probes");
+        assert!(git.is_absolute(), "the selected Git must have an absolute path");
+        std::os::unix::fs::symlink(git, bin.join("git")).unwrap();
+    }
     let called = root.join("manager-called");
     // Recording-only shims: none of them runs what it is handed.
     for manager in ["systemctl", "launchctl", "tmux"] {
