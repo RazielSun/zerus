@@ -972,14 +972,14 @@ impl Runtime {
             "code":if self.failed {"deferred_send_owner_unavailable"}else if self.drained(){"drained"}else if self.stopping{"draining"}else if self.lease.is_some(){"running"}else{"awaiting_handoff"},
             "drained":self.drained(),"admitted":self.admitted.len(),"working":self.work.is_some(),"undrained":self.charges})
     }
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(in crate::desktop) fn fixture_executor(&mut self, machine: &str, executor: Executor) {
         self.machine = Some(Machine::fixture(machine));
         self.executor = Some(executor);
     }
     /// The fixture source without an executor: the original path runs, and a
     /// test image's own-image refusal stops it before any child.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_machine(&mut self, machine: &str) {
         self.machine = Some(Machine::fixture(machine));
     }
@@ -987,7 +987,7 @@ impl Runtime {
     /// under the person's consent (`route` false) or the owner-approved route
     /// (`route` true), and drops it: each authority admits only its own kind.
     /// Only the question route tests use it.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(in crate::desktop) fn fixture_admit_as(
         &self,
         original: wire::Verified,
@@ -1003,19 +1003,19 @@ impl Runtime {
             Admitted::person_consent(original, lease).map(drop)
         }
     }
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(in crate::desktop) fn fixture_mac_fence(&mut self, on: bool) {
         self.image_unavailable = on;
     }
     /// Runs `hook` in the final spawn turn, after the worker's own checks and
     /// before the admission veto and the spawn.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_spawn_hook(&mut self, hook: Hook) {
         self.spawn_hook = Some(hook);
     }
     /// Runs `hook` in the drain worker after the receipt bytes are read, and
     /// sets the read's deadline.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_read(&mut self, hook: Option<Hook>, wait: Duration) {
         self.read_hook = hook;
         self.read_wait = wait;

@@ -872,24 +872,24 @@ impl Runtime {
             "code":if self.failed {"deferred_answer_owner_unavailable"}else if self.drained(){"drained"}else if self.stopping{"draining"}else if self.lease.is_some(){"running"}else{"awaiting_handoff"},
             "drained":self.drained(),"admitted":self.admitted.len(),"working":self.work.is_some(),"undrained":self.charges})
     }
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_executor(&mut self, machine: &str, executor: Executor) {
         self.machine = Some(Machine::fixture(machine));
         self.executor = Some(executor);
     }
     /// Stands in for the observation child; without it, a test executor's
     /// answer is never observed and never starts.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_observer(&mut self, observer: Observer) {
         self.observer = Some(observer);
     }
     /// The fixture source without an executor: the original path runs, and a
     /// test image's own-image refusal stops it before any child.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_machine(&mut self, machine: &str) {
         self.machine = Some(Machine::fixture(machine));
     }
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_mac_fence(&mut self, on: bool) {
         self.image_unavailable = on;
     }
@@ -901,13 +901,13 @@ impl Runtime {
     }
     /// Runs `hook` in the drain worker after the receipt bytes are read, and
     /// sets the read's deadline.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_read(&mut self, hook: Option<Hook>, wait: Duration) {
         self.read_hook = hook;
         self.read_wait = wait;
     }
     /// Sets the observation's own deadline.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_observation_wait(&mut self, wait: Duration) {
         self.observation_wait = wait;
     }

@@ -667,28 +667,28 @@ impl Runtime {
             "dropped": self.counts.dropped, "off": self.counts.off})
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture(epoch: &str, reader: Reader, state: PathBuf) -> Self {
         Self::with_reader(epoch, Some(reader), state)
     }
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_clock(&mut self, now: Instant) {
         self.clock = Some(now);
     }
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_off(&self) -> u64 {
         self.counts.off
     }
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_counts(&self) -> (u64, u64, u64, u64) {
         let c = &self.counts;
         (c.routed, c.refused, c.unavailable, c.dropped)
     }
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_pending(&self) -> (usize, usize) {
         (self.candidates.len(), self.reads.len())
     }
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_remembered(&self) -> (usize, usize) {
         (self.seen.len(), self.done.len())
     }

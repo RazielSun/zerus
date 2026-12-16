@@ -1098,30 +1098,30 @@ impl Runtime {
             "code":if self.failed {"compact_to_send_owner_unavailable"}else if self.drained(){"drained"}else if self.stopping{"draining"}else if self.lease.is_some(){"running"}else{"awaiting_handoff"},
             "drained":self.drained(),"admitted":self.admitted.len(),"working":self.work.is_some(),"undrained":self.charges})
     }
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_executor(&mut self, machine: &str, executor: Executor) {
         self.machine = Some(Machine::fixture(machine));
         self.executor = Some(executor);
     }
     /// The fixture source without an executor: the original path runs, and a
     /// test image's own-image refusal stops it before any child.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_machine(&mut self, machine: &str) {
         self.machine = Some(Machine::fixture(machine));
     }
     /// Runs `hook` first in each read of the waiting operation's slot.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_slot_hook(&mut self, hook: Hook) {
         self.slot_hook = Some(hook);
     }
     /// Runs `hook` first in each preparation worker.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_prepare_hook(&mut self, hook: Hook) {
         self.prepare_hook = Some(hook);
     }
     /// Sets the wait's budget, its read interval and the operation's bound
     /// from its first turn.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_wait(&mut self, wait: Duration, every: Duration, chain: Duration) {
         self.wait = wait;
         self.poll_every = every;
@@ -1135,19 +1135,19 @@ impl Runtime {
             .get(id)
             .map(|consent| consent.fixture_chain_started())
     }
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_mac_fence(&mut self, on: bool) {
         self.image_unavailable = on;
     }
     /// Runs `hook` in the final spawn turn, after the worker's own checks and
     /// before the consent veto and the spawn.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_spawn_hook(&mut self, hook: Hook) {
         self.spawn_hook = Some(hook);
     }
     /// Runs `hook` in the drain worker after the receipt bytes are read, and
     /// sets the read's deadline.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn fixture_read(&mut self, hook: Option<Hook>, wait: Duration) {
         self.read_hook = hook;
         self.read_wait = wait;

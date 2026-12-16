@@ -27,7 +27,7 @@ pub(in crate::desktop) struct Machine {
     pub id: String,
 }
 impl Machine {
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(in crate::desktop) fn fixture(id: &str) -> Self {
         Self {
             generation: 1,
