@@ -109,7 +109,9 @@ raise SystemExit(1)
 '''
 
 
-class MobilePeers(unittest.TestCase):
+class PeerFixture(unittest.TestCase):
+    """Shared transport setup and lifetime, without any inherited test cases."""
+
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix='hgs-mobile-peers-')).resolve()
         self.listing_workers = ExitStack()
@@ -159,6 +161,24 @@ class MobilePeers(unittest.TestCase):
         path = self.root / 'calls'
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
+    @staticmethod
+    def running(pid):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        # Linux briefly reports X (dead) while a parent reaps a zombie; both are gone.
+        proc = Path(f'/proc/{pid}/stat')
+        if proc.exists():
+            try:
+                return proc.read_text().split(') ', 1)[1][0] not in 'ZX'
+            except (FileNotFoundError, ProcessLookupError):
+                return False
+        status = subprocess.run(['ps', '-p', str(pid), '-o', 'stat='], capture_output=True, text=True)
+        return status.returncode == 0 and not status.stdout.strip().startswith(('Z', 'X'))
+
+
+class MobilePeers(PeerFixture):
     def test_windows_target_is_projected_with_another_direct_peer_and_keeps_its_own_identity(self):
         (self.root / 'windows-b').touch()
         path = self.root / 'a/machines.local.json'
@@ -179,22 +199,6 @@ class MobilePeers(unittest.TestCase):
         machines['machines']['b']['enabled'] = False
         path.write_text(json.dumps(machines))
         self.assertEqual([p['via'] for p in self.call('a', 'mobile-peers', '--json').json()['peers']], ['d'])
-
-    @staticmethod
-    def running(pid):
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return False
-        # Linux briefly reports X (dead) while a parent reaps a zombie; both are gone.
-        proc = Path(f'/proc/{pid}/stat')
-        if proc.exists():
-            try:
-                return proc.read_text().split(') ', 1)[1][0] not in 'ZX'
-            except (FileNotFoundError, ProcessLookupError):
-                return False
-        status = subprocess.run(['ps', '-p', str(pid), '-o', 'stat='], capture_output=True, text=True)
-        return status.returncode == 0 and not status.stdout.strip().startswith(('Z', 'X'))
 
     def wait_hanging_pids(self):
         until = time.monotonic() + 5
