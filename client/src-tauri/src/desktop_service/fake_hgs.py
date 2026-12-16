@@ -60,10 +60,16 @@ signal_ready()
 
 
 def counter(name):
-    path = root / name
-    number = int(path.read_text()) + 1 if path.exists() else 1
-    path.write_text(str(number))
-    return number
+    import fcntl
+    # Independent catalog relays share the fixture. Protect only the
+    # increment, never the requests whose overlap the tests exercise.
+    with (root / name).open('a+') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        handle.seek(0)
+        number = int(handle.read() or '0') + 1
+        handle.truncate(0)
+        handle.write(str(number))
+        return number
 
 
 def status():
