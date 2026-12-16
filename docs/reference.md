@@ -3674,9 +3674,20 @@ is interrupted, or accepts an ordinary follow-up. Zerus removes those cards
 and their question badge without recording a user answer. Continued tool work
 alone does not close a question. Questions belonging to a native child remain
 with that child's parent; they are not requests for the person.
-When Codex's own question panel is open, Zerus answers or skips there. Codex's
-animated working status above the panel does not block an answer; any change
-to the panel itself does. An open panel taller than its pane keeps its title
+
+When one Codex process hosts multiple conversations, **Queue answer** sends
+the reply to the conversation that asked the question. Codex can pick it up
+after the current turn. Zerus checks the account, running process, conversation
+history and pending question again before queueing. It never types into the
+shared terminal. **Skip** dismisses just this card in Zerus. If Zerus cannot
+verify the destination or an older host cannot queue answers, open **Terminal**,
+select the conversation that asked the question and press **Shift+←** while
+the question is still open.
+
+With one conversation, Zerus answers or skips in Codex's own panel when it
+is open. The animated working status above the panel can change while Zerus
+answers. A change to the panel itself blocks the answer. An open panel taller
+than its pane keeps its title
 and scrolls the answers, naming the visible row in its key hints (`option 1/6`).
 In a pane no client views, a question listing grows the pane as it does for
 Claude until the whole list shows; a title taller than the pane stays in
@@ -3688,11 +3699,10 @@ priority. Confirmed answers appear as **You (answer)** in Activity. Codex option
 question replies show the question and your answer in separate sections,
 preserving the literal answer text.
 
-If an optional answer enters Codex's native queue, the question stays visible as
-**Submitted / Awaiting agent** with the original answer locked. Submission means
-the verified terminal received the answer; it does not mean Codex has recorded
-it yet. This state survives polling and GUI restarts. The card disappears after
-the exact native question reply appears in the conversation. If Codex closes
+After verified terminal submission or confirmation from the native queue,
+Zerus locks the submitted answer and shows the next unanswered question or
+the composer. The submission survives polling and GUI restarts. Codex records
+the answer when the exact reply appears in its conversation. If Codex closes
 the question first, this exact submitted answer stays as a read-only delivery
 receipt until acknowledgement; it is not an outstanding request for input.
 Zerus never resends

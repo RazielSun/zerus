@@ -615,13 +615,18 @@ pub(super) fn inspection(
                 .filter(|c| string(c, "source") == "codex_async")
                 .cloned()
                 .collect();
+            let queue = (!codex.is_empty() && codex_tasks::multiple(record))
+                .then(|| codex_questions::queue_available(record));
             for card in &mut pending {
                 if string(card,"source")=="codex_async" {
                     card["can_skip"]=json!(card["answer_delivery"]["status"] != "submitted");
-                    codex_questions::fit(record,card);
-                    match codex_questions::available_among(record,card,&codex) {
-                        Ok(())=>{card["can_answer"]=json!(true);card["answer_transport"]=json!("codex_tui");card["answer_unavailable_reason"]=json!("");}
-                        Err(error)=>card["answer_unavailable_reason"]=json!(error),
+                    match codex_questions::transport_among(record, card, &codex, queue.as_ref()) {
+                        Ok(transport) => {
+                            card["can_answer"] = json!(true);
+                            card["answer_transport"] = json!(transport);
+                            card["answer_unavailable_reason"] = json!("");
+                        }
+                        Err(error) => card["answer_unavailable_reason"] = json!(error),
                     }
                 }
                 if string(record,"agent")=="claude" && string(card,"source")=="hook" {
@@ -1034,7 +1039,7 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
             cursor::available(&record, &question)?;
         } else if string(&question,"source")=="codex_async" {
             if question["answer_delivery"]["status"] == "submitted" {
-                return Err("An answer was already submitted. Wait for Codex to record it.".into());
+                return Err(codex_questions::SUBMITTED.into());
             }
             if answers[0]["skip"]!=true {codex_questions::available(&record,&question)?;}
         } else if string(&record,"agent")=="claude" && string(&question,"source")=="hook" {
