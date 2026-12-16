@@ -14,7 +14,7 @@ const NAMES: Readonly<Record<string, () => string>> = {
   accept: () => tr("Accept"), accept_phase: () => tr("Accept phase"), add_member: () => tr("Add member"), admit: () => tr("Admit"),
   advance_base: () => tr("Advance base"), approve_phase: () => tr("Approve phase"), approve_phase_corrections: () => tr("Approve corrections"),
   archive: () => trc("team action", "Archive"), archive_member: () => tr("Remove member"), ask: () => tr("Ask"), cancel: () => tr("Cancel task"),
-  create: () => tr("Create team"), decide: () => tr("Decide"), edit_draft_phase: () => tr("Edit draft phase"),
+  create: () => tr("Create team"), delete_archived: () => tr("Delete permanently"), decide: () => tr("Decide"), edit_draft_phase: () => tr("Edit draft phase"),
   edit_phase_corrections: () => tr("Edit corrections"), hold: () => tr("Hold"), move_phase: () => tr("Move phase"), pause: () => tr("Pause"),
   pause_member: () => tr("Pause member"), pause_phase: () => tr("Pause phase"), reassign: () => tr("Reassign"), reject_phase: () => tr("Reject phase"),
   reject_phase_corrections: () => tr("Reject corrections"), release: () => tr("Release"), rename_team: () => tr("Rename team"), reply: () => tr("Reply"),
@@ -31,6 +31,7 @@ export const actionName = (kind: string): string | undefined => Object.hasOwn(NA
 
 export function teamActionFailureText(message: string): string {
   switch (message) {
+    case "This team still has pending work or decisions. Check its status before deleting it.": return tr("This team still has pending work or decisions. Check its status before deleting it.");
     case "Enter a message for the lead.": return tr("Enter a message for the lead.");
     case "The lead's notice is unavailable or already read.": return tr("The lead's notice is unavailable or already read.");
     case "The message contains unsupported control characters.": return tr("The message contains unsupported control characters.");

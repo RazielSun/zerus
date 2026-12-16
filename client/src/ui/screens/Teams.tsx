@@ -5,6 +5,7 @@ import { projectsPage } from "../../store/projects";
 import { openTeamCatalog } from "../teams/catalog-navigation";
 import { teams, type TeamFailure, type TeamProgress, type TeamSummary } from "../../store/teams";
 import { Icon } from "../lib/icons";
+import { CenteredPage } from "../components/CenteredPage";
 import type { Session } from "../sessions/types";
 import { openTeamPage } from "../teams/team-navigation";
 import { rowSessionKeys, sessionKey } from "../teams/session-binding";
@@ -44,6 +45,8 @@ function TeamMetrics(props: { progress: TeamProgress }) {
 /** One followed list page at a time; no timer and no per-team reads. */
 export interface TeamsScreenProps {
   headerActions?: JSX.Element;
+  notices?: JSX.Element;
+  manageArchived?: (rows: TeamSummary[]) => void;
   rowActions?: (team: Accessor<TeamSummary>) => JSX.Element;
   rowDetails?: (team: Accessor<TeamSummary>) => JSX.Element;
 }
@@ -85,13 +88,14 @@ export function TeamsScreen(props: TeamsScreenProps = {}) {
     try { await teams.page("list", cursor); }
     catch (error) { setPending(undefined); setNotice(String(error)); }
   };
-  return <section class="teams-screen" aria-label={tr("Teams")} data-teams-page>
+  return <CenteredPage page="teams"><section class="teams-screen" aria-label={tr("Teams")} data-teams-page>
     <TeamsHeader actions={<>
       <button type="button" class="btn ghost" disabled={teams.available() !== true} onClick={openTeamCatalog}>{tr("Catalog")}</button>
       {props.headerActions}
     </>}>
       <button type="button" class="btn primary" disabled={teams.available() !== true} onClick={() => void teams.openNewTeam()}><Icon name="plus" size={14} />{tr("New team")}</button>
     </TeamsHeader>
+    {props.notices}
     <Show when={teams.available() !== false} fallback={<p class="notice team-notice" role="status"><TeamsOffNotice /></p>}>
       <Show when={notice()}><p class="notice danger team-notice" role="alert">{notice()}</p></Show>
       <Show when={readFailure()}>{(failure) => <p class="notice danger team-notice" role="alert">{tr("Teams could not be read: %1", failure().message)}</p>}</Show>
@@ -101,7 +105,11 @@ export function TeamsScreen(props: TeamsScreenProps = {}) {
           <Show when={shown().truncated}><p class="notice team-notice" role="status">{tr("Some teams could not be shown.")}</p></Show>
           <Show when={archived()}>
             <p class="teams-archived dim"><button type="button" class="btn small" data-teams-archived aria-pressed={showArchived()} onClick={() => setShowArchived(!showArchived())}>
-              {showArchived() ? tr("Hide archived") : tr("Show archived (%1)", archived())}</button></p>
+              {showArchived() ? tr("Hide archived") : tr("Show archived (%1)", archived())}</button>
+              <Show when={props.manageArchived}><button type="button" class="btn ghost small" data-clean-archives
+                onClick={() => props.manageArchived?.((view()?.teams ?? []).filter(team => team.status === "archived"))}>
+                <Icon name="trash" size={14} />{tr("Clean up archive…")}</button></Show>
+            </p>
           </Show>
           <Show when={visible().size} fallback={<Show when={!archived()} fallback={<p class="team-empty dim" data-teams-only-archived>{tr("Only archived teams are on this page.")}</p>}><div class="teams-empty team-empty" data-teams-empty>
             <Icon name="users" size={28} /><h2>{shown().after || shown().next || shown().truncated ? tr("No teams on this page.") : tr("No teams yet.")}</h2>
@@ -126,5 +134,5 @@ export function TeamsScreen(props: TeamsScreenProps = {}) {
         </>}
       </Show>
     </Show>
-  </section>;
+  </section></CenteredPage>;
 }

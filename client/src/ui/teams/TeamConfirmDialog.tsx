@@ -1,4 +1,5 @@
-import { Show, onCleanup, onMount } from "solid-js";
+import "../styles/team-cleanup.css";
+import { Show, onCleanup, onMount, type JSX } from "solid-js";
 import { Icon } from "../lib/icons";
 import { tr, trc } from "../../i18n";
 import { trText } from "../../text";
@@ -27,7 +28,7 @@ export function confirmationWords(asking: Asking): Words {
 // title and text; its action button sends the same intent again marked
 // confirmed, and Cancel drops it. Escape and closing cancel.
 
-export function TeamConfirmation(props: { name: string; title: string; text: string; action: string; onCancel: () => void; onConfirm: () => void }) {
+export function TeamConfirmation(props: { name: string; title: string; text: string; action: string; children?: JSX.Element; disabled?: boolean; onCancel: () => void; onConfirm: () => void }) {
   let dialog!: HTMLDialogElement;
   const origin = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
   onMount(() => {
@@ -40,10 +41,10 @@ export function TeamConfirmation(props: { name: string; title: string; text: str
       aria-labelledby="team-confirm-title" aria-describedby="team-confirm-text"
       onCancel={(event) => { event.preventDefault(); props.onCancel(); }}>
       <div class="dlg-head"><Icon name="triangle-alert" size={18} class="warn" /><h2 id="team-confirm-title">{props.title}</h2></div>
-      <div class="dlg-body"><p id="team-confirm-text" class="team-confirm-text">{props.text}</p></div>
+      <div class="dlg-body"><p id="team-confirm-text" class="team-confirm-text">{props.text}</p>{props.children}</div>
       <div class="dlg-foot">
         <span class="spacer" />
-        <button type="button" class="btn solid-danger" onClick={props.onConfirm}>{props.action}</button>
+        <button type="button" class="btn solid-danger" disabled={props.disabled} onClick={props.onConfirm}>{props.action}</button>
         <button type="button" class="btn primary" data-initial="" autofocus onClick={props.onCancel}>{tr("Cancel")}</button>
       </div>
     </dialog>

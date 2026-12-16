@@ -62,7 +62,7 @@ it("its row menu opens the page and says why the lead's session and Settings are
   const element = await list();
   element.querySelector<HTMLButtonElement>(`[data-team-menu="${archived.id}"]`)!.click();
   const items = (ui.menu()?.items ?? []).filter((item): item is Extract<typeof item, { label: string }> => "label" in item);
-  expect(items.map((item) => item.label)).toEqual(["Open", "Open lead session", "Settings…"]);
+  expect(items.map((item) => item.label)).toEqual(["Open", "Open lead session", "Settings…", "Delete permanently…"]);
   expect(items[1]).toMatchObject({ disabled: true, note: "The team's lead session is not on the session list." });
   expect(items[2]).toMatchObject({ disabled: true });
   items[0].action!(); expect(ui.page()).toBe("team");
@@ -96,4 +96,71 @@ it("the page shows the archived team read-only, and Lead chat says why the lead 
   expect(chat.textContent).toContain("Lead chat lives in the lead's session. Open it to talk to the lead.");
   expect(chat.textContent).toContain("The team's lead session is not on the session list.");
   expect(button(chat, "Open lead session")).toBeUndefined();
+});
+
+it("previews the archived roster and keeps a changed selection from reaching native consent", async () => {
+  const element = await list();
+  element.querySelector<HTMLButtonElement>("[data-team-menu]")!.click();
+  const remove = ui.menu()!.items.find(item => "label" in item && item.label === "Delete permanently…")!;
+  if ("action" in remove) remove.action!();
+  await flush();
+  const submit = button(element, "Delete permanently")!;
+  expect(submit.disabled).toBe(true);
+  teams.apply([entry(`team:${archived.id}`, "team", { ...data.team, queue_pending: true })]);
+  await flush();
+  expect(submit.disabled).toBe(true);
+  teams.apply([entry(`team:${archived.id}`, "team", data.team)]);
+  await flush();
+  expect(submit.disabled).toBe(false);
+  expect(element.textContent).toContain(archived.lead_session!.session_id);
+  expect(element.textContent).toContain("/workspace/example-team-lead");
+  expect(button(element, "Review worktree…")).toBeDefined();
+  expect(element.textContent).toContain("View tasks (0)");
+  teams.apply([entry("list", "list", { ...data.list, teams: [{ ...archived, revision: archived.revision + 1 }] })]);
+  expect(submit.disabled).toBe(true);
+  submit.click();
+  button(element, "Cancel")!.click();
+  expect(element.querySelector("dialog")).toBeNull();
+  expect(f.actions).toEqual([]);
+});
+
+it("reviews a bounded page in order and submits one pinned batch, excluding other rows", async () => {
+  const other = { ...archived, id: "00000000-0000-4000-8000-00000000f002" };
+  const running = { ...archived, id: "00000000-0000-4000-8000-00000000f003", status: "running" };
+  teams.apply([entry("list", "list", { ...data.list, teams: [archived, other, running] })]);
+  const element = await list();
+  element.querySelector<HTMLButtonElement>("[data-clean-archives]")!.click();
+  expect(element.querySelectorAll(".cleanup-team")).toHaveLength(2);
+  button(element, "Select all")!.click();
+  await flush();
+  for (const row of [archived, other]) {
+    expect(f.follows.at(-1)?.team).toBe(row.id);
+    teams.apply([entry(`team:${row.id}`, "team", { ...data.team, bar: { ...data.team.bar, id: row.id } })]);
+    await flush();
+  }
+  expect(f.actions).toEqual([]);
+  button(element, "Delete permanently")!.click();
+  await flush();
+  expect(f.actions).toHaveLength(1);
+  expect(f.actions[0]).toMatchObject({ team: archived.id, expected_revision: archived.revision, action: { kind: "delete_archived",
+    targets: [archived, other].map(({ id, name, revision }) => ({ id, name, revision })) } });
+});
+
+it("shows task titles, blocks pending cleanup and opens the separate checkout review without deleting", async () => {
+  const checkout = await import("../../store/worktreeCleanup");
+  const open = vi.spyOn(checkout, "openWorktreeReview").mockResolvedValue(undefined);
+  const element = await list();
+  button(element, "Clean up archive…")!.click();
+  button(element, "Select all")!.click();
+  await flush();
+  teams.apply([entry(`team:${archived.id}`, "team", { ...data.team, bar: { ...data.team.bar, archive_cleanup_pending: true },
+    groups: [{ state: "accepted", cards: [{ node: 17, title: "Keep my result", task: { project: "example-project", uuid: "task" } }] }] })]);
+  await flush();
+  expect(element.textContent).toContain("Keep my result");
+  expect(element.textContent).toContain("pending work or decisions");
+  expect(button(element, "Delete permanently")!.disabled).toBe(true);
+  button(element, "Review worktree…")!.click();
+  expect(open).toHaveBeenCalledWith("", "/workspace/example-team-lead", "/workspace/example-team-lead");
+  expect(f.actions).toEqual([]);
+  open.mockRestore();
 });
