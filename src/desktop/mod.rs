@@ -11,7 +11,7 @@ mod counts;
 mod creation_clone;
 mod creation_worktree;
 pub(crate) mod creation_launch;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod custody;
 mod delivery;
 mod details;
@@ -28,18 +28,20 @@ mod notifications;
 #[allow(dead_code)]
 mod operations;
 // The never-renewed overall deadline of a multi-child operation.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod operation_clock;
 // One bounded original-child runner for the launch and task message leaves.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg_attr(windows, path = "original_child/windows.rs")]
 mod original_child;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_original;
 // The CLI state store one deferred original holds and reads.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg_attr(windows, path = "original_store_windows.rs")]
 mod original_store;
 // The deferred-input kinds' sealed negatives, owned by the service epoch.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod not_admitted;
 mod owner;
 mod ownership;
@@ -710,7 +712,7 @@ fn serve(
     let active = Arc::new(AtomicUsize::new(0));
     // The sealed negatives of this epoch (zerus-tlb9q): every background
     // runtime this epoch starts, the first and each later one, gets them.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     let fences = Arc::new(not_admitted::Fences::default());
     let mut feed = feed::Broker::new(&epoch);
     let mut reads = catalog_read::Reader::default();
@@ -814,7 +816,7 @@ fn serve(
                     &epoch,
                     &mut feed,
                     owner.clone(),
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                     fences.clone(),
                 )
                 .context(StartupRefused)?,
@@ -895,7 +897,7 @@ fn serve(
                         &epoch,
                         &mut feed,
                         owner.clone(),
-                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                         fences.clone(),
                     )?);
                     background.as_mut().unwrap().start_presence(&location)?;

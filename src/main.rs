@@ -102,25 +102,25 @@ fn main() {
         std::process::exit(2);
     }
     // The same for a deferred send child, with its own descriptor.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     if let Err(error) = desktop::deferred_send::adopt_custody() {
         eprintln!("hgs: {error}");
         std::process::exit(2);
     }
     // The same for a deferred answer child, with its own descriptor.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     if let Err(error) = desktop::deferred_answer::adopt_custody() {
         eprintln!("hgs: {error}");
         std::process::exit(2);
     }
     // The same for a compact-to-send child, with its own descriptor.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     if let Err(error) = desktop::compact_to_send::adopt_custody() {
         eprintln!("hgs: {error}");
         std::process::exit(2);
     }
     // The same for a session resume child, with its own descriptor.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     if let Err(error) = desktop::session_resume::adopt_custody() {
         eprintln!("hgs: {error}");
         std::process::exit(2);

@@ -1784,7 +1784,7 @@ pub fn start(app: &AppHandle, dir: &Path, replay: bool, allowed: bool) -> Creati
     let worktree_app = app.clone();
     // Dispatch and cancellation must use the same service and receipt.
     let service_worktree =
-        (cfg!(any(target_os = "linux", target_os = "macos")) && crate::desktop_service::mode()).then(|| {
+        crate::desktop_service::mode().then(|| {
             Arc::new(
                 move |id: &str,
                       operation: &Value,
@@ -1805,7 +1805,7 @@ pub fn start(app: &AppHandle, dir: &Path, replay: bool, allowed: bool) -> Creati
             ) as ServiceClone
         });
     let cancel_app = app.clone();
-    let service_worktree_cancel = (cfg!(any(target_os = "linux", target_os = "macos")) && crate::desktop_service::mode())
+    let service_worktree_cancel = crate::desktop_service::mode()
         .then(|| {
             Arc::new(
                 move |id: &str, operation: &Value, _: bool, _: bool, shutdown: &AtomicBool| {

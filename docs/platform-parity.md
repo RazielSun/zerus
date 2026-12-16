@@ -11,10 +11,11 @@ covers implemented paths in the source tree. Public packages can lag behind.
 | --- | --- | --- | --- |
 | Local terminal sessions | tmux | tmux | Optional native host with ConPTY |
 | Remote sessions, Activity, replies, tasks | Shared desktop client | Shared desktop client | Shared desktop client |
-| Send, reply, compact and continue, resume, task delivery after handoff | Desktop service | Desktop service with live CLI verification | Direct desktop calls |
-| Forward a child's question to its parent | Supported | Supported | Stays with the person |
-| Create a linked worktree through the local service | Git bound to directory descriptors | Separate writes in held directories for supported Git layouts | Service creation unavailable |
-| Delete files left after Git removal | Explicit guarded action | Explicit action with protected directory removal | Unavailable |
+| Send, reply, compact and continue, resume after handoff | Desktop service | Desktop service with live CLI verification | Desktop service with suspended CLI verification |
+| Task delivery after handoff | Desktop service | Desktop service | Direct desktop calls |
+| Forward a child's question to its parent | Supported | Supported | Supported when routing is enabled |
+| Create a linked worktree through the local service | Git bound to directory descriptors | Separate writes in held directories for supported Git layouts | Drive paths with pinned Git directories |
+| Delete files left after Git removal | Explicit guarded action | Explicit action with protected directory removal | Explicit action on bounded private local trees |
 | Large session lists | Certified paged CLI inventory | Certified paged CLI inventory with FSEvents | Native host inventory |
 | Project folders | Manage | Manage | Device-local drive and UNC folders with live host verification |
 | Local mobile gateway | Full | Full | Local Codex, Claude and Kimi, drive folders, launch, worktrees, documents and attachments with matching CLI |
@@ -28,6 +29,19 @@ readiness. See [desktop handoffs](../client/src-tauri/src/desktop_service.rs),
 and [Windows gateway](mobile-deployment.md#windows-gateway).
 
 ### What changed on Windows
+
+A selected, authorized [desktop service](desktop-windows-mode.md) can retain
+local sends, answers, compact and continue, and resume and send. The service
+can also route a supported child's ordinary question to its parent when the
+person enables the setting. The Windows installation still defaults to passive.
+Task delivery, repository cloning and launching an agent retain their direct
+desktop paths.
+
+[Worktree creation](desktop-creation-worktree.md) uses local drive paths.
+Network shares stay on the direct path. [Leftover removal](reference.md)
+requires a fresh, explicit review. Windows retains the whole reviewed tree
+before deleting anything and refuses links, shared files, additional streams
+and trees over 4,096 entries.
 
 The desktop now writes local project associations without changing Swarm data.
 Mobile folder requests use local drives. The gateway checks each capability
@@ -95,7 +109,8 @@ request identity. Both clients accept drive links as well as file URIs.
 
 | Priority | Workflow | Next check |
 | --- | --- | --- |
-| P3 | Windows interactive checks | Native drive and loopback UNC tests passed. Check visible Explorer windows in a signed-in desktop and microphone capture with an installed model. [Windows project folder coverage](windows-project-folders.md#native-pc-qualification) includes the private PC procedure. |
+| P3 | Windows interactive checks | Native drive, loopback UNC, ConPTY and synthetic Media Foundation H.264/AAC tests passed. Check visible Explorer windows in a signed-in desktop and microphone capture with an installed model. [Windows project folder coverage](windows-project-folders.md#native-pc-qualification) includes the private PC procedure. |
+| P2 | Windows service handoff | Test the installed Settings grant, close the window during delivery, then reopen and confirm the original receipt. Run this in the signed-in profile. |
 | P2 | Interrupted Homebrew switch | The signed fixture, service replacement and recovery tests cover the separate steps. Check a real interrupted cask switch with a draft and a live session in an isolated Mac account. |
 | P3 | Additional Mac Git layouts | Active sparse checkout and reftable require distinct index and reference publication support. Use an existing checkout for those repositories. |
 | P3 | Mobile delivery | Exercise a slow upload, lost response and reconnect on both physical phones. Confirm that the original receipt is recovered without a second send. |

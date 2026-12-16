@@ -48,9 +48,7 @@ mod cache;
 mod catalog;
 mod catalog_relay;
 /// The composer's "Compact and continue" handed to the service
-/// (zerus-5wmh.66.4.8, slice 3). Only Linux and macOS route it; Windows
-/// keeps it direct.
-#[cfg_attr(windows, allow(dead_code))]
+/// (zerus-5wmh.66.4.8, slice 3).
 pub(crate) mod compact_to_send;
 pub(crate) mod creation_clone;
 pub(crate) mod creation_launch;
@@ -60,17 +58,12 @@ pub(crate) mod team_person_actions;
 // Its one caller, the task editor's Service-mode routing, lands together with
 // attachments by reference (zerus-5wmh.66.4.4.2); until then it is unused.
 /// A question card's answer handed to the service (zerus-5wmh.66.4.7,
-/// slice 3). Only Linux and macOS route it; Windows keeps every answer direct.
-#[cfg_attr(windows, allow(dead_code))]
+/// slice 3).
 pub(crate) mod deferred_answer;
 /// The composer's Send handed to the service (zerus-5wmh.66.4.4, slice 3).
-/// Only Linux and macOS route it; Windows keeps every Send direct.
-#[cfg_attr(windows, allow(dead_code))]
 pub(crate) mod deferred_send;
 /// The composer's "Resume and send" handed to the service
-/// (zerus-5wmh.66.4.9, slice 3). Only Linux and macOS route it; Windows
-/// keeps it direct.
-#[cfg_attr(windows, allow(dead_code))]
+/// (zerus-5wmh.66.4.9, slice 3).
 pub(crate) mod session_resume;
 #[allow(dead_code)]
 pub(crate) mod task_message;

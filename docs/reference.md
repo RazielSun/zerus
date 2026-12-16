@@ -5331,8 +5331,8 @@ request-bound outcome (`worktree-leftover-keep-v1`): `kept` before the record is
 touched, `unconfirmed` once forgetting it may have started. A client reports
 **Nothing changed** only for `kept`; an unreachable computer, a crash or any
 other reply is **Result unknown**. **Delete remaining files**
-(`hgs worktrees delete-leftover`, `worktree-leftover-delete-v1`) on Linux and
-macOS needs an
+(`hgs worktrees delete-leftover`, `worktree-leftover-delete-v1`) on Linux,
+macOS and Windows needs an
 explicit confirmation and the fingerprint of the fresh review the owner saw. It
 checks everything again under the repository and session locks and refuses
 saved or running sessions, other running programs, nested Git repositories,
@@ -5345,7 +5345,19 @@ cannot be read works as it does for worktree removal: it is bound to the exact
 leftover path and its fresh-review fingerprint and expires after five minutes,
 the known-use, session, ownership and file protections still apply, and
 automatic cleanup never uses it. Deletion never follows links and never leaves
-the reviewed mount. Each folder is opened without following links and checked
+the reviewed mount.
+
+On Windows the entire tree must fit within 4,096 entries on a fixed local
+drive. The review requires private, single-link regular files and plain
+directories without reparse points, extra data streams or Git metadata.
+An open file that prevents exclusive modification or an incomplete walk
+blocks deletion. The second walk pins all objects before the first deletion.
+It checks names, full file IDs, sizes, creation times and change stamps
+against the reviewed manifest. Only the held handles receive delete
+disposition, children first. A new entry prevents its parent from being
+deleted. An interrupted attempt always needs another explicit review.
+
+On Linux and macOS each folder is opened without following links and checked
 through its open descriptor for owner, device and mount (the Linux mount ID, or
 the macOS filesystem ID and mount point), so a link, a mount or a same-device bind
 mount that appears after the review stops the deletion before anything in it

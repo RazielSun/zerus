@@ -644,24 +644,15 @@ fn unix_only_usage(line: &str) -> bool {
     }
     if [
         zerus_client_core::desktop::creation_clone::HELP_MARKER,
-        zerus_client_core::desktop::creation_worktree::HELP_MARKER,
-        zerus_client_core::desktop::creation_worktree::CONTROL_HELP_MARKER,
         zerus_client_core::desktop::creation_launch::HELP_MARKER,
         zerus_client_core::desktop::task_message::HELP_MARKER,
         zerus_client_core::desktop::task_message::REFERENCE_HELP_MARKER,
         zerus_client_core::desktop::task_message::review::HELP_MARKER,
-        zerus_client_core::desktop::deferred_send::HELP_MARKER,
-        zerus_client_core::desktop::question_route::HELP_MARKER,
-        zerus_client_core::desktop::deferred_answer::HELP_MARKER,
         zerus_client_core::desktop::team_person::HELP_MARKER,
         zerus_client_core::desktop::team_person_actions::HELP_MARKER,
         zerus_client_core::desktop::team_person_actions::PLACEMENT_MARKER,
         zerus_client_core::desktop::team_person_actions::NEW_TASK_ROUTE_MARKER,
         zerus_client_core::desktop::team_person_actions::LEAD_CONTACT_MARKER,
-        zerus_client_core::desktop::deferred_answer::UPDATE_PHASE_MARKER,
-        zerus_client_core::desktop::compact_to_send::HELP_MARKER,
-        zerus_client_core::desktop::session_resume::HELP_MARKER,
-        zerus_client_core::desktop::session_resume::OBSERVE_MARKER,
         zerus_client_core::desktop::task_start_reconcile::HELP_MARKER,
         zerus_client_core::worktree_programs::custody::HELP_MARKER,
         zerus_client_core::worktree_programs::presentation::HELP_MARKER,
@@ -694,8 +685,7 @@ fn unix_only(command: &str, unix: bool) -> Result<()> {
 /// has no tmux C-v binding, which pulls a peer's image through `hgs paste` and
 /// `hgs clip`, no `hgs notify`, and its dry runs print the session host's
 /// requests, so its text tells of none of them and does not name tmux.
-/// What this computer's `hgs --help` prints. The creation worktree executor
-/// binds Git to a `/proc/self/fd` link. Only Linux advertises that ABI.
+/// What this computer's `hgs --help` prints, including its native executors.
 fn help_text() -> Cow<'static, str> {
     let usage = advertised(usage_text(cfg!(unix)), std::env::consts::OS);
     let usage = if cfg!(any(target_os = "linux", target_os = "macos")) {
@@ -717,14 +707,9 @@ fn advertised(usage: Cow<'static, str>, platform: &str) -> Cow<'static, str> {
     if matches!(platform, "linux" | "macos") {
         return usage;
     }
-    let worktree = [
+    let local_actions = [
         zerus_client_core::desktop::creation_worktree::HELP_MARKER,
         zerus_client_core::desktop::creation_worktree::CONTROL_HELP_MARKER,
-    ];
-    let originals = [
-        zerus_client_core::desktop::task_message::HELP_MARKER,
-        zerus_client_core::desktop::task_message::REFERENCE_HELP_MARKER,
-        zerus_client_core::desktop::task_message::review::HELP_MARKER,
         zerus_client_core::desktop::deferred_send::HELP_MARKER,
         zerus_client_core::desktop::question_route::HELP_MARKER,
         zerus_client_core::desktop::deferred_answer::HELP_MARKER,
@@ -733,11 +718,16 @@ fn advertised(usage: Cow<'static, str>, platform: &str) -> Cow<'static, str> {
         zerus_client_core::desktop::session_resume::HELP_MARKER,
         zerus_client_core::desktop::session_resume::OBSERVE_MARKER,
     ];
+    let originals = [
+        zerus_client_core::desktop::task_message::HELP_MARKER,
+        zerus_client_core::desktop::task_message::REFERENCE_HELP_MARKER,
+        zerus_client_core::desktop::task_message::review::HELP_MARKER,
+    ];
     usage
         .lines()
         .filter(|line| {
             let marker = line.trim();
-            !worktree.contains(&marker)
+            (platform == "windows" || !local_actions.contains(&marker))
                 && !originals.contains(&marker)
                 && marker != "desktop-claude-outbox-status-v1"
         })
@@ -5648,14 +5638,14 @@ mod tests {
             assert!(!neutral.lines().any(|line| line.trim() == marker));
         }
         assert!(!neutral.lines().any(|line| line.trim() == clone_marker));
-        assert!(!neutral.lines().any(|line| line.trim() == worktree_marker));
+        assert!(neutral.lines().any(|line| line.trim() == worktree_marker));
         assert!(!neutral.lines().any(|line| line.trim() == task_marker));
-        assert!(!neutral.lines().any(|line| line.trim() == send_marker));
-        assert!(!neutral.lines().any(|line| line.trim() == answer_marker));
+        assert!(neutral.lines().any(|line| line.trim() == send_marker));
+        assert!(neutral.lines().any(|line| line.trim() == answer_marker));
         assert!(!neutral.lines().any(|line| line.trim() == teams_person));
         assert!(!neutral.lines().any(|line| line.trim() == teams_person_actions));
-        assert!(!neutral.lines().any(|line| line.trim() == phase_marker));
-        assert!(!neutral.lines().any(|line| line.trim() == compact_marker));
+        assert!(neutral.lines().any(|line| line.trim() == phase_marker));
+        assert!(neutral.lines().any(|line| line.trim() == compact_marker));
         assert_eq!(
             neutral,
             USAGE
@@ -5676,10 +5666,6 @@ mod tests {
                     ""
                 )
                 .replace(
-                    "       Desktop creation worktree ABI: desktop-creation-worktree-v1\n       Desktop creation worktree receipt control: future-fence-v1\n",
-                    ""
-                )
-                .replace(
                     "       Desktop creation launch ABI: desktop-creation-launch-v1\n",
                     ""
                 )
@@ -5693,18 +5679,6 @@ mod tests {
                 )
                 .replace(
                     "       Desktop task message input review: desktop-task-message-input-review-v1\n",
-                    ""
-                )
-                .replace(
-                    "       Desktop deferred send ABI: desktop-deferred-send-v1\n",
-                    ""
-                )
-                .replace(
-                    "       Desktop question route: route-questions-v1\n",
-                    ""
-                )
-                .replace(
-                    "       Desktop deferred answer ABI: desktop-deferred-answer-v1\n",
                     ""
                 )
                 .replace(
@@ -5725,22 +5699,6 @@ mod tests {
                 )
                 .replace(
                     "       Desktop Teams lead contact: desktop-team-lead-contact-v1\n",
-                    ""
-                )
-                .replace(
-                    "       Desktop deferred answer update phase: desktop-deferred-answer-update-phase-v1\n",
-                    ""
-                )
-                .replace(
-                    "       Desktop deferred compact to send ABI: desktop-deferred-compact-to-send-v1\n",
-                    ""
-                )
-                .replace(
-                    "       Desktop deferred session resume ABI: desktop-deferred-session-resume-v1\n",
-                    ""
-                )
-                .replace(
-                    "       Desktop deferred session resume Codex readiness: desktop-deferred-session-resume-codex-v1\n",
                     ""
                 )
                 .replace(
@@ -5768,7 +5726,7 @@ mod tests {
     }
 
     #[test]
-    fn mac_and_linux_advertise_originals_and_worktree() {
+    fn desktop_help_matches_each_platform_executor() {
         let marker = zerus_client_core::desktop::creation_worktree::HELP_MARKER;
         let message = zerus_client_core::desktop::task_message::HELP_MARKER;
         let references = zerus_client_core::desktop::task_message::REFERENCE_HELP_MARKER;
@@ -5793,13 +5751,18 @@ mod tests {
             assert!(usage.lines().any(|line| line.trim() == "delivery-receipt-v1"));
         }
         assert!(mac.lines().any(|line| line.trim() == marker));
-        for original in [message, references, review, send, route, answer, phase, compact, resume, observe] {
+        for original in [marker, send, route, answer, phase, compact, resume, observe] {
+            for usage in [&mac, &windows] {
+                assert!(usage.lines().any(|line| line.trim() == original), "{original}");
+            }
+        }
+        for original in [message, references, review] {
             assert!(mac.lines().any(|line| line.trim() == original));
             assert!(!windows.lines().any(|line| line.trim() == original));
         }
         assert!(mac.lines().any(|line| line.trim() == clone), "clone stays POSIX");
         assert_eq!(mac, USAGE);
-        assert_eq!(help_text().lines().any(|line| line.trim() == marker), cfg!(any(target_os = "linux", target_os = "macos")));
+        assert!(help_text().lines().any(|line| line.trim() == marker));
         assert_eq!(
             help_text().lines().any(|line| line.trim() == check_delivery),
             cfg!(any(target_os = "linux", target_os = "macos"))

@@ -1114,9 +1114,7 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
                         }),
                     });
                 }
-                // Sends the desktop service takes (deferred_send) on Linux and
-                // macOS in desktop-service mode; every other Send stays direct.
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                // The selected service must advertise and admit each handoff.
                 if desktop_service::mode() {
                     let (sending, checking) = (app.handle().clone(), app.handle().clone());
                     composers.set_deferred(composer::DeferredRoute {

@@ -16,7 +16,6 @@ mod status;
 mod writer_claim;
 pub(super) use status::dispatch as status_dispatch;
 pub(crate) use status::machine as status_machine;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use status::observe_held;
 pub(crate) use status::{observe_original, ReceiptEvidence, ReceiptRoot};
 

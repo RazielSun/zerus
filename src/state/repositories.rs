@@ -253,19 +253,20 @@ fn git(
     #[cfg(windows)]
     let result = {
         let _ = control; // The first admitted service clone leaf is POSIX-only.
-        run_git(Some(directory), &[], Bind::default(), args, seconds, &|| false)
+        run_git(Some(directory), &[], Bind::default(), args, seconds, &|| false, None)
     };
     directory.verify()?;
     result
 }
 
-fn run_git(
+pub(super) fn run_git(
     directory: Option<&directory::Directory>,
     share: &[&directory::Directory],
     bind: Bind,
     args: &[&str],
     seconds: u64,
     cancelled: &dyn Fn() -> bool,
+    #[cfg(windows)] custody: Option<&zerus_client_core::run::custody::InheritedLock>,
 ) -> Result<Vec<u8>> {
     #[cfg(unix)]
     let program = {
@@ -320,13 +321,27 @@ fn run_git(
         }
     }
     crate::platform::git_noninteractive(&mut cmd);
-    let (status, out, err) = crate::platform::run_bounded(
+    #[cfg(windows)]
+    let result = crate::platform::run_bounded_admitted(
         &mut cmd,
         [65536, 65536],
         Instant::now() + Duration::from_secs(seconds),
         cancelled,
-    )
-    .map_err(|e| match e {
+        |child| {
+            if cancelled() {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            custody.map_or(Ok(()), |lock| lock.duplicate_into(child))
+        },
+    );
+    #[cfg(unix)]
+    let result = crate::platform::run_bounded(
+        &mut cmd,
+        [65536, 65536],
+        Instant::now() + Duration::from_secs(seconds),
+        cancelled,
+    );
+    let (status, out, err) = result.map_err(|e| match e {
         crate::platform::RunError::Spawn(e) => format!("Cannot start Git: {e}"),
         crate::platform::RunError::Io(e) => format!("Cannot read Git result: {e}"),
         crate::platform::RunError::TooLarge => {
