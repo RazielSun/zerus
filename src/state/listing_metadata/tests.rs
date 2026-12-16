@@ -499,8 +499,6 @@ fn legacy_seed_rows_are_unavailable_until_bounded_canonical_revalidation() {
         Seed::decode(&key, &legacy).is_err(),
         "v1 provenance must never be grandfathered"
     );
-    #[cfg(target_os = "linux")]
-    await_writer_release(root.path());
     let store = Store::open(root.path()).unwrap();
     let later_stamp = store.source_stamp(&key).unwrap().unwrap();
     store
@@ -811,6 +809,10 @@ fn repair_to_end(root: &Path) -> repair::Stats {
         let s = background_at(root, &mut work).unwrap();
         assert!(s.entries <= 256 && s.bytes <= 16 << 20 && s.rows <= 128);
         if s.done {
+            // Both complete and incomplete passes have closed the writer.
+            // Settle any inherited Linux descriptor before the caller reopens it.
+            #[cfg(target_os = "linux")]
+            await_writer_release(root);
             return s;
         }
     }
@@ -1153,8 +1155,6 @@ fn a_corrupt_or_partially_created_display_store_rebuilds_in_background_only() {
         let original = fs::read(&path).unwrap();
         fs::write(root.path().join("listing-metadata/index.sqlite3"), contents).unwrap();
         assert!(repair_to_end(root.path()).complete);
-        #[cfg(target_os = "linux")]
-        await_writer_release(root.path());
         let page = Store::open(root.path()).unwrap().page(None).unwrap();
         assert!(page.fresh);
         assert_eq!(page.rows.len(), 1);
