@@ -144,8 +144,17 @@ class InputListingCustody(unittest.TestCase):
         case.setUp()
         self.addCleanup(case.doCleanups)
         worker = case._listing_worker
-        self.assertIn(case.name, {row["name"] for row in case.listing()["sessions"]})
-        previous = worker.process
+
+        def publisher_after(previous):
+            self.assertIn(case.name, {row["name"] for row in case.listing()["sessions"]})
+            # A complete listing can precede the monitor's return from Popen.
+            case.wait_for(lambda: worker.process is not None and worker.process is not previous)
+            current = worker.process
+            self.assertIsNone(current.poll())
+            worker.verify_gate()
+            return current
+
+        previous = publisher_after(None)
         for _ in range(2):
             disabled = subprocess.check_output(
                 [fixtures.HGS, "listing-index", "disable", "--json"], env=case.env, timeout=5,
@@ -154,12 +163,8 @@ class InputListingCustody(unittest.TestCase):
             self.assertEqual(previous.wait(timeout=5), 0)
             subprocess.run([fixtures.HGS, "listing-index", "enable", "--json"], env=case.env,
                            capture_output=True, check=True, timeout=5)
-            self.assertIn(case.name, {row["name"] for row in case.listing()["sessions"]})
-            self.assertIsNot(worker.process, previous)
-            self.assertIsNone(worker.process.poll())
-            worker.verify_gate()
+            previous = publisher_after(previous)
             self.assertFalse((case.state / "listing-coverage-v1/certified-attempt.json").exists())
-            previous = worker.process
         case.tearDown()
         self.assertEqual(previous.returncode, 0)
         self.assertFalse(case.root.exists())

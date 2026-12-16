@@ -29,22 +29,10 @@ class PendingPlacement(child.Placement, child.Base):
     def tearDown(self):
         for stop in reversed(self.worker_stops):
             stop()
-        directory = self.state / 'listing-metadata'
-        if directory.is_dir():
-            result = subprocess.run([str(child.HGS), 'listing-index', 'disable', '--json'],
-                                    env=self.env, capture_output=True, text=True, timeout=10)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            deadline = time.monotonic() + 5
-            while (directory / 'worker.lock').exists():
-                with (directory / 'worker.lock').open('rb') as held:
-                    try:
-                        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        break
-                    except BlockingIOError:
-                        self.assertLess(time.monotonic(), deadline, 'private display worker did not settle')
-                time.sleep(.02)
         for path in self.leads:
             path.unlink(missing_ok=True)
+        # The base disables listing, waits for helper EOF and verifies the
+        # resident publisher lease before removing the private state.
         child.Base.tearDown(self)
 
     named = child.LifecycleChild.named
@@ -256,13 +244,12 @@ class PendingPlacement(child.Placement, child.Base):
         self.swarm('initialize', request={'projects': [dict(id='tree', name='Tree',
             color='#234567', sessions=[], folders=[dict(id='anchor', machine_id=self.node,
             path=str(self.folder), name='')])]})
-        # Keep the no-inference check on both platforms. Only Linux
-        # can activate the index, macOS reads the canonical display.
+        # Exercise explicit enable on Linux and lazy activation on macOS.
         if sys.platform.startswith('linux'):
             self.hgs('listing-index', 'enable', '--json')
         def displayed():
-            result = subprocess.run([str(child.HGS), 'ls', '--json', '--local'],
-                                    env=self.env, capture_output=True, text=True, timeout=10)
+            result = self.custody.run([str(child.HGS), 'ls', '--json', '--local'],
+                                      env=self.env, capture_output=True, text=True, timeout=10)
             if result.returncode == 0:
                 self.assertIn(name, result.stdout)
                 return True
