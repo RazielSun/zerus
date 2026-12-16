@@ -1496,6 +1496,84 @@ mod actor {
         );
     }
 
+    #[test]
+    fn closing_the_frontend_during_attachment_delivery_preserves_one_recoverable_receipt() {
+        use crate::desktop::fanout::Queue;
+
+        let (original, blobs, stdin) = super::reference_original::original(&[vec![42; 150_000]]);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let called = calls.clone();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let wait = std::sync::Mutex::new(wait);
+        let mut f = Fixture::new(move |plan, _, input, _, _| {
+            assert_eq!(input, stdin.as_bytes());
+            called.fetch_add(1, Ordering::SeqCst);
+            wait.lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+            Ended::Exited {
+                code: 0,
+                stdout: reply_for(plan),
+            }
+        });
+        let mut intent = original.intent;
+        intent.scope = f.original().intent.scope;
+        let original = intent.verify().unwrap();
+        let staged = wire::staging::stage(
+            &f.location.root.join(staging::STAGING),
+            &original.plan.request_id,
+            &blobs.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let offer = |f: &mut Fixture| {
+            let queue = Arc::new(Queue::default());
+            let request = zerus_client_core::desktop::ui_requests::Request::TaskMessage {
+                intent: Box::new(original.intent.clone()),
+            };
+            f.runtime.frontend_reference(
+                &mut f.store,
+                ui_authority::Validated::fixture(&json!(request)),
+                Some(f.exclusion.clone()),
+                queue.clone(),
+                1,
+            );
+            queue
+        };
+        let first = offer(&mut f);
+        f.until("original running", |_| calls.load(Ordering::SeqCst) == 1);
+        // Lose the unread admission and the frontend's file handles before
+        // the original can finish. No further frontend is needed for drain.
+        first.close();
+        drop(first);
+        drop(staged);
+        release.send(()).unwrap();
+        f.until("input released", |f| {
+            f.row(&original).receipt.drained && inputs::totals(&f.store.db).unwrap() == (0, 0)
+        });
+        let query = wire::Query::for_plan(original.intent.scope.clone(), &original.plan).unwrap();
+        let lookup: wire::Lookup = serde_json::from_value(super::super::query(
+            &f.store,
+            &json!({"op":"task_message_result","query":query}),
+        ))
+        .unwrap();
+        assert!(lookup.matches(&query));
+        let receipt = lookup.receipt.unwrap();
+        assert_eq!(receipt.phase, Phase::Recorded);
+        assert_eq!(receipt.result(&original.plan), Some(Ok(())));
+        // Even a duplicate offer after the original files are gone only
+        // returns the same receipt, without preparing or dispatching again.
+        let reopened = offer(&mut f);
+        let reply: serde_json::Value =
+            serde_json::from_slice(&reopened.take().unwrap()).unwrap();
+        let admission: wire::Admission = serde_json::from_value(reply["value"].clone()).unwrap();
+        assert!(admission.accepted);
+        assert_eq!(admission.receipt, Some(receipt));
+        f.runtime.request_stop();
+        f.until("drained", |f| f.runtime.drained());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
     /// The real original path, without an executor: the runtime's pinned
     /// image (a script here) receives the exact call and frozen stdin.
     #[test]
