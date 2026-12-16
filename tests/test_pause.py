@@ -4744,6 +4744,13 @@ class Rename(Harness):
     def rows(self):
         return json.loads(self.hgs("ls", "--local", "--json"))["sessions"]
 
+    def run_probe(self, *command, **flags):
+        # A probe can be the first listing to launch the detached worker.
+        # Keep its lifetime pipe open through that worker just as hgs() does.
+        run = self.custody.run if self.custody is not None else subprocess.run
+        return run([str(HGS), *command], env=dict(self.env, **flags),
+                   capture_output=True, text=True, timeout=20)
+
     def pane_identity(self, name):
         return self.t("display-message", "-p", "-t", "=" + name + ":",
                       "#{session_id} #{pane_id} #{pane_pid} #{@hgs_run}").strip()
@@ -5044,9 +5051,7 @@ exec {tmux} "$@"
 ''')
         armed.touch()
         try:
-            listing = subprocess.run([str(HGS), "ls", "--local", "--json"],
-                                     env=dict(self.env, LISTING_PROBE="1"),
-                                     capture_output=True, text=True, timeout=20)
+            listing = self.run_probe("ls", "--local", "--json", LISTING_PROBE="1")
         finally:
             release.touch()
             if not armed.exists():
@@ -5113,9 +5118,7 @@ exec {tmux} "$@"
 ''')
         armed.touch()
         try:
-            result = subprocess.run([str(HGS), *command],
-                                    env=dict(self.env, FOLDER_PROBE="1"),
-                                    capture_output=True, text=True, timeout=20)
+            result = self.run_probe(*command, FOLDER_PROBE="1")
         finally:
             release.touch()
             if not armed.exists():
@@ -5192,9 +5195,7 @@ exec {tmux} "$@"
 ''')
         armed.touch()
         try:
-            listing = subprocess.run([str(HGS), "ls", "--local", "--json"],
-                                     env=dict(self.env, STALE_WRITER_PROBE="1"),
-                                     capture_output=True, text=True, timeout=20)
+            listing = self.run_probe("ls", "--local", "--json", STALE_WRITER_PROBE="1")
         finally:
             release.touch()
             if not armed.exists():
@@ -5247,8 +5248,7 @@ exec {tmux} "$@"
             collect_output()
             output.clear()
             self.env["HGS_TAB"] = "1"
-            result = subprocess.run([str(HGS), "rename", old_name, new_name], env=self.env,
-                                    capture_output=True, text=True, timeout=20)
+            result = self.run_probe("rename", old_name, new_name)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             deadline = time.monotonic() + 6
             while not collect_output() and time.monotonic() < deadline:
