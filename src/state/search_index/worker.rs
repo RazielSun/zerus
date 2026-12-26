@@ -94,7 +94,7 @@ fn workload(
     let cancel = AtomicBool::new(false);
     let until = launched + Duration::from_secs(120);
     let mut background = false;
-    for _ in 0..8192 {
+    for slice in 0..8192 {
         if Instant::now() >= until {
             return Ok(false);
         }
@@ -123,13 +123,34 @@ fn workload(
                 lower_priority();
                 background = true;
             }
+            // Keep fresh inventory and ingestion moving during a long
+            // conversion. A migration commit also releases old tree pages.
+            if slice % 32 != 31 && background {
+                match current.index.migrate_page() {
+                    Ok(true) => return Ok(json!({"discovery":"pending"})),
+                    Ok(false) => {}
+                    Err(error) => {
+                        if matches!(error.downcast_ref::<rusqlite::Error>(),
+                            Some(rusqlite::Error::SqliteFailure(code,_)) if code.code==rusqlite::ErrorCode::DiskFull)
+                            && current.index.reclaim_if_needed().map_err(|e| e.to_string())?
+                        {
+                            return Ok(json!({"discovery":"pending"}));
+                        }
+                        return Err(error.to_string());
+                    }
+                }
+            }
             if current.index.reclaim_if_needed().map_err(|e| e.to_string())? {
                 // Commit only one bounded eviction batch per slice, outside
                 // the source transaction that might need the freed pages.
                 return Ok(json!({"discovery":"pending"}));
             }
             step(current, state, &cancel)?;
-            current.catalog_status()
+            let mut status = current.catalog_status()?;
+            if current.index.migration_pending().map_err(|e| e.to_string())? {
+                status["discovery"] = json!("pending");
+            }
+            Ok(status)
         })();
         let status = match attempt {
             Ok(status) => status,

@@ -72,11 +72,12 @@ search on a first page; a stale cursor requires a new query.
 
 `Index` uses Unicode simple-case-folded two-character postings, followed by the
 same literal regex match as current search. A new search samples up to 12
-evenly spaced pairs, reading at most 16 timestamps from each of the ordinary
+evenly spaced pairs, sampling up to 16 timestamps from each of the ordinary
 and multipart posting lists per pair. It prefers a short list, then a prefix
 reaching further back in time. Every exact match contains the selected pair.
 The cursor pins that choice, with the first pair as the default for older
-cursors. Queries visit at most 128 posting candidates per page, and return at most 200 hits and 2 MiB of payload. A query-bound
+cursors. Queries evaluate at most 128 posting candidates per page, with at
+most 200 hits and 2 MiB of payload. A query-bound
 keyset cursor preserves its insertion high-water mark while new records arrive;
 even a page containing only nonmatches or retired sources advances the cursor.
 Callers must follow the cursor rather than treating an empty partial page as
@@ -115,37 +116,53 @@ worker pages through 32 saved input cursors at a time. It reopens affected
 queue entries, invalidates the Activity checkpoint and requests a replay.
 The old transcript stamp and offset survive until the existing source check
 permits a rewind. Each page commits with its resume key. Ordinary evictions
-at the new cap never start a replay loop. A downgrade to a reader with the
-old 64 MiB ceiling can fall back to bounded unindexed search once the file
-has grown beyond that ceiling.
+at the new cap never start a replay loop. The switch to compact storage
+rearms replay once if the previous format already evicted documents.
 
-### Storage options for larger histories
+### Compact postings and online conversion
 
-Keep public text, receipts, source proofs and retirement on the owning
-computer. Each desktop merges bounded replies. A separate service would
-need its own synchronization and deletion protocol. The first alternative
-to test is a compact postings table inside the same SQLite transaction.
+Public text, receipts, source proofs and retirement stay on the owning
+computer. Each desktop merges bounded replies. Each unique folded pair is
+a single hexadecimal UTF-8 token in a contentless SQLite FTS5 table. This
+retains two-character searches including punctuation, without passing user
+input to the FTS query parser. Positions and token counts are omitted.
+Both SQLite secure deletion and the FTS5 secure-delete option are enabled.
+A deletion trigger rebuilds the tokens from the public body before removing
+it and deletes the posting and order mapping in the same transaction.
+
+Messages and physical parts have separate maps. A positive integer FTS rowid
+orders each map by timestamp, original id and physical id. Two indexed neighbor
+lookups place a new row using the timestamp bits where possible. Ties and
+backdated inserts keep the exact order. If a gap has no available integer,
+that document uses the ordered v1 tree. The next page locates its boundary
+from the logical cursor, then reads descending rowids with an upper bound.
+The query merges the two streams with one lookahead each. There is no global
+sort or renumbering. High-water marks for insertion and part publication
+remain independent of rowids.
+
+Opening an old database captures the last physical id in each table. The
+worker converts at most 16 documents and 32,768 pairs per transaction, aiming
+for 4,096 pairs before starting another document. It reads the existing
+reverse index by id, so timestamps survive exactly. The new postings, old
+posting deletions and resume mark commit together. Queries read both formats
+in one snapshot. Every 32nd slice is available for normal discovery and
+ingestion. The worker lease and subsequent searches resume at the last
+commit. The diagnostic `--index-catchup` can advance a single conversion
+batch. Check `catalog.fts_migration_pending` in `--index-status`. Free pages
+are reused in place. The versioned directory binding makes older binaries
+reject the mixed database and use the bounded fallback on a new search.
 
 Run `python3 bench/search-postings.py` with SQLite FTS5 and dbstat to compare
-posting structures only. The prototype encodes each unique folded character
-pair as a hex token and omits positions. Built-in trigram tokenization alone
-cannot serve our two-character searches. Real candidates still need the same
-literal and source checks. On SQLite 3.55.0, 5,000 synthetic messages gave:
+5,000 synthetic messages, including a final backdated insert. Both layouts
+must return the same newest document. SQLite 3.55.0 measured these sizes.
 
-| Message bodies | Two v1 B-trees | Contentless FTS5 |
+| Message bodies | Two v1 B-trees | FTS5 including order map |
 | --- | ---: | ---: |
-| Repeated sentences with a varying number | 36,466,688 B | 724,992 B |
-| Varied suffixes | 96,391,168 B | 1,818,624 B |
+| Repeated sentences with a varying number | 36,466,688 B | 3,051,520 B |
+| Varied suffixes | 96,391,168 B | 7,507,968 B |
 
 These figures exclude message text, source metadata, cursors and journals.
 They do not estimate the reduction in total storage on a real computer.
-The final backdated insert demonstrates a correctness gap. A descending
-FTS rowid search returns message 5000 first, while message 4999 is newer.
-A production replacement needs bounded chronological iteration with ties,
-insertion and publication fences, deletion of retired terms, measured merge
-costs near the quota and an interruptible migration. Sorting every FTS hit
-before applying a limit would violate the read budget. The prototype stays
-outside the product until those contracts hold.
 
 `retire` excludes a source atomically before cleanup. `purge` securely deletes at
 most 32 documents per pass. The small hashed tombstone remains to reject delayed

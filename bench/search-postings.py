@@ -4,6 +4,7 @@ from contextlib import closing
 from pathlib import Path
 import random
 import sqlite3
+import struct
 import tempfile
 
 
@@ -17,6 +18,8 @@ def measure(path, varied):
             CREATE VIRTUAL TABLE f USING fts5(pairs, content='', detail=none,
                 columnsize=0, tokenize='ascii');
             INSERT INTO f(f,rank) VALUES('secure-delete',1);
+            CREATE TABLE f_order(slot INTEGER PRIMARY KEY, at REAL NOT NULL,
+                parent INTEGER NOT NULL, id INTEGER NOT NULL UNIQUE, UNIQUE(at,parent,id));
         """)
         for i in range(5000):
             body = ('Боты для поиска. Public message ' + str(i) + ' on host example.' +
@@ -33,19 +36,25 @@ def measure(path, varied):
             db.executemany("INSERT INTO grams VALUES(?,?,?)",
                            ((pair, at, i + 1) for pair in pairs))
             encoded = ' '.join(pair.encode().hex() for pair in pairs)
-            db.execute("INSERT INTO f(rowid,pairs) VALUES(?,?)", (i + 1, encoded))
+            # Timestamps in this fixture are unique. Rust also handles ties
+            # and saturated gaps with the same logical cursor.
+            slot = struct.unpack('>q', struct.pack('>d', at))[0]
+            db.execute("INSERT INTO f_order VALUES(?,?,?,?)", (slot, at, i + 1, i + 1))
+            db.execute("INSERT INTO f(rowid,pairs) VALUES(?,?)", (slot, encoded))
             if i % 64 == 0:
                 db.commit()
         db.commit()
         sizes = dict(db.execute("SELECT name,pgsize FROM dbstat WHERE aggregate=1"))
         first = db.execute("SELECT id FROM grams WHERE gram=? ORDER BY at DESC,id DESC LIMIT 1",
                            ('БО',)).fetchone()
-        last = db.execute("SELECT rowid FROM f WHERE f MATCH ? ORDER BY rowid DESC LIMIT 1",
+        last = db.execute("SELECT o.id FROM f(?) x CROSS JOIN f_order o ON o.slot=x.rowid "
+                          "ORDER BY x.rowid DESC LIMIT 1",
                           ('БО'.encode().hex(),)).fetchone()
-        assert first == (4999,) and last == (5000,)
+        assert first == last == (4999,)
         print('varied' if varied else 'repeated', 'B-tree bytes', sizes['grams'] + sizes['grams_message'],
-              'FTS5 bytes', sum(size for name, size in sizes.items() if name.startswith('f_')),
-              'newest by time', first[0], 'newest by rowid', last[0])
+              'FTS5 including order bytes', sum(size for name, size in sizes.items()
+                                               if name.startswith(('f_', 'sqlite_autoindex_f_order_'))),
+              'newest by time', first[0], 'newest by slot', last[0])
 
 
 if __name__ == '__main__':

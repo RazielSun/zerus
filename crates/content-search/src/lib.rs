@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
 pub mod consumer;
+mod fts;
 mod parts;
 pub use parts::Part;
 
@@ -28,16 +29,6 @@ pub const DEFAULT_FILE_BYTES: u64 = 1 << 30;
 const SCHEMA_RESERVE: u64 = 8 << 20;
 const MIN_FILE_BYTES: u64 = 1 << 20;
 const MAX_FILE_BYTES: u64 = DEFAULT_FILE_BYTES;
-
-// The MATERIALIZED boundary applies LIMIT before joins/visibility/snapshot
-// filtering. Even a common gram, retired source or many backdated insertions
-// cannot turn a page into an unbounded scan. Cursor advancement includes rejects.
-const CANDIDATE_SQL: &str = "WITH page AS MATERIALIZED (
-    SELECT at,id FROM grams WHERE gram=?1 AND (at,id)<(?2,?3)
-    ORDER BY at DESC,id DESC LIMIT ?4)
-    SELECT page.at,page.id,m.body,s.target,s.active FROM page
-    JOIN messages m ON m.id=page.id JOIN sources s ON s.id=m.source
-    ORDER BY page.at DESC,page.id DESC";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -282,6 +273,7 @@ impl Index {
             db.execute("INSERT OR IGNORE INTO totals VALUES(1,0,0,0,0,0,0)", [])?;
         }
         let identity = metadata(&db, "identity", || Ok(uuid::Uuid::new_v4().to_string()))?;
+        fts::open(&db)?;
         Ok(Self {
             db,
             identity,
@@ -417,9 +409,11 @@ impl Index {
                 params![key, message.id, body],
             )?;
             let id = tx.last_insert_rowid();
-            let mut posting = tx.prepare_cached("INSERT INTO grams VALUES(?,?,?)")?;
-            for gram in grams {
-                posting.execute(params![gram, message.at, id])?;
+            if !fts::MESSAGES.insert(&tx, (message.at, id, id), &grams)? {
+                let mut posting = tx.prepare_cached("INSERT INTO grams VALUES(?,?,?)")?;
+                for gram in grams {
+                    posting.execute(params![gram, message.at, id])?;
+                }
             }
             inserted += 1;
         }
@@ -542,7 +536,7 @@ impl Index {
     }
 
     // Every match must contain every adjacent folded pair. Estimate the
-    // sparsest stream with fixed-size, covering primary-key probes. Even if
+    // sparsest stream with bounded posting probes. Even if
     // all samples fill, the one reaching furthest back is often much sparser.
     // Never COUNT a whole posting list. Pin the choice across continuations.
     fn anchor(&self, text: &str, parts: bool) -> Result<u8> {
@@ -553,12 +547,6 @@ impl Index {
         if probes == 1 {
             return Ok(0);
         }
-        let mut native = self.db.prepare_cached(
-            "SELECT count(*),min(at) FROM (SELECT at FROM grams WHERE gram=? ORDER BY at DESC LIMIT ?)",
-        )?;
-        let mut windows = parts.then(|| self.db.prepare_cached(
-            "SELECT count(*),min(at) FROM (SELECT at FROM part_grams WHERE gram=? ORDER BY at DESC LIMIT ?)",
-        )).transpose()?;
         let mut best = (usize::MAX, f64::MAX, 0);
         let mut seen = BTreeSet::new();
         for n in 0..probes {
@@ -569,11 +557,10 @@ impl Index {
             }
             let mut count = 0;
             let mut oldest = 0_f64;
-            for statement in std::iter::once(&mut native).chain(windows.iter_mut()) {
-                let (rows, time): (usize, Option<f64>) =
-                    statement.query_row(params![pair, SAMPLE], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            for lane in std::iter::once(fts::MESSAGES).chain(parts.then_some(fts::PARTS)) {
+                let (rows, time) = lane.sample(&self.db, &pair, SAMPLE)?;
                 count += rows;
-                oldest = oldest.max(time.unwrap_or_default());
+                oldest = oldest.max(time);
             }
             if (count, oldest) < (best.0, best.1) {
                 best = (count, oldest, at as u8);
@@ -607,7 +594,7 @@ impl Index {
         );
         ensure!((1..=limit).contains(&take), "invalid partial query limit");
         let fingerprint = hash(&serde_json::to_vec(&(query, limit))?);
-        let mut position = match cursor {
+        let position = match cursor {
             Some(cursor) => {
                 ensure!(cursor.len() <= 1024, "invalid search cursor");
                 let decoded: Cursor = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(cursor)?)?;
@@ -636,63 +623,7 @@ impl Index {
         let pattern = RegexBuilder::new(&regex::escape(query))
             .case_insensitive(true)
             .build()?;
-        if position.parts.is_some() {
-            return self.query_parts(&gram, &pattern, position, take);
-        }
-        let mut statement = self.db.prepare_cached(CANDIDATE_SQL)?;
-        let mut rows = statement.query(params![gram, position.at, position.id, CANDIDATES + 1])?;
-        let mut hits = Vec::new();
-        let mut candidates = 0;
-        let mut bytes = 0;
-        let mut more = false;
-        while let Some(row) = rows.next()? {
-            if candidates == CANDIDATES || hits.len() == take {
-                more = true;
-                break;
-            }
-            let id: i64 = row.get(1)?;
-            let active: bool = row.get(4)?;
-            if active && id <= position.upper {
-                let body: String = row.get(2)?;
-                let target: String = row.get(3)?;
-                ensure!(
-                    body.len() <= BATCH_BYTES && target.len() <= 20 << 10,
-                    "damaged search index; rebuild it"
-                );
-                let message: Message = serde_json::from_str(&body)?;
-                message.validate()?;
-                if let Some(found) = pattern.find(&message.text) {
-                    if bytes + body.len() + target.len() > PAGE_BYTES {
-                        more = true;
-                        break;
-                    }
-                    let target: Target = serde_json::from_str(&target)?;
-                    target.key()?;
-                    bytes += body.len() + serde_json::to_string(&target)?.len();
-                    hits.push(Hit {
-                        target,
-                        match_start: found.start(),
-                        match_end: found.end(),
-                        message,
-                        part: None,
-                    });
-                }
-            }
-            position.at = row.get(0)?;
-            position.id = id;
-            candidates += 1;
-        }
-        let next_cursor = if more {
-            Some(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&position)?))
-        } else {
-            None
-        };
-        Ok(Page {
-            hits,
-            next_cursor,
-            candidates,
-            coverage: self.status()?,
-        })
+        self.query_parts(&gram, &pattern, position, take)
     }
 }
 

@@ -304,29 +304,26 @@ fn large_catalog_plans_bound_candidate_source_and_purge_lookups() {
     }
     tx.commit().unwrap();
     assert_eq!(index.status().unwrap().sources, 30_001);
-    let plan: Vec<String> = index
-        .db
-        .prepare(&format!("EXPLAIN QUERY PLAN {CANDIDATE_SQL}"))
-        .unwrap()
-        .query_map(params!["CO", f64::MAX, i64::MAX, CANDIDATES + 1], |r| {
-            r.get(3)
-        })
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    println!("candidate query plan: {plan:?}");
-    assert!(plan
-        .iter()
-        .any(|line| line.contains("SEARCH grams USING PRIMARY KEY") && line.contains("gram=?")));
-    assert!(plan
-        .iter()
-        .any(|line| line.contains("SEARCH m USING INTEGER PRIMARY KEY")));
-    assert!(plan
-        .iter()
-        .any(|line| line.contains("SEARCH s USING INDEX")));
-    assert!(!plan
-        .iter()
-        .any(|line| line == "SCAN grams" || line == "SCAN messages" || line == "SCAN sources"));
+    for sql in fts::MESSAGES.queries() {
+        let mut statement = index
+            .db
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap();
+        let rows = statement.raw_query();
+        let plan = rows
+            .mapped(|r| r.get::<_, String>(3))
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+            .join("\n");
+        println!("{plan}");
+        assert!(!plan.contains("TEMP B-TREE"));
+        if sql.contains("CROSS JOIN") {
+            assert!(plan.contains("VIRTUAL TABLE INDEX") && plan.contains("M1<"));
+            assert!(plan.contains("SEARCH o USING INTEGER PRIMARY KEY"));
+        } else {
+            assert!(plan.contains("SEARCH grams USING PRIMARY KEY") && plan.contains("gram=?"));
+        }
+    }
     let purge_plan: Vec<String> = index
         .db
         .prepare("EXPLAIN QUERY PLAN SELECT id FROM messages WHERE source=? ORDER BY id LIMIT 32")
@@ -560,4 +557,197 @@ fn ordinary_writes_cannot_consume_the_startup_schema_reserve() {
     assert!(!index.reclaim_if_needed().unwrap());
     index.ingest(&key, &[message(1000, &large)]).unwrap();
     assert!(index.status().unwrap().file_bytes <= MIN_FILE_BYTES);
+}
+
+#[test]
+fn legacy_upgrade_resumes_across_readers_and_restores_after_failed_conversion() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("migration.sqlite3");
+    let open = || Index::new(Connection::open(&path).unwrap(), DEFAULT_FILE_BYTES).unwrap();
+    let mut index = open();
+    let key = index.register(&target("legacy", false)).unwrap();
+    // Start from the old layout, including an already published multipart hit.
+    let text = "Я🌍";
+    let mut part = message(99, text);
+    part.at = 20.0;
+    index
+        .ingest_part(
+            &key,
+            &part,
+            Part {
+                fingerprint: &"a".repeat(64),
+                start: 0,
+                next: text.len(),
+                total: text.len(),
+            },
+        )
+        .unwrap();
+    index
+        .db
+        .execute_batch(
+            "DROP TRIGGER terms_delete; DROP TRIGGER part_terms_delete;
+        DROP TABLE terms; DROP TABLE part_terms; DROP TABLE terms_order;
+        DROP TABLE part_terms_order; DROP TABLE fts_migration;",
+        )
+        .unwrap();
+    let pair = grams(text).pop_first().unwrap();
+    index
+        .db
+        .execute("INSERT INTO part_grams VALUES(?,20,1,1)", [&pair])
+        .unwrap();
+    for i in 1..=35 {
+        let m = message(i, text);
+        index
+            .db
+            .execute(
+                "INSERT INTO messages(source,message,body) VALUES(?,?,?)",
+                params![key, m.id, serde_json::to_string(&m).unwrap()],
+            )
+            .unwrap();
+        index
+            .db
+            .execute("INSERT INTO grams VALUES(?,?,?)", params![pair, m.at, i])
+            .unwrap();
+    }
+    drop(index);
+    let mut writer = open();
+    let reader = open();
+    let read = |cursor: Option<&str>| reader.query("я🌍", 7, cursor).unwrap();
+    let mut page = read(None);
+    let mut results = Vec::new();
+    let mut save = |page: Page| {
+        results.extend(page.hits.into_iter().map(|h| h.message.id));
+        page.next_cursor
+    };
+    let mut next = save(page);
+    assert!(writer.migrate_page().unwrap()); // parts first
+    writer
+        .db
+        .execute_batch(
+            "CREATE TRIGGER interrupt BEFORE DELETE ON grams
+        WHEN old.id=3 BEGIN SELECT RAISE(ABORT,'interrupt conversion'); END;",
+        )
+        .unwrap();
+    assert!(writer.migrate_page().is_err());
+    assert_eq!(
+        reader
+            .db
+            .query_row("SELECT count(*) FROM terms_order", [], |r| r
+                .get::<_, usize>(0))
+            .unwrap(),
+        0
+    );
+    writer.db.execute_batch("DROP TRIGGER interrupt").unwrap();
+    assert!(writer.migrate_page().unwrap());
+    assert!(writer.migration_pending().unwrap());
+    drop(writer);
+    let mut writer = open();
+    // A new backdated hit between the converted and unconverted ranges must
+    // be available immediately, yet excluded from the saved cursor.
+    let mut late = message(100, text);
+    late.at = 17.5;
+    writer.ingest(&key, &[late]).unwrap();
+    assert_eq!(reader.query(text, 100, None).unwrap().hits.len(), 37);
+    while let Some(cursor) = next {
+        page = read(Some(&cursor));
+        next = save(page);
+        writer.migrate_page().unwrap();
+    }
+    assert!(!writer.migration_pending().unwrap());
+    let mut expected: Vec<_> = (1..=35).rev().map(|i| message(i, text).id).collect();
+    expected.insert(16, part.id);
+    assert_eq!(results, expected);
+    assert_eq!(
+        writer
+            .db
+            .query_row(
+                "SELECT (SELECT count(*) FROM grams)+(SELECT count(*) FROM part_grams)",
+                [],
+                |r| r.get::<_, usize>(0)
+            )
+            .unwrap(),
+        0
+    );
+    writer.retire(&key).unwrap();
+    while writer.purge(&key).unwrap() > 0 {}
+    for table in ["terms", "part_terms"] {
+        let sql = format!("SELECT count(*) FROM {table}(?)");
+        assert_eq!(
+            writer
+                .db
+                .query_row(&sql, ["d0aff09f8c8d"], |r| r.get::<_, usize>(0))
+                .unwrap(),
+            0
+        );
+    }
+}
+
+#[test]
+fn interleaved_backdates_equal_times_and_dense_ranges_keep_logical_order() {
+    let mut index = index();
+    let key = index.register(&target("dense", false)).unwrap();
+    let mut expected = Vec::new();
+    for i in 1..=305 {
+        let mut m = message(i, "[?");
+        // Consecutive floats leave no slot between the first two documents.
+        m.at = match i {
+            1 | 3 => 1.0,
+            2 => f64::from_bits(1.0f64.to_bits() + 1),
+            4 => 0.0,
+            5 => 2.0,
+            _ => 1.5,
+        };
+        index.ingest(&key, std::slice::from_ref(&m)).unwrap();
+        expected.push((m.at, i, m.id));
+    }
+    assert_eq!(
+        index
+            .db
+            .query_row("SELECT COUNT(*) FROM grams", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    expected.sort_by(|a, b| b.partial_cmp(a).unwrap());
+    let mut results = Vec::new();
+    let mut cursor = None;
+    loop {
+        let p = index.query("[?", 13, cursor.as_deref()).unwrap();
+        results.extend(p.hits.into_iter().map(|h| h.message.id));
+        cursor = p.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+        assert!(results.len() <= 305);
+    }
+    assert_eq!(
+        results,
+        expected.into_iter().map(|m| m.2).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn replacement_and_retirement_erase_the_actual_fts_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("erase.sqlite3");
+    let mut index = Index::new(Connection::open(&path).unwrap(), DEFAULT_FILE_BYTES).unwrap();
+    let key = index.register(&target("erase", false)).unwrap();
+    let count = |db: &Connection| {
+        db.query_row("SELECT count(*) FROM terms('f09fa680f09fa680')", [], |r| {
+            r.get::<_, usize>(0)
+        })
+        .unwrap()
+    };
+    index.ingest(&key, &[message(1, "🦀🦀")]).unwrap();
+    assert_eq!(count(&index.db), 1);
+    index.ingest(&key, &[message(1, "ab")]).unwrap();
+    assert_eq!(count(&index.db), 0);
+    index.ingest(&key, &[message(1, "🦀🦀")]).unwrap();
+    index.retire(&key).unwrap();
+    assert_eq!(count(&index.db), 1);
+    assert!(index.query("🦀🦀", 1, None).unwrap().hits.is_empty());
+    index.purge(&key).unwrap();
+    assert_eq!(count(&index.db), 0);
+    drop(index);
+    let bytes = std::fs::read(path).unwrap();
+    assert!(!bytes.windows(16).any(|s| s == b"f09fa680f09fa680"));
 }

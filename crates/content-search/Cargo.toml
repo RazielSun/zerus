@@ -15,9 +15,9 @@ anyhow = "1"
 base64 = "0.22"
 regex = "1"
 regex-syntax = "0.8"
-rusqlite = { version = "0.43", features = ["bundled", "fallible_uint"] }
+rusqlite = { version = "0.43", features = ["bundled", "fallible_uint", "functions"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
 

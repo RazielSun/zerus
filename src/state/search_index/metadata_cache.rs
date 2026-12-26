@@ -47,7 +47,7 @@ pub(super) fn open(state: &Path) -> Option<Connection> {
         )
         .ok()?;
     let canonical = crate::platform::canonical(state).ok()?;
-    if configuration
+    if configuration.strip_prefix("fts5:").unwrap_or(&configuration)
         != format!(
             "{:x}",
             Sha256::digest(canonical.to_string_lossy().as_bytes())

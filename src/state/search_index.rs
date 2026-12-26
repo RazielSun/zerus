@@ -222,11 +222,25 @@ impl Store {
         let index = Index::new(db, DEFAULT_FILE_BYTES).map_err(|e| e.to_string())?;
         let parent = crate::platform::canonical(directory.parent().ok_or("Invalid index path")?)
             .map_err(|e| e.to_string())?;
-        let configuration = format!("{:x}", Sha256::digest(parent.to_string_lossy().as_bytes()));
+        let legacy = format!("{:x}", Sha256::digest(parent.to_string_lossy().as_bytes()));
+        // Readers predating FTS would otherwise silently miss migrated rows.
+        // Fence them with the existing directory binding before moving any.
+        let configuration = format!("fts5:{legacy}");
         let saved = zerus_content_search::metadata(index.connection(), "configuration", || {
             Ok(configuration.clone())
         }).map_err(|e| e.to_string())?;
-        if saved != configuration {
+        if saved == legacy {
+            let tx = index.connection().unchecked_transaction().map_err(|e| e.to_string())?;
+            if tx.execute("UPDATE meta SET value=? WHERE key='configuration' AND value=?",
+                (&configuration, &legacy)).map_err(|e| e.to_string())? == 1 {
+                // A compact index can recover histories displaced at the old
+                // limit. Re-arm exactly once, with the same source checks.
+                tx.execute("UPDATE meta SET value='' WHERE key='capacity_replay'
+                    AND EXISTS(SELECT 1 FROM totals WHERE id=1 AND evicted=1)", [])
+                    .map_err(|e| e.to_string())?;
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+        } else if saved != configuration {
             return Err(
                 "Search index belongs to another state directory; dispose and rebuild it".into(),
             );
@@ -729,7 +743,8 @@ impl Store {
     pub fn status(&self) -> Result<Value> {
         let mut coverage = serde_json::to_value(self.index.status().map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
-        let catalog = self.catalog_status()?;
+        let mut catalog = self.catalog_status()?;
+        catalog["fts_migration_pending"] = json!(self.index.migration_pending().map_err(|e| e.to_string())?);
         if catalog["unsupported_native"] == true {
             coverage["state"] = json!("partial");
         }
@@ -1148,7 +1163,11 @@ pub(super) fn dispatch(args: &[String]) -> Option<Result<i32>> {
                 &AtomicBool::new(false),
             )?;
             let ingestion = if mode == "--index-catchup" {
-                Some(store.consume(&root(), &Budget::interactive(), &AtomicBool::new(false))?)
+                if store.index.migrate_page().map_err(|e| e.to_string())? {
+                    Some(Default::default())
+                } else {
+                    Some(store.consume(&root(), &Budget::interactive(), &AtomicBool::new(false))?)
+                }
             } else {
                 None
             };

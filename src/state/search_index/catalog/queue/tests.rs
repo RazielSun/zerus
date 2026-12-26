@@ -863,3 +863,35 @@ fn old_evictions_replay_once_without_trusting_a_replaced_transcript() {
         }
     }
 }
+
+#[test]
+fn fts_upgrade_fences_legacy_readers_and_rearms_evicted_history_only_once() {
+    let (_temp, state, mut store) = fixture(true);
+    discover(&store, &state);
+    consume_until(&mut store, &state, |store| totals(store) == (0, 0));
+    assert_eq!(store.index.evict().unwrap(), 6);
+    let binding = |s: &Store| -> String {
+        s.index.connection().query_row(
+            "SELECT value FROM meta WHERE key='configuration'", [], |r| r.get(0)
+        ).unwrap()
+    };
+    let current = binding(&store);
+    let legacy = current.strip_prefix("fts5:").unwrap();
+    store.index.connection().execute(
+        "UPDATE meta SET value=? WHERE key='configuration'", [legacy]
+    ).unwrap();
+    drop(store);
+    assert!(metadata_cache::open(&state).is_some());
+    let open = || Store::open(&state.join("content-search-v1")).unwrap();
+    let mut store = open();
+    assert_eq!(binding(&store), current);
+    assert!(metadata_cache::open(&state).is_some());
+    assert_eq!(store.catalog_status().unwrap()["replay_pending"], true);
+    consume_until(&mut store, &state, |store| {
+        store.catalog_status().unwrap()["replay_pending"] == false && totals(store).0 == 0
+    });
+    assert_eq!(store.index.query("needle", 20, None).unwrap().hits.len(), 6);
+    assert_eq!(store.index.evict().unwrap(), 6);
+    drop(store);
+    assert_eq!(open().catalog_status().unwrap()["replay_pending"], false);
+}
