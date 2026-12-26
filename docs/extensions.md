@@ -29,6 +29,12 @@ and disabled packages.
 An installed package and a built-in can have the same ID. They remain
 separate entries with different controls.
 
+Open **Settings → Extensions → Devices** to compare a saved or exported
+profile with this computer or a set of desktop snapshots. Review the
+[device comparison guide](extension-fleet.md#compare-in-settings)
+for pilot groups, stale observations and publisher checks. Authors and
+reviewers can use the [closed pilot brief](../catalog/PILOT.md).
+
 ### Find a publisher and review access
 
 Open **Settings → Extensions → Publishers**. The directory reflects the

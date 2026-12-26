@@ -200,6 +200,11 @@ fn summary(snapshot: Snapshot) -> Result<Value> {
             let [a, b, c] = previous.manifest.version()?;
             row["rollbackVersion"] = json!(format!("{a}.{b}.{c}"));
             row["rollbackDigest"] = json!(previous.digest);
+            // A publisher notice is separate from a mandatory safety block.
+            // Keep the previous wire shape unless we observed a withdrawal.
+            if item.withdrawn_digest(&previous.digest) {
+                row["rollbackWithdrawn"] = json!(true);
+            }
         }
         if let Some(key) = &item.publisher_key {
             row["publisherKey"] = json!(key);
@@ -212,7 +217,7 @@ fn summary(snapshot: Snapshot) -> Result<Value> {
     Ok(json!({"apiVersion":1, "revision":snapshot.revision, "packages":packages}))
 }
 
-fn incident_reply(snapshot: Snapshot, mode: &str) -> Result<Value> {
+pub(super) fn incident_reply(snapshot: Snapshot, mode: &str) -> Result<Value> {
     let policy = snapshot.incidents.clone();
     let mut result = summary(snapshot)?;
     result["mode"] = json!(mode);

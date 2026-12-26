@@ -10,6 +10,10 @@ Once the data PR is approved and merged, follow [reviewed publication](PUBLISH.m
 to sign its exact release. Repository operators can [combine independent releases
 into a paged offline index](INDEX.md). Start with `hgs guide extension-index`.
 
+For the supervised public launch, use the [external pilot brief](PILOT.md)
+and [private evidence checks](QUALIFICATION.md). Public distribution
+remains on hold pending independent results and owner approval.
+
 [Kiln 1.0.0](kiln/releases/1.0.0/kiln.json) is a standalone, unsigned
 catalog. Download the raw JSON file from a reviewed commit. In **Settings →
 Extensions → Catalog → Import…**, choose **Open catalog file…**. Search

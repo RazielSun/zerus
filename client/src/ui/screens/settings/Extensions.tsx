@@ -26,6 +26,7 @@ import { CatalogWithdrawals, useCatalogFile } from "./CatalogFile";
 import { BuiltinVersions, PackageCompatibility } from "./PackageCompatibility";
 import { ExtensionPublishers } from "./ExtensionPublishers";
 import { ExtensionSources } from "./ExtensionSources";
+import { ExtensionFleet } from "./ExtensionFleet";
 import { ExtensionDiagnostics } from "./ExtensionDiagnostics";
 import { extensionsPaused } from "../../../extensions/diagnostics";
 import { ExtensionUpdates, usePackageUpdates } from "./ExtensionUpdates";
@@ -161,12 +162,13 @@ const optionNames = (owner: ExtensionId | "local-packages") => optionIds
 
 export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   const [query, setQuery] = createSignal("");
-  const [filter, setFilter] = createSignal<Filter | "publishers" | "sources" | "updates">("all");
+  const [filter, setFilter] = createSignal<Filter | "publishers" | "sources" | "updates" | "fleet">("all");
   const [publisherQuery, setPublisherQuery] = createSignal("");
   const publishing = () => filter() === "publishers";
   const sources = () => filter() === "sources";
   const updating = () => filter() === "updates";
-  const managing = () => !updating() && !publishing() && !sources() && filter() !== "catalog";
+  const fleet = () => filter() === "fleet";
+  const managing = () => !fleet() && !updating() && !publishing() && !sources() && filter() !== "catalog";
   const [layout, setLayout] = createSignal<LayoutKind>();
   const [profiles, setProfiles] = createSignal(false);
   const [expanded, setExpanded] = createSignal<string>();
@@ -277,7 +279,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     && (showing("features") || (filter() === "disabled" && disabled(id)));
   const noMatches = () => {
     const key = filter();
-    return key !== "publishers" && key !== "sources" && key !== "updates" && !counts()[key];
+    return key !== "fleet" && key !== "publishers" && key !== "sources" && key !== "updates" && !counts()[key];
   };
   const reset = () => batch(() => { setFilter("all"); setQuery(""); });
   // Match local tools without inflating the listing count or opening them.
@@ -307,6 +309,7 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     if (destination.anchor === "extension-publishers") setFilter("publishers");
     if (destination.anchor === "extension-updates") setFilter("updates");
     if (destination.anchor === "extension-sources") setFilter("sources");
+    if (destination.anchor === "extension-fleet") setFilter("fleet");
     if (destination.anchor === "extension-catalog" || destination.anchor?.startsWith("catalog-")) setFilter("catalog");
     setProfiles(destination.anchor === "extension-profiles");
     setLayout(destination.anchor === "launcher-order" ? "launchers" : destination.anchor === "plan-order" ? "plan" : undefined);
@@ -383,8 +386,12 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
               data-setting="extension-sources" onClick={() => { if (!sources()) { claimReview(); setFilter("sources"); } }}>
               <Icon name="hard-drive" size={17} />{tr("Sources")}
             </button>
+            <button type="button" aria-pressed={fleet()} data-area="fleet"
+              data-setting="extension-fleet" onClick={() => { claimReview(); setFilter("fleet"); }}>
+              <Icon name="monitor" size={17} />{tr("Devices")}
+            </button>
           </div>
-          <Show when={!sources() && !updating()}>
+          <Show when={!sources() && !updating() && !fleet()}>
             <CatalogSearch label={publishing() ? tr("Search publishers and packages") : tr("Search extensions and capabilities")}
               value={publishing() ? publisherQuery() : query()}
               onChange={value => publishing() ? setPublisherQuery(value) : setQuery(value)} openFirst={focusFirst} />
@@ -410,7 +417,10 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
       <Show when={sources()}>
         <ExtensionSources source={source} browse={browse} />
       </Show>
-      <Show when={expired() && !publishing()}>
+      <Show when={fleet()}>
+        <ExtensionFleet profiles={() => { claimReview(); setProfiles(true); }} />
+      </Show>
+      <Show when={expired() && !publishing() && !fleet()}>
         <p class="set-foot" role="status">{tr("Zerus closed the catalog because its validity period ended or the clock changed. Open a current edition.")}</p>
       </Show>
       <Show when={extensionsReady() && !settingsAvailable()}>

@@ -115,6 +115,22 @@ fn discovery_and_mixed_roster_keep_unsupported_and_stale_clients_visible() {
     assert_eq!(pilot["readOnly"], true);
     assert_eq!(pilot["selected"], 6);
     assert_eq!(pilot["devices"].as_array().unwrap().len(), 6);
+    let roster = fs::read_to_string(dir.join("fleet.json")).unwrap();
+    for (cli, group) in [(&report, None), (&pilot, Some("pilot"))] {
+        let mut desktop = zerus_client_core::extension_fleet::report_with_groups(
+            PROFILE,
+            &roster,
+            group,
+            1,
+            None,
+            cli["evaluatedAt"].as_u64().unwrap(),
+            zerus_extension_contract::valid_publisher_key,
+        )
+        .unwrap();
+        assert_eq!(desktop["groups"], json!({"others":2,"pilot":6}));
+        desktop.as_object_mut().unwrap().remove("groups");
+        assert_eq!(&desktop, cli);
+    }
     assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
 }
 
@@ -146,6 +162,11 @@ fn holds_unsafe_copies_and_reports_precise_package_drift() {
             json!({"compatible":false,"enabled":false}),
         ),
         ("withdrawn", "hold", json!({"withdrawn":true})),
+        (
+            "match",
+            "hold",
+            json!({"rollbackDigest":"e".repeat(64),"rollbackVersion":"0.0.8","rollbackWithdrawn":true}),
+        ),
         ("targetBlocked", "hold", json!({"blocked":true})),
         (
             "match",

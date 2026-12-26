@@ -69,6 +69,7 @@ fn commands_bind_the_current_revision_and_digest_and_install_disabled() {
     assert_eq!(updated["revision"], 5);
     assert_eq!(updated["packages"][0]["version"], "0.2.0");
     assert_eq!(updated["packages"][0]["enabled"], false);
+    assert!(updated["packages"][0].get("rollbackWithdrawn").is_none());
     assert_eq!(send(&dir, list).unwrap(), updated);
     let snapshot = Packages::new(&dir, false).read().unwrap();
     assert_eq!(
@@ -120,6 +121,10 @@ fn signed_editions_bind_authority_and_block_warned_copies_after_desktop_rollback
     sign_request(&mut update, edition, (1, None), 3, now());
     let updated = send(dir, signed_input(update)).unwrap();
     assert_eq!(updated["packages"][0]["withdrawn"], false);
+    assert_eq!(updated["packages"][0]["rollbackWithdrawn"], true);
+    assert_eq!(updated["packages"][0]["rollbackBlocked"], false);
+    let status = send(dir, json!({"action":"incidentstatus"})).unwrap();
+    assert_eq!(status["packages"], updated["packages"]);
     assert_eq!(updated["packages"][0]["publisherSequence"], 3);
     let store = Packages::new(dir, false);
     change(
@@ -129,6 +134,7 @@ fn signed_editions_bind_authority_and_block_warned_copies_after_desktop_rollback
     .unwrap();
     let list = send(dir, json!({"action":"list"})).unwrap();
     assert_eq!(list["packages"][0]["withdrawn"], true);
+    assert!(list["packages"][0].get("rollbackWithdrawn").is_none());
     assert_eq!(
         send(
             dir,
