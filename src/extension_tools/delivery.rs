@@ -105,6 +105,19 @@ fn unknown() -> Value {
     )
 }
 
+pub(super) fn signature(signer: &OsStr, payload: Vec<u8>) -> Result<String> {
+    let output = invoke(signer, vec![], payload, 130)?;
+    let line = std::str::from_utf8(&output).map_err(|_| unknown())?;
+    let signature = line
+        .strip_suffix("\r\n")
+        .or_else(|| line.strip_suffix('\n'))
+        .unwrap_or(line);
+    if !hex(signature, 128) {
+        return Err(unknown());
+    }
+    Ok(signature.to_owned())
+}
+
 pub(super) fn sign(args: &[OsString]) -> Result<String> {
     let [path, ns, namespace, k, key, n, sequence, i, issued, e, expires, d, digest, s, signer] =
         args
@@ -161,16 +174,8 @@ pub(super) fn sign(args: &[OsString]) -> Result<String> {
     let payload = edition
         .signing_bytes(&catalog, key)
         .map_err(|_| issue("invalid", "Check the public key, edition number and dates."))?;
-    let output = invoke(signer, vec![], payload, 130)?;
-    let line = std::str::from_utf8(&output).map_err(|_| unknown())?;
-    let signature = line
-        .strip_suffix("\r\n")
-        .or_else(|| line.strip_suffix('\n'))
-        .unwrap_or(line);
-    if !hex(signature, 128) {
-        return Err(unknown());
-    }
-    let signed = edition.seal(&catalog, key, signature, None).map_err(|_| {
+    let signature = signature(signer, payload)?;
+    let signed = edition.seal(&catalog, key, &signature, None).map_err(|_| {
         issue(
             "signature",
             "The signature could not be verified. Check the signer and key before retrying.",

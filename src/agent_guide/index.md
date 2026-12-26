@@ -7,17 +7,18 @@ Names use provider/project/tag. [@h] means optional @alias.
   hgs [@h] ls                 list sessions
   hgs [@h] inspect SESSION --summary     compact identity, activity and usage
   hgs inspect 'zerus://session?...'   resolve a pasted session reference
-  hgs guide send              message a session and read its reply
+  hgs guide send              message a session
   hgs guide wait              await another session's result
   hgs guide advisor           consult your Advisor
-  hgs guide launch            start a session, here or on a peer
+  hgs guide launch            start a session
   hgs guide delegate          another model
   hgs guide stop              interrupt, pause, kill or archive
   hgs guide extension         author extensions
   hgs guide extension-submit   submit a listing
+  hgs guide extension-index    catalog releases
   hgs guide extension-delivery   sign, publish and install
   hgs guide tasks             file, report or send a project task
-  hgs guide team              your part in an Agent Teams team
+  hgs guide team              your role on a team
   hgs guide team-lead         leading a team
   hgs guide team-choices      ask the owner a design question
   hgs guide team-planning     drafting and editing the lead's phase plan

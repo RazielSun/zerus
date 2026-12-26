@@ -95,6 +95,19 @@ pub(super) fn describe() -> Result<Value> {
             "trust":"Run from trusted upstream main with the proposal commit fetched. Preflight cannot grant approval.",
             "independentReview":true
         },
+        "index":{
+            "apiVersion":1,"guide":["hgs","guide","extension-index"],
+            "reviewedPublication":"catalog/publish.py","operator":"catalog/pages.py",
+            "sign":"index sign ROOT --key INDEX_PUB --expect-sha256 ROOT_SHA --signer ABS",
+            "verify":"index verify FILE INDEX_PUB [PREVIOUS_SEQUENCE PREVIOUS_SHA]",
+            "prior":"index prior FILE INDEX_PUB SEQUENCE SHA",
+            "historyOnly":"An exact prior checkpoint can be expired. Never use it to authorize an install.",
+            "page":"index page FILE INDEX_PUB SEQUENCE SHA SECTION PAGE",
+            "sections":["offers","withdrawals","history"],"firstPage":1,"pageSize":zerus_extension_contract::INDEX_PAGE_SIZE,
+            "maxPublishers":zerus_extension_contract::MAX_INDEX_PUBLISHERS,"maxItemsPerSection":zerus_extension_contract::MAX_INDEX_ITEMS,
+            "checkpoint":"Keep one exact signed file hash and sequence per trusted source and key. Never advance on a partial read.",
+            "authority":"Publisher keys are independently trusted. Frozen and retired listings are for audit only."
+        },
         "delivery":{
             "apiVersion":1,"guide":["hgs","guide","extension-delivery"],
             "prefix":["hgs","extension"],

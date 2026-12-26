@@ -143,6 +143,34 @@ A higher minor cannot authorize an unknown query or expand an old grant.
 These public slots are for data packages. Native provider adapters and
 built-in features still ship as compiled registrations with the host.
 
+### Compare catalog support and plan an API migration
+
+For each intended computer collect the output of `hgs extension check --contracts`.
+Compare the separate major-qualified slots against the `requires` of **each**
+offer in the reproduced [review record](../catalog/kiln/releases/1.0.0/review.json).
+A missing slot or a lower minor leaves that offer unavailable. This matrix for
+Kiln 1.0.0 assumes overview metrics 1.0 in every column. Columns denote
+advertised inspector capabilities, independent of the Zerus build number.
+
+| Offer | Inspector absent or 1.0 | 1.1 | 1.2 | 1.3 |
+| --- | --- | --- | --- | --- |
+| Fleet Pulse 1.0.0 | Available | Available | Available | Available |
+| Shift Handoff 1.0.0 | Unavailable | Available | Available | Available |
+| Batch Watch 1.1.0 | Unavailable | Unavailable | Available | Available |
+
+Run `hgs extension check --compatibility FILE` and `hgs extension check FILE`
+on the actual target before delivery. A declaration using a newer known minor
+returns exit code 3 with the affected slot. Unknown interfaces fail closed.
+Even when every floor is met, each package still needs valid permissions
+and an approved publisher and update path for that computer.
+
+For a breaking change, document the successor, affected queries and new
+permissions before deprecating the old major. Publish a migration example
+and test the oldest advertised contract and the current one. Keep the old
+major discoverable while supported. Announce retirement and its effects on
+installed packages before removing it. A retired interface is unavailable.
+Never reinterpret an old manifest or silently grant a replacement permission.
+
 ### Check built-in features and provider adapters
 
 In **My extensions**, expand a feature or provider and open **API versions**.
@@ -251,8 +279,15 @@ remote kill switch or retroactive discovery for previously closed files.
 
 The [author guide](../crates/extension-contract/README.md#share-an-offline-catalog)
 covers building and checking a catalog with up to 16 offers and 32
-withdrawals in 256 KiB. The manifests contain data only. There is
-no publisher registration, remote index, subscription or automatic update.
+withdrawals in 256 KiB. The manifests contain data only. Importing one
+does not register a publisher, subscribe to a feed or enable automatic updates.
+
+For repository distribution, see [publisher registration](../catalog/PUBLISHERS.md)
+and [publishing a reviewed release](../catalog/PUBLISH.md). The optional
+[signed offline index](../catalog/INDEX.md) groups multiple numbered catalogs
+with independent publisher keys. Run `hgs guide extension-index` to browse it.
+Desktop import still takes a single catalog file. The index is for discovery
+and audit. Verify the publisher separately before using a current active target.
 
 ### Verify a signed catalog
 

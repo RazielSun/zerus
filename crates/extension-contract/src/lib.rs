@@ -12,6 +12,7 @@ mod activity;
 mod catalog;
 mod contracts;
 mod edition;
+mod index;
 mod signed;
 pub use activity::{ActivityGroup, ActivityRules, ACTIVITY_KINDS};
 pub use catalog::{Catalog, Withdrawal, MAX_CATALOG_BYTES, MAX_CATALOG_PACKAGES, MAX_WITHDRAWALS};
@@ -22,6 +23,10 @@ pub use contracts::{
 pub use edition::{
     verify_catalog_target, verify_signed_catalog, CatalogCheckpoint, CatalogEdition,
     MAX_EDITION_SPAN, MAX_EDITION_TIME,
+};
+pub use index::{
+    verify_index, verify_index_history, ExtensionIndex, INDEX_PAGE_SIZE, MAX_INDEX_BYTES,
+    MAX_INDEX_ITEMS, MAX_INDEX_PAGE_BYTES, MAX_INDEX_PUBLISHERS,
 };
 pub use signed::{valid_publisher_key, SignedCatalog};
 

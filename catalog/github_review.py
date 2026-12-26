@@ -3,6 +3,7 @@
 import json
 import re
 import subprocess
+from datetime import datetime
 
 REPO = "ufna/zerus"
 API = f"repos/{REPO}"
@@ -34,19 +35,23 @@ def pull(number, base):
     return current
 
 
-def decisions(number, head):
+def decisions(number, head, *, merged_at=None, submitted=None):
     # GitHub orders reviews chronologically. Preserve requests for changes
     # until dismissed or superseded. Comments never constitute a decision.
     latest = {}
     for page in range(1, 6):
         rows = api(f"{API}/pulls/{number}/reviews?per_page=100&page={page}", """[
-            .[] | {id, state, commit_id, login:.user.login, uid:.user.id,
+            .[] | {id, state, commit_id, submitted_at, login:.user.login, uid:.user.id,
             explained:((.body // "") | test("[^[:space:]]"))}]""")
         for row in rows:
             if row["state"] in {"COMMENTED", "PENDING"}:
                 continue
             if row["state"] not in {"APPROVED", "DISMISSED", "CHANGES_REQUESTED"}:
                 raise ValueError("unknown review decision")
+            if merged_at is not None and row["state"] == "APPROVED":
+                # GitHub reports whole seconds. A tie cannot establish order.
+                if datetime.strptime(row["submitted_at"], "%Y-%m-%dT%H:%M:%SZ") >= merged_at:
+                    continue
             latest[row["uid"]] = row
         if len(rows) < 100:
             break
@@ -64,6 +69,8 @@ def decisions(number, head):
         if handle in eligible or len(eligible) >= 16:
             raise ValueError("ambiguous or excessive review identities")
         eligible[handle] = (uid, row["id"])
+        if submitted is not None:
+            submitted[handle] = row["submitted_at"]
     return eligible
 
 

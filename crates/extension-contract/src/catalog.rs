@@ -43,7 +43,7 @@ impl From<Preview> for Withdrawal {
 // Keep at most one excess entry to identify a limit error. Borrow the raw
 // objects so neither a large array nor a large manifest is materialized
 // before its own bound is checked.
-fn entries<'de, D: Deserializer<'de>, const MAX: usize>(
+pub(super) fn entries<'de, D: Deserializer<'de>, const MAX: usize>(
     input: D,
 ) -> std::result::Result<Vec<&'de RawValue>, D::Error> {
     struct Entries(usize);
