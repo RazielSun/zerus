@@ -15,17 +15,18 @@ fn guard(state: &Path, name: &str) -> Result<Option<storage::Guard>> {
 }
 
 #[cfg(test)]
-pub(in crate::state) fn request(_: &Path) {}
+pub(in crate::state) fn request(_: &Path) -> bool { false }
 #[cfg(not(test))]
-pub(in crate::state) fn request(state: &Path) {
+pub(in crate::state) fn request(state: &Path) -> bool {
     use std::process::{Command, Stdio};
-    let _ = (|| -> Result<()> {
+    (|| -> Result<bool> {
         let state = crate::platform::canonical(state).map_err(|e| e.to_string())?;
         let Some(_launch) = guard(&state, "launch.lock")? else {
-            return Ok(());
+            // A launch reservation alone does not establish a running worker.
+            return Ok(false);
         };
         let Some(probe) = guard(&state, "worker.lock")? else {
-            return Ok(());
+            return Ok(true);
         };
         let attempt = state.join("content-search-v1/worker-attempt.json");
         let at = labels::read_file(&attempt, 4096)
@@ -35,7 +36,7 @@ pub(in crate::state) fn request(state: &Path) {
             .and_then(|value| value["at"].as_f64())
             .unwrap_or(0.);
         if (0.0..1.0).contains(&(now() - at)) {
-            return Ok(());
+            return Ok(false);
         }
         atomic(&attempt, &json!({"at":now()}).to_string())?;
         let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
@@ -56,8 +57,8 @@ pub(in crate::state) fn request(state: &Path) {
         std::thread::spawn(move || {
             let _ = child.wait();
         });
-        Ok(())
-    })();
+        Ok(true)
+    })().unwrap_or(false)
 }
 
 pub(in crate::state) fn run() -> Result<i32> {

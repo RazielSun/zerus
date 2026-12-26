@@ -472,10 +472,12 @@ fn appended_kimi_messages_resume_and_forgotten_bindings_stay_excluded() {
         .unwrap()
         .write_all(Fixture::event("native-two", "needle next public message").as_bytes())
         .unwrap();
-    assert!(fixture.publish(&mut store)["results"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    let growing = fixture.publish(&mut store);
+    assert_eq!(growing["results"].as_array().unwrap().len(), 1);
+    assert_eq!(growing["results"][0]["message_id"], "native-one");
+    assert_eq!(growing["unavailable_sessions"], 0);
+    assert_eq!(growing["proof"]["records"], 1);
+    assert!(!growing.to_string().contains("PRIVATE_"));
     fixture.step(&mut store, &budget());
     assert_eq!(
         fixture.publish(&mut store)["results"]

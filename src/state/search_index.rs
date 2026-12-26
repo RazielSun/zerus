@@ -690,15 +690,10 @@ impl Store {
                 cursor.offset += line.len() as u64;
                 continue;
             }
-            match serde_json::from_slice::<Value>(line) {
-                Ok(value) => {
-                    if (record["agent"] == "claude"
-                        && value["sessionId"].is_string()
-                        && value["sessionId"] != record["conversation_id"])
-                        || (record["agent"] == "codex"
-                            && value["type"] == "session_meta"
-                            && value["payload"]["id"] != record["conversation_id"])
-                    {
+            match search::transcript_row(string(record, "agent"), line) {
+                Ok(None) => progress.records += 1,
+                Ok(Some(value)) => {
+                    if !search::transcript_owner_matches(record, &value) {
                         self.retire(key)?;
                         return Err("Transcript conversation changed; source retired".into());
                     }
@@ -1112,6 +1107,7 @@ fn validate_binding(identity: &Identity, mut record: Value) -> Result<metadata::
     }
     Ok(metadata::Record::Ready(record))
 }
+
 fn sample(
     file: &mut fs::File,
     start: u64,

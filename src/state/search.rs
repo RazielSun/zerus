@@ -12,6 +12,7 @@ use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::time::Duration;
 
 mod history;
+pub(super) use history::transcript_row;
 #[cfg(test)]
 pub(super) use history::registered as registered_history;
 
@@ -55,8 +56,7 @@ pub(super) fn dispatch(args: &[String]) -> Result<i32> {
     if !(1..=200).contains(&limit) {
         return Err("search limit must be between 1 and 200".into());
     }
-    search_index::request_worker(&root());
-    if cursor.is_none() {
+    if search_index::request_worker(&root()) && cursor.is_none() {
         search_index::wait_small(&root());
     }
     let value = if indexed {
@@ -146,11 +146,9 @@ impl Search {
         ));
     }
 
-    fn accept(&mut self, record: &Value, mut event: Value, role: &str) {
+    fn accept(&mut self, record: &Value, mut event: Value, role: &str) -> Option<String> {
         let original = string(&event, "detail");
-        let Some(found) = self.pattern.find(original) else {
-            return;
-        };
+        let found = self.pattern.find(original)?;
         let snippet = excerpt(original, found.start(), found.end(), 220)
             .split_whitespace()
             .collect::<Vec<_>>()
@@ -169,7 +167,7 @@ impl Search {
                 && (string(existing, "content") == content
                     || equivalent_excerpt(string(existing, "content"), &content))
         }) {
-            return;
+            return None;
         }
         event["detail"] = json!(content);
         let id = message_id(record, &event);
@@ -211,6 +209,7 @@ impl Search {
             self.results.truncate(self.limit);
             self.truncated = true;
         }
+        Some(id)
     }
 
     fn transcript(&mut self, record: &Value, path: &Path) {
@@ -243,12 +242,20 @@ impl Search {
             return;
         }
         self.bytes_left -= budget;
-        let mut reader = BufReader::new(file.take(budget));
-        if offset > 0 && skip_line(&mut reader).is_err() {
+        let mut reader = BufReader::with_capacity(64 << 10, file.take(budget));
+        if offset > 0 && reader.skip_until(b'\n').is_err() {
             self.unavailable(record);
             return;
         }
         let mut line = Vec::new();
+        let agent = string(record, "agent");
+        let indexed = matches!(agent, "codex" | "claude" | "kimi");
+        let same_target = |hit: &Value| {
+            hit["name"] == record["name"] && hit["run_id"] == record["run_id"]
+                && hit["conversation_id"] == record["conversation_id"]
+                && string(hit, "archive_id") == string(record, "archive_id")
+        };
+        let mut matched = BTreeSet::new();
         loop {
             line.clear();
             let mut oversized = false;
@@ -267,10 +274,35 @@ impl Search {
             if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
-            match serde_json::from_slice::<Value>(&line) {
-                Ok(value) => {
-                    if let Some((event, role)) = provider_event(string(record, "agent"), &value) {
-                        self.accept(record, event, role);
+            match transcript_row(agent, &line) {
+                Ok(None) => continue,
+                Ok(Some(value)) => {
+                    if !transcript_owner_matches(record, &value) {
+                        self.results.retain(|hit| !same_target(hit));
+                        self.unavailable(record);
+                        break;
+                    }
+                    if let Some((event, role)) = provider_event(agent, &value) {
+                        // A provider can correct its own message, including
+                        // changing it so the original query no longer matches.
+                        let id = string(&event, "message_id");
+                        // Match the indexed provider ID bound.
+                        let track = indexed && (1..=512).contains(&id.len());
+                        if track && matched.remove(id) {
+                            self.results.retain(|hit| {
+                                hit["message_id"] != id || hit["source"] != event["source"]
+                                    || !same_target(hit)
+                            });
+                        }
+                        if let Some(id) = self.accept(record, event, role).filter(|_| track) {
+                            matched.insert(id);
+                            // Keep only IDs that can still affect this page.
+                            if matched.len() > self.limit * 2 {
+                                matched = self.results.iter().filter(|hit| same_target(hit))
+                                    .map(|hit| string(hit, "message_id"))
+                                    .filter(|id| id.len() <= 512).map(str::to_owned).collect();
+                            }
+                        }
                     }
                 }
                 // The active writer can leave its final JSONL row incomplete.
@@ -589,44 +621,22 @@ fn excerpt(text: &str, start: usize, end: usize, max: usize) -> String {
     )
 }
 
-fn skip_line(reader: &mut impl BufRead) -> std::io::Result<()> {
-    loop {
-        let bytes = reader.fill_buf()?;
-        if bytes.is_empty() {
-            return Ok(());
-        }
-        let newline = bytes.iter().position(|byte| *byte == b'\n');
-        let count = newline.map(|index| index + 1).unwrap_or(bytes.len());
-        reader.consume(count);
-        if newline.is_some() {
-            return Ok(());
-        }
-    }
-}
-
 fn bounded_line(
     reader: &mut impl BufRead,
     line: &mut Vec<u8>,
     oversized: &mut bool,
 ) -> std::io::Result<bool> {
-    loop {
-        let bytes = reader.fill_buf()?;
-        if bytes.is_empty() {
-            return Ok(!line.is_empty() || *oversized);
+    // Limit read_until itself so even a newline-free transcript cannot grow
+    // the buffer past one record plus the byte that proves overflow.
+    let n = reader.take(MAX_LINE_BYTES as u64 + 1).read_until(b'\n', line)?;
+    if n > MAX_LINE_BYTES {
+        *oversized = true;
+        if !line.ends_with(b"\n") {
+            reader.skip_until(b'\n')?;
         }
-        let newline = bytes.iter().position(|byte| *byte == b'\n');
-        let count = newline.map(|index| index + 1).unwrap_or(bytes.len());
-        if !*oversized && line.len() + count <= MAX_LINE_BYTES {
-            line.extend_from_slice(&bytes[..count]);
-        } else {
-            *oversized = true;
-            line.clear();
-        }
-        reader.consume(count);
-        if newline.is_some() {
-            return Ok(true);
-        }
+        line.clear();
     }
+    Ok(n != 0)
 }
 
 fn public_user(text: &str) -> bool {
@@ -642,6 +652,15 @@ fn public_user(text: &str) -> bool {
     ]
     .iter()
     .any(|prefix| text.starts_with(prefix))
+}
+
+// Use identical ownership checks for ingestion and the foreground suffix proof.
+pub(super) fn transcript_owner_matches(record: &Value, value: &Value) -> bool {
+    match string(record, "agent") {
+        "claude" if value["sessionId"].is_string() => value["sessionId"] == record["conversation_id"],
+        "codex" if value["type"] == "session_meta" => value["payload"]["id"] == record["conversation_id"],
+        _ => true,
+    }
 }
 
 pub(super) fn provider_event(agent: &str, event: &Value) -> Option<(Value, &'static str)> {

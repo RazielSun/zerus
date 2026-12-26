@@ -895,3 +895,94 @@ fn fts_upgrade_fences_legacy_readers_and_rearms_evicted_history_only_once() {
     drop(store);
     assert_eq!(open().catalog_status().unwrap()["replay_pending"], false);
 }
+
+#[test]
+fn live_append_jumps_once_then_resumes_regular_work_across_slices() {
+    use std::io::Write;
+    let (temp, state, mut store) = fixture(false);
+    let name = "codex/example/second";
+    let conversation = uuid::Uuid::new_v4().to_string();
+    let transcript = temp.path().join(format!("{conversation}.jsonl"));
+    fs::write(&transcript, concat!(
+        r#"{"type":"event_msg","payload":{"type":"agent_message","id":"m1","message":"needle"}}"#,
+        "\n"
+    )).unwrap();
+    fs::write(
+        state.join(format!("{:x}.json", Sha256::digest(name))),
+        json!({
+            "version":1,"name":name,"agent":"codex","run_id":"second",
+            "conversation_id":conversation,"transcript":transcript,"cwd":state
+        })
+        .to_string(),
+    )
+    .unwrap();
+    discover(&store, &state);
+    consume_until(&mut store, &state, |store| totals(store) == (0, 2));
+    let db = store.index.connection();
+    db.execute("UPDATE catalog_queue SET done=0", []).unwrap();
+    store.queue_cursor(0).unwrap();
+    let rows = store.queue_page(0, false).unwrap();
+    assert_eq!(rows.len(), 2);
+    let append = |index: usize, message: &str| {
+        let binding: Value = serde_json::from_slice(&fs::read(&rows[index].1).unwrap()).unwrap();
+        let line = json!({"type":"event_msg","timestamp":7,"payload":{
+            "type":"agent_message","id":"m7","message":message
+        }});
+        writeln!(
+            fs::OpenOptions::new()
+                .append(true)
+                .open(string(&binding, "transcript"))
+                .unwrap(),
+            "{line}"
+        )
+        .unwrap();
+    };
+    append(1, "priority");
+    let cancel = AtomicBool::new(false);
+    let page = store
+        .publish(&state, "needle", 20, None, &budget(128), &cancel)
+        .unwrap();
+    assert_eq!(page["results"].as_array().unwrap().len(), 7);
+    append(0, "ordinary");
+    let hint = |store: &Store| {
+        store
+            .index
+            .connection()
+            .query_row(
+                "SELECT CAST(value AS INTEGER) FROM meta WHERE key='query_revisit'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .unwrap()
+    };
+    assert_eq!(hint(&store), Some(rows[1].0));
+    let first = store.consume(&state, &budget(1), &cancel).unwrap();
+    assert_eq!(first.ingestion.records, 1);
+    assert_eq!(
+        store.index.query("priority", 10, None).unwrap().hits.len(),
+        1
+    );
+    assert!(store
+        .index
+        .query("ordinary", 10, None)
+        .unwrap()
+        .hits
+        .is_empty());
+    drop(store);
+    let mut store = Store::open(&state.join("content-search-v1")).unwrap();
+    assert_eq!(hint(&store), Some(0));
+    // Another request must not displace the ordinary row after a restart.
+    append(1, "priority again");
+    store
+        .publish(&state, "needle", 20, None, &budget(128), &cancel)
+        .unwrap();
+    assert_eq!(hint(&store), Some(0));
+    let next = store.consume(&state, &budget(1), &cancel).unwrap();
+    assert_eq!(next.ingestion.records, 1);
+    assert_eq!(
+        store.index.query("ordinary", 10, None).unwrap().hits.len(),
+        1
+    );
+    assert_eq!(hint(&store), None);
+}

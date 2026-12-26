@@ -144,6 +144,11 @@ impl Store {
         if rows.is_empty() && last > 0 {
             rows = self.queue_page(0, metadata_only)?;
         }
+        let mut revisit = if metadata_only {
+            None
+        } else {
+            self.prioritize_revisit(&mut rows)?
+        };
         // Metadata preparation publishes only one bounded cache/identity page.
         // Group its durable writes; history retains its per-source atomic step.
         let batch = metadata_only && self.begin_step()?;
@@ -163,7 +168,24 @@ impl Store {
                     cancel,
                     &mut progress,
                     &mut reader,
-                );
+                ).and_then(|_| {
+                    if let Some(hint) = revisit.take() {
+                        let db = self.index.connection();
+                        if hint == id {
+                            // This row jumped the queue. Restore the regular
+                            // position. Zero reserves the next turn for it,
+                            // even across a worker restart or a one-row slice.
+                            self.queue_cursor(last)?;
+                            db.execute("UPDATE meta SET value='0' WHERE key='query_revisit' AND value=?",
+                                [id.to_string()]).map_err(|e| e.to_string())?;
+                            revisit = Some(0);
+                        } else {
+                            db.execute("DELETE FROM meta WHERE key='query_revisit' AND value=?",
+                                [hint.to_string()]).map_err(|e| e.to_string())?;
+                        }
+                    }
+                    Ok(())
+                });
                 let ended = self.end_step(owned);
                 row?;
                 ended?;
@@ -411,6 +433,28 @@ impl Store {
         }
         Ok(pruned)
     }
+    // Promote at most one pending row without expanding the regular page.
+    // The slot stores a local queue id, never a path or a search expression.
+    fn prioritize_revisit(&self, rows: &mut Vec<(i64, PathBuf, String)>) -> Result<Option<i64>> {
+        let db = self.index.connection();
+        let hint: Option<i64> = db.query_row(
+            "SELECT CAST(value AS INTEGER) FROM meta WHERE key='query_revisit'", [],
+            |r| r.get(0),
+        ).optional().map_err(|e| e.to_string())?;
+        if let Some(id) = hint.filter(|id| *id > 0) {
+            let priority = db.query_row(
+                "SELECT path,kind FROM catalog_queue WHERE id=? AND done=0", [id],
+                |r| Ok((id, PathBuf::from(r.get::<_, String>(0)?), r.get(1)?)),
+            ).optional().map_err(|e| e.to_string())?;
+            if let Some(row) = priority {
+                rows.retain(|other| other.0 != id);
+                rows.truncate(15);
+                rows.insert(0, row);
+            }
+        }
+        Ok(hint)
+    }
+
     fn queue_page(&self, after: i64, metadata_only: bool) -> Result<Vec<(i64, PathBuf, String)>> {
         let sql = if metadata_only {
             "SELECT id,path,kind FROM catalog_queue WHERE reader_version<? AND id>=? ORDER BY reader_version,id LIMIT 32"
