@@ -285,6 +285,7 @@ fn partial_store_loss_or_corruption_never_reinitializes_the_binding() {
         let mut state = State {
             source: [1; 32],
             history: History::default(),
+            managed: None,
             enrollment: None,
             last: None,
         };

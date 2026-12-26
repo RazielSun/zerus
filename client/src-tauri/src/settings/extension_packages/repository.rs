@@ -1,10 +1,10 @@
-//! Local test sources. Paths come from the native profile and the OS.
+//! Managed HTTPS and local test sources. Paths come from the native profile and the OS.
 //! The renderer supplies only the exact identity and catalog it reviewed.
 use super::{Change, Error, Packages, MAX_CATALOG_BYTES, WORK};
 use std::path::{Path, PathBuf};
 use tauri::State;
 use zerus_extension_repository::{
-    Client, Details, Error as RepositoryError, Replacement, Result, Review, Saved,
+    managed, Client, Details, Error as RepositoryError, Replacement, Result, Review, Saved,
 };
 
 fn home() -> Result<PathBuf> {
@@ -125,8 +125,121 @@ pub async fn extension_repository_recover(
     .await
 }
 
-pub(super) fn recheck(packages: &Packages, source: &str, saved: bool) -> Result<Review> {
-    Client::refresh_reviewed(&home()?, packages.repository_store()?, source, saved)
+// Keep the lab and HTTPS ledgers independent, including in replay profiles.
+fn source_store(lab: &Path) -> Result<PathBuf> {
+    let mut name = lab.file_name().ok_or(RepositoryError::Storage)?.to_owned();
+    name.push("-https");
+    Ok(lab.with_file_name(name))
+}
+
+fn selection(current: Option<&Saved>, mirror: &str) -> Result<()> {
+    if !source_id(mirror)
+        || current.is_some_and(|s| {
+            !source_id(&s.source) || !source_id(&s.revision) || s.last_accepted == 0
+        })
+    {
+        return Err(RepositoryError::Limits);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn extension_source_status(packages: State<'_, Packages>) -> Result<managed::Status> {
+    background(&packages, |lab| {
+        managed::status(&home()?, &source_store(lab)?)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn extension_source_check(
+    packages: State<'_, Packages>,
+    current: Option<Saved>,
+    mirror_id: String,
+    fingerprint: String,
+) -> Result<managed::Offer> {
+    selection(current.as_ref(), &mirror_id)?;
+    if !source_id(&fingerprint) {
+        return Err(RepositoryError::Limits);
+    }
+    background(&packages, move |lab| {
+        managed::check(
+            &home()?,
+            &source_store(lab)?,
+            current.as_ref(),
+            &fingerprint,
+            &mirror_id,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn extension_source_apply(
+    packages: State<'_, Packages>,
+    current: Option<Saved>,
+    mirror_id: String,
+    fingerprint: String,
+    edition: u32,
+    digest: String,
+    review_id: String,
+) -> Result<Saved> {
+    selection(current.as_ref(), &mirror_id)?;
+    if !source_id(&fingerprint) || !source_id(&digest) || !source_id(&review_id) || edition == 0 {
+        return Err(RepositoryError::Limits);
+    }
+    background(&packages, move |lab| {
+        managed::apply(
+            &home()?,
+            &source_store(lab)?,
+            current.as_ref(),
+            &fingerprint,
+            &mirror_id,
+            managed::Approval {
+                edition,
+                digest: &digest,
+                review_id: &review_id,
+            },
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn extension_source_open(
+    packages: State<'_, Packages>,
+    current: Saved,
+    mirror_id: String,
+) -> Result<Review> {
+    selection(Some(&current), &mirror_id)?;
+    background(&packages, move |lab| {
+        managed::open(&home()?, &source_store(lab)?, &current, &mirror_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn extension_source_forget(packages: State<'_, Packages>, current: Saved) -> Result<()> {
+    let expected = reviewed(current.source, current.last_accepted, current.revision)?;
+    background(&packages, move |lab| {
+        managed::forget(&source_store(lab)?, &expected)
+    })
+    .await
+}
+
+pub(super) fn recheck(
+    packages: &Packages,
+    source: &str,
+    saved: bool,
+    web: Option<(&str, &str)>,
+) -> Result<Review> {
+    let lab = packages.repository_store()?;
+    match web {
+        Some((mirror, revision)) => {
+            managed::recheck(&home()?, &source_store(lab)?, source, mirror, revision)
+        }
+        None => Client::refresh_reviewed(&home()?, lab, source, saved),
+    }
 }
 
 impl Change {
@@ -134,10 +247,25 @@ impl Change {
     // writer is held while a mirror is slow or unavailable.
     pub(super) fn recheck_repository(
         &self,
-        refresh: impl FnOnce(&str, bool) -> Result<Review>,
+        refresh: impl FnOnce(&str, bool, Option<(&str, &str)>) -> Result<Review>,
     ) -> super::Result<Option<Review>> {
         let Some(proof) = self.proof.as_ref() else {
             return Ok(None);
+        };
+        let web = match (
+            proof.repository_mirror.as_deref(),
+            proof.repository_revision.as_deref(),
+        ) {
+            (None, None) => None,
+            (Some(mirror), Some(revision))
+                if proof.repository
+                    && proof.repository_saved == Some(true)
+                    && source_id(mirror)
+                    && source_id(revision) =>
+            {
+                Some((mirror, revision))
+            }
+            _ => return Err(Error::Repository),
         };
         let (source, saved) = match (
             proof.repository,
@@ -148,7 +276,7 @@ impl Change {
             (true, Some(source), Some(saved)) if source_id(source) => (source, saved),
             _ => return Err(Error::Repository),
         };
-        let current = refresh(source, saved).map_err(|_| Error::Repository)?;
+        let current = refresh(source, saved, web).map_err(|_| Error::Repository)?;
         if current.text != proof.text
             || current.public_key != proof.public_key
             || current.source != source
@@ -175,6 +303,9 @@ mod tests {
         let right = replay.repository_store().unwrap();
         assert_ne!(left, right);
         for path in [left, right] {
+            let https = source_store(path).unwrap();
+            assert_ne!(https, path);
+            assert!(managed::status(dir.path(), &https).unwrap().saved.is_none());
             assert!(Client::status(path).unwrap().is_none());
             assert!(Client::details(Some(dir.path()), path)
                 .unwrap()

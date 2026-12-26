@@ -4,6 +4,7 @@ import { extensionCatalog } from "../../../extensions/extensionCatalog";
 import { packages } from "../../../extensions/packages";
 import { tr, uiLanguage } from "../../../i18n";
 import { platform } from "../../../store/shortcuts";
+import { ManagedSource } from "./ManagedSource";
 import { Icon } from "../../lib/icons";
 import { PublisherKey, RepositoryPanel, SourceFingerprint, repositoryError, type useCatalogFile } from "./CatalogFile";
 import "../../styles/extension-sources.css";
@@ -11,7 +12,7 @@ import "../../styles/extension-sources.css";
 type Source = ReturnType<typeof useCatalogFile>;
 type Check = NonNullable<RepositoryDetails["checked"]>;
 
-function CheckHistory(props: { check: Check }) {
+export function CheckHistory(props: { check: Check }) {
   // A local receipt describes a past verification. It never grants access.
   const [now, setNow] = createSignal(Date.now());
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -123,7 +124,8 @@ export function ExtensionSources(props: { source: Source; browse(view: "bundled"
       if (section.isConnected) section.querySelector("h3")?.focus();
     });
   }
-  onCleanup(source.cancelRepository);
+  let alive = true;
+  onCleanup(() => { alive = false; source.cancelRepository(); });
   return <section class="es-sources" aria-label={tr("Sources")} ref={section}>
     <Show when={!source.repository()} fallback={<RepositoryPanel source={source} opened={() => props.browse("file")} back={back} />}>
       <h3 tabindex="-1">{tr("Catalog sources")}</h3>
@@ -151,14 +153,26 @@ export function ExtensionSources(props: { source: Source; browse(view: "bundled"
             <header>
               <span class="es-icon"><Icon name="file-text" size={18} /></span>
               <div><h4>{tr("Open catalog")} <bdi dir="ltr">{file.namespace}</bdi></h4>
-                <p>{file.repository ? tr("Local test repository") : file.publisherKey ? tr("Signature verified") :
-                  file.release ? tr("Verified against this build") : tr("Unsigned catalog")}</p>
+                <p>{file.managedAddress ?? (file.repository ? tr("Local test repository") : file.publisherKey ? tr("Signature verified") :
+                  file.release ? tr("Verified against this build") : tr("Unsigned catalog"))}</p>
               </div>
               <button type="button" class="btn small" onClick={() => props.browse("file")}>{tr("Review catalog")}</button>
             </header>
           }</Show>
         </article>
         <Show when={platform === "linux" || platform === "macos"}>
+          <ManagedSource hasFile={!!source.file()} changed={() => {
+            if (source.file()?.managedAddress) source.open();
+          }} loaded={({ config, saved, issue }) => {
+            const file = source.file();
+            if (file?.managedAddress && (issue || !config?.matches || !saved ||
+              config.mirrorId !== file.repositoryProof?.repositoryMirror || config.publisherKey !== file.publisherKey ||
+              saved.source !== file.repositoryProof?.repositorySource || saved.lastAccepted !== file.edition?.sequence))
+              source.open();
+          }} open={async (config, saved) => {
+            await source.openManaged(config, saved, () => alive);
+            if (alive && source.file()?.managedAddress) props.browse("file");
+          }} />
           <RepositorySummary source={source} />
         </Show>
       </Show>

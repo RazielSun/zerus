@@ -121,6 +121,8 @@ struct CatalogProof {
     repository: bool,
     repository_source: Option<String>,
     repository_saved: Option<bool>,
+    repository_mirror: Option<String>,
+    repository_revision: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -431,6 +433,8 @@ pub async fn extension_package_change(
             p.text.len() > MAX_CATALOG_BYTES
                 || p.public_key.len() > 64
                 || p.repository_source.as_ref().is_some_and(|s| s.len() > 64)
+                || p.repository_mirror.as_ref().is_some_and(|s| s.len() > 64)
+                || p.repository_revision.as_ref().is_some_and(|s| s.len() > 64)
         })
         || change.id.len() > MAX_ID_BYTES
         || change

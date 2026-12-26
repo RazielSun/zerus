@@ -420,9 +420,10 @@ impl Packages {
 
     pub(super) fn change(&self, change: Change) -> Result<Snapshot> {
         let publisher = change.verified_publisher()?;
-        let _review = change
-            .recheck_repository(|source, saved| super::repository::recheck(self, source, saved))?;
-        // Never hold the package mutex during repository I/O.
+        let review = change.recheck_repository(|source, saved, managed| {
+            super::repository::recheck(self, source, saved, managed)
+        })?;
+        // Never hold the package mutex during network I/O.
         let _access = self.access.lock().map_err(|_| Error::Storage)?;
         let (lock, mut snapshot, before) = self.open()?;
         snapshot.apply(change, publisher)?;
@@ -433,6 +434,9 @@ impl Packages {
             Some(lock) => lock,
             None => self.writer(true)?.ok_or(Error::Storage)?,
         };
+        if let Some(review) = &review {
+            review.authorize_commit().map_err(|_| Error::Repository)?;
+        }
         self.save(Checkpoint::Prepared {
             before,
             after: after.clone(),

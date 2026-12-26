@@ -22,7 +22,7 @@ pub struct Details {
 }
 
 impl State {
-    fn saved(&self) -> Result<Saved> {
+    pub(crate) fn saved(&self) -> Result<Saved> {
         Ok(Saved {
             source: hex::encode(self.source),
             revision: self.revision()?,

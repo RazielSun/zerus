@@ -5,6 +5,7 @@ import {
   rememberRepository, repositoryStatus, validReplacement, withdrawalMatches, withdrawalState,
   type CatalogEdition, type CatalogFile, type RepositoryRecovery, type SavedRepository, type Withdrawal,
 } from "../../../extensions/catalogFile";
+import type { ManagedConfig } from "../../../extensions/managedSource";
 import { packages, validPublisherKey, type PackagePreview, type CatalogProof } from "../../../extensions/packages";
 import { packageNotice } from "../../../extensions/packageNotices";
 import { tr } from "../../../i18n";
@@ -51,16 +52,19 @@ type RepositoryState = {
 export function useCatalogFile(claimReview: () => () => boolean) {
   const [file, setFile] = createSignal<CatalogFile>();
   const [expired, setExpired] = createSignal(false);
+  const [managedFailure, setManagedFailure] = createSignal<string>();
   const [repository, setRepository] = createSignal<RepositoryState>();
   const [refusal, setRefusal] = createSignal<{ revision: string; error: string }>();
   onCleanup(() => setRepository(undefined));
   function open(next?: CatalogFile) {
+    setManagedFailure(undefined);
     if (next?.repository) setRefusal(undefined);
     setExpired(false);
     setFile(next);
     setRepository(undefined);
   }
   function panel(state: RepositoryState) {
+    setManagedFailure(undefined);
     if (state.saved && state.error) setRefusal({ revision: state.saved.revision, error: state.error });
     setRepository(state);
     setExpired(false);
@@ -73,6 +77,11 @@ export function useCatalogFile(claimReview: () => () => boolean) {
   async function showRepository(error?: string) {
     if (repository()?.pending) return;
     claimReview();
+    if (error && file()?.managedAddress) {
+      open();
+      setManagedFailure(error);
+      return;
+    }
     if (error) return panel({ error, saved: reviewedSource() });
     const request = { pending: "status" } as const;
     panel(request);
@@ -90,7 +99,17 @@ export function useCatalogFile(claimReview: () => () => boolean) {
       ? { source: shown.repositoryProof.repositorySource, lastAccepted: shown.edition.sequence, revision: shown.repositoryRevision }
       : null;
   }
+  async function openManaged(config: ManagedConfig, saved: SavedRepository, active: () => boolean) {
+    if (repository()) throw "busy";
+    const ticket = claimReview();
+    const current = () => ticket() && active() && !repository();
+    open();
+    const next = await readRepositoryCatalog(current, { config, saved });
+    if (!current()) throw "changed";
+    open(next);
+  }
   async function checkRepository(opened?: () => void) {
+    if (file()?.managedAddress) return;
     const saved = reviewedSource();
     if (repository()?.pending || repository()?.recovery || saved === undefined) return;
     const ticket = claimReview();
@@ -212,7 +231,7 @@ export function useCatalogFile(claimReview: () => () => boolean) {
     check();
   });
   return {
-    file, expired, open, repository, refusal, showRepository, checkRepository, cancelRepository, remember, forget,
+    file, expired, open, openManaged, managedFailure, repository, refusal, showRepository, checkRepository, cancelRepository, remember, forget,
     beginRecovery, cancelRecovery, checkReplacement, recover,
   };
 }
@@ -232,10 +251,11 @@ export function repositoryError(reason: unknown) {
   }
 }
 
-export function RepositoryNotice() {
+export function RepositoryNotice(props: { managed?: boolean }) {
   return <>
     <p>{tr("Zerus will check the repository again before saving this package. If the catalog changes, review it again.")}</p>
-    <p>{tr("Installed packages stay on this computer when the test server stops.")}</p>
+    <p>{props.managed ? tr("Installed packages keep their publisher keys if the HTTPS mirror changes.") :
+      tr("Installed packages stay on this computer when the test server stops.")}</p>
   </>;
 }
 

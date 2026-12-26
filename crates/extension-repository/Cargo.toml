@@ -5,17 +5,19 @@ edition = "2021"
 rust-version = "1.100"
 license = "MIT"
 publish = false
-description = "Bounded native review of a loopback extension repository"
+description = "Bounded native review of managed HTTPS and loopback extension repositories"
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 getrandom = "0.4"
 hex = "0.4"
 httparse = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tuf = { version = "=0.3.0-beta14", default-features = false }
+webpki-roots = "1"
 zerus-extension-contract = { path = "../extension-contract" }
 tempfile = "3"
 

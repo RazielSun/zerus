@@ -6320,11 +6320,13 @@ dependencies = [
  "hex",
  "httparse",
  "libc",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "tuf",
+ "webpki-roots",
  "zerus-extension-contract",
 ]
 

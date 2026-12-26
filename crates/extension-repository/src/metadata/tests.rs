@@ -31,7 +31,7 @@ fn cached_transition_chain_replays_from_the_anchor_and_stops_at_the_bound() {
     let bootstrap = root(&key, 1);
     let mut state = History::default();
     let mut version = 1;
-    let err = roots(&mut state, &bootstrap, &mut |path| {
+    let err = roots(&mut state, &bootstrap, "orbit", &mut |path| {
         version += 1;
         assert_eq!(path, format!("/metadata/{version}.root.json"));
         Ok(Some(root(&key, version)))
@@ -40,16 +40,16 @@ fn cached_transition_chain_replays_from_the_anchor_and_stops_at_the_bound() {
     assert_eq!(err, Error::Limits);
     assert_eq!(state.roots.len(), MAX_ROOTS);
     let mut saved: History = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
-    let db = roots(&mut saved, &bootstrap, &mut |path| {
+    let db = roots(&mut saved, &bootstrap, "orbit", &mut |path| {
         assert_eq!(path, "/metadata/10.root.json");
         Ok(None)
     })
     .unwrap();
     assert_eq!(db.trusted_root().version(), 9);
     let no_requests = &mut |_: &str| panic!("unverified cached chain");
-    assert!(roots(&mut saved, &root(&signer(), 1), no_requests).is_err());
+    assert!(roots(&mut saved, &root(&signer(), 1), "orbit", no_requests).is_err());
     saved.roots.remove(0);
-    assert!(roots(&mut saved, &bootstrap, no_requests).is_err());
+    assert!(roots(&mut saved, &bootstrap, "orbit", no_requests).is_err());
 }
 
 #[test]
@@ -68,7 +68,7 @@ fn a_verified_timestamp_pins_the_snapshot_floor_even_if_the_snapshot_is_missing(
             .to_raw()
             .unwrap();
         let mut requested = false;
-        let result = resolve(state, &bootstrap, &mut |path| {
+        let result = resolve(state, &bootstrap, "orbit", &mut |path| {
             if path == "/metadata/timestamp.json" {
                 return Ok(Some(timestamp.as_bytes().to_vec()));
             }
@@ -139,7 +139,9 @@ fn missing_fields_or_oversized_cached_roots_are_not_empty_history() {
     assert!(serde_json::from_value::<History>(json).is_err());
     let mut state = History::default();
     state.roots.push(" ".repeat(MAX_METADATA + 1));
-    let result = resolve(&mut state, &[], &mut |_| panic!("unexpected fetch"));
+    let result = resolve(&mut state, &[], "orbit", &mut |_| {
+        panic!("unexpected fetch")
+    });
     assert_eq!(result.unwrap_err(), Error::Limits);
 }
 

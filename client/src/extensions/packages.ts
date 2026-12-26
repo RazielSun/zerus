@@ -39,7 +39,8 @@ export interface InstalledPackage extends PackagePreview {
 export interface PackageSnapshot { revision: number; packages: InstalledPackage[] }
 export type RepositoryProof = {
   text: string; publicKey: string; repository: true; repositorySource: string; repositorySaved: boolean;
-};
+} & ({ repositoryMirror?: never; repositoryRevision?: never } |
+     { repositorySaved: true; repositoryMirror: string; repositoryRevision: string });
 export type CatalogProof = RepositoryProof | {
   text: string; publicKey: string; repository?: never; repositorySource?: never; repositorySaved?: never;
 };

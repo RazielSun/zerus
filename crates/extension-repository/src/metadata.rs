@@ -21,7 +21,6 @@ use zerus_extension_contract::MAX_CATALOG_BYTES;
 const MAX_ROOTS: usize = 8;
 const MAX_ROLES: usize = 64;
 const MAX_NAME: usize = 128;
-const CATALOG: &str = "orbit/catalog.json";
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -39,7 +38,8 @@ pub(crate) struct History {
     #[serde(deserialize_with = "Option::deserialize")]
     targets: Option<Pin>,
     #[serde(deserialize_with = "Option::deserialize")]
-    orbit: Option<Pin>,
+    #[serde(rename = "orbit")] // preserve existing lab checkpoint bytes
+    delegated: Option<Pin>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -51,6 +51,7 @@ struct Pin {
 
 #[derive(Debug)]
 pub(crate) struct Target {
+    pub expires_at: i64,
     pub length: usize,
     pub sha256: [u8; 32],
 }
@@ -72,7 +73,7 @@ impl Pin {
 }
 
 impl History {
-    fn check(&self) -> Result<()> {
+    fn check(&self, namespace: &str) -> Result<()> {
         if self.roots.len() > MAX_ROOTS
             || self.roots.iter().any(|r| r.len() > MAX_METADATA)
             || self.roles.len() > MAX_ROLES
@@ -91,8 +92,8 @@ impl History {
             || (self.snapshot.is_none() && !self.roles.is_empty())
             || self.roles.values().any(|version| *version == 0)
             || exceeds(&self.targets, *self.roles.get("targets").unwrap_or(&0))
-            || exceeds(&self.orbit, *self.roles.get("orbit").unwrap_or(&0))
-            || (self.orbit.is_some() && self.targets.is_none())
+            || exceeds(&self.delegated, *self.roles.get(namespace).unwrap_or(&0))
+            || (self.delegated.is_some() && self.targets.is_none())
         {
             return Err(Error::Metadata);
         }
@@ -172,9 +173,10 @@ fn described<M: Metadata>(
 fn roots(
     state: &mut History,
     bootstrap: &[u8],
+    namespace: &str,
     fetch: &mut impl FnMut(&str) -> Result<Option<Vec<u8>>>,
 ) -> Result<Database<Pouf1>> {
-    state.check()?;
+    state.check(namespace)?;
     if bootstrap.len() > MAX_METADATA {
         return Err(Error::Limits);
     }
@@ -206,10 +208,11 @@ fn roots(
 pub(crate) fn resolve(
     state: &mut History,
     bootstrap: &[u8],
+    namespace: &str,
     fetch: &mut impl FnMut(&str) -> Result<Option<Vec<u8>>>,
 ) -> Result<Target> {
     let now = Utc::now();
-    let mut db = roots(state, bootstrap, fetch)?;
+    let mut db = roots(state, bootstrap, namespace, fetch)?;
     if !db.trusted_root().consistent_snapshot() || db.trusted_root().expires() <= &now {
         return Err(Error::Metadata);
     }
@@ -226,6 +229,7 @@ pub(crate) fn resolve(
     }
     state.timestamp = Some(Pin::advance(&state.timestamp, timestamp.version(), &raw)?);
     state.snapshot_version = timestamp.snapshot().version();
+    let timestamp_expires = *timestamp.expires();
     let raw = described(fetch, "snapshot", timestamp.snapshot())?;
     db.update_snapshot(&now, &raw)
         .map_err(|_| Error::Metadata)?;
@@ -235,6 +239,7 @@ pub(crate) fn resolve(
     }
     state.record_snapshot(snapshot, &raw)?;
 
+    let snapshot_expires = *snapshot.expires();
     let top = MetadataPath::targets();
     let expected = snapshot.meta().get(&top).ok_or(Error::Metadata)?;
     let raw = described(fetch, "targets", expected)?;
@@ -243,31 +248,32 @@ pub(crate) fn resolve(
     state.targets = Some(Pin::advance(&state.targets, targets.version(), &raw)?);
 
     // A direct top-level target cannot replace the publisher's delegation.
-    let orbit = MetadataPath::new("orbit").map_err(|_| Error::Metadata)?;
-    let path = TargetPath::new(CATALOG).map_err(|_| Error::Metadata)?;
+    let role_path = MetadataPath::new(namespace.to_string()).map_err(|_| Error::Metadata)?;
+    let path = TargetPath::new(format!("{namespace}/catalog.json")).map_err(|_| Error::Metadata)?;
     let [role] = targets.delegations().roles().as_slice() else {
         return Err(Error::Delegation);
     };
     if targets.targets().contains_key(&path)
-        || role.name() != &orbit
+        || role.name() != &role_path
         || !role.terminating()
         || role.paths().len() != 1
         || !role.paths().contains(&path)
     {
         return Err(Error::Delegation);
     }
+    let top_expires = *targets.expires();
     let expected = db
         .trusted_snapshot()
-        .and_then(|s| s.meta().get(&orbit))
+        .and_then(|s| s.meta().get(&role_path))
         .ok_or(Error::Metadata)?;
-    let raw = described(fetch, "orbit", expected)?;
-    db.update_delegated_targets(&now, &top, &orbit, &raw)
+    let raw = described(fetch, namespace, expected)?;
+    db.update_delegated_targets(&now, &top, &role_path, &raw)
         .map_err(|_| Error::Metadata)?;
     let delegated = db
         .trusted_delegations()
-        .get(&orbit)
+        .get(&role_path)
         .ok_or(Error::Metadata)?;
-    state.orbit = Some(Pin::advance(&state.orbit, delegated.version(), &raw)?);
+    state.delegated = Some(Pin::advance(&state.delegated, delegated.version(), &raw)?);
     let target = db
         .target_description_with_start_time(&now, &path)
         .map_err(|_| Error::Delegation)?;
@@ -280,7 +286,17 @@ pub(crate) fn resolve(
         .get(&HashAlgorithm::Sha256)
         .and_then(|value| value.value().try_into().ok())
         .ok_or(Error::Metadata)?;
-    Ok(Target { length, sha256 })
+    let expires_at = timestamp_expires
+        .min(snapshot_expires)
+        .min(top_expires)
+        .min(*db.trusted_root().expires())
+        .min(*delegated.expires())
+        .timestamp();
+    Ok(Target {
+        length,
+        sha256,
+        expires_at,
+    })
 }
 
 #[cfg(test)]

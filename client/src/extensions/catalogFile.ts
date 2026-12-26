@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { ManagedConfig } from "./managedSource";
 import type { CatalogPackage } from "./extensionCatalog";
 import {
   checkPreview, isSlotMismatch, projectionPermission, validPackageId, validPackageLabel, validPublisherKey,
@@ -22,6 +23,7 @@ export type CatalogFileEntry = {
 export type CatalogFile = {
   // Presentation only. Set by the explicit example actions, never from JSON.
   example?: true;
+  managedAddress?: string;
   release?: Readonly<{ commit: string; digest: string }>;
   namespace: string;
   publisherKey?: string;
@@ -50,7 +52,7 @@ function exact(value: unknown, ...keys: string[]) {
     Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }
 
-function validEditionWindow(issuedAt: number, expiresAt: number) {
+export function validEditionWindow(issuedAt: number, expiresAt: number) {
   return Number.isSafeInteger(issuedAt) && Number.isSafeInteger(expiresAt) &&
     issuedAt >= 1 && expiresAt <= 253_402_300_799 && expiresAt > issuedAt && expiresAt - issuedAt <= 30 * 86400;
 }
@@ -187,13 +189,13 @@ async function repositoryCommand<T>(command: string, args?: Record<string, unkno
   try { return await (args ? invoke<T>(command, args) : invoke<T>(command)); }
   catch (reason) {
     if (typeof reason === "string" &&
-        ["metadata", "publisher", "limits", "delegation", "download", "storage", "busy", "expired", "changed"]
+        ["metadata", "publisher", "limits", "delegation", "download", "storage", "busy", "expired", "changed", "clock", "configuration"]
           .includes(reason)) throw reason;
     throw "unavailable";
   }
 }
 
-function savedRepository(raw: SavedRepository): SavedRepository {
+export function savedRepository(raw: SavedRepository): SavedRepository {
   if (!exact(raw, "source", "lastAccepted", "revision") || !validDigest(raw.source) ||
       !validPublisherSequence(raw.lastAccepted) || !validDigest(raw.revision))
     throw "storage";
@@ -265,25 +267,36 @@ export async function recoverRepository(current: SavedRepository, review: Reposi
 
 // Only this native source can attach a repository check to a mutation.
 // Pasted catalogs have no way to supply that marker or choose an endpoint.
-export async function readRepositoryCatalog(current: () => boolean = () => true): Promise<CatalogFile> {
+export async function readRepositoryCatalog(current: () => boolean = () => true,
+  managed?: { config: ManagedConfig; saved: SavedRepository }): Promise<CatalogFile> {
+  const config = managed?.config;
+  if (config && (!config.matches || !validDigest(config.mirrorId))) throw "changed";
   const raw = await repositoryCommand<{ text: string; publicKey: string; source: string; saved: boolean; revision: string }>(
-    "extension_repository_preview",
+    managed ? "extension_source_open" : "extension_repository_preview",
+    managed && { current: savedRepository(managed.saved), mirrorId: managed.config.mirrorId },
   );
   if (!current()) throw "unavailable";
   if (!exact(raw, "text", "publicKey", "source", "saved", "revision") || !validPublisherKey(raw.publicKey) ||
       typeof raw.text !== "string" || !validDigest(raw.source) || !validDigest(raw.revision) || typeof raw.saved !== "boolean")
     throw "publisher";
   const { text, publicKey, source, saved } = raw;
+  if (managed && (!saved || source !== managed.saved.source || publicKey !== managed.config.publisherKey))
+    throw "changed";
   const file = await readCatalogFile(text, publicKey).catch(reason => {
     throw reason === "expired" ? "expired" : "publisher";
   });
   if (!current()) throw "unavailable";
-  if (file.namespace !== "orbit" || !file.edition || file.edition.nextKey) throw "publisher";
+  if (file.namespace !== (config?.namespace ?? "orbit") || !file.edition || file.edition.nextKey) throw "publisher";
+  if (managed && file.edition.sequence < managed.saved.lastAccepted) throw "changed";
   const now = Date.now() / 1000;
   if (now < file.edition.issuedAt || now >= file.edition.expiresAt) throw "expired";
-  const proof = Object.freeze({ text, publicKey, repository: true as const, repositorySource: source, repositorySaved: saved });
+  const verified = { text, publicKey, repository: true as const, repositorySource: source };
+  const proof: RepositoryProof = config
+    ? Object.freeze({ ...verified, repositorySaved: true, repositoryMirror: config.mirrorId, repositoryRevision: raw.revision })
+    : Object.freeze({ ...verified, repositorySaved: saved });
   return {
     ...file, repository: true, repositoryProof: proof, repositoryRevision: raw.revision,
+    ...(config && { managedAddress: config.address }),
     ...(file.withdrawalProof && { withdrawalProof: proof }),
     packages: file.packages.map(listing => ({ ...listing, proof })),
   };

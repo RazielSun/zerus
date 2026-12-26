@@ -1,6 +1,7 @@
 //! Each fixture or saved source uses one non-blocking writer and one
 //! atomic checkpoint for repository metadata and publisher history.
 mod ledger;
+pub(super) use ledger::replace;
 mod receipt;
 use super::{Error, Result};
 use crate::metadata::History;
@@ -81,6 +82,8 @@ pub(super) struct State {
     pub source: [u8; 32],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     enrollment: Option<[u8; 16]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed: Option<crate::managed::Record>,
     pub history: History,
     #[serde(deserialize_with = "Option::deserialize")]
     last: Option<(u32, [u8; 32])>,
@@ -138,18 +141,23 @@ fn writer_lock(path: &Path) -> Result<(File, bool)> {
 }
 
 impl State {
+    pub fn empty(source: [u8; 32]) -> Self {
+        Self {
+            source,
+            enrollment: None,
+            history: History::default(),
+            last: None,
+            managed: None,
+        }
+    }
+
     pub fn writer(dir: &Path, source: [u8; 32]) -> Result<(File, Self)> {
         private_directory(dir)?;
         let (file, new) = writer_lock(&dir.join("writer.lock"))?;
         let missing = matches!(fs::symlink_metadata(dir.join("state.json")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound);
         let state = if new && missing {
-            let state = Self {
-                source,
-                enrollment: None,
-                history: History::default(),
-                last: None,
-            };
+            let state = Self::empty(source);
             state.save(dir)?;
             state
         } else {

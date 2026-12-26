@@ -118,6 +118,10 @@ class LocalFetcher(FetcherInterface):
 class Mirror:
     """Replace files between steps. Fault switches match one exact path."""
 
+    protocol = "HTTP/1.0"
+    origin_host = "http://" + _HOST
+    paths = _PATH
+
     def __init__(self, files: dict[str, bytes]):
         self.files = files
         self.requests: list[str] = []
@@ -134,11 +138,15 @@ class Mirror:
             "publisherKey": publisher_key,
         }
 
+    def bind(self, handler: type[BaseHTTPRequestHandler]) -> TCPServer:
+        return TCPServer((_HOST, 0), handler)
+
     def __enter__(self):
         mirror = self
 
         class Handler(BaseHTTPRequestHandler):
             timeout = REQUEST_SECONDS
+            protocol_version = mirror.protocol
 
             def log_message(self, *args):
                 pass
@@ -147,7 +155,7 @@ class Mirror:
                 path = self.path
                 mirror.requests.append(path[:160])
                 del mirror.requests[:-128]
-                data = mirror.files.get(path) if _PATH.fullmatch(path) else None
+                data = mirror.files.get(path) if mirror.paths.fullmatch(path) else None
                 if mirror.redirect and mirror.redirect[0] == path:
                     self.send_response(302)
                     self.send_header("Location", mirror.redirect[1])
@@ -155,6 +163,7 @@ class Mirror:
                 else:
                     self.send_response(404 if data is None else 200)
                 self.send_header("Content-Length", str(len(data) if data else 0))
+                self.send_header("Connection", "close")
                 self.end_headers()
                 if not data:
                     return
@@ -170,8 +179,8 @@ class Mirror:
 
         # HTTPServer performs a reverse lookup at bind time. TCPServer can
         # serve the same request handler directly on the numeric address.
-        self._server = TCPServer((_HOST, 0), Handler)
-        self.origin = f"http://{_HOST}:{self._server.server_address[1]}"
+        self._server = self.bind(Handler)
+        self.origin = f"{self.origin_host}:{self._server.server_address[1]}"
         self._thread = threading.Thread(
             target=self._server.serve_forever, args=(0.02,), daemon=True
         )
