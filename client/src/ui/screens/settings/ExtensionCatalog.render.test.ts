@@ -2050,6 +2050,24 @@ it("resets unreadable reminder preferences only after explicit confirmation", as
   } finally { await setSetting(key, null); }
 });
 
+it("discards a pending reset when another window repairs update choices", async () => {
+  const key = "client/extensionUpdateChoices";
+  const item = installed("studio.inspector");
+  const manifest = { ...item.manifest, version: "0.0.9" };
+  const digest = createHash("sha256").update(JSON.stringify(manifest)).digest("hex");
+  const writes = await mount([{ ...item, manifest, digest }]);
+  try {
+    await setSetting(key, "unreadable");
+    updatesTab().click();
+    click(updatesPanel(), "Reset update choices…");
+    await setSetting(key, null);
+    expect(updatesPanel().textContent).not.toContain("Forget all reminders");
+    click(updatesPanel(), "Skip this version");
+    await vi.waitFor(() => expect(updatesPanel().textContent).toContain("Skipped this version"));
+    expect(writes).toEqual([]);
+  } finally { await setSetting(key, null); }
+});
+
 it("keeps an unknown update outcome visible after the package reader reloads and never replays it", async () => {
   const writes = await mount([{ ...sample("0.8.0"), source: "local", enabled: true, previous: null, publisherKey }]);
   await inspectManaged();

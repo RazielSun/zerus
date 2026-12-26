@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, type Accessor } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, type Accessor } from "solid-js";
 import type { CatalogFile } from "../../../extensions/catalogFile";
 import {
   packageUpdates, readUpdateChoices, updateChoice, updateChoicesKey, writeUpdateChoice, type Update,
@@ -82,6 +82,8 @@ export function ExtensionUpdates(props: Props) {
   const [saving, setSaving] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
   const [reset, setReset] = createSignal(false);
+  // A reset confirmation belongs only to the unreadable value on display.
+  createEffect(on(() => text(updateChoicesKey), () => setReset(false)));
   const withdrawn = useWithdrawalCheck();
   const warnings = createMemo(() => packages.snapshot()?.packages.filter(item =>
     withdrawn(item) || (item.previous && withdrawn(item.previous, item.publisherKey, item.publisherSequence))) ?? []);
