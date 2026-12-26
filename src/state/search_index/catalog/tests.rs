@@ -115,6 +115,13 @@ fn changed_metadata_returns_only_that_queued_path_to_pending() {
         .execute("UPDATE catalog_queue SET done=1", [])
         .unwrap();
     assert_eq!(fixture.totals(), (20, 0));
+    // Re-assigning the same values still fires UPDATE OF triggers. An
+    // unchanged visit must only advance the census marker.
+    fixture.store.index.connection().execute_batch(
+        "CREATE TEMP TRIGGER no_restage BEFORE UPDATE OF done,identity,source,fallback,skipped,reader_version
+         ON catalog_queue WHEN NEW.stamp=OLD.stamp BEGIN
+         SELECT RAISE(ABORT,'unchanged path was restaged'); END;"
+    ).unwrap();
     let replacement = fixture.state.join("replacement");
     fs::write(&replacement, "changed").unwrap();
     fs::rename(replacement, fixture.state.join(format!("{:064x}.json", 3))).unwrap();
@@ -125,6 +132,11 @@ fn changed_metadata_returns_only_that_queued_path_to_pending() {
     let progress = fixture.discover(100);
     assert!(progress.complete);
     assert_eq!(fixture.totals(), (20, 1));
+    let seen: i64 = fixture.store.index.connection().query_row(
+        "SELECT count(*) FROM catalog_queue WHERE seen=(SELECT value FROM meta WHERE key='catalog_generation')",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(seen, 20);
 }
 
 #[test]

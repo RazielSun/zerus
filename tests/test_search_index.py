@@ -138,6 +138,33 @@ class SearchIndex(unittest.TestCase):
                         dict(abi="content-search-index-v1", targets=[{**identity, "extra": "rejected"}])]:
             self.assertNotEqual(self.invoke("--index-step", request, check=False).returncode, 0)
 
+    def test_short_rows_stop_prefetch_and_oversized_rows_keep_the_next_message(self):
+        identity, _, transcript = self.fixture()
+        request = dict(abi="content-search-index-v1", targets=[identity])
+        first = transcript.read_bytes()
+        prefix = first + b"{}\n" * 127
+        # A partial line at the read cap must not be interpreted as a message.
+        transcript.write_bytes(prefix + b"x" * ((2 << 20) + 10) + b"\n"
+                               + first.replace(b"public-one", b"public-two"))
+        index = self.state / "content-search-v1/index.sqlite3"
+        for _ in range(16):
+            step = self.invoke("--index-step", request)
+            self.assertLessEqual(step["progress"]["bytes"], 4 << 20)
+            self.assertLessEqual(step["progress"]["records"], 128)
+            if step["status"]["coverage"]["messages"] == 2:
+                break
+            if step["progress"]["records"] == 128:
+                self.assertLess(step["progress"]["bytes"], 64 << 10)
+        else:
+            self.fail("Search did not resume after the oversized line")
+        with closing(sqlite3.connect(index)) as db:
+            self.assertEqual(db.execute("SELECT message FROM messages ORDER BY id").fetchall(),
+                             [("public-one",), ("public-two",)])
+            cursor = json.loads(db.execute("SELECT cursor FROM input_cursors").fetchone()[0])
+            self.assertEqual(cursor["offset"], transcript.stat().st_size)
+            self.assertFalse(cursor["skipping"])
+            self.assertTrue(cursor["incomplete"])
+
     def test_catchup_is_bounded_and_reports_live_fallback(self):
         self.fixture()
         # Each pass is bounded in wall clock, discovery included: on a loaded

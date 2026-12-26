@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{Read, Seek, SeekFrom},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
@@ -660,16 +660,24 @@ impl Store {
         if count == 0 {
             return Ok(false);
         }
-        let mut bytes = Vec::new();
-        (&mut file)
-            .take(count as u64)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        progress.bytes += bytes.len();
-        for line in bytes.split_inclusive(|c| *c == b'\n') {
-            if cancel.load(Ordering::Relaxed)
+        // Most slices reach their record limit well before 2 MiB. Read ahead
+        // one small buffer, charging even prefetched bytes to the I/O budget.
+        // Only a consumed line advances the durable cursor.
+        let initial = progress.bytes;
+        // Do not chase live appends while decoding earlier rows.
+        let count = (count as u64).min(metadata.len().saturating_sub(cursor.offset));
+        let mut input = BufReader::with_capacity(32 << 10, (&mut file).take(count));
+        let mut line = Vec::new();
+        while !cancel.load(Ordering::Relaxed)
+            && Instant::now() < budget.deadline
+            && progress.records < budget.records
+        {
+            line.clear();
+            let read = input.read_until(b'\n', &mut line);
+            progress.bytes = initial + (count - input.get_ref().limit()) as usize;
+            if read.map_err(|e| e.to_string())? == 0
+                || cancel.load(Ordering::Relaxed)
                 || Instant::now() >= budget.deadline
-                || progress.records >= budget.records
             {
                 break;
             }
@@ -691,7 +699,7 @@ impl Store {
                 cursor.offset += line.len() as u64;
                 continue;
             }
-            match search::transcript_row(string(record, "agent"), line) {
+            match search::transcript_row(string(record, "agent"), &line) {
                 Ok(None) => progress.records += 1,
                 Ok(Some(value)) => {
                     if !search::transcript_owner_matches(record, &value) {

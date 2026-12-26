@@ -40,6 +40,10 @@ pub(crate) struct DiscoveryProgress {
     pub staged: usize,
     pub complete: bool,
     pub changed: bool,
+    /// The iterator reached the end of the same namespaces. A changing
+    /// inventory can allow history work, but never proves absence.
+    #[serde(skip)]
+    pub(super) exhausted: bool,
 }
 
 impl Store {
@@ -321,6 +325,7 @@ impl Store {
             .map_err(|e| e.to_string())?;
         if saved.as_deref() == Some(before.as_str()) {
             progress.complete = true;
+            progress.exhausted = true;
             return Ok(progress);
         }
         self.index.catalog_ready(false).map_err(|e| e.to_string())?;
@@ -443,6 +448,7 @@ impl Store {
         let same_namespace = directory_identity(&roots)? == census.identity;
         census.changed |= before != after;
         progress.changed = census.changed || !same_namespace;
+        progress.exhausted = exhausted && same_namespace;
         progress.complete = exhausted && !progress.changed;
         if progress.complete {
             let tx = self
@@ -481,16 +487,31 @@ impl Store {
             .connection()
             .unchecked_transaction()
             .map_err(|e| e.to_string())?;
-        for (path, kind, stamp) in batch {
-            tx.execute("INSERT INTO catalog_queue(path,kind,stamp,seen,done) VALUES(?,?,?,?,0)
-                ON CONFLICT(path) DO UPDATE SET
-                done=CASE WHEN catalog_queue.stamp=excluded.stamp THEN catalog_queue.done ELSE 0 END,
-                identity=CASE WHEN catalog_queue.stamp=excluded.stamp THEN catalog_queue.identity ELSE NULL END,
-                source=CASE WHEN catalog_queue.stamp=excluded.stamp THEN catalog_queue.source ELSE NULL END,
-                fallback=CASE WHEN catalog_queue.stamp=excluded.stamp THEN catalog_queue.fallback ELSE 1 END,
-                skipped=CASE WHEN catalog_queue.stamp=excluded.stamp THEN catalog_queue.skipped ELSE 0 END,
-                reader_version=CASE WHEN catalog_queue.stamp=excluded.stamp THEN catalog_queue.reader_version ELSE 0 END,
-                stamp=excluded.stamp,seen=excluded.seen",params![path,kind,stamp,generation]).map_err(|e|e.to_string())?;
+        {
+            // Listing a column in UPDATE runs its triggers and maintains its
+            // indexes even if a CASE ultimately assigns the previous value.
+            // Only touch the census marker for an unchanged file.
+            let mut visit = tx
+                .prepare_cached("UPDATE catalog_queue SET seen=? WHERE path=? AND stamp=?")
+                .map_err(|e| e.to_string())?;
+            let mut stage = tx
+                .prepare_cached(
+                    "INSERT INTO catalog_queue(path,kind,stamp,seen,done) VALUES(?,?,?,?,0)
+                 ON CONFLICT(path) DO UPDATE SET done=0,identity=NULL,source=NULL,
+                    fallback=1,skipped=0,reader_version=0,stamp=excluded.stamp,seen=excluded.seen",
+                )
+                .map_err(|e| e.to_string())?;
+            for (path, kind, stamp) in batch {
+                if visit
+                    .execute(params![generation, path, stamp])
+                    .map_err(|e| e.to_string())?
+                    == 0
+                {
+                    stage
+                        .execute(params![path, kind, stamp, generation])
+                        .map_err(|e| e.to_string())?;
+                }
+            }
         }
         tx.commit().map_err(|e| e.to_string())
     }

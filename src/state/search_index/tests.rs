@@ -430,6 +430,29 @@ fn record_checkpoint_does_not_retry_expired_slices_without_a_bound() {
 }
 
 #[test]
+fn a_short_slice_charges_prefetch_without_reading_the_whole_transcript_window() {
+    let fixture = Fixture::new();
+    let first = Fixture::event(1, "first", "final");
+    let second = Fixture::event(2, &"a".repeat(90_000), "final");
+    fixture.append(&first);
+    fixture.append(&second);
+    fixture.append(&"{}\n".repeat(400_000));
+    let mut store = fixture.store();
+    let progress = fixture.consume_records(&mut store, 1, 1);
+    assert!((32 << 10..64 << 10).contains(&progress.bytes));
+    assert_eq!(fixture.cursor(&store).offset, first.len() as u64);
+
+    // A row spanning several buffers is still a single public record.
+    let progress = fixture.consume_records(&mut store, 1, 1);
+    assert!(progress.bytes >= second.len() && progress.bytes < 128 << 10);
+    assert_eq!(
+        fixture.cursor(&store).offset,
+        (first.len() + second.len()) as u64
+    );
+    assert_eq!(store.index.status().unwrap().messages, 2);
+}
+
+#[test]
 fn source_resumes_committed_offsets_and_indexes_only_public_text() {
     let fixture = Fixture::new();
     let mut store = fixture.store();

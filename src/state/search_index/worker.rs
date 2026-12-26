@@ -92,6 +92,7 @@ fn workload(
 ) -> Result<bool> {
     let launched = Instant::now();
     let mut store = None;
+    let mut schedule = Schedule::default();
     let cancel = AtomicBool::new(false);
     let until = launched + Duration::from_secs(120);
     let mut background = false;
@@ -146,7 +147,7 @@ fn workload(
                 // the source transaction that might need the freed pages.
                 return Ok(json!({"discovery":"pending"}));
             }
-            step(current, state, &cancel)?;
+            schedule.step(current, state, &cancel)?;
             let mut status = current.catalog_status()?;
             if current.index.migration_pending().map_err(|e| e.to_string())? {
                 status["discovery"] = json!("pending");
@@ -166,6 +167,7 @@ fn workload(
                 // Drop it and reopen from incomplete coverage; never skip paths
                 // or abandon the campaign because a foreground reader overlapped.
                 store = None;
+                schedule = Schedule::default();
                 std::thread::sleep(Duration::from_millis(25));
                 continue;
             }
@@ -178,7 +180,11 @@ fn workload(
         {
             return Ok(true);
         }
-        std::thread::sleep(Duration::from_millis(1));
+        // Avoid polling a stale, otherwise drained queue every millisecond.
+        let idle = status["pending_paths"] == 0
+            && status["decoder_pending"] == false
+            && schedule.deferred();
+        std::thread::sleep(Duration::from_millis(if idle { 25 } else { 1 }));
     }
     Ok(false)
 }
@@ -201,20 +207,57 @@ fn preparation_priority(catalog: &Value, elapsed: Duration) -> bool {
         && (catalog["discovery"] != "complete" || catalog["decoder_pending"] == true)
 }
 
-fn step(store: &mut Store, state: &Path, cancel: &AtomicBool) -> Result<DiscoveryProgress> {
-    let discovery = store.discover_for_worker(state, cancel)?;
-    prepare_or_ingest(store, state, cancel)?;
-    Ok(discovery)
+/// An atomic replacement changes the parent directory stamp. Repeating the
+/// entire census for every such write can starve the history queue forever.
+/// Finish a walk and prepare all its headers first, then give already queued
+/// sources a bounded interval between walks. This timer grants no coverage.
+#[derive(Default)]
+struct Schedule {
+    refresh: Option<Instant>,
 }
 
-fn prepare_or_ingest(store: &mut Store, state: &Path, cancel: &AtomicBool) -> Result<()> {
-    let catalog = store.catalog_status()?;
-    if catalog["decoder_pending"] == true {
-        store.prepare_metadata(state, &Budget::interactive(), cancel)?;
-    } else if catalog["discovery"] == "complete" {
-        store.consume(state, &Budget::interactive(), cancel)?;
+impl Schedule {
+    fn deferred(&self) -> bool {
+        self.refresh.is_some_and(|at| Instant::now() < at)
     }
-    Ok(())
+
+    fn step(
+        &mut self,
+        store: &mut Store,
+        state: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<DiscoveryProgress> {
+        let discovery = if self.deferred() {
+            DiscoveryProgress::default()
+        } else {
+            let progress = store.discover_for_worker(state, cancel)?;
+            self.refresh = progress
+                .exhausted
+                .then(|| Instant::now() + Duration::from_secs(1));
+            progress
+        };
+        self.prepare_or_ingest(store, state, cancel)?;
+        Ok(discovery)
+    }
+
+    fn prepare_or_ingest(
+        &self,
+        store: &mut Store,
+        state: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        let catalog = store.catalog_status()?;
+        if catalog["decoder_pending"] == true {
+            store.prepare_metadata(state, &Budget::interactive(), cancel)?;
+        } else if catalog["discovery"] == "complete"
+            || (self.refresh.is_some() && catalog["pending_paths"] != 0)
+        {
+            // consume verifies each binding independently. Pruning and catalog
+            // readiness still require a complete, current discovery stamp.
+            store.consume(state, &Budget::interactive(), cancel)?;
+        }
+        Ok(())
+    }
 }
 
 /// A small cold computer may finish preparation during its first search. Large
@@ -305,7 +348,9 @@ mod tests {
         let cancel = AtomicBool::new(false);
         for _ in 0..8 {
             delay_setup.store(true, Ordering::Relaxed);
-            step(&mut store, temp.path(), &cancel).unwrap();
+            Schedule::default()
+                .step(&mut store, temp.path(), &cancel)
+                .unwrap();
             assert!(
                 !delay_setup.load(Ordering::Relaxed),
                 "setup delay did not run"
@@ -320,6 +365,73 @@ mod tests {
             "slow setup starved search discovery: {}",
             store.catalog_status().unwrap()
         );
+    }
+
+    #[test]
+    fn a_churning_walk_can_feed_history_but_cannot_prune_or_claim_coverage() {
+        let (temp, mut store) = discovered_metadata_fixture(5);
+        let state = temp.path();
+        let cancel = AtomicBool::new(false);
+        let mut schedule = Schedule::default();
+        let path = state.join(format!(
+            "{:x}.json",
+            Sha256::digest(b"codex/example/page-0")
+        ));
+        let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let history = state.join(format!("{}.jsonl", string(&record, "conversation_id")));
+        record["transcript"] = json!(history);
+        fs::write(&path, record.to_string()).unwrap();
+        let event = json!({"type":"event_msg","timestamp":1,
+            "payload":{"type":"agent_message","id":"one","message":"public result"}});
+        fs::write(&history, format!("{event}\n")).unwrap();
+        fs::remove_file(state.join(format!(
+            "{:x}.json",
+            Sha256::digest(b"codex/example/page-4")
+        )))
+        .unwrap();
+
+        // Begin a real walk, then change the directory before it finishes.
+        let first = DiscoveryBudget {
+            entries: 1,
+            deadline: Instant::now() + Duration::from_secs(2),
+            ..DiscoveryBudget::interactive()
+        };
+        assert_eq!(store.discover(state, &first, &cancel).unwrap().entries, 1);
+        let hot = state.join("writer.tmp");
+        fs::write(&hot, "changed").unwrap();
+        let finish_walk = |schedule: &mut Schedule, store: &mut Store| {
+            for _ in 0..16 {
+                let progress = schedule.step(store, state, &cancel).unwrap();
+                if progress.exhausted {
+                    return progress;
+                }
+            }
+            panic!("small discovery walk did not finish");
+        };
+        let pass = finish_walk(&mut schedule, &mut store);
+        assert!(pass.changed && !pass.complete);
+        // Keep the cadence deterministic even on a slow filesystem.
+        schedule.refresh = Some(Instant::now() + Duration::from_secs(60));
+        for n in 0..16 {
+            atomic(&hot, &n.to_string()).unwrap();
+            let progress = schedule.step(&mut store, state, &cancel).unwrap();
+            assert_eq!(progress.entries, 0);
+            let catalog = store.catalog_status().unwrap();
+            assert_eq!(catalog["discovery"], "incomplete");
+            assert_eq!(catalog["queued_paths"], 5);
+            if store.index.status().unwrap().messages == 1 {
+                break;
+            }
+        }
+        assert_eq!(store.index.status().unwrap().messages, 1);
+        assert_ne!(store.index.status().unwrap().state, "ready");
+
+        // A new walk remains necessary even with an empty history queue.
+        schedule.refresh = Some(Instant::now());
+        assert!(finish_walk(&mut schedule, &mut store).complete);
+        let catalog = store.catalog_status().unwrap();
+        assert_eq!(catalog["discovery"], "complete");
+        assert_eq!(catalog["queued_paths"], 4);
     }
 
     #[test]
@@ -634,7 +746,9 @@ mod tests {
                 .entries,
             0
         );
-        prepare_or_ingest(&mut store, state, &cancel).unwrap();
+        Schedule::default()
+            .prepare_or_ingest(&mut store, state, &cancel)
+            .unwrap();
         assert_eq!(store.catalog_status().unwrap()["discovery"], "incomplete");
         assert_eq!(store.index.status().unwrap().sources, 0);
     }
@@ -661,8 +775,9 @@ mod tests {
         let mut entries = 0;
         let mut staged = 0;
         let mut stalled_discovery_steps = 0;
+        let mut schedule = Schedule::default();
         while started.elapsed() < Duration::from_secs(60) {
-            let discovery = step(&mut store, state, &cancel).unwrap();
+            let discovery = schedule.step(&mut store, state, &cancel).unwrap();
             steps += 1;
             entries += discovery.entries;
             staged += discovery.staged;
