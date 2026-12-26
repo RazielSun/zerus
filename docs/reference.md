@@ -12632,6 +12632,15 @@ of requested delay. A busy open or a pinned WAL keeps the collected
 events. The worker drains again after acquiring the gate. Resetting the
 feed discards the batch and requires a fresh census.
 
+On Linux and macOS, the worker can read and decode up to 32 bindings
+from the first complete drain before taking the writer gate. It checks a
+50 ms preparation budget between files. These reads count against the
+same 16 MiB slice even when discarded. It retains up to 512 KiB of keys,
+names, file stamps and projected rows across a busy open. A new hint for
+a key discards its projection. The worker reopens each file under the
+gate, checks its version and resolves its current route. It carries no
+prepared rows into a retry after staging.
+
 An [unrelated in-place write](benchmarks/2026-12-26-listing-events.md)
 in a watched directory consumes the same inotify budget but does not
 invalidate a staged update on its own. Every binding event, including a
@@ -12714,8 +12723,8 @@ interval. At the row limit a resident publisher with uninterrupted native
 coverage can also verify the committed base in place. Each latest revision
 must match the snapshot and indexed source. Records must pass identity,
 checksum and eligibility checks. Each unchanged file must still have its
-committed version. For consecutive live batches the same resident
-publisher can also prove a replaced file from the exact seed, revision
+committed version. For [repeated saved prompts or live updates](benchmarks/2026-12-26-point-contention.md)
+the same resident publisher can prove a replaced file from the exact seed, revision
 and stamp it verified at an earlier commit. It keeps only observations
 from the active interval (32 rows, 512 KiB) for the matching database,
 epoch, generation and revision. It checks the new file version during

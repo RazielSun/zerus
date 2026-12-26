@@ -63,7 +63,10 @@ def resident_body_after(test,state,previous,*,binding=None):
         result=subprocess.run([str(HGS),'ls','--json','--local','--no-archives'],env=test.env,capture_output=True,text=True,timeout=12)
         test.assertTrue(worker_leased(state),'resident worker lost its lease after ls')
         attempts.append(dict(code=result.returncode,bytes=len(result.stdout.encode()),reason=result.stderr.strip()))
-        if result.returncode==0:return status,json.loads(result.stdout),result.stdout,attempts
+        if result.returncode == 0:
+            if binding is not None:
+                status["binding_revision"] = position
+            return status,json.loads(result.stdout),result.stdout,attempts
         test.assertEqual(result.stdout,'','a stale cut published a partial body')
         test.assertTrue(any(reason in result.stderr for reason in ['Session listing is building, stale or unavailable','Session listing changed before publication']),result.stderr)
         time.sleep(.02)
@@ -2560,8 +2563,12 @@ class LiveListingIndex(test_pause.Harness):
         for event,fields in [('UserPromptSubmit',dict(prompt='Private current writer')),('PreToolUse',dict(tool_name='Bash',tool_use_id='incremental-private',tool_input={'command':'printf fixture'})),('Stop',dict(last_assistant_message='Private settled reply'))]:
             self.send_event(name,event,**fields) # genuine native-producer ancestry
             current,body,raw,attempts=resident_body_after(self,self.state,previous,binding=live_path)
-            revision = binding_revision(self.state, current['generation'], live_path)
+            # The worker may reconcile an unrelated write while ls streams
+            # the body. Keep that successful body and require the same exact
+            # source revision and file stamp in the current ready generation.
+            revision = current['binding_revision']
             self.assertGreater(revision, previous)
+            self.wait(lambda: binding_revision(self.state, status()['generation'], live_path) == revision)
             previous = revision
             rows=body['sessions']
             expected={str(path):path.read_bytes() for _,path in sources}

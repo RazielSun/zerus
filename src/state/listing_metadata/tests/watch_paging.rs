@@ -1117,6 +1117,7 @@ fn busy_gate_preserves_prepared_events_and_includes_later_writes() {
     fixture.replace_prompt(fixture.names.first().unwrap(), "Before contention");
     let step = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
     assert!(!step.done && step.entries == 0);
+    fixture.replace_prompt(fixture.names.first().unwrap(), "Replaced during contention");
     fixture.replace_prompt(fixture.names.last().unwrap(), "During contention");
     drop(gate);
     fixture.stage_next_point();
@@ -1129,7 +1130,7 @@ fn busy_gate_preserves_prepared_events_and_includes_later_writes() {
     batch.verify(&fixture.state).unwrap();
     let mut prompts: Vec<_> = batch.rows.iter().map(|r| r.row["prompt"].as_str().unwrap()).collect();
     prompts.sort();
-    assert_eq!(prompts, ["Before contention", "During contention"]);
+    assert_eq!(prompts, ["During contention", "Replaced during contention"]);
 }
 
 #[test]
@@ -1301,6 +1302,38 @@ fn distinct_source_bursts_renew_the_base_without_cloning_or_losing_the_predecess
 }
 
 #[test]
+fn repeated_saved_bursts_renew_without_losing_the_previous_page() {
+    let mut fixture = Fixture::new(24);
+    fixture.publish(0);
+    let mut cut = fixture.reader().active_cut().unwrap().unwrap();
+    for i in 1..=4 {
+        let held = WatchCut::observe(&fixture.state).unwrap();
+        let prompt = format!("Burst {i}");
+        for name in &fixture.names {
+            fixture.replace_prompt(name, &prompt);
+        }
+        fixture.stage_next_point();
+        let step = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
+        assert_eq!(step.cloned_rows, 0);
+        let previous = cut;
+        cut = step.published_cut.unwrap();
+        assert_eq!(cut.generation, previous.generation);
+        assert_eq!(cut.high_water, previous.high_water + 24);
+        let watch::SavedChange::Replace(batch) = held.saved_change(&fixture.state).unwrap() else { panic!() };
+        batch.verify(&fixture.state).unwrap();
+        assert_eq!(batch.rows.len(), 24);
+        assert!(batch.rows.iter().all(|r| r.row["prompt"] == prompt));
+        if i > 1 {
+            let cursor = pages::Cursor::after_cut(&previous, "");
+            let old = fixture.reader().page_limit(Some(&cursor), 128).unwrap();
+            assert_eq!(old.rows.len(), 24);
+            let prior = format!("Burst {}", i - 1);
+            assert!(old.rows.iter().all(|(_, row)| row["record"]["prompt"] == prior));
+        }
+    }
+}
+
+#[test]
 fn renewing_the_base_needs_intact_sources_and_rolls_back_with_the_batch() {
     let mut fixture = Fixture::new(33);
     fixture.publish(0);
@@ -1340,8 +1373,13 @@ fn renewing_the_base_needs_intact_sources_and_rolls_back_with_the_batch() {
     }
     drop(writer);
     fixture.replace_prompt(&names[32], "Another change");
-    let (_, revision) = fixture.publish(cut.generation);
-    assert_eq!(revision, cut.high_water + 2);
+    // The resident worker, unlike the independent reservation above, saw
+    // the original file and can verify both incoming changes together.
+    fixture.stage_next_point();
+    let step = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
+    let next = step.published_cut.unwrap();
+    assert_eq!(next.generation, cut.generation);
+    assert_eq!(next.high_water, cut.high_water + 2);
 }
 
 #[test]
