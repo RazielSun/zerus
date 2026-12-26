@@ -120,6 +120,7 @@ export interface ViewRow {
   branch?: string | null;
   model?: string | null;
   effort?: string | null;
+  speed?: string | null;
   summary?: string;
   updated_at?: number | null;
   /** When an archived row was archived (epoch seconds). */

@@ -1,3 +1,4 @@
+import { speeds, speedLabel } from "./speed";
 import { useSessionViews } from "../../extensions/sessionViews";
 import { shortSessionId } from "./session-address";
 import { ResizeHandle } from "../components/ResizeHandle";
@@ -53,7 +54,7 @@ import { creationCount, creationFooter, creationStatusMenu } from "../../store/c
 import {
   now, selectedKey, setSelectedKey, setExpandedChildren, expandedChildren,
   setCompactRows, compactRows, expandCompactRows, stateFilter, setStateFilter, nativeStateFilter, search, setSearch, stripMode, setStripMode, STRIP_WIDTH,
-  setMenu, visibleMenu, machineFilter, setMachineFilter, projectFilter, setProjectFilter, accountFilterSet, setAccountFilter, folderFilter, setFolderFilter, setPage,
+  setMenu, visibleMenu, machineFilter, setMachineFilter, projectFilter, setProjectFilter, accountFilterSet, setAccountFilter, speedFilter, setSpeedFilter, folderFilter, setFolderFilter, setPage,
   multi, peek, setPeek, setSubagentOpen, sessionsWidth, menu, subagentOpen,
   revealing, setRevealing, setDetailTab, showLatestActivity,
   type StateFilter, type MenuEntry,
@@ -311,7 +312,7 @@ export function containerMenu(c: Container): MenuEntry[] {
   }
   if (c.key) return [{ label: tr("Open"), icon: "chevron-right", disabled: true, hint: tr("This parent session is no longer listed on %1.", c.machine), action: () => {} }];
   const items: MenuEntry[] = [{ label: tr("Search Archive for parent"), icon: "archive", action: () => batch(() => {
-    setProjectFilter([]); setAccountFilter([]); setFolderFilter(undefined);
+    setProjectFilter([]); setAccountFilter([]); setSpeedFilter(undefined); setFolderFilter(undefined);
     setSearch(Array.from(c.name).slice(0, 256).join("")); setStateFilter("archived");
   }) }];
   if (c.formerParentKey) items.push({ label: tr("Hide parent container"), action: () => setHiddenFormerParentKey(c.formerParentKey) });
@@ -442,6 +443,32 @@ function ScopeButton(props: { icon: string; label: ScopeLabel; selected: string[
       <Show when={props.selected.length}><span class="tabular">{props.selected.length}</span></Show>
     </button>
   );
+}
+
+function SpeedFilter() {
+  const title = () => {
+    const speed = speedFilter();
+    return tr("Filter sessions by speed") + (speed ? ", " + speedLabel(speed) : "");
+  };
+  const open = (event: MouseEvent) => {
+    event.stopPropagation();
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    setMenu({ x: rect.left, y: rect.bottom, items: [
+      { heading: tr("Speed") },
+      { label: tr("All speeds"), checked: !speedFilter(), action: () => setSpeedFilter(undefined) },
+      { separator: true },
+      ...speeds.map(speed => ({
+        label: speedLabel(speed), checked: speedFilter() === speed,
+        action: () => setSpeedFilter(speedFilter() === speed ? undefined : speed),
+      })),
+    ] });
+  };
+  return <button type="button" class="scope-btn session-speed speed-filter" classList={{ on: !!speedFilter() }}
+    data-speed={speedFilter()} aria-label={title()}
+    data-tip={title()} aria-haspopup="menu" onClick={open}>
+    <Icon name="gauge" size={16} />
+    <Show when={speedFilter()}>{(speed) => <span>{speedLabel(speed())}</span>}</Show>
+  </button>;
 }
 
 function FilterChips() {
@@ -873,6 +900,7 @@ export function SessionList() {
                 results?.focus(); results?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
               }
             }} aria-label={tr("Search sessions")} />
+          <Show when={stateFilter() !== "archived"}><SpeedFilter /></Show>
         </div>
         <div class="sp-filters" role="toolbar" aria-label={tr("State filter")}>
           <For each={FILTERS}>
@@ -1160,7 +1188,7 @@ function NoMatches() {
       <Icon name="funnel-x" size={28} />
       <h3>{tr("No matching sessions")}</h3>
       <p>{tr("The current filters hide every session. Filters change only this list, never the open conversation.")}</p>
-      <button class="btn small" onClick={() => { setSearch(""); setStateFilter("all"); setMachineFilter([]); setProjectFilter([]); setAccountFilter([]); }}>{tr("Show all sessions")}</button>
+      <button class="btn small" onClick={() => { setSearch(""); setStateFilter("all"); setMachineFilter([]); setProjectFilter([]); setAccountFilter([]); setSpeedFilter(undefined); }}>{tr("Show all sessions")}</button>
     </div>
   );
 }
@@ -1174,7 +1202,7 @@ function ListPlaceholder() {
     : catalog.computers[""]?.status === "probing");
   const waiting = () => localLoading() || !computers().length || computers().some((c) => c.status === "probing");
   const unfiltered = createMemo(() => stateFilter() === "all" && !search().trim()
-    && !machineFilter().length && !projectFilter().length && !accountFilterSet().size && !folderFilter());
+    && !machineFilter().length && !projectFilter().length && !accountFilterSet().size && !speedFilter() && !folderFilter());
   const [preview, setPreview] = createSignal<string[]>([]);
   // Avoid starting a child on a warm load. The only possible consumer is
   // this placeholder, which is disposed even for the first remote row.

@@ -3,7 +3,7 @@ import { catalog, rowId } from "./catalog";
 import { groupOf, headerOf, setProjectCollapsed } from "./organization";
 import {
   revealRow, search, setDetailTab, setMachineFilter, setPage, setProjectFilter, setSearch, setSelectedKey,
-  page, selectedKey, setAccountFilter, setFolderFilter, setStateFilter, setSubagentOpen, toast,
+  page, selectedKey, setAccountFilter, setSpeedFilter, setFolderFilter, setStateFilter, setSubagentOpen, toast,
 } from "./ui";
 
 // The menu bar and attention notifications open sessions and show notices
@@ -66,7 +66,7 @@ function revealSession(target: OpenSession, options: OpenSessionOptions): void {
     setStateFilter("all");
     setMachineFilter([]);
     setProjectFilter([]);
-    setAccountFilter([]); setFolderFilter(undefined);
+    setAccountFilter([]); setSpeedFilter(undefined); setFolderFilter(undefined);
     setSearch("");
   }
   setPage("sessions");

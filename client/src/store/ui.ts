@@ -83,7 +83,12 @@ export function setSelectedKey(value?: string | ((previous: string | undefined) 
 }
 export const [stateFilter, setStateFilterRaw] = createSignal<StateFilter>("all");
 /** Qt clears an exact-folder scope when All sessions is chosen. */
-export function setStateFilter(filter: StateFilter) { if (filter === "all") setFolderFilter(undefined); return setStateFilterRaw(filter); }
+export function setStateFilter(filter: StateFilter) {
+  if (filter === "all") setFolderFilter(undefined);
+  if (filter === "archived") setSpeedFilter(undefined);
+  return setStateFilterRaw(filter);
+}
+export const [speedFilter, setSpeedFilter] = createSignal<Session["speed"]>();
 export const [machineFilter, setMachineFilter] = createSignal<string[]>([]);
 export const [projectFilter, setProjectFilter] = createSignal<string[]>([]);
 /** Machine-local binding keys, not display account ids. */

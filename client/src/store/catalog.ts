@@ -1,3 +1,4 @@
+import { reportedSpeed } from "../ui/sessions/speed";
 import { batch, createMemo, createSignal, untrack } from "solid-js";
 import { createCatalogParents } from "./catalogParents";
 import { createTaskTargets } from "./taskTargets";
@@ -129,6 +130,7 @@ export function toSession(computer: ComputerId, key: string, v: ViewRow, marks: 
     agent: agentKind(discovered?.program ?? v.agent),
     model: text(v.model),
     effort: optional(v.effort),
+    speed: reportedSpeed(v.speed),
     cwd: text(v.folder),
     branch: optional(v.branch),
     worktree: optional(v.worktree),

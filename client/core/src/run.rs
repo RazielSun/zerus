@@ -137,8 +137,11 @@ pub fn run_isolated_limited(
             require_complete: true,
             stderr_cap: Some(STDERR_CAP),
             spawn: Some(Box::new(|command, input| {
-                if let Some(parent) = Path::new(command.get_program()).parent() {
-                    command.current_dir(parent.to_owned());
+                if let Some(parent) = Path::new(command.get_program())
+                    .parent()
+                    .map(Path::to_owned)
+                {
+                    command.current_dir(parent);
                 }
                 spawn_helper(command, input)
             })),

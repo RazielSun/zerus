@@ -20,7 +20,7 @@ import * as bridge from "../../bridge";
 import { applyBatch, catalog, setDraftKeys, toSession } from "../../store/catalog";
 import { attentionKey, marks } from "../../store/marks";
 import { applyGrouping, emptyGrouping } from "../../store/organization";
-import { setAccountFilter, setMachineFilter, setProjectFilter, setReadSelectionKey, setSearch, setSelectedKey, setStateFilter,
+import { setSpeedFilter, setAccountFilter, setMachineFilter, setProjectFilter, setReadSelectionKey, setSearch, setSelectedKey, setStateFilter,
   type StateFilter } from "../../store/ui";
 import { filterCounts, listRows } from "./model";
 import { archiveCountOf, archiveListRows, type ArchivedSession, type ListScope } from "../../store/archive";
@@ -88,12 +88,31 @@ const names = (keys: string[]) => keys.map((k) => k.split("\nrun:")[1]).sort();
 
 beforeEach(async () => {
   setStateFilter("all"); setSelectedKey(undefined); setReadSelectionKey(undefined);
-  setMachineFilter([]); setProjectFilter([]); setAccountFilter([]); setSearch("");
+  setMachineFilter([]); setProjectFilter([]); setAccountFilter([]); setSpeedFilter(undefined); setSearch("");
   applyGrouping({ ...emptyBatch(), grouping: emptyGrouping() });
   applyBatch({ ...emptyBatch(), replaces: [{ computer: COMPUTER, rows: [] }], computers: [{ computer: COMPUTER, status: "live", attempt: 0 }],
     machines: MACHINES });
   setDraftKeys([]);
   await load({});
+});
+
+it("filters by reported speed, tracks live changes and keeps tab totals consistent", async () => {
+  const sample = (n: number, speed?: string) => view(n, { agent: "codex", effort: "xhigh", speed });
+  await load({ quick: sample(1, "fast"), ultra: sample(2, "ultrafast"), normal: sample(3, "standard"), unknown: sample(4) });
+  setSpeedFilter("fast");
+  expect(names(listed())).toEqual(["quick"]);
+  expect(filterCounts().all).toBe(1);
+  setMachineFilter(["other"]);
+  expect(listed()).toHaveLength(0);
+  setMachineFilter([]);
+  await load({ quick: sample(1, "standard") });
+  expect(listed()).toHaveLength(0);
+  setSpeedFilter("ultrafast");
+  expect(names(listed())).toEqual(["ultra"]);
+  setSpeedFilter("standard");
+  expect(names(listed())).toEqual(["normal", "quick"]);
+  setSpeedFilter(undefined);
+  expect(filterCounts().all).toBe(4);
 });
 
 const TABS: Exclude<StateFilter, "archived">[] = ["all", "attention", "active", "paused"];

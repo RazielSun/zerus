@@ -1,3 +1,4 @@
+import { acceleratedSpeed, speedLabel } from "./speed";
 import type { Session } from "./types";
 import { effortValid } from "./opencode-models";
 import { tr } from "../../i18n";
@@ -63,10 +64,10 @@ export function settingsView(input: ModelContext, changing = false) {
   const { row, details: d, online, busy } = input;
   const model = typeof d?.settings_model === "string" ? d.settings_model : text(d?.model) || row.model;
   const effort = typeof d?.effort === "string" ? d.effort : row.effort ?? "";
-  const speed = text(d?.speed), pendingSpeed = text(d?.pending_speed);
-  const speedSuffix = (value:string) => value === "fast" ? "  Fast" : value === "ultrafast" ? "  Ultrafast" : "";
+  const speed = d ? text(d.speed) : row.speed ?? "", pendingSpeed = text(d?.pending_speed);
+  const speedSuffix = (value:string) => acceleratedSpeed(value) ? "  " + speedLabel(value) : "";
   const pendingModel = text(d?.pending_model), pendingEffort = text(d?.pending_effort);
-  const pending = !!pendingModel || !!pendingEffort;
+  const pending = !!pendingModel || !!pendingEffort || !!pendingSpeed;
   const applyWhen = text(d?.settings_apply_when);
   const reason = !online ? tr("Machine unavailable. Reconnect to change model settings.")
     : changing ? tr("Updating model settings…")

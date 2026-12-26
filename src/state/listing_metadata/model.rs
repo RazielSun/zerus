@@ -300,7 +300,11 @@ impl Seed {
                 json!(lifecycle::saved_before_first_message(record));
         }
         for (key, fields) in [
-            ("pending_settings", &["request_id", "model", "effort"][..]),
+            (
+                "pending_settings",
+                &["request_id", "model", "effort", "speed"][..],
+            ),
+            ("resume_settings", &["model", "speed"][..]),
             (
                 "session_end",
                 &["at", "run_id", "conversation_id", "reason"][..],

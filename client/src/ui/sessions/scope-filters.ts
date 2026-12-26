@@ -85,12 +85,12 @@ export function accountChoices(accounts: readonly Account[], evidence: readonly 
   return choices.sort((a, b) => `${a.provider}\n${a.label}`.localeCompare(`${b.provider}\n${b.label}`) || a.id.localeCompare(b.id));
 }
 
-export interface SessionScopes { machines: readonly string[]; projects: readonly string[]; accounts: readonly string[]; folder?: FolderScope }
+export interface SessionScopes { machines: readonly string[]; projects: readonly string[]; accounts: readonly string[]; speed?: Session["speed"]; folder?: FolderScope }
 /** Build selection indexes once per scope, not once per listed session. */
 export function compileScopes(scope: SessionScopes) {
   const machines = new Set(scope.machines), projects = new Set(scope.projects), accounts = new Set(scope.accounts);
   return (s: Session, group: string) => (!machines.size || machines.has(s.machine)) && (!projects.size || projects.has(group))
-    && acceptsAccount(s, accounts) && acceptsFolder(s, scope.folder);
+    && (!scope.speed || s.speed === scope.speed) && acceptsAccount(s, accounts) && acceptsFolder(s, scope.folder);
 }
 
 /** Qt counts each chooser before its own selection and text search, after the other scopes. */
@@ -100,7 +100,7 @@ export function scopeCounts(rows: readonly Session[], groupOf: (s: Session) => s
   const machines = new Set(scope.machines), projects = new Set(scope.projects), accounts = new Set(scope.accounts);
   let previous: BoundRow | undefined, binding = "";
   for (const s of rows) {
-    if (!visible(s) || !acceptsFolder(s, scope.folder)) continue;
+    if (!visible(s) || (scope.speed && s.speed !== scope.speed) || !acceptsFolder(s, scope.folder)) continue;
     // Consecutive rows often share the same profile. Reuse just the
     // encoded key in this pass. Reported evidence remains per session.
     if (!previous || previous.computer !== s.computer || previous.cmd !== s.cmd ||

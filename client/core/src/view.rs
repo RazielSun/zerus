@@ -105,6 +105,9 @@ pub struct ViewRow {
     pub branch: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// Currently reported speed. A pending change has no effect on the list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speed: Option<String>,
     /// The current action (line 3 of the card), empty when the status says it all.
     pub summary: String,
     /// The last hook event, seconds since the Unix epoch.
@@ -1470,6 +1473,10 @@ pub fn row(value: &Value) -> ViewRow {
         branch: session.branch(),
         model: some(text(value, "model")),
         effort: some(text(value, "effort")),
+        speed: match text(value, "speed") {
+            speed @ ("standard" | "fast" | "ultrafast") => Some(speed.to_owned()),
+            _ => None,
+        },
         summary: if discovered {
             String::new()
         } else {
@@ -1733,6 +1740,21 @@ mod tests {
             unknown.account_home.is_empty(),
             "a current agent home is not a recorded binding"
         );
+    }
+
+    #[test]
+    fn card_speed_is_reported_not_inferred_from_effort_or_a_pending_change() {
+        let mut raw = json!({"agent":"codex","effort":"xhigh","pending_speed":"fast"});
+        assert!(serde_json::to_value(row(&raw))
+            .unwrap()
+            .get("speed")
+            .is_none());
+        for speed in ["standard", "fast", "ultrafast"] {
+            raw["speed"] = json!(speed);
+            assert_eq!(serde_json::to_value(row(&raw)).unwrap()["speed"], speed);
+        }
+        raw["speed"] = json!("unknown");
+        assert_eq!(row(&raw).speed, None);
     }
 
     #[test]

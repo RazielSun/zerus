@@ -6,10 +6,7 @@ import { Icon } from "../lib/icons";
 import { LaunchPanel } from "./LaunchPanel";
 import type { AgentOptions } from "../../types";
 import { Dropdown } from "../lib/Dropdown";
-
-export function speedLabel(speed: string) {
-  return speed === "fast" ? tr("Fast") : speed === "ultrafast" ? tr("Ultrafast") : tr("Standard");
-}
+import { acceleratedSpeed, speedLabel } from "./speed";
 
 export function SpeedField(props: {
   id: string; options: string[]; value: string; fallback?: string;
@@ -22,10 +19,10 @@ export function SpeedField(props: {
   return <Show when={props.options.length}>
     <div class="form-row">
       <label for={props.id}>{tr("Speed")}</label>
-      <Dropdown id={props.id} class="field" data-keys="select" aria-label={tr("Speed")}
+      <Dropdown id={props.id} class="session-speed" data-speed={acceleratedSpeed(props.value)} data-keys="select" aria-label={tr("Speed")}
         disabled={props.disabled} value={props.value} onChange={props.onChange} options={choices()} />
     </div>
-    <Show when={props.value === "fast" || props.value === "ultrafast"}>
+    <Show when={acceleratedSpeed(props.value)}>
       <div class="form-row"><span/><span class="hint">{tr("Faster responses use more of your usage allowance.")}</span></div>
     </Show>
   </Show>;
@@ -117,7 +114,7 @@ export function LaunchAdvanced(props: LaunchProps & { open: boolean; toggle(open
   const checked = () => value().native_arguments ?? args();
   const terminal = () => !!s().form?.open_terminal_enabled && s().openTerminal;
   const extras = () => (checked().length || Number(value().native_arguments != null)) + Number(terminal());
-  const fast = () => speed() === "fast" || speed() === "ultrafast";
+  const fast = () => codex() ? acceleratedSpeed(speed()) : undefined;
   const summary = () => [codex() && speed() ? speedLabel(speed()) : "",
     extras() ? "+" + extras() : ""].filter(Boolean).join(" ");
   const title = () => [tr("Advanced"), ...checked(), terminal() ? tr("Open terminal window") : ""].filter(Boolean).join(", ");
@@ -132,7 +129,7 @@ export function LaunchAdvanced(props: LaunchProps & { open: boolean; toggle(open
     <button id="ns-advanced" ref={button} type="button" aria-haspopup="dialog" aria-controls="ns-advanced-panel" aria-expanded={props.open}
       class="ns-advanced" title={title()} disabled={props.disabled} onClick={() => props.toggle(!props.open)}>
       <Icon name="settings" size={15} />{tr("Advanced")}
-      <Show when={summary()}><span classList={{ fast: fast() }}>
+      <Show when={summary()}><span class="session-speed" data-speed={fast()}>
         <Show when={fast()}><Icon name="zap" size={13} /></Show>{summary()}
       </span></Show>
     </button>

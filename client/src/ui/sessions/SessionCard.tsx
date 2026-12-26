@@ -1,3 +1,5 @@
+import { acceleratedSpeed, speedLabel } from "./speed";
+import { SessionEffort } from "./SessionEffort";
 import { shortSessionId } from "./session-address";
 import { sessionTitle } from "../../store/rename";
 import { statusMotion } from "./row-motion";
@@ -591,7 +593,7 @@ export function SessionCard(props: {
         <Show when={s().discovered && !s().model} fallback={<span class="sc-model ell">{s().model}</span>}>
           <MissingField label={tr("Model")} description={tr("Model not reported")} />
         </Show>
-        <Show when={s().effort}><span class="sc-effort">{s().effort}</span></Show>
+        <SessionEffort session={s()} chip />
         <AccountChip session={s()} />
         <span class="grow" />
         <Show when={!props.team && (s().subagents ?? []).length}>
@@ -777,6 +779,9 @@ export function CompactCard(props: { session: Session; agentTeamRole?: string; a
       <Show when={!s().discovered && s().parent?.state === "live"}><SupervisedMark session={s()} /></Show>
       <span class="sc-title ell" title={described.title()} onPointerEnter={described.enter} onPointerLeave={described.leave}>{sessionTitle(s())}</span>
       <span class="cc-title-marks">
+        <Show when={acceleratedSpeed(s().speed)}>{(speed) =>
+          <span class="session-speed cc-speed" data-speed={speed()} role="img" aria-label={speedLabel(speed())} title={speedLabel(speed())}><Icon name="gauge" size={13} /></span>
+        }</Show>
         <Show when={shortSessionId(s())}>{(id) => <small class="session-address-id" title={s().name}>{id()}</small>}</Show>
         <FavoriteMark session={s()} />
         <AdvisorMark session={s()} onOpen={props.onOpenAdvisor} />

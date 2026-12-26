@@ -203,7 +203,7 @@
   .ns-current svg, .ns-current:hover, .ns-reset, .ns-pin[aria-pressed=true] { color: var(--z-color-accent); }
   .ns-current svg, .ns-perm svg, .ns-search svg, .ns-advanced svg { flex: none; }
   .ns-perm { display: inline-flex; gap: 5px; align-items: center; overflow-wrap: anywhere; }
-  .ns-choose, .ns-advanced .fast { color: var(--z-color-warn); }
+  .ns-choose { color: var(--z-color-warn); }
   .ns-choose { flex: none; }
   .ns-acc-status { flex-wrap: wrap; }
   .ns-panel {

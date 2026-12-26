@@ -5,6 +5,7 @@ fn public_terminal_summaries_match_the_canonical_builder() {
     let mut failures = Vec::new();
     for case in [
         "recipe",
+        "speed",
         "error",
         "settings",
         "history",
@@ -62,12 +63,15 @@ fn isolated_parity() {
     value["effort"] = json!("medium");
     match case.as_str() {
         "recipe" => {}
+        "speed" => {
+            value["resume_settings"] = json!({"model":"example","speed":"fast"});
+        }
         "error" => {
             value["error"] = json!("native fixture failed");
         }
         "settings" => {
             value["pending_settings"] =
-                json!({"request_id":"settings-1","model":"next","effort":"high"});
+                json!({"request_id":"settings-1","model":"next","effort":"high","speed":"ultrafast"});
             value["expected_id"] = json!("waiting");
         }
         "history" => {

@@ -2,14 +2,14 @@ import { batch, createEffect, createRoot, on, onCleanup, untrack } from "solid-j
 import { catalog, computerFresh, restoreGit } from "./catalog";
 import { gitHint } from "./git";
 import { hintOf, identity, idOf, matchesIdentity, priorities, readViewport, saveViewport, type Snapshot } from "./catalogStart";
-import { accountFilter, folderFilter, machineFilter, page, projectFilter, search, selectedKey, setAccountFilter, setFolderFilter,
+import { accountFilter, speedFilter, folderFilter, machineFilter, page, projectFilter, search, selectedKey, setAccountFilter, setSpeedFilter, setFolderFilter,
   setMachineFilter, setProjectFilter, setSelectedKey, setStateFilter, stateFilter, nativeStateFilter } from "./ui";
 import { recentSessionIds } from "../ui/sessions/goTo";
 
 let saving = false;
 let anchor: Snapshot["anchor"];
 let pending: Snapshot["selected"];
-const scope = () => ({ state: nativeStateFilter(), machines: machineFilter(), projects: projectFilter(), accounts: accountFilter(), folder: folderFilter() });
+const scope = () => ({ state: nativeStateFilter(), machines: machineFilter(), projects: projectFilter(), accounts: accountFilter(), speed: speedFilter(), folder: folderFilter() });
 
 /** Boot once, before mounting the first list. A link or any user navigation
  * takes precedence even while several computers are still reconnecting. */
@@ -24,6 +24,7 @@ export function restoreViewport() {
     setMachineFilter(previous.machines);
     setProjectFilter(previous.projects);
     setAccountFilter(previous.accounts);
+    setSpeedFilter(previous.speed);
     setFolderFilter(previous.folder);
   });
   anchor = previous.anchor;

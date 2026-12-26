@@ -1,3 +1,4 @@
+import { acceleratedSpeed, speedLabel } from "./speed";
 import { For, Show, createEffect, createMemo, on } from "solid-js";
 import { createVirtualizer } from "@tanstack/solid-virtual";
 import { contentSearch, searchItems, searchStatus, activateSearchItem, searchCursor as current, setSearchCursor as setCurrent, type SearchItem } from "../../store/contentSearch";
@@ -79,9 +80,12 @@ export function SearchResults() {
             </button>}</Show>}>{(found) => { const item = () => found(); return <button class="content-search-row search-hit" classList={{ selected: chosen(row()) }} data-index={virtual()?.index} ref={(el) => requestAnimationFrame(() => { if (el.isConnected) list.measureElement(el); })} id={`content-search-${virtual()?.index ?? 0}`} role="option" tabindex="-1" aria-selected={chosen(row())}
               style={{ transform: `translateY(${virtual()?.start ?? 0}px)` }}
               onClick={() => { setCurrent(item().id); activateSearchItem(item()); }} title={searchTooltip(item())}>
-              <div class="row"><b class="ell"><SearchHighlight text={item().session.title} query={search().trim()} /></b><span class="grow" /><AgentBadge agent={item().session.agent} narrow /><MachineBadge alias={item().session.machine} computer={item().session.computer} /></div>
+              <div class="row"><b class="ell"><SearchHighlight text={item().session.title} query={search().trim()} /></b><span class="grow" />
+                <AgentBadge agent={item().session.agent} narrow /><MachineBadge alias={item().session.machine} computer={item().session.computer} /></div>
               <span class="content-search-meta sh-meta ell">{[item().session.archiveId ? "Archive" : "", item().found ? item().found!.hit.role === "user" ? "You" : item().found!.hit.role === "assistant" ? "Agent" : "Tool" : item().matched ?? item().session.model,
-                item().found ? dayTime(item().found!.hit.at) : ""].filter(Boolean).join(" / ")}</span>
+                item().found ? dayTime(item().found!.hit.at) : ""].filter(Boolean).join(" / ")}
+                <Show when={acceleratedSpeed(item().session.speed)}>{(speed) => <span class="session-speed" data-speed={speed()}>{speedLabel(speed())}</span>}</Show>
+              </span>
               <Show when={item().found}><span class="content-search-excerpt sh-snippet"><SearchHighlight text={item().found!.hit.snippet} query={search().trim()} /></span></Show>
             </button>}}</Show>;
           }}</For>

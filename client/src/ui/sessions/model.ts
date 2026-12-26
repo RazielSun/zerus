@@ -1,3 +1,4 @@
+import { speedMatches } from "./speed";
 import { terminalHidden, terminalVisibility } from "../../store/discovered";
 import { countBlocks, countRow, stableBlocks } from "../../store/countBlocks";
 import { appendFlatCards, addHeader, projectHeader, groupRows, type Row, type ListInput } from "./group-rows";
@@ -10,7 +11,7 @@ import { catalog, computerConnected, computerFresh, hasDraftKey, lookupParent, o
 import { machineCards } from "../../store/machines";
 import { archiveMachineChoices, archiveProjectChoices } from "./archive-filters";
 import { createMembershipReader, defaultProject, grouping, groups } from "../../store/organization";
-import { stateFilter, listedByFilter, orderedRowBlocks, type StateFilter, search,machineFilter, projectFilter, accountFilter, folderFilter, expandedChildren, compactRows, compactSection, selected, selectedKey, subagentOpen } from "../../store/ui";
+import { stateFilter, listedByFilter, orderedRowBlocks, type StateFilter, search,machineFilter, projectFilter, accountFilter, speedFilter, folderFilter, expandedChildren, compactRows, compactSection, selected, selectedKey, subagentOpen } from "../../store/ui";
 import { teamCollapsed, teamExpanded } from "../../store/teamCollapse";
 import { favorite } from "../../store/favorites";
 import { compileScopes, scopeCounts } from "./scope-filters";
@@ -26,7 +27,7 @@ export { rowHeight, ROW_HEIGHT } from "./list-layout";
 export function sessionMatchesSearch(s: Session, q: string): boolean {
   if (!q) return true;
   const needle = q.toLowerCase();
-  return s.name.toLowerCase().includes(needle) || s.title.toLowerCase().includes(needle) || s.summary.toLowerCase().includes(needle)
+  return speedMatches(s.speed, needle) || s.name.toLowerCase().includes(needle) || s.title.toLowerCase().includes(needle) || s.summary.toLowerCase().includes(needle)
     || s.machine.toLowerCase().includes(needle) || (s.branch ?? "").toLowerCase().includes(needle);
 }
 
@@ -71,7 +72,7 @@ function listedProject(key: string) {
   return target?.key === key ? target.group : groups[key]?.group;
 }
 const projectOf = (s: Session) => (s as { group?: string }).group ?? listedProject(s.key) ?? defaultProject();
-const scopes = () => ({ machines: machineFilter(), projects: projectFilter(), accounts: accountFilter(), folder: folderFilter() });
+const scopes = () => ({ machines: machineFilter(), projects: projectFilter(), accounts: accountFilter(), speed: speedFilter(), folder: folderFilter() });
 const scoped = createMemo(() => compileScopes(scopes()));
 
 /** The list's rows by project, from the row ids and the assignments only. */
@@ -186,7 +187,7 @@ export function parentIndex(rows: Iterable<Session>, machineOf: (computer: strin
   };
 }
 const otherScopes = createMemo(() => ({
-  machines: machineFilter(), projects: [], accounts: accountFilter(), folder: folderFilter(),
+  machines: machineFilter(), projects: [], accounts: accountFilter(), speed: speedFilter(), folder: folderFilter(),
 }));
 const matchesOtherScopes = createMemo(() => compileScopes(otherScopes()));
 
@@ -292,7 +293,7 @@ function listScope(byProject = false) {
   // are independent and can be filtered after their cards have been built.
   const independent = byProject && !agentTeams.size && grouping().loaded && grouping().headers.length > 1;
   const projects = independent ? [] : projectFilter();
-  const matches = compileScopes({ machines: hosts, projects, accounts: accountFilter(), folder: folderFilter() });
+  const matches = compileScopes({ machines: hosts, projects, accounts: accountFilter(), speed: speedFilter(), folder: folderFilter() });
   const matchesRow = (s: Session) => listedByFilter(s, f) && matches(s, projects.length ? projectOf(s) : "") && sessionMatchesSearch(s, q);
   const visible = byProject && !independent && (f === "active" || f === "background") ? blockVisibility(orderedRowBlocks, matchesRow) : matchesRow;
   return {
@@ -300,7 +301,7 @@ function listScope(byProject = false) {
     visible, online, projects,
     connected: (s: Session) => computerConnected(s.computer),
     expanded: (k: string) => !!expandedChildren[k], compact: (k: string) => !!compactRows[k], filter: f, hosts, query: q,
-    accounts: accountFilter(), folder: folderFilter(),
+    accounts: accountFilter(), speed: speedFilter(), folder: folderFilter(),
     includeCompleted: flag("workspace/showCompletedSubagents"),
     selected: rosterKey ? { key: rosterKey, subagent: subagentOpen(), conversation: selected()?.conversationId } : undefined,
     roster: (s: Session) => s.key === rosterKey ? rosterFor(s, followedFor(s.key).value) : s.subagents ?? [],
@@ -339,7 +340,7 @@ function listSection(build: () => Row[]) {
 
 type ProjectInput = ListInput & ReturnType<typeof listScope>;
 function showAll(input: ProjectInput) {
-  return input.filter === "all" && !input.query && !input.hosts.length && !input.accounts.length
+  return input.filter === "all" && !input.query && !input.hosts.length && !input.accounts.length && !input.speed
     && !input.folder && !input.grouping.headers[0].collapsed;
 }
 
@@ -588,7 +589,7 @@ function choiceBlocks(id: string, rows: readonly Session[]) {
     parts.push(createMemo((previous: ReturnType<typeof scopeCounts> | undefined) => {
       const filter = stateFilter(), scope = otherScopes();
       const counted = part.map(countRow);
-      if (filter === "all" && !scope.machines.length && !scope.accounts.length && !scope.folder) {
+      if (filter === "all" && !scope.machines.length && !scope.accounts.length && !scope.speed && !scope.folder) {
         let same = !!inputs;
         inputs ??= new Array(counted.length * 5);
         let i = 0;

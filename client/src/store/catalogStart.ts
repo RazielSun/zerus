@@ -10,7 +10,7 @@ const MAX = 48;
 const LIMIT = 32 * 1024;
 type Hint = { computer: string; key: string };
 export type Scope = {
-  state: StateFilter; machines: string[]; projects: string[]; accounts: string[]; folder?: FolderScope;
+  state: StateFilter; machines: string[]; projects: string[]; accounts: string[]; speed?: Session["speed"]; folder?: FolderScope;
 };
 type Target = Hint & { run: string; conversation: string; session: string };
 export type GitHint = Target & {
@@ -44,6 +44,7 @@ export function parseViewport(raw: string | null): Snapshot | undefined {
     const s = v.selected, a = v.anchor, f = v.folder;
     if (!["all", "attention", "active", "paused"].includes(v.state)
         || !list(v.machines) || !list(v.projects) || !list(v.accounts)
+        || (v.speed !== undefined && !["standard", "fast", "ultrafast"].includes(v.speed))
         || !Array.isArray(v.viewport) || v.viewport.length > MAX || !v.viewport.every(hint)
         || (s !== undefined && !target(s))
         || (v.git !== undefined && (!Array.isArray(v.git) || v.git.length > MAX || !v.git.every(gitHint)))
